@@ -7,7 +7,6 @@
 #ifndef ROCJITSU_ISA_AMDGPU_SHARED_EXECUTE_SHARED_H_
 #define ROCJITSU_ISA_AMDGPU_SHARED_EXECUTE_SHARED_H_
 
-#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/lds_direct.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
@@ -801,12 +800,12 @@ inline void execute_s_xor_saveexec_b64_sop1([[maybe_unused]] Inst &inst,
 
 template <typename Inst>
 inline void execute_v_clrexcp_vop1([[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf) {
-  wf.set_trapsts(wf.trapsts() & ~amdgpu::kAluExceptionTrapstsMask);
+  amdgpu::clear_alu_exceptions(wf);
 }
 
 template <typename Inst>
 inline void execute_v_clrexcp_vop3([[maybe_unused]] Inst &inst, [[maybe_unused]] Wavefront &wf) {
-  wf.set_trapsts(wf.trapsts() & ~amdgpu::kAluExceptionTrapstsMask);
+  amdgpu::clear_alu_exceptions(wf);
 }
 
 template <typename Inst>

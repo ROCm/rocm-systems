@@ -168,8 +168,26 @@ if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     list(APPEND RJ_OBJECT_LIBS rocjitsu_plugin_perfsim)
 endif()
 
+# Link a synthetic provider into its own image. Other tests use the default.
+add_executable(topology_provider_test topology_provider_test.cpp)
+target_link_libraries(
+    topology_provider_test
+    PRIVATE
+        ${RJ_OBJECT_LIBS}
+        util
+        flatbuffers
+        Threads::Threads
+        GTest::gtest_main
+)
+rj_configure_target(topology_provider_test PRIVATE_INCLUDES GENERATED SCHEMAS WARNINGS)
+rj_add_gtest_tests(topology_provider_test)
+
 # Exercise the same CU entry points available to a standalone execution driver.
-add_executable(rocjitsu_cu_execution_test wavefront_slot_test.cpp)
+add_executable(
+    rocjitsu_cu_execution_test
+    wavefront_slot_test.cpp
+    cu_admission_test.cpp
+)
 target_link_libraries(
     rocjitsu_cu_execution_test
     PRIVATE rocjitsu_cu_execution GTest::gtest_main
@@ -1954,6 +1972,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+# Declare the larger test targets first so their compilations can overlap.
+# Keep their sources and settings with the corresponding test registrations.
+add_executable(waitcheck_object_test)
+add_executable(rocjitsu_fp_mode_tests)
+
 add_executable(
     rocjitsu_tests
     sanitizer_diagnostic_test.cpp
@@ -1988,7 +2011,51 @@ add_executable(
     rj_arith_config_test.cpp
     gfx90a_f64_mfma_test.cpp
     rj_arith_bridge_test.cpp
+    rj_arith_bridge_fixture.cpp
     gfx1251_compiled_kernel_test.cpp
+    # Keep the larger memory, register and plugin suites early. Preserve
+    # source order for cases shared by the L2, memory and race tests.
+    l2_cache_test.cpp
+    l2_maintenance_mutex_test.cpp
+    l2_shard_epoch_test.cpp
+    buffer_operand_test.cpp
+    buffer_descriptor_vcc_test.cpp
+    vmem_lane_address_test.cpp
+    buffer_format_test.cpp
+    image_access_test.cpp
+    image_addressing_test.cpp
+    image_resource_test.cpp
+    smem_sbase_operand_test.cpp
+    shared_infra_test.cpp
+    scalar_buffer_test.cpp
+    scalar_cache_policy_test.cpp
+    scalar_cache_discard_test.cpp
+    waitcnt_counter_test.cpp
+    wait_hazard_test.cpp
+    memory_wait_scoreboard_test.cpp
+    register_access_test.cpp
+    register_file_test.cpp
+    mfma_lazy_storage_test.cpp
+    mfma_register_paths_test.cpp
+    vgpr_redispatch_test.cpp
+    instruction_execution_harness_test.cpp
+    wave_debug_test.cpp
+    execution_plugin_test.cpp
+    execution_plugin_register_hazard_test.cpp
+    race_detector_register_test.cpp
+    execution_plugin_register_test.cpp
+    execution_plugin_memory_test.cpp
+    execution_plugin_race_test.cpp
+    lds-banks/plugin_test.cpp
+    race_report_test.cpp
+    plugin_config_resolver_test.cpp
+    plugin_loader_test.cpp
+    race-detector/race_detector_counter_capacity_tests.cpp
+    race-detector/race_detector_event_registry_test.cpp
+    race-detector/race_detector_lds_history_test.cpp
+    race-detector/race_detector_tests.cpp
+    race-detector/interval_set_tests.cpp
+    race-detector/lds_flush_tests.cpp
     daemon_api_test.cpp
     matmul_test.cpp
     vector_add_test.cpp
@@ -2040,9 +2107,6 @@ add_executable(
     lds_test.cpp
     lds_counter_test.cpp
     vgpr_writeback_test.cpp
-    l2_cache_test.cpp
-    l2_maintenance_mutex_test.cpp
-    l2_shard_epoch_test.cpp
     instruction_cache_test.cpp
     async_mma_policy_test.cpp
     matrix_coexecution_test.cpp
@@ -2056,6 +2120,14 @@ add_executable(
     simdojo_issue_queue_test.cpp
     simdojo_bounded_pipe_test.cpp
     pci_bar_address_decoder_test.cpp
+    pci/bar_access_trace_test.cpp
+    pci/gpu_pci_device_test.cpp
+    pci/pci_transport_session_test.cpp
+    pci/vram_store_test.cpp
+    pci/translated_local_line_fill_test.cpp
+    pci/scratch_pci_device_test.cpp
+    pci/ip_discovery_test.cpp
+    pci/ip_block_model_test.cpp
     partitioning_test.cpp
     simulated_kfd_test.cpp
     kfd_events_test.cpp
@@ -2067,23 +2139,12 @@ add_executable(
     rdna4_memory_test.cpp
     legacy_memory_displacement_encoded_fields_test.cpp
     memory_displacement_encoded_fields_test.cpp
+    memory_scope_encoded_fields_test.cpp
     rdna4_encoded_fields_test.cpp
     readlane_selector_test.cpp
     pc_extension_test.cpp
     pc_fetch_test.cpp
     decoder_c_api_test.cpp
-    buffer_operand_test.cpp
-    buffer_descriptor_vcc_test.cpp
-    vmem_lane_address_test.cpp
-    buffer_format_test.cpp
-    image_access_test.cpp
-    image_addressing_test.cpp
-    image_resource_test.cpp
-    smem_sbase_operand_test.cpp
-    shared_infra_test.cpp
-    scalar_buffer_test.cpp
-    scalar_cache_policy_test.cpp
-    scalar_cache_discard_test.cpp
     legacy_native_f32_test.cpp
     legacy_special_f32_test.cpp
     gfx950_compare_test.cpp
@@ -2152,15 +2213,6 @@ add_executable(
     kfd_ioctl_test.cpp
     kfd_ioctl_trap_test.cpp
     memory_backing_test.cpp
-    waitcnt_counter_test.cpp
-    wait_hazard_test.cpp
-    memory_wait_scoreboard_test.cpp
-    register_access_test.cpp
-    register_file_test.cpp
-    mfma_lazy_storage_test.cpp
-    mfma_register_paths_test.cpp
-    vgpr_redispatch_test.cpp
-    instruction_execution_harness_test.cpp
     gfx908_compare_test.cpp
     gfx10_compare_test.cpp
     vop3_conversion_modifiers_test.cpp
@@ -2201,7 +2253,6 @@ add_executable(
     derived_compute_unit_test.cpp
     cdna3_predicate_mask_test.cpp
     scoped_temp_test.cpp
-    wave_debug_test.cpp
     decode_execute_benchmark.cpp
     util_conditional_wake_spinlock_test.cpp
     util_distributed_shared_mutex_test.cpp
@@ -2251,32 +2302,9 @@ add_executable(
     vop3p_inline_constants_test.cpp
     vop3p_packed_move_operands_test.cpp
     vop3p_dot_clamp_test.cpp
-    execution_plugin_test.cpp
-    execution_plugin_register_hazard_test.cpp
-    race_detector_register_test.cpp
-    execution_plugin_register_test.cpp
-    execution_plugin_memory_test.cpp
-    execution_plugin_race_test.cpp
-    lds-banks/plugin_test.cpp
-    race_report_test.cpp
-    plugin_config_resolver_test.cpp
-    plugin_loader_test.cpp
-    race-detector/race_detector_counter_capacity_tests.cpp
-    race-detector/race_detector_event_registry_test.cpp
-    race-detector/race_detector_lds_history_test.cpp
-    race-detector/race_detector_tests.cpp
-    race-detector/interval_set_tests.cpp
     big_int_test.cpp
     data_types_test.cpp
     drm_info_layout_test.cpp
-    pci/bar_access_trace_test.cpp
-    pci/gpu_pci_device_test.cpp
-    pci/pci_transport_session_test.cpp
-    pci/vram_store_test.cpp
-    pci/translated_local_line_fill_test.cpp
-    pci/scratch_pci_device_test.cpp
-    pci/ip_discovery_test.cpp
-    pci/ip_block_model_test.cpp
 )
 
 if(
@@ -2490,6 +2518,8 @@ string(
     APPEND _rj_gtest_exclusions
     ":SpinlockWakeupTest.ReleaseWakesAWaiterThatJustParked"
 )
+set(_rj_worker_exit PrivateKfdFdTest.ThreadExitJoinsIsolatedReader)
+string(APPEND _rj_gtest_exclusions ":${_rj_worker_exit}")
 if(RJ_ENABLE_TSAN)
     # These KFD alias and mapping cases can enter scoped maintenance. The
     # one-page IPC-import mmap reaches the ordinary mapping drain on a single
@@ -2593,6 +2623,7 @@ if(RJ_INSTALL_TESTS)
         APPEND "${RJ_INSTALL_CTEST_FILE}"
         "include(\"rocjitsu_tests.cmake\")\n"
         "include(\"rocjitsu_cu_execution_test.cmake\")\n"
+        "include(\"topology_provider_test.cmake\")\n"
         "include(\"compute_unit_registry_test.cmake\")\n"
         "include(\"compute_unit_default_target_test.cmake\")\n"
     )
@@ -2621,6 +2652,29 @@ if(RJ_ENABLE_TSAN)
                 "rj_run_exact_gtest.cmake"
         )
     endforeach()
+endif()
+
+# Bound the join if a regression leaves the worker parked on the reader's stack.
+rj_add_test(
+    NAME ${_rj_worker_exit}
+    COMMAND $<TARGET_FILE:rocjitsu_tests> "--gtest_filter=${_rj_worker_exit}"
+    TIMEOUT 30
+    INSTALL_COMMAND "bin/rocjitsu_tests" "--gtest_filter=${_rj_worker_exit}"
+)
+if(RJ_ENABLE_TSAN)
+    # pthread_exit from SIGSYS deliberately invokes the native unwinder.
+    # Keep inherited TSan options and the race and mutex diagnostics.
+    set(_rj_worker_env "TSAN_OPTIONS=string_append::report_signal_unsafe=0")
+    set_tests_properties(
+        ${_rj_worker_exit}
+        PROPERTIES ENVIRONMENT_MODIFICATION "${_rj_worker_env}"
+    )
+    if(RJ_INSTALL_TESTS)
+        file(
+            APPEND "${RJ_INSTALL_CTEST_FILE}"
+            "set_tests_properties(${_rj_worker_exit} PROPERTIES ENVIRONMENT_MODIFICATION ${_rj_worker_env})\n"
+        )
+    endif()
 endif()
 
 # Keep the low-limit senders exclusive in both build-tree and installed CTest
@@ -2714,17 +2768,12 @@ rj_add_test(
 
 # GoogleTest registers every parameter before applying its filter. Keep the FP
 # matrices in their own executable so unrelated tests do not pay that cost.
-add_executable(rocjitsu_fp_mode_tests valu_fp_mode_test.cpp)
+target_sources(rocjitsu_fp_mode_tests PRIVATE valu_fp_mode_test.cpp)
 target_link_libraries(
     rocjitsu_fp_mode_tests
-    PRIVATE
-        ${RJ_OBJECT_LIBS}
-        util
-        flatbuffers
-        Threads::Threads
-        GTest::gtest_main
+    PRIVATE rocjitsu_cu_execution GTest::gtest_main
 )
-rj_configure_target(rocjitsu_fp_mode_tests TEST)
+rj_configure_target(rocjitsu_fp_mode_tests WARNINGS)
 if(RJ_INSTALL_TESTS)
     rj_install_test_target(rocjitsu_fp_mode_tests)
 endif()
@@ -2882,6 +2931,14 @@ if(RJ_BUILD_CONSAN_ANALYZER)
     endif()
 endif()
 
+# Code transformation needs the AMDGPU ISA models. Runtime dispatch in the
+# HSA tests goes through ROCR and the hooks or interposer.
+set(RJ_DBT_TEST_LIBS
+    rocjitsu_dbt_internal
+    rocjitsu_amdgpu_isa_model_registry
+    simdojo_headers
+)
+
 # Host-only instruction replacement and checked-edit regressions use model ISA providers.
 add_executable(
     rocjitsu_text_edit_tests
@@ -2896,11 +2953,7 @@ target_include_directories(
 )
 target_link_libraries(
     rocjitsu_text_edit_tests
-    PRIVATE
-        rocjitsu_dbt_internal
-        rocjitsu_amdgpu_isa_model_registry
-        simdojo_headers
-        GTest::gtest_main
+    PRIVATE ${RJ_DBT_TEST_LIBS} GTest::gtest_main
 )
 rj_configure_target(rocjitsu_text_edit_tests PRIVATE_INCLUDES WARNINGS)
 rj_add_gtest_tests(rocjitsu_text_edit_tests)
@@ -2923,6 +2976,8 @@ add_executable(
     patch/fault_injection/atomic_legacy_test.cpp
     patch/fault_injection/ordinary_acquire_test.cpp
     patch/fault_injection/ordinary_wrong_address_test.cpp
+    patch/fault_injection/cdna34_ordinary_wrong_address_test.cpp
+    patch/fault_injection/rdna3_ordinary_wrong_address_test.cpp
 )
 target_include_directories(
     rocjitsu_fault_injection_tests
@@ -2930,11 +2985,7 @@ target_include_directories(
 )
 target_link_libraries(
     rocjitsu_fault_injection_tests
-    PRIVATE
-        rocjitsu_dbt_internal
-        rocjitsu_amdgpu_isa_model_registry
-        simdojo_headers
-        GTest::gtest_main
+    PRIVATE ${RJ_DBT_TEST_LIBS} GTest::gtest_main
 )
 rj_configure_target(rocjitsu_fault_injection_tests PRIVATE_INCLUDES WARNINGS)
 if(TARGET probe_fault_injection_pc_global)
@@ -2978,6 +3029,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         patch/fault_injection/cdna_lds_cli_test.cpp
         patch/fault_injection/atomic_legacy_cli_test.cpp
         patch/fault_injection/ordinary_wrong_address_cli_test.cpp
+        patch/fault_injection/ordinary_legacy_cli_test.cpp
     )
     target_include_directories(
         rocjitsu_fault_mutation_cli_tests
@@ -2985,11 +3037,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     target_link_libraries(
         rocjitsu_fault_mutation_cli_tests
-        PRIVATE
-            rocjitsu_dbt_internal
-            rocjitsu_amdgpu_isa_model_registry
-            simdojo_headers
-            GTest::gtest_main
+        PRIVATE ${RJ_DBT_TEST_LIBS} GTest::gtest_main
     )
     rj_add_test_path(rocjitsu_fault_mutation_cli_tests RJ_CODE_MUTATE_PATH "$<TARGET_FILE:rj_code_mutate>")
     rj_add_test_path(rocjitsu_fault_mutation_cli_tests RJ_CODE_MUTATE_TEST_PATH "$<TARGET_FILE:rocjitsu_fault_mutation_cli_tests>")
@@ -3187,11 +3235,12 @@ if(HAS_DEVICE_KERNELS)
     )
 endif()
 
-add_executable(
+target_sources(
     waitcheck_object_test
-    analysis/waitcheck_test.cpp
-    analysis/waitcheck_gfx10_plus_test.cpp
-    analysis/waitcheck_cdna5_test.cpp
+    PRIVATE
+        analysis/waitcheck_test.cpp
+        analysis/waitcheck_gfx10_plus_test.cpp
+        analysis/waitcheck_cdna5_test.cpp
 )
 target_include_directories(
     waitcheck_object_test
@@ -3539,35 +3588,22 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # Compute unit validation in an image whose registry links full CDNA5 and
-# model-only RDNA4. Compute unit code still references every architecture's
-# execution objects, so the other architectures are linked unregistered.
+# model-only RDNA4. Each driver supplies its fixture registry before the CU
+# archive, which resolves the remaining execution dependencies.
 rj_add_isa_target_registry(
     rocjitsu_cdna5_rdna4_model_registry_fixture
     PROVIDERS rocjitsu_isa_cdna5 rocjitsu_isa_rdna4_model
 )
-set(_rj_compute_unit_registry_libs ${RJ_OBJECT_LIBS})
-list(REMOVE_ITEM _rj_compute_unit_registry_libs rocjitsu_isa_registry)
-get_property(_rj_unregistered_isa_libs GLOBAL PROPERTY RJ_BUILTIN_ISA_PROVIDERS)
-list(
-    REMOVE_ITEM _rj_unregistered_isa_libs
-    rocjitsu_isa_cdna5
-    rocjitsu_isa_rdna4
-)
-list(APPEND _rj_unregistered_isa_libs rocjitsu_isa_rdna4_exec)
 add_executable(compute_unit_registry_test compute_unit_registry_test.cpp)
 target_link_libraries(
     compute_unit_registry_test
     PRIVATE
-        ${_rj_compute_unit_registry_libs}
         rocjitsu_cdna5_rdna4_model_registry_fixture
-        ${_rj_unregistered_isa_libs}
-        util
-        flatbuffers
-        Threads::Threads
+        rocjitsu_cu_execution
         GTest::gmock
         GTest::gtest_main
 )
-rj_configure_target(compute_unit_registry_test TEST)
+rj_configure_target(compute_unit_registry_test WARNINGS)
 rj_add_gtest_tests(compute_unit_registry_test)
 
 # Compute unit validation in an image whose registry links an executable CDNA5
@@ -3589,7 +3625,6 @@ rj_add_isa_target_registry(
     rocjitsu_cdna5_decode_only_default_registry_fixture
     PROVIDERS rocjitsu_cdna5_decode_only_default_isa_fixture
 )
-get_property(_rj_unregistered_isa_libs GLOBAL PROPERTY RJ_BUILTIN_ISA_PROVIDERS)
 add_executable(
     compute_unit_default_target_test
     compute_unit_default_target_test.cpp
@@ -3597,19 +3632,13 @@ add_executable(
 target_link_libraries(
     compute_unit_default_target_test
     PRIVATE
-        ${_rj_compute_unit_registry_libs}
         rocjitsu_cdna5_decode_only_default_registry_fixture
-        ${_rj_unregistered_isa_libs}
-        util
-        flatbuffers
-        Threads::Threads
+        rocjitsu_cu_execution
         GTest::gmock
         GTest::gtest_main
 )
-rj_configure_target(compute_unit_default_target_test TEST)
+rj_configure_target(compute_unit_default_target_test WARNINGS)
 rj_add_gtest_tests(compute_unit_default_target_test)
-unset(_rj_compute_unit_registry_libs)
-unset(_rj_unregistered_isa_libs)
 
 # --- CLI launcher preload tests ---
 
@@ -3670,12 +3699,7 @@ if(HAS_DEVICE_KERNELS AND HAS_PROBE_FIXTURES)
     )
     target_link_libraries(
         probe_fixture_test
-        PRIVATE
-            ${RJ_OBJECT_LIBS}
-            util
-            flatbuffers
-            Threads::Threads
-            GTest::gtest_main
+        PRIVATE ${RJ_DBT_TEST_LIBS} GTest::gtest_main
     )
     rj_add_test_path(probe_fixture_test KERNEL_DIR "${KERNEL_OUTPUT_DIR}")
     add_dependencies(
@@ -3806,6 +3830,38 @@ get_filename_component(
 get_filename_component(RJ_HIP_TEST_CONFIG_NAME "${RJ_HIP_TEST_CONFIG}" NAME)
 set(RJ_CLI "$<TARGET_FILE:rocjitsu_bin>")
 
+if(TARGET rocjitsu_test_bin)
+    # Only the test launcher and its preload library link the shutdown probe.
+    target_sources(rocjitsu_test_bin PRIVATE fixtures/shutdown_provider.cpp)
+    target_sources(
+        rocjitsu_test_interposer
+        PRIVATE fixtures/shutdown_provider.cpp
+    )
+    set_property(
+        TEST PythonApiTest
+        APPEND
+        PROPERTY
+            ENVIRONMENT "RJ_SHUTDOWN_LAUNCHER=$<TARGET_FILE:rocjitsu_test_bin>"
+    )
+    set(RJ_PROVIDER_SHUTDOWN_TEST
+        ${Python3_EXECUTABLE}
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_provider_shutdown.py
+        $<TARGET_FILE:rocjitsu_test_bin>
+    )
+    rj_add_test(
+        NAME ProviderShutdownTest.FailedDaemon
+        COMMAND ${RJ_PROVIDER_SHUTDOWN_TEST} ${RJ_CDNA4_KMD_CONFIG} --failed-daemon
+    )
+    if(ROCJITSU_ENABLE_VFIO)
+        rj_add_test(
+            NAME ProviderShutdownTest.Vfio
+            COMMAND
+                ${RJ_PROVIDER_SHUTDOWN_TEST}
+                ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --vfio
+        )
+    endif()
+endif()
+
 rj_add_test(
     REQUIRES_INTERPOSER
     NAME "EffectiveConfigTest.ReadsNativeLaunchConfigHandoff"
@@ -3816,6 +3872,8 @@ rj_add_test(
         --cpu-thread-budget
         4
         --wait-checking=off
+        --component-config compute_unit:gws_wait_limit=1000
+        --component-config=compute_unit:gws_wait_limit=999,memory_wait_diagnostics=warn
         --
         $<TARGET_FILE:rocjitsu_tests>
         --gtest_filter=EffectiveConfigTest.ReadsNativeLaunchConfigHandoff
@@ -3828,6 +3886,8 @@ rj_add_test(
         "--cpu-thread-budget"
         "4"
         "--wait-checking=off"
+        "--component-config" "compute_unit:gws_wait_limit=1000"
+        "--component-config=compute_unit:gws_wait_limit=999,memory_wait_diagnostics=warn"
         "--"
         "bin/rocjitsu_tests"
         "--gtest_filter=EffectiveConfigTest.ReadsNativeLaunchConfigHandoff"
@@ -4207,10 +4267,7 @@ target_link_libraries(
         # exported rj_hsa_dbt_set_topology_nodes_root_for_test seam.
         rocjitsu_hooks_testing
         rocjitsu_hsa_tools_headers
-        ${RJ_OBJECT_LIBS}
-        util
-        flatbuffers
-        Threads::Threads
+        rocjitsu_dbt_internal
         GTest::gtest_main
 )
 rj_configure_target(hsa_hooks_unit_test TEST)
@@ -4681,20 +4738,35 @@ endforeach()
 
 set(_rj_maintenance_interposer_cases
     FinalKfdCloseReportsDeferredWritebackFailure
+    ExitingStreamCloserReleasesDetachedRoute
     FinalKfdStreamCloseReportsDeferredWritebackFailure
+    ReusedKfdStreamReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
+    ReusedDrmStreamReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
 )
 set(_rj_hook_interposer_cases
+    CancelledDaemonWaitDisconnectsAndAllowsReopen
+    FreshDuplicatesPublishInAnyOrder
+    SplitProcMapsMarkerIsRewritten
+    ProcMapsScratchRecoversAfterGrowthFailure
     PrivateSourcesCannotEscapeDuringDup
     HugeRemapsPreserveDoorbellViews
     CancelledMappingReleasesInternalKfdPin
+    PendingMappingCloseRequiresExec
+    PendingSocketCloseRequiresExec
+    PendingMarkerRequiresExec
+    BlockedObserverBoundsFork
+    ConcurrentMappingsDrainPendingPins
+    ExitedWaitersAllowChildStartup
+    ExitedObserverAllowsChildStartup
     KfdOverwriteBalancesReferences
     PrivateKfdOverwriteDuringStartupPreservesRouting
     LingeringCloseDoesNotPinLocalVm
     Dup2WaitingForCloseDefersCancellation
+    ExitingPrivateRedirectChecksInstalledEvent
     RouteWaitAllowsThreadExitFromSignal
     FopenOfSameInodeRetiresPendingClose
     FixedDupTracksReusedSourceAndTarget
@@ -4723,7 +4795,7 @@ function(rj_add_interposer_test_suite _suite)
         1
         ARG
         ""
-        "CONFIG;SUFFIX"
+        "CONFIG;SUFFIX;TIMEOUT"
         "ENVIRONMENT;PREFIX"
     )
     set(_config "${RJ_CDNA4_KMD_CONFIG}")
@@ -4738,6 +4810,17 @@ function(rj_add_interposer_test_suite _suite)
     foreach(_case IN LISTS ARG_UNPARSED_ARGUMENTS)
         set(_launcher "${RJ_CLI}")
         set(_case_env ${ARG_ENVIRONMENT})
+        if(
+            RJ_ENABLE_ASAN
+            AND _case
+                STREQUAL
+                "UnmarkedProcMapsAliasPreservesStreamFlagsAndPosition"
+        )
+            # Native glibc fopen with ccs=UTF-8 leaks conversion steps
+            # from its binary cache. Use the system text configuration
+            # for this case and keep LeakSanitizer enabled.
+            list(APPEND _case_env "GCONV_PATH=")
+        endif()
         set(_installed_command
             "\${RJ_INSTALLED_BINDIR}/rocjitsu"
             "--config"
@@ -4764,6 +4847,7 @@ function(rj_add_interposer_test_suite _suite)
                 "--gtest_filter=${_suite}.${_case}"
             ENVIRONMENT ${_case_env}
             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+            TIMEOUT "${ARG_TIMEOUT}"
             SKIP_REGULAR_EXPRESSION "\\[  SKIPPED \\]"
             INSTALL_COMMAND ${_installed_command}
             INSTALL_ENVIRONMENT ${_case_env}
@@ -4780,6 +4864,7 @@ function(rj_add_interposer_test_suite _suite)
 endfunction()
 
 set(_rj_interposer_dup_tests
+    FreshDuplicatesPublishInAnyOrder
     ConstructorPreservesDescriptorLimit
     ConstructorPreparesTopologyBeforeFileLimitDrops
     TrackedMunmapFailureUsesLibcErrno
@@ -4791,9 +4876,12 @@ set(_rj_interposer_dup_tests
     ClientHostChangesClearOnlyReplacedSvmPolicy
     LiveSvmDenialEndsOnHostVmaReplacement
     FinalKfdCloseReportsDeferredWritebackFailure
+    ExitingStreamCloserReleasesDetachedRoute
     FinalKfdStreamCloseReportsDeferredWritebackFailure
+    ReusedKfdStreamReportsDeferredWritebackFailure
     FinalDrmCloseReportsDeferredWritebackFailure
     FinalDrmStreamCloseReportsDeferredWritebackFailure
+    ReusedDrmStreamReportsDeferredWritebackFailure
     FinalKfdCloseWaitsForSnapshotOnWritebackFailure
     FinalDrmCloseWaitsForSnapshotOnWritebackFailure
     DupKeepsKfdRoutingAfterPrimaryClose
@@ -4807,6 +4895,11 @@ set(_rj_interposer_dup_tests
     SerializedReopenUnderContentionStaysRoutable
     VforkChildCloseKeepsParentKfdRoutable
     ProcMapsNamesRemoteKfdMarker
+    SplitProcMapsMarkerIsRewritten
+    UnmarkedProcMapsAliasPreservesStreamFlagsAndPosition
+    OrdinaryMapsFifoRetainsQueuedBytes
+    HandledSeccompTrapsReachCaller
+    ProcMapsScratchRecoversAfterGrowthFailure
 )
 # TSan models concurrent close/dup on one descriptor as an application-level fd
 # race even though the interposer deliberately serializes the kernel operation.
@@ -4826,6 +4919,7 @@ if(NOT RJ_ENABLE_TSAN)
         LingeringReplacementAllowsIndependentKfdOpen
         CancelledLingeringCloseReleasesItsSlot
         Dup2WaitingForCloseDefersCancellation
+        ExitingPrivateRedirectChecksInstalledEvent
         RouteWaitAllowsThreadExitFromSignal
         LingeringCloseDoesNotPinLocalVm
     )
@@ -5129,10 +5223,21 @@ rj_add_interposer_test_suite(
 )
 
 rj_add_interposer_test_suite(
+    InterposerDrmTest
+    CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x_4gpu_scaleup.json"
+    ManifestDoesNotDelegateUnselectedRenderNode
+)
+
+rj_add_interposer_test_suite(
     InterposerFreshForkTest
     ChildAndGrandchildInitializeIndependentBackends
+    KernelWorkerDoesNotStrandChildStreams
+    PendingMappingCloseRequiresExec
+    PendingSocketCloseRequiresExec
+    PendingMarkerRequiresExec
     ChildFopenPreservesLibcModeSemantics
 )
+rj_add_interposer_test_suite(InterposerFreshForkTest TIMEOUT 60 BlockedObserverBoundsFork)
 
 # TSan cannot start backend threads after a multithreaded fork. Keep the
 # single-threaded nested-fork case above in TSan, and run concurrent mappings in
@@ -5140,6 +5245,10 @@ rj_add_interposer_test_suite(
 if(NOT RJ_ENABLE_TSAN)
     rj_add_interposer_test_suite(
         InterposerFreshForkTest
+        TIMEOUT 60
+        ExitedWaitersAllowChildStartup
+        ExitedObserverAllowsChildStartup
+        ConcurrentMappingsDrainPendingPins
         ConcurrentMappingsPreserveIndependentChildBackends
     )
 endif()
@@ -5587,8 +5696,7 @@ if(HSA_RUNTIME64)
         target_link_libraries(
             hsa_translate_test
             PRIVATE
-                ${RJ_OBJECT_LIBS}
-                util
+                ${RJ_DBT_TEST_LIBS}
                 ${HSA_RUNTIME64}
                 GTest::gtest
                 GTest::gtest_main
@@ -5615,8 +5723,7 @@ if(HSA_RUNTIME64)
         target_link_libraries(
             hsa_hooks_test
             PRIVATE
-                ${RJ_OBJECT_LIBS}
-                util
+                ${RJ_DBT_TEST_LIBS}
                 ${HSA_RUNTIME64}
                 GTest::gtest
                 GTest::gtest_main
@@ -5705,8 +5812,7 @@ if(HSA_RUNTIME64)
         target_link_libraries(
             ${RJ_CDNA4_TO_CDNA3_DISPATCH_TEST_EXE}
             PRIVATE
-                ${RJ_OBJECT_LIBS}
-                util
+                ${RJ_DBT_TEST_LIBS}
                 ${HSA_RUNTIME64}
                 GTest::gtest
                 GTest::gtest_main
@@ -5864,8 +5970,7 @@ if(HSA_RUNTIME64)
         target_link_libraries(
             hsa_dbi_nop_asm_test
             PRIVATE
-                ${RJ_OBJECT_LIBS}
-                util
+                ${RJ_DBT_TEST_LIBS}
                 ${HSA_RUNTIME64}
                 GTest::gtest
                 GTest::gtest_main
@@ -6235,8 +6340,7 @@ if(HSA_RUNTIME64)
             target_link_libraries(
                 hsa_dbi_nop_probe_test
                 PRIVATE
-                    ${RJ_OBJECT_LIBS}
-                    util
+                    ${RJ_DBT_TEST_LIBS}
                     ${HSA_RUNTIME64}
                     GTest::gtest
                     GTest::gtest_main
@@ -6807,6 +6911,15 @@ if(RJ_ENABLE_HIP_TESTS)
         rj_add_hip_test(hip_statistics_shutdown ARCH ${RJ_HIP_TEST_ARCH})
         rj_add_test(
             REQUIRES_INTERPOSER
+            NAME ProviderShutdownTest.Hip
+            COMMAND
+                ${RJ_PROVIDER_SHUTDOWN_TEST} ${RJ_HIP_TEST_CONFIG}
+                --hip ${CMAKE_CURRENT_BINARY_DIR}/hip_statistics_shutdown
+            ENVIRONMENT ${RJ_HIP_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
+            TIMEOUT 300
+        )
+        rj_add_test(
+            REQUIRES_INTERPOSER
             NAME StatisticsShutdownTest
             COMMAND
                 ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/stats/test_statistics_shutdown.py
@@ -7049,6 +7162,7 @@ if(RJ_ENABLE_HIP_TESTS)
             DaemonTest.InterposerProcMapsNamesRemoteKfdMarker
             DaemonTest.ShortHugeReplacementClearsSvmTail
             DaemonTest.ClientHostChangesClearOnlyReplacedSvmPolicy
+            DaemonTest.InterposerHandledSeccompTrapsReachCaller
             DaemonTest.InterposerStartupDuringNativeFifoWait
             DaemonTest.RemoteRenderGrowthPreservesBacking
             DaemonTest.RemotePrimeImportRetainsExportedBacking

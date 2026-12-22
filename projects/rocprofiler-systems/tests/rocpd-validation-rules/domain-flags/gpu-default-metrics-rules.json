@@ -14,9 +14,9 @@
             ],
             "validation_queries": [
                 {
-                    "comparison": "greater_than",
-                    "description": "Check for amd-smi monitoring categories",
-                    "error_message": "Found none of the amd-smi categories",
+                    "comparison": "greater_than_or_equal",
+                    "description": "GFX busy, temperature, power and memory usage are registered",
+                    "error_message": "Fewer than 4 default amd-smi GPU metrics registered",
                     "expected_result": 4,
                     "query": "SELECT COUNT(*) as count FROM {table_name} WHERE target_arch is 'GPU'"
                 }

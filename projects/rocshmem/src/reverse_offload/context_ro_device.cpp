@@ -178,14 +178,12 @@ __device__ void ROContext::pe_quiet([[maybe_unused]] size_t pe) {
 }
 
 __device__ void* ROContext::shmem_ptr(const void* dest, int pe) {
-  void* ret = nullptr;
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    void* dst         = const_cast<void*>(dest);
-    uint64_t L_offset = reinterpret_cast<char*>(dst) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ret               = ipcImpl_.ipc_bases[local_pe] + L_offset;
+  if (!ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+    return nullptr;
   }
-  return ret;
+  /* Translates heap addresses; anything else yields nullptr. */
+  return ipcImpl_.ipcPeerPtr(dest, local_pe);
 }
 
 __device__ void ROContext::barrier_all() {
@@ -282,7 +280,7 @@ __device__ void ROContext::sync_wg(rocshmem_team_t team) {
 
 __device__ void ROContext::putmem_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                                  const_cast<void*>(source), nelems, local_pe);
@@ -298,7 +296,7 @@ __device__ void ROContext::putmem_wg(void* dest, const void* source, size_t nele
 
 __device__ void ROContext::getmem_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char* src_typed = reinterpret_cast<const char*>(source);
     uint64_t L_offset     = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::GetBlocking>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset,
@@ -315,7 +313,7 @@ __device__ void ROContext::getmem_wg(void* dest, const void* source, size_t nele
 
 __device__ void ROContext::putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                          const_cast<void*>(source), nelems, local_pe);
@@ -329,7 +327,7 @@ __device__ void ROContext::putmem_nbi_wg(void* dest, const void* source, size_t 
 
 __device__ void ROContext::getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char* src_typed = reinterpret_cast<const char*>(source);
     uint64_t L_offset     = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::Get>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset, nelems,
@@ -344,7 +342,7 @@ __device__ void ROContext::getmem_nbi_wg(void* dest, const void* source, size_t 
 
 __device__ void ROContext::putmem_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                                    const_cast<void*>(source), nelems, local_pe);
@@ -359,7 +357,7 @@ __device__ void ROContext::putmem_wave(void* dest, const void* source, size_t ne
 
 __device__ void ROContext::getmem_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char* src_typed = reinterpret_cast<const char*>(source);
     uint64_t L_offset     = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::GetBlocking>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset,
@@ -375,7 +373,7 @@ __device__ void ROContext::getmem_wave(void* dest, const void* source, size_t ne
 
 __device__ void ROContext::putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                            const_cast<void*>(source), nelems, local_pe);
@@ -388,7 +386,7 @@ __device__ void ROContext::putmem_nbi_wave(void* dest, const void* source, size_
 
 __device__ void ROContext::getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     const char* src_typed = reinterpret_cast<const char*>(source);
     uint64_t L_offset     = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::Get>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset, nelems,

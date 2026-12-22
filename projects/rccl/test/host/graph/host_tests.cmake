@@ -107,6 +107,19 @@ rccl_add_graph_fakes_micro_binary(rccl-UnitTestsMicroGraphConnect graph-connect-
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc)
 
+rccl_add_graph_fakes_micro_binary(rccl-UnitTestsMicroGraphFlowIndex flow-index-test.cc
+  SOURCES
+    fakes/amdsmi_fakes.cc
+    fakes/graph_fakes.cc
+    fakes/hip_fakes.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/paths.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/rings.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/topo.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/trees.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/xml.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc)
+
 rccl_add_graph_fakes_micro_binary(rccl-UnitTestsMicroGraphPaths paths-test.cc
   SOURCES
     fakes/amdsmi_fakes.cc

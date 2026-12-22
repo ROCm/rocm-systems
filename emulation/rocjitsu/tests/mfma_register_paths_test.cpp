@@ -368,8 +368,9 @@ template <uint32_t M> void expect_batched_broadcast_paths() {
       SCOPED_TRACE(std::format("M={} arch={} format={}", M, int(arch), int(format)));
       const uint32_t k = format == Fmt::F32 ? 1 : 4;
       const auto encode = [=](uint32_t value) {
-        if (format == Fmt::F32)
+        if (format == Fmt::F32) {
           return std::bit_cast<uint32_t>(float(value));
+        }
         if (format == Fmt::F16)
 #if defined(__FLT16_MANT_DIG__)
           return uint32_t(std::bit_cast<uint16_t>(_Float16(value))) * 0x10001u;
@@ -385,22 +386,24 @@ template <uint32_t M> void expect_batched_broadcast_paths() {
           fixture.cu->write_vgpr(fixture.vbase + kSourceA + reg, lane, encode(lane + 1));
           fixture.cu->write_vgpr(fixture.vbase + kSourceB + reg, lane, encode(1));
         }
-        for (uint32_t reg = 0; reg < M; ++reg)
+        for (uint32_t reg = 0; reg < M; ++reg) {
           fixture.cu->write_vgpr(fixture.vbase + kDestination + reg, lane, 0xdeadbeef);
+        }
       }
       auto &cu = *fixture.cu;
       const uint32_t dst = fixture.vbase + kDestination;
       const uint32_t a = fixture.vbase + kSourceA, b = fixture.vbase + kSourceB;
-      if (format == Fmt::F32)
+      if (format == Fmt::F32) {
         rocjitsu::test::execute_mfma_f32_shape<M, M, 1, 64 / M>(cu, dst, a, b, 0, 0, cbsz, 1, 0);
-      else if (format == Fmt::F16)
+      } else if (format == Fmt::F16) {
         rocjitsu::test::execute_mfma_half_shape<false, M, M, 4, 64 / M>(cu, dst, a, b, 0, 0, cbsz,
                                                                         1, 0);
-      else if (format == Fmt::BF16)
+      } else if (format == Fmt::BF16) {
         rocjitsu::test::execute_mfma_half_shape<true, M, M, 4, 64 / M>(cu, dst, a, b, 0, 0, cbsz, 1,
                                                                        0);
-      else
+      } else {
         rocjitsu::test::execute_mfma_i8(cu, M, M, 4, 64 / M, dst, a, b, 0, 0, cbsz, 1, 0);
+      }
       const auto result = fixture.snapshot(kDestination, M);
       for (uint32_t lane = 0; lane < 64; ++lane) {
         for (uint32_t reg = 0; reg < M; ++reg) {
