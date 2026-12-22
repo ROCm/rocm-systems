@@ -36,7 +36,9 @@ which lanes wrote the result, using the original instruction PC. An outstanding
 dependency can produce findings at successive accesses until retired, including
 after the core reaches its stderr warning limit. The bundled race plugin uses
 these findings for register reports. It tracks LDS byte ranges, counter
-completion and workgroup synchronization itself.
+completion and workgroup synchronization itself. On gfx1250 it can defer
+LDS reports until workgroup completion to [replay named barrier waits](race-detector.md#named-barrier-replay)
+against the paths the waves actually took.
 
 ### Throughput Plugin
 

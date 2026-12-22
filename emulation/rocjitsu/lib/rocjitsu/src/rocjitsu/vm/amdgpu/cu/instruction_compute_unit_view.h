@@ -84,6 +84,9 @@ public:
   /// Whether register accesses have a diagnostic or plugin consumer.
   bool observes_register_access() const;
   bool debug_active() const;
+  /// Inspect a named barrier without issuing a state read. An unallocated
+  /// barrier is distinct from an allocated one with no members.
+  std::optional<uint32_t> named_barrier_member_count(uint32_t id) const;
   rocjitsu::IsaFamily arch() const;
   /// Shared aperture used to route generic FLAT addresses for the issuing wave.
   std::pair<uint64_t, uint64_t> shared_aperture() const;

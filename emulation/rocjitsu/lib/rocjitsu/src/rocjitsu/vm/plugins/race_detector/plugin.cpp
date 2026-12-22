@@ -7,8 +7,10 @@
 
 #include "rocjitsu/code/analysis/waitcheck/target.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_buffer.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/instruction_snapshot.h"
@@ -284,6 +286,22 @@ util::FailureOr<MarkedInstruction> findConflict(const RaceViolation &v, RaceDete
                            detector.events().waveId(event_id).value, -1};
 }
 
+namespace {
+
+// Waves usually run the same code. Start where this wave last executed
+// the other wave's instruction, or keep a short window if their paths differ.
+size_t otherWaveTraceStart(const RingBuffer<InstructionSnapshot, kTraceHistorySize> &trace,
+                           size_t last, const InstructionSnapshot &conflict, size_t context) {
+  for (size_t i = last; i != 0; --i) {
+    if (trace[i - 1] == conflict) {
+      return i - 1;
+    }
+  }
+  return last - std::min({last, kOtherWaveTraceContext, context});
+}
+
+} // namespace
+
 util::FailureOr<std::string> formatTrace(
     const RingBuffer<InstructionSnapshot, kTraceHistorySize> &trace,
     const std::function<util::FailureOr<std::string>(const InstructionSnapshot &)> &disassemble,
@@ -313,14 +331,7 @@ util::FailureOr<std::string> formatTrace(
   if (conflict && conflict->wave == access.wave) {
     first = conflict_index.value_or(0);
   } else if (conflict) {
-    // Waves usually run the same code, so start where this wave last ran the
-    // conflicting instruction; that shows its own path to the access.
-    first = last - std::min({last, kOtherWaveTraceContext, context_instructions});
-    for (size_t i = 0; i < last; ++i) {
-      if (trace[i] == conflict->instruction) {
-        first = i;
-      }
-    }
+    first = otherWaveTraceStart(trace, last, conflict->instruction, context_instructions);
   }
   const size_t span = last > first ? last - first : 0;
   std::vector<bool> shown(trace_size);
@@ -485,7 +496,8 @@ util::FailureOr<std::string_view> event_description(const EventRegistry &events,
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
-                                                   util::DiagnosticEmitter diagnostic) {
+                                                   util::DiagnosticEmitter diagnostic,
+                                                   bool observed_order_only) {
   if (!events.contains(v.conflictingEvent)) {
     return diagnostic.emit() << "race violation references an unavailable conflicting event";
   }
@@ -562,7 +574,11 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
   } else {
     return diagnostic.emit() << "race violation references a retired memory event";
   }
-  if (owner != v.wave) {
+  if (observed_order_only) {
+    oss << "  The observed named wait ordered this access. Replay could not prove that the wait "
+           "requires wave "
+        << owner << "'s release.\n";
+  } else if (owner != v.wave) {
     oss << "  The detector observed no synchronization between waves " << owner << " and " << v.wave
         << " for this access.\n";
   }
@@ -889,55 +905,100 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
       return;
     }
     const MarkedInstruction &conflict = maybe_conflict.value();
+    const uint64_t conflict_pc = conflict.instruction.pc();
+    std::optional<NamedBarrierReplay::Conflict> candidate;
+    if (detector->replay_) {
+      const auto &events = detector->events();
+      const uint32_t epoch = events.releaseEpoch(v.conflictingEvent);
+      // An access that is still in flight cannot have been released before a
+      // wait the other wave already passed. Those reports remain immediate.
+      if (epoch) {
+        candidate = NamedBarrierReplay::Conflict{
+            pc,
+            conflict_pc,
+            static_cast<unsigned>(v.wave),
+            static_cast<unsigned>(events.waveId(v.conflictingEvent).value),
+            epoch,
+            detector->ordered(WaveId{v.wave}, v.conflictingEvent)};
+        if (detector->replay_->seen(*candidate)) {
+          return;
+        }
+      }
+    }
 
     util::StringDiagnostic diagnostic;
     const util::FailureOr<std::string> description =
-        formatRaceDescription(v, detector->events(), pc, wf->cu().arch(), diagnostic.emitter());
+        formatRaceDescription(v, detector->events(), pc, wf->cu().arch(), diagnostic.emitter(),
+                              candidate && candidate->observedOrdered);
     if (description.failed()) {
       report_plugin_failure(*wf, "race detector could not describe the conflicting event");
       std::lock_guard<std::mutex> lock(report_mutex_);
       sink().write(diagnostic.message());
       return;
     }
-    std::ostringstream oss;
-    oss << description.value();
-
-    MarkedInstruction access_mark{*current, v.wave, v.lane};
-    util::FailureOr<std::string> trace = formatTrace(
-        ws->trace,
-        [wf, &diagnostic](const InstructionSnapshot &instruction) {
-          return wf->disassemble_instruction(instruction.encoding(), instruction.pc(),
-                                             diagnostic.emitter());
-        },
-        conflict, access_mark, trace_context_);
-    if (trace.failed()) {
-      report_plugin_failure(*wf, "race detector could not disassemble the instruction trace");
-      std::lock_guard<std::mutex> lock(report_mutex_);
-      sink().write(diagnostic.message());
-      return;
-    }
-    oss << trace.value();
-
-    {
+    // Disassemble only after deciding to report. Most named-barrier handoffs
+    // are safe. Save the original instruction snapshots, since the event and
+    // the reporting wave's state may both be gone when the group finishes.
+    auto report = [this, dispatch_id, pc, conflict_pc, v, description = description.value(),
+                   conflict, access = MarkedInstruction{*current, v.wave, v.lane}](
+                      amdgpu::Wavefront &live, const auto &history) {
+      util::StringDiagnostic diagnostic;
+      const auto trace = formatTrace(
+          history,
+          [&live, &diagnostic](const InstructionSnapshot &instruction) {
+            return live.disassemble_instruction(instruction.encoding(), instruction.pc(),
+                                                diagnostic.emitter());
+          },
+          conflict, access, trace_context_);
+      if (trace.failed()) {
+        report_plugin_failure(live, "race detector could not disassemble the instruction trace");
+        std::lock_guard<std::mutex> lock(report_mutex_);
+        sink().write(diagnostic.message());
+        return;
+      }
       std::lock_guard<std::mutex> lock(report_mutex_);
       auto &reports = dispatch_reports_[dispatch_id];
-      const uint64_t conflict_pc = conflict.instruction.pc();
       const bool is_new = !reports.lds_pcs.contains(pc) && !reports.lds_pcs.contains(conflict_pc);
       reports.lds_pcs.insert(pc);
       if (is_new) {
         reports.lds_pcs.insert(conflict_pc);
         writeReport(dispatch_id, reports, "LDS", v.isWrite, v.index, v.wave, v.lane, v.workgroupId,
-                    {}, oss.str());
+                    {}, description + trace.value());
       } else {
         ++observations_suppressed_;
       }
+    };
+    if (candidate) {
+      // The detector owns the callback and resolves it before the last wave
+      // exits. Only a live slot can provide the CU's decoder. Other slots may
+      // already be running a different workgroup.
+      const size_t start =
+          otherWaveTraceStart(ws->trace, ws->trace.size(), conflict.instruction, trace_context_);
+      auto deliver = [report, detector, wf_ptrs, history = ws->trace.suffix(start)] {
+        const auto live = std::ranges::find(detector->ended_, false);
+        assert(live != detector->ended_.end());
+        report(*wf_ptrs[static_cast<size_t>(live - detector->ended_.begin())], history);
+      };
+      if (detector->replay_->defer(*candidate, std::move(deliver))) {
+        return;
+      }
+      detector->finishReplay(false);
+      if (candidate->observedOrdered) {
+        return;
+      }
     }
+    report(*wf, ws->trace);
   };
 
   auto detector = std::make_shared<RaceDetector>(
       static_cast<int>(num_waves), Dim3d(static_cast<int>(wg_id)), std::move(handler),
       counterCapacitiesForArch(wavefronts.front()->cu().arch()),
       wavefronts.front()->lds().size_bytes(), lds_waw_);
+  if (num_waves >= 2 && num_waves <= NamedBarrierReplay::kMaxWaves &&
+      wavefronts.front()->cu().arch() == rocjitsu::IsaFamily::Cdna5 &&
+      wavefronts.front()->cu().named_barrier_member_count(1)) {
+    detector->replay_ = std::make_unique<NamedBarrierReplay>(num_waves);
+  }
   if (lds_flush_ && wavefronts.front()->cu().arch() == rocjitsu::IsaFamily::Cdna5) {
     detector->enableLdsFlush();
     lds_flush_checked_ = true;
@@ -954,6 +1015,9 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
 void RaceDetectorPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
   if (wf.has_plugin_state(slot_index())) {
     WaveRaceState &race = *get_state(wf)->race_state;
+    if (wf.end_reason() != amdgpu::Wavefront::EndReason::Normal) {
+      race.getDetector()->finishReplay(false);
+    }
     if (wf.end_reason() != amdgpu::Wavefront::EndReason::None && wf.wait_counters().empty()) {
       drain_wave_counters(race, wf.cu().arch());
     }
@@ -965,6 +1029,9 @@ void RaceDetectorPlugin::onAmdgpuWavefrontHalted(amdgpu::Wavefront &wf) {
 }
 
 void RaceDetectorPlugin::onAmdgpuWavefrontCancelled(amdgpu::Wavefront &wf) {
+  if (auto *race = tracked_race_state(wf)) {
+    race->getDetector()->finishReplay(false);
+  }
   release_wave_state(wf);
 }
 
@@ -1826,6 +1893,57 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   }
 }
 
+namespace {
+
+// Use the operand of this execution, including M0's current member count. A
+// passed wait comes from the simulator's callback, never from instruction issue.
+bool recordBarrierInstruction(NamedBarrierReplay &replay, unsigned wave, uint32_t epoch,
+                              const Instruction &inst, const amdgpu::Wavefront &wf) {
+  using enum amdgpu::Operation;
+  const auto op = inst.amdgpu_operation();
+  switch (op) {
+  case S_GET_BARRIER_STATE:
+  case S_BARRIER_SIGNAL_ISFIRST:
+    // The count or winner can itself select a different barrier path.
+    return false;
+  case S_BARRIER_LEAVE:
+    return replay.record(wave, op, 0, 0, epoch);
+  case S_BARRIER_INIT:
+  case S_BARRIER_JOIN:
+  case S_BARRIER_SIGNAL:
+    break;
+  default:
+    return true;
+  }
+  const auto *src = inst.src_operand(0);
+  const bool m0 =
+      static_cast<uint32_t>(src->encoding_value()) == amdgpu::scalar_m0_selector(wf.cu().arch());
+  if (!m0 && !src->const_value()) {
+    return false;
+  }
+  const uint32_t raw = m0 ? wf.m0() : static_cast<uint32_t>(*src->const_value());
+  const int id = amdgpu::barrier_operand_id(raw, m0);
+  const unsigned count =
+      op == S_BARRIER_INIT || (op == S_BARRIER_SIGNAL && m0) ? (wf.m0() >> 16) & 127 : 0;
+  if (id == -1) {
+    return op == S_BARRIER_SIGNAL && replay.record(wave, op, id);
+  }
+  if (id == 0 && op == S_BARRIER_JOIN) {
+    return replay.record(wave, op, id);
+  }
+  if (id <= 0) {
+    return false;
+  }
+  const auto members = wf.cu().named_barrier_member_count(id);
+  // An ignored signal has no corresponding release epoch in the detector.
+  if (!members || (op == S_BARRIER_SIGNAL && !count && !*members)) {
+    return false;
+  }
+  return replay.record(wave, op, id, count, epoch);
+}
+
+} // namespace
+
 void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                                           amdgpu::Wavefront &wf) {
   util::FailureOr<InstructionSnapshot> instruction = capture_instruction(pc, inst, wf);
@@ -1835,6 +1953,19 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   auto *s = get_state(wf);
   assert(s && s->race_state);
   s->race_state->finishRoutedIssue();
+  auto *detector = s->race_state->getDetector();
+  if (detector->replay_) {
+    const auto wave = s->race_state->getWaveId();
+    uint32_t &epoch = detector->acquired(wave, wave);
+    if (!recordBarrierInstruction(*detector->replay_, wave.value, epoch, inst, wf)) {
+      detector->finishReplay(false);
+    } else if (inst.amdgpu_operation() == amdgpu::Operation::S_BARRIER_LEAVE) {
+      // LEAVE may turn out to be required. Separate earlier completions from
+      // later ones without adding a signal to the observed round.
+      ++epoch;
+      s->race_state->forgetLdsOperandReads();
+    }
+  }
   s->trace.push(instruction.value());
   if (traces(wf)) {
     const char *event = nullptr;
@@ -1988,6 +2119,9 @@ void RaceDetectorPlugin::onAmdgpuImplicitMemoryWait(amdgpu::Wavefront &wf,
 }
 
 void RaceDetectorPlugin::onAmdgpuTrapEntered(amdgpu::Wavefront &wf) {
+  if (auto *race = tracked_race_state(wf)) {
+    race->getDetector()->finishReplay(false);
+  }
   if (wf.cu().arch() != rocjitsu::IsaFamily::Cdna2) {
     return;
   }

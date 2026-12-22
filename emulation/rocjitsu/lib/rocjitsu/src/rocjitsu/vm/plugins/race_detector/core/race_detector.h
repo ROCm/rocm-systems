@@ -7,6 +7,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/lds_flush.h"
+#include "rocjitsu/vm/plugins/race_detector/core/named_barrier_replay.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "util/diagnostic.h"
@@ -14,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <utility>
@@ -295,6 +297,15 @@ public:
 
 private:
   friend class RaceDetectorPlugin;
+
+  /// Only for multiwave gfx1250 groups allocated named barriers. Keep observed
+  /// clocks intact for fallback, but retain peer evidence up to the common
+  /// workgroup clock until named waits have been analyzed.
+  std::unique_ptr<NamedBarrierReplay> replay_;
+  void finishReplay(bool complete);
+  uint32_t checkedEpoch(WaveId accessor, WaveId owner) const {
+    return replay_ ? replay_->acquired(accessor.value, owner.value) : acquired(accessor, owner);
+  }
 
   // The plugin checks every written range for WAR before starting WAW checks,
   // so a WAW cannot hide a WAR when only one conflict is reported per instruction.

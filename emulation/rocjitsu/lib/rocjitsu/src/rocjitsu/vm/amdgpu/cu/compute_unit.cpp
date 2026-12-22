@@ -1530,7 +1530,7 @@ void ComputeUnitCore::begin_workgroup(uint32_t dispatch_id, uint32_t wg_id, uint
   group = {};
   group.allocated_count = std::min(num_named_barriers, kMaxNamedBarriers);
   for (auto &barrier : group.workgroup) {
-    barrier.member_count = wf_count;
+    barrier = {wf_count, 0};
   }
 }
 
@@ -1541,8 +1541,8 @@ ComputeUnitCore::rdna4_checkpoint_groups() const {
     const auto it = barrier_wgs_.find(key);
     const bool multiwave = it != barrier_wgs_.end();
     result.push_back({wg_key_dispatch_id(key), static_cast<uint32_t>(key), members,
-                      static_cast<uint8_t>(multiwave ? it->second.workgroup[0].signal_count : 0),
-                      static_cast<uint8_t>(multiwave ? it->second.workgroup[1].signal_count : 0),
+                      static_cast<uint8_t>(multiwave ? it->second.workgroup[0].signal_count() : 0),
+                      static_cast<uint8_t>(multiwave ? it->second.workgroup[1].signal_count() : 0),
                       multiwave});
   }
   std::ranges::sort(result, {},
@@ -1567,13 +1567,7 @@ void ComputeUnitCore::named_barrier_init(Wavefront &wf, int32_t barrier_id, uint
     return;
   }
 
-  auto &barrier = group->second.named[static_cast<uint32_t>(barrier_id)];
-  if (member_count != 0) {
-    barrier.member_count = member_count & 0x7fu;
-  }
-  // Discarding the counted signals starts a new round.
-  barrier.signal_count = 0;
-  ++barrier.generation;
+  group->second.named[static_cast<uint32_t>(barrier_id)].initialize(member_count);
 }
 
 void ComputeUnitCore::named_barrier_join(Wavefront &wf, int32_t barrier_id) {
@@ -1621,9 +1615,6 @@ bool ComputeUnitCore::barrier_signal(Wavefront &wf, int32_t barrier_id, uint32_t
       return false;
     }
     barrier = &group->second.named[named_id];
-    if (member_count != 0) {
-      barrier->member_count = member_count & 0x7fu;
-    }
   } else {
     if (barrier_id == kWorkgroupTrapBarrierId && !is_privileged(wf)) {
       return false;
@@ -1632,14 +1623,13 @@ bool ComputeUnitCore::barrier_signal(Wavefront &wf, int32_t barrier_id, uint32_t
     barrier = &group->second.workgroup[completion_bit - kWorkgroupBarrierBit];
   }
 
-  if (barrier->member_count == 0) {
+  const bool is_first = barrier->signal_count() == 0;
+  if (!barrier->signal(named_id ? member_count : 0)) {
     return false;
   }
-  const bool is_first = barrier->signal_count == 0;
-  barrier->signal_count = std::min(barrier->signal_count + 1, 0x7fu);
   plugin_group_->onAmdgpuBarrierSignaled(
-      wf, barrier_round(completion_bit, named_id, barrier->generation));
-  if (barrier->signal_count < barrier->member_count) {
+      wf, barrier_round(completion_bit, named_id, barrier->generation()));
+  if (!barrier->reached_threshold()) {
     return is_first;
   }
 
@@ -1720,9 +1710,8 @@ void ComputeUnitCore::notify_barrier_complete(ExecutionPluginGroup &plugins,
 void ComputeUnitCore::finish_barrier_round(BarrierCounter &barrier, uint32_t dispatch_id,
                                            uint32_t wg_id, uint8_t completion_bit,
                                            uint32_t named_barrier_id) {
-  barrier.signal_count = 0;
-  const BarrierRound round = barrier_round(completion_bit, named_barrier_id, barrier.generation);
-  ++barrier.generation;
+  const BarrierRound round =
+      barrier_round(completion_bit, named_barrier_id, barrier.complete_round());
   BarrierCompletion completion =
       complete_barrier(dispatch_id, wg_id, completion_bit, round.generation, named_barrier_id);
   notify_barrier_complete(*plugin_group_, completion, round);
@@ -1762,7 +1751,7 @@ uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id)
       return 0;
     }
     const auto &barrier = group->second.workgroup[static_cast<uint32_t>(-barrier_id - 1)];
-    return pack_barrier_state(barrier.member_count, barrier.signal_count, allocation_blocks);
+    return pack_barrier_state(barrier.member_count(), barrier.signal_count(), allocation_blocks);
   }
 
   const uint32_t id = static_cast<uint32_t>(barrier_id);
@@ -1770,7 +1759,7 @@ uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id)
     return 0;
   }
   const auto &barrier = group->second.named[id];
-  return pack_barrier_state(barrier.member_count, barrier.signal_count, allocation_blocks);
+  return pack_barrier_state(barrier.member_count(), barrier.signal_count(), allocation_blocks);
 }
 
 uint32_t ComputeUnitCore::read_barrier_state(Wavefront &wf, int32_t barrier_id) {
@@ -1787,12 +1776,12 @@ uint32_t ComputeUnitCore::read_barrier_state(Wavefront &wf, int32_t barrier_id) 
   if (barrier_id > 0) {
     const auto named_id = static_cast<uint32_t>(barrier_id);
     plugin_group_->onAmdgpuBarrierStateRead(
-        wf, barrier_round(kNamedBarrierBit, named_id, group.named[named_id].generation));
+        wf, barrier_round(kNamedBarrierBit, named_id, group.named[named_id].generation()));
   } else {
     const auto completion_bit = static_cast<uint8_t>(-barrier_id);
     plugin_group_->onAmdgpuBarrierStateRead(
         wf, barrier_round(completion_bit, 0,
-                          group.workgroup[completion_bit - kWorkgroupBarrierBit].generation));
+                          group.workgroup[completion_bit - kWorkgroupBarrierBit].generation()));
   }
   return state;
 }
@@ -1853,13 +1842,11 @@ bool ComputeUnitCore::named_barrier_leave(Wavefront &wf) {
     wf.waiting_barrier_bit_ = Wavefront::kNoBarrierWait;
   }
   auto &barrier = group->second.named[id];
-  if (barrier.member_count != 0) {
-    --barrier.member_count;
-  }
-  if (barrier.signal_count >= barrier.member_count) {
+  barrier.leave();
+  if (barrier.reached_threshold()) {
     finish_barrier_round(barrier, wf.dispatch_id(), wf.wg_id(), kNamedBarrierBit, id);
   }
-  return barrier.member_count == 0;
+  return barrier.member_count() == 0;
 }
 
 void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
@@ -1872,11 +1859,9 @@ void ComputeUnitCore::release_wf(uint32_t dispatch_id, uint32_t wg_id,
   if (group != barrier_wgs_.end()) {
     const auto retire_member = [&](BarrierCounter &barrier, uint8_t completion_bit,
                                    uint32_t joined_id = 0) {
-      if (barrier.member_count == 0) {
-        return;
-      }
-      --barrier.member_count;
-      if (barrier.member_count == 0 || barrier.signal_count < barrier.member_count) {
+      barrier.leave();
+      // When the last member ends, no wave remains to notify.
+      if (barrier.member_count() == 0 || !barrier.reached_threshold()) {
         return;
       }
       finish_barrier_round(barrier, dispatch_id, wg_id, completion_bit, joined_id);
@@ -3555,7 +3540,7 @@ void ComputeUnitCore::update_waiting_wfs() {
     completion.woken = completion.members;
     auto group = barrier_wgs_.find(wg_key(did, wg));
     const uint64_t generation =
-        group == barrier_wgs_.end() ? 0 : group->second.workgroup[0].generation++;
+        group == barrier_wgs_.end() ? 0 : group->second.workgroup[0].complete_round();
     const BarrierRound round = barrier_round(kWorkgroupBarrierBit, 0, generation);
     for (auto *bwf : completion.members) {
       plugin_group_->onAmdgpuBarrierSignaled(*bwf, round);

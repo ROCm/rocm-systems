@@ -58,6 +58,16 @@ public:
   const T &operator[](size_t i) const { return data_[data_.size() < N ? i : (head_ + i) % N]; }
   size_t size() const { return data_.size(); }
 
+  /// Save just the part a deferred diagnostic will display, in execution order.
+  RingBuffer suffix(size_t first) const {
+    RingBuffer result;
+    result.data_.reserve(size() - first);
+    for (size_t i = first; i < size(); ++i) {
+      result.push((*this)[i]);
+    }
+    return result;
+  }
+
 private:
   std::vector<T> data_;
   size_t head_ = 0;
@@ -98,12 +108,15 @@ util::FailureOr<std::string> formatTrace(
 /// @brief Describe a violation: the hazard direction, the current access at
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
+/// Set `observed_order_only` for a named wait that ordered the observed
+/// accesses but may pass without the conflicting wave's release.
 /// Returns failure with a diagnostic for unavailable or retired events, unknown
 /// memory operations, or an architecture without a wait-counter model.
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &violation,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
-                                                   util::DiagnosticEmitter diagnostic = {});
+                                                   util::DiagnosticEmitter diagnostic = {},
+                                                   bool observed_order_only = false);
 
 struct RaceWavefrontState : WavefrontState {
   /// The wave's most recently issued instructions, oldest first. Each entry owns

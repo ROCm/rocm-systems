@@ -183,10 +183,11 @@ updates of LDS, with returned VGPR values mentioned when applicable.
 For a pending event, the report lists the completion counters that remain unsatisfied, using
 the architectural wait names for the target. Internal GFX11 subsets are
 displayed as their covering `vmcnt`, `vscnt`, or `lgkmcnt` domains. When the
-event belongs to another wave, the report also states that the detector observed
-no synchronization between the waves for this access. This can be a false
-positive when the kernel uses a synchronization mechanism the detector does not
-observe, such as an LDS barrier phase wait; see [Limitations](#limitations).
+event belongs to another wave, the report normally says the detector observed
+no synchronization between the waves for this access. If a named wait ordered
+the observed access but replay could not prove the release was required, the
+report says so. Unmodeled synchronization can cause false positives. See
+[Limitations](#limitations).
 Completion and inter-wave synchronization are separate conditions; one wait
 instruction is not a universal fix for every reported hazard.
 
@@ -550,7 +551,7 @@ consumer, the detector recognizes ordering when:
   backpressure) before its own signal, and
 - the accessing wave issued the access after its own wait.
 
-The detector models each round of a barrier as a release/acquire channel. A
+The detector tracks each observed round as a release/acquire channel. A
 signal releases what the wave has completed, and what it has acquired from
 earlier rounds; passing the wait acquires everything released into the round
 that set the wave's completion bit. Ordering is transitive, so waves can pass
@@ -567,10 +568,9 @@ workgroup barrier; ordering between workgroups is not modeled. The simulator
 reports each counted signal, each completed round and each passed wait to
 plugins.
 
-These rules describe the detector's explicit signal/wait model. Other
-protocols, such as polling a publication flag or a necessary reduction of a
-named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
-not recognized as handoffs by this model.
+For named barriers, the plugin can revisit this ordering once it knows which
+other waves could have released the wait. See [Named barrier replay](#named-barrier-replay).
+Polling an ordinary publication flag remains outside this model.
 
 A wave can also observe signals without waiting. Bits 22:16 of the state
 returned by `s_get_barrier_state` give the number of signals the round in
@@ -612,22 +612,64 @@ count that a completion has reset acquires nothing either. Reads of a cluster
 barrier's count do not acquire, because ordering between workgroups is not
 modeled.
 
-The ordering recorded by a counted barrier depends on which signals reached
-its threshold in this execution. For example, A and B each complete a write
-to a different LDS tile and signal a named barrier with member count one. C
-has joined that barrier and waits once, then reads only A's tile. If A's
-signal completed the round C acquires, the read is ordered; if B's signal
-completed it, the detector reports a race with A. Reading both tiles exposes
-an unacquired producer in either order. Member count two orders both writes
-when each producer signals once and completes its write before signalling.
+#### Named barrier replay
 
-The detector follows the executed rounds; it does not explore other legal
-signal orders. A clean run of a protocol whose contributing signals depend
-on scheduling therefore does not establish that its other schedules are
-race-free. This limitation can arise with ordinary signal/wait instructions,
-without polling or another unmodeled synchronization mechanism.
+Suppose A, B and C joined barrier 1 with a threshold of two, then passed a
+workgroup barrier. The store and load touch the same LDS word.
 
-A completed LDS event stays in the history, and is still checked, until every
+```text
+A                     B                     C
+s_barrier_signal 1    ds_store_b32 v0, v1   s_barrier_wait 1
+                      s_wait_dscnt 0        ds_load_b32 v2, v0
+                      s_barrier_leave
+```
+
+A supplies one signal. C needs B to lower the threshold to one, so the
+completed store is ordered before the load. Now give a fourth wave D one
+signal. A and D can release C before B writes. The detector should report a
+race even if B happened to leave first and C read the intended value. The
+same reasoning applies if B signals instead of leaving.
+
+The emulator runs the kernel once. For each eligible workgroup the race
+plugin records the barrier operations each wave executes and the epochs of
+completed LDS accesses that overlap another wave's conflicting access. It
+saves the instruction snapshots for each candidate and keeps the observed
+clocks for fallback. Only a reported conflict needs trace disassembly.
+A workgroup wait still orders the preceding workgroup releases immediately.
+
+At workgroup completion the plugin holds back each possible producer in
+turn and asks how far the other waves could get along their recorded paths.
+For each named wait it finds the last signal or departure the producer had
+to reach. It replays these releases and waits in execution order, carrying
+earlier acquisitions through later releases. A candidate is ordered if the
+consumer acquired the owner's completion epoch. In-flight conflicts still
+report immediately. A wait in a loop has a distinct record on each visit.
+
+The analysis assumes the same per-wave paths and barrier operands under
+other schedules of this input. A fixed launch argument can choose the
+threshold. Using the result of an atomic increment instead can change the
+threshold with wave order. One execution cannot reveal the other path.
+A warning can also arise when the analysis admits more ways to release a
+wait than the kernel actually permits. It bounds counter interleavings
+exactly for up to four changes at a time, subject to a workgroup budget of
+4,096 counter transitions, and uses conservative bounds beyond that.
+
+Replay applies to gfx1250 groups of 2–16 waves with allocated named barriers.
+Each wave's barrier path must split into the same number of intervals ending
+in a workgroup signal and wait, consecutive among barrier operations. These
+intervals can include loops. The limits per group are 1,024 barrier actions,
+4,096 LDS completions queued for peers and 256 distinct deferred diagnostics.
+These are counts. The bytes used depend on the retained events and traces.
+
+An unsupported path, exceeded log limit, cancellation, trap, barrier state
+read, `s_barrier_signal_isfirst`, cluster barrier or LDS barrier cell arrival
+uses observed ordering for the group, including saved candidates. Observed
+rounds can miss an optional producer and can report a false race on a required
+departure. Register hazards and LDS flush checks keep their live ordering.
+
+#### Completed LDS history
+
+Under observed ordering a completed LDS event stays in the history until every
 other live wave of the workgroup has acquired it. A workgroup in which some
 wave never passes a barrier wait or reads an LDS barrier cell the event was
 released into, or whose waves synchronize only through named barriers among
@@ -635,7 +677,9 @@ subsets, therefore keeps its completed events until those waves end. Each wave's
 that release them, and a cross-wave check scans only the ones the accessing
 wave has not acquired: waves that keep exchanging LDS data through a named
 barrier do not rescan each other's ordered accesses, which remain in the
-history for the waves outside the barrier.
+history for the waves outside the barrier. During replay recording the
+detector keeps the events that only named waits would have retired, so it
+can still find conflicts hidden by the order of the observed signals.
 
 The simulator also reports RDNA4's separate signal and wait through this
 model. Targets with a single `s_barrier` instruction are handled with

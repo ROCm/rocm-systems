@@ -3000,6 +3000,110 @@ TEST_F(TensorDmaRaceTest, HaltDuringOpenRoundReleasesState) {
   EXPECT_EQ(detector().liveLdsWriteEvents(), 0u);
 }
 
+// Run the writer before the competing signaller in both iterations. This is
+// the order in which observed rounds alone miss the optional writer.
+class DelayOtherSignaller final : public ExecutionPlugin {
+public:
+  DelayOtherSignaller() : ExecutionPlugin("delay_other_signaller") {}
+  void onAmdgpuBarrierWaitPassed(const Wavefront &wf, const BarrierRound &round) override {
+    if (round.kind == BarrierKind::Workgroup && wf.wave_in_group() == 2 &&
+        round.generation % 2 == 0) {
+      other->set_sleep_cycles(75);
+    }
+  }
+  void onAmdgpuWorkgroupDispatched(uint32_t, uint32_t, uint32_t, uint32_t,
+                                   std::span<Wavefront *> waves) override {
+    for (auto *wf : waves) {
+      if (wf->wave_in_group() == 2) {
+        other = wf;
+      }
+    }
+  }
+  void onAmdgpuBarrierSignaled(const Wavefront &wf, const BarrierRound &round) override {
+    if (round.kind == BarrierKind::Named) {
+      signals.push_back(wf.wave_in_group());
+    }
+  }
+  Wavefront *other = nullptr;
+  std::vector<unsigned> signals;
+};
+
+// Three gfx1250 wave32s. All join barrier 1 in each iteration. The same wait
+// PC executes twice and the threshold can change. S5 is the iteration number.
+//
+//     wave 0                 wave 1                 wave 2
+//     init 1, threshold
+//     ------------ join 1, workgroup signal and wait ------------
+//     ds_store_b32 v0, v1    s_barrier_wait 1       s_barrier_signal 1
+//     s_wait_dscnt 0         ds_load_b32 v2, v0
+//     s_barrier_signal 1     s_wait_dscnt 0
+//     -------------- workgroup signal and wait, loop --------------
+void checkNamedLoop(unsigned first, unsigned second, bool poll, bool expectRace) {
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(4, "cdna5", 32, 128));
+  PluginSinkConfig config;
+  auto &sink = config.emplace<StringSink>();
+  f.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(config));
+  auto observer = std::make_unique<DelayOtherSignaller>();
+  auto *trace = observer.get();
+  ASSERT_TRUE(f.plugin_group_->add(std::move(observer)));
+  ASSERT_TRUE(f.plugin_group_->add(std::make_unique<RaceDetectorPlugin>()));
+  f.soc->set_plugin_group(f.plugin_group_);
+  f.plugin_group_->onInit();
+
+  // A long prefix of s_nop 0 also exercises kernels larger than 4 KiB.
+  std::vector<uint32_t> code(1024, 0xbf800000);
+  code.insert(
+      code.end(),
+      {
+          0x7e080500, 0xbefe0081,        0x7e000280, 0x7e0202aa, 0xbe850080, // lane 0, v0=0, v1=42
+          0xbf068004, 0xbfa10008,        0xbf068005, 0xbfa10003,             // wave 0 selects count
+          0xbefd00ff, (first << 16) | 1, 0xbfa00002, 0xbefd00ff, (second << 16) | 1, 0xbe80517d,
+          0xbefd0081, 0xbe80527d,        0xbe804ec1, 0xbf94ffff, // init, join, sync
+          0xbf068004, 0xbfa20004,        0xbf06a004, 0xbfa20007, 0xbe804e81,         0xbfa00009,
+          0xd8340000, 0x00000100,        0xbfc60000, 0xbe804e81, 0xbfa00004, // writer
+          0xbf940001, 0xd8d80000,        0x02000000, 0xbfc60000,             // reader
+          0xbe804ec1, 0xbf94ffff,        0xbf068005, 0xbfa10002, 0xbe850081,         0xbfa0ffdd,
+      });
+  if (poll) {
+    code.push_back(0xbe845081); // s_get_barrier_state s4, 1 forces late fallback
+  }
+  code.push_back(0xbfb00000); // s_endpgm
+  const auto kernel = f.write_kernel(0x1000, code.data(), code.size(), 15, 256);
+  using namespace amdhsa;
+  uint32_t rsrc3 = 0;
+  RJ_AMDHSA_BITS_SET(rsrc3, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT, 1);
+  f.mem->write32(kernel + offsetof(kernel_descriptor_t, compute_pgm_rsrc3), rsrc3);
+  uint32_t props = 0;
+  RJ_AMDHSA_BITS_SET(props, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+  f.mem->write16(kernel + offsetof(kernel_descriptor_t, kernel_code_properties), props);
+  test::AqlQueue queue(f.mem, f.cp());
+  queue.dispatch(kernel, 96, 96);
+  f.run_until_idle();
+  ASSERT_TRUE(f.cu()->is_idle());
+  ASSERT_EQ(trace->signals, (std::vector<unsigned>{0, 2, 0, 2}));
+  const auto text = sink.str();
+  const auto firstReport = text.find("RACE ");
+  ASSERT_EQ(firstReport != std::string::npos, expectRace) << text;
+  if (expectRace) {
+    EXPECT_NE(text.find("(RAW)"), std::string::npos) << text;
+    EXPECT_EQ(text.find("RACE ", firstReport + 1), std::string::npos) << text;
+    EXPECT_NE(text.find("The observed named wait ordered this access."), std::string::npos) << text;
+    EXPECT_NE(text.find("ds_store_b32"), std::string::npos) << text;
+    EXPECT_NE(text.find("ds_load_b32"), std::string::npos) << text;
+  }
+}
+
+TEST(NamedBarrierReplay, RepeatedWaitUsesItsOwnThresholdEvenInALongKernel) {
+  checkNamedLoop(2, 2, false, false);
+  checkNamedLoop(2, 1, false, true);
+  checkNamedLoop(1, 2, false, true);
+}
+
+TEST(NamedBarrierReplay, LateStateReadFallsBackToTheObservedWriter) {
+  checkNamedLoop(2, 1, true, false);
+}
+
 // Both waves join named barrier 1 with member count two, so its round cannot
 // complete until wave 1 signals. A count of one that wave 1 reads before its
 // own signal therefore identifies wave 0's signal. The signals and the reads

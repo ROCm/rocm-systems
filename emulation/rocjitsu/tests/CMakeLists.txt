@@ -2050,6 +2050,7 @@ add_executable(
     race_report_test.cpp
     plugin_config_resolver_test.cpp
     plugin_loader_test.cpp
+    race-detector/named_barrier_replay_test.cpp
     race-detector/race_detector_counter_capacity_tests.cpp
     race-detector/race_detector_event_registry_test.cpp
     race-detector/race_detector_lds_history_test.cpp

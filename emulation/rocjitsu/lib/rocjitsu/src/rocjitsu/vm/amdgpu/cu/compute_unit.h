@@ -14,6 +14,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/stats/compute_statistics.h"
 #include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/barrier_counter.h"
 #include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
 #include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/gws_device.h"
@@ -2798,13 +2799,6 @@ protected:
 
   std::unordered_map<uint64_t, uint32_t> active_wgs_;
 
-  struct BarrierCounter {
-    uint32_t member_count = 0;
-    uint32_t signal_count = 0;
-    /// The current round. Advances when a round completes and on
-    /// S_BARRIER_INIT, which discards the signals counted so far.
-    uint64_t generation = 0;
-  };
   struct WorkgroupBarriers {
     uint32_t allocated_count = 0;
     std::array<BarrierCounter, kMaxNamedBarriers + 1> named{};
@@ -2968,6 +2962,17 @@ inline bool InstructionComputeUnitView::setreg_vgpr_msb_fixup() const {
 inline std::pair<uint64_t, uint64_t> InstructionComputeUnitView::shared_aperture() const {
   return {raw_cu().shared_aperture_base(raw_wavefront()),
           raw_cu().shared_aperture_limit(raw_wavefront())};
+}
+
+inline std::optional<uint32_t>
+InstructionComputeUnitView::named_barrier_member_count(uint32_t id) const {
+  const auto &wave = raw_wavefront();
+  const auto &groups = raw_cu().barrier_wgs_;
+  const auto group = groups.find(wg_key(wave.dispatch_id(), wave.wg_id()));
+  if (group == groups.end() || !id || id > group->second.allocated_count) {
+    return std::nullopt;
+  }
+  return group->second.named[id].member_count();
 }
 
 inline rocjitsu::IsaFamily InstructionComputeUnitView::arch() const { return raw_cu().arch(); }

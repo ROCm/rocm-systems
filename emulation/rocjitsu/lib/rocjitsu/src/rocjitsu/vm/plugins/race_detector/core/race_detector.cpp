@@ -124,6 +124,9 @@ void RaceDetector::attachLdsRead(EventId id, IntervalSet bytes, bool barrierArri
 void RaceDetector::markEventWaveComplete(EventId eventId) { events_.markComplete(eventId); }
 
 void RaceDetector::stampReleaseEpoch(EventId eventId) {
+  if (replay_ && !replay_->completedAccess()) {
+    finishReplay(false);
+  }
   const WaveId owner = events_.waveId(eventId);
   events_.setReleaseEpoch(eventId, acquired(owner, owner));
   // The caller appends the event to its wave's history, where the other waves
@@ -271,9 +274,32 @@ void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const W
   }
 }
 
+void RaceDetector::finishReplay(bool complete) {
+  if (!replay_) {
+    return;
+  }
+  replay_->finish(complete);
+  replay_.reset();
+  // Fallback can occur inside the conflict scan. Defer retirement until the
+  // next acquire, when no history iterators or event references are live.
+  std::fill(staleCoverage_.begin(), staleCoverage_.end(), true);
+  hasStaleCoverage_ = true;
+}
+
 void RaceDetector::barrierWaitPassed(WaveId wave, BarrierRoundId round) {
+  if (replay_ && (round.barrier > 1 ||
+                  !replay_->record(wave.value, amdgpu::Operation::S_BARRIER_WAIT,
+                                   round.namedId ? static_cast<int>(round.namedId) : -1))) {
+    finishReplay(false);
+  }
   refreshStaleCoverage();
   if (BarrierRoundState *state = findRound(round); state && state->completed) {
+    if (replay_ && !round.namedId) {
+      replay_->workgroupWait(wave.value, state->clock);
+      for (int owner = 0; owner < waveCount(); ++owner) {
+        waveRaceStates[owner].retireReleasedThrough(replay_->covered(owner));
+      }
+    }
     acquire(wave, state->clock);
   }
   // The wave's completion bit is now clear. It never waits for another round
@@ -283,6 +309,7 @@ void RaceDetector::barrierWaitPassed(WaveId wave, BarrierRoundId round) {
 }
 
 void RaceDetector::barrierStateRead(WaveId wave, BarrierRoundId round) {
+  finishReplay(false);
   BarrierRoundState *state = findRound(round);
   if (!state || state->completed) {
     return;
@@ -293,6 +320,10 @@ void RaceDetector::barrierStateRead(WaveId wave, BarrierRoundId round) {
 
 void RaceDetector::waveEnded(WaveId wave) {
   assert(!ended_[wave.value]);
+  // Deferred traces still need one live wave's target decoder.
+  if (liveWaves_ == 1) {
+    finishReplay(true);
+  }
   ended_[wave.value] = true;
   endedWaves_ |= uint64_t{1} << wave.value;
   joinReleased(exitClock_, wave);
@@ -384,7 +415,9 @@ void RaceDetector::recomputeCoverage(WaveId owner) {
   }
   covered_[owner.value] = covered;
   atCoverage_[owner.value] = atCoverage;
-  waveRaceStates[owner.value].retireReleasedThrough(covered);
+  if (!replay_) {
+    waveRaceStates[owner.value].retireReleasedThrough(covered);
+  }
 }
 
 bool RaceDetector::ordered(WaveId accessor, EventId eventId) const {
@@ -425,7 +458,9 @@ bool RaceDetector::unorderedWith(EventId eventId, WaveId accessor,
            (currentMemoryOrder == MemoryOrderClass::UNORDERED ||
             events_.ldsOrder(eventId) != currentMemoryOrder);
   }
-  return !ordered(accessor, eventId) && !handedOffTo(accessor, eventId);
+  const uint32_t epoch = events_.releaseEpoch(eventId);
+  return (!epoch || checkedEpoch(accessor, events_.waveId(eventId)) < epoch) &&
+         !handedOffTo(accessor, eventId);
 }
 
 RaceDetector::BarrierCell &RaceDetector::barrierCell(uint32_t address) {
@@ -440,6 +475,7 @@ RaceDetector::BarrierCell &RaceDetector::barrierCell(uint32_t address) {
 
 void RaceDetector::barrierCellArrived(WaveId wave, uint32_t address, BarrierCellArrival kind,
                                       bool completed) {
+  finishReplay(false);
   // With no other wave there is nothing to order, and events retire when
   // they complete.
   if (waveCount() == 1) {
@@ -539,7 +575,7 @@ bool RaceDetector::anyCheckedLdsEvent(WaveId accessor, bool pendingWrites,
     if (owner.getWaveId() == accessor || !owner.barrierPendingMayOverlap(start, end)) {
       continue;
     }
-    const uint32_t acquiredEpoch = acquired(accessor, owner.getWaveId());
+    const uint32_t acquiredEpoch = checkedEpoch(accessor, owner.getWaveId());
     const std::vector<EventId> &history = owner.getBarrierPendingEvents();
     for (auto event = history.rbegin();
          event != history.rend() && events_.releaseEpoch(*event) > acquiredEpoch; ++event) {
