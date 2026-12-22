@@ -4,6 +4,13 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 
 ***All information listed below is for reference and subject to change.***
 
+## rocm_smi_lib for ROCm 10.4.0
+
+### Resolved issues
+
+- **Fixed `rocm-smi --showevents` showing no events when event types are given**.
+  - For example, `rocm-smi --showevents QUEUE_EVICTION` printed no events. `rocm-smi --showevents` with no types was not affected.
+
 ## rocm_smi_lib for ROCm 10.3.0
 
 ### Added

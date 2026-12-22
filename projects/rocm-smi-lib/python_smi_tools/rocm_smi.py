@@ -3422,17 +3422,17 @@ def showEvents(deviceList, eventTypes):
             printErrLog(None, "Ignoring unrecognized event type %s" % (event.replace(",", "")))
     if len(eventTypeList) == 0:
         eventTypeList = notification_type_names
-        print2DArray([["DEVICE\t", "TIME\t", "TYPE\t", "DESCRIPTION"]])
-        # Create a separate thread for each GPU
-        for device in deviceList:
-            try:
-                thread = threading.Thread(target=printEventList, args=(device, 1000, eventTypeList))
-                thread_list.append(thread)
-                thread.start()
-                time.sleep(0.25)
-            except Exception as e:
-                printErrLog(device, "Unable to start new thread. %s" % (e))
-                return
+    print2DArray([["DEVICE\t", "TIME\t", "TYPE\t", "DESCRIPTION"]])
+    # Create a separate thread for each GPU
+    for device in deviceList:
+        try:
+            thread = threading.Thread(target=printEventList, args=(device, 1000, eventTypeList))
+            thread_list.append(thread)
+            thread.start()
+            time.sleep(0.25)
+        except Exception as e:
+            printErrLog(device, "Unable to start new thread. %s" % (e))
+            return
     while 1:  # Exit condition from user keyboard input of 'q' or 'ctrl + c' and then 'Enter'
         user_input = input()
         # Catch user input for q or Ctrl + c
