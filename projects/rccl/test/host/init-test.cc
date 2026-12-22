@@ -10987,19 +10987,73 @@ TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrdering_Synchron
   EXPECT_EQ(0u, h.inter.parent());
 }
 
-TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrderingOrHostHierChildren_NeverSynchronizesTheDevice) {
+// With RCCL_ADDON_DONE_EVENT_ORDERING=0 no doneEvent is recorded for the comm's own launches either, so the device is
+// synchronized with the abort flags still raised: a collective on the user's stream is not covered by deviceStream, and
+// the flags must not be lowered before its kernel has left (ROCM-36660).
+TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrdering_SynchronizesTheDeviceBeforeLoweringTheFlags) {
   Teardown_LifecycleComm c(/*cudaDev=*/3, /*rank=*/1);
   ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) -> int64_t {
     if (env && std::strcmp(env, "RCCL_ADDON_DONE_EVENT_ORDERING") == 0) return 0;
     return deft;
   });
-  ScopedHook deviceSync(g_hipDeviceSynchronize, []() { return hipSuccess; });
+  int deviceAtSync = -1;
+  uint32_t flagAtSync = 0xFFFFFFFFu;
+  ScopedHook deviceSync(g_hipDeviceSynchronize, [&]() {
+    deviceAtSync = g_currentDevice;
+    flagAtSync = c.abortFlag();
+    return hipSuccess;
+  });
   ncclComm_t out = nullptr;
   int exclude[1] = {0};
 
   (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
-  EXPECT_EQ(0, deviceSync.calls);
+  EXPECT_EQ(1, deviceSync.calls);
+  EXPECT_EQ(3, deviceAtSync);
+  EXPECT_EQ(1u, flagAtSync);
   EXPECT_EQ(0u, c.abortFlag());
+}
+
+// With doneEvent ordering (the default) the comm's last launch on the user's stream ends with a doneEvent record. The
+// abort flags stay raised until it completes: lowering them first leaves the aborted kernel spinning on a peer that
+// never comes, and the child init then blocks behind it (ROCM-36660).
+TEST_F(InitMicrotest, CommShrink_AbortRequested_WaitsForDoneEventBeforeLoweringTheAbortFlags) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  const hipEvent_t done = reinterpret_cast<hipEvent_t>(0x4030);
+  c.get()->doneEvent = done;
+  hipEvent_t waited = nullptr;
+  uint32_t flagAtSync = 0xFFFFFFFFu;
+  uint32_t flagDevAtSync = 0xFFFFFFFFu;
+  ScopedHook eventSync(g_hipEventSynchronize, [&](hipEvent_t ev) {
+    waited = ev;
+    flagAtSync = c.abortFlag();
+    flagDevAtSync = c.abortFlagDev();
+    return hipSuccess;
+  });
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_EQ(1, eventSync.calls);
+  EXPECT_EQ(done, waited);
+  EXPECT_EQ(1u, flagAtSync);
+  EXPECT_EQ(1u, flagDevAtSync);
+  EXPECT_EQ(0u, c.abortFlag());
+  EXPECT_EQ(0u, c.abortFlagDev());
+}
+
+TEST_F(InitMicrotest, CommShrink_AbortRequestedAndDoneEventWaitFails_LeavesTheAbortFlagsRaised) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  c.get()->doneEvent = reinterpret_cast<hipEvent_t>(0x4031);
+  ScopedHook eventSync(g_hipEventSynchronize, [](hipEvent_t) { return hipErrorLaunchFailure; });
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  EXPECT_EQ(ncclUnhandledCudaError, ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/1, &out,
+                                                        /*config=*/nullptr, NCCL_SHRINK_ABORT));
+  EXPECT_EQ(1, eventSync.calls);
+  EXPECT_EQ(1u, c.abortFlag());
+  EXPECT_EQ(1u, c.abortFlagDev());
+  EXPECT_EQ(nullptr, out);
 }
 
 TEST_F(InitMicrotest, CommShrink_RevokedHeldGraph_KeepsDeviceAbortFlag) {

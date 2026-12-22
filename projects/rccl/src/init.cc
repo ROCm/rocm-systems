@@ -5351,12 +5351,19 @@ static ncclResult_t syncAbortedUserStreamWork(ncclComm_t comm) {
   ncclResult_t ret = ncclSuccess;
   if (rcclParamAddonDoneEventOrdering() == 0) {
     // doneEvent is not recorded for these launches, so only a device-wide sync covers them (as in commDestroySync).
-    int savedDev = -1;
-    if (cudaGetDevice(&savedDev) != cudaSuccess || cudaSetDevice(comm->cudaDev) != cudaSuccess ||
-        cudaDeviceSynchronize() != cudaSuccess) {
-      ret = ncclUnhandledCudaError;
+    // syncHostHierChildren has already done that when the comm has host-hierarchical children.
+    ncclComm_t hierChildren[2];
+    rcclHostHierLock(comm);
+    const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+    rcclHostHierUnlock(comm);
+    if (nHierChildren == 0) {
+      int savedDev = -1;
+      if (cudaGetDevice(&savedDev) != cudaSuccess || cudaSetDevice(comm->cudaDev) != cudaSuccess ||
+          cudaDeviceSynchronize() != cudaSuccess) {
+        ret = ncclUnhandledCudaError;
+      }
+      if (savedDev >= 0 && savedDev != comm->cudaDev) (void)cudaSetDevice(savedDev);
     }
-    if (savedDev >= 0 && savedDev != comm->cudaDev) (void)cudaSetDevice(savedDev);
   } else if (comm->doneEvent != nullptr && cudaEventSynchronize(comm->doneEvent) != cudaSuccess) {
     ret = ncclUnhandledCudaError;
   }

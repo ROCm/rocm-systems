@@ -566,6 +566,8 @@ TEST_F(RevokeMPITest, IncompleteCollective_ShrinkAbort_Collective)
     std::vector<int> excludeList;
     bool             isExcluded;
     computeSymmetricExclude(rank, world_size, excludeList, isExcluded);
+    if(static_cast<int>(excludeList.size()) == world_size)
+        GTEST_SKIP() << "every rank is the last one on its node (one rank per node): no rank would survive the shrink";
 
     constexpr size_t kCount = 4096;
     float* send_buf = nullptr;
