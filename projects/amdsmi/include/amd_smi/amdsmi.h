@@ -8083,8 +8083,9 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *  @details On @platform{gpu_bm_linux}, @p config also reports a pending memory partition
  *  mode change (@p pending_mp_mode) and the action required to apply it (@p pending_action:
  *  none, driver reload, or system reboot), once the installed amdgpu driver reports one. A
- *  genuine failure reading that pending state (distinct from the driver simply not
- *  supporting it) now surfaces as a non-success return instead of being silently absorbed.
+ *  failure reading that pending state (including the driver simply not supporting it) is
+ *  logged and leaves @p pending_mp_mode / @p pending_action at their "nothing pending"
+ *  defaults rather than failing this call.
  *
  *  @param[in] processor_handle a processor handle
  *
