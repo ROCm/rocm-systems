@@ -48,7 +48,7 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Analyze warns when a workload comes from a different ROCm Compute Profiler version. Analyzing such a workload is not supported.
 
-* Analyze's Pass marker mismatch error now suggests workarounds and describes the mismatch clearly.
+* When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
 
 ### Removed
 

@@ -102,8 +102,60 @@ def test_stitch_matching_keeps_raw_wire_identity(
         for function in (first_wire, second_wire)
     ]
 
-    with pytest.raises(PassMarkerMismatchError, match="missing from passes"):
+    with pytest.raises(PassMarkerMismatchError):
         collapse_matching_markers_across_passes(passes)
+
+
+@pytest.mark.parametrize(
+    ("marker_counts", "first_pass_launched_extra"),
+    [((2, 1, 1), True), ((1, 2, 2), False)],
+)
+def test_marker_count_mismatch_flags_extra_markers_in_the_first_pass(
+    linear_marker_row, marker_counts, first_pass_launched_extra
+):
+    passes = [
+        grouped_pass(
+            [
+                linear_marker_row(index, index * 100, index * 100 + 90)
+                for index in range(marker_count)
+            ],
+            [],
+        )
+        for marker_count in marker_counts
+    ]
+
+    with pytest.raises(PassMarkerMismatchError) as raised:
+        collapse_matching_markers_across_passes(passes)
+
+    assert raised.value.first_pass_launched_extra is first_pass_launched_extra
+
+
+@pytest.mark.parametrize(
+    ("kernel_names_per_pass", "first_pass_launched_extra"),
+    [
+        ((["kernel_a", "candidate"], ["kernel_a"], ["kernel_a"]), True),
+        ((["kernel_a", "candidate"], ["kernel_a"]), False),
+        ((["kernel_a", "kernel_c"], ["kernel_b"], ["kernel_b"]), False),
+    ],
+)
+def test_kernel_name_mismatch_flags_extra_kernels_in_the_first_pass(
+    linear_marker_row, counter_row, kernel_names_per_pass, first_pass_launched_extra
+):
+    passes = [
+        grouped_pass(
+            [linear_marker_row(1, 0, 100)],
+            [
+                counter_row(1, name, index * 10, index * 10 + 5, dispatch_id=index)
+                for index, name in enumerate(names)
+            ],
+        )
+        for names in kernel_names_per_pass
+    ]
+
+    with pytest.raises(PassMarkerMismatchError) as raised:
+        collapse_matching_markers_across_passes(passes)
+
+    assert raised.value.first_pass_launched_extra is first_pass_launched_extra
 
 
 def test_collapse_matches_kernel_name_sets_without_reordering_first_pass(

@@ -221,42 +221,19 @@ def _collapse_multiple_marker_passes(
     """Validate corresponding calls across passes and retain first-pass rows."""
     pass_counts = [len(frame) for frame in pass_frames]
     if len(set(pass_counts)) != 1:
-        raise PassMarkerMismatchError(
-            stitch_key="",
-            function_ordinal=None,
-            disagreeing_values=(
-                f"per-pass marker counts {pass_counts}\n"
-                "ML API trace analysis needs the same markers on every "
-                "application replay.\n"
-                "Profile again with --iteration-multiplexing so counters "
-                "are collected in one run."
-            ),
-        )
+        raise PassMarkerMismatchError(_only_first_pass_has_extra(pass_counts))
     expected_passes = set(range(len(pass_frames)))
     records: List[Dict[str, Any]] = []
     grouped = concatenated.groupby(
         ["stitch_key", "function_ordinal"], sort=False, dropna=False
     )
-    for (stitch_key, ordinal), group in grouped:
+    for _, group in grouped:
         present_passes = set(group["_pass_id"].tolist())
-        missing_passes = sorted(expected_passes - present_passes)
-        if missing_passes:
-            raise PassMarkerMismatchError(
-                stitch_key=str(stitch_key),
-                function_ordinal=int(ordinal),
-                disagreeing_values=(
-                    f"This marker is missing from passes {missing_passes}.\n"
-                    "ML API trace analysis needs the same markers on every "
-                    "application replay.\n"
-                    "Profile again with --iteration-multiplexing so counters "
-                    "are collected in one run."
-                ),
-            )
+        if present_passes != expected_passes:
+            raise PassMarkerMismatchError(first_pass_launched_extra=False)
         present_ids = sorted(present_passes)
         if len(present_ids) > 1:
-            _check_kernel_names_match_across_passes(
-                group, stitch_key, ordinal, present_ids
-            )
+            _check_kernel_names_match_across_passes(group, present_ids)
         first_pass_rows = group[group["_pass_id"] == 0]
         selected_row = (
             first_pass_rows.iloc[0] if not first_pass_rows.empty else group.iloc[0]
@@ -273,8 +250,6 @@ def _collapse_multiple_marker_passes(
 
 def _check_kernel_names_match_across_passes(
     group: pd.DataFrame,
-    stitch_key: object,
-    ordinal: object,
     present_ids: List[object],
 ) -> None:
     """Raise when corresponding marker calls launch different kernel-name sets."""
@@ -285,38 +260,21 @@ def _check_kernel_names_match_across_passes(
         for pass_id in present_ids
     ]
     if len(set(kernel_name_sets)) != 1:
-        disagreeing_values = f"Kernel_Names {list(kernel_name_sets)}"
-        first_pass_cold_cache = (
-            len(kernel_name_sets) >= 3
-            and len(set(kernel_name_sets[1:])) == 1
-            and len(kernel_name_sets[0]) > len(kernel_name_sets[1])
-        )
-        if first_pass_cold_cache:
-            first_kernel_count = len(kernel_name_sets[0])
-            later_kernel_count = len(kernel_name_sets[1])
-            first_word = "kernel" if first_kernel_count == 1 else "kernels"
-            later_word = "kernel" if later_kernel_count == 1 else "kernels"
-            disagreeing_values += (
-                f"\nThe first pass has {first_kernel_count} {first_word}.\n"
-                f"The other {len(kernel_name_sets) - 1} passes each have "
-                f"{later_kernel_count} {later_word}.\n"
-                "That pattern can come from a cold compilation cache.\n"
-                "To use multi-pass profiling, run the workload once before "
-                "you profile it.\n"
-                "You can also profile with --iteration-multiplexing."
-            )
-        else:
-            disagreeing_values += (
-                "\nML API trace analysis needs the same kernels on every "
-                "application replay.\n"
-                "Profile again with --iteration-multiplexing so counters "
-                "are collected in one run."
-            )
-        raise PassMarkerMismatchError(
-            stitch_key=str(stitch_key),
-            function_ordinal=int(ordinal),
-            disagreeing_values=disagreeing_values,
-        )
+        raise PassMarkerMismatchError(_only_first_pass_has_extra(kernel_name_sets))
+
+
+def _only_first_pass_has_extra(per_pass_values: List[Any]) -> bool:
+    """Tell whether the first pass has more than the later passes, which all agree.
+
+    More is a larger marker count or a proper superset of kernel names. Telling
+    the odd pass apart needs at least two later passes.
+    """
+    first_pass_value, *later_pass_values = per_pass_values
+    return (
+        len(later_pass_values) >= 2
+        and len(set(later_pass_values)) == 1
+        and later_pass_values[0] < first_pass_value
+    )
 
 
 def _kernel_names_as_set(names: object) -> FrozenSet[str]:

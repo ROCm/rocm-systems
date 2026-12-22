@@ -167,7 +167,7 @@ def test_unmatched_warning_precedes_pass_matching_fatal(
         "analysis",
         "1 unmatched dispatches; Kernel_Names: orphan",
     )
-    assert "per-pass marker counts [1, 2]" in events[1][1]
+    assert "these runs differ" in events[1][1]
 
 
 def test_attachment_warning_precedes_validation_fatal(
@@ -581,8 +581,7 @@ def test_process_pass_null_kernel_name_mismatch_exits(
     with pytest.raises(SystemExit) as excinfo:
         process_ml_api_trace_output(workload, str(workload_dir))
     assert excinfo.value.code == 1
-    assert "Pass marker mismatch" in messages[0]
-    assert "Kernel_Names" in messages[0]
+    assert "these runs differ" in messages[0]
 
 
 def test_process_pass_marker_count_mismatch_exits(
@@ -614,7 +613,7 @@ def test_process_pass_marker_count_mismatch_exits(
     with pytest.raises(SystemExit) as excinfo:
         process_ml_api_trace_output(workload, str(workload_dir))
     assert excinfo.value.code == 1
-    assert "per-pass marker counts" in messages[0]
+    assert "these runs differ" in messages[0]
 
 
 @pytest.mark.parametrize(
