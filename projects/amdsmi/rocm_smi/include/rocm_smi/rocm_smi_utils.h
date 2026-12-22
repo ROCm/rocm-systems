@@ -127,6 +127,13 @@ rsmi_status_t getBDFString(uint64_t bdf_id, std::string& bfd_str);
 rsmi_status_t getBDFWithDomain(uint64_t bdf_id, std::string& bfd_str);
 void logHexDump(const char* desc, const void* addr, const size_t len, size_t perLine);
 bool isSystemBigEndian();
+// amdgpu's ras/features value also carries the socket ID: in bits 31:29 of a 32-bit mask, or, in
+// the 64-bit layout, above its 56 block bits together with an enable flag.
+constexpr uint64_t RasFeatureBlockBits(uint64_t features) {
+  constexpr uint64_t kWideBlockBits = (1ULL << 56) - 1;
+  constexpr uint64_t kSocketIdBits = 0x7ULL << 29;
+  return features > UINT32_MAX ? features & kWideBlockBits : features & ~kSocketIdBits;
+}
 std::string getBuildType();
 std::string getMyLibPath();
 std::string getFileCreationDate(std::string path);

@@ -541,7 +541,7 @@ amdsmi_status_t smi_amdgpu_get_enabled_blocks(amd::smi::AMDSmiGPUDevice* device,
     return AMDSMI_STATUS_API_FAILED;
   }
 
-  *enabled_blocks = parsed;
+  *enabled_blocks = amd::smi::RasFeatureBlockBits(parsed);
   return AMDSMI_STATUS_SUCCESS;
 }
 

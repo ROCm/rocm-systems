@@ -14,6 +14,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **Fixed RAS block status showing NBIF, NBIO or OXRP as enabled on multi-GPU systems**.  
+  - The driver's RAS feature mask also holds the GPU's socket ID, which was read as those blocks. `amd-smi static --ras`, `amdsmi_get_gpu_ras_block_features_enabled()`, `amdsmi_get_gpu_ecc_status()` and `amdsmi_get_gpu_ecc_enabled()` now ignore it.
+
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 

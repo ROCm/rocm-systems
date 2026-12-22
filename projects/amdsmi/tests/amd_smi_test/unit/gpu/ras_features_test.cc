@@ -44,6 +44,16 @@ namespace test_hooks = amd::smi::test_hooks;
 constexpr char kValidFeatureMaskLine[] = "feature mask: 0x1abf877\n";
 constexpr char kZeroFeatureMaskLine[] = "feature mask: 0x0\n";
 constexpr char kAllOnesFeatureMaskLine[] = "feature mask: 0xffffffffffffffff\n";
+// SDMA | GFX | MMHUB with socket ID 7 packed into bits 31:29, as amdgpu does on multi-GPU systems.
+constexpr char kSocketIdFeatureMaskLine[] = "feature mask: 0xe000000e\n";
+constexpr uint64_t kSocketIdMaskBlocks =
+    AMDSMI_GPU_BLOCK_SDMA | AMDSMI_GPU_BLOCK_GFX | AMDSMI_GPU_BLOCK_MMHUB;
+// 64-bit layout: enable flag (bit 63), socket ID 3 (bits 62:60), then UCIE_PCS, OXRP, NBIO, NBIF
+// and UMC as real blocks.
+constexpr char kWideFeatureMaskLine[] = "feature mask: 0xb0000040e0000001\n";
+constexpr uint64_t kWideMaskBlocks = AMDSMI_GPU_BLOCK_UCIE_PCS | AMDSMI_GPU_BLOCK_OXRP |
+                                     AMDSMI_GPU_BLOCK_NBIO | AMDSMI_GPU_BLOCK_NBIF |
+                                     AMDSMI_GPU_BLOCK_UMC;
 
 // The call and its verbose printing, for a device stack the caller already built. Use it where
 // building the stack inside the call would not work, such as in RunAsUnprivilegedUser().
@@ -93,6 +103,38 @@ amdsmi_status_t CallFeaturesEnabled(const FakeSysfsTree& tree, const std::string
                      "card=" + card + ", block=" + GetBlockNameStr(block), verbose);
   amdsmi_status_t ret =
       amdsmi_get_gpu_ras_block_features_enabled(registration.handle(), block, state);
+  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
+  return ret;
+}
+
+// Same synthetic device stack, calling amdsmi_get_gpu_ecc_enabled().
+amdsmi_status_t CallEccEnabled(const FakeSysfsTree& tree, const std::string& card,
+                               uint64_t* enabled_blocks, amdsmi_status_t expected) {
+  ScopedRocmSmiDevice rocm_device(tree.root() + "/" + card);
+  AMDSmiDrm drm;
+  AMDSmiGPUDevice gpu_device(rocm_device.index(), card, amdsmi_bdf_t{}, drm);
+  ScopedProcessorRegistration registration(&gpu_device);
+
+  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
+  DISPLAY_AMDSMI_API("amdsmi_get_gpu_ecc_enabled", "card=" + card, verbose);
+  amdsmi_status_t ret = amdsmi_get_gpu_ecc_enabled(registration.handle(), enabled_blocks);
+  DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
+  return ret;
+}
+
+// Same synthetic device stack, calling amdsmi_get_gpu_ecc_status() for a single block.
+amdsmi_status_t CallEccStatus(const FakeSysfsTree& tree, const std::string& card,
+                              amdsmi_gpu_block_t block, amdsmi_ras_err_state_t* state,
+                              amdsmi_status_t expected) {
+  ScopedRocmSmiDevice rocm_device(tree.root() + "/" + card);
+  AMDSmiDrm drm;
+  AMDSmiGPUDevice gpu_device(rocm_device.index(), card, amdsmi_bdf_t{}, drm);
+  ScopedProcessorRegistration registration(&gpu_device);
+
+  const bool verbose = GetTestVerbosity() >= TestBase::VERBOSE_STANDARD;
+  DISPLAY_AMDSMI_API("amdsmi_get_gpu_ecc_status",
+                     "card=" + card + ", block=" + GetBlockNameStr(block), verbose);
+  amdsmi_status_t ret = amdsmi_get_gpu_ecc_status(registration.handle(), block, state);
   DISPLAY_AMDSMI_STATUS(verbose, __FILE__, __LINE__, ret, expected);
   return ret;
 }
@@ -277,6 +319,96 @@ TEST(GpuUnit, RAS_FEATURES__BlockFeaturesValidMaskReportsPerBlockState) {
       CallFeaturesEnabled(tree, "card0", AMDSMI_GPU_BLOCK_MMHUB, &state, AMDSMI_STATUS_SUCCESS),
       AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_DISABLED);
+}
+
+// The socket ID shares bit positions with NBIF, NBIO and OXRP; it must not read as those blocks.
+TEST(GpuUnit, RAS_FEATURES__BlockFeaturesSocketIdBitsAreNotBlocks) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kSocketIdFeatureMaskLine);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  for (amdsmi_gpu_block_t block :
+       {AMDSMI_GPU_BLOCK_NBIF, AMDSMI_GPU_BLOCK_NBIO, AMDSMI_GPU_BLOCK_OXRP}) {
+    amdsmi_ras_err_state_t state = AMDSMI_RAS_ERR_STATE_INVALID;
+    EXPECT_EQ(CallFeaturesEnabled(tree, "card0", block, &state, AMDSMI_STATUS_SUCCESS),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_DISABLED) << GetBlockNameStr(block);
+  }
+  amdsmi_ras_err_state_t state = AMDSMI_RAS_ERR_STATE_INVALID;
+  EXPECT_EQ(CallFeaturesEnabled(tree, "card0", AMDSMI_GPU_BLOCK_GFX, &state, AMDSMI_STATUS_SUCCESS),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_ENABLED);
+}
+
+// In the 64-bit layout bits 31:29 are real blocks and must stay ENABLED.
+TEST(GpuUnit, RAS_FEATURES__BlockFeaturesWideMaskKeepsBlocksAboveBit28) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kWideFeatureMaskLine);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  for (amdsmi_gpu_block_t block :
+       {AMDSMI_GPU_BLOCK_UMC, AMDSMI_GPU_BLOCK_NBIF, AMDSMI_GPU_BLOCK_NBIO, AMDSMI_GPU_BLOCK_OXRP,
+        AMDSMI_GPU_BLOCK_UCIE_PCS}) {
+    amdsmi_ras_err_state_t state = AMDSMI_RAS_ERR_STATE_INVALID;
+    EXPECT_EQ(CallFeaturesEnabled(tree, "card0", block, &state, AMDSMI_STATUS_SUCCESS),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_ENABLED) << GetBlockNameStr(block);
+  }
+  amdsmi_ras_err_state_t state = AMDSMI_RAS_ERR_STATE_INVALID;
+  EXPECT_EQ(
+      CallFeaturesEnabled(tree, "card0", AMDSMI_GPU_BLOCK_SDMA, &state, AMDSMI_STATUS_SUCCESS),
+      AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_DISABLED);
+}
+
+TEST(GpuUnit, RAS_FEATURES__EccEnabledDropsSocketIdBits) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kSocketIdFeatureMaskLine);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  uint64_t enabled_blocks = UINT64_MAX;
+  EXPECT_EQ(CallEccEnabled(tree, "card0", &enabled_blocks, AMDSMI_STATUS_SUCCESS),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(enabled_blocks, kSocketIdMaskBlocks);
+}
+
+TEST(GpuUnit, RAS_FEATURES__EccEnabledWideMaskReturnsBlockBitsOnly) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kWideFeatureMaskLine);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  uint64_t enabled_blocks = UINT64_MAX;
+  EXPECT_EQ(CallEccEnabled(tree, "card0", &enabled_blocks, AMDSMI_STATUS_SUCCESS),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(enabled_blocks, kWideMaskBlocks);
+}
+
+TEST(GpuUnit, RAS_FEATURES__EccStatusSocketIdBitsAreNotBlocks) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kSocketIdFeatureMaskLine);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  for (amdsmi_gpu_block_t block :
+       {AMDSMI_GPU_BLOCK_NBIF, AMDSMI_GPU_BLOCK_NBIO, AMDSMI_GPU_BLOCK_OXRP}) {
+    amdsmi_ras_err_state_t state = AMDSMI_RAS_ERR_STATE_INVALID;
+    EXPECT_EQ(CallEccStatus(tree, "card0", block, &state, AMDSMI_STATUS_SUCCESS),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_DISABLED) << GetBlockNameStr(block);
+  }
+  amdsmi_ras_err_state_t state = AMDSMI_RAS_ERR_STATE_INVALID;
+  EXPECT_EQ(CallEccStatus(tree, "card0", AMDSMI_GPU_BLOCK_GFX, &state, AMDSMI_STATUS_SUCCESS),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_ENABLED);
 }
 
 // A garbled mask now fails instead of silently reporting every block DISABLED.
