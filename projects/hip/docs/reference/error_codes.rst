@@ -962,7 +962,7 @@ Resource Mapping Errors
     * Attempting to map special memory types that don't support mapping
     * Memory pressure affecting the operating system's ability to establish mappings
 
-    This error typically occurs with functions like :cpp:func:`hipHostRegister()`, :cpp:func:`hipGLMapBufferObject()`,
+    This error typically occurs with functions like :cpp:func:`hipHostRegister()`, :cpp:func:`hipGraphicsMapResources()`,
     or similar functions that attempt to make device memory accessible to the host through memory
     mapping mechanisms.
 

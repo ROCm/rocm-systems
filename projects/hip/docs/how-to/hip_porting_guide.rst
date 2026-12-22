@@ -224,7 +224,7 @@ summarizes the formats used:
      - ``hipModuleLoad``, ``hipModuleLoadData``
      - ``.hsaco``
    * - Fat binary
-     - ``hipModuleLoadFatBin``
+     - ``hipModuleLoadFatBinary``
      - ``.hip_fatbin``
 
 ``hipcc`` uses HIP-Clang to compile host code. The compiler can
