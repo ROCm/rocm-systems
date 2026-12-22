@@ -10,9 +10,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/register_allocation.h"
@@ -444,6 +444,8 @@ public:
   /// @brief Read nanoseconds from the selected realtime clock.
   uint64_t realtime_timestamp() const;
   uint64_t shader_cycles() const;
+  /// S_GET_SHADER_CYCLES_U64 uses simulation ticks when no issue clock is bound.
+  uint64_t shader_cycles_or_global_time() const;
   /// Read the fixed-frequency SMEM clock in units of 1 / frequency_mhz microseconds.
   uint64_t realtime_clock() const;
   /// @brief Bind wave errors to the PM4 submission that launched this wave.
@@ -836,17 +838,15 @@ public:
   /// Thresholds installed by the current wait instruction.
   const WaitTarget &wait_target() const { return wait_target_; }
 
-  /// @brief Words the encoding of one issued instruction can have: the CU's
-  /// fetch window and the one further word an RDNA1/2 MIMG can need.
-  static constexpr size_t kMaxIssuedEncodingWords =
-      InstructionCache::kFetchBytes / sizeof(uint32_t) + 1;
+  /// @brief Maximum encoding length of an issued instruction in words.
+  /// The issue record and snapshot both cover the CU fetch window
+  /// and the optional extra word of an RDNA1/2 MIMG instruction.
+  static constexpr size_t kMaxIssuedEncodingWords = InstructionSnapshot::kMaxWords;
 
-  /// @brief Start the record of what this wave's next instruction charges
-  /// and executes; see ComputeUnitCore::issue_charges() and
+  /// @brief Start a record for ComputeUnitCore::issue_charges() and
   /// ComputeUnitCore::issued_instruction().
-  /// @details run_issue_cycle() starts a record for each wave it selects and
-  /// ends it after the cycle. Functional execution starts none, so it copies
-  /// nothing into the record.
+  /// @details run_issue_cycle() records each selected wave here when the
+  /// driver supplies no storage. Functional execution records nothing.
   void begin_issue_record() {
     recording_issue_ = true;
     issue_charge_count_ = 0;
@@ -989,6 +989,9 @@ public:
   /// @retval false Slot is active (running, waiting, or at a barrier).
   bool is_halted() const { return state_ == WfState::HALTED; }
 
+  /// Whether the CU may issue this wave once any wait it is in clears.
+  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
+
   /// @brief Warn about qualified ISA undefined behavior on the issuing thread.
   void report_undefined_behavior(std::string_view reason) const;
 
@@ -1079,9 +1082,8 @@ public:
     }
   }
 
-  void delay_nop_issue(uint32_t extra_cycles) {
-    nop_ready_cycle_ = shader_cycles() + extra_cycles + 1;
-  }
+  /// Delay issue against the CU's local step count.
+  void delay_nop_issue(uint32_t extra_cycles);
 
   void begin_instruction_clause(uint32_t control) {
     clause_remaining_ = (control & 63u) + 1;
@@ -1656,8 +1658,6 @@ protected:
   Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size, uint32_t max_wf_size,
             uint32_t max_sgprs, uint32_t max_vgprs, bool mode_has_gpr_idx_en);
 
-  /// Whether the CU may issue this wave once any wait it is in clears.
-  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
   void update_state_counts(WfState previous);
   void update_activity_counts(bool was_active, bool was_runnable);
   bool activity_tracked_ = false;

@@ -21,5 +21,5 @@ void mfma_gfx942_exact(MfmaGfx942Format format, int m, int k, int batches, bool 
 // no-Inf/NaN clamping, supporting whole-VGPR aliases.
 void smfmac_gfx942_exact(MfmaGfx942Format format, int m, uint64_t controls, bool no_inf_nan,
                          uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                         const uint32_t *const *index);
+                         const uint32_t *index);
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

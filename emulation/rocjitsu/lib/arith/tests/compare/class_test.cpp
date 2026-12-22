@@ -111,7 +111,7 @@ template <typename Mask, typename Function> void check_sdwa_class(Function funct
     Mask mask{};
     ASSERT_EQ(function(policy, exec,
                        byte2_word1 | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A,
-                       &mask, &a, &b),
+                       &mask, a, b),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(mask, exec);
     // Sign extending byte 0x80 yields a quiet NaN in both FP16 and FP32.
@@ -120,7 +120,7 @@ template <typename Mask, typename Function> void check_sdwa_class(Function funct
                        byte2_word1 | RJ_INTERNAL_ARITH_CMP_SDWA_SEXT_A |
                            RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B |
                            RJ_INTERNAL_ARITH_ALU_NEG_A,
-                       reinterpret_cast<Mask *>(left), &a, &b),
+                       reinterpret_cast<Mask *>(left), a, b),
               RJ_INTERNAL_ARITH_SUCCESS);
     Mask aliased;
     __builtin_memcpy(&aliased, left, sizeof aliased);
@@ -140,7 +140,7 @@ template <typename Mask, typename Function> void check_sdwa_class(Function funct
     }
     EXPECT_EQ(function(policy, Mask{}, 0, nullptr, nullptr, nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
-    EXPECT_EQ(function(policy, exec, 0, &mask, nullptr, &b), RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(function(policy, exec, 0, &mask, nullptr, b), RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     left[0] = bits == 16 ? 0xbc003c00 : 0xbf800000;
     right[0] = bits == 16 ? (RJ_INTERNAL_ARITH_CLASS_NEG_NORMAL << 16)
                           : RJ_INTERNAL_ARITH_CLASS_NEG_NORMAL;
@@ -148,7 +148,7 @@ template <typename Mask, typename Function> void check_sdwa_class(Function funct
     EXPECT_EQ(function(policy, Mask{1},
                        (sel << RJ_INTERNAL_ARITH_CMP_SDWA_SEL_A_SHIFT) |
                            (sel << RJ_INTERNAL_ARITH_CMP_SDWA_SEL_B_SHIFT),
-                       &mask, &a, &b),
+                       &mask, a, b),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(mask, Mask{1});
   }

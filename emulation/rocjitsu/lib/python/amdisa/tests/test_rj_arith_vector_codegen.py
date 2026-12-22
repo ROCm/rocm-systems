@@ -124,9 +124,9 @@ def test_single_vgpr_integer_bindings_match_public_signatures(name, count, kind)
         parameters = declaration[1].split(',')
         assert len(parameters) == count + 4
         assert parameters[1].strip().startswith(mask + ' ')
-        assert 'uint32_t *const *' in parameters[3]
+        assert parameters[3].strip() == 'uint32_t *d'
         for source in parameters[4:]:
-            assert 'const uint32_t *const *' in source
+            assert re.fullmatch(r'const uint32_t \*\w+', source.strip())
     sources = [f'src{i}' for i in range(count)]
     architectures = (
         ('cdna5',)
@@ -916,7 +916,7 @@ def test_integer_sdwa_destination_placement(arch):
             )
 
 
-@pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'cdna3', 'cdna4', 'cdna5'])
 def test_unsigned_halfword_multiply_uses_architectural_clamp_policy(arch):
     from amdisa.codegen.execute.rj_arith_vector import gen_integer16, gen_packed_integer
 

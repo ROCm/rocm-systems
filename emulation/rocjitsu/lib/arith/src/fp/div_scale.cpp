@@ -152,17 +152,16 @@ int run_cdna(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, 
 // Execute DIV_SCALE_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_div_scale_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                uint32_t *condition, const uint32_t *const *a,
-                                                const uint32_t *const *b,
-                                                const uint32_t *const *c) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                uint32_t *condition, const uint32_t *a,
+                                                const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return run<32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+  return run<32>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 // Execute DIV_SCALE_F64 for the selected lanes.
@@ -184,17 +183,16 @@ int rj_internal_arith_v_div_scale_f64_w32_gfx12(uint64_t flags, uint32_t exec_ma
 // Execute DIV_SCALE_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_div_scale_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                uint64_t *condition, const uint32_t *const *a,
-                                                const uint32_t *const *b,
-                                                const uint32_t *const *c) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                uint64_t *condition, const uint32_t *a,
+                                                const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return run_wave64<32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+  return run_wave64<32>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 // Execute DIV_SCALE_F64 for the selected lanes.
@@ -246,49 +244,47 @@ int rj_internal_arith_v_div_scale_f64_w64(uint64_t flags, uint64_t exec_mask,
 // Execute DIV_SCALE_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_div_scale_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          uint32_t *condition, const uint32_t *const *a,
-                                          const uint32_t *const *b, const uint32_t *const *c) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          uint32_t *condition, const uint32_t *a, const uint32_t *b,
+                                          const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return run<32, true>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+  return run<32, true>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 // Execute DIV_SCALE_F32 for the selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_div_scale_f32_w64(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          uint64_t *condition, const uint32_t *const *a,
-                                          const uint32_t *const *b, const uint32_t *const *c) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          uint64_t *condition, const uint32_t *a, const uint32_t *b,
+                                          const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return run_wave64<32, true>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+  return run_wave64<32, true>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 // Rescale CDNA operands and return active condition bits; preserve inactive VGPR lanes.
 int rj_internal_arith_v_div_scale_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 uint32_t *condition, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c) {
-  return run_cdna<32, 32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 uint32_t *condition, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *c) {
+  return run_cdna<32, 32>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 // Rescale CDNA operands and return active condition bits; preserve inactive VGPR lanes.
 int rj_internal_arith_v_div_scale_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 uint64_t *condition, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c) {
-  return run_cdna<32, 64>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 uint64_t *condition, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *c) {
+  return run_cdna<32, 64>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 // Rescale CDNA operands and return active condition bits; preserve inactive VGPR lanes.
@@ -335,19 +331,17 @@ int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d
 } // namespace
 
 int rj_internal_arith_v_div_scale_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 uint32_t *condition, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c) {
-  return run_gfx950<32, 32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 uint32_t *condition, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *c) {
+  return run_gfx950<32, 32>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 int rj_internal_arith_v_div_scale_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 uint64_t *condition, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c) {
-  return run_gfx950<32, 64>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 uint64_t *condition, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *c) {
+  return run_gfx950<32, 64>(flags, exec_mask, instruction_flags, &d, condition, &a, &b, &c);
 }
 
 int rj_internal_arith_v_div_scale_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,

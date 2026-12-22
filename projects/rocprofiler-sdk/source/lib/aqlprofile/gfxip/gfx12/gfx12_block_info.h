@@ -140,6 +140,8 @@ static const uint32_t Utcl1CounterBlockNumInstances    = 2;
 
 // Number of block counter registers - Auto-generated from chip_offset_byte.h, edit with extra
 // caution Reference: chip_offset_byte.h (from gfxip header file package)
+// SQ is the exception: it has 16 SQ_PERFCOUNTER*_SELECT registers but 8 counters, because each
+// SQ_PERFCOUNTERn_LO uses an even and an odd SELECT (see SqcCounterRegAddr)
 static const uint32_t ChaCounterBlockNumCounters      = 4;
 static const uint32_t ChcCounterBlockNumCounters      = 4;
 static const uint32_t CpcCounterBlockNumCounters      = 2;
@@ -161,7 +163,7 @@ static const uint32_t RlcCounterBlockNumCounters      = 2;
 static const uint32_t RpbCounterBlockNumCounters      = 4;
 static const uint32_t SdmaCounterBlockNumCounters     = 2;
 static const uint32_t SpiCounterBlockNumCounters      = 6;
-static const uint32_t SqcCounterBlockNumCounters      = 16;
+static const uint32_t SqcCounterBlockNumCounters      = 8;
 static const uint32_t SqgCounterBlockNumCounters      = 8;
 static const uint32_t TaCounterBlockNumCounters       = 2;
 static const uint32_t TcpCounterBlockNumCounters      = 4;

@@ -104,42 +104,37 @@ int rj_internal_arith_v_mfma_f32_32x32x4_xf32_w64(uint64_t flags, uint64_t contr
 
 // Evaluate 2 independent 32x32x1 FP32 matrices.
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
-  return evaluate<32, 1, 2>(flags, controls, d, a, b, c);
+                                                    uint32_t *const *d, const uint32_t *a,
+                                                    const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<32, 1, 2>(flags, controls, d, &a, &b, c);
 }
 
 // Evaluate 4 independent 16x16x1 FP32 matrices.
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64(uint64_t flags, uint64_t controls,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *c) {
-  return evaluate<16, 1, 4>(flags, controls, d, a, b, c);
+                                                    uint32_t *const *d, const uint32_t *a,
+                                                    const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<16, 1, 4>(flags, controls, d, &a, &b, c);
 }
 
 // Evaluate 16 independent 4x4x1 FP32 matrices.
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64(uint64_t flags, uint64_t controls,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  return evaluate<4, 1, 16>(flags, controls, d, a, b, c);
+                                                   uint32_t *const *d, const uint32_t *a,
+                                                   const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<4, 1, 16>(flags, controls, d, &a, &b, c);
 }
 
 // Evaluate 1 independent 32x32x2 FP32 matrices.
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64(uint64_t flags, uint64_t controls,
-                                                 uint32_t *const *d, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c) {
-  return evaluate<32, 2, 1>(flags, controls, d, a, b, c);
+                                                 uint32_t *const *d, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<32, 2, 1>(flags, controls, d, &a, &b, c);
 }
 
 // Evaluate 1 independent 16x16x4 FP32 matrices.
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t controls,
-                                                 uint32_t *const *d, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
-                                                 const uint32_t *const *c) {
-  return evaluate<16, 4, 1>(flags, controls, d, a, b, c);
+                                                 uint32_t *const *d, const uint32_t *a,
+                                                 const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<16, 4, 1>(flags, controls, d, &a, &b, c);
 }
 
 // Evaluate the gfx950 form using the existing approximate model.
@@ -162,102 +157,92 @@ int rj_internal_arith_v_mfma_f32_32x32x4_xf32_w64_gfx950(uint64_t flags, uint64_
 
 // Retain gfx908's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
   return evaluate<32, 1, 2, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx908's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
   return evaluate<16, 1, 4, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx908's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c) {
   return evaluate<4, 1, 16, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx908's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return evaluate<32, 2, 1, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx908's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return evaluate<16, 4, 1, false, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx90a's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
   return evaluate<32, 1, 2, false, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx90a's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
   return evaluate<16, 1, 4, false, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx90a's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c) {
   return evaluate<4, 1, 16, false, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx90a's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return evaluate<32, 2, 1, false, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 // Retain gfx90a's input/output denormal and A broadcast policy.
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return evaluate<16, 4, 1, false, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d,
-                                                                                 a, b, c);
+                                                                                 &a, &b, c);
 }
 
 namespace {
@@ -329,16 +314,15 @@ uint32_t step_fma32_gfx950(uint32_t a, uint32_t b, uint32_t c, bool flush_in, bo
 // Keep exact and permuted/scalar stack buffers out of the SIMD dispatch prologue.
 template <int M, int K, int Batch>
 [[gnu::noinline]] void evaluate_gfx950_exact(int cbsz, int abid, int blgp, bool flush_in,
-                                             bool flush_out, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             bool flush_out, uint32_t *const *d, const uint32_t *a,
+                                             const uint32_t *b, const uint32_t *const *c) {
   constexpr int OutputRegs = M * M * Batch / 64;
   constexpr int multirows = 64 / M;
   constexpr int blocks_per_reg = (64 + M * M / 4 - 1) / (M * M / 4);
   uint32_t staged_a[64], staged_b[64], staged_d[OutputRegs][64];
   for (int lane = 0; lane < 64; ++lane) {
-    staged_a[lane] = a[0][lane];
-    staged_b[lane] = b[0][lane];
+    staged_a[lane] = a[lane];
+    staged_b[lane] = b[lane];
   }
   for (int reg = 0; reg < OutputRegs; ++reg) {
     for (int lane = 0; lane < 64; ++lane) {
@@ -369,42 +353,42 @@ template <int M, int K, int Batch>
 }
 
 template <int M, int K, int Batch>
-[[gnu::noinline]] void
-evaluate_gfx950_loose_slow(uint64_t loose_controls, [[maybe_unused]] uint64_t loose_flags, int cbsz,
-                           int abid, uint32_t *const *d, const uint32_t *const *a,
-                           const uint32_t *const *b, const uint32_t *const *c) {
+[[gnu::noinline]] void evaluate_gfx950_loose_slow(uint64_t loose_controls,
+                                                  [[maybe_unused]] uint64_t loose_flags, int cbsz,
+                                                  int abid, uint32_t *const *d, const uint32_t *a,
+                                                  const uint32_t *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   uint32_t perm_a[64];
-  const uint32_t *perm_a_ptr = a[0];
+  const uint32_t *perm_a_ptr = a;
   if (cbsz > 0 && cbsz <= 4) {
     for (int lane = 0; lane < 64; ++lane) {
-      perm_a[lane] = a[0][rj_internal_arith_mfma_gfx950_f32_a_source_lane(lane, cbsz, abid, M)];
+      perm_a[lane] = a[rj_internal_arith_mfma_gfx950_f32_a_source_lane(lane, cbsz, abid, M)];
     }
     perm_a_ptr = perm_a;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (cpu_level_at_least(loose_flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
+    mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, &b, c);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (cpu_level_at_least(loose_flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
+    mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, &b, c);
     return;
   }
 #endif
   float left[64], right[64];
   for (int i = 0; i < 64; ++i) {
     left[i] = as_float(perm_a_ptr[i]);
-    right[i] = as_float(b[0][i]);
+    right[i] = as_float(b[i]);
   }
   mfma_reduce_scalar<M, K, Batch, 1>(loose_controls, d, left, right, c, false);
 }
 
 template <int M, int K, int Batch>
-int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
-                    const uint32_t *const *b, const uint32_t *const *c) {
+int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *a,
+                    const uint32_t *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
 
   if (int error = validate(flags, controls & ~0x3ffULL,
@@ -428,13 +412,13 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   if (cbsz <= 0 || cbsz > 4) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (cpu_level_at_least(loose_flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-      mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
+      mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, &a, &b, c);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
     if (cpu_level_at_least(loose_flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-      mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
+      mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, &a, &b, c);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
@@ -445,41 +429,36 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
 } // namespace
 
 int rj_internal_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
   return evaluate_gfx950<32, 1, 2>(flags, controls, d, a, b, c);
 }
 
 int rj_internal_arith_v_mfma_f32_16x16x1_4b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
   return evaluate_gfx950<16, 1, 4>(flags, controls, d, a, b, c);
 }
 
 int rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c) {
   return evaluate_gfx950<4, 1, 16>(flags, controls, d, a, b, c);
 }
 
 int rj_internal_arith_v_mfma_f32_32x32x2_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return evaluate_gfx950<32, 2, 1>(flags, controls, d, a, b, c);
 }
 
 int rj_internal_arith_v_mfma_f32_16x16x4_f32_w64_gfx950(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return evaluate_gfx950<16, 4, 1>(flags, controls, d, a, b, c);
 }

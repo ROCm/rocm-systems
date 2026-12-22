@@ -126,15 +126,21 @@ TEST(RdnaWmmaFloat, Rdna4DenseLayoutsMatchScalarProduct) {
   std::array<std::array<int, 16>, 16> matrix_a{}, matrix_b{}, accumulator{};
   // Small integer inputs keep every product and sum exactly representable.
   std::mt19937 random;
-  for (auto &row : matrix_a)
-    for (auto &value : row)
+  for (auto &row : matrix_a) {
+    for (auto &value : row) {
       value = static_cast<int>(random() % 7) - 3;
-  for (auto &row : matrix_b)
-    for (auto &value : row)
+    }
+  }
+  for (auto &row : matrix_b) {
+    for (auto &value : row) {
       value = static_cast<int>(random() % 5) - 2;
-  for (auto &row : accumulator)
-    for (auto &value : row)
+    }
+  }
+  for (auto &row : accumulator) {
+    for (auto &value : row) {
       value = static_cast<int>(random() % 9) - 4;
+    }
+  }
 
   for (const auto &[opcode, a_format, b_format, acc_format] : cases) {
     for (uint32_t width : {32, 64}) {
@@ -159,8 +165,9 @@ TEST(RdnaWmmaFloat, Rdna4DenseLayoutsMatchScalarProduct) {
           input[16 + acc_bit / 32][lane] |= encode(acc_format, accumulator[row][coord])
                                             << (acc_bit % 32);
           int sum = accumulator[row][coord];
-          for (uint32_t product_index = 0; product_index < 16; ++product_index)
+          for (uint32_t product_index = 0; product_index < 16; ++product_index) {
             sum += matrix_a[row][product_index] * matrix_b[product_index][coord];
+          }
           expected[word].word = word;
           expected[word].bits |= encode(acc_format, sum) << (acc_bit % 32);
         }
