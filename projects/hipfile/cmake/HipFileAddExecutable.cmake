@@ -2,6 +2,8 @@
 #
 # SPDX-License-Identifier: MIT
 
+include_guard(GLOBAL)
+
 include(HipFileCompilerOptions)
 
 # Add an executable program using hipFile build conventions
@@ -13,8 +15,8 @@ include(HipFileCompilerOptions)
 #   INCLS    [path1 [path2 ...]]                Paths to hipFile's own include dirs
 #   SYSINCLS [path1 [path2 ...]]                Paths to third-party include dirs (warnings
 #                                               and clang-tidy diagnostics are suppressed)
-#   NO_SAFE_BUFFERS                             Don't apply the HIPFILE_WARN_UNSAFE_BUFFER_OPS
-#                                               flags (for the C++17 examples)
+#   NO_SAFE_BUFFERS                             Don't harden the standard library or warn about
+#                                               unsafe buffer usage (for the C++17 examples)
 #
 # NOTE: Assumes hipFile target libraries are named <foo>_(static|shared)
 #
@@ -36,6 +38,7 @@ function(hipfile_add_executable)
     else()
         hipfile_set_compiler_flags(${arg_NAME})
     endif()
+    hipfile_set_linker_flags(${arg_NAME})
 
     # Set C++ standard
     target_compile_features(${arg_NAME} PRIVATE cxx_std_${HIPFILE_CXX_STANDARD})
@@ -50,7 +53,7 @@ function(hipfile_add_executable)
     endif()
 
     if(BUILD_TESTING)
-        target_compile_definitions(${arg_NAME} PRIVATE AIS_TESTING)
+        target_compile_definitions(${arg_NAME} PRIVATE HIPFILE_TESTING)
     endif()
 
     if(CMAKE_HIP_PLATFORM STREQUAL "amd")

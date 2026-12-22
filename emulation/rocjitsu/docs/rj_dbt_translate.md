@@ -8,6 +8,8 @@ This tool is mostly meant as a debugging tool for DBT developers and agents.
 Start with `--output-mode diff` when investigating translation behavior; it
 shows what changed without requiring you to compare full disassemblies by hand.
 
+The rocjitsu installation places `rj_dbt_translate` in its `bin` directory.
+
 ## Usage
 
 ```text

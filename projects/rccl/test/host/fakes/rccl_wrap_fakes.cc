@@ -31,6 +31,10 @@ ASSERT_HOOK_MATCHES_PROD(g_rcclSetCeAllReduceFastPath, rcclSetCeAllReduceFastPat
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetRegSegmentCount, rcclNetRegSegmentCount);
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetGraphRegSegmentCount, rcclNetGraphRegSegmentCount);
 ASSERT_HOOK_MATCHES_PROD(g_rcclCeArNonRegCap, rcclCeArNonRegCap);
+ASSERT_HOOK_MATCHES_PROD(g_rcclCeAr2ShotMin, rcclCeAr2ShotMin);
+// Declared here, not in rccl_wrap_fakes.h, which cannot name ncclSymRegType_t without sym_kernels.h.
+extern std::function<bool(const ncclComm*, size_t, ncclSymRegType_t, bool)> g_rcclAllGatherCeRegisteredWindow;
+ASSERT_HOOK_MATCHES_PROD(g_rcclAllGatherCeRegisteredWindow, rcclAllGatherCeRegisteredWindow);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 // ===========================================================================
@@ -215,6 +219,18 @@ int64_t rcclParamCeArStagingBytes() { return g_rcclParamCeArStagingBytes; }
 static size_t DefaultCeArNonRegCap(const ncclComm*) { FailLoudUnfaked("rccl_wrap_fakes", "rcclCeArNonRegCap"); }
 std::function<size_t(const ncclComm*)> g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
 size_t rcclCeArNonRegCap(const ncclComm* comm) { return g_rcclCeArNonRegCap(comm); }
+static size_t DefaultCeAr2ShotMin(const ncclComm*) { FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMin"); }
+std::function<size_t(const ncclComm*)> g_rcclCeAr2ShotMin = DefaultCeAr2ShotMin;
+size_t rcclCeAr2ShotMin(const ncclComm* comm) { return g_rcclCeAr2ShotMin(comm); }
+static bool DefaultAllGatherCeRegisteredWindow(const ncclComm*, size_t, ncclSymRegType_t, bool) {
+  FailLoudUnfaked("rccl_wrap_fakes", "rcclAllGatherCeRegisteredWindow");
+}
+std::function<bool(const ncclComm*, size_t, ncclSymRegType_t, bool)> g_rcclAllGatherCeRegisteredWindow =
+    DefaultAllGatherCeRegisteredWindow;
+bool rcclAllGatherCeRegisteredWindow(const ncclComm* comm, size_t recvBytes, ncclSymRegType_t regType,
+                                     bool capturing) {
+  return g_rcclAllGatherCeRegisteredWindow(comm, recvBytes, regType, capturing);
+}
 
 static ncclResult_t DefaultSelectAllReduce(struct ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t,
                                            hipStream_t, bool, bool, struct rcclCollDecision*) {
@@ -324,29 +340,26 @@ void rcclSetCeAllReduceFastPath(struct ncclComm* comm) { g_rcclSetCeAllReduceFas
 
 int64_t g_rcclParamDdaEnable = 1;  // rccl_wrap.cc:98 RCCL_PARAM default
 int64_t rcclParamDdaEnable() { return g_rcclParamDdaEnable; }
+// rccl_wrap.cc RCCL_PARAM defaults; init.cc reads both to agree them across ranks.
+int64_t g_rcclParamFp8RsWidenMinRanks = 0;
+int64_t rcclParamFp8RsWidenMinRanks() { return g_rcclParamFp8RsWidenMinRanks; }
+int64_t g_rcclParamFp8RsWidenScratchMb = 64;
+int64_t rcclParamFp8RsWidenScratchMb() { return g_rcclParamFp8RsWidenScratchMb; }
 int64_t g_rcclParamDdaLL = 1;                     // RCCL_PARAM(DdaLL) default
 int64_t rcclParamDdaLL() { return g_rcclParamDdaLL; }
 int64_t g_rcclParamDdaLL128 = kDdaThresholdUnset;  // RCCL_PARAM(DdaLL128) default
 int64_t rcclParamDdaLL128() { return g_rcclParamDdaLL128; }
 
 static size_t DefaultDdaLLThreshold(const struct ncclComm*, ncclFunc_t) { return kDdaLLBaseDefault; }
-static bool DefaultDdaIpcLLWanted(const struct ncclComm*) { return true; }
 // DDA_LL128 unset with no arch table: off.
 static size_t DefaultDdaLL128Threshold(const struct ncclComm*, ncclFunc_t) { return 0; }
 static size_t DefaultDdaVmmThreshold(const struct ncclComm*, ncclFunc_t) { return kDdaVmmBaseDefault; }
-static size_t DefaultDdaScratchPayloadCap(const struct ncclComm*) {
-  return std::max({kDdaLLBaseDefault, kDdaLL128BaseDefault, kDdaVmmBaseDefault});
-}
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLLThreshold = DefaultDdaLLThreshold;
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold = DefaultDdaLL128Threshold;
 std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaVmmThreshold = DefaultDdaVmmThreshold;
-std::function<size_t(const struct ncclComm*)> g_rcclDdaScratchPayloadCap = DefaultDdaScratchPayloadCap;
-std::function<bool(const struct ncclComm*)> g_rcclDdaIpcLLWanted = DefaultDdaIpcLLWanted;
-bool rcclDdaIpcLLWanted(const ncclComm* comm) { return g_rcclDdaIpcLLWanted(comm); }
 size_t rcclDdaLLThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLLThreshold(comm, func); }
 size_t rcclDdaLL128Threshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaLL128Threshold(comm, func); }
 size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func) { return g_rcclDdaVmmThreshold(comm, func); }
-size_t rcclDdaScratchPayloadCap(const ncclComm* comm) { return g_rcclDdaScratchPayloadCap(comm); }
 
 static ncclResult_t DefaultNetRegSegmentCount(struct ncclComm*, struct ncclReg*, int*) { return ncclSuccess; }
 std::function<ncclResult_t(struct ncclComm*, struct ncclReg*, int*)> g_rcclNetRegSegmentCount =
@@ -372,8 +385,6 @@ void ResetRcclWrapFakes() {
   g_rcclDdaLLThreshold = DefaultDdaLLThreshold;
   g_rcclDdaLL128Threshold = DefaultDdaLL128Threshold;
   g_rcclDdaVmmThreshold = DefaultDdaVmmThreshold;
-  g_rcclDdaScratchPayloadCap = DefaultDdaScratchPayloadCap;
-  g_rcclDdaIpcLLWanted = DefaultDdaIpcLLWanted;
   g_rcclUpdateCollectiveProtocol = DefaultNoOpTune;
   g_rcclSetPipelining = DefaultNoOpTune;
   g_rcclOverrideChannels = DefaultOverrideChannels;
@@ -387,6 +398,10 @@ void ResetRcclWrapFakes() {
   g_rcclParamCeReduceScatter = 0;
   g_rcclParamCeArStagingBytes = -1;
   g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
+  g_rcclCeAr2ShotMin = DefaultCeAr2ShotMin;
+  g_rcclAllGatherCeRegisteredWindow = DefaultAllGatherCeRegisteredWindow;
+  g_rcclForceCeAllReduceEnabledValue = false;
+  g_rcclForceCeScratchEnabledValue = false;
   g_rcclUpdateCollectiveProtocolCalls = 0;
   g_rcclUpdateCollectiveProtocolTable = nullptr;
   g_rcclUpdateCollectiveAlgorithmCalls = 0;
@@ -436,6 +451,8 @@ void ResetRcclWrapFakes() {
   g_rcclUseReduceScatterDirect = DefaultUseReduceScatterDirect;
   g_rcclSetCeAllReduceFastPath = DefaultSetCeAllReduceFastPath;
   g_rcclParamDdaEnable = 1;
+  g_rcclParamFp8RsWidenMinRanks = 0;
+  g_rcclParamFp8RsWidenScratchMb = 64;
   g_rcclNetRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetGraphRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetRegCommitCalls = 0;
@@ -466,7 +483,12 @@ bool rcclCeAllReduceEnabled(const struct ncclComm*) {
   if (g_rcclParamCeAllReduce >= 0) return g_rcclParamCeAllReduce != 0;
   return true;  // arch default: enabled
 }
-bool rcclForceCeAllReduceEnabled(const struct ncclComm*) { return false; }
+bool g_rcclForceCeAllReduceEnabledValue = false;
+bool rcclForceCeAllReduceEnabled(const struct ncclComm*) { return g_rcclForceCeAllReduceEnabledValue; }
+// taskAppend reads both on its way to the per-peer Send/Recv fan-out: an unset environment by default.
+bool g_rcclForceCeScratchEnabledValue = false;
+bool rcclForceCeScratchEnabled(const ncclComm*) { return g_rcclForceCeScratchEnabledValue; }
+bool rcclNcclAlgoEnvIsSet() { return false; }
 
 // ===========================================================================
 // Fail-loud floor -- rccl_wrap.cc entry points no host-only microtest executes.
@@ -481,23 +503,12 @@ int64_t rcclParamHierarchicalLazyInit() {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclParamHierarchicalLazyInit");
 }
 void rcclSetPxn(struct ncclComm*, int&) { FailLoudUnfaked("rccl_wrap_fakes", "rcclSetPxn"); }
-// rcclCeAllReduceEnabled and rcclForceCeAllReduceEnabled have controllable fakes above.
-bool rcclForceCeScratchEnabled(const ncclComm*) {
-  FailLoudUnfaked("rccl_wrap_fakes", "rcclForceCeScratchEnabled");
-}
+// rcclCeAllReduceEnabled, rcclForceCeAllReduceEnabled, rcclForceCeScratchEnabled and rcclNcclAlgoEnvIsSet have
+// fakes above.
 size_t rcclCeAr2ShotMax(const ncclComm*) {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMax");
 }
-size_t rcclCeAr2ShotMin(const ncclComm*) {
-  FailLoudUnfaked("rccl_wrap_fakes", "rcclCeAr2ShotMin");
-}
 // rcclCeArNonRegCap, which taskAppend calls instead of rcclCeAr2ShotMax, is a seam above.
-bool rcclNcclAlgoEnvIsSet() {
-  FailLoudUnfaked("rccl_wrap_fakes", "rcclNcclAlgoEnvIsSet");
-}
-bool rcclAllGatherCeRegisteredWindow(const ncclComm*, size_t, ncclSymRegType_t, bool) {
-  FailLoudUnfaked("rccl_wrap_fakes", "rcclAllGatherCeRegisteredWindow");
-}
 int64_t g_rcclParamDirectReduceScatterThreshold = 8388608;     // rccl_wrap.cc:51 default
 int64_t rcclParamDirectReduceScatterThreshold() {              // rccl_wrap.cc:51
   return g_rcclParamDirectReduceScatterThreshold;

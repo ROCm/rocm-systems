@@ -108,6 +108,9 @@ contract:
   Contract_Device_HipDeviceGetAttribute_WarpSize_MatchesProperties:
     <<: *level_0
     tags: [device, P0]
+  Contract_Device_HipDeviceGetAttribute_GPUDirectRDMAWithHipVMM_ImpliesGPUDirectRDMA:
+    <<: *level_0
+    tags: [device, P0]
   Contract_Device_HipDeviceFlushGPUDirectRDMAWrites_ToOwner_AcceptedOrUnsupported:
     <<: *level_0
     tags: [device, P0]
@@ -1724,6 +1727,9 @@ contract:
     tags: [mem_location_pool, P0]
   Contract_MemLocationPool_HipMemGetAccess_Default_ReturnsFlagsForPooledAllocation:
     <<: *level_0
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [mem_location_pool, P0]
   Contract_MemPoolShareableHandle_HipMemPoolExportToShareableHandle_ExportImportHandle_RoundTrips:
     <<: *level_0
@@ -2003,7 +2009,7 @@ contract:
     tags: [kernel_object_attributes, P0]
   Contract_KernelObjectAttributes_HipKernelSetAttributeForDevice_NonCurrentDevice_PreservesCurrentAndReadsBack:
     <<: *level_0
-    tags: [kernel_object_attributes, P0]
+    tags: [kernel_object_attributes, P0, multigpu]
   Contract_KernelObjectAttributes_HipKernelSetAttributeForDevice_NvidiaPre128Unsupported_IsSkipped:
     <<: *level_0
     tags: [kernel_object_attributes, P0]

@@ -32,6 +32,9 @@ on:
         # Last updated on 2026/12/08.
         default: "d6e07803bde1a9e78532a517905dce650d082cc8"
         required: true
+      vfio_corpus_ref:
+        description: "VFIO system CTS branch, tag, or SHA in ROCm/rocjitsu-test-corpus"
+        default: "develop"
       vulkan_corpus_ref:
         description: "Branch, tag, or SHA used by the Vulkan CTS tests"
         # Last updated on 2026/12/01.
@@ -52,7 +55,6 @@ env:
   ROCJITSU_SOURCE_DIR: ${{ github.workspace }}/rocm-systems/emulation/rocjitsu
   ROCJITSU_BUILD_DIR: ${{ github.workspace }}/build
   ROCJITSU_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-test-corpus
-  ROCJITSU_VFIO_CORPUS_REF: 3d534eb5b19f7619ab76ad384d489a23109e27eb
   ROCJITSU_VULKAN_CORPUS_DIR: ${{ github.workspace }}/rocjitsu-vulkan-corpus
   ROCJITSU_VULKAN_CORPUS_REF: 7dac11d02cd0c97c5d676d6464509f2ae82697b6
   # The CTS sources and build recipe are unchanged by this case-list update.
@@ -68,7 +70,14 @@ env:
   ROCJITSU_FILE_LIMIT_LEGACY_CORPUS_SHAS: 8172b0ad3099e1836923a62d51abe65e106b5382
   ROCJITSU_DBT_SHA_FRAGMENTS: ${{ github.workspace }}/gfx1250-dbt-sha-pairs-${{ github.run_id }}-${{ github.run_attempt }}/fragments
   ROCJITSU_DBT_SHA_MANIFEST: ${{ github.workspace }}/gfx1250-dbt-sha-pairs-${{ github.run_id }}-${{ github.run_attempt }}/gfx1250-b0-a0-sha-pairs.json
-  ROCM_SDK_VERSION: 10.1.0a20260812
+  # 10.4.0a20261215 includes the ~AqlQueue shutdown hang fix from #17597.
+  ROCM_SDK_VERSION: 10.4.0a20261215
+  ROCM_SDK_INDEX_URL: https://nightly.repo.amd.com/rocm/whl-next/
+  # The source corpus and IREE prefill use the compiler and runtime they were qualified with.
+  ROCJITSU_SIMULATOR_SDK_VERSION: 10.1.0a20260812
+  # The packaged gfx1250 DBT corpus keeps its own SDK; match
+  # tests/corpus/dbt/requirements-gfx1250-dbt.txt and its package lock.
+  ROCJITSU_DBT_ROCM_SDK_VERSION: 10.1.0a20260812
   ROCM_SDK_DEVICE_GFX_GROUP: "gfx1100 gfx1151 gfx1201 gfx1250 gfx942 gfx950"
   CMAKE_VERSION: 3.31.10
   ROCJITSU_CPU_THREAD_BUDGET: 4
@@ -206,6 +215,8 @@ jobs:
             libdrm-dev \
             libfdt1 \
             libgtest-dev \
+            libzstd-dev \
+            zlib1g-dev \
             ninja-build \
             tini \
             clang
@@ -237,7 +248,7 @@ jobs:
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: ROCm/rocjitsu-test-corpus
-          ref: ${{ env.ROCJITSU_VFIO_CORPUS_REF }}
+          ref: ${{ github.event.inputs.vfio_corpus_ref || 'develop' }}
           path: rocjitsu-vfio-corpus
           persist-credentials: false
 
@@ -320,7 +331,7 @@ jobs:
       - name: Install ROCm SDK
         run: |
           uv pip install --prerelease allow \
-            --index-url https://rocm.nightlies.amd.com/whl-multi-arch/ \
+            --index-url "${ROCM_SDK_INDEX_URL}" \
             "rocm[devel,libraries]==${ROCM_SDK_VERSION}"
           ROCM_LIB="$(rocm-sdk path --root)"/lib
           echo "LD_LIBRARY_PATH=${ROCM_LIB}:${LD_LIBRARY_PATH:-}" >> "${GITHUB_ENV}"
@@ -330,9 +341,7 @@ jobs:
         working-directory: ${{ env.ROCJITSU_SOURCE_DIR }}
         shell: bash
         run: |
-          ROCMINFO=RocminfoTest
-          RCCL_DAEMON=RcclDaemonTest
-          EXCLUDED_TESTS="${ROCMINFO}|${RCCL_DAEMON}"
+          EXCLUDED_TESTS=RocminfoTest
           # These upstream tests from #13705 access Gfx1250Sim before calling
           # initialize(). Keep the exclusion exact until their fixture setup is
           # repaired independently of the instruction fixes in this branch.
@@ -610,6 +619,8 @@ jobs:
 
       - name: Test Python API
         if: matrix.name == 'release'
+        env:
+          RJ_SHUTDOWN_LAUNCHER: ${{ env.ROCJITSU_BUILD_DIR }}/tools/rocjitsu/rocjitsu_test_bin
         run: |
           uv pip install "${ROCJITSU_SOURCE_DIR}/python"
           # Run directly so missing dependencies (exit 77) fail this required lane.
@@ -710,6 +721,12 @@ jobs:
           uv pip install -r requirements.txt \
             "pytest>=5.4.1,<9.2" \
             "pytest-xdist>=1.32.0,<3.9"
+
+      - name: Install ROCm device wheels for VFIO
+        id: install_vfio_device_wheels
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.install_corpus_dependencies.outcome == 'success' }}
+        shell: bash
+        run: |
           ROCM_SDK_DEVICE_PACKAGES=()
           for gfx in ${ROCM_SDK_DEVICE_GFX_GROUP}; do
             ROCM_SDK_DEVICE_PACKAGES+=(
@@ -717,20 +734,38 @@ jobs:
             )
           done
           uv pip install --prerelease allow \
-            --index-url https://rocm.nightlies.amd.com/whl-multi-arch/ \
+            --index-url "${ROCM_SDK_INDEX_URL}" \
             "${ROCM_SDK_DEVICE_PACKAGES[@]}"
           rocm-sdk init
 
       - name: Run corpus VFIO guest and four-node MI455X tests
-        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.install_corpus_dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install_vfio_device_wheels.outcome == 'success' }}
         uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-workloads
         with:
           qemu-patch-script: ${{ env.ROCJITSU_SOURCE_DIR }}/scripts/apply-qemu-pcie-fixes.sh
           build-dir: ${{ github.workspace }}/vfio-system-cts-build
 
+      - name: Install the simulator test SDK
+        id: install_simulator_sdk
+        if: ${{ !cancelled() && matrix.run_simulator_corpus && steps.build_rocjitsu.outcome == 'success' }}
+        shell: bash
+        run: |
+          sdk_venv="${RUNNER_TEMP}/rocjitsu-simulator-sdk"
+          uv venv --python 3.12 "${sdk_venv}"
+          sdk_packages=("rocm[devel,libraries]==${ROCJITSU_SIMULATOR_SDK_VERSION}")
+          for gfx in ${ROCM_SDK_DEVICE_GFX_GROUP}; do
+            sdk_packages+=("rocm-sdk-device-${gfx}==${ROCJITSU_SIMULATOR_SDK_VERSION}")
+          done
+          uv pip install --python "${sdk_venv}/bin/python" --prerelease allow \
+            --index-url https://rocm.nightlies.amd.com/whl-multi-arch/ \
+            "${sdk_packages[@]}"
+          "${sdk_venv}/bin/rocm-sdk" init
+          rocm_path="$("${sdk_venv}/bin/rocm-sdk" path --root)"
+          printf 'rocm_path=%s\n' "${rocm_path}" >> "${GITHUB_OUTPUT}"
+
       - name: Set up isolated ConSan prefill environment
         id: setup_consan_prefill
-        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.checkout_consan_prefill.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.install_simulator_sdk.outcome == 'success' && steps.checkout_consan_prefill.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
         run: |
@@ -751,6 +786,9 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.setup_consan_prefill.outcome == 'success' }}
         timeout-minutes: 3
         shell: bash
+        env:
+          ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           # Compile and execute the baseline once for the two independent tests.
           prefill_fixture="${ROCJITSU_BUILD_DIR}/Testing/ConSanPrefill/fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -769,6 +807,9 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' && steps.prepare_consan_prefill_fixture.outcome == 'success' }}
         timeout-minutes: 3
         shell: bash
+        env:
+          ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           "${ROCJITSU_PREFILL_VENV}/bin/python" -B \
             "${ROCJITSU_SOURCE_DIR}/tests/patch/consan/consan_iree_prefill_e2e.py" \
@@ -784,6 +825,9 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' && steps.prepare_consan_prefill_fixture.outcome == 'success' }}
         timeout-minutes: 3
         shell: bash
+        env:
+          ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           # This still runs when the execution-trace test failed.
           "${ROCJITSU_PREFILL_VENV}/bin/python" -B \
@@ -810,11 +854,12 @@ jobs:
         working-directory: ${{ env.ROCJITSU_SOURCE_DIR }}
         run: |
           uv pip install -e "lib/python[test]"
-          python -m pytest lib/python/amdisa/tests
+          python -m pytest lib/python/amdisa/tests -n auto --durations=20
 
       - name: Run corpus tests
+        id: run_corpus_tests
         # Keep the HIP corpus signal even if an independent test step fails.
-        if: ${{ !cancelled() && matrix.run_simulator_corpus && steps.build_rocjitsu.outcome == 'success' && steps.install_corpus_dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.run_simulator_corpus && steps.install_corpus_dependencies.outcome == 'success' && steps.install_simulator_sdk.outcome == 'success' }}
         # A clean sanitizer sweep currently takes about 38 minutes. Each target
         # may then consume its own 20-minute failed-test rerun budget, so leave
         # enough headroom for two independently flaky targets before the
@@ -825,10 +870,9 @@ jobs:
         env:
           ROCJITSU_ROOT: ${{ env.ROCJITSU_SOURCE_DIR }}
           ROCJITSU_BUILD: ${{ env.ROCJITSU_BUILD_DIR }}
+          ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
-
-          ROCM_PATH="$(rocm-sdk path --root)"
-          export ROCM_PATH
           export ROCJITSU_SOURCE_DIR
 
           corpus_test_status=0
@@ -868,21 +912,23 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: rocjitsu-corpus-diagnostics-${{ matrix.name }}
-          path: ${{ env.ROCJITSU_CORPUS_DIR }}/.pytest-artifacts
+          # Passing runs need only the per-target results and durations. Keep
+          # the full build trees and logs after failures or interruptions.
+          path: ${{ env.ROCJITSU_CORPUS_DIR }}/.pytest-artifacts${{ steps.run_corpus_tests.outcome == 'success' && '/junit' || '' }}
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 7
 
       - name: Compare plain and translated gfx1250 simulator runs
-        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.install_corpus_dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.install_corpus_dependencies.outcome == 'success' && steps.install_simulator_sdk.outcome == 'success' }}
         timeout-minutes: 45
         working-directory: ${{ env.ROCJITSU_CORPUS_DIR }}
         shell: bash
         env:
           ROCJITSU_SEMANTIC_TIMEOUT_SECONDS: 120
+          ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
-          ROCM_PATH="$(rocm-sdk path --root)"
-          export ROCM_PATH
           LAUNCHER="${ROCJITSU_BUILD_DIR}/tools/rocjitsu/rocjitsu"
           B0_CONFIG="${ROCJITSU_SOURCE_DIR}/configs/gfx1250_mi455x.json"
           A0_CONFIG="${RUNNER_TEMP}/gfx1250_mi455x_a0.json"
@@ -893,8 +939,6 @@ jobs:
           # hook explicitly so the candidate leg qualifies this checkout. Keep
           # every env option before the shared NAME=VALUE assignment.
           COMMON_UNSETS="-u LD_PRELOAD"
-          # The pinned SDK still uses the retired disable switch, while a
-          # runtime built from this checkout uses the new enable switch.
           COMMON_HOTSWAP_ENV="HSA_HOTSWAP_DISABLE=1 HSA_HOTSWAP_ENABLE=0"
           PLAIN_WRAPPER="env ${COMMON_UNSETS} -u HSA_TOOLS_LIB -u HSA_TOOLS_DISABLE_REGISTER -u HSA_HOTSWAP_VERBOSE ${COMMON_HOTSWAP_ENV} ${LAUNCHER} --config ${B0_CONFIG} --cpu-thread-budget ${ROCJITSU_CPU_THREAD_BUDGET} --"
           TRANSLATED_WRAPPER="env ${COMMON_UNSETS} ${COMMON_HOTSWAP_ENV} HSA_TOOLS_DISABLE_REGISTER=1 HSA_TOOLS_LIB=${HOTSWAP} HSA_HOTSWAP_VERBOSE=1 ${LAUNCHER} --config ${A0_CONFIG} --cpu-thread-budget ${ROCJITSU_CPU_THREAD_BUDGET} --"
@@ -1041,7 +1085,7 @@ jobs:
             --package-lock "${ROCJITSU_SOURCE_DIR}/tests/corpus/dbt/gfx1250_20260812_package_lock.json" \
             --source-commit "${GITHUB_SHA}" \
             --corpus-commit "$(git rev-parse HEAD)" \
-            --rocm-sdk-version "${ROCM_SDK_VERSION}"
+            --rocm-sdk-version "${ROCJITSU_DBT_ROCM_SDK_VERSION}"
 
       - name: Upload develop gfx1250 B0-to-A0 SHA pairs
         if: >-

@@ -590,6 +590,7 @@ namespace hip {
                                                           //!< excluding the origin. Origin only.
     std::unordered_set<hipEvent_t> captureEvents_;        //!< Events tied to this capture
     uint64_t captureID_ = 0;                              //!< Unique ID for this capture sequence
+    uint64_t captureSeq_ = 0;                             //!< Nodes captured on this stream so far
 
     // ----- Execution context (green context) state -----
     std::atomic<bool> detached_{false};  //!< True once the owning ExecutionCtx has been destroyed
@@ -889,7 +890,8 @@ namespace hip {
                                          std::vector<amd::Memory*>& src_memories,
                                          std::vector<amd::Memory*>& dst_memories,
                                          std::vector<size_t>& src_offsets,
-                                         std::vector<size_t>& dst_offsets);
+                                         std::vector<size_t>& dst_offsets,
+                                         size_t* object_count = nullptr);
   extern void getMemoryObjectPairs(hip::Device* device, const void* src, const void* dst,
                                     amd::Memory*& src_memory, amd::Memory*& dst_memory,
                                     size_t& src_offset, size_t& dst_offset);

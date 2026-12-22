@@ -9,16 +9,16 @@ guest, while rocjitsu supplies the emulated PCI devices and GPU models.
 A VFIO-enabled installation provides the `rocjitsu` server and the
 `run-vfio-guest.py` launcher in its binary directory. In a source checkout,
 the launcher lives at `scripts/run-vfio-guest.py`.
-Check out rocjitsu-test-corpus at `ROCJITSU_VFIO_CORPUS_REF` from Release CI.
-The links below use that revision. Its actions
+Release CI runs the VFIO system CTS from rocjitsu-test-corpus `develop`.
+The corpus actions
 build or restore patched QEMU, the guest kernel and the AMDGPU modules, then pack
 the HIP probe, current RCCL rank binary and pinned guest runtime libraries into
 separate initramfs images. The corpus also publishes qualified guest bundles as
 workflow artifacts. For local runs, follow the
-[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/guest/README.md).
-At this revision, omit `--ip-discovery "$IP_DISCOVERY"` from the
-`build_images.py` command. The guest discovers IP blocks over PCI.
-The [four-node VFIO pod controller](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/launchers/rccl_pod_vfio.py) uses
+[guest build recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/guest/README.md).
+The guest discovers IP blocks over PCI. If an older recipe passes
+`--ip-discovery` to `build_images.py`, omit that argument.
+The [four-node VFIO pod controller](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/launchers/rccl_pod_vfio.py) uses
 `configs/gfx1250_mi455x_kmd_4node_2gpu_if.json` to launch the mixed local
 peer and inter-node NET workload described by that recipe.
 
@@ -29,18 +29,21 @@ grant lifetimes and reset ordering. The standalone corpus exercises the
 installed server over VFIO-user, runs real guest drivers, and checks RCCL
 workloads. From the rocjitsu source directory, build the simulator and run
 the public transport checks against its installation. To reproduce a CI run,
-use the corpus revision recorded by its checkout step.
+set `VFIO_REF` to the commit recorded by **Checkout VFIO system CTS**.
+For a manual workflow run, use the `vfio_corpus_ref` input. Both default
+to corpus `develop`. Keep the resolved `VFIO_COMMIT` for the pod checks.
 
 The standalone CTS requires the GoogleTest CMake package. On Ubuntu, install
 `libgtest-dev`. For a separate GoogleTest installation, add its prefix to
 `CMAKE_PREFIX_PATH`. Rocjitsu does not install its bundled GoogleTest.
 
 ```sh
+set -eu
 CORPUS=$(mktemp -d)
-VFIO_REF=$(awk '$1 == "ROCJITSU_VFIO_CORPUS_REF:" {print $2}' ../../.github/workflows/rocjitsu-corpus-tests.yml)
 git init "$CORPUS"
-git -C "$CORPUS" fetch --depth=1 https://github.com/ROCm/rocjitsu-test-corpus.git "${VFIO_REF:?}"
-git -C "$CORPUS" checkout --detach FETCH_HEAD
+git -C "$CORPUS" fetch --depth=1 https://github.com/ROCm/rocjitsu-test-corpus.git "${VFIO_REF:-develop}"
+VFIO_COMMIT=$(git -C "$CORPUS" rev-parse --verify 'FETCH_HEAD^{commit}')
+git -C "$CORPUS" checkout --detach "$VFIO_COMMIT"
 PREFIX="$PWD/build-vfio/install"
 cmake -S . -B build-vfio -G Ninja -DCMAKE_BUILD_TYPE=Release -DROCJITSU_ENABLE_VFIO=ON
 cmake --build build-vfio
@@ -51,7 +54,7 @@ cmake --build build-vfio/cts
 ctest --test-dir build-vfio/cts -LE workload --no-tests=error --output-on-failure
 ```
 
-The [system CTS guide](https://github.com/ROCm/rocjitsu-test-corpus/blob/3d534eb5b19f7619ab76ad384d489a23109e27eb/corpus/system-cts/README.md) describes the full corpus command,
+The [system CTS guide](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md) describes the full corpus command,
 guest artifact manifest, numerical checks and directed route evidence.
 
 ### Measuring VFIO host overhead
@@ -89,11 +92,62 @@ IOVA is denied rather than reinterpreted as ordinary guest RAM. GPU peer
 effects cross the modeled local fabric. Ordinary guest RAM uses its usual
 descriptor-backed VFIO-user DMA map and never routes through the GPU fabric.
 
-A former nonstandard peer transport is removed from the active source and
-launch path. Runs that depended on it are historical controls, not evidence
-for the current stock-transport gate. The peer endpoint does not advertise
-AtomicOp completion; peer BAR atomics are rejected. The selected stock
-driver emits UC peer PTEs, so cacheable peer coherence is a later gate.
+An endpoint with shared VRAM advertises 32-bit and 64-bit AtomicOp completion
+when every other local GPU has a unique functional Infinity Fabric route to
+it. For each aligned atomic, the server checks the live route, the target
+width and the mapping permissions. Compare-and-swap requires both read and
+write access. The server pins all grants overlapping the backing line and
+performs a synchronous operation on the same word used by the owner.
+These operations have no modeled link latency. The selected stock driver
+uses uncached peer PTEs. Cacheable peer coherence remains unqualified.
+
+### Iris SDMA queues in a guest
+
+Iris calls ROCm XIO's `create_queue` and `create_host_queue` for each local
+peer. The guest's AMDGPU driver owns the KFD topology. The simulator's
+`system.advertise_sdma_peer_links` setting only affects daemon clients.
+
+On a PCIe pair, inspect both directions in
+`/sys/class/kfd/kfd/topology/nodes/*/p2p_links/*/properties`. A peer can
+have `recommended_sdma_engine_id_mask 0` even though its source has PCIe
+SDMA engines. Without an xGMI physical ID the XIO version used by Iris
+passes engine ID `-1` to KFD on that direction. KFD rejects the queue.
+
+For [ROCm XIO at 3d46d7e](https://github.com/ROCm/rocm-xio/tree/3d46d7e2456167eb0c8953a8028f1f766812c58e),
+apply the guest library patch before building the wheel. Start in the
+rocjitsu directory and set `XIO` to a clean checkout of that revision.
+The example builds for gfx950. Install the wheel in the guest Python
+environment that runs Iris.
+
+```sh
+fix="$PWD/patches/rocm-xio/pcie-sdma-fallback.patch"
+git -C "$XIO" apply --check "$fix"
+git -C "$XIO" apply "$fix"
+CMAKE_ARGS="-DOFFLOAD_ARCH=gfx950" python3 -m pip wheel --no-deps "$XIO"
+```
+
+After installing `iris[sdma]` in the guest, set `WHEEL` to the path of that
+patched wheel and replace the dependency installed by Iris. Both wheels
+report version 0.1.0.
+
+```sh
+python3 -m pip install --force-reinstall --no-deps "$WHEEL"
+```
+
+The fallback uses local engine 0 only for a matching PCIe peer with no
+recommendation or OAM mapping, at least one local engine and no prohibition
+on peer DMA. Existing recommendations still win. Set
+`ROCM_XIO_SDMA_DEBUG=1` in the guest. Exercise at least one PCIe direction
+with `recSdmaEngIdMask=0x0` and `fallbackEngineId=-1`, and verify XIO
+requests `engineId=0` for that direction. Check `create_queue_status=0`
+in both directions. Verify the copied bytes and
+remote completion counter as well. Drop the patch once the XIO version in
+the guest handles PCIe links without a recommendation.
+
+On gfx950 the guest reads the posted ATOM image from VRAM page zero.
+AMDGPU can reuse that page after initialization. Reset the PCI function
+before rebinding the driver. A function reset or VFIO disconnect restores
+the image and the posted bit.
 
 ## GPU VM hardware path
 
@@ -157,10 +211,10 @@ unchanged between those runs.
 With root and switch AtomicOp properties left off, the same driver bound both
 PCI functions, but KFD rejected PCIe atomics and HIP reported no ROCm-capable
 device. The working run enabled root completion and switch routing for the
-VFIO backend's guest-RAM atomic operations. The peer endpoint's AtomicOp
-completer bits stayed clear, and peer BAR atomics are rejected. This checks
-ordinary peer reads and writes on one host; it does not qualify peer atomics,
-cacheable coherence, or the four-guest same-host RCCL exit gate below. The
+VFIO backend's guest-RAM atomic operations. In that run the peer endpoint's
+AtomicOp completer bits stayed clear. The run covered ordinary peer reads and
+writes on one host. It did not qualify peer atomics, cacheable coherence, or
+the four-guest same-host RCCL exit gate below. The
 [original two-GPU record][driver-control] includes the commands and hashes.
 
 ## Host prerequisites
@@ -540,8 +594,8 @@ code or PCIe AtomicOp capability.
 port 32-bit and 64-bit completer properties and PCIe switch routing property
 default to off. The VFIO DMA backend completes aligned 32-bit and 64-bit
 atomics on mapped guest RAM; the launcher enables those PCIe bits only with
-`--p2v-atomic-root`. The peer GPU endpoint continues to advertise no AtomicOp
-completion, and the server rejects atomics aimed at a peer BAR grant.
+`--p2v-atomic-root`. The peer GPU advertises endpoint completion separately
+under the [peer BAR transport rules](#standard-peer-bar-transport).
 
 `qemu-10.1-vfio-user-pending-interrupts.patch` combines the server's
 MSI-X pending bits with QEMU's local pending bits. After the server signals
@@ -557,19 +611,18 @@ the patch when the upstream handler passes the same check.
 
 These QEMU fixes do not change the VFIO-user protocol. Standard
 descriptorless peer BAR DMA maps carry no owner trailer or socket ordinal;
-the server resolves them through its live PCI BAR address decoder. For a two-
-or four-GPU peer-admission diagnostic, pass
-`--p2v-switch-topology`. It places every ordered GPU socket behind its own
-downstream port of one X3130 switch. The option requires exactly two or four
-sockets and does not change the default PCI layout. A four-GPU run also needs
-BAR0 to cover each GPU's used VRAM; the default 256 MiB aperture with a 1 GiB
-guest VRAM limit is insufficient for peer admission. The switch option alone
+the server resolves them through its live PCI BAR address decoder. For
+two, four or eight local GPUs, `--p2v-switch-topology` places each GPU on
+its own downstream port of one X3130 switch in socket order. Eight GPUs
+require a local run without socket networking. Size each BAR0 to cover
+the VRAM used in the guest. For example, a 1 GiB guest VRAM limit needs
+at least a 1 GiB aperture for peer admission. The switch option alone
 does not qualify peer mappings or coherent traffic.
 Preserve the exact QEMU source commit, patch choice, binary hash, launcher
 arguments, and server binary hash in the run record.
 
 The selected gfx1250 AMDKFD driver requires PCIe atomics to guest RAM before
-it exposes a ROCm device. For the two-GPU switch path, pass
+it exposes a ROCm device. For any of these switch layouts, pass
 `--p2v-atomic-root` only with a server that implements aligned guest-RAM
 atomics. The launcher checks that patched QEMU exposes the root and switch
 properties, then enables both root completion widths and routing on that
@@ -698,9 +751,8 @@ when `NCCL_SHM_DISABLE=1`; creating it in the staging root before the
 `devtmpfs` mount is insufficient.
 
 The `hip_rccl_gfx1250_test` rank binary supports a two-guest TCP bootstrap.
-Build it with
-`cmake --build build-vfio --target hip_rccl_gfx1250_test_target`, then
-package it with matched `librccl`, its transitive ELF dependencies, and the
+Build it using the [standalone corpus RCCL recipe](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
+Package the rank with matched `librccl`, its transitive ELF dependencies, and the
 gfx1250 RCCL code object. Rank 0 uses `--rank=0 --world-size=2` and
 `--bootstrap-listen=GUEST_IP:PORT`; rank 1 uses `--rank=1 --world-size=2` and
 `--bootstrap-connect=RANK0_GUEST_IP:PORT`. Generate a fresh 128-bit

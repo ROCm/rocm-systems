@@ -331,8 +331,7 @@ def test_a_partition_is_found_if_its_gpu_has_it(tools, tmp_path):
     not_found = [partition(gpu, i) for gpu in (0, 1) for i in (4, 8)]
     result = _gpu_index_calls(tools, tmp_path, found + not_found, RDC_FAKE_PARTITIONS="4")
     for index in found:
-        # rdc_device_get_attributes() is left out: RDC reads no device name for a partition.
-        assert result[index][1:] == [0, 0, 0, 0], f"index {index:#x}: {result[index]}"
+        assert result[index] == [0, 0, 0, 0, 0], f"index {index:#x}: {result[index]}"
     for index in not_found:
         assert result[index] == [RDC_ST_NOT_FOUND] * 5, f"index {index:#x}: {result[index]}"
 

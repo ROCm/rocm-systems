@@ -56,6 +56,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
@@ -1660,8 +1661,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
   for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     cu.write_vgpr(register_base + 2, lane, kVectorOffset);
     cu.write_vgpr(register_base + 8, lane, 0x10203040u + lane);
-    for (uint32_t word = 0; word < kLaneBytes / 4; ++word)
+    for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       memory.write32(backing_address(lane, word), kCanary);
+    }
   }
 
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
@@ -1682,10 +1684,12 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
     const uint32_t payload = 0x10203040u + lane;
     for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       uint32_t expected = kCanary;
-      if (word == kByteOffset / 4)
+      if (word == kByteOffset / 4) {
         expected = (payload << 8) | 0xa5u;
-      if (word == kByteOffset / 4 + 1)
+      }
+      if (word == kByteOffset / 4 + 1) {
         expected = (kCanary & 0xffffff00u) | (payload >> 24);
+      }
       EXPECT_EQ(memory.read32(backing_address(lane, word)), expected) << lane << ':' << word;
     }
     // Seed an independent byte image so a shared load/store error cannot round trip.
@@ -1697,8 +1701,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
                                                              .sve = 1,
                                                              .vaddr = 2,
                                                              .ioffset = kImmediate})));
-  for (uint32_t lane = 0; lane < kLaneCount; ++lane)
+  for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     EXPECT_EQ(cu.read_vgpr(register_base + 16, lane), 0xfacebc80u + lane) << lane;
+  }
   wave->set_exec(0x5);
   constexpr uint32_t kAlignedOffset = 16;
   for (uint32_t count : {2u, 4u}) {
@@ -4809,8 +4814,8 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
       // or indexes a later one.
       {rocjitsu::IsaFamily::Cdna4, "cdna4", 3},
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 1024},
-      // Bank 1 is partly allocated, and banks 2 and 3 are not allocated. Their
-      // registers remain backed by the wave's storage block and still swap.
+      // Bank 1 is partly allocated. CDNA5 3.3.2.2 discards the instruction
+      // if either destination lies outside the allocation.
       {rocjitsu::IsaFamily::Cdna5, "gfx1250", 300},
   };
   constexpr uint32_t kDstReg = 2;
@@ -4823,8 +4828,8 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
     // gfx1250 selects a bank per role with S_SET_VGPR_MSB bits: source 0 in
     // bits 1:0 and the destination in bits 7:6. CDNA4 offsets the roles in
     // M0's GPR_IDX mask: source 0 is bit 0 and the destination is bit 3.
-    const std::array<uint32_t, 4> modes = cdna5 ? std::array<uint32_t, 4>{0x00, 0x01, 0x40, 0x81}
-                                                : std::array<uint32_t, 4>{0, 1, 8, 9};
+    const auto modes = cdna5 ? std::vector<uint32_t>{0x00, 0x01, 0x40, 0x81, 0x42}
+                             : std::vector<uint32_t>{0, 1, 8, 9};
     std::vector<uint32_t> regs;
     for (uint32_t bank = 0; bank < (cdna5 ? 4u : 1u); ++bank) {
       for (uint32_t reg = 0; reg < 6; ++reg) {
@@ -4906,9 +4911,10 @@ TEST(PermlaneSwapExecutionTest, UnobservedRoutingMatchesObservedRouting) {
                 // Each role's MSBs select its bank, including one selector in two banks.
                 const uint32_t d = kDstReg + 256 * ((mode >> 6) & 3);
                 const uint32_t a = src_reg + 256 * (mode & 3);
+                const bool fits = d < test_case.allocated && a < test_case.allocated;
                 for (size_t i = 0; i < regs.size(); ++i) {
                   for (uint32_t lane = 0; lane < wave_size; ++lane) {
-                    const bool active = ((exec & write_mask) >> lane) & 1;
+                    const bool active = fits && (((exec & write_mask) >> lane) & 1);
                     const bool upper = (lane & stride) != 0;
                     uint32_t expected = initial(regs[i], lane);
                     if (active && upper && regs[i] == d) {
@@ -7876,13 +7882,13 @@ TEST(Gfx1250CvtFp8Test, Bf8OverflowHonorsFp16OvflMode) {
   EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
   EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A5FC7Cu);
 
-  // CDNA5 Table 7 (p. 22) preserves infinity outside WMMA, while the FP8/BF8
-  // table in section 7.6.2 (p. 81) saturates it with FP16_OVFL set. Physical
-  // gfx1201 preserves BF8 infinity. We use that result pending a gfx1250 capture.
+  // MI455X saturates BF8 infinity with FP16_OVFL set, as the FP8/BF8 table in
+  // CDNA5 ISA section 7.6.2 (p. 81) says (gpu0_valu d33_ovfl1 0x0000fb7b);
+  // gfx1201 and MI350X keep it.
   wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
   cu->write_vgpr(vb + 2, 0, 0xA5A5BEEFu);
   EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-  EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A5FC7Cu);
+  EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xA5A5FB7Bu);
 
   cu->write_vgpr(vb + 5, 0, std::bit_cast<uint32_t>(70000.0f));
   cu->write_vgpr(vb + 6, 0, std::bit_cast<uint32_t>(-70000.0f));
@@ -8641,7 +8647,7 @@ TEST(Cdna3CvtFp8Test, SetregImm32ModeChangeRecomputesFp16OvflRounding) {
   }
 }
 
-TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
+TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsHonorFp16OvflMode) {
   amdgpu::GpuMemory gpu_mem("gfx1250_cvt_fp8_f16_source_mode_mem");
   amdgpu::L2Cache l2("gfx1250_cvt_fp8_f16_source_mode_l2");
 
@@ -8666,8 +8672,10 @@ TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
   const uint32_t f16_fp8_src = pack16(util::f32_to_f16(512.0f), util::f32_to_f16(-512.0f));
   const uint32_t f16_bf8_src = pack16(util::f32_to_f16(65504.0f), util::f32_to_f16(-65504.0f));
 
+  // MI455X saturates FP16-source overflow under FP16_OVFL like FP32 sources (corpus_8192
+  // d33_ovfl1); without it FP8 overflow gives NaN 0x7f and BF8 infinity 0x7c.
   auto run_packed_case = [&](uint32_t op, std::string_view mnemonic, uint32_t src,
-                             uint32_t expected) {
+                             uint32_t expected, uint32_t saturated) {
     const auto words = encode_vop3(op, 2, vgpr_src(5), 0, 0);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     ASSERT_NE(inst, nullptr);
@@ -8682,11 +8690,11 @@ TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
     wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
     cu->write_vgpr(vb + 2, 0, 0x5A5ABEEFu);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), (0x5A5A0000u | (expected & 0xFFFFu)));
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x5A5A0000u | saturated);
   };
 
   auto run_sr_case = [&](uint32_t op, std::string_view mnemonic, uint32_t src, uint32_t seed,
-                         uint32_t expected_byte) {
+                         uint32_t expected_byte, uint32_t saturated_byte) {
     const auto words = encode_vop3(op, 2, vgpr_src(5), vgpr_src(6), 0);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     ASSERT_NE(inst, nullptr);
@@ -8702,13 +8710,13 @@ TEST(Gfx1250CvtFp8Test, F16SourceFp8Bf8ConversionsIgnoreFp16OvflMode) {
     wf->set_mode_raw(amdgpu::Wavefront::FP16_OVFL_BIT);
     cu->write_vgpr(vb + 2, 0, 0x5A5ABEEFu);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x5A5ABE00u | expected_byte);
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x5A5ABE00u | saturated_byte);
   };
 
-  run_packed_case(cdna5::kVCvtPkFp8F16Vop3, "v_cvt_pk_fp8_f16", f16_fp8_src, 0xA5A5FF7Fu);
-  run_packed_case(cdna5::kVCvtPkBf8F16Vop3, "v_cvt_pk_bf8_f16", f16_bf8_src, 0xA5A5FC7Cu);
-  run_sr_case(cdna5::kVCvtSrFp8F16Vop3, "v_cvt_sr_fp8_f16", f16_fp8_src, 0, 0x7Fu);
-  run_sr_case(cdna5::kVCvtSrBf8F16Vop3, "v_cvt_sr_bf8_f16", f16_bf8_src, 0xFFFFFFFFu, 0x7Cu);
+  run_packed_case(cdna5::kVCvtPkFp8F16Vop3, "v_cvt_pk_fp8_f16", f16_fp8_src, 0xA5A5FF7Fu, 0xFE7Eu);
+  run_packed_case(cdna5::kVCvtPkBf8F16Vop3, "v_cvt_pk_bf8_f16", f16_bf8_src, 0xA5A5FC7Cu, 0xFB7Bu);
+  run_sr_case(cdna5::kVCvtSrFp8F16Vop3, "v_cvt_sr_fp8_f16", f16_fp8_src, 0, 0x7Fu, 0x7Eu);
+  run_sr_case(cdna5::kVCvtSrBf8F16Vop3, "v_cvt_sr_bf8_f16", f16_bf8_src, 0xFFFFFFFFu, 0x7Cu, 0x7Bu);
 
   if (!wf->is_halted()) {
     wf->halt();
@@ -9285,10 +9293,11 @@ TEST(Gfx1250CvtFp8Test, E5M3ClampSelectsUnsignedFp8Format) {
       cu->write_vgpr(vb, 0, (0x12345678U & ~(0xffu << shift)) | (byte << shift));
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
       const auto got = std::bit_cast<float>(cu->read_vgpr(vb + 1, 0));
-      if (byte == 255)
+      if (byte == 255) {
         EXPECT_TRUE(std::isnan(got));
-      else
+      } else {
         EXPECT_EQ(got, util::fp8_e5m3_to_f32(static_cast<uint8_t>(byte)));
+      }
     }
   }
   constexpr uint32_t pack_codes[] = {0x00, 0x01, 0x07, 0x08, 0x40, 0x78, 0x80, 0xc0, 0xfe};
@@ -11183,41 +11192,68 @@ TEST(HwregHelperTest, ReportsReadWriteResultContracts) {
   }
 }
 
-TEST(HwregHelperTest, Gfx1250PreservesWaveSchedModeHwreg) {
-  amdgpu::GpuMemory gpu_mem("hwreg_helper_gfx1250_wave_sched_mem");
-  amdgpu::L2Cache l2("hwreg_helper_gfx1250_wave_sched_l2");
+TEST(HwregHelperTest, Gfx12WaveSchedModeHwreg) {
+  constexpr uint32_t kFullWrite = 0xA5A55A5Au;
+  constexpr uint32_t kPartialWrite7_4 = 0x3u;
+  struct Gfx12HwregCase {
+    rocjitsu::IsaFamily arch;
+    const char *name;
+    uint32_t read;
+    uint32_t read_after_partial_write;
+  };
 
-  amdgpu::ComputeUnitCore::Config cfg{};
-  cfg.arch = rocjitsu::IsaFamily::Cdna5;
-  cfg.num_wf_slots = 1;
-  cfg.sgprs_per_wf = 106;
-  cfg.vgprs_per_wf = 256;
-  cfg.lds_size_kb = 64;
+  // RDNA4 masking to DEP_MODE [1:0] confirmed on gfx1201 hardware. Whether
+  // CDNA5 does any masking is untested, so it keeps every written bit.
+  const Gfx12HwregCase cases[] = {
+      {rocjitsu::IsaFamily::Rdna4, "rdna4", 0x2u, 0x2u},
+      {rocjitsu::IsaFamily::Cdna5, "cdna5", 0xA5A55A5Au, 0xA5A55A3Au},
+  };
 
-  auto cu = amdgpu::ComputeUnitCore::create("gfx1250", cfg, &gpu_mem, &l2);
-  ASSERT_NE(cu, nullptr);
+  for (const Gfx12HwregCase &arch_case : cases) {
+    SCOPED_TRACE(arch_case.name);
+    amdgpu::GpuMemory gpu_mem(std::string("hwreg_helper_wave_sched_mem_") + arch_case.name);
+    amdgpu::L2Cache l2(std::string("hwreg_helper_wave_sched_l2_") + arch_case.name);
 
-  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
-  ASSERT_NE(wf, nullptr);
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch_case.arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
 
-  constexpr uint32_t kWaveSchedMode = 0xA5A55A5Au;
-  uint32_t value = 0;
-  wf->set_wave_sched_mode_raw(kWaveSchedMode);
+    auto cu = amdgpu::ComputeUnitCore::create(arch_case.name, cfg, &gpu_mem, &l2);
+    ASSERT_NE(cu, nullptr);
 
-  EXPECT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(26)), "WAVE_SCHED_MODE");
-  EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(value, kWaveSchedMode);
-  EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 8, 8), value),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(value, 0x5Au);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
 
-  EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), 0x3u),
-            amdgpu::HwregAccessResult::Success);
-  EXPECT_EQ(wf->wave_sched_mode_raw(), 0xA5A55A3Au);
+    uint32_t value = 0;
+    EXPECT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(26)), "WAVE_SCHED_MODE");
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26), kFullWrite),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(value, arch_case.read);
 
-  if (!wf->is_halted()) {
-    wf->halt();
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 4, 4), kPartialWrite7_4),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26), value),
+              amdgpu::HwregAccessResult::Success);
+    EXPECT_EQ(value, arch_case.read_after_partial_write);
+
+    // We have only seen usage or documentation of modes 0 and 2, but just
+    // generally check that dep mode is read back as written.
+    for (uint32_t dep_mode = 0; dep_mode <= 3; ++dep_mode) {
+      EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(26, 0, 2), dep_mode),
+                amdgpu::HwregAccessResult::Success);
+      EXPECT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(26, 0, 2), value),
+                amdgpu::HwregAccessResult::Success);
+      EXPECT_EQ(value, dep_mode);
+    }
+
+    if (!wf->is_halted()) {
+      wf->halt();
+    }
   }
 }
 
@@ -11441,7 +11477,7 @@ TEST(HwregHelperTest, Gfx1250WgpIdRequiresRepresentableShaderArrayWidth) {
 
   cu->set_shader_engine_location(1, 13);
   EXPECT_EQ(cu->shader_engine_id(), 1u);
-  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_slots_per_cu());
+  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_ids_per_cu());
   EXPECT_EQ(cu->cus_per_shader_array(), 0u);
   uint32_t value = 0xFFFFFFFFu;
   EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value), amdgpu::HwregAccessResult::Unsupported);
@@ -11656,6 +11692,70 @@ TEST(HwregTest, Gfx10GetregReadsSplitIbStsCounters) {
         EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base + 3), (expected >> offset) & mask);
       }
     }
+    wf->halt();
+  }
+}
+
+TEST(HwregTest, IbStsWritesRequireTheTrapHandlerAndLeaveTheCountersAlone) {
+  using Result = amdgpu::HwregAccessResult;
+  // The gfx9 and RDNA1 (gfx10.1) trap handlers restore FIRST_REPLAY and RCNT
+  // (and REPLAY_W64H on RDNA1) with a full-register S_SETREG on exit. No other
+  // family's handler writes IB_STS.
+  for (const auto &[arch, trap_handler_writable] : {
+           std::pair{rocjitsu::IsaFamily::Cdna1, true},
+           std::pair{rocjitsu::IsaFamily::Cdna2, true},
+           std::pair{rocjitsu::IsaFamily::Cdna3, true},
+           std::pair{rocjitsu::IsaFamily::Cdna4, true},
+           std::pair{rocjitsu::IsaFamily::Rdna1, true},
+           std::pair{rocjitsu::IsaFamily::Rdna2, false},
+           std::pair{rocjitsu::IsaFamily::Rdna3, false},
+           std::pair{rocjitsu::IsaFamily::Cdna5, false},
+       }) {
+    SCOPED_TRACE(static_cast<int>(arch));
+    amdgpu::GpuMemory memory("ib_sts_write_memory");
+    amdgpu::L2Cache l2("ib_sts_write_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
+    auto cu = amdgpu::ComputeUnitCore::create("ib_sts_write_cu", cfg, &memory, &l2);
+    ASSERT_NE(cu, nullptr);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
+    ASSERT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(7)), "IB_STS");
+
+    // Seed each reported counter with a nonzero, in-range value, including the
+    // split high bits: gfx9 has a 4-bit LGKM_CNT and no store counter.
+    const bool gfx9 = arch_is_cdna_4_or_lower(arch);
+    auto &counters = wf->wait_counters();
+    counters.vmcnt = 0x3a;
+    counters.expcnt = 5;
+    counters.lgkmcnt = gfx9 ? 0xb : 0x35;
+    counters.vscnt = gfx9 ? 0 : 0x29;
+    counters.dscnt = 0x15;
+    uint32_t before = 0;
+    ASSERT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(7), before), Result::Success);
+    ASSERT_NE(before, 0u);
+
+    // User code is refused on the families whose trap handler owns IB_STS.
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(7), UINT32_MAX),
+              trap_handler_writable ? Result::Privileged : Result::ReadOnly);
+
+    // The handler's write is accepted whatever the value (ROCr restores with the
+    // counter bits clear), but only the replay fields are writable, and rocjitsu
+    // has no instruction replay to restore.
+    wf->set_in_trap_handler(true);
+    for (const uint32_t value : {0u, UINT32_MAX}) {
+      SCOPED_TRACE(value);
+      EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(7), value),
+                trap_handler_writable ? Result::Success : Result::ReadOnly);
+      uint32_t after = 0;
+      ASSERT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(7), after), Result::Success);
+      EXPECT_EQ(after, before);
+    }
+    wf->set_in_trap_handler(false);
     wf->halt();
   }
 }
@@ -13193,22 +13293,31 @@ TEST(SdwaOutputScalingTest, FloatingConversionsUseDestinationFormat) {
     uint32_t source_selection;
     uint32_t expected;
     uint32_t omod = 1;
+    uint32_t mode = 0;
   };
   for (const Architecture &architecture : architectures) {
+    const bool rdna = architecture.arch == rocjitsu::IsaFamily::Rdna1 ||
+                      architecture.arch == rocjitsu::IsaFamily::Rdna2;
     const std::array cases{
         Case{cdna4::kVCvtF32I32Vop1, 2u, amdgpu::sdwa::DWORD, 0x40800000u},
         Case{architecture.cvt_f16_i16, 2u, amdgpu::sdwa::WORD_0, 0x4400u},
-        // Retained emulator order, not hardware: SDWA divides before rounding,
-        // so 65535 / 2 rounds to 32768. gfx1030 SDWA, like VOP3, rounds 65535
-        // to infinity first and returns 0x7c00.
-        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, 0x7800u, 3},
+        // Probe 1A, 2026-12-03, gfx1010/gfx1030: SDWA narrows before scaling.
+        // CDNA expectations preserve its inherited emulator ordering.
+        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, rdna ? 0x7c00u : 0x7800u, 3},
+        // Probe 1A, 2026-12-03, gfx1010/gfx1030: u16(65535) with div:2 narrows before
+        // scaling, so guest MODE.FP16_OVFL selects infinity or the saturated maximum.
+        // SDWA and VOP3 agree on both. CDNA keeps its inherited prescaling result.
+        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, rdna ? 0x7c00u : 0x7800u, 3,
+             0x000000u},
+        Case{architecture.cvt_f16_u16, 0xffffu, amdgpu::sdwa::WORD_0, rdna ? 0x77ffu : 0x7800u, 3,
+             0x800000u},
         Case{cdna4::kVCvtF16F32Vop1, 0x40000000u, amdgpu::sdwa::DWORD, 0x4400u},
         Case{cdna4::kVCvtF32F16Vop1, 0x4000u, amdgpu::sdwa::WORD_0, 0x40800000u},
         Case{cdna4::kVCvtF32Ubyte0Vop1, 2u, amdgpu::sdwa::DWORD, 0x40800000u},
         // Integer destinations keep their conversion controls, without floating modifiers.
         Case{cdna4::kVCvtI32F32Vop1, 0x40000000u, amdgpu::sdwa::DWORD, 2u},
-        // Divide before F16 narrowing: 131008 / 2 is the largest finite half.
-        Case{cdna4::kVCvtF16F32Vop1, 0x47ffe000u, amdgpu::sdwa::DWORD, 0x7bffu, 3},
+        // RDNA overflows to Inf before div2; retained CDNA prescaling stays finite.
+        Case{cdna4::kVCvtF16F32Vop1, 0x47ffe000u, amdgpu::sdwa::DWORD, rdna ? 0x7c00u : 0x7bffu, 3},
     };
     amdgpu::GpuMemory memory("sdwa_conversion_memory");
     amdgpu::L2Cache cache("sdwa_conversion_cache");
@@ -13228,7 +13337,9 @@ TEST(SdwaOutputScalingTest, FloatingConversionsUseDestinationFormat) {
     wave->set_exec(0b101);
     const uint32_t base = wave->vgpr_alloc().base;
     for (const Case &test : cases) {
-      SCOPED_TRACE(::testing::Message() << "arch=" << architecture.arch << " op=" << test.opcode);
+      SCOPED_TRACE(::testing::Message() << "arch=" << architecture.arch << " op=" << test.opcode
+                                        << " mode=" << test.mode);
+      wave->set_mode_raw(test.mode);
       for (uint32_t lane = 0; lane < wave->wf_size(); ++lane) {
         compute_unit->write_vgpr(base, lane, test.source);
         compute_unit->write_vgpr(base + 6, lane, 0xbeefbeefu);

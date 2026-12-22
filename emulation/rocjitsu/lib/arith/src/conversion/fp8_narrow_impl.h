@@ -15,7 +15,8 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Uses integer operations and preserves host floating-point state.
 // Rounding logic adapted from rocjitsu util/data_types.h, with RDNA4 NaN,
 // infinity and subnormal stochastic behavior established by GPU captures.
-// CDNA policies retain the existing util models, including their tiny-value cutoff.
+// MI300X (Fnuz) shares the RDNA4 stochastic subnormal rule; the remaining CDNA
+// policies retain the existing util models, including their tiny-value cutoff.
 template <bool Bf8, bool Stochastic>
 inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
                            Fp8NarrowPolicy policy = Fp8NarrowPolicy::Gfx12,
@@ -23,7 +24,9 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
   constexpr int fraction_bits = Bf8 ? 2 : 3;
   bool fnuz = policy == Fp8NarrowPolicy::Fnuz;
   bool unsigned_format = policy == Fp8NarrowPolicy::E5M3;
-  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950;
+  // Gfx1250 shares the RDNA rules here; its callers saturate infinities first under FP16_OVFL.
+  bool rdna = policy == Fp8NarrowPolicy::Gfx12 || policy == Fp8NarrowPolicy::Gfx950 ||
+              policy == Fp8NarrowPolicy::Gfx1250;
   unsigned terminal = fnuz ? 128 : unsigned_format ? 255 : Bf8 ? 124 : 127;
   uint32_t magnitude = raw & 0x7fffffff;
   uint32_t sign = unsigned_format ? 0 : (raw >> 24) & 128;
@@ -49,8 +52,12 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
     unsigned alignment = exponent < 1 ? unsigned(1 - exponent) : 0;
     unsigned shift = 23 - fraction_bits + alignment;
     if constexpr (Stochastic) {
-      if (rdna) {
-        // gfx12/gfx950 truncate alignment bits before adding a fixed-width seed.
+      if (rdna || fnuz) {
+        // gfx12/gfx950/MI300X truncate alignment bits before adding a fixed-width seed.
+        // The MI300 ISA guide (August 2025, opcodes 676/677) instead adds the seed bits to
+        // the FP32 mantissa before narrowing; for v_cvt_sr_fp8_f32(0x384b85fd, 0xffffffff)
+        // with MODE[7] set that order gives 0x00, but MI300A returns 0x01, and only this
+        // order fits the MI300X SR corpus.
         significand = alignment < 32 ? significand >> alignment : 0;
         result = (significand + (seed >> (9 + fraction_bits))) >> (23 - fraction_bits);
       } else {
@@ -73,7 +80,8 @@ inline uint32_t narrow_fp8(uint32_t raw, uint32_t seed, bool saturate,
         if ((result >> fraction_bits) == 0) {
           result = 0;
         }
-      } else if (magnitude < (Bf8 ? 0x38700000U : 0x3c780000U)) {
+      } else if (magnitude < (Bf8 ? 0x38700000U : 0x3c780000U) - (fnuz ? 0x800000U : 0)) {
+        // Below 1 - 2^-(fraction_bits + 2) of the smallest normal; FNUZ's extra bias halves it.
         result = 0;
       }
     }

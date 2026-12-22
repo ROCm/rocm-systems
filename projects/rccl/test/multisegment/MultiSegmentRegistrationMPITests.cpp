@@ -150,7 +150,7 @@ TEST_F(UBR_MultiSegment, Generic_Reuse_BeforeCePlanBypassesRegistrationCache)
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
             sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
             getActiveCommunicator(), getActiveStream()));
-        ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
         ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
         if (iteration == 0) {
             ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, halfSize));
@@ -240,12 +240,7 @@ TEST_F(UBR_MultiSegment, NetProxyPartialFinalSegment)
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
     ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
 
-    std::vector<uint8_t> tail(tailSize);
-    ASSERT_MPI_EQ(hipSuccess,
-                  hipMemcpy(tail.data(), base + registeredBytes, tailSize,
-                            hipMemcpyDeviceToHost));
-    EXPECT_TRUE(std::all_of(tail.begin(), tail.end(),
-                            [](uint8_t byte) { return byte == kSentinel; }))
+    EXPECT_TRUE(RCCLTestHelpers::VerifySentinelAround(base + registeredBytes, tailSize, 0, 0, kSentinel))
         << "NET transfer wrote past the receive buffer";
 
     struct ncclReg* reg = nullptr;
@@ -323,13 +318,13 @@ TEST_F(UBR_MultiSegment, Generic_Reuse)
      ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
  
      ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count,getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
      ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
  
      ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, halfSize));
  
      ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
      ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
  
      REGLogChecker checker = getLogChecker();

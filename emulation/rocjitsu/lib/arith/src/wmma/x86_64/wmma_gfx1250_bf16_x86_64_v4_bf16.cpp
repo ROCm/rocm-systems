@@ -23,8 +23,9 @@ using namespace RJ_ARITH_IMPL_NAMESPACE;
 // odd K so VDPBF16PS preserves guest K order without extra rotations).
 void gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool interleave_four,
                                   uint32_t out[64][16]) {
-  if (format == RJ_ARITH_MATRIX_FORMAT_FP8 || format == RJ_ARITH_MATRIX_FORMAT_BF8) {
-    const bool is_bf8 = format == RJ_ARITH_MATRIX_FORMAT_BF8;
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8 ||
+      format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
+    const bool is_bf8 = format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8;
     for (int k = 0; k < 128; k += 4) {
       const int reg = 4 * (k / 32) + (k % 16) / 4;
       const int lane = 16 * ((k / 16) % 2);
@@ -50,13 +51,14 @@ void gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool
     return;
   }
 
-  if (format == RJ_ARITH_MATRIX_FORMAT_FP4) {
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
     struct Fp4Bf16 {
       uint16_t bits[32]{};
       constexpr Fp4Bf16() {
         for (int i = 0; i < 16; ++i) {
           bits[i] = uint16_t(
-              bit_cast<uint32_t>(matrix_decode_subbyte(i, RJ_ARITH_MATRIX_FORMAT_FP4)) >> 16);
+              bit_cast<uint32_t>(matrix_decode_subbyte(i, RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4)) >>
+              16);
         }
       }
     };
@@ -131,10 +133,10 @@ void gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool
       }
     }
   };
-  if (format == RJ_ARITH_MATRIX_FORMAT_FP6) {
-    decode_6.template operator()<RJ_ARITH_MATRIX_FORMAT_FP6>();
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6) {
+    decode_6.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6>();
   } else {
-    decode_6.template operator()<RJ_ARITH_MATRIX_FORMAT_BF6>();
+    decode_6.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6>();
   }
 }
 } // namespace
@@ -181,8 +183,10 @@ void wmma_gfx1250_half_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_
   }
 
   if constexpr (DotFirst) {
-    const __m512i keep = _mm512_set1_epi32((controls & RJ_ARITH_WMMA_ABS_C) ? INT32_MAX : -1);
-    const __m512i negate = _mm512_set1_epi32((controls & RJ_ARITH_WMMA_NEG_C) ? INT32_MIN : 0);
+    const __m512i keep =
+        _mm512_set1_epi32((controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? INT32_MAX : -1);
+    const __m512i negate =
+        _mm512_set1_epi32((controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? INT32_MIN : 0);
     RJ_ARITH_UNROLL(8)
     for (int reg = 0; reg < 8; ++reg) {
       RJ_ARITH_UNROLL(2)
@@ -239,7 +243,7 @@ void wmma_gfx1250_fp8_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_t
       acc[row] = _mm512_dpbf16_ps(acc[row], bv, av);
     }
   }
-  gfx1250_store_acc_zmm<form>(flags, d, acc, flags & RJ_ARITH_FP16_OVFL);
+  gfx1250_store_acc_zmm<form>(flags, d, acc, flags & RJ_INTERNAL_ARITH_FP16_OVFL);
 }
 
 // Loose gfx1250 16x16x128 mixed and block-scaled f8f6f4 WMMA via native VDPBF16PS.
@@ -276,10 +280,10 @@ void wmma_gfx1250_mixed_x86_64_v4_bf16(uint64_t, uint64_t controls, uint32_t *co
             _mm512_dpbf16_ps(acc[row], bv, bit_cast<__m512bh>(broadcast_bf16_pair(&left[p][row])));
       }
     }
-    const __m512i kv =
-        _mm512_set1_epi32(int((controls & RJ_ARITH_WMMA_MIXED_ABS_C) ? 0x7fffffffU : 0xffffffffU));
+    const __m512i kv = _mm512_set1_epi32(
+        int((controls & RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C) ? 0x7fffffffU : 0xffffffffU));
     const __m512i nv =
-        _mm512_set1_epi32(int((controls & RJ_ARITH_WMMA_MIXED_NEG_C) ? 0x80000000U : 0U));
+        _mm512_set1_epi32(int((controls & RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C) ? 0x80000000U : 0U));
     RJ_ARITH_UNROLL(8)
     for (int r = 0; r < 8; ++r) {
       const __m512 c_lo =

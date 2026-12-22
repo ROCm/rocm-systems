@@ -58,6 +58,8 @@ public:
   int (*dup3)(int, int, int) = nullptr;
   int (*fcntl)(int, int, ...) = nullptr;
   FILE *(*fopen)(const char *, const char *) = nullptr;
+  int (*fclose)(FILE *) = nullptr;
+  int (*pclose)(FILE *) = nullptr;
   FILE *(*freopen)(const char *, const char *, FILE *) = nullptr;
   DIR *(*opendir)(const char *) = nullptr;
   struct dirent *(*readdir)(DIR *) = nullptr;
@@ -91,6 +93,7 @@ public:
   decltype(&::getsockname) getsockname = nullptr;
   decltype(&::sendmsg) sendmsg = nullptr;
   decltype(&::recvmsg) recvmsg = nullptr;
+  decltype(&::recvmmsg) recvmmsg = nullptr;
   decltype(&::shmget) shmget = nullptr;
   decltype(&::shmat) shmat = nullptr;
   decltype(&::shmdt) shmdt = nullptr;
@@ -140,8 +143,18 @@ private:
 /// @brief Resolve the host realpath that supports caller-allocated and libc-allocated buffers.
 auto resolve_host_realpath() -> decltype(LibcPassthrough::realpath_fn);
 
+#if defined(RJ_STANDALONE_KEEPER)
+/// @brief Keeper host calls always take the direct libc or syscall fallback.
+/// @details The private helper runs without interposition. A constant empty
+/// table lets shared protocol code fold the fallback test at each call site.
+inline const LibcPassthrough &libc_passthrough() {
+  static constexpr LibcPassthrough empty;
+  return empty;
+}
+#else
 /// @brief Return the process-wide libc pass-through table.
 LibcPassthrough &libc_passthrough();
+#endif
 
 /// @brief Call the resolved host function, falling back to libc before interposition is active.
 template <typename Function, typename Fallback, typename... Args>
@@ -161,7 +174,8 @@ inline void host_close_fd(int fd) {
 int proc_stat_is_exited(int stat_fd);
 
 /// @brief Create a private, close-on-exec scratch descriptor with no sealing requirements.
-int create_scratch_fd(const char *name);
+/// Set discarded if a file was opened and closed before returning failure.
+int create_scratch_fd(const char *name, bool *discarded = nullptr);
 
 /// @brief Compatibility entry points for operations absent from older libc releases.
 /// @details Prefer the resolved libc wrapper. If unavailable, use the syscall

@@ -45,9 +45,9 @@ int64_t reference_run(const uint64_t *words, int bits, int start, int length, in
 
 TEST(ArrayBitset, FirstMatchingBit) {
   for (uint64_t cpu : array_test::levels()) {
-    SCOPED_TRACE(rj_cpu_name(cpu));
-    EXPECT_EQ(rj_array_first_intersection_u64(cpu, nullptr, nullptr, nullptr, 0), -1);
-    EXPECT_EQ(rj_array_first_difference_u64(cpu, nullptr, nullptr, 0), -1);
+    SCOPED_TRACE(rj_internal_cpu_name(cpu));
+    EXPECT_EQ(rj_internal_array_first_intersection_u64(cpu, nullptr, nullptr, nullptr, 0), -1);
+    EXPECT_EQ(rj_internal_array_first_difference_u64(cpu, nullptr, nullptr, 0), -1);
     // Earlier one-sided bits do not intersect. Excluding the first shared bit
     // must reveal the next one, even when later words also intersect.
     std::array<uint64_t, 9> left{}, right{}, excluded{};
@@ -55,7 +55,8 @@ TEST(ArrayBitset, FirstMatchingBit) {
     right[0] = 0b1110;
     excluded[0] = 0b0100;
     left.back() = right.back() = 1;
-    EXPECT_EQ(rj_array_first_intersection_u64(cpu, left.data(), right.data(), excluded.data(), 9),
+    EXPECT_EQ(rj_internal_array_first_intersection_u64(cpu, left.data(), right.data(),
+                                                       excluded.data(), 9),
               3);
     for (int count : {1, 3, 4, 7, 8, 9, 16, 34, 35, 36, 65}) {
       SCOPED_TRACE(count);
@@ -63,14 +64,17 @@ TEST(ArrayBitset, FirstMatchingBit) {
       for (int bit = 0; bit < count * 64; ++bit) {
         std::vector<uint64_t> a(count + 2), b(count + 2), excluded(count + 2);
         a[1 + bit / 64] = b[1 + bit / 64] = 1ULL << (bit % 64);
-        EXPECT_EQ(rj_array_first_intersection_u64(cpu, a.data() + 1, b.data() + 1, nullptr, count),
+        EXPECT_EQ(rj_internal_array_first_intersection_u64(cpu, a.data() + 1, b.data() + 1, nullptr,
+                                                           count),
                   bit);
-        EXPECT_EQ(rj_array_first_difference_u64(cpu, a.data() + 1, b.data() + 1, count), -1);
-        EXPECT_EQ(rj_array_first_difference_u64(cpu, a.data() + 1, excluded.data() + 1, count),
-                  bit);
+        EXPECT_EQ(rj_internal_array_first_difference_u64(cpu, a.data() + 1, b.data() + 1, count),
+                  -1);
+        EXPECT_EQ(
+            rj_internal_array_first_difference_u64(cpu, a.data() + 1, excluded.data() + 1, count),
+            bit);
         excluded = b;
-        EXPECT_EQ(rj_array_first_intersection_u64(cpu, a.data() + 1, b.data() + 1,
-                                                  excluded.data() + 1, count),
+        EXPECT_EQ(rj_internal_array_first_intersection_u64(cpu, a.data() + 1, b.data() + 1,
+                                                           excluded.data() + 1, count),
                   -1);
       }
     }
@@ -79,8 +83,8 @@ TEST(ArrayBitset, FirstMatchingBit) {
 
 TEST(ArrayBitset, FreeRunMatchesBitReference) {
   for (uint64_t cpu : array_test::levels()) {
-    SCOPED_TRACE(rj_cpu_name(cpu));
-    EXPECT_EQ(rj_array_find_zero_run_u64(cpu, nullptr, 0, 0, 1, 1), -1);
+    SCOPED_TRACE(rj_internal_cpu_name(cpu));
+    EXPECT_EQ(rj_internal_array_find_zero_run_u64(cpu, nullptr, 0, 0, 1, 1), -1);
     std::minstd_rand rng;
     for (int bits : {1, 63, 64, 65, 106, 128, 511, 1024}) {
       SCOPED_TRACE(bits);
@@ -104,9 +108,9 @@ TEST(ArrayBitset, FreeRunMatchesBitReference) {
         for (int length : {1, 2, 3, 4, 7, 16, 32, 63, 64, 65, 128, 255}) {
           for (int alignment : {1, 2, 4, 8, 16, 32, 64, 128, 1024}) {
             for (int start : {0, 1, 31, 63, bits / 2, bits, bits + 1}) {
-              EXPECT_EQ(
-                  rj_array_find_zero_run_u64(cpu, words.data(), bits, start, length, alignment),
-                  reference_run(words.data(), bits, start, length, alignment))
+              EXPECT_EQ(rj_internal_array_find_zero_run_u64(cpu, words.data(), bits, start, length,
+                                                            alignment),
+                        reference_run(words.data(), bits, start, length, alignment))
                   << "length=" << length << " alignment=" << alignment << " start=" << start;
             }
           }
@@ -119,7 +123,8 @@ TEST(ArrayBitset, FreeRunMatchesBitReference) {
         for (int i = start; i < start + length; ++i) {
           words[i / 64] &= ~(1ULL << (i % 64));
         }
-        EXPECT_EQ(rj_array_find_zero_run_u64(cpu, words.data(), bits, 0, length, 1), start);
+        EXPECT_EQ(rj_internal_array_find_zero_run_u64(cpu, words.data(), bits, 0, length, 1),
+                  start);
       }
     }
   }
@@ -136,9 +141,9 @@ TEST(ArrayBitset, NoPaddingReadsOrWrites) {
     for (int count : {1, 3, 4, 7, 8, 9, 34, 35, 36}) {
       auto *words = reinterpret_cast<uint64_t *>(static_cast<char *>(mapping) + page) - count;
       std::fill(words, words + count, UINT64_MAX);
-      EXPECT_EQ(rj_array_first_intersection_u64(cpu, words, words, words, count), -1);
-      EXPECT_EQ(rj_array_first_difference_u64(cpu, words, words, count), -1);
-      EXPECT_EQ(rj_array_find_zero_run_u64(cpu, words, count * 64 - 1, 0, 3, 1), -1);
+      EXPECT_EQ(rj_internal_array_first_intersection_u64(cpu, words, words, words, count), -1);
+      EXPECT_EQ(rj_internal_array_first_difference_u64(cpu, words, words, count), -1);
+      EXPECT_EQ(rj_internal_array_find_zero_run_u64(cpu, words, count * 64 - 1, 0, 3, 1), -1);
     }
   }
   EXPECT_EQ(munmap(mapping, 2 * page), 0);
@@ -166,14 +171,14 @@ uint64_t selected;
   WITNESS(first_difference_##suffix, level, (const uint64_t *a, const uint64_t *b, int n),         \
           (a, b, n))
 
-WRAP_SEARCH(baseline, RJ_CPU_BASELINE)
-WRAP_DIFFERENCE(baseline, RJ_CPU_BASELINE)
+WRAP_SEARCH(baseline, RJ_INTERNAL_CPU_BASELINE)
+WRAP_DIFFERENCE(baseline, RJ_INTERNAL_CPU_BASELINE)
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-WRAP_SEARCH(x86_64_v3, RJ_CPU_X86_64_V3)
-WRAP_DIFFERENCE(x86_64_v3, RJ_CPU_X86_64_V3)
+WRAP_SEARCH(x86_64_v3, RJ_INTERNAL_CPU_X86_64_V3)
+WRAP_DIFFERENCE(x86_64_v3, RJ_INTERNAL_CPU_X86_64_V3)
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-WRAP_SEARCH(x86_64_v4, RJ_CPU_X86_64_V4)
+WRAP_SEARCH(x86_64_v4, RJ_INTERNAL_CPU_X86_64_V4)
 #endif
 #undef WRAP_SEARCH
 #undef WRAP_DIFFERENCE
@@ -182,25 +187,26 @@ WRAP_SEARCH(x86_64_v4, RJ_CPU_X86_64_V4)
 TEST(ArrayBitset, RequestedBackendsActuallyExecute) {
   const std::array<uint64_t, 9> words{3};
   for (uint64_t cpu : array_test::levels()) {
-    SCOPED_TRACE(rj_cpu_name(cpu));
-    uint64_t difference = RJ_CPU_BASELINE;
+    SCOPED_TRACE(rj_internal_cpu_name(cpu));
+    uint64_t difference = RJ_INTERNAL_CPU_BASELINE;
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-    difference = std::min(cpu, RJ_CPU_X86_64_V3);
+    difference = std::min(cpu, RJ_INTERNAL_CPU_X86_64_V3);
 #endif
     uint64_t search = difference;
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-    if (cpu >= RJ_CPU_X86_64_V4) {
-      search = RJ_CPU_X86_64_V4;
+    if (cpu >= RJ_INTERNAL_CPU_X86_64_V4) {
+      search = RJ_INTERNAL_CPU_X86_64_V4;
     }
 #endif
     selected = UINT64_MAX;
-    EXPECT_EQ(rj_array_first_intersection_u64(cpu, words.data(), words.data(), nullptr, 9), 0);
+    EXPECT_EQ(rj_internal_array_first_intersection_u64(cpu, words.data(), words.data(), nullptr, 9),
+              0);
     EXPECT_EQ(selected, search);
     selected = UINT64_MAX;
-    EXPECT_EQ(rj_array_find_zero_run_u64(cpu, words.data(), 576, 0, 2, 2), 2);
+    EXPECT_EQ(rj_internal_array_find_zero_run_u64(cpu, words.data(), 576, 0, 2, 2), 2);
     EXPECT_EQ(selected, search);
     selected = UINT64_MAX;
-    EXPECT_EQ(rj_array_first_difference_u64(cpu, words.data(), words.data(), 9), -1);
+    EXPECT_EQ(rj_internal_array_first_difference_u64(cpu, words.data(), words.data(), 9), -1);
     EXPECT_EQ(selected, difference);
   }
 }

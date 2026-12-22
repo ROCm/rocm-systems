@@ -16,6 +16,7 @@ enum AllocDomain {
   kLocal,         ///< Local GPU memory (VRAM)
   kUserMemory,    ///< User-space memory mapping
   kUserQueue,     ///< User queue allocation
+  kGart,          ///< Lockable GART memory (KMD-owned pages, CPU-mappable)
   kDomainCount,   ///< Total number of allocation domains
 };
 

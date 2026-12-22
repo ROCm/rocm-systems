@@ -13,97 +13,97 @@
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfeU32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 3>(rj_arith_v_bfe_u32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 3>(rj_internal_arith_v_bfe_u32_w32,
                                                rocjitsu::arith::test::Bitfield::BfeU32);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfeU32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 3>(rj_arith_v_bfe_u32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 3>(rj_internal_arith_v_bfe_u32_w64,
                                                rocjitsu::arith::test::Bitfield::BfeU32);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfeI32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 3>(rj_arith_v_bfe_i32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 3>(rj_internal_arith_v_bfe_i32_w32,
                                                rocjitsu::arith::test::Bitfield::BfeI32);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfeI32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 3>(rj_arith_v_bfe_i32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 3>(rj_internal_arith_v_bfe_i32_w64,
                                                rocjitsu::arith::test::Bitfield::BfeI32);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfiB32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 3>(rj_arith_v_bfi_b32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 3>(rj_internal_arith_v_bfi_b32_w32,
                                                rocjitsu::arith::test::Bitfield::Bfi);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfiB32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 3>(rj_arith_v_bfi_b32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 3>(rj_internal_arith_v_bfi_b32_w64,
                                                rocjitsu::arith::test::Bitfield::Bfi);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfmB32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 2>(rj_arith_v_bfm_b32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 2>(rj_internal_arith_v_bfm_b32_w32,
                                                rocjitsu::arith::test::Bitfield::Bfm);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfmB32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 2>(rj_arith_v_bfm_b32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 2>(rj_internal_arith_v_bfm_b32_w64,
                                                rocjitsu::arith::test::Bitfield::Bfm);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfrevB32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 1>(rj_arith_v_bfrev_b32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 1>(rj_internal_arith_v_bfrev_b32_w32,
                                                rocjitsu::arith::test::Bitfield::Bfrev);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerBfrevB32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 1>(rj_arith_v_bfrev_b32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 1>(rj_internal_arith_v_bfrev_b32_w64,
                                                rocjitsu::arith::test::Bitfield::Bfrev);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerAlignbitB32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 3>(rj_arith_v_alignbit_b32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 3>(rj_internal_arith_v_alignbit_b32_w32,
                                                rocjitsu::arith::test::Bitfield::Alignbit);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerAlignbitB32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 3>(rj_arith_v_alignbit_b32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 3>(rj_internal_arith_v_alignbit_b32_w64,
                                                rocjitsu::arith::test::Bitfield::Alignbit);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerAlignbyteB32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 3>(rj_arith_v_alignbyte_b32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 3>(rj_internal_arith_v_alignbyte_b32_w32,
                                                rocjitsu::arith::test::Bitfield::Alignbyte);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerAlignbyteB32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 3>(rj_arith_v_alignbyte_b32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 3>(rj_internal_arith_v_alignbyte_b32_w64,
                                                rocjitsu::arith::test::Bitfield::Alignbyte);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerPermB32W32, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<32, 3>(rj_arith_v_perm_b32_w32,
+  rocjitsu::arith::test::check_bitfield<32, 3>(rj_internal_arith_v_perm_b32_w32,
                                                rocjitsu::arith::test::Bitfield::Perm);
 }
 
 // Check bitfield operations with routing and aliases.
 TEST(IntegerPermB32W64, Arithmetic) {
-  rocjitsu::arith::test::check_bitfield<64, 3>(rj_arith_v_perm_b32_w64,
+  rocjitsu::arith::test::check_bitfield<64, 3>(rj_internal_arith_v_perm_b32_w64,
                                                rocjitsu::arith::test::Bitfield::Perm);
 }
 
@@ -121,9 +121,10 @@ TEST(IntegerPermB32UniformW64, SelectorsMasksAndAliasing) {
   for (uint32_t selector : {0x05040100u, 0x07060302u, 0x0d0c0b08u, 0xff09060au}) {
     for (uint64_t mask : {~uint64_t{0}, uint64_t{0x8421842118421842}, uint64_t{0}}) {
       auto out = a;
-      ASSERT_EQ(rj_arith_v_perm_b32_uniform_w64(RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, mask,
-                                                out.data(), out.data(), b.data(), selector),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_perm_b32_uniform_w64(
+                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, mask, out.data(), out.data(),
+                    b.data(), selector),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(out[lane], (mask >> lane) & 1
                                  ? bitfield_reference(Bitfield::Perm, a[lane], b[lane], selector)
@@ -132,9 +133,9 @@ TEST(IntegerPermB32UniformW64, SelectorsMasksAndAliasing) {
     }
   }
   auto out = b;
-  EXPECT_EQ(rj_arith_v_perm_b32_uniform_w64(UINT64_MAX, UINT64_MAX, out.data(), a.data(),
-                                            out.data(), 0x05040100u),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(rj_internal_arith_v_perm_b32_uniform_w64(UINT64_MAX, UINT64_MAX, out.data(), a.data(),
+                                                     out.data(), 0x05040100u),
+            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(out, b);
 }
 
@@ -165,8 +166,9 @@ template <int Lanes, typename Function> void check_perm_half_packing(Function pe
                                                              : b_block;
           const auto guard = block;
           uint32_t *d = block.data() + offset;
-          ASSERT_EQ(permute(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, -1, d, a, b, selector),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(permute(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, -1, d, a, b,
+                            selector),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
             ASSERT_EQ(d[lane],
                       bitfield_reference(Bitfield::Perm, a_values[lane], b_values[lane], selector))
@@ -186,9 +188,9 @@ template <int Lanes, typename Function> void check_perm_half_packing(Function pe
 }
 
 TEST(IntegerPermB32UniformW32, HalfPackingAtEveryCpuLevel) {
-  check_perm_half_packing<32>(rj_arith_v_perm_b32_uniform_w32);
+  check_perm_half_packing<32>(rj_internal_arith_v_perm_b32_uniform_w32);
 }
 
 TEST(IntegerPermB32UniformW64, HalfPackingAtEveryCpuLevel) {
-  check_perm_half_packing<64>(rj_arith_v_perm_b32_uniform_w64);
+  check_perm_half_packing<64>(rj_internal_arith_v_perm_b32_uniform_w64);
 }

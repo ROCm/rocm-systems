@@ -45,6 +45,15 @@
 #ifndef MK_UNKNOWN_MATRIX_C
 #define MK_UNKNOWN_MATRIX_C 0
 #endif
+#ifndef MK_V4_HIDDEN_ARGS
+#define MK_V4_HIDDEN_ARGS 0
+#endif
+#if MK_V4_HIDDEN_ARGS
+// The trailing padding lets tests misalign a slot without exceeding the segment.
+#define MK_B_KERNARG_BYTES 96
+#else
+#define MK_B_KERNARG_BYTES 32
+#endif
 .amdgcn_target "amdgcn-amd-amdhsa--gfx1250"
 
 .macro wait_all
@@ -251,7 +260,7 @@ mk_c:
   descriptor mk_a, 16, 16, 8, 8
 #endif
 #if MK_ENTRY_MASK & 2
-  descriptor mk_b, 32, 32, 24, 256
+  descriptor mk_b, MK_B_KERNARG_BYTES, 32, 24, 256
 #endif
 #if MK_ENTRY_MASK & 4
 #if MK_NATIVE_EMPTY
@@ -276,7 +285,11 @@ mk_c:
 
 .amdgpu_metadata
 ---
+#if MK_V4_HIDDEN_ARGS
+amdhsa.version: [1, 1]
+#else
 amdhsa.version: [1, 2]
+#endif
 #if MK_EXTENDED_ABI
 amdhsa.target: "amdgpu12.50-amd-amdhsa-unknown-gfx1250"
 #else
@@ -319,7 +332,7 @@ amdhsa.kernels:
 #if MK_ENTRY_MASK & 2
   - .name: mk_b
     .symbol: mk_b.kd
-    .kernarg_segment_size: 32
+    .kernarg_segment_size: MK_B_KERNARG_BYTES
     .kernarg_segment_align: 8
     .group_segment_fixed_size: 256
     .private_segment_fixed_size: 0
@@ -344,6 +357,29 @@ amdhsa.kernels:
         .size: 4
         .offset: 24
         .value_kind: by_value
+#if MK_V4_HIDDEN_ARGS
+      - .size: 8
+        .offset: 32
+        .value_kind: hidden_global_offset_x
+      - .size: 8
+        .offset: 40
+        .value_kind: hidden_global_offset_y
+      - .size: 8
+        .offset: 48
+        .value_kind: hidden_global_offset_z
+      - .size: 8
+        .offset: 56
+        .value_kind: hidden_none
+      - .size: 8
+        .offset: 64
+        .value_kind: hidden_none
+      - .size: 8
+        .offset: 72
+        .value_kind: hidden_none
+      - .size: 8
+        .offset: 80
+        .value_kind: hidden_none
+#endif
 #endif
 #if MK_ENTRY_MASK & 4
   - .name: mk_c

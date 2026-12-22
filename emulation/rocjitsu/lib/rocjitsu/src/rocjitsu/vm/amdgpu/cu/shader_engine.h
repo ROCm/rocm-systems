@@ -57,6 +57,26 @@ public:
     set_weight(0);
   }
 
+  /// Bound inferred SPI pairs even when the HW_ID geometry is unknown.
+  void set_cus_per_shader_array(uint32_t width) {
+    assert(!spi_ && "shader arrays must be set before pairing compute units");
+    cus_per_shader_array_ = width;
+  }
+
+  /// Would the same CUs share LDS if the engine were rebuilt with this width?
+  bool preserves_wgp_pairs(uint32_t width) const {
+    if (width == cus_per_shader_array_) {
+      return true;
+    }
+    const auto pair_starts = [&](uint32_t array_width) {
+      std::vector<size_t> starts;
+      ShaderProcessorInput::for_each_wgp_pair(cus_, array_width,
+                                              [&](size_t first) { starts.push_back(first); });
+      return starts;
+    };
+    return pair_starts(width) == pair_starts(cus_per_shader_array_);
+  }
+
   void add_compute_unit(ComputeUnitCore *cu) { cus_.push_back(cu); }
 
   /// @brief Set the execution plugin group on all CUs (shared ownership).
@@ -90,7 +110,7 @@ public:
   /// @brief Get or create the SPI for this shader engine.
   ShaderProcessorInput &spi() {
     if (!spi_) {
-      spi_ = std::make_unique<ShaderProcessorInput>(cus_);
+      spi_ = std::make_unique<ShaderProcessorInput>(cus_, cus_per_shader_array_);
     }
     return *spi_;
   }
@@ -101,6 +121,7 @@ private:
                          util::DiagnosticEmitter emit_error);
 
   std::vector<ComputeUnitCore *> cus_;
+  uint32_t cus_per_shader_array_ = 0;
   std::unique_ptr<ShaderProcessorInput> spi_;
 };
 

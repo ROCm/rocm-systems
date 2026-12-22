@@ -90,3 +90,5 @@ multiple of 16 bytes for the allocation size. Some reference releases return
 the raw descriptor size. The script logs that value and rounds it up to
 compare allocation sizes. It also compares dispatch results and prints
 library, code-object, and probe hashes.
+Before dispatch, the probe also loads and freezes the modern code object under
+both executable profiles and all three default floating-point rounding modes.

@@ -14,10 +14,11 @@
 namespace rocjitsu {
 
 /// @brief Construct a decoder for @p Isa from a descriptor function pointer.
-template <typename Isa>
+/// @tparam Family Opt in only for a built-in target with its full execution backend.
+template <typename Isa, IsaFamily Family = IsaFamily::Invalid>
 std::unique_ptr<Decoder> make_isa_decoder(const IsaExecutionBackend *execution_backend = nullptr,
                                           uint64_t isa_features = 0) {
-  return std::make_unique<IsaDecoder<Isa>>(execution_backend, isa_features);
+  return std::make_unique<IsaDecoder<Isa, Family>>(execution_backend, isa_features);
 }
 
 } // namespace rocjitsu
