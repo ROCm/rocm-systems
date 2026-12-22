@@ -425,8 +425,13 @@ WORKLOAD_CONFIGS = {
 CLUSTER_CONFIGS = {
     "ruby": {
         "gpu_target": "gfx950",
-        "slurm_partition": "meta64",
-        "slurm_qos": "",
+        # vip_prio preempts QOS normal, which this ran at: CoCo's own jobs,
+        # submitted at vip_prio by the same user, took the nodes mid-run. meta64
+        # denies that QOS; interactive has the same nodes and takes it. Only
+        # the vip account may ask for it.
+        "slurm_partition": "interactive",
+        "slurm_qos": "vip_prio",
+        "slurm_account": "vip",
         "slurm_no_gres": True,  # Ruby SLURM has no GPU GRES configured
         "mount_host_ib_libs": True,
         "nccl_env": {
@@ -1691,6 +1696,12 @@ def drop_docker_run_options(opts: str, denied: list[str]) -> str:
     return opts
 
 
+# SPUR's salloc withdraws a request still pending after 300 s, and has no option
+# to wait longer (crates/spur-cli/src/salloc.rs). A little under it, to tell that
+# from a request refused outright.
+SPUR_SALLOC_WAIT_SECONDS = 290
+
+
 def salloc_cluster_args(cluster_config: dict, workload_config: dict) -> list[str]:
     """The salloc options a cluster needs beyond nodes, partition and time."""
     args = []
@@ -2178,7 +2189,8 @@ the refs, image digests and cluster settings. The run's own numbers are in the
    image there for the others through `sudo docker`, which a root-squashed NFS
    maps to `nobody`.
 4. `salloc -p "$REPRO_PARTITION" -N "$REPRO_NODES" --exclusive -t "$REPRO_TIME_LIMIT" $REPRO_SALLOC_ARGS`
-   (unquoted: the cluster's QoS, account and GPU options, if it needs any),
+   (unquoted: the cluster's QoS, account and GPU options, if it needs any. They
+   are CI's own: without that account, give a partition and QoS you can use),
    then inside it: `madengine run --manifest-file manifest.repro.json --live-output`
    madengine runs in place in the allocation; node 0 builds the image from
    `overlay_ctx/` and the other nodes load it.
@@ -2287,6 +2299,30 @@ fi
 exit 0
 """
 
+# A decode/prefill pair whose nixl connection fails to load never transfers a KV
+# cache again: each request routed to it waits out its timeout, and the sweep
+# runs into the allocation's limit with the servers still up. The passing phases
+# checked do not log the error. $1 is the phase's server log directory, $2 the file that tells
+# the caller the phase was stopped. Cancelling the step, not madengine, lets the
+# launcher see srun fail and return as it does for any failed step.
+WATCH_KV_TRANSFER = """\
+#!/bin/bash
+while sleep "${KV_WATCH_INTERVAL:-60}"; do
+    hit=$(find "$1" -maxdepth 1 -type f \\( -name 'prefill_NODE*.log' -o -name 'decode_NODE*.log' \\) \\
+        -exec grep -lF -m1 NIXL_ERR_BACKEND {} + 2>/dev/null | head -n1)
+    [ -n "$hit" ] || continue
+    echo "::error::KV transfer failed (NIXL_ERR_BACKEND in $(basename "$hit")): stopping the phase"
+    echo "$hit" > "$2"
+    squeue --steps --noheader --jobs "${SLURM_JOB_ID}" --format %i \\
+        | grep -E '^[0-9]+\\.[0-9]+$' | xargs -r scancel
+    exit 0
+done
+"""
+
+# How long srun lets the other nodes run once one sglang task has exited. They
+# end together when the sweep completes; when one dies the rest wait for it.
+SGLANG_SRUN_WAIT_SECONDS = 900
+
 # Run on every node after both phases. Container output is root-owned, so the
 # workspace is removed from inside a local image (never pulled); $1 is kept.
 CLEANUP_IMAGES = """\
@@ -2313,6 +2349,11 @@ if [ -n "${SLURM_JOB_ID}" ]; then
     done
 fi
 for image in "$@"; do
+    # A phase stopped early can leave its container up, holding the GPUs. The
+    # images are this run's own, so no other job's container matches.
+    for d in docker "sudo -n docker"; do
+        $d ps -aq --filter "ancestor=$image" 2>/dev/null | xargs -r $d rm -f >/dev/null 2>&1
+    done
     if docker image rm -f "$image" >/dev/null 2>&1 \\
         || sudo -n docker image rm -f "$image" >/dev/null 2>&1; then
         echo "  removed $(hostname -s) $image"
@@ -2399,18 +2440,37 @@ def run_ab_in_one_allocation(
         ]
         release_memory = work_dir / "ab" / "release_host_memory.sh"
         release_memory.write_text(RELEASE_HOST_MEMORY)
+        kv_watch = work_dir / "ab" / "watch_kv_transfer.sh"
+        kv_watch.write_text(WATCH_KV_TRANSFER)
+        kv_failed = work_dir / "ab" / "kv_transfer_failed"
+        kv_failed.unlink(missing_ok=True)
+        script_lines.append(f"export SLURM_WAIT={SGLANG_SRUN_WAIT_SECONDS}")
     for phase, run_dir in phases:
         script_lines += ["", f'echo "===== phase: {phase} ====="']
-        if workload_config.get("family") == "sglang-disagg":
-            script_lines.append(
-                'srun --ntasks="${SLURM_JOB_NUM_NODES}" --ntasks-per-node=1 '
-                f"--overlap bash {shlex.quote(str(release_memory))}"
-            )
-        script_lines += [
+        run_phase = [
             f"cd {shlex.quote(str(run_dir))} || exit 1",
             "madengine run -m manifest.json -o perf.csv --live-output --verbose",
             "echo $? > " + shlex.quote(str(run_dir / "exit_code")),
         ]
+        if workload_config.get("family") == "sglang-disagg":
+            server_logs = run_dir / "slurm_output" / "run_logs"
+            # With one phase stopped there is nothing to compare the other to.
+            script_lines += [
+                f"if [ -e {shlex.quote(str(kv_failed))} ]; then",
+                '  echo "skipped: KV transfer failed in the phase before"',
+                "else",
+                'srun --ntasks="${SLURM_JOB_NUM_NODES}" --ntasks-per-node=1 '
+                f"--overlap bash {shlex.quote(str(release_memory))}",
+                f"bash {shlex.quote(str(kv_watch))} "
+                f'{shlex.quote(str(server_logs))}/"${{SLURM_JOB_ID}}" '
+                f"{shlex.quote(str(kv_failed))} &",
+                "watch_pid=$!",
+                *run_phase,
+                'kill "$watch_pid" 2>/dev/null',
+                "fi",
+            ]
+        else:
+            script_lines += run_phase
     cleanup = work_dir / "ab" / "cleanup_images.sh"
     cleanup.parent.mkdir(parents=True, exist_ok=True)
     cleanup.write_text(CLEANUP_IMAGES)
@@ -2491,14 +2551,28 @@ def run_ab_in_one_allocation(
     docker_builds_dir.mkdir(exist_ok=True)
     env["MAD_DOCKER_BUILDS"] = str(docker_builds_dir)
 
-    # Own process group: killing salloc alone leaves run_phases.sh and its
-    # madengine/srun children running on the allocation.
-    proc = subprocess.Popen(cmd, cwd=work_dir, env=env, start_new_session=True,
-                            stdin=subprocess.PIPE if shell_input else None, text=True)
-    if shell_input:
-        proc.stdin.write(shell_input)
-        proc.stdin.close()
+    def start_salloc() -> subprocess.Popen:
+        # Own process group: killing salloc alone leaves run_phases.sh and its
+        # madengine/srun children running on the allocation.
+        started = subprocess.Popen(cmd, cwd=work_dir, env=env, start_new_session=True,
+                                   stdin=subprocess.PIPE if shell_input else None, text=True)
+        if shell_input:
+            started.stdin.write(shell_input)
+            started.stdin.close()
+        return started
+
+    proc = start_salloc()
     setup_report.tests_started()
+
+    def cancel_request() -> None:
+        # By name, not by the id in allocation.txt: the name also reaches
+        # a request that is still queued, which has no id there yet.
+        # --user rather than --me, which SPUR's scancel lacks.
+        user = pwd.getpwuid(os.getuid()).pw_name
+        try:
+            subprocess.run(["scancel", "--user", user, "--name", job_name], timeout=60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.warning("scancel --name %s failed: %s", job_name, exc)
 
     def release_allocation(reason: str) -> None:
         """Give the nodes back: cancel the job, then kill the whole group.
@@ -2510,14 +2584,7 @@ def run_ab_in_one_allocation(
         """
         log.error("Releasing the allocation: %s", reason)
         try:
-            # By name, not by the id in allocation.txt: the name also reaches
-            # a request that is still queued, which has no id there yet.
-            # --user rather than --me, which SPUR's scancel lacks.
-            user = pwd.getpwuid(os.getuid()).pw_name
-            try:
-                subprocess.run(["scancel", "--user", user, "--name", job_name], timeout=60)
-            except (OSError, subprocess.SubprocessError) as exc:
-                log.warning("scancel --name %s failed: %s", job_name, exc)
+            cancel_request()
         finally:
             # A second signal during scancel raises out of this function; the
             # group must still be killed and reaped.
@@ -2533,8 +2600,28 @@ def run_ab_in_one_allocation(
     # into the same exception. SIGKILL, which follows, cannot be caught at
     # all -- the allocation's own --time is the only backstop left for it.
     previous_term = signal.signal(signal.SIGTERM, _raise_on_term)
+    deadline = time.monotonic() + timeout_minutes * 60
+    # Nodes granted later than this could not run both phases to the end.
+    last_start = deadline - slurm_time_seconds(workload_config["time_limit"])
     try:
-        proc.wait(timeout=timeout_minutes * 60)
+        while True:
+            requested = time.monotonic()
+            proc.wait(timeout=max(deadline - requested, 0))
+            now = time.monotonic()
+            # The script writes alloc_info first thing, so without it salloc
+            # never got the nodes.
+            if (not spur or alloc_info.exists()
+                    or now - requested < SPUR_SALLOC_WAIT_SECONDS):
+                break
+            if now >= last_start:
+                log.error("No nodes in time for both phases; not asking again")
+                break
+            log.warning("salloc gave up waiting for nodes; asking again "
+                        "(%d minutes left to get them)", (last_start - now) // 60)
+            # salloc ignores a failed withdrawal, and that request would hold
+            # the nodes with nothing attached.
+            cancel_request()
+            proc = start_salloc()
     except subprocess.TimeoutExpired:
         release_allocation(f"timed out after {timeout_minutes} minutes")
     except BaseException:

@@ -198,7 +198,7 @@ class WriteReproBundleTest(unittest.TestCase):
         self.assertEqual(got["MADENGINE_REF"], tm.MADENGINE_REF)
         self.assertEqual(got["BASE_DIGEST"], "rocm/primus:v26.4@sha256:8c8ecc6f")
         self.assertEqual(got["SLURM_TMPDIR"], "/var/tmp")
-        self.assertEqual(got["REPRO_PARTITION"], "meta64")
+        self.assertEqual(got["REPRO_PARTITION"], "interactive")
         self.assertEqual(got["REPRO_NODES"], "2")
         env_text = (bundle / "repro.env").read_text()
         self.assertNotIn("SLURM_PARTITION", env_text)

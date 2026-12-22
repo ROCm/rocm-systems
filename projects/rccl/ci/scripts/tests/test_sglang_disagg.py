@@ -6,6 +6,7 @@ Run from projects/rccl/ci/scripts:  python3 -m unittest discover -s tests
 import contextlib
 import json
 import os
+import subprocess
 import re
 import stat
 import sys
@@ -367,6 +368,68 @@ class AllocationScriptTest(TempWork):
         self.assertTrue((self.work / "ab" / "release_host_memory.sh").is_file())
         _, script = self.run_allocation("llama-3.1-405b-maxtext", {})
         self.assertNotIn("release_host_memory.sh", script)
+
+    def run_script(self, server_log_line: str) -> tuple[str, dict[str, str]]:
+        """Run the generated script on stub commands: (output, phase exit codes).
+
+        The stub madengine writes *server_log_line* to a decode log, then runs
+        until its step is cancelled, as a sweep with a dead KV pair does, or
+        ends by itself when the line is no KV failure.
+        """
+        phases = [(p, self.work / "ab" / p) for p in (tm.BASELINE, tm.CANDIDATE)]
+        for _, run_dir in phases:
+            (run_dir / "slurm_output" / "run_logs").mkdir(parents=True)
+        with mock.patch.object(tm.subprocess, "Popen") as popen, \
+                mock.patch.object(tm.subprocess, "run"), \
+                mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}):
+            popen.return_value.wait.return_value = 0
+            tm.run_ab_in_one_allocation(
+                phases, self.work, 4, WORKLOAD, tm.WORKLOAD_CONFIGS[WORKLOAD],
+                RUBY, timeout_minutes=1, built_images=["ours:1"])
+        stubs, cancelled = self.work / "bin", self.work / "cancelled"
+        stubs.mkdir()
+        for name, body in {
+            "srun": "exit 0",
+            "squeue": 'printf "77.batch\\n77.extern\\n77.3\\n"',
+            "scancel": f'echo "$@" >> {cancelled}',
+            "madengine": (
+                "d=slurm_output/run_logs/$SLURM_JOB_ID; mkdir -p $d\n"
+                f"echo '{server_log_line}' > $d/decode_NODE3.log\n"
+                f"for i in $(seq 40); do [ -e {cancelled} ] && exit 3; sleep 0.1; done"),
+        }.items():
+            (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
+            (stubs / name).chmod(0o755)
+        done = subprocess.run(
+            ["bash", str(self.work / "ab" / "run_phases.sh")],
+            env={**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "SLURM_JOB_ID": "77",
+                 "SLURM_JOB_NODELIST": "n[1-4]", "SLURM_JOB_NUM_NODES": "4",
+                 "KV_WATCH_INTERVAL": "0.2"},
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        self.cancelled = cancelled.read_text().split() if cancelled.exists() else []
+        return done.stdout, {p: (d / "exit_code").read_text().strip()
+                             for p, d in phases if (d / "exit_code").exists()}
+
+    def test_kv_transfer_failure_stops_the_phase_and_skips_the_next(self):
+        out, codes = self.run_script("nixlBackendError: NIXL_ERR_BACKEND")
+        self.assertEqual(self.cancelled, ["77.3"])  # the step, never the allocation
+        self.assertEqual(codes, {tm.BASELINE: "3"})
+        self.assertIn("::error::KV transfer failed (NIXL_ERR_BACKEND in decode_NODE3.log)", out)
+        self.assertIn("skipped: KV transfer failed", out)
+        self.assertIn("===== cleanup", out)
+
+    def test_healthy_phases_both_run_to_the_end(self):
+        out, codes = self.run_script("Decode batch, #running-req: 1")
+        self.assertEqual(self.cancelled, [])
+        self.assertEqual(codes, {tm.BASELINE: "0", tm.CANDIDATE: "0"})
+        self.assertNotIn("KV transfer failed", out)
+
+    def test_kv_transfer_watched_for_sglang_only(self):
+        _, script = self.run_allocation(WORKLOAD, {})
+        self.assertIn("watch_kv_transfer.sh", script)
+        self.assertIn(f"export SLURM_WAIT={tm.SGLANG_SRUN_WAIT_SECONDS}", script)
+        _, script = self.run_allocation("llama-3.1-405b-maxtext", {})
+        self.assertNotIn("watch_kv_transfer.sh", script)
+        self.assertNotIn("SLURM_WAIT", script)
 
     def test_exclude_from_environment(self):
         cmd, _ = self.run_allocation(WORKLOAD, {"MADENGINE_SLURM_EXCLUDE": "n[01-02],n07"})

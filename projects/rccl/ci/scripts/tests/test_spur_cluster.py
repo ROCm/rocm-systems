@@ -122,12 +122,66 @@ class AllocationTest(TempWork):
         popen.return_value.stdin.write.assert_called_once_with(f"exec bash {script}\n")
         popen.return_value.stdin.close.assert_called_once()
 
-    def test_slurm_salloc_unchanged(self):
+    def run_with_waits(self, cluster: dict, outcomes: list[tuple[float, bool]],
+                       timeout_minutes: int = 330) -> mock.MagicMock:
+        """Run with one (seconds waited, nodes granted) per expected salloc."""
+        clock = [1000.0]
+        calls = iter(outcomes)
+
+        def wait(timeout=None):
+            waited, granted = next(calls)
+            clock[0] += waited
+            if granted:
+                (self.work / "allocation.txt").write_text("42\nn[1-2]\n")
+            return 0
+
+        popen = mock.MagicMock()
+        popen.return_value.wait.side_effect = wait
+        with mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}), \
+                mock.patch.object(tm.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(tm.subprocess, "Popen", popen), \
+                mock.patch.object(tm.subprocess, "run") as self.subprocess_run:
+            self.result = tm.run_ab_in_one_allocation(
+                [(tm.BASELINE, self.work / "ab" / tm.BASELINE)], self.work, 2,
+                WORKLOAD, CONFIG, cluster, timeout_minutes=timeout_minutes)
+        return popen
+
+    def test_spur_salloc_asked_again_when_it_gave_up_waiting(self):
+        popen = self.run_with_waits(CRUSOE, [(301, False), (301, False), (6000, True)])
+        self.assertEqual(popen.call_count, 3)
+        self.assertEqual(popen.return_value.stdin.write.call_count, 3)
+        # Each request it gave up on is cancelled before the next.
+        self.assertEqual([c.args[0][0] for c in self.subprocess_run.call_args_list
+                          if c.args[0][0] == "scancel"], ["scancel"] * 2)
+        self.assertEqual(self.result["job_id"], "42")
+
+    def test_spur_salloc_not_asked_again_when_refused(self):
+        self.assertEqual(self.run_with_waits(CRUSOE, [(2, False)]).call_count, 1)
+
+    def test_spur_salloc_not_asked_again_after_a_run(self):
+        self.assertEqual(self.run_with_waits(CRUSOE, [(6000, True)]).call_count, 1)
+
+    def test_spur_salloc_stops_when_both_phases_no_longer_fit(self):
+        # 330 minutes less the 4 h limit leaves 90 to queue: 18 waits of 301 s.
+        self.assertEqual(CONFIG["time_limit"], "04:00:00")
+        popen = self.run_with_waits(CRUSOE, [(301, False)] * 30)
+        self.assertEqual(popen.call_count, 18)
+
+    def test_slurm_salloc_never_asked_again(self):
+        self.assertEqual(self.run_with_waits(RUBY, [(301, False)]).call_count, 1)
+
+    def test_ruby_runs_at_the_qos_nothing_preempts(self):
+        cmd = self.run_allocation(RUBY).call_args.args[0]
+        # meta64 denies vip_prio, and only the vip account may ask for it.
+        self.assertEqual(self.option(cmd, "--partition"), "interactive")
+        self.assertEqual(self.option(cmd, "--qos"), "vip_prio")
+        self.assertEqual(self.option(cmd, "--account"), "vip")
+
+    def test_slurm_salloc_takes_the_script_as_arguments(self):
         popen = self.run_allocation(RUBY)
         cmd = popen.call_args.args[0]
         self.assertEqual(self.option(cmd, "--ntasks-per-node"), "1")
         self.assertEqual(cmd[-2:], ["bash", str(self.work / "ab" / "run_phases.sh")])
-        self.assertNotIn("--account", cmd)
         self.assertNotIn("--gpus-per-node", cmd)
         self.assertIsNone(popen.call_args.kwargs["stdin"])
 
@@ -138,8 +192,9 @@ class AllocationTest(TempWork):
         self.assertEqual(args[::2], ["--qos", "--account", "--gpus-per-node"])
         for name, value in zip(args[::2], args[1::2]):
             self.assertEqual(self.option(cmd, name), value)
-        self.assertNotIn("REPRO_SALLOC_ARGS",
-                         tm.repro_env(WORKLOAD, CONFIG, RUBY, 2, {}, {}, "", {}))
+        self.assertEqual(
+            tm.repro_env(WORKLOAD, CONFIG, RUBY, 2, {}, {}, "", {})["REPRO_SALLOC_ARGS"],
+            "--qos vip_prio --account vip")
 
     def test_release_cancels_by_user_and_name(self):
         self.run_allocation(CRUSOE, timeout=True)
