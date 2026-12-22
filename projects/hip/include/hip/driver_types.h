@@ -738,7 +738,8 @@ typedef enum hipPointer_attribute {
       0x1000  ///< AMD only: uint64_t byte offset of the pointer inside the dma-buf that
               ///< hipMemGetHandleForAddressRange exports for it. Pass it as the offset when
               ///< importing the fd (e.g. ibv_reg_dmabuf_mr). The offset doesn't depend on
-              ///< the size or flags of that export.
+              ///< the size or flags of that export. Except for memory mapped with hipMemMap,
+              ///< the query may export a dma-buf and close it.
 } hipPointer_attribute;
 
 // doxygen end DriverTypes

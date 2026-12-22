@@ -28,6 +28,7 @@ extern void PalDeviceUnload();
 
 #include "platform/runtime.hpp"
 #include "platform/program.hpp"
+#include "platform/vmheap.hpp"
 #include "thread/monitor.hpp"
 #include "amdocl/cl_common.hpp"
 #include "utils/options.hpp"
@@ -1484,11 +1485,31 @@ HandleExportResult Device::GetHandleForAddressRange(void* dev_ptr, size_t size, 
 
   // Even if it is VMM ptr, check to make sure the memory is mapped. On hipMalloc'ed ptrs,
   // make sure the memory is allocated.
-  amd::Memory* amd_mem_obj = amd::MemObjMap::FindMemObj(dev_ptr);
+  size_t offset = 0;
+  amd::Memory* amd_mem_obj = amd::MemObjMap::FindMemObj(dev_ptr, &offset);
   if (amd_mem_obj == nullptr) {
     ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
              "Cannot retrieve amd_mem_obj for dev_ptr: %p", dev_ptr);
     return HandleExportResult::kError;
+  }
+
+  if (VmmPtr && (dmabuf_offset != nullptr)) {
+    // The dma-buf covers the physical allocation mapped at dev_ptr, and each mapping starts at
+    // offset 0 of it. A tracked mapping is the object found, so the offset in it is the answer.
+    // A mempool allocation is a view of the VM heap instead, whose chunks aren't tracked
+    if (amd_mem_obj->getUserData().phys_mem_obj != nullptr) {
+      *dmabuf_offset = offset;
+    } else {
+      auto block = reinterpret_cast<amd::HeapBlock*>(amd_mem_obj->getUserData().data);
+      if (block == nullptr) {
+        LogPrintfError("Cannot find the VMM mapping of dev_ptr: %p", dev_ptr);
+        return HandleExportResult::kError;
+      }
+      *dmabuf_offset = block->Owner()->ChunkOffset(dev_ptr);
+    }
+    if (handle == nullptr) {
+      return HandleExportResult::kSuccess;
+    }
   }
 
   device::Memory* dev_mem = amd_mem_obj->getDeviceMemory(*this);

@@ -2611,7 +2611,8 @@ class Device : public RuntimeObject {
   static cl_int GetGPUError() { return gpu_error_.load(std::memory_order_relaxed); }
 
   //! Exports a dma-buf fd for [dev_ptr, dev_ptr+size). dmabuf_offset, if not null, receives the
-  //! offset of dev_ptr inside the dma-buf. With a null handle only the offset is returned.
+  //! offset of dev_ptr inside the dma-buf. With a null handle only the offset is returned: VMM
+  //! offsets come from the runtime's mappings, other memory exports a dma-buf and closes it.
   HandleExportResult GetHandleForAddressRange(void* dev_ptr, size_t size, void* handle,
                                               unsigned long long flags,
                                               uint64_t* dmabuf_offset = nullptr);
