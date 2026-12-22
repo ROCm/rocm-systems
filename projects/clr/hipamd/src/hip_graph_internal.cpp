@@ -2449,6 +2449,11 @@ size_t GraphExecSegmented::PacketBatch::findAndCachePacketSlot(OwnedPatch& owned
 }
 
 // ================================================================================================
+static bool IsHiddenHeapRequired(hip::GraphNode* node) {
+  return node->GetType() == hipGraphNodeTypeKernel &&
+         static_cast<hip::GraphKernelNode*>(node)->HasHiddenHeap();
+}
+
 hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSlots) {
   hipError_t status = hipSuccess;
 
@@ -2485,17 +2490,6 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
       currentSegBatch.packet_batches.emplace_back();
     }
 
-    // Mark this graph as needing the hidden heap. The device heap itself is allocated and
-    // initialized once per device, but each graph must know to request that initialization.
-    // Check every node: the loop below captures consecutive nodes as one batch.
-    for (const auto& segmentNode : segment.nodes) {
-      if (segmentNode->GetType() == hipGraphNodeTypeKernel &&
-          reinterpret_cast<hip::GraphKernelNode*>(segmentNode)->HasHiddenHeap()) {
-        SetHiddenHeap();
-        break;
-      }
-    }
-
     size_t i = 0;
     while (i < segment.nodes.size()) {
       auto& node = segment.nodes[i];
@@ -2523,6 +2517,9 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
         const size_t batchEnd = i + batchNodeCount;
         for (size_t j = i; j < batchEnd; ++j) {
           auto& currentNode = segment.nodes[j];
+          if (IsHiddenHeapRequired(currentNode)) {
+            SetHiddenHeap();
+          }
           const size_t rangeIndex = newBatch.nodeRanges.size();
           const size_t startIndex = newBatch.dispatchPackets.size();
           const bool nodeEnabled = currentNode->GetEnabled() != 0;
@@ -2569,6 +2566,9 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
         i = batchEnd;
       } else {
         // Non-capturable node
+        if (IsHiddenHeapRequired(node)) {
+          SetHiddenHeap();
+        }
         currentSegBatch.has_uncaptured_nodes = true;
         currentSegBatch.node_capture_status[i] = false;
         ++i;
@@ -2617,6 +2617,10 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
                   "status=%d",
                   status);
           return status;
+        }
+        // The child now includes the heap requirements of all its descendants.
+        if (childGraphExec->HasHiddenHeap()) {
+          SetHiddenHeap();
         }
       }
     }
@@ -2723,29 +2727,18 @@ hipError_t GraphExecSegmented::CaptureAQLPackets() {
 }
 
 // ================================================================================================
-bool GraphExecSegmented::HasHiddenHeap() const {
-  if (hasHiddenHeap_) {
-    return true;
-  }
-  // Run() is only called on the root exec, so it must also see heap kernels in child graphs.
-  for (const auto& segment : segments_) {
-    auto* child = dynamic_cast<const GraphExecSegmented*>(segment.child_graph_ptr);
-    if (child != nullptr && child->HasHiddenHeap()) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// ================================================================================================
 hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   if (node->GetType() == hipGraphNodeTypeGraph) {
     return hipSuccess;
   }
-  // An update can switch a kernel node to one that uses the hidden heap.
-  if (node->GetType() == hipGraphNodeTypeKernel &&
-      reinterpret_cast<hip::GraphKernelNode*>(node)->HasHiddenHeap()) {
-    SetHiddenHeap();
+  // Only the root runs HiddenHeapInit(), even when the updated kernel is nested.
+  if (IsHiddenHeapRequired(node)) {
+    auto* exec = this;
+    while (exec != nullptr && !exec->HasHiddenHeap()) {
+      exec->SetHiddenHeap();
+      auto* owner = exec->GetOwningNode();
+      exec = owner ? static_cast<GraphExecSegmented*>(owner->GetParentGraph()) : nullptr;
+    }
   }
   auto rebuildPackets = [&]() {
     for (auto* packetBatch : updatedPacketBatches_) {

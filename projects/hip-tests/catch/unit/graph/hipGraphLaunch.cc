@@ -71,6 +71,8 @@ static __global__ void HiddenHeapKernel(int* out) {
   }
 }
 
+static __global__ void NoHeapKernel(int* out) { out[0] = 1; }
+
 static hipKernelNodeParams HiddenHeapNodeParams(void* func, void** args) {
   hipKernelNodeParams params{};
   params.func = func;
@@ -239,6 +241,55 @@ HIP_TEST_CASE(Unit_hipGraphLaunch_Positive_HiddenHeap_ChildGraph) {
   HIP_CHECK(hipGraphDestroy(parent));
   HIP_CHECK(hipGraphDestroy(child));
   HIP_CHECK(hipFree(out));
+}
+
+static hipGraphNode_t GetOnlyChildNode(hipGraphNode_t graph_node) {
+  hipGraph_t embedded;
+  HIP_CHECK(hipGraphChildGraphNodeGetGraph(graph_node, &embedded));
+  hipGraphNode_t node;
+  size_t count = 1;
+  HIP_CHECK(hipGraphGetNodes(embedded, &node, &count));
+  REQUIRE(count == 1);
+  return node;
+}
+
+static void RunNestedHiddenHeapGraph(bool update_kernel) {
+  int* out;
+  HIP_CHECK(hipMalloc(&out, sizeof(int)));
+  void* args[] = {&out};
+  void* func = reinterpret_cast<void*>(update_kernel ? NoHeapKernel : HiddenHeapKernel);
+  hipGraph_t grandchild = CreateKernelGraph(func, args);
+  hipGraph_t child, root;
+  hipGraphNode_t grandchild_node, child_node;
+  HIP_CHECK(hipGraphCreate(&child, 0));
+  HIP_CHECK(hipGraphAddChildGraphNode(&grandchild_node, child, nullptr, 0, grandchild));
+  HIP_CHECK(hipGraphCreate(&root, 0));
+  HIP_CHECK(hipGraphAddChildGraphNode(&child_node, root, nullptr, 0, child));
+  hipGraphExec_t exec;
+  HIP_CHECK(hipGraphInstantiate(&exec, root, nullptr, nullptr, 0));
+
+  if (update_kernel) {
+    // Adding a child clones its graph. Update the kernel embedded in the root's copy.
+    hipGraphNode_t kernel = GetOnlyChildNode(GetOnlyChildNode(child_node));
+    auto params = HiddenHeapNodeParams(reinterpret_cast<void*>(HiddenHeapKernel), args);
+    HIP_CHECK(hipGraphExecKernelNodeSetParams(exec, kernel, &params));
+  }
+  LaunchAndVerifyHiddenHeap(exec, out);
+
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(root));
+  HIP_CHECK(hipGraphDestroy(child));
+  HIP_CHECK(hipGraphDestroy(grandchild));
+  HIP_CHECK(hipFree(out));
+}
+
+// Run each case in a fresh process so an initialized device heap cannot mask a failure.
+HIP_TEST_CASE(Unit_hipGraphLaunch_Positive_HiddenHeap_NestedChildGraph) {
+  RunNestedHiddenHeapGraph(/*update_kernel=*/false);
+}
+
+HIP_TEST_CASE(Unit_hipGraphLaunch_Positive_HiddenHeap_NestedChildGraphUpdate) {
+  RunNestedHiddenHeapGraph(/*update_kernel=*/true);
 }
 
 /**
