@@ -533,7 +533,15 @@ can therefore drive concurrent submissions from separate XCD partitions. With
 E engine threads and dispatch width D, at most E + D - 1 CU threads can execute
 at once, subject to available work. Each CP keeps its own scratch storage alive
 and applies stateful completion actions only after its submission joins.
-Different SoCs own independent pools.
+Different SoCs own independent pools. The pool assigns preferred workers
+using the distinct caller partitions on its own SoC. An active worker can
+suspend a synchronous quantum to start the last unclaimed CU. The pool
+uses the same partition count to skip handoffs when it expects a backlog.
+A worker outside the preferred group can still claim work.
+
+For an idle grid split across partitions, the owner can defer placement
+to the next epoch at the same tick so peers can start alongside it.
+Duplicate doorbells respect the deferral while the grid remains eligible.
 
 A functional quantum is a number of CU `step()` iterations rather than a count
 of individual instructions. Each step visits the runnable wavefronts resident
@@ -546,6 +554,11 @@ leaping a full quantum, while `max(1, ...)` keeps the event strictly in the
 future. The quantum allows CU events to interleave, guaranteeing forward
 progress for inter-CU synchronization patterns such as spin-locks or semaphore
 acquire/release on global memory.
+
+In the built-in synchronous CU, a worker can advance up to 16 steps under
+one wave-state lock. A pending notification, a yield or debugger activity
+ends the batch. Workgroup completions and execution failures are delivered
+after the lock is released.
 
 A wavefront that reaches `s_endpgm` halts: it frees its SGPR/VGPR
 resources immediately and notifies the CP of workgroup completion (there

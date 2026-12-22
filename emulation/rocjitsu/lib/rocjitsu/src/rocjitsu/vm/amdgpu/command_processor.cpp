@@ -93,6 +93,13 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
   // handlerless doorbell_event_ would be silently dropped by the engine.
   doorbell_event_.set_handler(
       [this](simdojo::Tick ts, simdojo::Message *) { handle_doorbell(ts); });
+  fanout_placement_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *message) {
+    if (!message || deferred_dispatch_ != message->payload()) {
+      return;
+    }
+    deferred_dispatch_.reset();
+    handle_doorbell(ts);
+  });
   retry_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *) {
     retry_event_pending_.store(false, std::memory_order_release);
     handle_doorbell(ts);
@@ -1140,6 +1147,39 @@ void CommandProcessor::startup() {
   });
   completion_->set_grid_retired_callback([this](const DispatchEntry &) { wake_all_xcds(); });
   completion_->set_timestamp_source([this] { return profiling_timestamp(); });
+  // Observers and external issue drivers can depend on the order of callbacks
+  // within a tick. All XCDs sharing a grid must allow combined notifications.
+  const auto ordinary_peer = [this](const CommandProcessor *peer) {
+    return peer->engine() == engine() && peer->exec_mode_ == simdojo::ExecMode::FUNCTIONAL &&
+           peer->plugin_group_->empty() && peer->dispatch_observers_.empty() &&
+           std::ranges::all_of(peer->cus_, [](const ComputeUnitCore *cu) {
+             return cu->plugin_group().empty() && !cu->holds_placed_waves() &&
+                    cu->batch_launch_policy() != ComputeUnitCore::Launch::Held;
+           });
+  };
+  const bool functional_fanout = engine() && !engine()->pacer().enabled() &&
+                                 xcd_peers_.size() > 1 &&
+                                 std::ranges::all_of(xcd_peers_, ordinary_peer);
+  if (functional_fanout && !ordered_fanout_) {
+    // Startup visits components serially. Share one flag so an observer
+    // installed between steps can restore ordering without taking peer locks.
+    auto ordered = std::make_shared<std::atomic<bool>>(false);
+    for (auto *peer : xcd_peers_) {
+      peer->ordered_fanout_ = ordered;
+      for (auto *cu : peer->cus_) {
+        cu->bind_fanout_order(ordered);
+      }
+    }
+  }
+  {
+    std::lock_guard lock(fanout_inbox_mutex_);
+    // An inbox populated outside this engine generation may lack a wake.
+    coalesce_fanout_wakes_ = functional_fanout && fanout_inbox_.empty();
+  }
+  parallel_fanout_ =
+      functional_fanout && std::ranges::any_of(xcd_peers_, [this](const CommandProcessor *peer) {
+        return peer->partition_id() != partition_id();
+      });
   // Waves admitted before engine attachment could not notify the pool driver.
   // Seed those CUs once; admission and resume callbacks maintain the set later.
   if (dispatch_threads_ > 1) {
@@ -1159,6 +1199,18 @@ void CommandProcessor::shutdown() {
     assert(!dispatch_workers_active_ && "engine shutdown must follow the CU worker join");
     // A host exception can unwind the doorbell handler before its normal drain.
     drain_pending_queue_failures();
+  }
+  {
+    std::lock_guard lock(fanout_inbox_mutex_);
+    coalesce_fanout_wakes_ = false;
+  }
+  parallel_fanout_ = false;
+  deferred_dispatch_.reset();
+  if (ordered_fanout_) {
+    for (auto *cu : cus_) {
+      cu->bind_fanout_order(nullptr);
+    }
+    ordered_fanout_.reset();
   }
   retry_event_pending_.store(false, std::memory_order_release);
   stall_recheck_pending_ = false;
@@ -1308,6 +1360,12 @@ void CommandProcessor::accept_fanout_shard(DispatchEntry shard,
       fanout_launch_metadata_inbox_.insert_or_assign(shard.dispatch_id, std::move(launch_metadata));
     }
     fanout_inbox_.push_back(std::move(shard));
+    // One doorbell drains the entire inbox under this mutex. The first
+    // arrival after a drain schedules the next pass.
+    if (coalesce_fanout_wakes_ && fanout_inbox_.size() > 1 &&
+        !ordered_fanout_->load(std::memory_order_acquire)) {
+      return;
+    }
   }
   // Cross-thread and cross-partition safe: the engine buffers the event and drains
   // it into this CP's partition at its next safe point. Dispatching inline here
@@ -2025,6 +2083,8 @@ QueuePrepareCloseStatus CommandProcessor::close_queue_registration(uint64_t regi
       queue_id = queue->queue_id;
       process_id = queue->process_id;
       cancel_queue_dispatches(*queue);
+      // A replacement must not inherit the deadline of a canceled wave.
+      prune_pooled_due_ticks();
       drop_replicas = queue->xcd_fanout;
       for (const DispatchEntry &entry : queue->entries) {
         dispatch_launch_metadata_.erase(entry.dispatch_id);
@@ -3314,6 +3374,11 @@ bool CommandProcessor::drain_completions() {
     if (queue != compute_queues_.end()) {
       queue->publication_faulted = true;
       queue->faulted = true;
+      // A terminal fault ends this pass before it can rearm the next CU
+      // batch. Wake the CP for healthy queues, as notify_dispatch_failure does.
+      if (engine()) {
+        engine()->schedule_event_now(doorbell_event());
+      }
     }
   }
 
@@ -3664,7 +3729,8 @@ FunctionalQuantumResult CommandProcessor::run_active_cus_once(simdojo::Tick now)
   FunctionalQuantumResult result;
   if (shared_dispatch_pool_) {
     result =
-        shared_dispatch_pool_->run(active_cu_scratch_, effective_threads, quantum_result_scratch_);
+        shared_dispatch_pool_->run(active_cu_scratch_, effective_threads, quantum_result_scratch_,
+                                   pool_partition_count_, pool_partition_);
   } else if (effective_threads > 1) {
     if (!local_dispatch_pool_ || local_dispatch_pool_->thread_count() < effective_threads) {
       local_dispatch_pool_ = std::make_unique<CpuDispatchPool>(effective_threads);
@@ -4207,6 +4273,8 @@ void CommandProcessor::fail_pm4_queue(ComputeQueueRecord &queue, Pm4DispatchStat
 }
 
 void CommandProcessor::complete_failed_queue(ComputeQueueRecord &queue) {
+  // All workers have joined. Drop deadlines for CUs idled by cancellation.
+  prune_pooled_due_ticks();
   // Completion callbacks can release command resources. Cancel queued data
   // effects first; entered effects retain their backing until retirement drains.
   for (auto &submission : queue.commands.submissions) {
@@ -5488,16 +5556,22 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
   // generation. A root replacement may affect the next retry, but it cannot
   // splice new translations into queue-pointer, ring, dependency, admission,
   // or consumer-pointer accesses that belong to this attempt.
-  std::optional<GpuVmAccess> transaction_access =
-      gpu_vm_ != nullptr ? gpu_vm_->snapshot_pinned(queue.address_space) : std::nullopt;
-  if (!transaction_access) {
-    queue.faulted = true;
-    return;
+  auto transaction_access = std::exchange(queue.idle_cursor_access, std::nullopt);
+  const bool reused = transaction_access && gpu_vm_ &&
+                      gpu_vm_->try_acquire_current_namespace(
+                          queue.address_space, transaction_access->cache_namespace()) &&
+                      transaction_access->is_current();
+  if (!reused) {
+    transaction_access =
+        gpu_vm_ != nullptr ? gpu_vm_->snapshot_pinned(queue.address_space) : std::nullopt;
+    if (!transaction_access) {
+      queue.faulted = true;
+      return;
+    }
   }
-  const GpuVmAccess &access = *transaction_access;
 
   auto load_queue_pointer = [&](uint64_t address, uint64_t &value) {
-    const AtomicLoadResult loaded = read_gpu_u64(access, address);
+    const AtomicLoadResult loaded = read_gpu_u64(*transaction_access, address);
     if (loaded.outcome == VmAccessOutcome::Complete) {
       value = loaded.value;
       return true;
@@ -5555,6 +5629,15 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
     process_limit = read_idx + num_slots;
   }
 
+  // AQL registration requires aligned cursors. Both atomic loads above read
+  // live memory and neither publishes the pin. Legacy roots cannot be
+  // replaced while the queue holds its binding lease.
+  auto retain_idle_cursor = [&] {
+    if (transaction_access->info().legacy_cache_compatible) {
+      queue.idle_cursor_access = std::move(transaction_access);
+    }
+  };
+
   // Use the CP-private fetch cursor as the authoritative next-packet index. It
   // stays ahead of the consumer cursor while admitted dispatches are live, so
   // those packets remain visible without being fetched twice.
@@ -5563,6 +5646,7 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
     const uint64_t doorbell = queue.last_doorbell;
     // KFD leaves the queue unarmed until its first doorbell notification.
     if (doorbell == std::numeric_limits<uint64_t>::max()) {
+      retain_idle_cursor();
       return;
     }
     // Explicit frontends provide an admission bound. A polled host doorbell
@@ -5572,8 +5656,26 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
       process_limit = std::min(process_limit, doorbell + 1);
     }
   }
-  process_limit = std::max(process_limit, read_idx);
+  if (process_limit <= read_idx) {
+    queue.fetch_cursor = read_idx;
+    retain_idle_cursor();
+    return;
+  }
 
+  if (reused) {
+    // Every ring attempt still gets its own identity and effect gate. An
+    // invalidation during the cursor reads must fault the first header
+    // access, never pair the old indices with the new generation.
+    auto fresh = gpu_vm_->snapshot_pinned(queue.address_space);
+    if (!fresh || !transaction_access->is_current() ||
+        fresh->cache_namespace() != transaction_access->cache_namespace()) {
+      queue.fetch_cursor = read_idx;
+      queue.faulted = true;
+      return;
+    }
+    transaction_access = std::move(fresh);
+  }
+  const GpuVmAccess &access = *transaction_access;
   while (read_idx < process_limit) {
     const uint32_t slot = static_cast<uint32_t>(read_idx % num_slots);
     const uint64_t pkt_addr = queue.ring_base_va + slot * kAqlPacketBytes;
@@ -5701,6 +5803,43 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
   queue.fetch_cursor = process_limit;
 }
 
+// Peers may receive shard notifications in the next scheduler epoch.
+// Deferring the idle owner's first placement gives peers a chance to
+// initialize alongside it at the same tick. Keep existing refills inline.
+bool CommandProcessor::defer_grid_placement(simdojo::Tick now) {
+  if (!parallel_fanout_ || dispatch_threads_ <= 1 || !pooled_due_ticks_.empty() ||
+      ordered_fanout_->load(std::memory_order_acquire)) {
+    return false;
+  }
+  const DispatchEntry *head = nullptr;
+  for (const auto &queue : compute_queues_) {
+    if (!queue.commands.submissions.empty() || !queue.dispatches.entries.empty()) {
+      return false;
+    }
+    if (queue.entries.empty()) {
+      continue;
+    }
+    if (head || queue.next_dispatch_idx != 0 || queue.faulted || queue.suspended() ||
+        queue.publication_retry_pending) {
+      return false;
+    }
+    head = &queue.entries.front();
+  }
+  if (!head || head->is_non_kernel() || head->execution_begun || !head->grid_completion ||
+      head->total_wgs == 0 || head->total_wgs == head->grid_completion->grid_wgs) {
+    return false;
+  }
+  // A canceled grid's wake can still be queued when a new grid arrives.
+  // Only a matching wake may release the replacement's deferral.
+  if (deferred_dispatch_ != head->dispatch_id) {
+    deferred_dispatch_ = head->dispatch_id;
+    engine()->schedule_event_async(
+        &fanout_placement_event_, now,
+        std::make_unique<simdojo::Message>(simdojo::MessageHeader{}, head->dispatch_id));
+  }
+  return true;
+}
+
 void CommandProcessor::handle_doorbell(simdojo::Tick timestamp) {
   doorbell_handle_count_.fetch_add(1, std::memory_order_relaxed);
   handle_doorbell_sync(timestamp);
@@ -5757,6 +5896,12 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
   }
   if (entries_after != entries_before) {
     stall_recheck_backoff_ = 1;
+  }
+  // Other doorbells can run in this epoch before the placement event is
+  // delivered. Keep deferring while the grid still qualifies.
+  if ((deferred_dispatch_ || (entries_before == 0 && entries_after != 0)) &&
+      defer_grid_placement(now)) {
+    return;
   }
   util::Logger::cp([&](auto &os) {
     os << std::format("{}: FETCHED {} new entries (total={})", name(),
@@ -5932,7 +6077,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
 
     // Refill resources released by the completed pool batch, but leave their
     // execution for the next continuation event.
-    if (yield_to_event_loop) {
+    if (yield_to_event_loop && !defer_grid_placement(now)) {
       process_queues();
       if (!drain_completions()) {
         return;
@@ -6008,6 +6153,11 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
     }
 
     rescan = next_dispatch_id_ != dispatch_id_before_refetch;
+    // A barrier retirement or a newly published packet can make this the
+    // first fetch to admit the grid. Apply the same deferral as above.
+    if (rescan && defer_grid_placement(now)) {
+      break;
+    }
     // A successful tail refetch must receive one execution pass, but that pass
     // must not immediately refetch the same producer pointer a third time. A
     // later producer notification schedules its own event.

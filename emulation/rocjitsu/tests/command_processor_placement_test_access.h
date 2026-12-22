@@ -25,6 +25,10 @@ namespace rocjitsu::amdgpu {
 /// translation unit sees the same definition.
 class CommandProcessorPlacementTestAccess {
 public:
+  static auto pool_partition(const CommandProcessor &cp) {
+    return std::pair(cp.pool_partition_, cp.pool_partition_count_);
+  }
+
   static const auto &spis(const CommandProcessor &cp) { return cp.spis_; }
 
   static std::pair<uint32_t, VmAccessOutcome> place(CommandProcessor &cp, DispatchEntry &entry) {

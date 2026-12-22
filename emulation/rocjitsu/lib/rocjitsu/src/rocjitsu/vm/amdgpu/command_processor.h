@@ -150,6 +150,12 @@ public:
   /// @brief Configure launch and packet behavior derived from the GPU architecture.
   void configure_for_arch(rocjitsu::IsaFamily arch);
   void set_shared_dispatch_pool(CpuDispatchPool *pool);
+  /// Assign this caller's dense index among the partitions sharing the SoC pool.
+  void set_pool_partition(uint32_t index, uint32_t count) {
+    assert(index < count);
+    pool_partition_ = index;
+    pool_partition_count_ = count;
+  }
   void set_dispatch_threads(uint32_t threads);
   uint32_t dispatch_threads() const { return dispatch_threads_; }
   /// @brief Update doorbell_base for all queues belonging to a process.
@@ -342,6 +348,9 @@ public:
 
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
     plugin_group_ = pg ? pg : ExecutionPluginGroup::empty_group();
+    if (!plugin_group_->empty() && ordered_fanout_) {
+      ordered_fanout_->store(true, std::memory_order_release);
+    }
     if (completion_) {
       completion_->set_plugin_group(plugin_group_);
     }
@@ -351,6 +360,9 @@ public:
   /// VM plugin group. Install during setup. Other plugin events and lifecycle
   /// callbacks stay with the VM group.
   void add_local_plugin(std::shared_ptr<ExecutionPlugin> plugin) {
+    if (plugin && ordered_fanout_) {
+      ordered_fanout_->store(true, std::memory_order_release);
+    }
     dispatch_observers_.add(std::move(plugin));
   }
 
@@ -759,6 +771,7 @@ private:
                                                        int flat_scratch_init_sgpr);
 
   void handle_doorbell(simdojo::Tick timestamp);
+  bool defer_grid_placement(simdojo::Tick now);
 
   /// @brief Re-arm a re-check of a queue stalled on an unsatisfied external wait
   /// (for example, a barrier or dependency signal).
@@ -1051,6 +1064,10 @@ private:
   std::shared_ptr<GwsDevice> gws_device_;
 
   uint32_t xcd_rank_ = 0;
+  /// True while nonempty peer inboxes imply a wake. Guarded by fanout_inbox_mutex_.
+  bool coalesce_fanout_wakes_ = false;
+  /// Set at startup when same-tick placement can run on another partition.
+  bool parallel_fanout_ = false;
   // Every XCD's CP in XCD index order, including this one. Empty until the SoC
   // wires the topology, which leaves fan-out disabled. Raw pointers: the SoC owns
   // every XCD and destroys them together, so a peer outlives any use of it here,
@@ -1136,6 +1153,8 @@ private:
   /// finish the deferred work before releasing the queue's submission backing.
   std::vector<uint64_t> pending_queue_failures_;
   CpuDispatchPool *shared_dispatch_pool_ = nullptr;
+  uint32_t pool_partition_ = 0;
+  uint32_t pool_partition_count_ = 1;
   std::unique_ptr<CpuDispatchPool> local_dispatch_pool_;
   std::vector<ComputeUnitCore *> active_cu_scratch_;
   std::vector<FunctionalQuantumResult> quantum_result_scratch_;
@@ -1197,6 +1216,9 @@ private:
   std::unordered_map<uint64_t, ClusterBarrierState> cluster_barriers_;
 
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  simdojo::Event fanout_placement_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  /// Owned by this command processor's partition.
+  std::optional<uint32_t> deferred_dispatch_;
   simdojo::Event dispatch_continuation_event_{this, simdojo::EventType::TIMER_CALLBACK};
   bool dispatch_continuation_pending_ = false;
   simdojo::Tick dispatch_continuation_tick_ = simdojo::kMaxTick;
@@ -1305,6 +1327,9 @@ private:
 
   void doorbell_poll_loop(std::stop_token stop);
   void drain_doorbell_inbox();
+
+  /// A single XCD or CU observer restores ordering on every peer until shutdown.
+  std::shared_ptr<std::atomic<bool>> ordered_fanout_;
 
   // The doorbell monitor's lifecycle is serialized by its OWN mutex, deliberately
   // distinct from hw_queue_mutex_. Queue removal releases hw_queue_mutex_ before
