@@ -626,6 +626,7 @@ class RjArithBody(str):
     native_sdwa: str = ''
     native_dpp: str = ''
     native_dpp_complete: bool = False
+    masked_ternary: bool = False
     native_sdwa: str = ''
 
     # Optional routing tried before generic DPP staging; it falls through.
@@ -4010,6 +4011,33 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
     return rdna_ordinary_arithmetic_body(ctx, func, lines)
 
 
+def emit_masked_ternary32(
+    func: str, setup: list[str], flags: str, operands: str, *, native_dpp: bool
+) -> RjArithBody:
+    """Use the same input mask and DPP route for execution and wait prediction."""
+
+    def emit(routed: bool) -> str:
+        helper = 'execute_dpp_ternary32' if routed else 'execute_ternary32'
+        tail = (
+            'amdgpu::arith::decode_native_dpp(*this, wf)'
+            if routed
+            else ('0xF, 0xF, wf.exec() & wf.vgpr_write_mask()')
+        )
+        return '\n'.join(
+            [
+                *setup,
+                f'  amdgpu::arith::{helper}(wf, {wave_api(func, 32)}, {wave_api(func, 64)}, {flags}, modifiers,',
+                f'      {operands}, {tail});',
+            ]
+        )
+
+    body = RjArithBody(emit(False))
+    if native_dpp:
+        body.native_dpp = emit(True) + '\n'
+    body.masked_ternary = True
+    return body
+
+
 def emit_dot_body(
     func, setup, ordinary_helper, ordinary_args, dpp_helper, dpp_args, dpp_flags=None
 ):
@@ -4075,13 +4103,12 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
             f'      (({high} & 1) ? 0u : RJ_INTERNAL_ARITH_DOT_HI_A_LOW) |',
             f'      (({high} & 2) ? 0u : RJ_INTERNAL_ARITH_DOT_HI_B_LOW);',
         ]
-        return emit_dot_body(
+        return emit_masked_ternary32(
             func,
             setup,
-            'execute_ternary32',
-            f'{dst[0]}, {", ".join(src)}, 0xF, 0xF, wf.exec() & wf.vgpr_write_mask()',
-            'execute_dpp_ternary32',
+            'wf.cu().arithmetic_flags()',
             f'{dst[0]}, {", ".join(src)}',
+            native_dpp=True,
         )
     if mnemonic not in DOT2_F32_NAMES:
         return None
