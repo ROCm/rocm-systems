@@ -41,6 +41,15 @@ target_include_directories(
 # under those threads crashes the process, so keep it resident.
 target_link_options(${RDCCLIENT_LIB} PRIVATE "LINKER:-z,nodelete")
 
+# With gRPC linked in, this library carries a copy of gRPC and protobuf of its own. It exports
+# only make_handler(), which librdc_bootstrap looks up, so that a program that links a gRPC of
+# its own, as the client tests do, does not replace this library's gRPC code with its copy's.
+if(RDC_GRPC_LINKED_IN)
+    set(RDCCLIENT_EXPORTS "${CMAKE_CURRENT_SOURCE_DIR}/rdc_client.map")
+    target_link_options(${RDCCLIENT_LIB} PRIVATE "LINKER:--version-script=${RDCCLIENT_EXPORTS}")
+    set_property(TARGET ${RDCCLIENT_LIB} APPEND PROPERTY LINK_DEPENDS "${RDCCLIENT_EXPORTS}")
+endif()
+
 # Set the VERSION and SOVERSION values
 set_property(TARGET ${RDCCLIENT_LIB} PROPERTY SOVERSION "${VERSION_MAJOR}")
 set_property(TARGET ${RDCCLIENT_LIB} PROPERTY VERSION "${SO_VERSION_STRING}")

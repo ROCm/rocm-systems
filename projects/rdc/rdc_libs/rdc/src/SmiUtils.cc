@@ -285,6 +285,16 @@ std::shared_ptr<const GpuHandleTable> get_flat_gpu_table() {
   return s_table;
 }
 
+bool shares_socket_with_another_slot(const GpuHandleTable& table, uint32_t gpu_index) {
+  if (gpu_index >= table.size()) {
+    return false;
+  }
+  const uint32_t socket = table[gpu_index].socket_index;
+  return std::count_if(table.begin(), table.end(), [socket](const GpuHandleEntry& entry) {
+           return entry.socket_index == socket;
+         }) > 1;
+}
+
 void reset_flat_gpu_table() {
   std::lock_guard<std::mutex> lock(s_table_mutex);
   s_table.reset();

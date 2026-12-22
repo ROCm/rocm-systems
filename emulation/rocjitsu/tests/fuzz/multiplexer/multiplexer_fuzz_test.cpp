@@ -232,8 +232,9 @@ TEST(MultiplexerFuzzTest, WaitcheckTracksHazardsAcrossJoinsAndBackedges) {
     EXPECT_EQ(hazard.producer_section_offset, index == 3 ? 0u : 4u);
     EXPECT_EQ(hazard.section_offset, index == 3 ? 20u : 0u);
 
-    if (index == 4)
+    if (index == 4) {
       expect_runtime_hazard(payload, "at .text+0 ");
+    }
 
     // Both branches are at word 3. Target their fallthrough wait to
     // remove the unguarded path to the join or the loop-carried hazard.
@@ -347,8 +348,9 @@ TEST(MultiplexerFuzzTest, DefaultModeThresholdMustAlsoCoverTheRuntimeWait) {
                                 [](const WaitcheckImage &image, const WaitcheckOptions &options) {
                                   auto report = image.analyze(options);
                                   if (!options.check_counter_parity) {
-                                    for (auto &hazard : report.diagnostics)
+                                    for (auto &hazard : report.diagnostics) {
                                       ++hazard.required_count;
+                                    }
                                   }
                                   return report;
                                 });
