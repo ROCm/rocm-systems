@@ -1893,6 +1893,7 @@ ncclResult_t ncclTopoGetNetDev(struct ncclComm* comm, int rank, struct ncclTopoG
         NCCLCHECK(ncclTopoRankToIndex(comm->topo, rank, &g1, /*showWarn=*/true));
         NCCLCHECK(ncclTopoGetLocalGpu(comm->topo, netId, &g2));
         if (g2 != -1) {
+          g2 = rcclTopoPxnRelayGpu(comm->topo, n, g1, g2);
           struct ncclTopoNode* peerGpu = comm->topo->nodes[GPU].nodes + g2;
           int pxnType = ncclParamPxnC2c() ? PATH_P2C : PATH_PXB;
           enum ncclTopoGdrMode gdrMode;

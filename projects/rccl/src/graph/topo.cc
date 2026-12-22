@@ -517,6 +517,19 @@ static ncclResult_t ncclTopoAddNet(struct ncclXmlNode* xmlNet, struct ncclXmlNod
   NCCLCHECK(xmlGetAttrInt(xmlNet, "rail", &net->net.railId));
   NCCLCHECK(xmlGetAttrInt(xmlNet, "plane", &net->net.planeId));
 
+  const char* memberSwitch = NULL;
+  NCCLCHECK(xmlGetAttr(xmlNet, "memberswitch", &memberSwitch));
+  net->net.nMemberSwitch = 0;
+  while (memberSwitch && *memberSwitch && net->net.nMemberSwitch < RCCL_TOPO_MAX_MEMBER_SWITCH) {
+    char busIdStr[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+    size_t len = strcspn(memberSwitch, ",");
+    if (len >= sizeof(busIdStr)) break;
+    memcpy(busIdStr, memberSwitch, len);
+    busIdStr[len] = '\0';
+    NCCLCHECK(busIdToInt64(busIdStr, &net->net.memberSwitch[net->net.nMemberSwitch++]));
+    memberSwitch += len + (memberSwitch[len] == ',');
+  }
+
   // build the PCI id using the parent PCI link
   const char* pciBusId = NULL;
   if (parent) {
@@ -2185,6 +2198,39 @@ static ncclResult_t ncclTopoUpdateVNics(ncclXml* xml, struct ncclTopoNetInfo* ne
   return ncclSuccess;
 }
 
+// [RCCL] A vNIC whose members sit under different root complexes is attached to the CPU, so no GPU sees it as local
+// and PXN is never used with it. Record the PCI switch of every member NIC on the vNIC, for ncclTopoComputePaths.
+static ncclResult_t rcclTopoSetVNicMemberSwitches(ncclXml* xml, struct ncclTopoNetInfo* net, int nPhysicalNics,
+                                                  int nVirtualNics) {
+  const char* tagName = net->gin ? "gin" : (net->rma ? "rma" : "net");
+  for (int n = nPhysicalNics; n < nPhysicalNics + nVirtualNics; n++) {
+    ncclNetProperties_t vProps;
+    NCCLCHECK(net->getProperties(n, &vProps));
+    struct ncclXmlNode* vNetNode = NULL;
+    NCCLCHECK(xmlFindTagKv(xml, tagName, &vNetNode, "name", vProps.name));
+    if (vNetNode == NULL) continue;
+
+    char list[MAX_STR_LEN] = "";
+    for (int i = 0; i < vProps.vProps.ndevs && i < RCCL_TOPO_MAX_MEMBER_SWITCH; i++) {
+      ncclNetProperties_t physProps;
+      NCCLCHECK(net->getProperties(vProps.vProps.devs[i], &physProps));
+      struct ncclXmlNode* physNetNode = NULL;
+      NCCLCHECK(xmlFindTagKv(xml, "net", &physNetNode, "name", physProps.name));
+      // net -> nic -> NIC PCI device -> PCI switch
+      struct ncclXmlNode* sw = physNetNode;
+      for (int up = 0; up < 3 && sw; up++) sw = sw->parent;
+      if (sw == NULL || strcmp(sw->name, "pci") != 0) continue;
+      const char* busId = NULL;
+      NCCLCHECK(xmlGetAttr(sw, "busid", &busId));
+      if (busId == NULL || strstr(list, busId)) continue;
+      size_t len = strlen(list);
+      snprintf(list + len, sizeof(list) - len, "%s%s", len ? "," : "", busId);
+    }
+    if (list[0]) NCCLCHECK(xmlSetAttr(vNetNode, "memberswitch", list));
+  }
+  return ncclSuccess;
+}
+
 // Calls to network plugin APIs should be protected. This function should be called inside a per-process lock.
 ncclResult_t ncclTopoProcessNet(ncclXml* xml, const char* dumpXmlFile, struct ncclTopoNetInfo* net) {
   bool usePhysicalDevices = (dumpXmlFile || net->makeVDevice == NULL);
@@ -2210,6 +2256,7 @@ ncclResult_t ncclTopoProcessNet(ncclXml* xml, const char* dumpXmlFile, struct nc
       NCCLCHECK(ncclTopoUpdateVNics(xml, net, nPhysicalNics, nVirtualNics));
       // Populate the virtual devices and set keep = 1
       NCCLCHECK(ncclTopoPopulateNics(xml, nPhysicalNics, nPhysicalNics + nVirtualNics, net, /*virtual=*/true));
+      NCCLCHECK(rcclTopoSetVNicMemberSwitches(xml, net, nPhysicalNics, nVirtualNics));
     }
   }
 

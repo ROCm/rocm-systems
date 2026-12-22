@@ -118,6 +118,7 @@ struct ncclTopoLink {
   struct ncclTopoNode* remNode;
 };
 // Allows for up to 32 NICs per node on GB200-NVL72
+#define RCCL_TOPO_MAX_MEMBER_SWITCH 8
 #define NCCL_TOPO_MAX_LINKS 576
 #define NCCL_TOPO_MAX_HOPS (NCCL_TOPO_MAX_NODES * NCCL_TOPO_NODE_TYPES)
 
@@ -212,6 +213,9 @@ struct ncclTopoNode {
       int64_t busId;
       int railId;
       int planeId;
+      // [RCCL] Fused vNIC only: PCI switches that hold its member NICs (bus IDs). Empty otherwise.
+      int nMemberSwitch;
+      int64_t memberSwitch[RCCL_TOPO_MAX_MEMBER_SWITCH];
     } net;
     struct {
       int arch;
@@ -286,6 +290,9 @@ struct ncclTopoSystem {
   struct ncclTopoSelectNetsCache* selectNetsCache;
 };
 
+// [RCCL] GPU that relays GPU g's PXN traffic to NET n. A fused vNIC is close to several GPUs, and its relay load is
+// spread over them; for any other NET this returns defaultGpu.
+int rcclTopoPxnRelayGpu(struct ncclTopoSystem* system, int n, int g, int defaultGpu);
 ncclResult_t ncclTopoGetNode(struct ncclTopoSystem* system, struct ncclTopoNode** node, int type, uint64_t id);
 ncclResult_t ncclTopoCreateNode(struct ncclTopoSystem* system, struct ncclTopoNode** node, int type, uint64_t id);
 // Removing a node invalidates computed paths. Callers must remove any paths before calling this

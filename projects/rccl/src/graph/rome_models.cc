@@ -3954,8 +3954,9 @@ ncclResult_t parseGraph(const char* str, struct ncclTopoSystem* system, struct n
             // where multi-node init then fails in ncclTopoIdToNetDev.
             if (nets[0] - 'N' < 0 || nets[0] - 'N' >= nnets ||
                 nets[ngpus * 2 - 1] - 'N' < 0 || nets[ngpus * 2 - 1] - 'N' >= nnets) goto newchannel;
-            graph->inter[nChannels * 2] = nets[0] - 'N';
-            graph->inter[nChannels * 2 + 1] = nets[ngpus * 2 - 1] - 'N';
+            // [RCCL] The model names NICs by position; inter[] holds NET ids, which differ for fused vNICs
+            graph->inter[nChannels * 2] = system->nodes[NET].nodes[nets[0] - 'N'].id;
+            graph->inter[nChannels * 2 + 1] = system->nodes[NET].nodes[nets[ngpus * 2 - 1] - 'N'].id;
           } else if (nnets) {
             graph->inter[nChannels * 2] = system->nodes[NET].nodes[nChannels % nnets].id;
             graph->inter[nChannels * 2 + 1] = system->nodes[NET].nodes[(nChannels + 1) % nnets].id;
@@ -4250,7 +4251,7 @@ ncclResult_t parseChordalRing(struct ncclTopoSystem* system, struct ncclTopoGrap
     NCCLCHECK(ncclCalloc(&intra, ngpus));
     NCCLCHECK(ncclCalloc(&used, system->nodes[NET].count));
     for (int n = 0; n < system->nodes[NET].count; n++) {
-      graph->inter[n * 2] = graph->inter[n * 2 + 1] = n;
+      graph->inter[n * 2] = graph->inter[n * 2 + 1] = system->nodes[NET].nodes[n].id;
       struct ncclTopoNode* net = system->nodes[NET].nodes + n;
       struct ncclTopoLinkList* paths = net->paths[GPU];
       // find the first unsed GPU that is closest to NIC

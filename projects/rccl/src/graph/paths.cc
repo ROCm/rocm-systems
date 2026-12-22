@@ -927,6 +927,40 @@ static void rcclRewriteSameDomainNetPaths(struct ncclTopoSystem* system, int net
 
 NCCL_PARAM(PxnC2c, "PXN_C2C", 0);
 
+// [RCCL] A fused vNIC is as close to a GPU as its closest member NIC: give every GPU under a member's PCI switch a
+// PXB path to it (the bandwidth and hop list of the computed path are kept).
+static void rcclRewriteVNicPaths(struct ncclTopoSystem* system) {
+  for (int n = 0; n < system->nodes[NET].count; n++) {
+    struct ncclTopoNode* net = system->nodes[NET].nodes + n;
+    for (int m = 0; m < net->net.nMemberSwitch; m++) {
+      uint64_t id = NCCL_TOPO_ID(NCCL_TOPO_ID_SYSTEM_ID(net->id), net->net.memberSwitch[m]);
+      for (int p = 0; p < system->nodes[PCI].count; p++) {
+        struct ncclTopoNode* sw = system->nodes[PCI].nodes + p;
+        if (sw->id != id || sw->paths[GPU] == NULL) continue;
+        for (int g = 0; g < system->nodes[GPU].count; g++) {
+          struct ncclTopoNode* gpu = system->nodes[GPU].nodes + g;
+          if (sw->paths[GPU][g].type > PATH_PXB || gpu->paths[NET] == NULL || net->paths[GPU] == NULL) continue;
+          gpu->paths[NET][n].type = std::min(gpu->paths[NET][n].type, (int)PATH_PXB);
+          net->paths[GPU][g].type = std::min(net->paths[GPU][g].type, (int)PATH_PXB);
+        }
+      }
+    }
+  }
+}
+
+int rcclTopoPxnRelayGpu(struct ncclTopoSystem* system, int n, int g, int defaultGpu) {
+  if (system->nodes[NET].nodes[n].net.nMemberSwitch == 0) return defaultGpu;
+  int close[NCCL_TOPO_MAX_NODES];
+  int nClose = 0;
+  for (int p = 0; p < system->nodes[GPU].count; p++) {
+    struct ncclTopoNode* gpu = system->nodes[GPU].nodes + p;
+    if (gpu->paths[NET] == NULL || gpu->paths[NET][n].type > PATH_PXB) continue;
+    if (p == g) return g;
+    close[nClose++] = p;
+  }
+  return nClose ? close[g % nClose] : defaultGpu;
+}
+
 ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, struct ncclComm* comm) {
   // Precompute paths between GPUs/NICs.
 
@@ -967,6 +1001,8 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, struct ncclComm
   for (int n = 0; n < system->nodes[NVS].count; n++) {
     NCCLCHECK(ncclTopoSetPaths(system->nodes[NVS].nodes + n, system));
   }
+
+  rcclRewriteVNicPaths(system);
 
   if (system->nodes[GPU].count > 0 && IsArchMatch(system->nodes[GPU].nodes[0].gpu.gcn, "gfx1250")) {
     rcclRewriteSameDomainNetPaths(system, NET, PATH_PHB, PATH_PXB);
@@ -1059,6 +1095,7 @@ ncclResult_t ncclTopoComputePaths(struct ncclTopoSystem* system, struct ncclComm
       if (ncclPxnDisable(comm) != 1) {
         int localGpuIndex;
         NCCLCHECK(ncclTopoGetLocalGpu(system, netNode->id, &localGpuIndex));
+        if (localGpuIndex != -1) localGpuIndex = rcclTopoPxnRelayGpu(system, n, g, localGpuIndex);
         if (localGpuIndex != g && localGpuIndex != -1) {
           // PXN = PCI + NVLink.
           struct ncclTopoNode* peerNode = system->nodes[GPU].nodes + localGpuIndex;
