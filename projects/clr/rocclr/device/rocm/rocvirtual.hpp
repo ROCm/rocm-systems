@@ -1348,6 +1348,8 @@ class VirtualGPU : public device::VirtualDevice {
   bool dedicated_queue_;                  //!< TRUE if this VirtualGPU has a dedicated queue (e.g., null stream)
   bool queue_pinned_ = false;             //!< TRUE if queue is pinned by graph (blocks ReleaseHwQueue)
   hsa_queue_t* last_hwq_ = nullptr;       //!< Last HW queue used, for preferred re-acquisition hint
+  //! Threads in CompleteCpuWait() (several can sync one stream); ReleaseHwQueue() skips while > 0
+  std::atomic<uint32_t> cpu_waits_in_progress_{0};
 
   cl_command_type copy_command_type_;  //!< Type of the copy command, used for ROC profiler
                                        //!< OCL doesn't distinguish different copy types,
