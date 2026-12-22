@@ -87,8 +87,9 @@ the one before. For example, with `ROCPROFSYS_SAMPLING_FREQ = 50` in the file,
 
 Names found with the commands above are applied through these settings:
 
-- **CPU counters**: set `ROCPROFSYS_PAPI_EVENTS`. All events must come from one
-  namespace — mixing `PAPI_*` presets with `perf::*` events drops the counters.
+- **CPU counters** (`-H -c CPU`): set `ROCPROFSYS_PAPI_EVENTS`. `PAPI_*` presets and
+  `perf::*` events can be mixed. If one of the listed events cannot be counted, or they
+  do not fit together on the CPU, no CPU counters are collected.
   - Host CPU counters read through Linux `perf_event` need `/proc/sys/kernel/perf_event_paranoid` <= 2.
     That limit does not apply to metrics read from other sources, such as the PAPI `net:::`
     network events, which read `/proc/net/dev`.
