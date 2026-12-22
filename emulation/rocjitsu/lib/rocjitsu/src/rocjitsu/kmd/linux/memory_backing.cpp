@@ -1048,7 +1048,8 @@ template <typename Function> int with_keeper_connection(Function &&function) {
 
 // Called only in a private file table. Use the prepared keeper
 // without allocating a new manager or entering the shared fd registry.
-int isolated_keeper_request(const kmd::KeeperRequest &request, int fd) {
+// Send fd with the request, or return the keeper's file when fd is negative.
+int isolated_connection_request(const kmd::KeeperRequest &request, int fd) {
   auto *owner = keeper.load(std::memory_order_acquire);
   if (!owner || !owner->owns_current_process()) {
     errno = EMFILE;
@@ -1075,7 +1076,7 @@ int isolated_keeper_request(const kmd::KeeperRequest &request, int fd) {
 
 int reserve_isolated_file(int fd, size_t size) {
   const kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::ReserveFile, {}};
-  return isolated_keeper_request(request, fd) < 0 ? errno : 0;
+  return isolated_connection_request(request, fd) < 0 ? errno : 0;
 }
 
 int allocate_backing(size_t size, int sized_file = -1,
@@ -1387,7 +1388,7 @@ static int publish_isolated_snapshot(PrivateKfdFd &output, std::optional<FileIde
         if (fd < 0) {
           // The keeper's descriptor limit applies to the transfer it sends.
           const kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::SnapshotFile, {}};
-          fd = isolated_keeper_request(request, -1);
+          fd = isolated_connection_request(request, -1);
           if (fd < 0) {
             return errno;
           }
