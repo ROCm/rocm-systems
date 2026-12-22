@@ -29,7 +29,8 @@ struct elf_symbol
     std::uint64_t    size    = 0;
     unsigned char    bind    = STB_GLOBAL;
     unsigned char    type    = STT_FUNC;
-    std::uint16_t    section = 1;  // .text; SHN_UNDEF: defined in another file
+    std::uint16_t    section = 1;      // .text; SHN_UNDEF: defined in another file
+    bool             is_old  = false;  // hidden version in .gnu.version
 };
 
 /// A shared library with the given symbols and no code. Its destructor deletes the file.
@@ -50,8 +51,9 @@ public:
         const auto globals = std::ranges::stable_partition(
             symbols, [](const elf_symbol& sym) { return sym.bind == STB_LOCAL; });
 
-        std::string            strings{ k_section_names };
-        std::vector<Elf64_Sym> entries(1);  // the first one stays empty
+        std::string             strings{ k_section_names };
+        std::vector<Elf64_Sym>  entries(1);  // the first one stays empty
+        std::vector<Elf64_Half> versions(1);
         for(const auto& sym : symbols)
         {
             Elf64_Sym& entry = entries.emplace_back();
@@ -61,6 +63,7 @@ public:
             entry.st_value = sym.address;
             entry.st_size  = sym.size;
             strings.append(sym.name).push_back('\0');
+            versions.push_back(sym.is_old ? k_old_version : k_current_version);
         }
         const auto entries_size = entries.size() * sizeof(Elf64_Sym);
         const auto first_global = entries.size() - globals.size();
@@ -73,6 +76,7 @@ public:
         };
         write(&head, sizeof(head));
         write(entries.data(), entries_size);
+        write(versions.data(), versions.size() * sizeof(Elf64_Half));
         write(strings.data(), strings.size());
     }
 
@@ -86,7 +90,8 @@ public:
     [[nodiscard]] std::string path() const { return m_path.string(); }
 
 private:
-    // The start of the file. The symbol entries and the strings follow it.
+    // The start of the file. The symbol entries, their versions and the strings follow
+    // it. .symtab and .dynsym share the entries.
     struct headers
     {
         Elf64_Ehdr file;
@@ -94,13 +99,19 @@ private:
         Elf64_Shdr no_section;
         Elf64_Shdr text;
         Elf64_Shdr symtab;
+        Elf64_Shdr dynsym;
+        Elf64_Shdr versym;
         Elf64_Shdr strtab;
     };
 
-    static constexpr std::string_view k_section_names{ "\0.text\0.symtab\0.strtab\0",
-                                                       23 };
-    static constexpr Elf64_Half       k_section_count = 4;
-    static constexpr Elf64_Half       k_strtab_index  = 3;
+    static constexpr std::string_view k_section_names{
+        "\0.text\0.symtab\0.dynsym\0.gnu.version\0.strtab\0", 44
+    };
+    static constexpr Elf64_Half k_section_count   = 6;
+    static constexpr Elf64_Half k_dynsym_index    = 3;
+    static constexpr Elf64_Half k_strtab_index    = 5;
+    static constexpr Elf64_Half k_current_version = 2;
+    static constexpr Elf64_Half k_old_version     = 0x8003;  // the hidden bit is set
 
     static headers make_headers(std::uint64_t entries_size, std::uint64_t first_global,
                                 std::uint64_t strings_size)
@@ -144,9 +155,20 @@ private:
         head.symtab.sh_info    = static_cast<Elf64_Word>(first_global);
         head.symtab.sh_entsize = sizeof(Elf64_Sym);
 
+        head.dynsym         = head.symtab;
+        head.dynsym.sh_name = name_offset(".dynsym");
+        head.dynsym.sh_type = SHT_DYNSYM;
+
+        head.versym.sh_name    = name_offset(".gnu.version");
+        head.versym.sh_type    = SHT_GNU_versym;
+        head.versym.sh_offset  = head.symtab.sh_offset + entries_size;
+        head.versym.sh_size    = entries_size / sizeof(Elf64_Sym) * sizeof(Elf64_Half);
+        head.versym.sh_link    = k_dynsym_index;
+        head.versym.sh_entsize = sizeof(Elf64_Half);
+
         head.strtab.sh_name   = name_offset(".strtab");
         head.strtab.sh_type   = SHT_STRTAB;
-        head.strtab.sh_offset = sizeof(headers) + entries_size;
+        head.strtab.sh_offset = head.versym.sh_offset + head.versym.sh_size;
         head.strtab.sh_size   = strings_size;
         return head;
     }

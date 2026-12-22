@@ -90,21 +90,43 @@ TEST(symbol_table, preferred_alias_wins_in_any_order)
         { .rule      = "a weak symbol before a local one",
           .preferred = { .name = "__b", .bind = STB_WEAK },
           .other     = { .name = "a", .bind = STB_LOCAL } },
+        { .rule      = "a current name before an old one",
+          .preferred = { .name = "__current" },
+          .other     = { .name = "old", .is_old = true } },
         { .rule      = "fewer leading underscores",
           .preferred = { .name = "_write" },
           .other     = { .name = "__read" } },
+        { .rule      = "a shorter name",
+          .preferred = { .name = "fma" },
+          .other     = { .name = "f32xfmaf64" } },
+        { .rule      = "a shorter name, not counting the version",
+          .preferred = { .name = "fopen@@GLIBC_2.2.5" },
+          .other     = { .name = "fopen64" } },
         { .rule      = "alphabetical order",
           .preferred = { .name = "read" },
-          .other     = { .name = "write" } },
+          .other     = { .name = "seek" } },
     };
     for(auto [rule, preferred, other] : cases)
     {
         preferred.address = other.address = k_start;
         preferred.size = other.size = k_size;
 
-        EXPECT_EQ(name_at({ preferred, other }, k_start), preferred.name) << rule;
-        EXPECT_EQ(name_at({ other, preferred }, k_start), preferred.name) << rule;
+        const auto name = preferred.name.substr(0, preferred.name.find('@'));
+
+        EXPECT_EQ(name_at({ preferred, other }, k_start), name) << rule;
+        EXPECT_EQ(name_at({ other, preferred }, k_start), name) << rule;
     }
+}
+
+TEST(symbol_table, name_with_an_old_and_a_current_version_is_not_old)
+{
+    const auto name =
+        name_at({ { .name = "pack", .address = k_start, .size = k_size, .is_old = true },
+                  { .name = "pack", .address = k_start, .size = k_size },
+                  { .name = "__pack", .address = k_start, .size = k_size } },
+                k_start);
+
+    EXPECT_EQ(name, "pack");
 }
 
 TEST(symbol_table, symbol_without_size_names_nothing)

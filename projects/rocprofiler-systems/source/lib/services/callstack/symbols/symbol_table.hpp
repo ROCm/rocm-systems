@@ -44,8 +44,9 @@ public:
      * @brief Name the function that contains @p address.
      *
      * Of nested functions the innermost one gives the name. Of symbols with the same
-     * start: the smallest, then a global one, then the one with the fewest leading
-     * underscores, then the first in alphabetical order.
+     * start: the smallest, then a global one, then one that new programs can still link
+     * to (free, not cfree), then the one with the fewest leading underscores, then the
+     * shortest, then the first in alphabetical order.
      *
      * @return The name for display (see symbol_name), or std::nullopt if no function
      *         contains @p address.
@@ -62,6 +63,7 @@ private:
         std::uint64_t reach     = 0;
         const char*   name      = nullptr;  // owned by m_dwfl
         bool          is_global = false;
+        bool          is_old    = false;  // see find_old_names()
     };
 
     struct dwfl_deleter
