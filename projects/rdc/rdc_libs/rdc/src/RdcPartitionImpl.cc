@@ -135,15 +135,8 @@ rdc_status_t RdcPartitionImpl::rdc_get_num_partition_impl(uint32_t index, uint16
     // unavailable and may still be identified, or the first listing failed), so check the index
     // again. A retry matches each GPU index to the same AMD SMI processor by handle, so the count
     // and the slots below can disagree only if AMD SMI moved a processor to or from this socket.
-    const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
-    if (info.device_index < table->size()) {
-      const uint32_t socket = (*table)[info.device_index].socket_index;
-      const auto slots =
-          std::count_if(table->begin(), table->end(),
-                        [socket](const GpuHandleEntry& e) { return e.socket_index == socket; });
-      if (slots > 1) {
-        *num_partition = 1;
-      }
+    if (shares_socket_with_another_slot(*get_flat_gpu_table(), info.device_index)) {
+      *num_partition = 1;
     }
   }
   return RDC_ST_OK;

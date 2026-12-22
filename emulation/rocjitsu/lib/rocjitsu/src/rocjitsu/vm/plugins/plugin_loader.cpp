@@ -101,22 +101,26 @@ util::FailureOr<size_t> configured_plugin_count(const flexbuffers::Reference &ro
 
 util::FailureOr<std::vector<std::string>>
 parse_required_plugins(const flexbuffers::Reference &root, util::DiagnosticEmitter emit_error) {
-  if (!map_has_key(root, "required_plugins"))
+  if (!map_has_key(root, "required_plugins")) {
     return std::vector<std::string>{};
+  }
 
   auto value = root.AsMap()["required_plugins"];
-  if (!value.IsUntypedVector())
+  if (!value.IsUntypedVector()) {
     return emit_error.emit() << "top-level 'required_plugins' must be an array";
+  }
 
   auto plugins = value.AsVector();
   std::vector<std::string> names;
   names.reserve(plugins.size());
   for (size_t i = 0; i < plugins.size(); ++i) {
-    if (!plugins[i].IsString())
+    if (!plugins[i].IsString()) {
       return emit_error.emit() << "top-level 'required_plugins' entries must be strings";
+    }
     std::string name = plugins[i].AsString().str();
-    if (!is_valid_plugin_name(name))
+    if (!is_valid_plugin_name(name)) {
       return emit_error.emit() << "invalid required plugin name '" << name << "'";
+    }
     names.push_back(std::move(name));
   }
   return names;
@@ -284,16 +288,19 @@ PluginLoadResult load_plugins_from_config(const std::string &config_json,
                                           ExecutionPluginGroup &group,
                                           const std::string &plugin_dir) {
   flexbuffers::Builder root_fbb;
-  if (!flexbuffer_from_json(config_json, root_fbb))
+  if (!flexbuffer_from_json(config_json, root_fbb)) {
     return {};
+  }
 
   auto root = flexbuffers::GetRoot(root_fbb.GetBuffer());
-  if (!root.IsMap())
+  if (!root.IsMap()) {
     return {};
+  }
 
   auto plugins = root.AsMap()["plugins"];
-  if (!plugins.IsMap())
+  if (!plugins.IsMap()) {
     return {};
+  }
 
   auto pmap = plugins.AsMap();
   auto keys = pmap.Keys();
@@ -312,23 +319,27 @@ PluginLoadResult load_plugins_from_config(const std::string &config_json,
 std::vector<std::string> missing_required_plugins(const std::vector<std::string> &required,
                                                   const std::vector<std::string> &loaded) {
   std::vector<std::string> missing;
-  for (const std::string &name : required)
-    if (std::find(loaded.begin(), loaded.end(), name) == loaded.end())
+  for (const std::string &name : required) {
+    if (std::find(loaded.begin(), loaded.end(), name) == loaded.end()) {
       missing.push_back(name);
+    }
+  }
   return missing;
 }
 
 util::FailureOr<std::shared_ptr<ExecutionPluginGroup>>
 report_missing_required_plugins(const std::vector<std::string> &missing,
                                 util::DiagnosticEmitter emit_error) {
-  if (missing.size() == 1)
+  if (missing.size() == 1) {
     return emit_error.emit() << "required plugin '" << missing.front() << "' failed to load";
+  }
 
   auto diagnostic = emit_error.emit();
   diagnostic << "required plugins failed to load: ";
   for (size_t i = 0; i < missing.size(); ++i) {
-    if (i != 0)
+    if (i != 0) {
       diagnostic << ", ";
+    }
     diagnostic << missing[i];
   }
   return diagnostic;
@@ -399,8 +410,9 @@ PluginLoader::configure_plugin_group(const std::string &config_json, const std::
   const size_t requested_plugins = requested.value();
   const util::FailureOr<std::vector<std::string>> required_plugins =
       parse_required_plugins(root, emit_error);
-  if (required_plugins.failed())
+  if (required_plugins.failed()) {
     return util::Result::failure();
+  }
   auto group = std::make_shared<ExecutionPluginGroup>(parse_sink_config(root));
   group->defer_sinks();
   const PluginLoadResult loaded = load_plugins_from_config(config_json, *group, plugin_dir);
@@ -410,8 +422,9 @@ PluginLoader::configure_plugin_group(const std::string &config_json, const std::
   }
   const std::vector<std::string> missing =
       missing_required_plugins(required_plugins.value(), loaded.names);
-  if (!missing.empty())
+  if (!missing.empty()) {
     return report_missing_required_plugins(missing, emit_error);
+  }
   return group;
 }
 

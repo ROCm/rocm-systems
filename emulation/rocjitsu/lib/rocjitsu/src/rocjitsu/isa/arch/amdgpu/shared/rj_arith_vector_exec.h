@@ -1459,29 +1459,35 @@ inline bool try_cdna4_perm_b32(Wavefront &wave, const OperandT &destination,
 inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Operand &scalar,
                            const Operand &source) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed()) {
     return false;
+  }
   const uint32_t active = static_cast<uint32_t>(wave.exec());
-  if (!active)
+  if (!active) {
     return true;
+  }
   RegisterAccess registers(wave);
   const uint32_t a = registers.read_scalar(scalar);
   const auto region = registers.read_operand_region(source, active);
-  if (!region)
+  if (!region) {
     return false;
+  }
   const auto words = region->lanes(0);
-  if (wave.instruction_execution_failed())
+  if (wave.instruction_execution_failed()) {
     return true;
-  if (words.failed())
+  }
+  if (words.failed()) {
     return false;
+  }
   const auto status =
       registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
         return rj_internal_arith_v_add_lshl_u32_s_v_2_w32(wave.cu().arithmetic_flags(),
                                                           static_cast<uint32_t>(mask), d[0], a,
                                                           words.value().data());
       });
-  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS)
+  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  }
   return status.has_value();
 }
 
@@ -1489,21 +1495,26 @@ inline bool try_add_shift2(Wavefront &wave, const Operand &destination, const Op
 inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination,
                                      const Operand &source, uint64_t condition) {
   if (wave.wf_size() != 32 || wave.gpr_idx_en() || wave.cu().observes_register_access() ||
-      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed())
+      source.delegate() || !source.supports_bulk_access() || wave.instruction_execution_failed()) {
     return false;
+  }
   RegisterAccess registers(wave);
   const uint32_t active = static_cast<uint32_t>(wave.exec());
   const uint32_t keep = active & static_cast<uint32_t>(condition);
-  if (!keep)
+  if (!keep) {
     return false;
+  }
   const auto region = registers.read_operand_region(source, keep);
-  if (!region)
+  if (!region) {
     return false;
+  }
   const auto words = region->lanes(0);
-  if (wave.instruction_execution_failed())
+  if (wave.instruction_execution_failed()) {
     return true;
-  if (words.failed())
+  }
+  if (words.failed()) {
     return false;
+  }
   bool same_storage = false;
   const auto status =
       registers.try_bulk_write_operand(destination, active, [&](uint32_t *const *d, uint64_t mask) {
@@ -1513,8 +1524,9 @@ inline bool try_cndmask_inplace_ones(Wavefront &wave, const Operand &destination
                          wave.cu().arithmetic_flags(), static_cast<uint32_t>(mask) & ~keep, d[0])
                    : RJ_INTERNAL_ARITH_SUCCESS;
       });
-  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS)
+  if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+  }
   return status.has_value() && same_storage;
 }
 
