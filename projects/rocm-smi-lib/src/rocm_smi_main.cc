@@ -417,6 +417,10 @@ void RocmSMI::Initialize(uint64_t flags) {
 
 void RocmSMI::Cleanup() {
   devices_.clear();
+  // Initialize() adds to these maps instead of replacing them, so without this an
+  // entry from this init would outlive its GPU into the next one.
+  kfd_node_map_.clear();
+  dev_ind_to_node_ind_map_.clear();
   monitors_.clear();
 
   if (kfd_notif_evt_fh() >= 0) {
