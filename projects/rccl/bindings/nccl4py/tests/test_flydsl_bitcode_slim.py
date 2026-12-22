@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -199,6 +200,57 @@ def test_cache_dir_must_be_private(monkeypatch, tmp_path, slim_cache_dir):
     monkeypatch.setenv(B.SLIM_CACHE_ENV, str(shared))
     with pytest.raises(B.RcclBitcodeError, match="not writable by group or others"):
         B._slim_cache_dir()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership and modes")
+def test_cache_dir_symlink_is_resolved(monkeypatch, tmp_path):
+    # Checked and returned as the real directory, so repointing the link
+    # after the check cannot redirect later reads.
+    real = tmp_path / "real"
+    real.mkdir(mode=0o700)
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    monkeypatch.setenv(B.SLIM_CACHE_ENV, str(link))
+    assert B._slim_cache_dir() == real.resolve()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership and modes")
+def test_cache_dir_under_a_shared_parent_needs_the_sticky_bit(monkeypatch, tmp_path):
+    # Others who can write the parent could rename the directory away and
+    # put their own in its place, unless the sticky bit stops them.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.setenv(B.SLIM_CACHE_ENV, str(shared / "mine"))
+    with pytest.raises(B.RcclBitcodeError, match="no sticky bit"):
+        B._slim_cache_dir()
+    shared.chmod(0o1777)
+    assert B._slim_cache_dir() == (shared / "mine").resolve()
+
+
+def _fake_build(monkeypatch, ir):
+    """Stand-ins for the LLVM steps: the bitcode is ``ir`` as text, and opt copies."""
+    def run(cmd, what):
+        if what == "llvm-dis":
+            Path(cmd[-1]).write_text(ir)
+        elif what == "llvm-as":
+            shutil.copyfile(cmd[1], cmd[-1])
+        else:
+            shutil.copyfile(cmd[-3], cmd[-1])
+
+    monkeypatch.setattr(B, "_run", run)
+    monkeypatch.setattr(B, "_verify_slim", lambda out, wanted: None)
+
+
+def test_each_out_call_builds_its_own_store_mode(fake_bc, fake_tools, monkeypatch, tmp_path):
+    # Calls naming one out= overwrite one file, so none may be served from
+    # the in-process cache.
+    _fake_build(monkeypatch, _PINNED)
+    out = tmp_path / "out.bc"
+    for mode, want in (("atomic", "store atomic"), ("nontemporal", "!nontemporal"),
+                       ("atomic", "store atomic")):
+        assert B.slim_bitcode(fake_bc, ["keep"], out=out, store_mode=mode) == out
+        assert want in out.read_text(), mode
 
 
 # ---------------------------------------------------------------------------

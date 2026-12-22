@@ -32,6 +32,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -267,7 +268,7 @@ def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
 # 3. Slimming -- required, not optional
 # --------------------------------------------------------------------------
 
-_SLIM_CACHE: dict[tuple[str, tuple[str, ...], str, str | None], Path] = {}
+_SLIM_CACHE: dict[tuple[str, tuple[str, ...], str], Path] = {}
 
 #: Environment override for the directory that holds slimmed bitcode.
 SLIM_CACHE_ENV = "NCCL4PY_FLYDSL_CACHE_DIR"
@@ -280,7 +281,9 @@ def _slim_cache_dir() -> Path:
 
     ``$NCCL4PY_FLYDSL_CACHE_DIR``, else ``$XDG_CACHE_HOME/nccl4py/flydsl``,
     else ``~/.cache/nccl4py/flydsl``.  File names in it are predictable, so it
-    must belong to this user and be closed to everyone else.
+    must belong to this user and be closed to everyone else, and no one else
+    may be able to swap it: the path is resolved, and no directory above it
+    may be writable by group or others unless it has the sticky bit.
     """
     root = os.environ.get(SLIM_CACHE_ENV)
     if root:
@@ -290,6 +293,7 @@ def _slim_cache_dir() -> Path:
         d = (Path(xdg) if xdg else Path.home() / ".cache") / "nccl4py" / "flydsl"
     try:
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        d = d.resolve(strict=True)
     except OSError as e:
         raise RcclBitcodeError(
             f"cannot create {d} for slimmed bitcode: {e}. Set ${SLIM_CACHE_ENV} "
@@ -303,6 +307,14 @@ def _slim_cache_dir() -> Path:
                 f"others (mode {st.st_mode & 0o777:o}, uid {st.st_uid}); fix it "
                 f"or set ${SLIM_CACHE_ENV} to a private directory."
             )
+        for parent in d.parents:
+            pst = parent.stat()
+            if pst.st_mode & 0o022 and not pst.st_mode & stat.S_ISVTX:
+                raise RcclBitcodeError(
+                    f"{parent} is writable by group or others and has no sticky "
+                    f"bit, so they could replace {d}; set ${SLIM_CACHE_ENV} to a "
+                    "directory under private parents."
+                )
     return d
 
 
@@ -379,12 +391,13 @@ def slim_bitcode(
     docstring for which lowering is used and why the default is atomic.
 
     ``store_mode`` selects that lowering (default: ``$NCCL4PY_FLYDSL_B128_STORE``,
-    else ``"atomic"``).  It and ``out`` are part of the cache key, so slims
-    built with different lowerings or for different outputs never alias.
+    else ``"atomic"``).  It is part of the cache key, so slims built with
+    different lowerings never alias.
 
     Without ``out``, the slim goes to a stable path in the per-user cache
     directory (see ``_slim_cache_path``), and a later process reuses it.
-    ``cache=False`` rebuilds it.
+    ``cache=False`` rebuilds it.  A call with ``out`` always builds that file:
+    calls naming the same ``out`` overwrite one another, so none is cached.
     """
     bc = Path(bc)
     syms = tuple(sorted(set(symbols)))
@@ -392,8 +405,9 @@ def slim_bitcode(
         raise RcclBitcodeError("slim_bitcode requires at least one symbol")
 
     mode = b128_store_mode(store_mode)
-    key = (str(bc.resolve()), syms, mode, str(Path(out).resolve()) if out is not None else None)
-    if cache and key in _SLIM_CACHE:
+    memo = cache and out is None
+    key = (str(bc.resolve()), syms, mode)
+    if memo and key in _SLIM_CACHE:
         cached = _SLIM_CACHE[key]
         if cached.is_file():
             return cached
@@ -440,7 +454,7 @@ def slim_bitcode(
         os.replace(partial, out)
     finally:
         partial.unlink(missing_ok=True)
-    if cache:
+    if memo:
         _SLIM_CACHE[key] = out
     return out
 
