@@ -254,16 +254,19 @@ TEST_F(IRDeviceTest, A_GetPeerPointerTeam) {
   }
 }
 
-/* [A2] The session size getters let a frontend that emits its own IR size session storage without mirroring the
- * C++ layout, so each must match the struct this header gives a C++ consumer. */
+/* [A2] The session size getters, and ncclGin_C's size and alignment, let a frontend that emits its own IR size and
+ * align that storage without mirroring the C++ layout, so each must match the struct this header gives a C++
+ * consumer. */
 __global__ void k_session_sizes(size_t* out) {
   out[0] = ncclLsaBarrierSession_C_size();
   out[1] = ncclGinBarrierSession_C_size();
   out[2] = ncclBarrierSession_C_size();
+  out[3] = (size_t)ncclGin_C_sizeof();
+  out[4] = (size_t)ncclGin_C_alignof();
 }
 
 TEST_F(IRDeviceTest, A2_SessionSizeGetters) {
-  constexpr int N = 3;
+  constexpr int N = 5;
   size_t* d = nullptr;
   HIP_ASSERT(hipMalloc(&d, sizeof(size_t) * N));
   HIP_ASSERT(hipMemset(d, 0, sizeof(size_t) * N));
@@ -277,6 +280,8 @@ TEST_F(IRDeviceTest, A2_SessionSizeGetters) {
   EXPECT_EQ(got[0], sizeof(ncclLsaBarrierSession_C)) << "ncclLsaBarrierSession_C_size";
   EXPECT_EQ(got[1], sizeof(ncclGinBarrierSession_C)) << "ncclGinBarrierSession_C_size";
   EXPECT_EQ(got[2], sizeof(ncclBarrierSession_C)) << "ncclBarrierSession_C_size";
+  EXPECT_EQ(got[3], sizeof(ncclGin_C)) << "ncclGin_C_sizeof";
+  EXPECT_EQ(got[4], alignof(ncclGin_C)) << "ncclGin_C_alignof";
 }
 
 /* [A3] ncclGetResourceBufferPeerPointer_X builds ncclTeam from {nRanks, rank, stride}. In each case the three

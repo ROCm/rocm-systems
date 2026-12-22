@@ -312,6 +312,7 @@ set(RCCL_DEVICE_BC_PUBLIC_API
 
     # [C] GIN context (ncclGin_C in caller storage)
     ncclGin_C_sizeof
+    ncclGin_C_alignof
     ncclGin_BackendMaskAll
     ncclGin_C_init_P
     ncclGin_C_initRSM_P

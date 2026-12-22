@@ -474,12 +474,16 @@ NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(ncclDevComm const* comm,
  * take pointers and plain ints instead.
  *
  * ncclGin_C holds `ncclDevComm const&`, so it is NOT trivially
- * default-constructible -- the caller allocates ncclGin_C_sizeof() bytes and
- * ncclGin_C_init_P placement-news into them, exactly as the barrier session
- * shims do.
+ * default-constructible -- the caller allocates ncclGin_C_sizeof() bytes,
+ * aligned to ncclGin_C_alignof(), and ncclGin_C_init_P placement-news into
+ * them, exactly as the barrier session shims do. Under-aligned storage faults
+ * on the 8-byte load of the leading ncclDevComm reference.
  */
 NCCL_IR_EXPORT unsigned long long ncclGin_C_sizeof() {
   return (unsigned long long)sizeof(ncclGin_C);
+}
+NCCL_IR_EXPORT unsigned long long ncclGin_C_alignof() {
+  return (unsigned long long)alignof(ncclGin_C);
 }
 
 /* Read back what the constructor derived. ResetSignal indexes

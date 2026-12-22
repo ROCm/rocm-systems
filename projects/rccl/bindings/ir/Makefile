@@ -219,6 +219,7 @@ RCCL_IR_NAMED_API += ncclGetResourceBufferLsaPointer_X
 RCCL_IR_NAMED_API += ncclGetResourceBufferPeerPointer_X
 # [C] GIN context (ncclGin_C in caller storage)
 RCCL_IR_NAMED_API += ncclGin_C_sizeof
+RCCL_IR_NAMED_API += ncclGin_C_alignof
 RCCL_IR_NAMED_API += ncclGin_BackendMaskAll
 RCCL_IR_NAMED_API += ncclGin_C_init_P
 RCCL_IR_NAMED_API += ncclGin_C_initRSM_P
