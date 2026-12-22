@@ -90,9 +90,9 @@ struct Gpu0 {
 
 constexpr int64_t kHzPerMHz = 1000000;
 
-// The knobs the fake reads, except RDC_FAKE_LOG and RDC_FAKE_ARM, which name files:
-// a test has no reason to point the fake at a file (with_armed_fake sets RDC_FAKE_ARM
-// itself). A misspelled knob fails the test instead of being ignored.
+// The knobs the fake reads, except RDC_FAKE_LOG, RDC_FAKE_ARM and RDC_FAKE_EVENT_HOLD,
+// which name files: a test has no reason to point the fake at a file (with_armed_fake
+// sets RDC_FAKE_ARM itself). A misspelled knob fails the test instead of being ignored.
 constexpr const char* kKnobs[] = {
     "RDC_FAKE_COUNTER_RESET",
     "RDC_FAKE_CPER_AFID",
@@ -1499,6 +1499,112 @@ TEST(FieldStatus, TheBulkFetchLeavesAPartitionsPcieCountsToItsOwnRead) {
             });
 }
 
+// A partition instance reads its identity from its own AMD SMI handle: when AMD SMI fails the
+// ASIC info of partition 1 of GPU 0, the identity fields fail for g0.1 as for the GPU index 1,
+// and read the values of the GPU index for the other partitions.
+TEST(FieldValues, APartitionInstanceReadsItsIdentityFromItsOwnHandle) {
+  with_fake({{"RDC_FAKE_GPUS", "1"},
+             {"RDC_FAKE_PARTITIONS", "3"},
+             {"RDC_FAKE_FAIL", "amdsmi_get_gpu_asic_info@1=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (rdc_field_t field :
+                   {RDC_FI_DEV_NAME, RDC_FI_OAM_ID, RDC_FI_DEV_ID, RDC_FI_REV_ID,
+                    RDC_FI_TARGET_GRAPHICS_VERSION, RDC_FI_NUM_OF_COMPUTE_UNITS, RDC_FI_UUID}) {
+                SCOPED_TRACE("field " + std::to_string(field));
+                for (uint32_t p = 0; p < 3; ++p) {
+                  SCOPED_TRACE("partition " + std::to_string(p));
+                  rdc_field_value listed = dirty_value();
+                  rdc_field_value instance = dirty_value();
+                  const rdc_status_t want = fetcher.fetch_smi_field(p, field, &listed);
+                  EXPECT_EQ(want == RDC_ST_OK, p != 1);
+                  ASSERT_EQ(fetcher.fetch_smi_field(partition(0, p), field, &instance), want);
+                  if (want != RDC_ST_OK) continue;
+                  ASSERT_EQ(instance.type, listed.type);
+                  if (listed.type == STRING) {
+                    EXPECT_STREQ(instance.value.str, listed.value.str);
+                  } else {
+                    EXPECT_EQ(instance.value.l_int, listed.value.l_int);
+                  }
+                }
+              }
+            });
+}
+
+// Every partition instance reads the VRAM total of its own AMD SMI handle, as the GPU index of
+// the same partition does: when AMD SMI fails it for partition 1, only g0.1 fails. RDC divided
+// partition 0's total by the partition count.
+TEST(FieldValues, EveryPartitionInstanceReadsItsOwnMemoryTotal) {
+  for (uint32_t parts : {3u, 6u}) {
+    SCOPED_TRACE("partitions " + std::to_string(parts));
+    with_fake(
+        {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", std::to_string(parts)}},
+        [parts](RdcMetricFetcherImpl& fetcher) {
+          for (uint32_t p = 0; p < parts; ++p) {
+            SCOPED_TRACE("partition " + std::to_string(p));
+            rdc_field_value listed = dirty_value();
+            rdc_field_value instance = dirty_value();
+            ASSERT_EQ(fetcher.fetch_smi_field(p, RDC_FI_GPU_MEMORY_TOTAL, &listed), RDC_ST_OK);
+            ASSERT_EQ(fetcher.fetch_smi_field(partition(0, p), RDC_FI_GPU_MEMORY_TOTAL, &instance),
+                      RDC_ST_OK);
+            EXPECT_GT(listed.value.l_int, 0);
+            EXPECT_EQ(instance.value.l_int, listed.value.l_int);
+          }
+        });
+  }
+  with_fake({{"RDC_FAKE_GPUS", "1"},
+             {"RDC_FAKE_PARTITIONS", "3"},
+             {"RDC_FAKE_FAIL", "amdsmi_get_gpu_memory_total@1=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (uint32_t p = 0; p < 3; ++p) {
+                SCOPED_TRACE("partition " + std::to_string(p));
+                rdc_field_value instance = dirty_value();
+                EXPECT_EQ(fetcher.fetch_smi_field(partition(0, p), RDC_FI_GPU_MEMORY_TOTAL,
+                                                  &instance) == RDC_ST_OK,
+                          p != 1);
+              }
+            });
+}
+
+// A partition instance names itself as the GPU index of the same partition does, also partition
+// 0 of a GPU without partitions: rdc_device_get_attributes() failed with RDC_ST_SMI_ERROR for
+// every partition instance.
+TEST(FieldValues, APartitionInstanceHasTheIdentityOfItsPartition) {
+  for (uint32_t parts : {1u, 3u}) {
+    SCOPED_TRACE("partitions " + std::to_string(parts));
+    with_fake(
+        {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_PARTITIONS", std::to_string(parts)}},
+        [parts](RdcMetricFetcherImpl& fetcher) {
+          for (uint32_t gpu = 0; gpu < 2; ++gpu) {
+            for (uint32_t p = 0; p < parts; ++p) {
+              for (rdc_field_t field :
+                   {RDC_FI_DEV_NAME, RDC_FI_DEV_ID, RDC_FI_REV_ID, RDC_FI_TARGET_GRAPHICS_VERSION,
+                    RDC_FI_NUM_OF_COMPUTE_UNITS, RDC_FI_UUID, RDC_FI_OAM_ID}) {
+                SCOPED_TRACE("GPU " + std::to_string(gpu) + " partition " + std::to_string(p) +
+                             " field " + std::to_string(field));
+                rdc_field_value listed = dirty_value();
+                rdc_field_value instance = dirty_value();
+                const rdc_status_t want = fetcher.fetch_smi_field(gpu * parts + p, field, &listed);
+                EXPECT_EQ(fetcher.fetch_smi_field(partition(gpu, p), field, &instance), want);
+                EXPECT_EQ(instance.status, listed.status);
+                EXPECT_EQ(instance.type, listed.type);
+                if (listed.status != AMDSMI_STATUS_SUCCESS) {
+                  continue;
+                }
+                if (listed.type == STRING) {
+                  EXPECT_STREQ(instance.value.str, listed.value.str);
+                } else {
+                  EXPECT_EQ(instance.value.l_int, listed.value.l_int);
+                }
+              }
+            }
+          }
+          rdc_field_value name = dirty_value();
+          ASSERT_EQ(fetcher.fetch_smi_field(partition(1, 0), RDC_FI_DEV_NAME, &name), RDC_ST_OK);
+          EXPECT_STREQ(name.value.str, "Fake AMD Instinct GPU 1");
+        });
+  }
+}
+
 // When the partition count cannot be read, a GPU counts as one partition (as for its
 // clocks): fetch_smi_field() reads nothing for the partitions past it, whatever the
 // field.
@@ -1518,7 +1624,7 @@ TEST(FieldStatus, PartitionsPastThePartitionCountReadNothing) {
         ASSERT_EQ(amd::rdc::get_num_partition(partition(0, 1), &count), AMDSMI_STATUS_SUCCESS);
         ASSERT_EQ(count, 1);
         for (rdc_field_t field : {RDC_FI_GPU_MEMORY_TOTAL, RDC_FI_GPU_MEMORY_USAGE, RDC_FI_GPU_UTIL,
-                                  RDC_FI_GPU_MM_DEC_UTIL}) {
+                                  RDC_FI_GPU_MM_DEC_UTIL, RDC_FI_DEV_NAME, RDC_FI_UUID}) {
           SCOPED_TRACE("field " + std::to_string(field));
           value = dirty_value();
           EXPECT_NE(fetcher.fetch_smi_field(partition(0, 1), field, &value), RDC_ST_OK);
@@ -1527,6 +1633,8 @@ TEST(FieldStatus, PartitionsPastThePartitionCountReadNothing) {
         value = dirty_value();
         EXPECT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_GPU_MEMORY_TOTAL, &value),
                   RDC_ST_OK);
+        value = dirty_value();
+        EXPECT_EQ(fetcher.fetch_smi_field(partition(0, 0), RDC_FI_DEV_NAME, &value), RDC_ST_OK);
       });
 }
 

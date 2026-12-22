@@ -46,8 +46,9 @@ public:
 
   /// @brief Start an idle clock on the first future edge at or after @p after.
   void resume_clock(Tick after) {
-    if (!running())
+    if (!running()) {
       wake_on(domain_.cycle_at_or_after(after));
+    }
   }
 
   /// @brief First future edge that can sample an input ready at @p ready.
@@ -62,13 +63,15 @@ public:
   /// requests its next edge from advance().
   void wake_on(uint64_t cycle) {
     cycle = std::max<uint64_t>(1, cycle);
-    if (next_cycle_ && next_cycle_ <= cycle)
+    if (next_cycle_ && next_cycle_ <= cycle) {
       return;
+    }
     Tick edge = domain_.edge(cycle);
     const Tick now = this->current_tick();
     if (edge <= now) {
-      if (now == kMaxTick)
+      if (now == kMaxTick) {
         return;
+      }
       cycle = std::max<uint64_t>(1, domain_.cycle_after(now, 1));
       edge = domain_.edge(cycle);
     }
@@ -78,8 +81,9 @@ public:
   /// @brief Bring an idle or deferred clock forward to the next edge.
   /// Work arriving during advance() is observed by the running callback.
   void wake_next() {
-    if (advancing_ || !this->engine() || (next_cycle_ && next_cycle_ == cycle_ + 1))
+    if (advancing_ || !this->engine() || (next_cycle_ && next_cycle_ == cycle_ + 1)) {
       return;
+    }
     wake_on(1);
   }
 
@@ -100,12 +104,14 @@ public:
 
 private:
   void arm(uint64_t cycle, Tick edge) {
-    if (next_cycle_ && next_cycle_ <= cycle)
+    if (next_cycle_ && next_cycle_ <= cycle) {
       return;
-    if (std::exchange(next_cycle_, cycle))
+    }
+    if (std::exchange(next_cycle_, cycle)) {
       this->bring_forward(&clock_event_, edge);
-    else
+    } else {
       this->schedule_event(&clock_event_, edge);
+    }
   }
 
   void fire(Tick now) {
@@ -114,8 +120,9 @@ private:
     advancing_ = true;
     const bool again = advance(now);
     advancing_ = false;
-    if (again && now != kMaxTick)
+    if (again && now != kMaxTick) {
       arm(cycle_ + 1, domain_.edge(cycle_ + 1));
+    }
   }
 
   const std::unique_ptr<ClockDomain> owned_;
