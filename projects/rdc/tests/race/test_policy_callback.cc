@@ -133,6 +133,9 @@ amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle, amdsmi_proces
                                           uint64_t*, amdsmi_link_type_t*) {
   return AMDSMI_STATUS_NOT_SUPPORTED;
 }
+amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle, amdsmi_fabric_info_t*) {
+  return AMDSMI_STATUS_NOT_SUPPORTED;
+}
 
 TEST(PolicyRace, CallbacksRunWithoutThePolicyLock) {
   amd::rdc::RdcPolicyImpl policy(std::make_shared<OneGroup>(), std::make_shared<HotGpus>());
