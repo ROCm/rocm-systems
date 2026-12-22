@@ -11,6 +11,9 @@
 #include <hip/hip_runtime_api.h>
 #include <hip_test_common.hh>
 
+#include <atomic>
+#include <thread>
+
 #ifdef __linux__
 #include <sys/sysinfo.h>
 #else
@@ -217,7 +220,9 @@ HIP_TEST_CASE(Unit_hipMalloc_Positive_APU_LargeAllocSpill) {
  * - APU-only. Allocates and fills device buffers until hipMalloc fails, then
  *   runs work on the buffers it kept. The over-commit must be refused by
  *   hipMalloc with hipErrorOutOfMemory, not accepted and then reported by a
- *   later launch as hipErrorLaunchFailure.
+ *   later launch as hipErrorLaunchFailure. The total allocated must not exceed
+ *   the free memory hipMemGetInfo reported at the start, which catches the
+ *   over-commit even when the launch would still succeed.
  * Test source
  * ------------------------
  * - unit/memory/hipMalloc.cc
@@ -231,6 +236,8 @@ HIP_TEST_CASE(Unit_hipMalloc_Negative_APU_OversubscribeReturnsOutOfMemory) {
   }
   constexpr size_t chunk = static_cast<size_t>(256) * ONE_MB;
   const size_t maxChunks = 2 * prop.totalGlobalMem / chunk;
+  size_t freeAtStart = 0, total = 0;
+  HIP_CHECK(hipMemGetInfo(&freeAtStart, &total));
   std::vector<void*> chunks;
   // Free on every exit, so a failed assertion does not leave the device full for later tests.
   struct FreeAll {
@@ -250,7 +257,8 @@ HIP_TEST_CASE(Unit_hipMalloc_Negative_APU_OversubscribeReturnsOutOfMemory) {
     HIP_CHECK(hipMemset(ptr, 0xCD, chunk));
     HIP_CHECK(hipDeviceSynchronize());
   }
-  INFO("Allocated " << chunks.size() << " chunks of 256 MiB");
+  INFO("Allocated " << chunks.size() << " chunks of 256 MiB, " << (freeAtStart >> 20)
+                    << " MiB free at start");
   if (err == hipSuccess) {
     HIP_SKIP_TEST("No allocation failure within 2x totalGlobalMem");
     return;
@@ -258,9 +266,95 @@ HIP_TEST_CASE(Unit_hipMalloc_Negative_APU_OversubscribeReturnsOutOfMemory) {
   REQUIRE(err == hipErrorOutOfMemory);
   // The expected failure stays in the sticky last error; consume it.
   REQUIRE(hipGetLastError() == hipErrorOutOfMemory);
+  // The launch failure needs a low KMD limit to show;
+  // handing out more than was free fails every time.
+  REQUIRE(chunks.size() * chunk <= freeAtStart);
   REQUIRE(!chunks.empty());
   HIP_CHECK(hipMemset(chunks.front(), 0, chunk));
   HIP_CHECK(hipDeviceSynchronize());
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - APU-only, Windows-only. Fills device memory, frees 1 GiB, then two threads
+ *   allocate an array of 60% of the free memory at the same time, 20 times.
+ *   The free-memory check must never let both through, and flushing the
+ *   resource cache from both threads must not crash.
+ * Test source
+ * ------------------------
+ * - unit/memory/hipMalloc.cc
+ */
+HIP_TEST_CASE(Unit_hipMalloc_Negative_APU_ConcurrentArrayOversubscribe) {
+  hipDeviceProp_t prop{};
+  HIP_CHECK(hipGetDeviceProperties(&prop, 0));
+  if (!prop.integrated) {
+    HIP_SKIP_TEST("dGPU --- APU over-commit test does not apply");
+    return;
+  }
+#ifndef _WIN32
+  // ROCr places an array that does not fit in device memory in host memory, so both fit.
+  HIP_SKIP_TEST("Linux --- arrays may be placed in host memory");
+  return;
+#endif
+  constexpr size_t chunk = static_cast<size_t>(256) * ONE_MB;
+  const size_t maxChunks = 2 * prop.totalGlobalMem / chunk;
+  std::vector<void*> chunks;
+  // Free on every exit, so a failed assertion does not leave the device full for later tests.
+  struct FreeAll {
+    std::vector<void*>& ptrs;
+    ~FreeAll() {
+      for (void* ptr : ptrs) (void)hipFree(ptr);
+    }
+  } freeAll{chunks};
+  hipError_t err = hipSuccess;
+  while (chunks.size() < maxChunks) {
+    void* ptr = nullptr;
+    err = hipMalloc(&ptr, chunk);
+    if (err != hipSuccess) {
+      break;
+    }
+    chunks.push_back(ptr);
+  }
+  if (err == hipSuccess) {
+    HIP_SKIP_TEST("No allocation failure within 2x totalGlobalMem");
+    return;
+  }
+  REQUIRE(hipGetLastError() == hipErrorOutOfMemory);
+  REQUIRE(chunks.size() > 4);
+  for (int i = 0; i < 4; ++i) {
+    HIP_CHECK(hipFree(chunks.back()));
+    chunks.pop_back();
+  }
+
+  size_t freeMem = 0, total = 0;
+  HIP_CHECK(hipMemGetInfo(&freeMem, &total));
+  // Each array takes 60% of the free memory, so only one of the two fits.
+  constexpr size_t width = 16384;  // float4 texels: 256 KiB per row
+  const size_t height = freeMem * 6 / 10 / (width * sizeof(float4));
+  const hipChannelFormatDesc desc = hipCreateChannelDesc<float4>();
+  int bothAllocated = 0, oneAllocated = 0;
+  for (int round = 0; round < 20; ++round) {
+    hipArray_t arrays[2] = {};
+    hipError_t results[2] = {};
+    std::atomic<int> ready{0};
+    auto allocate = [&](int i) {
+      ++ready;
+      while (ready.load() < 2) std::this_thread::yield();  // Start both requests together.
+      results[i] = hipMallocArray(&arrays[i], &desc, width, height);
+    };
+    std::thread t0(allocate, 0), t1(allocate, 1);
+    t0.join();
+    t1.join();
+    bothAllocated += (results[0] == hipSuccess && results[1] == hipSuccess);
+    oneAllocated += (results[0] == hipSuccess) != (results[1] == hipSuccess);
+    for (hipArray_t array : arrays) {
+      if (array != nullptr) HIP_CHECK(hipFreeArray(array));
+    }
+  }
+  INFO(oneAllocated << " of 20 rounds allocated one array, " << bothAllocated << " allocated both");
+  REQUIRE(bothAllocated == 0);
+  REQUIRE(oneAllocated > 0);
 }
 
 // Commenting this due to defect SWDEV-501675
