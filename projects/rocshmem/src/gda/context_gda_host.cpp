@@ -32,7 +32,7 @@
 namespace rocshmem {
 
 __host__ GDAHostContext::GDAHostContext(Backend* backend, [[maybe_unused]] int64_t options)
-    : Context(backend) {
+    : Context(backend), backend_(backend) {
   GDABackend* b{static_cast<GDABackend*>(backend)};
 
   host_interface = b->host_interface;
@@ -102,14 +102,16 @@ __host__ void GDAHostContext::quiet() {
 }
 
 __host__ void* GDAHostContext::shmem_ptr(const void* dest, int pe) {
-  void* ret = nullptr;
+  /*
+   * A directly dereferenceable peer pointer exists only for node-local peers
+   * reachable over IPC (heap objects, or symmetric buffers registered over
+   * IPC). NIC-only registered buffers and non-node-local peers return nullptr.
+   */
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(my_pe, pe, &local_pe)) {
-    void* dst         = const_cast<void*>(dest);
-    uint64_t L_offset = reinterpret_cast<char*>(dst) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ret               = ipcImpl_.ipc_bases[local_pe] + L_offset;
+  if (!ipcImpl_.isIpcAvailable(my_pe, pe, &local_pe)) {
+    return nullptr;
   }
-  return ret;
+  return backend_->host_peer_ptr(dest, local_pe, ipcImpl_.ipc_bases);
 }
 
 __host__ void GDAHostContext::sync_all() {

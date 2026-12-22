@@ -33,6 +33,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -111,6 +112,12 @@ accum_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
 
 void
 iterate_loaded_code_objects(code_object_iterator_t&& func);
+
+// Hold shared while capturing or restoring executable globals. Unload retires executable metadata
+// and publishes range declines under exclusive ownership, before the runtime frees those globals.
+// Acquire before code-object metadata locks, after queue drains; never hold across tool callbacks.
+std::shared_mutex&
+executable_lifetime_mutex();
 
 void
 initialize(HsaApiTable* table);
