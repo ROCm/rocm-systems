@@ -10,9 +10,10 @@ One process per GPU on a single node. For each backend in ``--backends``:
 
 * every rank puts a chunk to every peer without a signal, then runs the world
   GIN barrier and copies what it received into a snapshot inside the same
-  kernel. With the ``Put`` fence, or a flush before a ``None`` fence, the
-  snapshot must be complete. With neither (``race``) nothing orders the puts
-  before the copy; how many bytes were stale is reported, not checked;
+  kernel. With the ``Put`` fence the snapshot must be complete. With a
+  ``None`` fence, after a flush (``flush``) or not (``race``), how many bytes
+  were stale is reported, not checked: a flush only makes the source buffers
+  reusable and does not promise the data has landed remotely (``gin.h``);
 * ``put_value`` to every peer with ``Inc`` and with ``Add`` signals;
 * puts that bump a local counter; the sender waits on it;
 * the barrier case with launches skewed by rank;
@@ -49,6 +50,7 @@ SESSION_BYTES = 1024
 VALUE_TAG = 0x5EED << 48
 SKEW_TICKS = 200_000                    # per rank; 2 ms at the 100 MHz counter
 CASES = {"put": (0, FENCE_PUT), "flush": (1, FENCE_NONE), "race": (0, FENCE_NONE)}
+UNCHECKED = {"flush": "flush, no fence", "race": "no fence, no flush"}
 
 
 @flyc.kernel
@@ -199,10 +201,6 @@ class Ops:
             raise RuntimeError(f"ncclGinBarrierSession_C is {int(g.out[0])} B; "
                                f"raise SESSION_BYTES ({SESSION_BYTES})")
 
-    def _common(self):
-        g = self.g
-        return _halves(g.dc.data_ptr(), g.net.data_ptr(), g.coop.data_ptr(), g.window.handle)
-
     def prepare(self, nbytes):
         """Run on every rank before the step that launches: peers write into dst."""
         self.g.fill(nbytes)
@@ -212,7 +210,7 @@ class Ops:
     def barrier_put(self, chunk, case, skew=0):
         g = self.g
         flush, fence = CASES[case]
-        _launch_barrier_put(*self._common(),
+        _launch_barrier_put(*g.handles(),
                             *_halves(g.buf.data_ptr(), self.snap.data_ptr(), self.sess.data_ptr(),
                                      g.out.data_ptr(), g.slot, chunk, skew),
                             fx.Int32(flush), fx.Int32(fence))
@@ -233,7 +231,7 @@ class Ops:
         g = self.g
         others = [p for p in range(g.nranks) if p != g.rank]
         g.received[SIG_DATA] += sum(p + 1 for p in others) if add else len(others)
-        _launch_put_value(*self._common(), *_halves(g.slot, g.received[SIG_DATA]),
+        _launch_put_value(*g.handles(), *_halves(g.slot, g.received[SIG_DATA]),
                           fx.Int32(int(add)))
         torch.cuda.synchronize()
         got = g.buf[g.slot:g.slot + 8 * g.nranks].view(torch.int64).tolist()
@@ -243,7 +241,7 @@ class Ops:
     def counter(self, chunk):
         g = self.g
         self.counted += g.nranks - 1
-        _launch_counter(*self._common(), *_halves(g.out.data_ptr(), g.slot, chunk, self.counted))
+        _launch_counter(*g.handles(), *_halves(g.out.data_ptr(), g.slot, chunk, self.counted))
         torch.cuda.synchronize()
         return self.check_counter(self.counted)
 
@@ -255,7 +253,7 @@ class Ops:
 def rank_main(rank, nranks, uid, backend, barrier, slot, soak_rounds):
     g = GinRank(rank, nranks, uid, slot, backend, world_gin_barriers=1)
     o = Ops(g)
-    failures, race = [], {}
+    failures, unchecked = [], {case: {} for case in UNCHECKED}
 
     def expect(name, ok):
         if not ok:
@@ -269,12 +267,12 @@ def rank_main(rank, nranks, uid, backend, barrier, slot, soak_rounds):
 
     chunks = [c for c in CHUNKS if c * nranks <= slot]
     for chunk in chunks:
-        for case in ("put", "flush"):
-            o.prepare(chunk)
-            stale = step(lambda: o.barrier_put(chunk, case))
-            expect(f"barrier {case} {chunk} B: {stale} stale bytes", stale == 0)
         o.prepare(chunk)
-        race[chunk] = step(lambda: o.barrier_put(chunk, "race"))
+        stale = step(lambda: o.barrier_put(chunk, "put"))
+        expect(f"barrier put {chunk} B: {stale} stale bytes", stale == 0)
+        for case in UNCHECKED:
+            o.prepare(chunk)
+            unchecked[case][chunk] = step(lambda: o.barrier_put(chunk, case))
         o.prepare(chunk)
         stale = step(lambda: o.barrier_put(chunk, "put", skew=rank * SKEW_TICKS))
         expect(f"skewed barrier put {chunk} B: {stale} stale bytes", stale == 0)
@@ -289,7 +287,7 @@ def rank_main(rank, nranks, uid, backend, barrier, slot, soak_rounds):
     # Controls: the checks must catch a corrupted byte and a wrong count.
     chunk = chunks[-1]
     o.prepare(chunk)
-    stale = step(lambda: o.barrier_put(chunk, "flush"))
+    stale = step(lambda: o.barrier_put(chunk, "put"))
     o.snap[(rank + 1) % nranks * chunk] ^= 0xFF
     corrupted = o.stale_bytes(chunk)
     expect(f"control: one corrupted byte counted as {corrupted - stale} stale", corrupted == stale + 1)
@@ -313,7 +311,7 @@ def rank_main(rank, nranks, uid, backend, barrier, slot, soak_rounds):
     expect(f"signal counters {signals} != expected {g.received}", signals == g.received)
     barrier.wait()
     g.close()
-    return dict(failures=failures, race=race, soak_rounds=soak_rounds, soak_s=soak_s)
+    return dict(failures=failures, unchecked=unchecked, soak_rounds=soak_rounds, soak_s=soak_s)
 
 
 def main():
@@ -348,8 +346,9 @@ def main():
                 continue
             if rank == 0:
                 print(f"soak: {result['soak_rounds']} rounds in {result['soak_s']:.1f} s")
-            print(f"[rank {rank}] race (no fence, no flush), stale bytes by chunk: "
-                  f"{result['race']}")
+            for case, label in UNCHECKED.items():
+                print(f"[rank {rank}] {case} ({label}), stale bytes by chunk: "
+                      f"{result['unchecked'][case]}")
             for f in result["failures"]:
                 bad = True
                 print(f"[rank {rank}] FAIL {f}")

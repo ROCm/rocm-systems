@@ -639,9 +639,20 @@ class GinRank:
 
     # -- launches ----------------------------------------------------------
 
-    def _common(self):
+    def handles(self):
+        """The devcomm, GIN, coop and window handles, split for a kernel launch."""
         return _halves(self.dc.data_ptr(), self.net.data_ptr(), self.coop.data_ptr(),
-                       self.window.handle, self.out.data_ptr())
+                       self.window.handle)
+
+    def _common(self):
+        return self.handles() + _halves(self.out.data_ptr())
+
+    def _elapsed(self, initiator):
+        """Ticks between the two stamps in ``out``, on the initiator only."""
+        if not initiator:
+            return None
+        t0, t1 = self.out[:2].tolist()
+        return (t1 - t0) & ((1 << 64) - 1)
 
     def pingpong(self, peer, initiator, nbytes, warmup, iters):
         base = self.received[SIG_DATA]
@@ -649,10 +660,7 @@ class GinRank:
                          *_halves(self.slot, nbytes, base), fx.Int32(warmup), fx.Int32(iters))
         self.received[SIG_DATA] += warmup + iters
         torch.cuda.synchronize()
-        if initiator:
-            t0, t1 = self.out[:2].tolist()
-            return (t1 - t0) & ((1 << 64) - 1)
-        return None
+        return self._elapsed(initiator)
 
     def stream(self, peer, initiator, nbytes, iters):
         sig = SIG_ACK if initiator else SIG_DATA
@@ -661,10 +669,7 @@ class GinRank:
                        *_halves(self.slot, nbytes, base), fx.Int32(iters))
         self.received[sig] += 1 if initiator else iters
         torch.cuda.synchronize()
-        if initiator:
-            t0, t1 = self.out[:2].tolist()
-            return (t1 - t0) & ((1 << 64) - 1)
-        return None
+        return self._elapsed(initiator)
 
     def allpairs(self, chunk, nblocks):
         if not 1 <= nblocks <= MAX_BLOCKS:
@@ -672,9 +677,8 @@ class GinRank:
         if chunk * nblocks * self.nranks > self.slot:
             raise ValueError("all-pairs layout does not fit in the destination slot")
         self.bases.copy_(torch.tensor(self.received[SIG_BLOCK0:], dtype=torch.int64))
-        a = _halves(self.dc.data_ptr(), self.net.data_ptr(), self.coop.data_ptr(),
-                    self.window.handle)
-        _launch_allpairs(*a, *_halves(self.slot, chunk, self.bases.data_ptr()), nblocks=nblocks)
+        _launch_allpairs(*self.handles(), *_halves(self.slot, chunk, self.bases.data_ptr()),
+                         nblocks=nblocks)
         for b in range(nblocks):
             self.received[SIG_BLOCK0 + b] += self.nranks - 1
         torch.cuda.synchronize()
