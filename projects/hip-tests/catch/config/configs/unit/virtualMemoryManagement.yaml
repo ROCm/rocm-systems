@@ -89,6 +89,7 @@ virtualMemoryManagement:
   Unit_hipMemGetHandleForAddressRange_NoLeakOnRelease: *level_default
   Unit_hipMemGetHandleForAddressRange_AmdDmaBufOffset_DeviceMemory: *level_default
   Unit_hipMemGetHandleForAddressRange_AmdDmaBufOffset_VM: *level_default
+  Unit_hipMemGetHandleForAddressRange_AmdDmaBufOffset_VM_SecondMapping: *level_default
   Unit_hipMemGetHandleForAddressRange_AmdDmaBufOffset_MemPool: *level_default
   Unit_hipMemGetHandleForAddressRange_AmdDmaBufOffset_Negative: *level_default
   Unit_hipMemExportToShareableHandle_Positive_Basic: *level_default

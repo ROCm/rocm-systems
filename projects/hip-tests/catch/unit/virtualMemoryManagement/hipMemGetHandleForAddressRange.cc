@@ -1237,6 +1237,61 @@ HIP_TEST_CASE(Unit_hipMemGetHandleForAddressRange_AmdDmaBufOffset_VM) {
 /**
  * Test Description
  * ------------------------
+ *  - HIP_POINTER_ATTRIBUTE_AMD_DMABUF_OFFSET for a pointer inside the second of two adjacent
+ *  - VMM mappings of one reservation is the offset inside that mapping (the dma-buf covers the
+ *  - second handle, mapped from its offset 0), not inside the reservation. The data read
+ *  - through the dma-buf at the reported offset must be the second handle's pattern.
+ * Test source
+ * ------------------------
+ *  - unit/virtualMemoryManagement/hipMemGetHandleForAddressRange.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.0
+ */
+HIP_TEST_CASE(Unit_hipMemGetHandleForAddressRange_AmdDmaBufOffset_VM_SecondMapping) {
+  hipDevice_t device;
+  HIP_CHECK(hipDeviceGet(&device, 0));
+  checkDmaBufSupported(device);
+  checkVMMSupported(device);
+
+  const size_t granularity = GetGranularity(device);
+  // Room for the interior pointer and the 4 KiB read behind it in each mapping
+  const size_t size = ((64 << 10) + granularity - 1) / granularity * granularity;
+  constexpr size_t interior = 16 << 10;
+  hipMemGenericAllocationHandle_t handle0 = GetPhysicalMemory(device, size);
+  hipMemGenericAllocationHandle_t handle1 = GetPhysicalMemory(device, size);
+  void* base = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&base, 2 * size, granularity, 0, 0));
+  void* second = static_cast<char*>(base) + size;
+  HIP_CHECK(hipMemMap(base, size, 0, handle0, 0));
+  HIP_CHECK(hipMemMap(second, size, 0, handle1, 0));
+  hipMemAccessDesc access{};
+  access.location.type = hipMemLocationTypeDevice;
+  access.location.id = device;
+  access.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(base, 2 * size, &access, 1));
+
+  HIP_CHECK(hipMemsetD32(reinterpret_cast<hipDeviceptr_t>(base), 0x1111, size / sizeof(int)));
+  HIP_CHECK(hipMemsetD32(reinterpret_cast<hipDeviceptr_t>(second), 0x2222, size / sizeof(int)));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  void* ptr = static_cast<char*>(second) + interior;
+  std::vector<int> data;
+  uint64_t offset = 0;
+  ReadThroughDmaBuf(ptr, 4096, data, &offset);
+  REQUIRE(offset == interior);
+  REQUIRE(data.front() == 0x2222);
+  REQUIRE(data.back() == 0x2222);
+
+  HIP_CHECK(hipMemUnmap(second, size));
+  HIP_CHECK(hipMemUnmap(base, size));
+  HIP_CHECK(hipMemAddressFree(base, 2 * size));
+  ReleaseMemHandles();
+}
+
+/**
+ * Test Description
+ * ------------------------
  *  - HIP_POINTER_ATTRIBUTE_AMD_DMABUF_OFFSET for stream-ordered allocations: the pool maps its
  *  - allocations from shared physical chunks, so the offset is the one inside the chunk the
  *  - dma-buf covers, not inside the allocation. Reading the imported dma-buf at the reported
