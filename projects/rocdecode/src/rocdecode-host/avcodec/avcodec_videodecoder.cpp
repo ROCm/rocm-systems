@@ -363,12 +363,31 @@ rocDecStatus AvcodecVideoDecoder::ReconfigureDecoder(RocdecReconfigureDecoderInf
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
-    //avcoded can handle reolution changes. So we just need to flush all remaining frames here.
-    bool is_decode_res_changed = !(preconfig_params->width == coded_width_ && preconfig_params->height == coded_height_);
+    if (preconfig_params->width == 0 || preconfig_params->height == 0) {
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
+    }
+    // avcodec handles resolution changes itself, so all there is to do is hand the application the frames
+    // still pending at the previous size before it switches its output over. The size is only known once a
+    // frame has come out: until then nothing has been displayed, so there is nothing pending at a previous
+    // size, and the sequence callback reports the size of the first frame when it comes.
+    bool is_decode_res_changed = coded_width_ && coded_height_ &&
+                                 !(preconfig_params->width == coded_width_ && preconfig_params->height == coded_height_);
     if (is_decode_res_changed) {
-        AVPacket pkt = {0};
-        PushPacket(&pkt);
-        NotifyPictureDisplay();
+        // From the sequence callback, as the header asks, this runs inside DecodeAvFrame() while it holds the
+        // first frame of the new sequence in dec_frames_[av_frame_cnt_]; avcodec has already output every frame
+        // before it, so they are all in the display queue. Draining here would run avcodec_receive_frame() into
+        // that same AVFrame and lose or duplicate the frame being delivered, so only the queue is delivered.
+        // Between decode calls, the frames avcodec still holds for reordering are drained first, as the end of
+        // stream packet does in SubmitDecode(); the next SubmitDecode() then flushes the decoder for the new size.
+        if (!in_decode_ && !end_of_stream_) {
+            AVPacket pkt = {0};
+            if (DecodeAvFrame(&pkt, dec_frames_[av_frame_cnt_]) < 0) {
+                FunctionExitLog(g_rocdec_logger);
+                return ROCDEC_RUNTIME_ERROR;
+            }
+        }
+        rocdec_status = NotifyPictureDisplay();
     }
     FunctionExitLog(g_rocdec_logger);
     return rocdec_status;
@@ -388,6 +407,13 @@ void AvcodecVideoDecoder::DecodeThread() {
 
 int AvcodecVideoDecoder::DecodeAvFrame(AVPacket *av_pkt, AVFrame *p_frame) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(av_pkt) + ", " + RocDecFmtPtr(p_frame));
+    // Lets ReconfigureDecoder() tell a call from the sequence callback, made from inside this function,
+    // from a call between decode calls. Cleared on every return and if a callback throws.
+    struct InDecodeScope {
+        bool &flag;
+        explicit InDecodeScope(bool &f) : flag(f) { flag = true; }
+        ~InDecodeScope() { flag = false; }
+    } in_decode_scope(in_decode_);
     int status;
     //send packet to av_codec
     status = avcodec_send_packet(dec_context_, av_pkt);
@@ -504,15 +530,21 @@ rocDecStatus AvcodecVideoDecoder::NotifyPictureDisplay() {
     int num_frames_to_display = decoded_pic_cnt_;
     while (num_frames_to_display) {
         p_disp_frame_ = GetDisplayFrame();
-        if (p_disp_frame_) {
-            RocdecParserDispInfo dispInfo = {0}; // dispinfo is not used in ffmpeg decoder, so setting it to zero
-            dispInfo.picture_index = p_disp_frame_->picture_index;
-            if (pfn_display_picture_cb_ && decoder_create_info_.user_data) {
-                pfn_display_picture_cb_(decoder_create_info_.user_data, &dispInfo);
-            }
+        if (!p_disp_frame_) {
+            // No frame left to display: the queue is empty, or the stream has ended.
+            break;
+        }
+        RocdecParserDispInfo dispInfo = {0}; // dispinfo is not used in ffmpeg decoder, so setting it to zero
+        dispInfo.picture_index = p_disp_frame_->picture_index;
+        if (pfn_display_picture_cb_ && decoder_create_info_.user_data) {
+            pfn_display_picture_cb_(decoder_create_info_.user_data, &dispInfo);
         }
         num_frames_to_display--;
     };
+    // Everything decoded so far has been displayed, so the next call starts counting from zero. Keeping the
+    // count made a later call in the same decode call, or from ReconfigureDecoder(), expect frames that were
+    // already displayed.
+    decoded_pic_cnt_ = 0;
 
     FunctionExitLog(g_rocdec_logger);
     return ROCDEC_SUCCESS;

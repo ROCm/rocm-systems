@@ -119,8 +119,13 @@ private:
 
     DecFrameBufferFFMpeg *GetDisplayFrame() {
         std::unique_lock<std::mutex> lock(mtx_frame_q_);
-        cv_frame_.wait(lock, [&] { return !disp_frames_q_.empty() || end_of_stream_; });
-        if (end_of_stream_ && disp_frames_q_.empty())
+        // Without a decode thread, every frame the queue will ever hold was pushed by the DecodeAvFrame()
+        // call that ran before this one, so there is nobody to wait for: an empty queue means no frame.
+        // Waiting here blocked rocDecReconfigureDecoderHost forever when it was called between decode calls.
+        if (b_multithreading_) {
+            cv_frame_.wait(lock, [&] { return !disp_frames_q_.empty() || end_of_stream_; });
+        }
+        if (disp_frames_q_.empty())
             return nullptr;
         DecFrameBufferFFMpeg *p_disp_frame = &disp_frames_q_.front();
         disp_frames_q_.pop();
@@ -135,7 +140,8 @@ private:
         cv_frame_.notify_one();
     };
 
-    int decoded_pic_cnt_ = 0;
+    int decoded_pic_cnt_ = 0;                       // frames queued for display since the last NotifyPictureDisplay()
+    bool in_decode_ = false;                        // set while DecodeAvFrame() runs, so a callback it makes can tell
     int coded_width_ = 0, coded_height_ = 0;        // need to detect resolution changes for sps callback function
     Rect disp_rect_ = {}; // displayable area specified in the bitstream
     int av_sample_format = -1;

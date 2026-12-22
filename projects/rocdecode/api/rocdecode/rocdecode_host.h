@@ -163,7 +163,13 @@ extern rocDecStatus ROCDECAPI rocDecGetDecodeStatusHost(rocDecDecoderHandle deco
 //! \fn rocDecStatus ROCDECAPI rocDecReconfigureDecoderHost(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params)
 //! \ingroup group_amd_rocdecode
 //! Used to reuse single decoder for multiple clips. Currently supports resolution change, resize params
-//! params, target area params change for same codec. Must be called during RocdecParserParams::pfn_sequence_callback
+//! params, target area params change for same codec. Must be called during RocdecParserParams::pfn_sequence_callback.
+//! The host decoder adapts to a new size by itself, so a size change only displays the frames still pending at the
+//! previous size through pfn_display_picture before returning. Called between rocDecDecodeFrameHost calls rather than
+//! from the sequence callback, with a size other than that of the frames displayed so far, it first drains the frames
+//! the decoder still holds, as an end of stream packet does, so the next rocDecDecodeFrameHost call starts a new
+//! stream. Before the first frame is displayed, or with the current size, it does nothing. Returns
+//! ROCDEC_INVALID_PARAMETER for a width or height of 0.
 /*********************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecReconfigureDecoderHost(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params);
 
