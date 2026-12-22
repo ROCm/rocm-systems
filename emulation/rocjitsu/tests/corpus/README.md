@@ -45,16 +45,10 @@ the current head of a same-repository PR. Changed outputs or incompatible
 provenance create or update one non-blocking warning comment on the PR. When a
 later run matches, the workflow removes its stale comment.
 
-`record-gfx1250-dbt-sha-pairs.py` runs a bounded, translation-only collection
-pass after the corpus tests and validates the resulting manifest. The external
-corpus harness does not expose the translated bytes, so keeping collection
-separate avoids coupling its interface to this workflow. The preceding
-harness run qualifies the included input set under its timeout and memory
-policy; the collector repeats the per-object timeout and does not rerun
-declared exclusions. It streams each output through a temporary file and
-retains only its size and SHA-256. Its `finalize` command requires every pinned
-corpus input to have either a successful pair or a matching declared
-exclusion, which prevents partial runs from becoming a develop baseline.
+The Release corpus run writes SHA-256 pairs from validated DBT outputs.
+`record-gfx1250-dbt-sha-pairs.py finalize` checks that every pinned input
+has a successful pair or a declared exclusion. The manifest is published
+only when the corpus tests and the completeness check pass.
 
 ## HIP, race, file-limit, and DBT corpus pin
 
