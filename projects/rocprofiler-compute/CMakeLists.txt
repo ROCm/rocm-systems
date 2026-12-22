@@ -989,6 +989,15 @@ if(NOT TEST_FROM_INSTALL)
             --junitxml=tests/test_validate_workload_versions.xml ${COV_OPTION}
             tools/test_validate_workload_versions.py ${WORKING_DIR_OPTION}
     )
+
+    add_test(
+        NAME test_vllm_sglang_common
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_vllm_sglang_common.xml
+            ${COV_OPTION} tools/test_vllm_sglang_common.py ${WORKING_DIR_OPTION}
+    )
+    # The first run downloads the model of the vLLM sample.
+    set_tests_properties(test_vllm_sglang_common PROPERTIES TIMEOUT 3600)
 endif()
 
 add_test(
