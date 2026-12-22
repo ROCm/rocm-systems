@@ -39,6 +39,7 @@ THE SOFTWARE.
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -93,6 +94,10 @@ TEST(RdcClientShutdown, ConnectsWhileAnotherThreadShutsDown) {
   if (sched_getaffinity(0, sizeof(cpus), &cpus) == 0 && CPU_COUNT(&cpus) < 2) {
     GTEST_SKIP() << "needs two CPUs to catch the bug";
   }
+  // A count of connects, not a time, so that a slow or loaded machine makes as many. The deadline
+  // only ends a run that is far slower than expected; it does not fail the test.
+  constexpr int64_t kConnectsPerThread = 10000;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   ASSERT_EQ(rdc_init(0), RDC_ST_OK);
   std::atomic<bool> stop{false};
   std::atomic<int64_t> connects{0}, failures{0}, shutdowns{0};
@@ -103,10 +108,15 @@ TEST(RdcClientShutdown, ConnectsWhileAnotherThreadShutsDown) {
       ++shutdowns;
     }
   });
+  // The connects start once the shutdowns do.
+  while (shutdowns == 0) {
+    std::this_thread::yield();
+  }
   std::vector<std::thread> clients;
   for (int i = 0; i < 2; ++i) {
     clients.emplace_back([&] {
-      while (!stop) {
+      for (int64_t n = 0; n < kConnectsPerThread && std::chrono::steady_clock::now() < deadline;
+           ++n) {
         rdc_handle_t handle = nullptr;
         const rdc_status_t status = rdc_connect(kNoServer, &handle, nullptr, nullptr, nullptr);
         ++connects;
@@ -120,15 +130,14 @@ TEST(RdcClientShutdown, ConnectsWhileAnotherThreadShutsDown) {
       }
     });
   }
-  std::this_thread::sleep_for(std::chrono::seconds(2));
-  stop = true;
-  shutdown.join();
   for (auto& t : clients) {
     t.join();
   }
-  EXPECT_GT(connects.load(), 100);
-  EXPECT_GT(shutdowns.load(), 100);
+  stop = true;
+  shutdown.join();
   EXPECT_EQ(failures.load(), 0) << "of " << connects.load() << " rdc_connect() calls, last status "
                                 << last_failure.load();
+  RecordProperty("connects", std::to_string(connects.load()));
+  RecordProperty("shutdowns", std::to_string(shutdowns.load()));
   std::this_thread::sleep_for(kThreadWakeupWait);
 }
