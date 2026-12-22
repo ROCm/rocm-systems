@@ -7,6 +7,8 @@
 
 #include <sys/types.h>
 
+#include <cstdint>
+
 namespace rocprofsys::services::cpu_hw_counter
 {
 
@@ -23,9 +25,11 @@ enum class row_status
 /// @brief Counts of one registered thread in a read of all threads.
 struct thread_row
 {
-    pid_t                          tid    = 0;
-    row_status                     status = row_status::ok;
-    backends::papi::counter_values values = {};  ///< In the service's events() order
+    pid_t tid = 0;
+    /// Set at registration, never reused: tells apart two threads with one tid.
+    std::uint64_t                  incarnation = 0;
+    row_status                     status      = row_status::ok;
+    backends::papi::counter_values values      = {};  ///< In thread_events() order
 };
 
 }  // namespace rocprofsys::services::cpu_hw_counter
