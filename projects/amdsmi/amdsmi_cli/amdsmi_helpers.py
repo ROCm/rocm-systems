@@ -2259,9 +2259,9 @@ class AMDSMIHelpers:
 
             A requested mode stays pending until applied.
             Requesting the current mode cancels a pending mode on amdgpu
-            drivers that support it; older drivers keep the earlier
-            request pending instead -- this command's own output reports
-            which happened.
+            drivers that support it. Older drivers ignore the request instead:
+            the earlier mode change still applies at the next reload, but
+            amd-smi has no way to tell you that.
 
             ******REMINDER******
             Before reloading the driver or rebooting, users MUST quit all GPU
