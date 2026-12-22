@@ -422,7 +422,6 @@ public:
     void register_track_info(const track_info_t& track)
     {
         auto key = fake_detail::to_key(track);
-        m_track_registration_names.push_back(key.name);
         if(m_tracks.contains(key))
         {
             return;
@@ -587,13 +586,7 @@ public:
     [[nodiscard]] const std::set<size_t>& queues() const { return m_queues; }
     [[nodiscard]] const std::set<size_t>& streams() const { return m_streams; }
     [[nodiscard]] const std::set<size_t>& code_objects() const { return m_code_objects; }
-    [[nodiscard]] const std::set<track_key>& tracks() const { return m_tracks; }
-    /// Calls to register_track_info for `name`, duplicates included.
-    [[nodiscard]] std::size_t track_registrations(const std::string& name) const
-    {
-        return static_cast<std::size_t>(
-            std::ranges::count(m_track_registration_names, name));
-    }
+    [[nodiscard]] const std::set<track_key>&   tracks() const { return m_tracks; }
     [[nodiscard]] const std::set<std::string>& strings() const { return m_strings; }
     [[nodiscard]] const std::set<size_t>&      kernel_symbols() const
     {
@@ -707,18 +700,17 @@ private:
             "Track", "trace_environment track_name");
     }
 
-    std::set<size_t>                        m_nodes;
-    std::set<size_t>                        m_processes;
-    std::set<agent_key>                     m_agents;
-    std::set<pmc_key>                       m_pmcs;
-    std::set<size_t>                        m_threads;
-    std::set<size_t>                        m_streams;
-    std::set<size_t>                        m_queues;
-    std::set<size_t>                        m_code_objects;
-    std::set<size_t>                        m_kernel_symbols;
-    std::set<track_key>                     m_tracks;
-    std::vector<std::optional<std::string>> m_track_registration_names;
-    std::set<std::string>                   m_strings;
+    std::set<size_t>      m_nodes;
+    std::set<size_t>      m_processes;
+    std::set<agent_key>   m_agents;
+    std::set<pmc_key>     m_pmcs;
+    std::set<size_t>      m_threads;
+    std::set<size_t>      m_streams;
+    std::set<size_t>      m_queues;
+    std::set<size_t>      m_code_objects;
+    std::set<size_t>      m_kernel_symbols;
+    std::set<track_key>   m_tracks;
+    std::set<std::string> m_strings;
 
     std::vector<process_record>         m_process_records;
     std::vector<thread_record>          m_thread_records;
