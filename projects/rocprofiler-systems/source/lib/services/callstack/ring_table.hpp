@@ -14,6 +14,8 @@
  * signal that a deleted timer left pending no longer matches.
  */
 
+#include "common/defines.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -32,8 +34,9 @@ class ring_table
 public:
     using snapshot_ring = ::cpu_snap::sampling::triggers::signal::snapshot_ring;
 
-    /** Number of slots, and so of threads sampled at the same time. */
-    static constexpr std::size_t k_slots = 1024;
+    /** Number of slots, and so of threads sampled at the same time. rocprof-sys does not
+     * trace more threads than this either. */
+    static constexpr std::size_t k_slots = ROCPROFSYS_MAX_THREADS;
 
     /** One use of one slot. Travels in sigevent::sigev_value. */
     struct ticket
