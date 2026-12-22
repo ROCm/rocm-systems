@@ -773,6 +773,29 @@ TEST_F(Policy, APolicyReplacedDuringACheckStaysEndedByTheResetOfThatCheck) {
   EXPECT_EQ(total_resets(), 1);
 }
 
+// A reset policy relaxed during a check, after the check copied it: a read over the old limit but
+// not over the new one does not reset the GPU.
+TEST_F(Policy, APolicyRelaxedDuringACheckDoesNotReset) {
+  set_temp(0, kHot);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_on_read = [this](uint32_t gpu) {
+      if (gpu != 0) return false;
+      rdc_policy_t relaxed = thermal(RDC_POLICY_ACTION_GPU_RESET);
+      relaxed.condition.value = kHot + 10000;
+      EXPECT_EQ(policy_->rdc_policy_set(kGpu0, relaxed), RDC_ST_OK);
+      return true;
+    };
+  }
+  ASSERT_EQ(policy_->rdc_policy_set(kGpu0, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  wait_checks(0, 10);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ASSERT_FALSE(g_on_read) << "no check read GPU 0";
+  }
+  EXPECT_EQ(resets(0), 0);
+}
+
 // A group destroyed during a check, as while the reset of one of its GPUs blocks: its other GPUs
 // are not reset.
 TEST_F(Policy, ADestroyedGroupIsNotResetAfterOneOfItsGpus) {

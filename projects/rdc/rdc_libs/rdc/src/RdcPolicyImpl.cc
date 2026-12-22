@@ -421,7 +421,8 @@ void RdcPolicyImpl::rdc_policy_check_condition() {
         if (value.value.l_int <= policy.condition.value) {
           // The condition is no longer met: the next violation may reset the GPU again. Judged by
           // the policy as it is now: one replaced during this check, and ended by its reset, stays
-          // ended while the GPU meets its condition.
+          // ended while the GPU meets its condition. A read over a limit lowered during this check
+          // is taken as a violation only at the next check, which reads the new limit.
           std::lock_guard<std::mutex> guard(policy_mutex_);
           if (!over_limit(key, value.value.l_int)) {
             reset_.erase(key);
@@ -439,8 +440,10 @@ void RdcPolicyImpl::rdc_policy_check_condition() {
             group_gone = true;
             break;
           }
+          // Judged also by the policy as it is now, as above: a read that is not over the limit of
+          // a policy relaxed during this check does not reset the GPU.
           std::lock_guard<std::mutex> guard(policy_mutex_);
-          reset = latch(key);
+          reset = over_limit(key, value.value.l_int) && latch(key);
         }
         // callback if needed
         if (callback) {
