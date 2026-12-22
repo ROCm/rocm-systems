@@ -9,10 +9,9 @@
 #include "logger/debug.hpp"
 #include "policies/papi_wrapper_policy.hpp"
 #include "services/cpu_hw_counter/probe_interface.hpp"
-#include "services/cpu_hw_counter/process_service_interface.hpp"
 #include "services/cpu_hw_counter/service_interface.hpp"
-#include "services/cpu_hw_counter/thread_counts.hpp"
 #include "services/cpu_hw_counter/types.hpp"
+#include "services/threads/thread_subscriber_interface.hpp"
 
 #include <fmt/format.h>
 #include <sys/types.h>
@@ -35,12 +34,17 @@ namespace rocprofsys::services::cpu_hw_counter
  * @brief Counts the CPU events of registered threads with PAPI: one event set attached
  * to each thread (PAPI_attach), all read by the one reading thread; and the process-wide
  * events, one event set per counter-library component, created by that reading thread.
- * No worker thread: counts are taken only when read() or read_process() is called.
+ * No worker thread: counts are taken only when read_threads() or read_process() is
+ * called.
  *
  * One mutex serializes every PAPI call (also PAPI's initialization, shutdown and the
  * probe) and every change of the tables; while it is held the calling thread is in the
  * state::thread::Internal state. Every public method may be called from any thread,
- * except read() and read_process(), which belong to the one reading thread.
+ * except read_threads() and read_process(), which belong to the one reading thread.
+ *
+ * Threads are registered by the thread registry (services/threads), which the service
+ * subscribes to after configure(). A registered tid is taken as alive until
+ * unregister_thread().
  *
  * A thread that cannot be counted (no room for another one, or the counters could not
  * be attached to it) is still registered, with row_status::not_counted; each of the two
@@ -51,8 +55,8 @@ namespace rocprofsys::services::cpu_hw_counter
 template <policies::papi_wrapper_policy Wrapper>
 class papi_service final
 : public service_interface
-, public process_service_interface
 , public probe_interface
+, public threads::thread_subscriber_interface
 {
 public:
     /// @brief Initializes PAPI (see backends::papi::backend).
@@ -88,13 +92,7 @@ public:
     papi_service(papi_service&&)                 = delete;
     papi_service& operator=(papi_service&&)      = delete;
 
-    /**
-     * @brief For a service inherited by a forked child: PAPI state of the parent must
-     * not be touched from there. Afterwards every method that would call PAPI throws
-     * std::logic_error before calling it, and the destructor makes no PAPI call and
-     * takes no lock.
-     */
-    void abandon() noexcept { m_abandoned = true; }
+    void abandon() noexcept override { m_abandoned = true; }
 
     [[nodiscard]] std::vector<backends::papi::event_info> probe() const override
     {
@@ -111,9 +109,10 @@ public:
         return m_backend.unavailable_components();
     }
 
-    [[nodiscard]] const std::vector<backends::papi::event_info>& events() const override
+    [[nodiscard]] const std::vector<backends::papi::event_info>& thread_events()
+        const override
     {
-        return m_events;
+        return m_thread_events;
     }
 
     [[nodiscard]] const std::vector<backends::papi::event_info>& process_events()
@@ -142,60 +141,27 @@ public:
             (is_thread ? thread_events : process_events).push_back(std::move(info));
         }
         m_process_plans  = m_backend.plan_process_sets(process_names);
-        m_events         = std::move(thread_events);
+        m_thread_events  = std::move(thread_events);
         m_event_names    = std::move(thread_names);
         m_process_events = std::move(process_events);
         m_mode           = mode;
-        m_is_configured  = true;
     }
 
-    void start() override
-    {
-        const internal_lock lock{ m_mutex };
-        if(!m_is_configured)
-        {
-            throw std::logic_error("start() before configure()");
-        }
-        m_counting_begun = true;
-        if(m_state == collection_state::stopped)
-        {
-            m_running_epoch = ++m_epoch_count;
-        }
-        m_state = collection_state::running;
-    }
-
-    void stop() noexcept override
-    {
-        const internal_lock lock{ m_mutex };
-        m_state         = collection_state::stopped;
-        m_running_epoch = thread_counts::k_no_epoch;
-    }
-
-    void pause() noexcept override
-    {
-        const internal_lock lock{ m_mutex };
-        if(m_state == collection_state::running)
-        {
-            m_state         = collection_state::paused;
-            m_running_epoch = thread_counts::k_no_epoch;
-        }
-    }
-
-    void resume() noexcept override
-    {
-        const internal_lock lock{ m_mutex };
-        if(m_state == collection_state::paused)
-        {
-            m_state         = collection_state::running;
-            m_running_epoch = ++m_epoch_count;
-        }
-    }
-
+    /**
+     * @brief Starts counting thread @p tid. Valid from any thread, including @p tid.
+     *
+     * When no room is left for another thread (ROCPROFSYS_MAX_THREADS) or the counters
+     * cannot be attached, the thread is still registered: its rows have
+     * row_status::not_counted, and one warning per cause is logged.
+     *
+     * @throws std::logic_error before configure(), when thread_events() is empty, when
+     *         @p tid is already registered, or after abandon().
+     */
     void register_thread(pid_t tid) override
     {
         throw_if_abandoned();
         const internal_lock lock{ m_mutex };
-        if(m_events.empty())
+        if(m_thread_events.empty())
         {
             throw std::logic_error("register_thread() without configured thread events");
         }
@@ -211,11 +177,23 @@ public:
             add_not_counted(
                 tid, m_capacity_warned,
                 fmt::format("capacity of {} threads reached", ROCPROFSYS_MAX_THREADS));
-            return;
         }
-        add_attached(tid);
+        else
+        {
+            add_attached(tid);
+        }
+        m_threads.back().incarnation = ++m_registration_count;
     }
 
+    /**
+     * @brief Stops counting thread @p tid and releases its counters. Valid from any
+     * thread, including @p tid, which must still be alive.
+     *
+     * A not_counted thread has no counters to release. The final counts are not
+     * returned; read_threads() reports them while the thread is registered. An unknown
+     * @p tid, or a call after abandon(), is a contract violation: it throws
+     * std::logic_error, which in this noexcept function calls std::terminate.
+     */
     void unregister_thread(pid_t tid) noexcept override
     {
         throw_if_abandoned();
@@ -228,38 +206,33 @@ public:
         m_threads.erase(counted);
     }
 
-    [[nodiscard]] bool read(std::vector<thread_row>& rows) override
+    [[nodiscard]] std::vector<thread_row> read_threads() override
     {
         throw_if_abandoned();
-        rows.clear();
-        const internal_lock lock{ m_mutex };
-        if(m_state != collection_state::running)
-        {
-            return false;
-        }
+        const internal_lock     lock{ m_mutex };
+        std::vector<thread_row> rows;
         rows.reserve(m_threads.size());
-        for(auto& counted : m_threads)
+        for(const auto& counted : m_threads)
         {
             rows.push_back(read_thread(counted));
         }
-        return true;
+        return rows;
     }
 
-    [[nodiscard]] bool read_process(std::vector<long long>& values) override
+    [[nodiscard]] std::vector<long long> read_process() override
     {
         throw_if_abandoned();
-        values.clear();
         const internal_lock lock{ m_mutex };
-        if(m_state != collection_state::running || m_process_events.empty())
+        if(m_process_events.empty())
         {
-            return false;
+            return {};
         }
+        m_counting_begun = true;
         if(m_process_sets.empty())
         {
             create_process_sets();
         }
-        read_process_sets(values);
-        return true;
+        return read_process_sets();
     }
 
     void release_process_counters() noexcept override
@@ -270,13 +243,6 @@ public:
     }
 
 private:
-    enum class collection_state
-    {
-        stopped,
-        running,
-        paused,
-    };
-
     // The service mutex, held in the Internal thread state: pushed before locking,
     // popped after unlocking.
     class internal_lock
@@ -302,7 +268,7 @@ private:
     {
         pid_t              tid = 0;
         std::optional<int> event_set;  // none: not_counted
-        thread_counts      counts;
+        std::uint64_t      incarnation = 0;
 
         [[nodiscard]] bool has_counters() const noexcept { return event_set.has_value(); }
     };
@@ -310,10 +276,8 @@ private:
     // One event set of the process-wide events of one PAPI component.
     struct process_set
     {
-        int                                     event_set = 0;
-        std::vector<std::size_t>                positions;  // in m_process_events
-        std::vector<backends::papi::value_kind> kinds;
-        thread_counts                           counts;
+        int                      event_set = 0;
+        std::vector<std::size_t> positions;  // in m_process_events
     };
 
     using process_set_plan = backends::papi::backend<Wrapper>::process_set_plan;
@@ -367,17 +331,17 @@ private:
             add_unattached(tid, "the thread is gone");
             return;
         }
-        backends::papi::counter_values raw = {};
-        const int status                   = m_backend.read_attached_set(*event_set, raw);
+        // A set that starts but cannot be read is found, and warned about, here instead
+        // of failing silently in every later read.
+        backends::papi::counter_values values = {};
+        const int status = m_backend.read_attached_set(*event_set, values);
         if(status != Wrapper::k_ok)
         {
             m_backend.release_attached_set(*event_set);
             add_unattached(tid, fmt::format("first read failed with status {}", status));
             return;
         }
-        thread_counts counts;
-        counts.restart(raw, m_running_epoch);
-        m_threads.push_back({ .tid = tid, .event_set = event_set, .counts = counts });
+        m_threads.push_back({ .tid = tid, .event_set = event_set });
     }
 
     void add_unattached(pid_t tid, std::string_view reason)
@@ -389,7 +353,7 @@ private:
     // Held under m_mutex. The first thread of each cause is logged.
     void add_not_counted(pid_t tid, bool& is_cause_warned, std::string_view reason)
     {
-        m_threads.push_back({ .tid = tid, .event_set = std::nullopt, .counts = {} });
+        m_threads.push_back({ .tid = tid, .event_set = std::nullopt });
         if(!std::exchange(is_cause_warned, true))
         {
             LOG_WARNING("CPU HW counters: thread {} is not counted: {}", tid, reason);
@@ -397,21 +361,23 @@ private:
     }
 
     // Held under m_mutex. A failed read has zeros, never counts from an earlier read.
-    [[nodiscard]] thread_row read_thread(counted_thread& counted) const
+    [[nodiscard]] thread_row read_thread(const counted_thread& counted) const
     {
-        thread_row row{ .tid = counted.tid, .status = row_status::not_counted };
+        thread_row row{ .tid         = counted.tid,
+                        .incarnation = counted.incarnation,
+                        .status      = row_status::not_counted };
         if(!counted.event_set)
         {
             return row;
         }
-        backends::papi::counter_values raw = {};
-        if(m_backend.read_attached_set(*counted.event_set, raw) != Wrapper::k_ok)
+        backends::papi::counter_values values = {};
+        if(m_backend.read_attached_set(*counted.event_set, values) != Wrapper::k_ok)
         {
             row.status = row_status::read_failed;
             return row;
         }
         row.status = row_status::ok;
-        row.values = counted.counts.update(raw, m_running_epoch);
+        row.values = values;
         return row;
     }
 
@@ -425,7 +391,9 @@ private:
         {
             for(const auto& plan : m_process_plans)
             {
-                m_process_sets.push_back(start_process_set(plan));
+                m_process_sets.push_back(
+                    { .event_set = m_backend.start_process_set(plan.names),
+                      .positions = plan.positions });
             }
         } catch(...)
         {
@@ -434,46 +402,24 @@ private:
         }
     }
 
-    [[nodiscard]] process_set start_process_set(const process_set_plan& plan)
+    // Held under m_mutex. Totals in process_events() order.
+    [[nodiscard]] std::vector<long long> read_process_sets() const
     {
-        const int   event_set = m_backend.start_process_set(plan.names);
-        process_set created{
-            .event_set = event_set, .positions = plan.positions, .kinds = {}, .counts = {}
-        };
-        for(const auto position : plan.positions)
+        std::vector<long long> totals(m_process_events.size());
+        for(const auto& set : m_process_sets)
         {
-            created.kinds.push_back(m_process_events[position].value);
-        }
-        backends::papi::counter_values raw = {};
-        if(!m_backend.read(event_set, raw))
-        {
-            m_backend.release_process_set(event_set);
-            throw std::runtime_error(fmt::format(
-                "PAPI_read failed for the new process-wide event set {}", event_set));
-        }
-        created.counts.restart(raw, m_running_epoch, created.kinds);
-        return created;
-    }
-
-    // Held under m_mutex. Fills values in process_events() order.
-    void read_process_sets(std::vector<long long>& values)
-    {
-        values.assign(m_process_events.size(), 0);
-        for(auto& set : m_process_sets)
-        {
-            backends::papi::counter_values raw = {};
-            if(!m_backend.read(set.event_set, raw))
+            backends::papi::counter_values values = {};
+            if(!m_backend.read(set.event_set, values))
             {
-                values.clear();
                 throw std::runtime_error(fmt::format(
                     "PAPI_read failed for the process-wide event set {}", set.event_set));
             }
-            const auto counts = set.counts.update(raw, m_running_epoch);
             for(std::size_t index = 0; index < set.positions.size(); ++index)
             {
-                values[set.positions[index]] = counts[index];
+                totals[set.positions[index]] = values[index];
             }
         }
+        return totals;
     }
 
     // Held under m_mutex.
@@ -491,21 +437,18 @@ private:
     mutable std::mutex                      m_mutex;
     std::optional<internal_lock>            m_teardown_lock;
     backends::papi::backend<Wrapper>        m_backend;
-    std::vector<backends::papi::event_info> m_events;
+    std::vector<backends::papi::event_info> m_thread_events;
     std::vector<std::string>                m_event_names;
     std::vector<counted_thread>             m_threads;  // in registration order
     std::vector<backends::papi::event_info> m_process_events;
     std::vector<process_set_plan>           m_process_plans;
     std::vector<process_set>                m_process_sets;  // empty until the first read
-    backends::papi::multiplexing            m_mode  = backends::papi::multiplexing::off;
-    collection_state                        m_state = collection_state::stopped;
-    std::uint64_t                           m_epoch_count     = 0;
-    std::uint64_t                           m_running_epoch   = thread_counts::k_no_epoch;
-    bool                                    m_is_configured   = false;
-    bool                                    m_counting_begun  = false;
-    bool                                    m_abandoned       = false;
-    bool                                    m_capacity_warned = false;
-    bool                                    m_backend_warned  = false;
+    backends::papi::multiplexing            m_mode = backends::papi::multiplexing::off;
+    std::uint64_t                           m_registration_count = 0;
+    bool                                    m_counting_begun     = false;
+    bool                                    m_abandoned          = false;
+    bool                                    m_capacity_warned    = false;
+    bool                                    m_backend_warned     = false;
 };
 
 }  // namespace rocprofsys::services::cpu_hw_counter
