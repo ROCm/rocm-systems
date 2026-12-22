@@ -35,7 +35,6 @@ THE SOFTWARE.
 #include "common/rdc_utils.h"
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcLogger.h"
-#include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_lib/rdc_common.h"
 
 namespace amd {
@@ -43,8 +42,8 @@ namespace rdc {
 
 // How often the policy thread checks the conditions.
 static constexpr auto kPolicyCheckPeriod = std::chrono::milliseconds(500);
-// amdsmi.h asks the caller of amdsmi_reset_gpu() to wait a few seconds before it calls AMD SMI
-// again.
+// amdsmi.h asks the caller of amdsmi_reset_gpu(), which the metric fetcher's reset_gpu() calls,
+// to wait a few seconds before it calls AMD SMI again.
 static constexpr auto kResetSettle = std::chrono::seconds(5);
 
 // The field each condition type reads, by rdc_policy_condition_type_t.
@@ -319,38 +318,10 @@ void RdcPolicyImpl::forget_group(rdc_gpu_group_t group_id) {
   }
 }
 
-// True if the GPU is on UALink: amd-smi finds its UALink sysfs directory, which it answers
-// NOT_SUPPORTED without. UALink GPUs share a KFD hive ID, so amd-smi reports them as linked
-// by XGMI, but each resets alone (amdsmi_reset_gpu() in amdsmi.h), and amd-smi reset
-// --gpureset resets each of them.
-static bool on_ualink(amdsmi_processor_handle handle) {
-  amdsmi_fabric_info_t info = {};
-  const amdsmi_status_t status = amdsmi_get_gpu_fabric_info(handle, &info);
-  return status == AMDSMI_STATUS_SUCCESS || status == AMDSMI_STATUS_NO_DATA;
-}
-
-// True if a reset of the GPU `reset` also resets the GPU `handle`: the same GPU, another
-// partition of it, or a GPU of the same XGMI hive, which amd-smi reports as linked by XGMI
-// or, for the same GPU, as INTERNAL.
-// A link that amd-smi cannot read counts as none: each of the two GPUs is reset then.
-// A GPU on UALink resets alone. The partitions of such a GPU are then each taken to reset
-// alone too: at worst, a partition still over its limit after the reset is reset once more.
-static bool resets_with(amdsmi_processor_handle reset, amdsmi_processor_handle handle) {
-  if (reset == handle) {
-    return true;
-  }
-  if (on_ualink(reset) || on_ualink(handle)) {
-    return false;
-  }
-  uint64_t hops = 0;
-  amdsmi_link_type_t type = AMDSMI_LINK_TYPE_UNKNOWN;
-  return amdsmi_topo_get_link_type(reset, handle, &hops, &type) == AMDSMI_STATUS_SUCCESS &&
-         (type == AMDSMI_LINK_TYPE_XGMI || type == AMDSMI_LINK_TYPE_INTERNAL);
-}
-
-// The violations of the GPU_RESET policies in settings whose GPU a reset of `reset` resets.
+// The violations of the GPU_RESET policies in settings whose GPU a reset of the GPU `reset`
+// resets, as the fetcher tells.
 static std::vector<RdcPolicyImpl::ResetKey> ended_by_reset(
-    RdcGroupSettings& groups, amdsmi_processor_handle reset,
+    RdcGroupSettings& groups, RdcMetricFetcher& fetcher, uint32_t reset,
     const std::map<rdc_gpu_group_t, std::vector<rdc_policy_t> >& settings) {
   std::vector<RdcPolicyImpl::ResetKey> ended;
   for (const auto& entry : settings) {
@@ -359,10 +330,7 @@ static std::vector<RdcPolicyImpl::ResetKey> ended_by_reset(
       continue;
     }
     for (unsigned int i = 0; i < group_info.count; i++) {
-      amdsmi_processor_handle handle = {};
-      if (get_processor_handle_from_id(group_info.entity_ids[i], &handle) !=
-              AMDSMI_STATUS_SUCCESS ||
-          !resets_with(reset, handle)) {
+      if (!fetcher.resets_with(reset, group_info.entity_ids[i])) {
         continue;
       }
       for (const auto& policy : entry.second) {
@@ -454,11 +422,9 @@ void RdcPolicyImpl::rdc_policy_check_condition() {
         if (!reset) {
           continue;
         }
-        amdsmi_processor_handle processor_handle = {};
-        amdsmi_status_t err = get_processor_handle_from_id(gpu_index, &processor_handle);
-        if (err != AMDSMI_STATUS_SUCCESS) {
-          RDC_LOG(RDC_ERROR, "Policy: cannot reset GPU " << gpu_index << ": no AMD SMI handle, "
-                                                         << "error " << err);
+        // A GPU that AMD SMI cannot find resets with no GPU, not even itself.
+        if (!metric_fetcher_->resets_with(gpu_index, gpu_index)) {
+          RDC_LOG(RDC_ERROR, "Policy: cannot reset GPU " << gpu_index << ": no AMD SMI handle");
           continue;
         }
         // The reset ends the violations of every GPU it resets, also of other groups and
@@ -472,7 +438,7 @@ void RdcPolicyImpl::rdc_policy_check_condition() {
           std::lock_guard<std::mutex> guard(policy_mutex_);
           current = settings_;
         }
-        const auto ended = ended_by_reset(*group_settings_, processor_handle, current);
+        const auto ended = ended_by_reset(*group_settings_, *metric_fetcher_, gpu_index, current);
         {
           std::lock_guard<std::mutex> guard(policy_mutex_);
           for (const auto& other : ended) {
@@ -480,8 +446,8 @@ void RdcPolicyImpl::rdc_policy_check_condition() {
           }
         }
         RDC_LOG(RDC_INFO, "Policy: resetting GPU " << gpu_index << " of group " << group_id);
-        err = amdsmi_reset_gpu(processor_handle);
-        if (err != AMDSMI_STATUS_SUCCESS) {
+        const rdc_status_t err = metric_fetcher_->reset_gpu(gpu_index);
+        if (err != RDC_ST_OK) {
           RDC_LOG(RDC_ERROR, "Policy: the reset of GPU " << gpu_index << " failed, error " << err
                                                          << ". RDC resets it again only after"
                                                          << " the condition clears.");

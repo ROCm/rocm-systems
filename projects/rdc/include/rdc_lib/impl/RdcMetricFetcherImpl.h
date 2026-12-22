@@ -85,6 +85,8 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
 
   rdc_status_t acquire_smi_handle(RdcFieldKey fk) override;
   rdc_status_t delete_smi_handle(RdcFieldKey fk) override;
+  rdc_status_t reset_gpu(uint32_t gpu_index) override;
+  bool resets_with(uint32_t reset_index, uint32_t gpu_index) override;
 
   //!< In a pass, the throttle health fields read a GPU's violation status, which takes AMD SMI
   //!< about 100 ms, once.
