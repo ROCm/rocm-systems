@@ -386,6 +386,38 @@ TEST_F(GroupEndInternalTest, BlockingGroupWithPendingJob_RunsSynchronouslyAndRet
     << "the single-job fast path must mark itself as running on the caller's own thread";
 }
 
+TEST_F(GroupEndInternalTest, SimulateOnNonBlockingGroupWithPendingP2pPreconnect_RunsOnCaller) {
+  comm_->config.blocking = 0;
+  ncclGroupStartInternal();
+  ncclGroupBlocking = 0;
+  comm_->preconnectNext = nullptr;
+  ncclGroupCommPreconnectHead = comm_.get();
+  ScopedHook failThreadCreate(g_threadCreateShouldFail, [] { return true; });
+
+  ncclSimInfo_t simInfo = NCCL_SIM_INFO_INITIALIZER;
+
+  EXPECT_EQ(ncclSuccess, ncclGroupEndInternal(&simInfo));
+  EXPECT_EQ(0, failThreadCreate.calls);
+  EXPECT_EQ(nullptr, comm_->groupJob);
+  EXPECT_EQ(NCCL_UNDEF_FLOAT, simInfo.estimatedTime);
+  EXPECT_EQ(nullptr, ncclGroupCommPreconnectHead);
+  EXPECT_EQ(0, ncclGroupDepth);
+}
+
+TEST_F(GroupEndInternalTest, SimulateOnNonBlockingGroupWithPendingJob_RunsOnCaller) {
+  EnterGroupWithOnePendingJob(/*blocking=*/0);
+  job_->func = FakeInitJobRecordsIsThreadMain;
+  g_lastJobIsThreadMain = false;
+  ScopedHook failThreadCreate(g_threadCreateShouldFail, [] { return true; });
+
+  ncclSimInfo_t simInfo = NCCL_SIM_INFO_INITIALIZER;
+
+  EXPECT_EQ(ncclSuccess, ncclGroupEndInternal(&simInfo));
+  EXPECT_EQ(0, failThreadCreate.calls);
+  EXPECT_EQ(nullptr, comm_->groupJob);
+  EXPECT_TRUE(g_lastJobIsThreadMain);
+}
+
 // Multi-rank symmetric task prep must defer until every local comm has enqueued its job;
 // running the first inline can block in bootstrap consensus before its siblings enter it.
 TEST_F(GroupEndInternalTest, MultiRankSymmetricCommEnqueuesAsyncJob) {

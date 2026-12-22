@@ -1239,7 +1239,7 @@ static ncclResult_t groupLaunch(struct ncclAsyncJob* job_, ncclSimInfo_t* simInf
 }
 
 static ncclResult_t groupLaunchNonBlocking(struct ncclAsyncJob* job_) {
-  return groupLaunch(job_ /* estimatedTime = NULL */);
+  return groupLaunch(job_, /*simInfo=*/NULL);
 }
 
 ncclResult_t ncclGroupEndInternal(ncclSimInfo_t* simInfo) {
@@ -1313,7 +1313,8 @@ ncclResult_t ncclGroupEndInternal(ncclSimInfo_t* simInfo) {
     // After ncclIntruQueueTransfer above, ncclAsyncJobs is empty; the jobs
     // live on groupJob->asyncJobs. Checking the emptied queue would take the
     // blocking path and hang when a peer rank is missing (ROCM-30165).
-    if (ncclGroupBlocking == 0 && (ncclGroupCommPreconnectHead != nullptr || !ncclIntruQueueEmpty(&groupJob->asyncJobs))) {
+    if (ncclGroupBlocking == 0 && simInfo == nullptr &&
+        (ncclGroupCommPreconnectHead != nullptr || !ncclIntruQueueEmpty(&groupJob->asyncJobs))) {
       /* nonblocking group */
       if (!ncclIntruQueueEmpty(&groupJob->asyncJobs)) {
         ncclAsyncJob* job = ncclIntruQueueHead(&groupJob->asyncJobs);
