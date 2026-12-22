@@ -87,6 +87,12 @@ __host__ __device__ constexpr size_t lds_bytes_for_tile(uint32_t tile_bytes) {
 
 #if ROCSHMEM_LDS_STAGE_ENABLED
 
+// x / d, shifting for the usual power-of-two d: a 64-bit divide is a long
+// dependent sequence on the GPU, and these sit on every copy's critical path.
+__device__ __forceinline__ size_t div_fast(size_t x, size_t d) {
+  return (d & (d - 1)) == 0 ? x >> __builtin_ctzll(d) : x / d;
+}
+
 // Bytes covered by whole tiles of tile_bytes_cap (or a partial single tile
 // if total_bytes is smaller than one).
 __device__ __forceinline__ size_t covered_bytes(size_t total_bytes, uint32_t tile_bytes_cap) {
@@ -96,7 +102,7 @@ __device__ __forceinline__ size_t covered_bytes(size_t total_bytes, uint32_t til
     constexpr size_t elem_bytes = size_t{1} << FlatCopyElementLog2;
     return total_bytes - (total_bytes % elem_bytes);
   }
-  return (total_bytes / tile_bytes_cap) * static_cast<size_t>(tile_bytes_cap);
+  return div_fast(total_bytes, tile_bytes_cap) * static_cast<size_t>(tile_bytes_cap);
 }
 
 #if defined(ROCSHMEM_LDS_STAGE_BACKEND_TDM)
@@ -251,7 +257,7 @@ __device__ inline void copy_pipelined_shallow(void* dst, const void* src, size_t
     return;
   const uint32_t tile_bytes =
       (bytes < tile_bytes_cap) ? static_cast<uint32_t>(covered) : tile_bytes_cap;
-  const size_t full_tiles  = covered / tile_bytes;
+  const size_t full_tiles  = div_fast(covered, tile_bytes);
   const uint32_t tile_dim0 = tile_bytes >> FlatCopyElementLog2;
 
   // Layout is invariant across tiles -- only GROUP0 (addresses) changes.
@@ -319,7 +325,7 @@ __device__ inline void copy_pipelined_deep(void* dst, const void* src, size_t by
     return;
   const uint32_t tile_bytes =
       (bytes < tile_bytes_cap) ? static_cast<uint32_t>(covered) : tile_bytes_cap;
-  const size_t full_tiles  = covered / tile_bytes;
+  const size_t full_tiles  = div_fast(covered, tile_bytes);
   const uint32_t tile_dim0 = tile_bytes >> FlatCopyElementLog2;
 
   Descriptor2D desc;

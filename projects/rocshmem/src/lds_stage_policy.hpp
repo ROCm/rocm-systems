@@ -82,7 +82,7 @@ __device__ __forceinline__ size_t wave_lds_slot(size_t num_slots, void** slot) {
   const lds_stage::LdsRegistration reg = lds_stage::get_lds();
   constexpr uint32_t element_bytes     = 1u << lds_stage::FlatCopyElementLog2;
   // Round down to a whole element -- reg.ptr is only 8-byte aligned.
-  size_t slot_bytes = reg.bytes / num_slots;
+  size_t slot_bytes = lds_stage::div_fast(reg.bytes, num_slots);
   slot_bytes -= slot_bytes % element_bytes;
   if (reg.ptr == nullptr || slot_bytes < 16)
     return 0;
@@ -137,11 +137,13 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   if (tile_bytes > 0) {
     // Whole tiles, split evenly across drivers (a sub-tile copy is one tile).
     const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
-    const size_t tiles   = (covered + tile_bytes - 1) / tile_bytes;
+    const size_t tiles   = lds_stage::div_fast(covered + tile_bytes - 1, tile_bytes);
     const size_t wave_id = get_flat_block_id() / WF_SIZE;
     // Round up so leftover tiles land on the lowest waves (wave 0 first).
-    const size_t begin = min(covered, (tiles * wave_id + drivers - 1) / drivers * tile_bytes);
-    const size_t end   = min(covered, (tiles * (wave_id + 1) + drivers - 1) / drivers * tile_bytes);
+    const size_t begin =
+        min(covered, lds_stage::div_fast(tiles * wave_id + drivers - 1, drivers) * tile_bytes);
+    const size_t end = min(
+        covered, lds_stage::div_fast(tiles * (wave_id + 1) + drivers - 1, drivers) * tile_bytes);
     if (begin < end && is_thread_zero_in_wave()) {
       lds_stage::tdm::copy_pipelined_shallow<LoadPolicy, StorePolicy>(
           static_cast<char*>(dst) + begin, static_cast<char*>(src) + begin, end - begin, wave_lds,
