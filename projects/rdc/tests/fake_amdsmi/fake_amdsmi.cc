@@ -1710,6 +1710,14 @@ amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle processor_handle) {
   return done(enter(__func__, processor_handle, &p));
 }
 
+// No fake GPU has a UALink sysfs directory, for which amd-smi answers NOT_SUPPORTED.
+amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle processor_handle,
+                                           amdsmi_fabric_info_t* info) {
+  const FakeProc* p;
+  if (auto st = enter(__func__, processor_handle, &p, info)) return done(st);
+  return AMDSMI_STATUS_NOT_SUPPORTED;
+}
+
 #ifdef ENABLE_ESMI_LIB
 // No simulated CPUs: every CPU call RDC makes (the CPU fields in RdcMetricFetcherImpl.cc)
 // reports not supported.

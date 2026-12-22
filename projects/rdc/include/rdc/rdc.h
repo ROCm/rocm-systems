@@ -1838,7 +1838,17 @@ const char* rdc_diagnostic_result_string(rdc_diag_result_t result);
  *  @brief Set the RDC policy. Each group has multiple policies, these policies can be set by this
  * API one by one. Multiple calls of this API will override the existing policy.
  *
- *  @details Set the RDC policy
+ *  @details Set the RDC policy. RDC checks the policies twice a second. A policy with
+ *  ::RDC_POLICY_ACTION_GPU_RESET resets a GPU of the group once when the GPU meets the condition:
+ *  RDC resets the GPU again only after a check reads the condition as no longer met, or after the
+ *  policy is set again. A GPU reset also resets the GPU's other partitions and the other GPUs of
+ *  its XGMI hive: a policy resets those again only after a check reads its condition as no longer
+ *  met, or after it is set again. A reset that fails is logged, and not repeated for the same
+ *  violation. After a reset, RDC waits 5 seconds before it checks the next GPU, of any group, as
+ *  AMD SMI asks: GPUs that meet their conditions at the same time are reset 5 seconds apart, and
+ *  the checks and callbacks of every group wait as long.
+ *  A condition whose value never falls, such as the count of retired pages, resets a GPU once
+ *  until the policy is set again.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1874,6 +1884,8 @@ rdc_status_t rdc_policy_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if count or policies is NULL.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the group has no policy, also once its last policy
+ *  is deleted, or after the next policy check once the group is destroyed.
  */
 rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id, uint32_t* count,
                             rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]);
@@ -1907,7 +1919,9 @@ typedef struct {
   rdc_gpu_group_t group_id;          //!< The group id trigger this callback
   int64_t value;                     //!< The current value that meet the condition
   uint32_t gpu_index;                //!< GPU index that hit the condition
-  bool reset_triggered;              //!< if reset was attempted
+  bool reset_triggered;              //!< if RDC tries to reset the GPU at this check: once per
+                                     //!< violation, and not for a GPU that another reset (of its
+                                     //!< XGMI hive or of another partition of it) already reset
 } rdc_policy_callback_response_t;
 
 /**
