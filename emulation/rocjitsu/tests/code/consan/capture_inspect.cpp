@@ -41,8 +41,9 @@ int main(int argc, char **argv) {
               << "\",\"entries\":[";
     bool first = true;
     for (const ImageEntryFacts &entry : capture.header.image.entries) {
-      if (!first)
+      if (!first) {
         std::cout << ',';
+      }
       first = false;
       std::cout << "{\"entry_key\":" << entry.key << ",\"entry\":";
       render_detail::write_json_string(std::cout, entry.binding.name);
@@ -169,8 +170,20 @@ int main(int argc, char **argv) {
                 << ",\"counter_exhausted\":"
                 << *wire::read_u32(execution.report, row + wire::kRowCounterExhausted)
                 << ",\"final_phase\":"
-                << *wire::read_u32(execution.report, row + wire::kRowFinalPhase)
-                << ",\"completions\":[";
+                << *wire::read_u32(execution.report, row + wire::kRowFinalPhase);
+      if (manifest->publication) {
+        const auto rec =
+            std::span(execution.report)
+                .subspan(row + layout.value().row_stride - kPublicationBytes, kPublicationBytes);
+        std::cout << ",\"publication\":[" << *wire::read_u32(rec, wire::kPublicationCommit) << ','
+                  << *wire::read_u32(rec, wire::kPublicationMask) << ','
+                  << *wire::read_u64(rec, wire::kPublicationAddress) << ','
+                  << *wire::read_u32(rec, wire::kPublicationOld) << ','
+                  << *wire::read_u32(rec, wire::kPublicationNew) << ','
+                  << *wire::read_u32(rec, wire::kPublicationSequence) << ','
+                  << *wire::read_u32(rec, wire::kPublicationOccurrence) << ']';
+      }
+      std::cout << ",\"completions\":[";
       bool first_completion = true;
       if (!manifest->barriers.empty()) {
         for (uint32_t slot = 0; slot < kSyncCapacity; ++slot) {
@@ -224,10 +237,11 @@ int main(int argc, char **argv) {
               << ",\"mask\":" << *wire::read_u64(execution.report, record + wire::kRecordGuestMask)
               << ",\"flags\":" << *wire::read_u32(execution.report, record + wire::kRecordFlags);
           if (is_transpose(site.lds_ranges.shape)) {
-            if (manifest->cell_selection != CellSelection{})
+            if (manifest->cell_selection != CellSelection{}) {
               std::cout << ",\"selected_request_mask\":"
                         << *wire::read_u64(execution.report,
                                            record + wire::kRecordSelectedRequestMask);
+            }
             std::cout << ",\"anchor_exec\":"
                       << *wire::read_u64(execution.report, record + wire::kRecordAnchorExec);
           }

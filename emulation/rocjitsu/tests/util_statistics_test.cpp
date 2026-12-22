@@ -56,8 +56,9 @@ TEST(StatSampledValueTest, DistinguishesAnUnsetSampledValueFromZero) {
 TEST(StatSampleSummaryTest, ComputesKnownPopulationMoments) {
   stats::SampleSummary summary;
   EXPECT_EQ(summary.snapshot().count, 0u);
-  for (double value : {2., 4., 4., 4., 5., 5., 7., 9.})
+  for (double value : {2., 4., 4., 4., 5., 5., 7., 9.}) {
     summary.record(value);
+  }
   const stats::SampleSummarySnapshot result = summary.snapshot();
   EXPECT_EQ(result.count, 8u);
   EXPECT_DOUBLE_EQ(result.sum, 40.);
@@ -71,10 +72,12 @@ TEST(StatSampleSummaryTest, ComputesKnownPopulationMoments) {
 TEST(StatSampleSummaryTest, MergesUnequalShardsWithEmptyInputs) {
   stats::SampleSummary left;
   stats::SampleSummary right;
-  for (double value : {2., 4., 4.})
+  for (double value : {2., 4., 4.}) {
     left.record(value);
-  for (double value : {4., 5., 5., 7., 9.})
+  }
+  for (double value : {4., 5., 5., 7., 9.}) {
     right.record(value);
+  }
   left.merge(stats::SampleSummary{});
   left.merge(right);
   stats::SampleSummary merged_into_empty;
@@ -115,8 +118,9 @@ TEST(StatSampleSummaryTest, MergesWidelySeparatedSamplesWithoutIntermediateOverf
 
 TEST(StatSampleSummaryTest, AvoidsCancellationInVarianceForNearbyLargeValues) {
   stats::SampleSummary summary;
-  for (double value : {1e12 + 1, 1e12 + 2, 1e12 + 3})
+  for (double value : {1e12 + 1, 1e12 + 2, 1e12 + 3}) {
     summary.record(value);
+  }
   EXPECT_DOUBLE_EQ(summary.snapshot().mean, 1e12 + 2);
   EXPECT_NEAR(summary.snapshot().variance, 2. / 3., 1e-12);
 }
@@ -150,8 +154,9 @@ TEST(StatSampleSummaryTest, MarksArithmeticAndCountOverflowWithoutWrapping) {
 
   stats::SampleSummary count_overflow;
   count_overflow.record(0);
-  for (unsigned iteration = 0; iteration < 63; ++iteration)
+  for (unsigned iteration = 0; iteration < 63; ++iteration) {
     count_overflow.merge(count_overflow);
+  }
   EXPECT_EQ(count_overflow.count(), uint64_t{1} << 63);
   EXPECT_FALSE(count_overflow.invalid());
   EXPECT_FALSE(count_overflow.snapshot().count_overflowed);
@@ -171,8 +176,9 @@ TEST(StatHistogramTest, RecordsInclusiveBoundariesAndAnUnboundedFinalBucket) {
   const std::array bounds{0., 4., 8.};
   util::FailureOr<stats::Histogram> histogram = stats::Histogram::create(bounds);
   ASSERT_TRUE(histogram.succeeded());
-  for (double value : {-2., 0., 1., 4., 7., 8., 12.})
+  for (double value : {-2., 0., 1., 4., 7., 8., 12.}) {
     histogram.value().record(value);
+  }
   const stats::HistogramSnapshot result = histogram.value().snapshot();
   EXPECT_EQ(result.upper_bounds, (std::vector<double>{0., 4., 8.}));
   EXPECT_EQ(result.counts, (std::vector<uint64_t>{2, 2, 2, 1}));
@@ -238,8 +244,9 @@ TEST(StatHistogramTest, SaturatesBucketCountsAndMarksTheSummaryInvalid) {
   util::FailureOr<stats::Histogram> histogram = stats::Histogram::create({});
   ASSERT_TRUE(histogram.succeeded());
   histogram.value().record(0);
-  for (unsigned iteration = 0; iteration < 64; ++iteration)
+  for (unsigned iteration = 0; iteration < 64; ++iteration) {
     ASSERT_TRUE(histogram.value().merge(histogram.value()).succeeded());
+  }
   const stats::HistogramSnapshot result = histogram.value().snapshot();
   EXPECT_EQ(result.counts, (std::vector<uint64_t>{std::numeric_limits<uint64_t>::max()}));
   EXPECT_EQ(result.summary.count, std::numeric_limits<uint64_t>::max());

@@ -153,7 +153,7 @@ public:
   size_t capacity() const { return queue_.capacity(); }
 
   /// @brief Return the arrival tick of the next message.
-  /// @returns Tick of the oldest message, or TICK_MAX if empty.
+  /// @returns Tick of the oldest message, or kMaxTick if empty.
   Tick next_message_time() const { return queue_.next_message_time(); }
 
   /// @brief Pop all messages with arrival_tick <= current_time.

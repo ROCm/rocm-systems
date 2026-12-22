@@ -20,14 +20,14 @@ inline uint32_t mullit_reference(uint32_t a, uint32_t b, uint32_t c, uint32_t mo
   float input[3];
   for (int i = 0; i < 3; ++i) {
     uint32_t word = words[i];
-    if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && (word & 0x7fffffff) < 0x00800000) {
+    if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && (word & 0x7fffffff) < 0x00800000) {
       word &= 0x80000000;
     }
     input[i] = std::bit_cast<float>(word);
-    if (mode & (RJ_ARITH_ALU_ABS_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
       input[i] = std::fabs(input[i]);
     }
-    if (mode & (RJ_ARITH_ALU_NEG_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
       input[i] = -input[i];
     }
   }
@@ -41,7 +41,8 @@ inline uint32_t mullit_reference(uint32_t a, uint32_t b, uint32_t c, uint32_t mo
     value = input[0] * input[1];
   }
   unsigned scale = (mode >> 6) & 3;
-  if (rdna3 && (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE))) {
+  if (rdna3 && (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
+                (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE))) {
     scale = 0;
   }
   if (scale) {
@@ -53,14 +54,14 @@ inline uint32_t mullit_reference(uint32_t a, uint32_t b, uint32_t c, uint32_t mo
       value = rdna3 ? 0.0f : std::copysign(0.0f, value);
     }
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     if (std::isnan(value) || value <= 0) {
       value = 0;
     } else if (value > 1) {
       value = 1;
     }
   }
-  if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+  if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
       std::fabs(value) < std::bit_cast<float>(0x00800000)) {
     value = std::copysign(0.0f, value);
   }

@@ -7,7 +7,10 @@
 #pragma once
 
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 // C++ linkage, matching rocmwrap.h / librccl.so.
@@ -26,6 +29,20 @@ inline std::string symmetricMemEnvAndRuntimeSkipReason() {
     return "Symmetric memory required (NCCL_CUMEM_ENABLE must be non-zero)";
   if (!ncclCuMemRuntimeSupported())
     return "Symmetric memory not supported on this platform (cuMem requires kernel dma-buf/P2PDMA support)";
+  return "";
+}
+
+inline std::string ginAllGatherWindowSkipReason(const char* archName, int64_t minimumBytes,
+                                               int64_t maximumBytes, size_t requiredMaximumBytes,
+                                               bool spansTrays) {
+  if (archName == nullptr || std::strncmp(archName, "gfx1250", 7) != 0)
+    return "";
+  if (spansTrays)
+    return "RailRing AllGather is withdrawn across gfx1250 trays";
+  if (minimumBytes != 0 || maximumBytes < 0 ||
+      static_cast<uint64_t>(maximumBytes) < requiredMaximumBytes)
+    return "gfx1250 RailRing coverage requires RCCL_SYM_K_MIN_BYTES=0 and "
+           "RCCL_SYM_K_MAX_BYTES covering the largest total receive size in the launch environment";
   return "";
 }
 

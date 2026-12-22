@@ -14,9 +14,12 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <span>
-#include <vector>
+#include <utility>
 
 namespace rocjitsu {
 namespace amdgpu {
@@ -80,6 +83,26 @@ public:
   /// @brief Construct LDS with the given size in kilobytes.
   explicit Lds(uint32_t size_kb) : capacity_bytes_(static_cast<size_t>(size_kb) * 1024) {}
 
+  Lds(const Lds &other) : capacity_bytes_(other.capacity_bytes_) {
+    if (other.materialized_bytes_ != 0) {
+      grow_backing(other.materialized_bytes_);
+      std::memcpy(data_.get(), other.data_.get(), materialized_bytes_);
+    }
+  }
+
+  Lds(Lds &&other) noexcept
+      : capacity_bytes_(other.capacity_bytes_), data_(std::move(other.data_)),
+        materialized_bytes_(std::exchange(other.materialized_bytes_, 0)),
+        allocated_bytes_(std::exchange(other.allocated_bytes_, 0)) {}
+
+  Lds &operator=(Lds other) noexcept {
+    capacity_bytes_ = other.capacity_bytes_;
+    data_ = std::move(other.data_);
+    materialized_bytes_ = other.materialized_bytes_;
+    allocated_bytes_ = other.allocated_bytes_;
+    return *this;
+  }
+
   /// @brief Return the total size in bytes.
   size_t size_bytes() const { return capacity_bytes_; }
 
@@ -88,11 +111,11 @@ public:
   /// @details The remaining logical capacity reads as zero and is materialized
   /// on the first write or workgroup reservation that reaches it. This accessor
   /// is intended for diagnostics and allocation tests.
-  size_t materialized_size_bytes() const { return data_.size(); }
+  size_t materialized_size_bytes() const { return materialized_bytes_; }
 
   /// @brief Read a single byte from LDS. OOB returns 0.
   uint8_t read8(uint32_t addr) const {
-    if (addr >= capacity_bytes_ || addr >= data_.size()) {
+    if (addr >= capacity_bytes_ || addr >= materialized_bytes_) {
       return 0;
     }
     return data_[addr];
@@ -261,8 +284,8 @@ public:
 
   /// @brief Zero all LDS contents.
   void clear() {
-    if (!data_.empty()) {
-      std::memset(data_.data(), 0, data_.size());
+    if (materialized_bytes_ != 0) {
+      std::memset(data_.get(), 0, materialized_bytes_);
     }
   }
 
@@ -311,23 +334,23 @@ private:
 
   void read_backing(uint32_t addr, uint8_t *dst, uint32_t size) const {
     const size_t begin = addr;
-    if (begin < data_.size() && size <= data_.size() - begin) {
-      copy_bytes(dst, data_.data() + begin, size);
+    if (begin < materialized_bytes_ && size <= materialized_bytes_ - begin) {
+      copy_bytes(dst, data_.get() + begin, size);
       return;
     }
     for (uint32_t i = 0; i < size; ++i) {
-      dst[i] = begin + i < data_.size() ? data_[begin + i] : 0;
+      dst[i] = begin + i < materialized_bytes_ ? data_[begin + i] : 0;
     }
   }
 
   void write_backing(size_t offset, const uint8_t *src, size_t size) {
     assert(offset <= capacity_bytes_ && size <= capacity_bytes_ - offset);
     ensure_materialized(offset + size);
-    copy_bytes(data_.data() + offset, src, size);
+    copy_bytes(data_.get() + offset, src, size);
   }
 
   void ensure_materialized(size_t required) {
-    if (required > data_.size()) {
+    if (required > materialized_bytes_) {
       grow_backing(required);
     }
   }
@@ -336,8 +359,7 @@ private:
   RJ_NOINLINE void grow_backing(size_t required) {
     assert(required <= capacity_bytes_);
 
-    // Grow in fixed 4 KiB backing granules so storage tracks the allocated LDS
-    // prefix without exposing vector growth heuristics as part of the model.
+    // Keep the materialized prefix in 4 KiB granules, independent of spare capacity.
     constexpr size_t kBackingGranuleBytes = 4096;
     size_t rounded = required;
     const size_t remainder = rounded % kBackingGranuleBytes;
@@ -345,11 +367,38 @@ private:
       const size_t increment = kBackingGranuleBytes - remainder;
       rounded = increment <= capacity_bytes_ - rounded ? rounded + increment : capacity_bytes_;
     }
-    data_.resize(rounded, 0);
+    if (rounded > allocated_bytes_) {
+      const size_t growth = std::min(allocated_bytes_, capacity_bytes_ - allocated_bytes_);
+      const size_t allocation = std::max(rounded, allocated_bytes_ + growth);
+      // Workgroups may reserve more LDS than they touch. Let the host supply
+      // zero pages without writing the entire reservation on dispatch.
+      uint8_t *bytes;
+      while (!(bytes = static_cast<uint8_t *>(std::calloc(allocation, 1)))) {
+        const auto handler = std::get_new_handler();
+        if (!handler) {
+          std::abort();
+        }
+        handler();
+      }
+      if (materialized_bytes_ != 0) {
+        std::memcpy(bytes, data_.get(), materialized_bytes_);
+      }
+      data_.reset(bytes);
+      allocated_bytes_ = allocation;
+    }
+    // The prefix never shrinks. Spare bytes still contain their initial zeros.
+    materialized_bytes_ = rounded;
   }
 
+  class Free {
+  public:
+    void operator()(uint8_t *bytes) const { std::free(bytes); }
+  };
+
   size_t capacity_bytes_ = 0;
-  std::vector<uint8_t> data_;
+  std::unique_ptr<uint8_t[], Free> data_;
+  size_t materialized_bytes_ = 0;
+  size_t allocated_bytes_ = 0;
 };
 
 } // namespace amdgpu

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file executable.h
-/// @brief Loader for x86 HIP fat binaries and standalone device ELFs.
+/// @brief Loader for HIP offload bundles, host executables and standalone device ELFs.
 
 #ifndef ROCJITSU_CODE_EXECUTABLE_H_
 #define ROCJITSU_CODE_EXECUTABLE_H_
@@ -21,13 +21,12 @@
 
 namespace rocjitsu {
 
-/// @brief Loader for executables (x86 HIP fat binaries or standalone device ELFs).
+/// @brief Loader for HIP offload bundles, host executables and standalone device ELFs.
 ///
-/// Derives from CodeObject since the executable is itself an ELF file with a
-/// header and sections. For x86 HIP fat binaries, the inherited members
-/// (image_, header_, sections_) describe the host ELF, while embedded device
-/// code objects are extracted from the `.hip_fatbin` section's Clang offload
-/// bundles. For standalone device ELFs, a single child code object is created.
+/// A HIP bundle can be a standalone image or part of a host ELF's `.hip_fatbin`
+/// section. For a host ELF, the inherited header and sections describe the host.
+/// Each embedded device ELF becomes a child code object. A standalone device
+/// ELF supplies one child code object.
 ///
 /// @see [Clang Offload Bundler](https://clang.llvm.org/docs/ClangOffloadBundler.html)
 /// @see [AMDGPU Backend](https://llvm.org/docs/AMDGPUUsage.html)
@@ -42,12 +41,11 @@ public:
 
   /// @brief Load an executable from the file at @p path.
   /// @details Expected loading and parsing failures leave is_valid() false.
-  /// @param[in] path Path to an x86 HIP fat binary or standalone device ELF.
+  /// @param[in] path Path to a HIP bundle, host executable or device ELF.
   explicit Executable(const std::string &path);
 
   /// @brief Load an executable from an in-memory image.
-  /// @details Copies @p image, then accepts the same standalone AMDGPU ELF and
-  /// host HIP fat-binary formats as the path constructor.
+  /// @details Copies @p image and accepts the same formats as the path constructor.
   /// @param[in] image Executable bytes to copy and parse.
   explicit Executable(std::span<const uint8_t> image);
 
@@ -64,11 +62,20 @@ public:
   /// @copydoc code_object(rj_code_target_id_t, uint32_t)
   const AmdGpuCodeObject *code_object(rj_code_target_id_t target, uint32_t index) const;
 
+  [[nodiscard]] bool read_failed() const { return read_failed_; }
+  /// @brief Whether the input declared an AMDGPU ELF or HIP payload, even if parsing failed.
+  [[nodiscard]] bool gpu_payload_recognized() const { return gpu_payload_recognized_; }
+
 private:
+  bool read_failed_ = false;
+  bool gpu_payload_recognized_ = false;
   static constexpr char CLANG_OFFLOAD_MAGIC_STR[] = {'_', '_', 'C', 'L', 'A', 'N', 'G', '_',
                                                      'O', 'F', 'F', 'L', 'O', 'A', 'D', '_',
                                                      'B', 'U', 'N', 'D', 'L', 'E', '_', '_'};
   static constexpr std::size_t CLANG_OFFLOAD_MAGIC_STR_SIZE = sizeof(CLANG_OFFLOAD_MAGIC_STR);
+
+  static constexpr char COMPRESSED_OFFLOAD_MAGIC_STR[] = {'C', 'C', 'O', 'B'};
+  static constexpr size_t COMPRESSED_OFFLOAD_MAGIC_STR_SIZE = sizeof(COMPRESSED_OFFLOAD_MAGIC_STR);
 
   struct ClangOffloadBundleInfo {
     uint64_t offset;
@@ -84,7 +91,8 @@ private:
 
   void load_device_elf();
   void load_fat_binary();
-  void load_hip_fatbin(const Section &fatbin_section);
+  void load_hip_fatbin(std::span<const char> fatbin);
+  size_t load_clang_offload_bundle(const char *data, size_t size);
   void register_code_object(std::unique_ptr<AmdGpuCodeObject> co);
   void parse_image();
 

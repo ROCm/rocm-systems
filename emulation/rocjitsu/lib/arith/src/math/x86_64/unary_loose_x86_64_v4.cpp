@@ -20,8 +20,8 @@ void unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, ui
                            const uint32_t *a) {
   auto exponent = _mm512_set1_epi32(0x7f800000), sign = _mm512_set1_epi32(int(0x80000000u)),
        zero = _mm512_setzero_si512();
-  auto keep = _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 0x7fffffff : -1),
-       flip = _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? int(0x80000000u) : 0);
+  auto keep = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffff : -1),
+       flip = _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? int(0x80000000u) : 0);
   const float scales[] = {1, 2, 4, 0.5f};
   auto scale = _mm512_set1_ps(scales[(mode >> 6) & 3]);
   for (int lane = 0; lane < 32; lane += 16) {
@@ -34,7 +34,7 @@ void unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, ui
     auto bits = _mm512_castps_si512(value);
     bits = _mm512_mask_blend_epi32(_mm512_cmpeq_epi32_mask(_mm512_and_si512(bits, exponent), zero),
                                    bits, _mm512_and_si512(bits, sign));
-    if (mode & RJ_ARITH_ALU_OMOD_MASK) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
       bits = _mm512_mask_blend_epi32(
           _mm512_cmpeq_epi32_mask(_mm512_and_si512(bits, _mm512_set1_epi32(0x7fffffff)), zero),
           bits, zero);
@@ -42,10 +42,10 @@ void unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, ui
     } else {
       value = _mm512_castsi512_ps(bits);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       const auto original = value;
       value = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1));
-      if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+      if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
         const auto magnitude =
             _mm512_and_si512(_mm512_castps_si512(original), _mm512_set1_epi32(0x7fffffff));
         value = _mm512_mask_mov_ps(value, _mm512_cmpgt_epi32_mask(magnitude, exponent), original);
