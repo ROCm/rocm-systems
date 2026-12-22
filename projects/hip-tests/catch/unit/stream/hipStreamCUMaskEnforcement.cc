@@ -10,7 +10,6 @@
 #include <resource_guards.hh>
 
 #include <cstdlib>
-#include <filesystem>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -23,39 +22,61 @@ namespace {
 using namespace StreamCuMask;
 
 constexpr uint32_t kBlockSize = 256;
-constexpr uint32_t kBlocks = 1024;
-constexpr uint32_t kThreads = kBlockSize * kBlocks;
+constexpr uint32_t kAuditBlocks = 1024;
+constexpr uint32_t kMaxDiscoveryBlocks = 32768;
+constexpr uint32_t kMinWaveSize = 32;
+constexpr size_t kSampleHeaderWords = 2;
 constexpr uint32_t kUnwritten = UINT32_MAX;
 
-struct Observation {
-  uint32_t smid;
-  uint32_t has_cu_selector;
-};
-
-__global__ void record_smids(Observation* output) {
-  const auto tid = blockIdx.x * blockDim.x + threadIdx.x;
+__global__ void record_smids(uint32_t* output) {
+  const auto wave_size = warpSize;
+  if (threadIdx.x % wave_size != 0) return;
+  if (blockIdx.x == 0 && threadIdx.x == 0) {
+    output[0] = wave_size;
 #if defined(__GFX11__) && defined(__AMDGCN_CUMODE__)
-  output[tid] = {__smid(), 1};
+    output[1] = 1;
 #else
-  output[tid] = {__smid(), 0};
+    output[1] = 0;
 #endif
+  }
+  const auto wave = (blockIdx.x * blockDim.x + threadIdx.x) / wave_size;
+  output[kSampleHeaderWords + wave] = __smid();
 }
+
+struct SmidSamples {
+  const uint32_t* smids;
+  size_t count;
+  bool has_cu_selector;
+
+  const uint32_t* begin() const { return smids; }
+  const uint32_t* end() const { return smids + count; }
+};
 
 class SmidProbe {
  public:
-  const std::vector<Observation>& launch(hipStream_t stream) {
-    HIP_CHECK(hipMemsetAsync(device_.ptr(), 0xFF, kThreads * sizeof(Observation), stream));
-    record_smids<<<kBlocks, kBlockSize, 0, stream>>>(device_.ptr());
+  SmidSamples launch(hipStream_t stream, uint32_t blocks) {
+    const size_t words = kSampleHeaderWords + blocks * (kBlockSize / kMinWaveSize);
+    const size_t bytes = words * sizeof(uint32_t);
+    if (words > host_.size()) {
+      host_.resize(words);
+      device_ = LinearAllocGuard<uint32_t>(LinearAllocs::hipMalloc, bytes);
+    }
+    HIP_CHECK(hipMemsetAsync(device_.ptr(), 0xFF, bytes, stream));
+    record_smids<<<blocks, kBlockSize, 0, stream>>>(device_.ptr());
     HIP_CHECK(hipGetLastError());
     HIP_CHECK(hipStreamSynchronize(stream));
-    HIP_CHECK(hipMemcpy(host_.data(), device_.ptr(), kThreads * sizeof(Observation),
-                        hipMemcpyDeviceToHost));
-    return host_;
+    HIP_CHECK(hipMemcpy(host_.data(), device_.ptr(), bytes, hipMemcpyDeviceToHost));
+    // The kernel's wave size can differ from the device's preferred wave size.
+    const auto wave_size = host_[0];
+    CAPTURE(wave_size);
+    REQUIRE((wave_size == 32 || wave_size == 64));
+    REQUIRE(host_[1] <= 1);
+    return {host_.data() + kSampleHeaderWords, blocks * (kBlockSize / wave_size), host_[1] != 0};
   }
 
  private:
-  LinearAllocGuard<Observation> device_{LinearAllocs::hipMalloc, kThreads * sizeof(Observation)};
-  std::vector<Observation> host_ = std::vector<Observation>(kThreads);
+  LinearAllocGuard<uint32_t> device_;
+  std::vector<uint32_t> host_;
 };
 
 class MaskedStream {
@@ -89,14 +110,13 @@ void validate_launch(SmidProbe& probe, const MaskedStream& masked, Target target
                      const LogicalBits& logical_bits) {
   const auto& cu_mask_expected = masked.cu_mask_expected;
   Mask cu_mask_encountered(cu_mask_expected.size());
-  const auto& observations = probe.launch(masked.stream);
-  REQUIRE_FALSE(observations.empty());
+  const auto observations = probe.launch(masked.stream, kAuditBlocks);
+  REQUIRE(observations.count != 0);
 
-  for (const auto& observation : observations) {
-    const auto bit = unwrap_smid(target, logical_bits, observation.smid,
-                                 observation.has_cu_selector != 0);
+  for (const auto smid : observations) {
+    const auto bit = unwrap_smid(target, logical_bits, smid, observations.has_cu_selector);
     if (!bit) {
-      CAPTURE(observation.smid, print_mask(cu_mask_expected), print_mask(cu_mask_encountered));
+      CAPTURE(smid, print_mask(cu_mask_expected), print_mask(cu_mask_encountered));
       INFO("The SMID was unwritten or has no logical bit in the unrestricted mapping");
       REQUIRE(bit.has_value());
     }
@@ -106,36 +126,52 @@ void validate_launch(SmidProbe& probe, const MaskedStream& masked, Target target
     // All earlier words have already passed. Check the modified word immediately.
     const auto outside = unexpected_bits(cu_mask_encountered[word], cu_mask_expected[word]);
     if (outside) {
-      CAPTURE(observation.smid, *bit, print_mask(cu_mask_expected), print_mask(cu_mask_encountered));
+      CAPTURE(smid, *bit, print_mask(cu_mask_expected), print_mask(cu_mask_encountered));
       REQUIRE(outside == 0);
     }
   }
-
-  const auto result = compare(cu_mask_encountered, cu_mask_expected);
-  REQUIRE(result != Match::Empty);
-  if (result == Match::Subset) {
-    WARN("Scheduler used " << print_mask(cu_mask_encountered) << " of requested "
-                           << print_mask(cu_mask_expected));
-  }
+  REQUIRE(compare(cu_mask_encountered, cu_mask_expected) != Match::Empty);
 }
 
-std::optional<LogicalBits> discover(SmidProbe& probe, Target target, uint32_t logical_count) {
+struct Discovery {
+  std::optional<LogicalBits> logical_bits;
+  size_t logical_count;
+  size_t xcc_count;
+  unsigned attempts;
+};
+
+Discovery discover(SmidProbe& probe, Target target, uint32_t logical_count, uint32_t xcc_count) {
   std::set<Slot> active;
-  for (int pass = 0; pass < 8; ++pass) {
-    const auto& observations = probe.launch(nullptr);
-    REQUIRE_FALSE(observations.empty());
-    for (const auto& observation : observations) {
-      if (observation.smid == kUnwritten) {
-        INFO("Unwritten SMID in unrestricted discovery");
-        REQUIRE(observation.smid != kUnwritten);
+  std::set<uint32_t> xccs;
+  unsigned attempts = 0;
+  // Small grids suffice on an idle GPU. Accumulate coverage across increasingly
+  // large grids when other processes occupy part of the device.
+  for (auto blocks = std::clamp(logical_count, 32u, 256u) * 4;;
+       blocks = std::min(blocks * 2, kMaxDiscoveryBlocks)) {
+    ++attempts;
+    const auto observations = probe.launch(nullptr, blocks);
+    REQUIRE(observations.count != 0);
+    bool decodable = true;
+    for (const auto smid : observations) {
+      if (smid == kUnwritten) {
+        INFO("Unwritten wave sample in unrestricted discovery");
+        REQUIRE(smid != kUnwritten);
       }
-      const auto slot = decode_smid(target, observation.smid, observation.has_cu_selector != 0);
-      if (!slot) return std::nullopt;
+      const auto slot = decode_smid(target, smid, observations.has_cu_selector);
+      if (!slot) {
+        decodable = false;
+        continue;
+      }
       active.insert(*slot);
+      xccs.insert(slot->xcc);
     }
-    if (active.size() >= logical_count) break;
+    if (!decodable || active.size() > logical_count || xccs.size() > xcc_count) break;
+    if (active.size() == logical_count && xccs.size() == xcc_count) {
+      return {build_logical_bits(active, logical_count), active.size(), xccs.size(), attempts};
+    }
+    if (blocks == kMaxDiscoveryBlocks) break;
   }
-  return build_logical_bits(active, logical_count);
+  return {std::nullopt, active.size(), xccs.size(), attempts};
 }
 
 enum class Pattern { Single, Half, Quarter, Sparse, Disjoint };
@@ -155,8 +191,8 @@ void test_mask(Pattern pattern, uint32_t minimum) {
 #if !defined(__linux__)
   HIP_SKIP_TEST("SMID mapping requires Linux KFD");
 #endif
-  if (!std::filesystem::exists("/dev/kfd")) {
-    HIP_SKIP_TEST("SMID mapping requires Linux KFD (/dev/kfd)");
+  if (HipTest::ActiveBackend() != HipTest::Backend::kRocr) {
+    HIP_SKIP_TEST("SMID mapping requires the ROCr backend");
   }
   if (env_set("HIP_SKIP_CU_MASK_ENFORCEMENT") &&
       std::string_view(std::getenv("HIP_SKIP_CU_MASK_ENFORCEMENT")) != "0") {
@@ -191,15 +227,30 @@ void test_mask(Pattern pattern, uint32_t minimum) {
     HIP_SKIP_TEST(target << " (" << mode << ") has too few logical units for this mask");
   }
 
+  int xcc_count = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&xcc_count, hipDeviceAttributeNumberOfXccs, device));
+  if (xcc_count <= 0) {
+    HIP_SKIP_TEST(target << " (" << mode << "): HIP reported " << xcc_count << " XCCs");
+  }
+
   SmidProbe probe;
-  const auto logical_bits = discover(probe, config->target, count);
-  if (!logical_bits) {
-    HIP_SKIP_TEST(target << " (" << mode << "): unrestricted discovery did not establish a "
-                        << "complete, unambiguous mapping of " << count << " logical units");
+  // Catch runs these cases serially. Cache only complete maps for the process.
+  static std::map<int, LogicalBits> topology_by_device;
+  auto topology = topology_by_device.find(device);
+  if (topology == topology_by_device.end()) {
+    auto discovery = discover(probe, config->target, count, xcc_count);
+    if (!discovery.logical_bits) {
+      HIP_SKIP_TEST(target << " (" << mode << "): no complete, unambiguous topology after "
+                          << discovery.attempts << " discovery attempts. Logical units: expected "
+                          << count << ", discovered " << discovery.logical_count
+                          << "; XCCs: expected " << xcc_count << ", discovered "
+                          << discovery.xcc_count);
+    }
+    topology = topology_by_device.emplace(device, std::move(*discovery.logical_bits)).first;
   }
 
   auto validate = [&](const MaskedStream& stream) {
-    validate_launch(probe, stream, config->target, *logical_bits);
+    validate_launch(probe, stream, config->target, topology->second);
   };
   const auto quarter = count / 4;
   switch (pattern) {
