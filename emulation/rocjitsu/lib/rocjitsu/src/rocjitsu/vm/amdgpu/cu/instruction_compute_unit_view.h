@@ -149,8 +149,9 @@ private:
   Wavefront &raw_wavefront() { return *wf_; }
   const Wavefront &raw_wavefront() const { return *wf_; }
 
-  ComputeUnitCore *cu_ = nullptr;
-  Wavefront *wf_ = nullptr;
+  // A wave's instruction view stays bound to its owner for the slot's lifetime.
+  ComputeUnitCore *const cu_;
+  Wavefront *const wf_;
 
   // RegisterAccess unwraps both the CU and the owning wave. This keeps legacy
   // instruction helpers that accept a CU-shaped service view wave-bound:

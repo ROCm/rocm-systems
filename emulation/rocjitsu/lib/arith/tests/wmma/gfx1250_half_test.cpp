@@ -22,7 +22,7 @@ using Entry = decltype(&rj_internal_arith_v_wmma_f32_16x16x32_f16_w32);
 // Exercise one matrix instruction with common data, including special lanes and
 // aliases.
 template <bool Bf16, bool Packed, bool Mixed>
-void check_arithmetic(Entry entry, bool inject_nonfinite) {
+void check_arithmetic(Entry entry, bool inject_nonfinite, unsigned columns = 0xffff) {
   constexpr bool PackedC = Packed && !Mixed;
   constexpr bool DotFirst = Bf16 && !PackedC;
   constexpr float inline_value = 0x1.45f306p-3f;
@@ -52,6 +52,15 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
   for (int reg = 0; reg < 8; ++reg) {
     input[reg][3] = input[reg][19] = ones;
     input[8 + reg][7] = input[8 + reg][23] = ones;
+    for (unsigned col = 0; col < 16; ++col) {
+      if (!(columns & (1u << col))) {
+        input[8 + reg][col] = input[8 + reg][col + 16] = 0;
+      } else if (columns != 0xffff && col == 15) {
+        // A second active column can appear as late as the last K element.
+        input[8 + reg][col] = 0;
+        input[8 + reg][col + 16] = reg == 7 ? ones & 0xffff0000u : 0;
+      }
+    }
   }
   if constexpr (!PackedC) {
     input[16 + 3][7] = std::bit_cast<uint32_t>(0x1p25f);
@@ -312,6 +321,16 @@ TEST(WmmaGfx1250Half, F16Arithmetic) {
 }
 TEST(WmmaGfx1250Half, Bf16Arithmetic) {
   arithmetic<true>(rj_internal_arith_v_wmma_f32_16x16x32_bf16_w32);
+}
+// Padded columns still produce NaNs for nonfinite A and must add their own C.
+TEST(WmmaGfx1250Half, Bf16PaddedColumns) {
+  for (unsigned columns : {0u, 1u, 1u << 7, 1u << 15, (1u << 7) | (1u << 15)}) {
+    SCOPED_TRACE(columns);
+    check_arithmetic<true, false, false>(rj_internal_arith_v_wmma_f32_16x16x32_bf16_w32, true,
+                                         columns);
+    check_arithmetic<true, true, true>(rj_internal_arith_v_wmma_bf16f32_16x16x32_bf16_w32, true,
+                                       columns);
+  }
 }
 TEST(WmmaGfx1250Half, PackedF16Arithmetic) {
   arithmetic<false, true>(rj_internal_arith_v_wmma_f16_16x16x32_f16_w32);

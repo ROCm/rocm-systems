@@ -3219,9 +3219,30 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
-  // Preserve packed scale sourcing before any destination can alias it.
-  uint32_t scales_a[2][32] = {}, scales_b[2][32] = {};
-  for (uint32_t lane = 0; lane < 32; ++lane) {
+  // Scale selectors ignore VGPR MSBs (CDNA5 ISA section 7.12.6.2).
+  // The arithmetic entry points accept scale storage aliasing the result.
+  auto packed_scales = [&](const Operand &operand) -> const uint32_t * {
+    if (operand.encoding_value() == OpSelSrcSimple::OPR_SRC_SIMPLE_POS_INT_MIN) {
+      static constexpr auto neutral = [] {
+        std::array<uint32_t, 32> words{};
+        words.fill(0x7f7f7f7fu);
+        return words;
+      }();
+      return neutral.data();
+    }
+    if (auto reg = operand.decoded_whole_vgpr()) {
+      return amdgpu::RegisterAccess(wf).try_bulk_read_vgpr(vb + *reg);
+    }
+    return nullptr;
+  };
+  uint32_t scales_a[2][32], scales_b[2][32];
+  const auto *borrowed_a = scale16 ? nullptr : packed_scales(scale_src0);
+  const auto *borrowed_b = scale16 ? nullptr : packed_scales(scale_src1);
+  const bool borrowed = borrowed_a && borrowed_b;
+  // Borrow both scales together or preserve the original per-lane callback order.
+  for (uint32_t lane = 0; !borrowed && lane < 32; ++lane) {
+    scales_a[0][lane] = scales_a[1][lane] = 0;
+    scales_b[0][lane] = scales_b[1][lane] = 0;
     // Only consumed lanes are reads: unused halves must not create races.
     if (wide || lane / 16 == (matrix_a_scale & 1)) {
       uint64_t a = scale_word(scale_src0, lane);
@@ -3234,8 +3255,8 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
       scales_b[1][lane] = uint32_t(b >> 32);
     }
   }
-  const uint32_t *sa[] = {scales_a[0], scales_a[1]};
-  const uint32_t *sb[] = {scales_b[0], scales_b[1]};
+  const uint32_t *sa[] = {borrowed ? borrowed_a : scales_a[0], scales_a[1]};
+  const uint32_t *sb[] = {borrowed ? borrowed_b : scales_b[0], scales_b[1]};
   uint64_t controls = wide ? 0 : matrix_a_fmt | (uint64_t(matrix_b_fmt) << 3);
   if (inst_.neg & 4) {
     controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
