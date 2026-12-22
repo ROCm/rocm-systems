@@ -119,8 +119,8 @@
     * - | ``HSA_DISABLE_GFX12_STRICT``
         | Controls reporting of the "strict" ISA variant on A0 silicon. Enabled by default, so the agent reports the strict variant and accepts native strict code objects. Set to 1 as an emergency kill switch to fall back to the base target.
       - ``0``
-      - | 1: Keep the base target on A0 agents.
-        | 0, unset, or any other value: Report the strict ISA variant on A0 agents.
+      - | 0, unset, or any other value: Report the strict ISA variant on A0 agents.
+        | 1: Keep the base target on A0 agents.
 
     * - | ``HSA_HOTSWAP_VERBOSE``
         | Enables HotSwap diagnostic logging to stderr. Read by the HotSwap tool itself, not by the runtime, so it has no effect unless the tool is loaded. Errors are always reported regardless of this setting.
@@ -146,6 +146,12 @@
       - | 0: Disable DXG detection.
         | 1: Enable DXG detection, allowing ROCr to detect that it is running in WSL2.
 
+    * - | ``HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR``
+        | Sub-allocates system (host) memory requests of up to 2 MB, such as small ``hipHostMalloc`` buffers, from shared 2 MB blocks, which makes allocating and freeing them much faster. Has no effect when ``HSA_DISABLE_FRAGMENT_ALLOCATOR=1``. Device memory is sub-allocated regardless of this setting.
+      - ``0``
+      - | 0, unset, or any other value: Every system memory request gets an allocation of its own.
+        | 1: System memory requests of up to 2 MB are sub-allocated. The block behind them is mapped to all GPUs when it is created.
+
 Hardware Debugging Environment Variables
 ----------------------------------------
 
@@ -164,7 +170,7 @@ These settings may impact performance and stability and should only be used when
     * - | ``HSA_DISABLE_FRAGMENT_ALLOCATOR``
         | Disables internal memory fragment caching to help debug memory faults.
       - ``0``
-      - | 0: Fragment allocator enabled (normal operation).
+      - | 0: Fragment allocator enabled (normal operation). System memory is sub-allocated only when ``HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR=1`` is also set.
         | 1: Fragment allocator disabled. Helps debug tools identify memory faults at their origin by preventing cached memory blocks from masking out-of-bounds writes.
 
     * - | ``HSA_DEVICE_MEM_NO_HOST_ACCESS``
