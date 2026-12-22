@@ -38,6 +38,12 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+try:
+    import grp
+    import pwd
+except ImportError:  # not POSIX
+    grp = pwd = None
+
 __all__ = [
     "RcclBitcodeError",
     "find_bitcode",
@@ -276,14 +282,64 @@ SLIM_CACHE_ENV = "NCCL4PY_FLYDSL_CACHE_DIR"
 _SLIM_TOOLS = ("llvm-dis", "llvm-as", "opt")
 
 
+def _private_group(gid: int) -> bool:
+    """True for this user's own group: named after the user, with no other members.
+
+    With user-private groups, umask 002 is the usual default and leaves
+    directories group-writable, but the group is only this user.
+    """
+    if grp is None or pwd is None or gid != os.getgid():
+        return False
+    try:
+        user = pwd.getpwuid(os.getuid()).pw_name
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return group.gr_name == user and set(group.gr_mem) <= {user}
+
+
+def _open_to_others(st: os.stat_result, owners: Sequence[int], sticky_ok: bool) -> str | None:
+    """Why a user outside ``owners`` could change entries in a directory, or None.
+
+    The sticky bit stops others renaming entries they do not own, but not the
+    directory's owner, so ``owners`` applies either way.
+    """
+    if st.st_uid not in owners:
+        return f"owned by uid {st.st_uid}"
+    if sticky_ok and st.st_mode & stat.S_ISVTX:
+        return None
+    if st.st_mode & 0o002:
+        return f"writable by others (mode {st.st_mode & 0o7777:o})"
+    if st.st_mode & 0o020 and not _private_group(st.st_gid):
+        return f"writable by group {st.st_gid} (mode {st.st_mode & 0o7777:o})"
+    return None
+
+
+def _mkdir_private(d: Path) -> None:
+    """Create ``d`` and each missing directory above it with mode 0700.
+
+    ``Path.mkdir(parents=True)`` gives the missing parents the umask's mode,
+    which ``_slim_cache_dir`` would then reject under umask 002.
+    """
+    missing = []
+    while not d.is_dir():
+        missing.append(d)
+        if d.parent == d:
+            break
+        d = d.parent
+    for p in reversed(missing):
+        p.mkdir(mode=0o700, exist_ok=True)
+
+
 def _slim_cache_dir() -> Path:
     """The per-user directory for slimmed bitcode, created with mode 0700.
 
     ``$NCCL4PY_FLYDSL_CACHE_DIR``, else ``$XDG_CACHE_HOME/nccl4py/flydsl``,
     else ``~/.cache/nccl4py/flydsl``.  File names in it are predictable, so it
     must belong to this user and be closed to everyone else, and no one else
-    may be able to swap it: the path is resolved, and no directory above it
-    may be writable by group or others unless it has the sticky bit.
+    may be able to swap it: the path is resolved, and every directory above it
+    must belong to root or this user and be closed to others, unless it has
+    the sticky bit.  Group write is allowed only for this user's private group.
     """
     root = os.environ.get(SLIM_CACHE_ENV)
     if root:
@@ -292,7 +348,7 @@ def _slim_cache_dir() -> Path:
         xdg = os.environ.get("XDG_CACHE_HOME")
         d = (Path(xdg) if xdg else Path.home() / ".cache") / "nccl4py" / "flydsl"
     try:
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _mkdir_private(d)
         d = d.resolve(strict=True)
     except OSError as e:
         raise RcclBitcodeError(
@@ -300,20 +356,21 @@ def _slim_cache_dir() -> Path:
             "to a writable directory."
         ) from e
     if hasattr(os, "getuid"):
-        st = d.stat()
-        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+        uid = os.getuid()
+        why = _open_to_others(d.stat(), (uid,), sticky_ok=False)
+        if why:
             raise RcclBitcodeError(
                 f"{d} must be owned by this user and not writable by group or "
-                f"others (mode {st.st_mode & 0o777:o}, uid {st.st_uid}); fix it "
-                f"or set ${SLIM_CACHE_ENV} to a private directory."
+                f"others ({why}); fix it or set ${SLIM_CACHE_ENV} to a private "
+                "directory."
             )
         for parent in d.parents:
-            pst = parent.stat()
-            if pst.st_mode & 0o022 and not pst.st_mode & stat.S_ISVTX:
+            why = _open_to_others(parent.stat(), (0, uid), sticky_ok=True)
+            if why:
                 raise RcclBitcodeError(
-                    f"{parent} is writable by group or others and has no sticky "
-                    f"bit, so they could replace {d}; set ${SLIM_CACHE_ENV} to a "
-                    "directory under private parents."
+                    f"{parent} is {why}, so another user could replace {d}; set "
+                    f"${SLIM_CACHE_ENV} to a directory whose parents belong to "
+                    "root or this user and are closed to others."
                 )
     return d
 

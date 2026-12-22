@@ -16,7 +16,9 @@ import importlib.util
 import os
 import re
 import shutil
+import stat
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -222,10 +224,75 @@ def test_cache_dir_under_a_shared_parent_needs_the_sticky_bit(monkeypatch, tmp_p
     shared.mkdir()
     shared.chmod(0o777)
     monkeypatch.setenv(B.SLIM_CACHE_ENV, str(shared / "mine"))
-    with pytest.raises(B.RcclBitcodeError, match="no sticky bit"):
+    with pytest.raises(B.RcclBitcodeError, match="is writable by others"):
         B._slim_cache_dir()
     shared.chmod(0o1777)
     assert B._slim_cache_dir() == (shared / "mine").resolve()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership and modes")
+def test_missing_components_are_created_0700_under_umask_002(monkeypatch, tmp_path):
+    # mkdir(parents=True) would give the parents 0775 here, which the parent
+    # check rejects unless the group is this user's own.
+    monkeypatch.delenv(B.SLIM_CACHE_ENV)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    old = os.umask(0o002)
+    try:
+        d = B._slim_cache_dir()
+    finally:
+        os.umask(old)
+    for p in (tmp_path / "xdg", tmp_path / "xdg" / "nccl4py", d):
+        assert p.stat().st_mode & 0o777 == 0o700, p
+
+
+_ME, _OTHER = 1000, 2000
+
+
+def _dir_stat(mode, uid, gid=4242):
+    return os.stat_result((stat.S_IFDIR | mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
+
+
+@pytest.mark.parametrize("mode,uid,want", [
+    (0o755, 0, None),                       # root's, like /home
+    (0o1777, 0, None),                      # /tmp
+    (0o700, _ME, None),
+    (0o755, _OTHER, "owned by uid"),        # its owner can rename entries
+    (0o1777, _OTHER, "owned by uid"),       # the sticky bit does not stop the owner
+    (0o775, 0, "writable by group"),
+    (0o777, _ME, "writable by others"),
+])
+def test_parent_must_belong_to_root_or_this_user_and_be_closed(monkeypatch, mode, uid, want):
+    monkeypatch.setattr(B, "_private_group", lambda gid: False)
+    why = B._open_to_others(_dir_stat(mode, uid), (0, _ME), sticky_ok=True)
+    assert (why is None) if want is None else (want in why)
+
+
+def test_cache_dir_itself_gets_no_sticky_exception(monkeypatch):
+    monkeypatch.setattr(B, "_private_group", lambda gid: False)
+    assert "writable by others" in B._open_to_others(_dir_stat(0o1777, _ME), (_ME,), sticky_ok=False)
+
+
+def test_group_write_is_allowed_only_for_the_private_group(monkeypatch):
+    monkeypatch.setattr(B, "_private_group", lambda gid: gid == 4242)
+    assert B._open_to_others(_dir_stat(0o775, _ME, gid=4242), (_ME,), sticky_ok=False) is None
+    assert "writable by group" in B._open_to_others(
+        _dir_stat(0o775, _ME, gid=4243), (_ME,), sticky_ok=False)
+
+
+@pytest.mark.skipif(not hasattr(os, "getgid"), reason="POSIX groups")
+@pytest.mark.parametrize("name,members,want", [
+    ("alice", [], True),
+    ("alice", ["alice"], True),
+    ("alice", ["alice", "bob"], False),
+    ("users", [], False),
+])
+def test_private_group_is_named_after_the_user_with_no_other_members(monkeypatch, name, members, want):
+    monkeypatch.setattr(B, "pwd", types.SimpleNamespace(
+        getpwuid=lambda uid: types.SimpleNamespace(pw_name="alice")))
+    monkeypatch.setattr(B, "grp", types.SimpleNamespace(
+        getgrgid=lambda gid: types.SimpleNamespace(gr_name=name, gr_mem=members)))
+    assert B._private_group(os.getgid()) is want
+    assert B._private_group(os.getgid() + 1) is False  # not this user's primary group
 
 
 def _fake_build(monkeypatch, ir):
