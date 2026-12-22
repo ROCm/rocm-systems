@@ -15,9 +15,6 @@
  * Offline symbolization can then pin every IP timestamp to the binary
  * that was mapped at that time, even when dlopen/dlclose races the
  * recording.
- *
- * proc_maps.hpp (symbols/) is the offline equivalent and stays for the
- * symbolizer; dl_module_watcher is the streaming-time path.
  */
 
 #include "services/callstack/clock_kind.hpp"

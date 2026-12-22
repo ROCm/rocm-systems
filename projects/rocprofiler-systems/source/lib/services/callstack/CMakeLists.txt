@@ -17,6 +17,8 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.cpp
         ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_table.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/symbolizer.cpp
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/chunk_framer.hpp
         ${CMAKE_CURRENT_LIST_DIR}/clock_kind.hpp
@@ -37,11 +39,8 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
         ${CMAKE_CURRENT_LIST_DIR}/snapshot_ring.hpp
         ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/symbols/dwfl_client.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/symbols/elf_symbols.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/symbols/format_hex.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/symbols/proc_maps.hpp
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_name.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_table.hpp
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbolizer.hpp
         ${CMAKE_CURRENT_LIST_DIR}/temporal_diff_filter.hpp
         ${CMAKE_CURRENT_LIST_DIR}/time.hpp

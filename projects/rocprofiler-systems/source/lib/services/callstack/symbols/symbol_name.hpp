@@ -5,7 +5,7 @@
 
 /**
  * @file symbol_name.hpp
- * @brief Display-name cleanup for symbol names: demangling and noise removal.
+ * @brief Display names of symbols: suffix removal, demangling and noise removal.
  */
 
 #include <cstdlib>
@@ -21,6 +21,22 @@ namespace rocprofsys::services::callstack::symbols
 class symbol_name
 {
 public:
+    /** The name a user knows, from the @p raw one in the symbol table: "a::b(int)" from
+     *  "_ZN1a1bEi.cold", "memcpy" from "memcpy@@GLIBC_2.14". */
+    [[nodiscard]] static std::string for_display(std::string_view raw)
+    {
+        // A symbol version, and the parts and copies GCC makes of a function.
+        for(const std::string_view suffix :
+            { "@", ".cold", ".part.", ".constprop.", ".isra.", ".lto_priv." })
+        {
+            raw = raw.substr(0, raw.find(suffix));
+        }
+        std::string name = demangle(raw);
+        clean(name);
+        return name;
+    }
+
+private:
     /** Keeps the parameter list intact (callers want signatures); only
      *  strips clone tags and "(anonymous namespace)::" noise. */
     static void clean(std::string& fn)

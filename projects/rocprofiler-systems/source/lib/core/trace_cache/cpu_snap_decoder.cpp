@@ -111,29 +111,18 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     // sample was taken. Later samples reuse the cached strings.
     void symbolize(const std::vector<std::uint64_t>& frames, std::uint64_t timestamp_ns)
     {
-        pending.clear();
         for(auto const address : frames)
         {
-            if(!frame_cache.contains(address) &&
-               std::ranges::find(pending, address, &address_at::first) == pending.end())
+            if(frame_cache.contains(address))
             {
-                pending.emplace_back(address, timestamp_ns);
+                continue;
             }
-        }
-        if(pending.empty())
-        {
-            return;
-        }
-
-        symbols.preload_at(pending);
-        for(auto const& [address, timestamp] : pending)
-        {
-            auto name = std::string{ symbols.resolve(address) };
+            auto const module = modules.resolve(address, timestamp_ns);
+            auto       name = module ? symbols.resolve(*module, address) : std::string{};
             if(name.empty())
             {
                 name = fmt::format("0x{:x}", address);
             }
-            auto const     module  = modules.resolve(address, timestamp);
             auto const     skipped = module && is_skipped_module(module->path);
             nlohmann::json call_stack;
             call_stack["name"] = name;
@@ -159,21 +148,14 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
                                    });
     }
 
-    using address_at = std::pair<std::uint64_t, std::uint64_t>;
-
     on_slice_fn                 on_slice;
     std::vector<std::string>    skipped_module_prefixes;
     std::vector<std::uint64_t>  sampling_resumes;
     services::callstack::reader reader;
-    // Modules loaded over time, from the stream's maps records; read by the symbolizer.
-    services::callstack::module_map          modules;
-    services::callstack::symbols::symbolizer symbols{
-        modules,
-        services::callstack::symbols::symbolizer_config{ .include_binary_name = false }
-    };
+    // Modules loaded over time, from the stream's maps records.
+    services::callstack::module_map                  modules;
+    services::callstack::symbols::symbolizer         symbols;
     std::unordered_map<std::uint64_t, frame_strings> frame_cache;
-    // Addresses of the current sample that still need a name, with its timestamp.
-    std::vector<address_at> pending;
     // Timestamp of each thread's previous sample, by tid.
     std::unordered_map<std::uint32_t, std::uint64_t> previous_timestamp;
 };
