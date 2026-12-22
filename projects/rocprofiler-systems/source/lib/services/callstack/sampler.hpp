@@ -340,14 +340,16 @@ private:
     {
         pid_t        tid  = 0;
         request_kind kind = request_kind::attach;
+        // Attach only: see signal_capture::attach_tid().
+        std::uint64_t stack_end = 0;
     };
 
-    void push_request(pid_t tid, request_kind kind);
+    void push_request(const thread_request& request);
 
     // Worker only: applies the queued requests after a drain, so a detach never loses
     // the samples already in the thread's ring.
     void apply_thread_requests();
-    void attach_thread(pid_t tid);
+    void attach_thread(const thread_request& request);
     void on_attach_failure(pid_t tid, const std::exception& error);
 
     // ----- worker thread (hot path; no allocations per sample) -------------

@@ -33,9 +33,11 @@
 #include "services/callstack/frame_limits.hpp"
 #include "services/callstack/perf_regs.hpp"
 #include "services/callstack/ring_table.hpp"
+#include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cerrno>
@@ -69,7 +71,9 @@ namespace
 constexpr int           k_signal_rt_offset     = 4;  // capture signal SIGRTMIN + 4
 constexpr std::uint32_t k_callchain_depth      = k_default_callchain_depth;
 constexpr std::uint32_t k_stack_snapshot_bytes = k_snapshot_stack_bytes;
-constexpr std::size_t   k_ring_capacity        = 256;
+// Whole pages, so that a slot shares none with the next one.
+constexpr std::uint32_t k_slot_stack_bytes = k_snapshot_window_bytes;
+constexpr std::size_t   k_ring_capacity    = 256;
 
 // SIGRTMIN is a function call: glibc keeps the first realtime signals for itself.
 int
@@ -143,7 +147,8 @@ private:
 // Fills one ring slot from the interrupted context. Runs inside signal_handler
 // with the ring's table slot entered; see the audit at the top of this file.
 void
-capture_sample(snapshot_ring& ring, const void* ucontext) noexcept
+capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
+               const void* ucontext) noexcept
 {
     snapshot* slot = ring.acquire();
     if(slot == nullptr)
@@ -159,20 +164,23 @@ capture_sample(snapshot_ring& ring, const void* ucontext) noexcept
     const std::uint64_t rsp = slot->regs[k_rsp_slot];
     slot->stack_base_addr   = rsp;
 
-    // Bounded copy of the user stack starting at the interrupted RSP, into the
-    // preallocated slot buffer.
-    // Copy via process_vm_readv rather than a raw memcpy: near the top of the
-    // thread's stack the fixed-size slab can extend past the stack mapping, and
-    // a memcpy would SIGSEGV inside the handler. process_vm_readv is a plain
-    // syscall (async-signal-safe) and returns a SHORT read on EFAULT instead of
+    // Copy of the user stack from the interrupted RSP up to the end of the stack,
+    // bounded, into the preallocated slot buffer. Often other memory follows the stack
+    // without a gap, for example another thread's ring: the copy must not go on into it.
+    const std::uint64_t left = stack_end > rsp ? stack_end - rsp : k_stack_snapshot_bytes;
+    const std::uint64_t wanted = std::min<std::uint64_t>(left, k_stack_snapshot_bytes);
+    // Copy via process_vm_readv rather than a raw memcpy: the thread may run on a stack
+    // that we do not know (a coroutine, an alternate signal stack), which can end before
+    // the bound, and a memcpy would SIGSEGV inside the handler. process_vm_readv is a
+    // plain syscall (async-signal-safe) and returns a SHORT read on EFAULT instead of
     // faulting, so we record exactly the bytes that were actually readable.
     iovec local{};
     local.iov_base = slot->stack;
-    local.iov_len  = k_stack_snapshot_bytes;
+    local.iov_len  = wanted;
     iovec remote{};
     // NOLINTNEXTLINE(performance-no-int-to-ptr): rsp is a sampled VA by nature
     remote.iov_base   = reinterpret_cast<void*>(rsp);
-    remote.iov_len    = k_stack_snapshot_bytes;
+    remote.iov_len    = wanted;
     const ssize_t got = ::process_vm_readv(g_own_pid.load(std::memory_order_relaxed),
                                            &local, 1, &remote, 1, 0);
     slot->stack_size  = (got > 0) ? static_cast<std::uint32_t>(got) : 0;
@@ -218,7 +226,7 @@ signal_handler(int /*signo*/, siginfo_t* info, void* ucontext) noexcept
     {
         return;
     }
-    capture_sample(*ring, ucontext);
+    capture_sample(*ring, g_ring_table.stack_end(ticket), ucontext);
     g_ring_table.leave(ticket);
 }
 
@@ -398,7 +406,7 @@ signal_capture::arm_timer(timer_t timer) const noexcept
 }
 
 void
-signal_capture::attach_tid(pid_t tid)
+signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
 {
     if(m_timers.contains(tid))
     {
@@ -415,9 +423,8 @@ signal_capture::attach_tid(pid_t tid)
     {
         // Allocate the per-thread ring OFF the signal path, then publish it before
         // arming the timer so the first tick already has a ring to fill.
-        st.ring =
-            std::make_unique<snapshot_ring>(k_ring_capacity, k_stack_snapshot_bytes);
-        const auto ticket = g_ring_table.publish(*st.ring);
+        st.ring = std::make_unique<snapshot_ring>(k_ring_capacity, k_slot_stack_bytes);
+        const auto ticket = g_ring_table.publish(*st.ring, stack_end);
         if(!ticket.has_value())
         {
             throw std::runtime_error("signal_capture: ring table full");

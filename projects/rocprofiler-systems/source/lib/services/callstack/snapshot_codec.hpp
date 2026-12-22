@@ -40,9 +40,13 @@
 namespace rocprofsys::services::callstack
 {
 
-/// Bytes of stack that the signal handler copies per sample; a power of two.
-inline constexpr std::uint32_t k_snapshot_stack_bytes = 8192;
-static_assert(std::has_single_bit(k_snapshot_stack_bytes));
+/// Most bytes of stack that the signal handler copies per sample. 256 bytes below 64 KiB:
+/// a full record holds the registers too, and the size of a record is a u16.
+inline constexpr std::uint32_t k_snapshot_stack_bytes = (64 * 1024) - 256;
+
+/// Bytes of memory for one stack copy: a power of two, and whole pages.
+inline constexpr std::uint32_t k_snapshot_window_bytes =
+    std::bit_ceil(k_snapshot_stack_bytes);
 
 inline constexpr std::size_t k_snapshot_reg_count = k_perf_dwarf_n_regs_x86_64;
 
@@ -75,18 +79,20 @@ struct word_range
  * @brief The last snapshot of one thread, on the writing and on the reading side.
  *
  * The byte at address A is kept at A modulo the capacity: a stack copy is not longer than
- * the capacity, so its bytes never collide, and nothing moves when RSP does.
+ * the capacity, so its bytes never collide, and nothing moves when RSP does. The memory
+ * is not cleared: a thread with a short stack touches only the pages that its stack
+ * covers.
  */
 class snapshot_window
 {
 public:
     snapshot_window()
-    : m_bytes{ std::make_unique_for_overwrite<std::byte[]>(k_snapshot_stack_bytes) }
+    : m_bytes{ std::make_unique_for_overwrite<std::byte[]>(k_snapshot_window_bytes) }
     {}
 
     [[nodiscard]] std::byte* at(std::uint64_t addr) noexcept
     {
-        return m_bytes.get() + (addr & (k_snapshot_stack_bytes - 1));
+        return m_bytes.get() + (addr & (k_snapshot_window_bytes - 1));
     }
 
     void put(std::uint64_t addr, const std::byte* src, std::size_t count) noexcept
@@ -113,8 +119,8 @@ private:
     [[nodiscard]] static std::size_t until_wrap(std::uint64_t addr,
                                                 std::size_t   count) noexcept
     {
-        const std::size_t offset = addr & (k_snapshot_stack_bytes - 1);
-        return std::min<std::size_t>(count, k_snapshot_stack_bytes - offset);
+        const std::size_t offset = addr & (k_snapshot_window_bytes - 1);
+        return std::min<std::size_t>(count, k_snapshot_window_bytes - offset);
     }
 
     std::unique_ptr<std::byte[]> m_bytes;

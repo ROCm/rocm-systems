@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include <pthread.h>
 #include <sys/types.h>
 
 namespace rocprofsys::services::callstack
@@ -43,6 +44,22 @@ validated(sampler::config cfg)
         throw std::invalid_argument("sample_freq_hz must be > 0");
     }
     return cfg;
+}
+
+// First address above the calling thread's stack, or 0 if glibc cannot tell.
+[[nodiscard]] std::uint64_t
+own_stack_end()
+{
+    pthread_attr_t attributes{};
+    if(::pthread_getattr_np(::pthread_self(), &attributes) != 0)
+    {
+        return 0;
+    }
+    void*       begin = nullptr;
+    std::size_t size  = 0;
+    (void) ::pthread_attr_getstack(&attributes, &begin, &size);
+    (void) ::pthread_attr_destroy(&attributes);
+    return reinterpret_cast<std::uint64_t>(begin) + size;
 }
 
 }  // namespace
@@ -220,7 +237,7 @@ sampler::build_streaming_config()
 }
 
 void
-sampler::push_request(pid_t tid, request_kind kind)
+sampler::push_request(const thread_request& request)
 {
     {
         const std::lock_guard<common::spin_mutex> lock{ m_requests_mutex };
@@ -230,7 +247,7 @@ sampler::push_request(pid_t tid, request_kind kind)
         {
             return;
         }
-        m_requests.push_back(thread_request{ .tid = tid, .kind = kind });
+        m_requests.push_back(request);
     }
     // Without it the worker applies the request only after its wait times out (10 ms):
     // the start of every thread, and threads shorter than that, would go unsampled.
@@ -240,7 +257,9 @@ sampler::push_request(pid_t tid, request_kind kind)
 void
 sampler::register_thread(threads::pid_type tid)
 {
-    push_request(tid, request_kind::attach);
+    // On the thread itself: the worker has no way to ask for the stack of another thread.
+    push_request(
+        { .tid = tid, .kind = request_kind::attach, .stack_end = own_stack_end() });
 }
 
 void
@@ -248,7 +267,7 @@ sampler::unregister_thread(threads::pid_type tid) noexcept
 {
     // A std::bad_alloc from the queue leaves this noexcept function: std::terminate.
     // Accepted: a lost detach would keep the timer and the ring slot of a dead tid.
-    push_request(tid, request_kind::detach);
+    push_request({ .tid = tid, .kind = request_kind::detach });
 }
 
 void
@@ -295,7 +314,7 @@ sampler::apply_thread_requests()
         const auto& request = requests[i];
         switch(request.kind)
         {
-            case request_kind::attach: attach_thread(request.tid); break;
+            case request_kind::attach: attach_thread(request); break;
             case request_kind::detach:
                 m_streaming->on_tid_exit(request.tid);
                 m_capture.detach_tid(request.tid);
@@ -308,12 +327,13 @@ sampler::apply_thread_requests()
 }
 
 void
-sampler::attach_thread(pid_t tid)
+sampler::attach_thread(const thread_request& request)
 {
+    const pid_t tid = request.tid;
     // A failed attach costs only this thread's samples: it runs unsampled.
     try
     {
-        m_capture.attach_tid(tid);
+        m_capture.attach_tid(tid, request.stack_end);
         // attach_tid() returns without a timer for a thread that has already ended.
         if(m_capture.is_tracked(tid))
         {

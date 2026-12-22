@@ -10,6 +10,7 @@
 #include "services/callstack/flat_tid_map.hpp"
 #include "services/callstack/frame_trie.hpp"
 #include "services/callstack/records.hpp"
+#include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/temporal_diff_filter.hpp"
 #include "services/callstack/time.hpp"
 
@@ -26,6 +27,10 @@ namespace rocprofsys::services::callstack
 
 namespace
 {
+
+static_assert(snapshot_encoder::k_full_prefix_bytes + k_snapshot_stack_bytes <=
+                  k_max_record_body_bytes,
+              "a full snapshot of the largest stack copy must fit into one record");
 
 chunk_framer::config
 make_framer_cfg(const streaming_pipeline::config& cfg)

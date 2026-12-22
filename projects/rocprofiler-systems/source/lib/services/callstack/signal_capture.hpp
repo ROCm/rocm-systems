@@ -94,13 +94,15 @@ public:
      * targeting @p tid and arms it at the configured frequency. No-op if @p tid is
      * already attached.
      *
-     * @param tid Linux thread id to attach.
+     * @param tid       Linux thread id to attach.
+     * @param stack_end First address above the thread's stack: a copy ends there. 0 if
+     *                  unknown: then it ends at the first page that cannot be read.
      * @throws std::system_error on timer_create failure other than the thread
      *         having already exited (silent no-op).
      * @throws std::runtime_error when the ring table has no free slot
      *         for @p tid. Nothing is armed or tracked in either case.
      */
-    void attach_tid(pid_t tid);
+    void attach_tid(pid_t tid, std::uint64_t stack_end);
 
     /**
      * @brief Disarm and delete the timer for @p tid and retire its ring.

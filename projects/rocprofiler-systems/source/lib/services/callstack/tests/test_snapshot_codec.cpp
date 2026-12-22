@@ -104,7 +104,7 @@ struct simulated_stack
         made.stack_size = static_cast<std::uint32_t>(
             std::min<std::size_t>(k_snapshot_stack_bytes, memory.size() - offset));
         made.regs = regs;
-        made.memory.resize(k_snapshot_stack_bytes);
+        made.memory.resize(made.stack_size);
         made.stack = made.memory.data();
         std::memcpy(made.stack, memory.data() + offset, made.stack_size);
         return made;
@@ -128,15 +128,16 @@ protected:
         return encoded;
     }
 
+    /// The snapshots written since the last call.
     [[nodiscard]] std::vector<rebuilt_snapshot> read_back()
     {
         m_framer.flush();
         recording_handler handler;
-        reader            stream_reader;
         for(const auto& unit : m_units)
         {
-            stream_reader.feed(unit, handler);
+            m_reader.feed(unit, handler);
         }
+        m_units.clear();
         return handler.snapshots;
     }
 
@@ -157,6 +158,7 @@ protected:
     chunk_framer         m_framer{ {}, [this](std::span<const std::byte> unit) {
                               m_units.emplace_back(unit.begin(), unit.end());
                           } };
+    reader                   m_reader;
     snapshot_encoder         m_encoder;
     snapshot_window          m_window;
     std::vector<record_type> m_types;
@@ -223,12 +225,14 @@ TEST_F(snapshot_codec_test_interface, moved_stack_pointer_keeps_the_outer_words)
 
 TEST_F(snapshot_codec_test_interface, random_walk_round_trips)
 {
-    constexpr std::size_t k_snapshots = 20'000;
+    constexpr std::size_t k_snapshots  = 5'000;
+    constexpr std::size_t k_batch      = 500;
+    constexpr std::size_t k_many_words = 20'000;
 
     simulated_stack             stack;
     std::vector<owned_snapshot> written;
-    written.reserve(k_snapshots);
-    for(std::size_t i = 0; i < k_snapshots; ++i)
+    written.reserve(k_batch);
+    for(std::size_t i = 0; i < k_snapshots && !HasFatalFailure(); ++i)
     {
         const auto action = stack.random() % 10;
         if(action < 4)
@@ -248,16 +252,51 @@ TEST_F(snapshot_codec_test_interface, random_walk_round_trips)
         {
             stack.regs[stack.random() % 7] = stack.random();
         }
-        if(action == 7 && stack.random() % 20 == 0)
+        if(action == 7 && stack.random() % 5 == 0)
         {
             // An unaligned stack pointer, and a jump to another part of the stack.
             stack.move_to(stack.random() % (simulated_stack::k_bytes - 16));
         }
         if(action == 8 && stack.random() % 50 == 0)
         {
-            stack.change_words(5'000);
+            stack.change_words(k_many_words);
         }
         written.push_back(stack.make_snapshot(i));
+        write(written.back());
+        if(written.size() < k_batch)
+        {
+            continue;
+        }
+        const auto rebuilt = read_back();
+        ASSERT_EQ(rebuilt.size(), written.size());
+        for(std::size_t j = 0; j < written.size() && !HasFatalFailure(); ++j)
+        {
+            expect_same(rebuilt[j], written[j]);
+        }
+        written.clear();
+    }
+    for(const auto type : { record_type::snapshot_full, record_type::snapshot_delta,
+                            record_type::snapshot_repeat })
+    {
+        EXPECT_GT(std::ranges::count(m_types, type), 20) << static_cast<int>(type);
+    }
+}
+
+TEST_F(snapshot_codec_test_interface, stack_of_any_size_round_trips)
+{
+    simulated_stack             stack;
+    std::vector<owned_snapshot> written;
+    // From the largest copy down to one word, then the largest again. The window wraps
+    // around at a different place for each.
+    for(const std::size_t size :
+        { std::size_t{ k_snapshot_stack_bytes }, std::size_t{ 40'000 },
+          std::size_t{ 8'192 }, std::size_t{ 2'000 }, std::size_t{ 8 },
+          std::size_t{ k_snapshot_stack_bytes } })
+    {
+        stack.move_to(simulated_stack::k_bytes - size);
+        stack.change_words(1);
+        written.push_back(stack.make_snapshot(written.size()));
+        ASSERT_EQ(written.back().stack_size, size);
         write(written.back());
     }
 
@@ -267,11 +306,6 @@ TEST_F(snapshot_codec_test_interface, random_walk_round_trips)
     for(std::size_t i = 0; i < written.size() && !HasFatalFailure(); ++i)
     {
         expect_same(rebuilt[i], written[i]);
-    }
-    for(const auto type : { record_type::snapshot_full, record_type::snapshot_delta,
-                            record_type::snapshot_repeat })
-    {
-        EXPECT_GT(std::ranges::count(m_types, type), 20) << static_cast<int>(type);
     }
 }
 

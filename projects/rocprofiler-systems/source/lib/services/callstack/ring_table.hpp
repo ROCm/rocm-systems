@@ -55,9 +55,12 @@ public:
 
     /**
      * @brief Reserve a slot for @p ring. Worker only.
+     * @param ring       The thread's ring.
+     * @param stack_end  First address above the thread's stack, 0 if unknown.
      * @return The slot's ticket, or nullopt when every slot is reserved.
      */
-    [[nodiscard]] std::optional<ticket> publish(snapshot_ring& ring) noexcept
+    [[nodiscard]] std::optional<ticket> publish(snapshot_ring& ring,
+                                                std::uint64_t  stack_end) noexcept
     {
         const auto free_slot = std::ranges::find(m_slots, false, &slot::is_reserved);
         if(free_slot == m_slots.end())
@@ -65,6 +68,8 @@ public:
             return std::nullopt;
         }
         free_slot->is_reserved = true;
+        // No handler is inside a free slot. The release below publishes it to them.
+        free_slot->stack_end = stack_end;
         free_slot->ring.store(&ring, std::memory_order_release);
         return ticket{ .slot = static_cast<std::uint32_t>(free_slot - m_slots.begin()),
                        .generation =
@@ -129,6 +134,13 @@ public:
         return nullptr;
     }
 
+    /** @brief The thread's stack_end from publish(). ASYNC-SIGNAL-SAFE. Only between
+     * enter() and leave(). */
+    [[nodiscard]] std::uint64_t stack_end(ticket entered) const noexcept
+    {
+        return m_slots[entered.slot].stack_end;
+    }
+
     /** @brief Leave a slot entered with enter(). ASYNC-SIGNAL-SAFE. */
     void leave(ticket entered) noexcept
     {
@@ -157,6 +169,7 @@ private:
         // ticket.
         std::atomic<std::uint32_t> generation{ 1 };
         std::atomic<std::uint32_t> busy{ 0 };
+        std::uint64_t              stack_end = 0;
         // Worker only.
         bool is_reserved = false;
     };
