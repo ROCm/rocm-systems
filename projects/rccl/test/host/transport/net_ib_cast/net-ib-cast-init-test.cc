@@ -457,20 +457,45 @@ TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_MergeNicsOff_RefusesToFuse) {
   ASSERT_EQ(Make({0}, &d), ncclSuccess);  // a single device is not a fusion
 }
 
-TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsNotOne_RefusesToFuse) {
+// Fusion is on by default on every fabric, as in the vanilla IB plugin; any non-zero value enables it.
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicByDefault_Fuses) {
+  g_rcclUseAinicValue = true;
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsNotOne_Fuses) {
   g_rcclUseAinicValue = true;
   params_.Set("IB_MERGE_NICS", 2);
   int d = -1;
-  EXPECT_EQ(Make({0, 1}, &d), ncclInvalidUsage);
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
 }
 
-// AINIC is meant to fuse NICs only on an explicit NCCL_IB_MERGE_NICS=1, but 1 is the default.
-// Pins AICOMRCCL-3088; a fix flips this pin.
-TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_KnownBug_AinicFusesNicsByDefault) {
+// The 32-byte CTS Inline Data entry carries one rkey, so it cannot address a fused NIC's other
+// members; the full entry used with IB Use Inline carries one per member.
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_Fusion_DisablesCtsInlineDataButKeepsIbInline) {
   g_rcclUseAinicValue = true;
+  IbCastOffloadEnabled = IbCastUseInline = IbCastAinicCtsInlineData = true;
   int d = -1;
-  EXPECT_EQ(Make({0, 1}, &d), ncclSuccess);
-  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
+  ASSERT_EQ(Make({0}, &d), ncclSuccess);
+  EXPECT_TRUE(IbCastOffloadEnabled);  // a single device is not a fusion
+  EXPECT_TRUE(IbCastAinicCtsInlineData);
+
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(Make({0, 1}, &d), ncclSuccess); });
+  EXPECT_FALSE(IbCastOffloadEnabled);
+  EXPECT_FALSE(IbCastAinicCtsInlineData);
+  EXPECT_TRUE(IbCastUseInline);
+  EXPECT_TRUE(LogHas(log, "disabling CTS Offload and CTS Inline Data")) << log;
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_Fusion_DisablesCtsInlineDataWithOffloadAlreadyOff) {
+  IbCastAinicCtsInlineData = true;
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_FALSE(IbCastAinicCtsInlineData);
 }
 
 TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_BadDeviceCounts_AreRejected) {
