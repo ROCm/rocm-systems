@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed AI NIC port and RDMA state never updating after initialization**.  
+  - Port and RDMA queries for an AI NIC returned the state read at initialization, so a long-running program never saw a link or RDMA port go down or come back. They now read the current state on every call.
+
 - **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
   - Documentation only; returned values and CLI output are unchanged.
 
@@ -199,9 +202,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The Python enum members ``AmdSmiDeviceType.BRCM_NIC_DEVICE``, ``AmdSmiDeviceType.BRCM_SWITCH_DEVICE``, ``AmdSmiProcessorType.AMD_BRCM_NIC`` and ``AmdSmiProcessorType.AMD_BRCM_SWITCH`` are removed, so code that still names them raises ``AttributeError``.
 
 ### Resolved Issues
-
-- **Fixed AI NIC port and RDMA state never updating after initialization**.  
-  - Port and RDMA queries for an AI NIC returned the state read at initialization, so a long-running program never saw a link or RDMA port go down or come back. They now read the current state on every call.
 
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
