@@ -107,8 +107,9 @@ TEST_F(DerivedComputeUnitTest, ExecutesThroughTheModelClass) {
   std::unique_ptr<ClockedComputeUnit> cu = create_compute_unit<ClockedComputeUnit>(
       "clocked_cu", config_for(rocjitsu::IsaFamily::Rdna4), &memory, &l2, {}, 0u);
   memory.write32(kProgram, kMovS5);
-  for (uint32_t i = 1; i <= 4; ++i)
+  for (uint32_t i = 1; i <= 4; ++i) {
     memory.write32(kProgram + i * 4, kEndpgm);
+  }
   EXPECT_EQ(cu->schedule_work_calls(), 0u);
   Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, 256);
   ASSERT_NE(wave, nullptr);
@@ -455,8 +456,9 @@ TEST_F(ShaderEngineScratchTest, IdsStayBelowTheEnginesScratchWaves) {
 }
 
 TEST_F(ShaderEngineScratchTest, FixedCusCannotRestoreAnEngineId) {
-  for (auto &cu : cus)
+  for (auto &cu : cus) {
     cu->shared = false;
+  }
   EXPECT_FALSE(cus[0]->takes_shader_engine_scratch_ids());
   EXPECT_EQ(cus[0]->dispatch_wf_at(0, 0, kProgram, 104, 32, 0, std::nullopt, 1u), nullptr);
   // The slot stays idle and keeps its fixed ID for a restore without one.
@@ -560,6 +562,65 @@ TEST_F(DerivedComputeUnitTest, CusWithoutACommandProcessorKeepFixedIds) {
   EXPECT_EQ(cus[1]->dispatch_wf(0, kProgram, 104, 32, 0, kLimit), nullptr);
 }
 
+TEST_F(DerivedComputeUnitTest, CusWithDifferentSlotCountsOwnDisjointScratchIds) {
+  // CUs 0 and 1 of one shader engine have 6 and 4 wave slots. Each owns as
+  // many scratch IDs as the larger has slots, 0..5 and 6..11, or as many as
+  // the CP is given, so CU 1's range never starts inside CU 0's. Adding the
+  // CUs in either order gives the same ranges.
+  struct Layout {
+    uint32_t configured;
+    uint32_t cu1_base;
+    std::array<uint32_t, 2> scratch_slots;
+    uint32_t waves_per_se;
+  };
+  constexpr std::array<Layout, 3> layouts = {{
+      {0, 6, {6, 4}, 10},
+      {8, 8, {6, 4}, 12},
+      {2, 2, {2, 2}, 4},
+  }};
+  constexpr std::array<uint32_t, 2> slots = {6, 4};
+  for (const Layout &layout : layouts) {
+    for (const bool reversed : {false, true}) {
+      SCOPED_TRACE(::testing::Message()
+                   << "configured " << layout.configured << ", reversed " << reversed);
+      CommandProcessor cp{"scratch_cp"};
+      std::array<std::unique_ptr<ClockedComputeUnit>, 2> cus;
+      for (uint32_t i = 0; i < cus.size(); ++i) {
+        cus[i] = create_compute_unit<ClockedComputeUnit>(
+            "scratch_cu" + std::to_string(i), config_for(rocjitsu::IsaFamily::Cdna3, slots[i]),
+            &memory, &l2, {}, 0u);
+        ASSERT_NE(cus[i], nullptr);
+        cus[i]->set_shader_engine_location(0, i);
+      }
+      cp.add_compute_unit(cus[reversed ? 1 : 0].get());
+      cp.add_compute_unit(cus[reversed ? 0 : 1].get());
+      if (layout.configured != 0) {
+        cp.set_scratch_slots_per_cu(layout.configured);
+      }
+      EXPECT_EQ(cus[0]->scratch_scoreboard_base(), 0u);
+      EXPECT_EQ(cus[1]->scratch_scoreboard_base(), layout.cu1_base);
+      EXPECT_EQ(cus[0]->scratch_slots_per_cu(), layout.scratch_slots[0]);
+      EXPECT_EQ(cus[1]->scratch_slots_per_cu(), layout.scratch_slots[1]);
+      ASSERT_EQ(cp.scratch_waves_per_se(), layout.waves_per_se);
+
+      // Filling both CUs with scratch waves under the engine's limit gives
+      // every wave its own ID.
+      std::vector<bool> taken(layout.waves_per_se, false);
+      for (uint32_t i = 0; i < cus.size(); ++i) {
+        for (uint32_t wave = 0; wave < layout.scratch_slots[i]; ++wave) {
+          Wavefront *wf = cus[i]->dispatch_wf(0, kProgram, 104, 32, 0, layout.waves_per_se);
+          ASSERT_NE(wf, nullptr);
+          const uint32_t id = wf->scratch_scoreboard_id();
+          ASSERT_LT(id, taken.size());
+          EXPECT_FALSE(taken[id]) << "scratch ID " << id;
+          taken[id] = true;
+        }
+        EXPECT_EQ(cus[i]->dispatch_wf(0, kProgram, 104, 32, 0, layout.waves_per_se), nullptr);
+      }
+    }
+  }
+}
+
 TEST_F(ShaderEngineScratchTest, ClusterPeersCountAgainstTheEnginesIds) {
   // Two-workgroup clusters of two waves each on engine 0, six of its IDs: the
   // first cluster leaves two IDs, enough for either peer of the second
@@ -601,8 +662,9 @@ TEST_F(ShaderEngineScratchTest, ClusterPeersCountAgainstTheEnginesIds) {
 }
 
 TEST_F(ShaderEngineScratchTest, FixedIdsConfineScratchWavesToTheirCus) {
-  for (auto &cu : cus)
+  for (auto &cu : cus) {
     cu->shared = false;
+  }
   constexpr uint32_t kLimit = 4;
   // CU 1's fixed IDs 4..7 all lie past the limit; CU 0 holds 0..3.
   EXPECT_FALSE(cus[1]->can_accept_workgroup(1, 0, kLimit));

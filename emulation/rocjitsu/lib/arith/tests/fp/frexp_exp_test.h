@@ -82,19 +82,20 @@ void check_frexp_exp(Call call) {
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
   Registers input = rocjitsu::arith::test::make_fp_inputs<Width, Lanes>();
 
-  rocjitsu::arith::test::expect_invalid_fp_requests([&](uint64_t flags,
-                                                        uint64_t instruction_flags) {
-    Registers r = input;
-    int aliasing_offset = 6;
-    Mask exec_mask = ~Mask(0);
-    uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
+  rocjitsu::arith::test::expect_invalid_fp_requests(
+      [&](uint64_t flags, uint64_t instruction_flags) {
+        Registers r = input;
+        int aliasing_offset = 6;
+        Mask exec_mask = ~Mask(0);
+        uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-    int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, &fp_status);
-    r.expect_preserved(input, 0, 0);
-    EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
-    EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, &fp_status), result);
-    return result;
-  });
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset],
+                          r.template operand < Width == 64 ? 2 : 1 > (0), &fp_status);
+        r.expect_preserved(input, 0, 0);
+        EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
+        EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, &fp_status), result);
+        return result;
+      });
 
   std::vector<uint64_t> instruction_flag_cases = {0, RJ_INTERNAL_ARITH_ALU_NEG_A,
                                                   RJ_INTERNAL_ARITH_ALU_CLAMP};
@@ -124,7 +125,9 @@ void check_frexp_exp(Call call) {
           uint32_t fp_status = 0;
           uint64_t flags =
               cpu | semantics | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          ASSERT_EQ(call(flags, Mask(1), 0, r.v + 1, r.v, &fp_status), RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, Mask(1), 0, r.v[1], r.template operand < Width == 64 ? 2 : 1 > (0),
+                         &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(uint16_t(r.v[1][0]), uint16_t(flush ? 0 : -23));
         }
       }
@@ -142,8 +145,8 @@ void check_frexp_exp(Call call) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result =
-                call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, &fp_status);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset],
+                              r.template operand < Width == 64 ? 2 : 1 > (0), &fp_status);
             if (!Reports &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);

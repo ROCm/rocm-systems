@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/gpu_handles.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/pci/bar_access_trace.h"
 #include "rocjitsu/vm/amdgpu/pci/interrupt_block_model.h"
@@ -45,8 +46,11 @@ namespace rocjitsu {
 
 class SoC;
 class MesBlockModel;
+class AtHubBlockModel;
+class HqdBlockModel;
 class SdmaBlockModel;
 class SmuBlockModel;
+struct PciBlockProfile;
 class NbifHdpBlockModel;
 namespace amdgpu {
 class SdmaPacketCallbacks;
@@ -83,9 +87,8 @@ public:
 
 /// @brief PCI function presenting a simulated GPU to a guest driver.
 ///
-/// @details PCIe endpoint AtomicOp completion remains unadvertised until
-/// peer BAR atomics have a checked operation and completion path. Atomic
-/// access to guest system RAM through the DMA provider is a separate path.
+/// @details Endpoint AtomicOp completion applies to shared VRAM. The DMA
+/// provider handles atomic access to guest system RAM separately.
 class GpuPciDevice final : public simdojo::PciDevice, private PciMemoryAccess {
 public:
   /// @brief BAR carrying the video memory aperture.
@@ -200,7 +203,7 @@ public:
             .pending_offset = kMsixPendingOffset};
   }
 
-  [[nodiscard]] simdojo::PcieSpec pcie() const override { return spec_.pcie; }
+  [[nodiscard]] simdojo::PcieSpec pcie() const override;
 
   [[nodiscard]] int64_t bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
                                    bool write) override;
@@ -220,6 +223,7 @@ public:
   [[nodiscard]] std::thread::id last_sdma_pci_effect_thread_for_test();
   [[nodiscard]] uint64_t sdma_pci_effect_count_for_test();
   void set_sdma_pci_effect_admitted_hook_for_test(std::function<void()> hook);
+  [[nodiscard]] amdgpu::AddressSpaceHandle hqd_address_space_for_test(uint32_t vmid) const;
   void deliver_cp_interrupt_for_test(uint32_t process_id, uint32_t event_id);
   void report_vm_fault_for_test(uint32_t process_id, uint64_t address, amdgpu::VmAccessKind access);
   [[nodiscard]] std::thread::id last_cp_interrupt_thread_for_test();
@@ -300,10 +304,11 @@ private:
   public:
     DoorbellNotification(std::weak_ptr<simdojo::PciTransportSession> session, uint64_t generation,
                          uint64_t reset_epoch, std::array<uint64_t, 2> sdma_generations,
-                         uint64_t byte_offset, uint64_t value, std::size_t width)
+                         amdgpu::QueueHandle direct_queue, uint64_t byte_offset, uint64_t value,
+                         std::size_t width)
         : session_(std::move(session)), generation_(generation), reset_epoch_(reset_epoch),
-          sdma_generations_(sdma_generations), byte_offset_(byte_offset), value_(value),
-          width_(width) {}
+          sdma_generations_(sdma_generations), direct_queue_(direct_queue),
+          byte_offset_(byte_offset), value_(value), width_(width) {}
 
   private:
     friend class GpuPciDevice;
@@ -311,6 +316,7 @@ private:
     uint64_t generation_ = 0;
     uint64_t reset_epoch_ = 0;
     std::array<uint64_t, 2> sdma_generations_{};
+    amdgpu::QueueHandle direct_queue_{};
     uint64_t byte_offset_ = 0;
     uint64_t value_ = 0;
     std::size_t width_ = 0;
@@ -438,7 +444,8 @@ private:
   [[nodiscard]] bool same_doorbell_retry_target(const DoorbellRetry &retry,
                                                 const DoorbellNotification &notification,
                                                 const IpBlockModel *model) const;
-  [[nodiscard]] FrontendOperationLease acquire_frontend_operation(uint64_t reset_epoch);
+  [[nodiscard]] FrontendOperationLease
+  acquire_frontend_operation(std::optional<uint64_t> reset_epoch = std::nullopt);
   void finish_frontend_operation();
   void close_doorbell_admission_for_reset();
   void reopen_doorbell_admission_after_reset();
@@ -510,6 +517,7 @@ private:
   /// @details Points into @ref spec_, which is declared above it so it is built
   /// second and destroyed first, and which nothing mutates afterwards.
   IpBlockIndex blocks_;
+  const PciBlockProfile *const block_profile_;
 
   /// @brief Register storage, one entry per dword of the aperture.
   ///
@@ -569,6 +577,8 @@ private:
   InterruptBlockModel *interrupts_ = nullptr;
   /// @brief Queue-owning adapters, borrowed from @ref models_.
   MesBlockModel *mes_ = nullptr;
+  AtHubBlockModel *at_hub_ = nullptr;
+  HqdBlockModel *hqd_ = nullptr;
   SdmaBlockModel *sdma_ = nullptr;
   SmuBlockModel *smu_ = nullptr;
   NbifHdpBlockModel *hdp_ = nullptr;
@@ -596,6 +606,8 @@ private:
   bool doorbell_admission_open_ = true;
   uint64_t doorbell_reset_epoch_ = 1;
   uint64_t active_frontend_operations_ = 0;
+  simdojo::Event hqd_retry_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  std::atomic<bool> hqd_retry_scheduled_{false};
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
   simdojo::Event doorbell_retry_event_{this, simdojo::EventType::TIMER_CALLBACK};
   static constexpr simdojo::Tick kMaximumDoorbellRetryBackoff = 4096;

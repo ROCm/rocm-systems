@@ -7,6 +7,7 @@
 #include "benchmark/ordering.h"
 #include "benchmark/sampling.h"
 #include "benchmark/workloads.h"
+#include "common/registers.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_cpu/rj_cpu.h"
 
@@ -257,8 +258,8 @@ TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
   static uint64_t observed_flags;
   auto call = [](Operands &r, uint64_t flags) {
     observed_flags = flags;
-    return rj_internal_arith_v_fma_f16_w32_gfx12(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
-                                                 &r.status);
+    return rj_internal_arith_v_fma_f16_w32_gfx12(flags, UINT32_MAX, 0, r.d[0], r.a[0], r.b[0],
+                                                 r.c[0], &r.status);
   };
   add(registered, "fp", "v_fma_f16_w32_gfx12", call);
   ASSERT_EQ(registered.size(), 6 * cpu_levels().size());
@@ -322,12 +323,17 @@ TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
 
 // Division scaling inputs must select the slow branch, not merely bear a variant label.
 TEST(BenchmarkOperands, DivisionScalingSetsCondition) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>, uint32_t *,
+                             RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                             RegisterOperand<const uint32_t>);
   using namespace rocjitsu::arith::test;
   for (bool wide : {false, true}) {
     Operands r(wide ? "v_div_scale_f64_w32_gfx12" : "v_div_scale_f32_w32_gfx12", false,
                OperandLayout::DivisionScaling);
-    const auto call = wide ? rj_internal_arith_v_div_scale_f64_w32_gfx12
-                           : rj_internal_arith_v_div_scale_f32_w32_gfx12;
+    const auto call = wide ? register_case<CaseCall32, rj_internal_arith_v_div_scale_f64_w32_gfx12>
+                           : register_case<CaseCall32, rj_internal_arith_v_div_scale_f32_w32_gfx12>;
     ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, r.d,
                    &r.condition32, r.a, r.a, r.c),
               RJ_INTERNAL_ARITH_SUCCESS);

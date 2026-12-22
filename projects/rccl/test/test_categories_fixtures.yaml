@@ -74,6 +74,7 @@ test_categories:
       - "CheapPostSendFenceTests.*"
       - "Gfx1250SendRecvLl128WindowTests.*"
       - "ProfilerOverhead.*"
+      - "BitOpsHostHelpers.*"
       - "ProfilerKernelChTiming.*"
       - "BitOpsTemplateAllIntTestsFixture.*"
       - "BitOpsTemplateUnsignedTestsFixture.*"
@@ -90,6 +91,7 @@ test_categories:
       - "DdaAllGatherFabricLL128.*"
       - "DdaAllGatherFabricLL.*"
       - "DdaAllToAllFabricLL.*"
+      - "DdaBroadcastFabricLL128.*"
       - "DIVUP.*"
       - "ROUNDUP.*"
       - "ALIGN_POWER.*"
@@ -112,6 +114,12 @@ test_categories:
       - "NetIbMultiSeg.*"
       - "NetIbCtsLayout.*"
       - "NetIbLayoutBlob.*"
+      - "FlowCreditTest.*"
+      - "FlowCreditSweepTest/*"
+      - "FlowReducePolicyTest.*"
+      - "FlowSlotIndexTest.*"
+      - "GinFlowCreditTest.*"
+      - "FlowE2ETest.*"
     exclude_windows:
       - "*"
     labels:

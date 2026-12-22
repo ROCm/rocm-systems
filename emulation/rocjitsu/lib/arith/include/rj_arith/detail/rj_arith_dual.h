@@ -35,139 +35,132 @@ extern "C" {
 // MIN_NUM/MAX_NUM prefer numbers to NaNs. The pair caller supplies incoming EXEC and accumulates
 // both slots. Invalid calls preserve the outputs.
 int rj_internal_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t *trapsts);
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, uint32_t *trapsts);
 int rj_internal_arith_v_dual_fmac_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_fmaak_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           uint32_t literal, uint32_t *trapsts);
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b, uint32_t literal,
+                                           uint32_t *trapsts);
 int rj_internal_arith_v_dual_fmaak_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  uint32_t literal, uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_fmamk_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t literal,
-                                           const uint32_t *const *b, uint32_t *trapsts);
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t literal, const uint32_t *b,
+                                           uint32_t *trapsts);
 int rj_internal_arith_v_dual_fmamk_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, uint32_t literal,
-                                                 const uint32_t *const *b,
-                                                 uint32_t *excp_flag_user);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t literal,
+                                                 const uint32_t *b, uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_mul_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts);
 int rj_internal_arith_v_dual_mul_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_add_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts);
 int rj_internal_arith_v_dual_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_sub_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts);
 int rj_internal_arith_v_dual_sub_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_subrev_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *trapsts);
 int rj_internal_arith_v_dual_subrev_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
                                                   uint32_t *excp_flag_user);
 
 // The minimum-normal boundary matches gfx1201, improving on legacy host rounding.
 int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b, uint32_t *trapsts);
-int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(
-    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  uint32_t *trapsts);
+int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                                        uint64_t instruction_flags, uint32_t *d,
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_mov_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a);
+                                         uint64_t instruction_flags, uint32_t *d,
+                                         const uint32_t *a);
 
 int rj_internal_arith_v_dual_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t condition);
 
 int rj_internal_arith_v_dual_max_num_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_min_num_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_max_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts);
 
 int rj_internal_arith_v_dual_min_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts);
 
 int rj_internal_arith_v_dual_add_nc_u32_w32(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b);
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b);
 
 int rj_internal_arith_v_dual_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b);
 
 int rj_internal_arith_v_dual_and_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b);
 
 int rj_internal_arith_v_dual_dot2acc_f32_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  uint32_t *trapsts);
 
 int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b, uint32_t *trapsts);
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  uint32_t *trapsts);
 
 int rj_internal_arith_v_dual_dot2acc_f32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                       uint64_t instruction_flags,
-                                                       uint32_t *const *d, const uint32_t *const *a,
-                                                       const uint32_t *const *b,
+                                                       uint64_t instruction_flags, uint32_t *d,
+                                                       const uint32_t *a, const uint32_t *b,
                                                        uint32_t *excp_flag_user);
 
-int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32_gfx12(
-    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                                        uint64_t instruction_flags, uint32_t *d,
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *excp_flag_user);
 
 // gfx1250 decoded FP64 dual slots. Each operand occupies two VGPRs; only
 // NEG_A/NEG_B (and NEG_C for FMA) are encoded. Guest rounding and denormal
@@ -209,100 +202,95 @@ int rj_internal_arith_v_dual_fma_f64_w32_gfx1250(uint64_t flags, uint32_t exec_m
 // entries reject. The additional integer slots have no modifiers. BITOP2 uses bits 0..7 of
 // instruction_flags as the BITOP3 truth table evaluated with C=0.
 int rj_internal_arith_v_dual_add_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_sub_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_subrev_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b,
+                                                    uint64_t instruction_flags, uint32_t *d,
+                                                    const uint32_t *a, const uint32_t *b,
                                                     uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_mul_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  uint32_t *excp_flag_user);
 
-int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1250(
-    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags, uint32_t *d,
+                                                          const uint32_t *a, const uint32_t *b,
+                                                          uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_min_num_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b,
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
                                                      uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_max_num_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b,
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
                                                      uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_fmac_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
                                                   uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_fma_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
-                                                 const uint32_t *const *c,
-                                                 uint32_t *excp_flag_user);
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
+                                                 const uint32_t *c, uint32_t *excp_flag_user);
 
 int rj_internal_arith_v_dual_sub_nc_u32_w32(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b);
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b);
 
 int rj_internal_arith_v_dual_lshrrev_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b);
 
 int rj_internal_arith_v_dual_ashrrev_i32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b);
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b);
 
 int rj_internal_arith_v_dual_min_i32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b);
 
 int rj_internal_arith_v_dual_max_i32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b);
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b);
 
 int rj_internal_arith_v_dual_bitop2_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b);
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b);
 
 // VOPD3 CNDMASK applies NEG_A/NEG_B as sign-bit flips before selection.
 int rj_internal_arith_v_dual_cndmask_b32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b, uint32_t condition);
-// This legacy helper flushes after rounding; the gfx1150 VM uses the shared RDNA3 path.
-// Only Loose and Best Effort are supported.
-int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
-    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, uint32_t *trapsts);
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a, const uint32_t *b,
+                                                     uint32_t condition);
+// RDNA 3.5 bit-exact modes use the shared RDNA3 rules measured on gfx1151.
+// With output flushing enabled, tiny products flush before rounding. Loose flushes afterward.
+int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags, uint32_t *d,
+                                                          const uint32_t *a, const uint32_t *b,
+                                                          uint32_t *trapsts);
 
 // gfx1250 literal FMA slots retain the numeric model; explicit strict FP status is unsupported.
 int rj_internal_arith_v_dual_fmaak_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b, uint32_t literal,
-                                                   uint32_t *excp_flag_user);
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, const uint32_t *b,
+                                                   uint32_t literal, uint32_t *excp_flag_user);
 int rj_internal_arith_v_dual_fmamk_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a, uint32_t literal,
-                                                   const uint32_t *const *b,
-                                                   uint32_t *excp_flag_user);
+                                                   uint64_t instruction_flags, uint32_t *d,
+                                                   const uint32_t *a, uint32_t literal,
+                                                   const uint32_t *b, uint32_t *excp_flag_user);
 
 #ifdef __cplusplus
 } // extern "C"
