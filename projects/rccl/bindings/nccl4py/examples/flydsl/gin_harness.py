@@ -517,9 +517,13 @@ class GinUnavailable(RuntimeError):
 
 
 def pattern(rank: int, nbytes: int, device) -> torch.Tensor:
-    """Per-rank byte pattern; distinct across ranks and non-periodic in 256."""
+    """Per-rank byte pattern from a hash of the offset, so a misplaced copy shows up."""
     i = torch.arange(nbytes, dtype=torch.int64, device=device)
-    return ((i * 131 + (i >> 8) * 7 + rank * 29 + 1) & 0xFF).to(torch.uint8)
+    x = (i * 0x9E3779B1) & 0xFFFFFFFF
+    x = x ^ (x >> 16)
+    x = (x * 0x7FEB352D) & 0xFFFFFFFF
+    x = x ^ (x >> 15)
+    return ((x + rank * 29 + 1) & 0xFF).to(torch.uint8)
 
 
 class GinRank:
