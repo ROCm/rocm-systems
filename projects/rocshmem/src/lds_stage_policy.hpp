@@ -188,8 +188,12 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   void* wave_lds            = nullptr;
   const size_t slot_bytes   = wave_lds_slot(num_waves_in_block(), &wave_lds);
   const uint32_t tile_bytes = wave_tile_bytes<Kind>(slot_bytes);
-  if (tile_bytes == 0 ||
-      size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
+  // Thresholds are per wave/WG op and a lane copies WF_SIZE x slower, but
+  // below ~128 B the lanes' serialized TDM turns cost more than they save.
+  const size_t threshold = max<size_t>(
+      128, (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold) /
+               WF_SIZE);
+  if (tile_bytes == 0 || size < threshold) {
     memcpy_lane<Kind>(dst, src, size);
     return;
   }
