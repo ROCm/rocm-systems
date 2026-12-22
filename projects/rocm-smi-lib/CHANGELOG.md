@@ -4,6 +4,13 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 
 ***All information listed below is for reference and subject to change.***
 
+## rocm_smi_lib for ROCm 10.4.0
+
+### Resolved issues
+
+- **Fixed wrong values in event messages from `rsmi_event_notification_get()` and `rocm-smi --showevents`**.
+  - Queue eviction and restore events showed an invalid process ID and node, and migration, page fault and unmap events showed wrong addresses and sizes or dropped their high digits. A message that fills the `message` field is now NUL-terminated.
+
 ## rocm_smi_lib for ROCm 10.3.0
 
 ### Added
