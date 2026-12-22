@@ -740,8 +740,11 @@ ncclResult_t ncclPrepareTasks(struct ncclComm* comm, bool* algoNeedConnect, bool
       struct ncclTaskColl* aggEnd = aggBeg->next;
       struct ncclTaskColl agg = *aggBeg;
       // We aggregate operations that are within 4X size of each other.
+      // RCCL: the batch shares one kernel, so calls with and without a bias (acc) are not aggregated.
+      // Compare only whether there is a bias: the pointers are local to each rank, and every rank must
+      // form the same batches to pick the same algorithm and protocol.
       while (aggEnd != nullptr && aggEnd->trafficBytes < 4 * aggBeg->trafficBytes && !aggBeg->aggIsolate &&
-             !aggEnd->aggIsolate) {
+             !aggEnd->aggIsolate && (aggEnd->acc != nullptr) == (aggBeg->acc != nullptr)) {
         agg.count += aggEnd->count;
         agg.trafficBytes += aggEnd->trafficBytes;
         aggEnd = aggEnd->next;
@@ -792,7 +795,6 @@ ncclResult_t ncclPrepareTasks(struct ncclComm* comm, bool* algoNeedConnect, bool
         struct ncclTaskColl* next = aggBeg->next;
         aggBeg->algorithm = agg.algorithm;
         aggBeg->protocol = agg.protocol;
-        aggBeg->acc = agg.acc;
         aggBeg->pipeline = agg.pipeline;
 #ifdef ENABLE_WARP_SPEED
         aggBeg->useWarpSpeed = agg.useWarpSpeed;
