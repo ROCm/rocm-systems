@@ -7,6 +7,7 @@ The scripts in vllm_framework/ and sglang_framework/ name their samples, relativ
 to sample/, and call profile_offline or profile_online.
 """
 
+import importlib.util
 import os
 import signal
 import subprocess
@@ -23,6 +24,20 @@ SAMPLE_DIRECTORY = PROJECT_ROOT / "sample"
 ONLINE_METRIC_SET = "compute_thruput_util"
 POLL_INTERVAL_SECONDS = 2
 SERVER_STOP_TIMEOUT_SECONDS = 60
+# Test runners treat exit code 77 as a skipped test.
+FRAMEWORK_MISSING_EXIT_CODE = 77
+
+
+def require_framework(module_name: str) -> None:
+    """Exit with FRAMEWORK_MISSING_EXIT_CODE when module_name is not installed."""
+    if importlib.util.find_spec(module_name) is not None:
+        return
+    print(
+        f"{module_name} is not installed for {sys.executable}. Run this script in a"
+        " vLLM or SGLang image from docker/README.md.",
+        file=sys.stderr,
+    )
+    sys.exit(FRAMEWORK_MISSING_EXIT_CODE)
 
 
 def profile_offline(workload_name: str, inference_sample: str) -> None:

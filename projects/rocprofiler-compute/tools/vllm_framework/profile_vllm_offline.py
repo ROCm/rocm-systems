@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vllm_sglang_common import profile_offline
+from vllm_sglang_common import profile_offline, require_framework
 
 MULTIPROCESSING_VARIABLE = "VLLM_ENABLE_V1_MULTIPROCESSING"
 PROFILE_VLLM_DOCS = (
@@ -20,6 +20,7 @@ PROFILE_VLLM_DOCS = (
 
 
 def main() -> None:
+    require_framework("vllm")
     _require_single_process_vllm()
     profile_offline("vllm_offline", "vllm_framework/vllm_inference.py")
 

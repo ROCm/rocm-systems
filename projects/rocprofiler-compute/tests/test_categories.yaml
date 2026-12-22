@@ -114,6 +114,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -126,6 +127,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     labels:
       - "quick"
       - "pre-commit"
@@ -268,6 +270,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -280,6 +283,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     labels:
       - "standard"
       - "pr"
@@ -430,6 +434,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -442,6 +447,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     labels:
       - "comprehensive"
       - "nightly"
@@ -592,6 +598,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     rocprofiler_compute_ci_exclude:
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -604,6 +611,7 @@ test_categories:
       - test_schema_visualizer
       - test_validate_metric_library
       - test_validate_workload_versions
+      - test_vllm_sglang_common
     labels:
       - "full"
       - "weekly"
