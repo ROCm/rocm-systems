@@ -121,7 +121,7 @@ std::pair<const Isa*, const Isa*> Isa::supportedIsas() {
       // gfx9 client APUs (gfx902/gfx909/gfx90c): ROCr reports XNACK as unsupported for
       // these targets (xnack-off mode, see rocr isa.cpp). Keep this table in sync with
       // ROCr, otherwise the agent ISA resolves to an XNACK "any" entry. The ":xnack-"
-      // entries are kept so that xnack-off code objects can still be loaded.
+      // entries are kept, as in ROCr, so that xnack-off code objects can be loaded.
       {"gfx902", true, true, 9, 0, 2, NONE, NONE, 4, 16, 1, 256, 64 * Ki, 32, 512},
       {"gfx902:xnack-", true, true, 9, 0, 2, NONE, NONE, 4, 16, 1, 256, 64 * Ki, 32, 512},
       {"gfx904", true, true, 9, 0, 4, NONE, ANY, 4, 16, 1, 256, 64 * Ki, 32, 512},

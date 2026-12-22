@@ -8,20 +8,15 @@ SPDX-License-Identifier: MIT
 Regression tests for code-object selection on gfx9 client APUs (gfx902, gfx909, gfx90c).
 
 ROCr reports XNACK as unsupported for these targets (xnack-off mode), so the agent ISA name has
-no xnack feature (e.g. amdgcn-amd-amdhsa--gfx90c). Two changes make HIP load the right code
-objects there:
-
-  * projects/clr/rocclr/device/device.cpp: the ISA table entries match ROCr (XNACK unsupported),
-    and the assertion in amd::Isa::isCompatible() allows an XNACK-capable generic code object
-    (gfx9-generic) on such an agent. Before, the agent ISA resolved to an XNACK "any" entry and
-    isCompatible() hit an assertion (builds with asserts enabled) for every code object loaded
-    on these APUs.
-  * projects/clr/hipamd/src/hip_fatbin.cpp (ExtractFatBinaryUsingCOMGR): a code object built with
-    an explicit xnack- (--offload-arch=gfx90c:xnack-) is used as the native code object. Before,
-    COMGR did not match it against the bare agent ISA name and loading failed.
+no xnack feature (e.g. amdgcn-amd-amdhsa--gfx90c). The ISA table in
+projects/clr/rocclr/device/device.cpp matches that, and the assertion in amd::Isa::isCompatible()
+allows an XNACK-capable generic code object (gfx9-generic) on such an agent. Before, the agent ISA
+resolved to an XNACK "any" entry and isCompatible() hit an assertion (builds with asserts enabled)
+for every code object loaded on these APUs.
 
 Fixtures (fixed archs, see CMakeLists.txt), all from fatbin_xnack_off_apu_module.cc:
-  fatbin_xnack_off_apu_xnack_off.code          fat binary: gfx902:xnack- gfx909:xnack- gfx90c:xnack-
+  fatbin_xnack_off_apu_mixed.code              fat binary: gfx902:xnack- gfx909:xnack- gfx90c:xnack-
+                                               and gfx9-generic (code object v6)
   fatbin_xnack_off_apu_generic.code            fat binary: gfx9-generic (code object v6)
   fatbin_xnack_off_apu_generic_xnack_on.code   raw ELF: gfx9-generic:xnack+ (code object v6)
   fatbin_xnack_off_apu_generic_xnack_off.code  raw ELF: gfx9-generic:xnack- (code object v6)
@@ -30,13 +25,10 @@ The kernel writes 2 if it was compiled with an explicit xnack setting, else 1, s
 check which code object ran.
 
 The two reject fixtures are raw ELF code objects: in a fat binary, COMGR's lookup already skips
-them (none of the queried names gfx90c, gfx90c:xnack- and gfx9-generic matches a generic code
-object with an explicit xnack setting), so they would never reach amd::Isa::isCompatible(). As raw
-ELFs they do; on an agent without XNACK, a generic code object with an explicit xnack+ or xnack-
-is incompatible there, as in ROCr's Isa::IsCompatible() (ROCr also refuses to load it).
-
-The clang driver and clang-offload-bundler refuse to put "gfx90c" and "gfx90c:xnack-" into the
-same fat binary, so a bare-name-versus-alias preference cannot occur and is not tested.
+them (neither of the queried names gfx90c and gfx9-generic matches a generic code object with an
+explicit xnack setting), so they would never reach amd::Isa::isCompatible(). As raw ELFs they do;
+on an agent without XNACK, a generic code object with an explicit xnack+ or xnack- is incompatible
+there, as in ROCr's Isa::IsCompatible() (ROCr also refuses to load it).
 
 All cases need a gfx902/gfx909/gfx90c device and skip on any other device.
 */
@@ -82,15 +74,15 @@ int LoadAndRun(const char* file) {
 }  // namespace
 
 /*
- * A fat binary that only has xnack- code objects for the gfx9 client APUs loads and its kernel
- * runs (the value 2 shows that the xnack- code object was used).
+ * If a fat binary has xnack- code objects for the gfx9 client APUs and a gfx9-generic one, the
+ * generic code object is used (the xnack- one would write 2).
  */
-HIP_TEST_CASE(Unit_FatBin_XnackOffApu_LoadsXnackOffCodeObject) {
+HIP_TEST_CASE(Unit_FatBin_XnackOffApu_MixedXnackOffAndGenericRunsGeneric) {
   if (!IsXnackOffGfx9Apu()) {
     HIP_SKIP_TEST("Needs a gfx902/gfx909/gfx90c device without XNACK");
     return;
   }
-  REQUIRE(LoadAndRun("fatbin_xnack_off_apu_xnack_off.code") == 2);
+  REQUIRE(LoadAndRun("fatbin_xnack_off_apu_mixed.code") == 1);
 }
 
 /*

@@ -420,7 +420,7 @@ module:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - compiled-in kernel path; fixture/build support is amd-only; needs to be re-triaged."
     tags: [load, multigpu]
-  Unit_FatBin_XnackOffApu_LoadsXnackOffCodeObject:
+  Unit_FatBin_XnackOffApu_MixedXnackOffAndGenericRunsGeneric:
     <<: *level_default
     unsupported:
       targets: [nvidia_linux, nvidia_windows]

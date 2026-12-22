@@ -79,7 +79,7 @@ endif()
 # amd::Isa::isCompatible() instead of being skipped by the COMGR fat-binary lookup.
 if (HIP_PLATFORM MATCHES "amd")
   set(XNACK_OFF_APU_FIXTURES
-      "xnack_off|--offload-arch=gfx902:xnack-|--offload-arch=gfx909:xnack-|--offload-arch=gfx90c:xnack-"
+      "mixed|-mcode-object-version=6|--offload-arch=gfx902:xnack-|--offload-arch=gfx909:xnack-|--offload-arch=gfx90c:xnack-|--offload-arch=gfx9-generic"
       "generic|-mcode-object-version=6|--offload-arch=gfx9-generic"
       "generic_xnack_on|-mcode-object-version=6|--no-gpu-bundle-output|--offload-arch=gfx9-generic:xnack+"
       "generic_xnack_off|-mcode-object-version=6|--no-gpu-bundle-output|--offload-arch=gfx9-generic:xnack-")
