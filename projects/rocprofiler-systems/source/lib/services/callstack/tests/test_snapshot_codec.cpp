@@ -271,11 +271,11 @@ TEST_F(snapshot_codec_test_interface, random_walk_round_trips)
 
 TEST_F(snapshot_codec_test_interface, empty_stack_round_trips)
 {
-    simulated_stack stack;
-    auto            first = stack.make_snapshot(1);
-    first.stack_size      = 0;
-    auto second           = stack.make_snapshot(2);
-    second.stack_size     = 0;
+    const simulated_stack stack;
+    auto                  first = stack.make_snapshot(1);
+    first.stack_size            = 0;
+    auto second                 = stack.make_snapshot(2);
+    second.stack_size           = 0;
 
     write(first);
     write(second);

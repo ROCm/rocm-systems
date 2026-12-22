@@ -22,6 +22,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -82,7 +83,15 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
         modules.apply(record);
     }
 
-    ~impl() override { report_comparison(); }
+    ~impl() override
+    {
+        report_comparison();
+        LOG_INFO(
+            "post-processing: {} snapshots unwound in {:.2f} s; {} addresses named in "
+            "{:.2f} s",
+            unwound, std::chrono::duration<double>(unwind_time).count(),
+            frame_cache.size(), std::chrono::duration<double>(naming_time).count());
+    }
 
     void on_sample(const services::callstack::sample_record& sample) override
     {
@@ -97,6 +106,7 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     // the two stacks.
     void on_snapshot(const services::callstack::snapshot_record& snapshot) override
     {
+        auto const unwind_start  = std::chrono::steady_clock::now();
         auto const outside_reads = unwinder.live_stack_read_samples();
         unwinder.set_time(snapshot.timestamp_ns);
         auto const count = unwinder.unwind(
@@ -105,6 +115,8 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
                                                    .stack_addr   = snapshot.stack_addr,
                                                    .stack        = snapshot.stack },
             frame_buffer);
+        unwind_time += std::chrono::steady_clock::now() - unwind_start;
+        ++unwound;
         auto frames = std::vector<std::uint64_t>(frame_buffer.begin(),
                                                  frame_buffer.begin() +
                                                      static_cast<std::ptrdiff_t>(count));
@@ -137,7 +149,9 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
             return;
         }
 
+        auto const naming_start = std::chrono::steady_clock::now();
         symbolize(frames, timestamp_ns);
+        naming_time += std::chrono::steady_clock::now() - naming_start;
 
         auto const track_name = fmt::format("Thread {}", tid);
         for(auto const address : frames | std::views::reverse)
@@ -303,6 +317,9 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     // Each thread's last stack unwound at run time, for the comparison.
     std::unordered_map<std::uint32_t, runtime_stack> runtime_stacks;
     comparison                                       counts;
+    std::size_t                                      unwound = 0;
+    std::chrono::steady_clock::duration              unwind_time{};
+    std::chrono::steady_clock::duration              naming_time{};
     std::unordered_map<std::uint64_t, frame_strings> frame_cache;
     // Timestamp of each thread's previous sample, by tid.
     std::unordered_map<std::uint32_t, std::uint64_t> previous_timestamp;
