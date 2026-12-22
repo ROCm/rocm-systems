@@ -9,10 +9,9 @@
 // signal_handler() and everything it calls must use ONLY async-signal-safe
 // operations. The audited handler does exactly:
 //   * clocks::timeline::now_ns(): clock_gettime -- AS-safe (vDSO/syscall)
-//   * posix::backend::current_tid(): syscall(SYS_gettid) -- AS-safe
-//   * atomic loads on the published ring table + relaxed/acquire/release
+//   * plain reads of siginfo_t and ucontext_t                         -- AS-safe
+//   * atomic operations on the ring table + relaxed/acquire/release
 //     atomics on the per-thread ring                                  -- AS-safe
-//   * reads of ucontext_t gregs              -- plain memory reads
 //   * process_vm_readv() of the user stack into a PREALLOCATED ring slot
 //     (syscall, AS-safe; short-reads on EFAULT instead of faulting)   -- AS-safe
 //   * write()/eventfd write of a u64 (once per ring fill-up) -- AS-safe
@@ -21,10 +20,8 @@
 // NO libdw, NO stdio, and never throws. All such work is deferred to the worker
 // (drain_into) or to attach_tid (ring allocation).
 //
-// Per-thread slot lookup from the handler: a fixed-size, lock-free, open-
-// addressed table (tid -> ring*) is published by the worker (attach/detach,
-// off-handler) with atomic stores; the handler reads it with atomic loads on
-// every delivery (hash + ~1 probe).
+// The handler finds the thread's ring by the ticket that the thread's timer carries in
+// the signal (ring_table). The worker publishes and retires the rings, off-handler.
 //
 // Stack: SA_ONSTACK runs the handler on the thread's alternate signal stack if the
 // thread registered one. Otherwise it runs on the interrupted thread's own stack: a
@@ -32,7 +29,6 @@
 // alternate stacks itself: the application's own SA_ONSTACK handlers would run on them.
 
 #include "services/callstack/signal_capture.hpp"
-#include "backends/posix/backend.hpp"
 #include "common/clocks.hpp"
 #include "services/callstack/ring_table.hpp"
 
@@ -91,11 +87,12 @@ capture_signal() noexcept
 
 constexpr std::uint64_t k_ns_per_sec = 1'000'000'000ULL;
 
-// File-scope handler state. Constant-initialized (static storage), so the table
-// is usable before any constructor runs.
+// File-scope handler state.
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-ring_table       g_ring_table;
-std::atomic<int> g_wake_fd{ -1 };
+constinit ring_table g_ring_table;
+std::atomic<int>     g_wake_fd{ -1 };
+// Our own process id, for process_vm_readv(); getpid() is a system call.
+std::atomic<pid_t> g_own_pid{ 0 };
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 // NO THREAD_LOCALS ON THE SIGNAL PATH. This code is linked statically into
@@ -104,7 +101,7 @@ std::atomic<int> g_wake_fd{ -1 };
 // DTV growth after a later dlopen) and self-deadlock if the signal interrupted
 // malloc. An initial-exec one marks the whole host library STATIC_TLS, and
 // dlopen fails once the host's TLS block exceeds glibc's static-TLS spare.
-// Per-thread state is reached through g_ring_table instead, by the tid from gettid().
+// Per-thread state is reached through g_ring_table instead, by the signal's ticket.
 // The ring is looked up on every delivery, never cached: a thread can outlive the
 // signal_capture that sampled it, and a cached ring* would dangle.
 
@@ -153,9 +150,9 @@ private:
 // Fills one ring slot from the interrupted context. Runs inside signal_handler
 // with the ring's table slot entered; see the audit at the top of this file.
 void
-capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
+capture_sample(snapshot_ring& ring, const void* ucontext) noexcept
 {
-    snapshot* slot = ring->acquire();
+    snapshot* slot = ring.acquire();
     if(slot == nullptr)
     {
         // Ring full -- acquire() already bumped the lost counter.
@@ -163,7 +160,6 @@ capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
     }
 
     slot->ts_ns = clocks::timeline::now_ns();
-    slot->tid   = tid;
 
     const auto* uc = static_cast<const ucontext_t*>(ucontext);
     pack_regs(uc, slot->regs);
@@ -184,15 +180,16 @@ capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
     // NOLINTNEXTLINE(performance-no-int-to-ptr): rsp is a sampled VA by nature
     remote.iov_base   = reinterpret_cast<void*>(rsp);
     remote.iov_len    = k_stack_snapshot_bytes;
-    const ssize_t got = ::process_vm_readv(slot->tid, &local, 1, &remote, 1, 0);
+    const ssize_t got = ::process_vm_readv(g_own_pid.load(std::memory_order_relaxed),
+                                           &local, 1, &remote, 1, 0);
     slot->stack_size  = (got > 0) ? static_cast<std::uint32_t>(got) : 0;
 
-    const std::size_t depth = ring->commit();
+    const std::size_t depth = ring.commit();
 
     // Wake the worker only as the ring crosses its wake depth; below that the
     // worker's poll timeout collects the samples. eventfd write of 1 is
     // async-signal-safe.
-    if(depth != ring->wake_depth())
+    if(depth != ring.wake_depth())
     {
         return;
     }
@@ -210,21 +207,26 @@ capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
 // SA_SIGINFO | SA_RESTART | SA_ONSTACK. See the async-signal-safety audit at
 // the top of this file. NOLINT: this function is the documented AS-safe path.
 void
-signal_handler(int /*signo*/, siginfo_t* /*info*/, void* ucontext) noexcept
+signal_handler(int /*signo*/, siginfo_t* info, void* ucontext) noexcept
 {
     const errno_guard preserve_errno;
-    const auto        tid = backends::posix::backend::current_tid();
 
-    // Not (yet) attached, or detached: nothing to publish into, drop. While the
-    // slot is entered the worker will not free the ring or close the wake fd.
-    std::size_t    slot_idx = 0;
-    snapshot_ring* ring     = g_ring_table.enter(tid, slot_idx);
+    // Only a timer carries a ticket; kill() and sigqueue() do not. info is null only if
+    // the application replaced this handler and calls it by hand.
+    if(info == nullptr || info->si_code != SI_TIMER)
+    {
+        return;
+    }
+    // No ring: the thread is already detached, or the timer is not ours. While the slot
+    // is entered the worker will not free the ring or close the wake fd.
+    const auto     ticket = ring_table::from_signal_value(info->si_value.sival_ptr);
+    snapshot_ring* ring   = g_ring_table.enter(ticket);
     if(ring == nullptr)
     {
         return;
     }
-    capture_sample(ring, tid, ucontext);
-    g_ring_table.leave(slot_idx);
+    capture_sample(*ring, ucontext);
+    g_ring_table.leave(ticket);
 }
 
 // Disposition the host had for the capture signal before we claimed it; restored
@@ -364,6 +366,7 @@ signal_capture::signal_capture(std::uint32_t freq_hz)
                 : "signal_capture: sigaction");
     }
 
+    g_own_pid.store(::getpid(), std::memory_order_relaxed);
     g_wake_fd.store(m_wake_fd, std::memory_order_release);
 }
 
@@ -421,21 +424,23 @@ signal_capture::attach_tid(pid_t tid)
         // arming the timer so the first tick already has a ring to fill.
         st.ring =
             std::make_unique<snapshot_ring>(k_ring_capacity, k_stack_snapshot_bytes);
-        snapshot_ring* ring_raw = st.ring.get();
-        if(!g_ring_table.publish(tid, ring_raw))
+        const auto ticket = g_ring_table.publish(*st.ring);
+        if(!ticket.has_value())
         {
-            throw std::runtime_error("signal_capture: tid table full");
+            throw std::runtime_error("signal_capture: ring table full");
         }
+        st.ticket = *ticket;
 
         sigevent sev{};
-        sev.sigev_notify   = SIGEV_THREAD_ID;
-        sev.sigev_signo    = capture_signal();
-        sev._sigev_un._tid = tid;  // deliver to this specific kernel tid
+        sev.sigev_notify          = SIGEV_THREAD_ID;
+        sev.sigev_signo           = capture_signal();
+        sev._sigev_un._tid        = tid;  // deliver to this specific kernel tid
+        sev.sigev_value.sival_ptr = ring_table::to_signal_value(st.ticket);
 
         if(::timer_create(CLOCK_MONOTONIC, &sev, &st.timer) != 0)
         {
             const int err = errno;
-            (void) g_ring_table.retire(tid);
+            retire_ring(st.ticket, std::move(st.ring));
             // The thread ended before its timer was armed -- silent. The kernel rejects
             // a SIGEV_THREAD_ID target that vanished with EINVAL; an EINVAL for a live
             // thread (bad signal) still throws.
@@ -468,18 +473,19 @@ signal_capture::detach_tid(pid_t tid) noexcept
         return;
     }
     (void) ::timer_delete(it->second.timer);
-    retire_ring(tid, std::move(it->second.ring));
+    retire_ring(it->second.ticket, std::move(it->second.ring));
     m_timers.erase(it);
     reclaim_retired();
 }
 
 void
-signal_capture::retire_ring(pid_t tid, std::unique_ptr<snapshot_ring> ring) noexcept
+signal_capture::retire_ring(ring_table::ticket             ticket,
+                            std::unique_ptr<snapshot_ring> ring) noexcept
 {
-    const std::size_t slot = g_ring_table.retire(tid);
+    g_ring_table.retire(ticket);
     try
     {
-        m_retired.emplace_back(std::move(ring), slot);
+        m_retired.emplace_back(std::move(ring), ticket);
     }
     // NOLINTNEXTLINE(bugprone-empty-catch): out of memory only; leaking beats a
     // use-after-free
@@ -493,7 +499,7 @@ void
 signal_capture::reclaim_retired() noexcept
 {
     std::erase_if(m_retired, [](const retired_ring& retired) {
-        return retired.slot == ring_table::k_npos || g_ring_table.idle(retired.slot);
+        return g_ring_table.try_release(retired.ticket);
     });
 }
 
@@ -556,14 +562,14 @@ signal_capture::drain_into(internal::streaming_pipeline& pipeline,
             if(n_frames > 0)
             {
                 pipeline.on_sample(
-                    snap->tid, snap->ts_ns,
+                    tid, snap->ts_ns,
                     std::span<const std::uint64_t>{ m_frame_buf.data(), n_frames });
             }
             else
             {
                 // Unwind produced nothing (e.g. truncated / short stack copy): fall back
                 // to the single leaf IP so the sample is not lost.
-                pipeline.on_sample(snap->tid, snap->ts_ns,
+                pipeline.on_sample(tid, snap->ts_ns,
                                    std::span<const std::uint64_t>{ &leaf, 1 });
             }
             ring.consume();
@@ -607,7 +613,7 @@ signal_capture::close_all() noexcept
     for(auto& [tid, st] : m_timers)
     {
         (void) ::timer_delete(st.timer);
-        retire_ring(tid, std::move(st.ring));
+        retire_ring(st.ticket, std::move(st.ring));
     }
     m_timers.clear();
 

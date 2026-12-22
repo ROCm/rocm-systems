@@ -5,25 +5,22 @@
 
 /**
  * @file ring_table.hpp
- * @brief Lock-free tid -> snapshot_ring* table shared between the sampler worker
+ * @brief Lock-free table of snapshot rings shared between the sampler worker
  *        (single writer) and the signal handlers (many async-signal readers).
  *
- * Open-addressed with linear probing, bounded to k_max_probe slots from a tid's
- * home slot: an entry is never placed farther away, so a handler lookup costs at
- * most k_max_probe atomic loads no matter how much tid churn the table has seen.
- * Detached entries leave a tombstone that is turned back into an empty slot as
- * soon as the probe chain behind it ends, so chains do not grow with churn.
- *
- * Every reader-visible transition goes from one valid state to another, so the
- * handler needs no lock.
+ * The worker gives every sampled thread one slot. The thread's timer carries the
+ * ticket of that slot in its signal, so the handler indexes the table directly. A
+ * ticket names one use of a slot: retiring the slot starts a new generation, and a
+ * signal that a deleted timer left pending no longer matches.
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
-
-#include <sys/types.h>
+#include <optional>
 
 #include <cpu_snap/sampling/triggers/signal/snapshot.hpp>
 
@@ -35,199 +32,134 @@ class ring_table
 public:
     using snapshot_ring = ::cpu_snap::sampling::triggers::signal::snapshot_ring;
 
-    /** Number of slots; a power of two. */
+    /** Number of slots, and so of threads sampled at the same time. */
     static constexpr std::size_t k_slots = 1024;
-    /** Maximum distance of an entry from its home slot, and so the lookup bound. */
-    static constexpr std::size_t k_max_probe = 64;
-    /** Returned by retire() when the tid was not present. */
-    static constexpr std::size_t k_npos = ~std::size_t{ 0 };
 
-    /** @brief First slot probed for @p tid (Fibonacci hashing spreads sequential tids).
-     */
-    [[nodiscard]] static constexpr std::size_t home_slot(pid_t tid) noexcept
+    /** One use of one slot. Travels in sigevent::sigev_value. */
+    struct ticket
     {
-        constexpr std::uint32_t k_hash_mult = 0x9E3779B1U;
-        const std::uint32_t     mixed = static_cast<std::uint32_t>(tid) * k_hash_mult;
-        return static_cast<std::size_t>(mixed) & (k_slots - 1);
+        std::uint32_t slot       = 0;
+        std::uint32_t generation = 0;
+    };
+
+    [[nodiscard]] static void* to_signal_value(ticket used) noexcept
+    {
+        return std::bit_cast<void*>(used);
+    }
+
+    /** ASYNC-SIGNAL-SAFE. */
+    [[nodiscard]] static ticket from_signal_value(void* value) noexcept
+    {
+        return std::bit_cast<ticket>(value);
     }
 
     /**
-     * @brief Insert or update the mapping for @p tid. Worker only.
-     * @return False when no free slot exists within k_max_probe of the home slot;
-     *         the table is unchanged.
+     * @brief Reserve a slot for @p ring. Worker only.
+     * @return The slot's ticket, or nullopt when every slot is reserved.
      */
-    [[nodiscard]] bool publish(pid_t tid, snapshot_ring* ring) noexcept
+    [[nodiscard]] std::optional<ticket> publish(snapshot_ring& ring) noexcept
     {
-        std::size_t idx        = home_slot(tid);
-        std::size_t first_free = k_npos;
-        for(std::size_t probe = 0; probe < k_max_probe; ++probe, idx = next(idx))
+        const auto free_slot = std::ranges::find(m_slots, false, &slot::is_reserved);
+        if(free_slot == m_slots.end())
         {
-            slot&       s   = m_slots[idx];
-            const pid_t cur = s.tid.load(std::memory_order_acquire);
-            if(cur == tid)
-            {
-                s.ring.store(ring, std::memory_order_release);
-                return true;
-            }
-            if(cur == k_tid_tombstone && first_free == k_npos)
-            {
-                first_free = idx;
-            }
-            else if(cur == k_tid_empty)
-            {
-                if(first_free == k_npos)
-                {
-                    first_free = idx;
-                }
-                break;
-            }
+            return std::nullopt;
         }
-        if(first_free == k_npos)
+        free_slot->is_reserved = true;
+        free_slot->ring.store(&ring, std::memory_order_release);
+        return ticket{ .slot = static_cast<std::uint32_t>(free_slot - m_slots.begin()),
+                       .generation =
+                           free_slot->generation.load(std::memory_order_relaxed) };
+    }
+
+    /**
+     * @brief Make @p used invalid. Worker only.
+     *
+     * A handler may still be inside the slot: it stays reserved, and its ring must
+     * stay alive, until try_release() returns true.
+     */
+    void retire(ticket used) noexcept
+    {
+        slot& entry = m_slots[used.slot];
+        entry.ring.store(nullptr, std::memory_order_seq_cst);
+        entry.generation.fetch_add(1, std::memory_order_seq_cst);
+    }
+
+    /**
+     * @brief Free the slot of a retired ticket if no handler is inside. Worker only.
+     * @return True when the slot is free again and its ring may be destroyed.
+     */
+    [[nodiscard]] bool try_release(ticket retired) noexcept
+    {
+        slot& entry = m_slots[retired.slot];
+        if(entry.busy.load(std::memory_order_seq_cst) != 0)
         {
             return false;
         }
-        slot& s = m_slots[first_free];
-        s.ring.store(ring, std::memory_order_release);
-        s.tid.store(tid, std::memory_order_release);
+        entry.is_reserved = false;
         return true;
     }
 
     /**
-     * @brief Remove the mapping for @p tid. Worker only.
-     * @return The slot index the entry occupied, or k_npos if @p tid was absent.
+     * @brief Handler-side entry into a slot. ASYNC-SIGNAL-SAFE.
+     *
+     * Marks the slot busy before it checks the generation: a worker that retires the
+     * slot and then finds it not busy knows that no handler can still get the ring.
+     * Every successful enter() must be paired with leave().
+     *
+     * @param carried Ticket from the signal; any value is safe.
+     * @return The ring, or nullptr (and the slot is not busy) for a ticket that is out of
+     *         range or retired.
      */
-    std::size_t retire(pid_t tid) noexcept
+    [[nodiscard]] snapshot_ring* enter(ticket carried) noexcept
     {
-        std::size_t idx = home_slot(tid);
-        for(std::size_t probe = 0; probe < k_max_probe; ++probe, idx = next(idx))
+        if(carried.slot >= k_slots)
         {
-            slot&       s   = m_slots[idx];
-            const pid_t cur = s.tid.load(std::memory_order_acquire);
-            if(cur == tid)
+            return nullptr;
+        }
+        slot& entry = m_slots[carried.slot];
+        entry.busy.fetch_add(1, std::memory_order_seq_cst);
+        if(entry.generation.load(std::memory_order_seq_cst) == carried.generation)
+        {
+            if(auto* ring = entry.ring.load(std::memory_order_acquire); ring != nullptr)
             {
-                s.ring.store(nullptr, std::memory_order_seq_cst);
-                s.tid.store(k_tid_tombstone, std::memory_order_seq_cst);
-                reclaim_tombstones(idx);
-                return idx;
-            }
-            if(cur == k_tid_empty)
-            {
-                break;
+                return ring;
             }
         }
-        return k_npos;
-    }
-
-    /**
-     * @brief Handler-side entry into the slot of @p tid. ASYNC-SIGNAL-SAFE.
-     *
-     * Marks the slot busy before re-validating it, so a worker that retires the
-     * entry and then sees the slot idle() knows no handler can still hold the
-     * ring. Every successful enter() must be paired with leave().
-     *
-     * @param[out] slot_idx Slot to pass to leave(); meaningful only on success.
-     * @return The ring for @p tid, or nullptr (and the slot is not busy).
-     */
-    [[nodiscard]] snapshot_ring* enter(pid_t tid, std::size_t& slot_idx) noexcept
-    {
-        std::size_t idx = home_slot(tid);
-        for(std::size_t probe = 0; probe < k_max_probe; ++probe, idx = next(idx))
-        {
-            slot&       s   = m_slots[idx];
-            const pid_t cur = s.tid.load(std::memory_order_acquire);
-            if(cur == k_tid_empty)
-            {
-                return nullptr;
-            }
-            if(cur != tid)
-            {
-                continue;
-            }
-            s.busy.fetch_add(1, std::memory_order_seq_cst);
-            snapshot_ring* ring = nullptr;
-            if(s.tid.load(std::memory_order_seq_cst) == tid)
-            {
-                ring = s.ring.load(std::memory_order_acquire);
-            }
-            if(ring == nullptr)
-            {
-                s.busy.fetch_sub(1, std::memory_order_release);
-                return nullptr;
-            }
-            slot_idx = idx;
-            return ring;
-        }
+        entry.busy.fetch_sub(1, std::memory_order_release);
         return nullptr;
     }
 
     /** @brief Leave a slot entered with enter(). ASYNC-SIGNAL-SAFE. */
-    void leave(std::size_t slot_idx) noexcept
+    void leave(ticket entered) noexcept
     {
-        m_slots[slot_idx].busy.fetch_sub(1, std::memory_order_release);
+        m_slots[entered.slot].busy.fetch_sub(1, std::memory_order_release);
     }
 
-    /**
-     * @brief Whether no handler is currently inside @p slot_idx. Worker only.
-     *
-     * Once a retired entry's slot is idle, no handler holds its ring and the ring
-     * may be freed: handlers that enter afterwards no longer find the entry.
-     */
-    [[nodiscard]] bool idle(std::size_t slot_idx) const noexcept
-    {
-        return m_slots[slot_idx].busy.load(std::memory_order_seq_cst) == 0;
-    }
-
-    /** @brief Drop every entry. Only valid when no handler can run (after fork). */
+    /** @brief Free every slot. Only valid when no handler can run (after fork). */
     void clear() noexcept
     {
-        for(slot& s : m_slots)
+        for(slot& entry : m_slots)
         {
-            s.ring.store(nullptr, std::memory_order_relaxed);
-            s.tid.store(k_tid_empty, std::memory_order_relaxed);
-            s.busy.store(0, std::memory_order_relaxed);
+            entry.ring.store(nullptr, std::memory_order_relaxed);
+            entry.generation.fetch_add(1, std::memory_order_relaxed);
+            entry.busy.store(0, std::memory_order_relaxed);
+            entry.is_reserved = false;
         }
     }
 
 private:
-    static constexpr pid_t k_tid_empty     = 0;
-    static constexpr pid_t k_tid_tombstone = -1;
+    static_assert(sizeof(ticket) == sizeof(void*));
 
     struct slot
     {
-        std::atomic<pid_t>          tid{ k_tid_empty };
         std::atomic<snapshot_ring*> ring{ nullptr };
-        std::atomic<std::uint32_t>  busy{ 0 };
+        // Starts at 1: the value 0, the default of a timer that is not ours, is no
+        // ticket.
+        std::atomic<std::uint32_t> generation{ 1 };
+        std::atomic<std::uint32_t> busy{ 0 };
+        // Worker only.
+        bool is_reserved = false;
     };
-
-    [[nodiscard]] static constexpr std::size_t next(std::size_t idx) noexcept
-    {
-        return (idx + 1) & (k_slots - 1);
-    }
-
-    [[nodiscard]] static constexpr std::size_t prev(std::size_t idx) noexcept
-    {
-        return (idx + k_slots - 1) & (k_slots - 1);
-    }
-
-    // A tombstone only has to keep later entries of a probe chain reachable. When
-    // the slot after it is empty nothing lies behind it, so it, and every
-    // tombstone directly in front of it, can become empty again.
-    void reclaim_tombstones(std::size_t idx) noexcept
-    {
-        if(m_slots[next(idx)].tid.load(std::memory_order_acquire) != k_tid_empty)
-        {
-            return;
-        }
-        for(std::size_t steps = 0; steps < k_slots; ++steps, idx = prev(idx))
-        {
-            slot& s = m_slots[idx];
-            if(s.tid.load(std::memory_order_acquire) != k_tid_tombstone)
-            {
-                return;
-            }
-            s.tid.store(k_tid_empty, std::memory_order_release);
-        }
-    }
 
     std::array<slot, k_slots> m_slots;
 };

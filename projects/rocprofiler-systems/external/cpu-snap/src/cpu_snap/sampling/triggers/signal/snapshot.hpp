@@ -29,8 +29,6 @@
 #include <memory>
 #include <vector>
 
-#include <sys/types.h>  // NOLINT(misc-include-cleaner): pid_t (include-cleaner mis-attributes)
-
 #include "cpu_snap/sampling/unwind/perf_regs.hpp"
 
 namespace cpu_snap::sampling::triggers::signal
@@ -56,8 +54,6 @@ struct snapshot
     std::uint64_t stack_base_addr = 0;
     /** Number of valid bytes in @ref stack. */
     std::uint32_t stack_size = 0;
-    /** Linux tid of the sampled thread. */
-    pid_t tid = -1;  // NOLINT(misc-include-cleaner): pid_t via <sys/types.h>
     /** Saved GPRs packed in PERF_REG_X86_* slot order (RIP at slot 8, RSP at slot 7). */
     std::array<std::uint64_t, unwind::k_perf_dwarf_n_regs_x86_64> regs{};
     /**

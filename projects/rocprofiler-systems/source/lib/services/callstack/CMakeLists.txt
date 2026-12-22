@@ -36,7 +36,6 @@ target_link_libraries(
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threads-service>
     PRIVATE
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
-        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-posix-backend>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
         rt

@@ -32,7 +32,8 @@
  * x86_64.
  */
 
-#include <cstddef>
+#include "services/callstack/ring_table.hpp"
+
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -42,7 +43,6 @@
 #include <time.h>
 
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
-#include <cpu_snap/sampling/triggers/signal/snapshot.hpp>
 #include <cpu_snap/sampling/unwind/dwarf_unwinder.hpp>
 
 namespace rocprofsys::services::callstack
@@ -95,7 +95,7 @@ public:
      * @param tid Linux thread id to attach.
      * @throws std::system_error on timer_create failure other than the thread
      *         having already exited (silent no-op).
-     * @throws std::runtime_error when the handler-readable tid table has no room
+     * @throws std::runtime_error when the ring table has no free slot
      *         for @p tid. Nothing is armed or tracked in either case.
      */
     void attach_tid(pid_t tid);
@@ -180,9 +180,10 @@ private:
     /** Per-attached-tid state (handler reads the ring*). */
     struct thread_state
     {
-        timer_t                                                                timer{};
-        std::unique_ptr<::cpu_snap::sampling::triggers::signal::snapshot_ring> ring;
-        std::uint64_t forwarded_lost = 0;
+        timer_t                                    timer{};
+        std::unique_ptr<ring_table::snapshot_ring> ring;
+        ring_table::ticket                         ticket;
+        std::uint64_t                              forwarded_lost = 0;
     };
 
     std::uint32_t                           m_freq_hz;
@@ -197,16 +198,15 @@ private:
     /** A detached thread's ring, kept until no handler can still be writing to it. */
     struct retired_ring
     {
-        std::unique_ptr<::cpu_snap::sampling::triggers::signal::snapshot_ring> ring;
-        std::size_t                                                            slot;
+        std::unique_ptr<ring_table::snapshot_ring> ring;
+        ring_table::ticket                         ticket;
     };
 
-    /** Unpublish @p tid's ring from the handler table and park it for reclaiming. */
-    void retire_ring(
-        pid_t tid, std::unique_ptr<::cpu_snap::sampling::triggers::signal::snapshot_ring>
-                       ring) noexcept;
+    /** Make @p ticket invalid for the handler and park its ring for reclaiming. */
+    void retire_ring(ring_table::ticket                         ticket,
+                     std::unique_ptr<ring_table::snapshot_ring> ring) noexcept;
 
-    /** Free every retired ring whose table slot no handler is inside any more. */
+    /** Free every retired ring that no handler is inside any more. */
     void reclaim_retired() noexcept;
 
     std::vector<retired_ring> m_retired;
