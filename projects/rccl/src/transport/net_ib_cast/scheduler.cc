@@ -244,12 +244,68 @@ void IbCastUpdateSchedParmsTry(struct ncclIbNetCommBase* base, int nreqs, int si
     }
   }
 }
+// Weights of a fused comm. A QP's RTT relative to the best sample ever seen is too
+// noisy to compare NICs: two idle NICs can end up with very different weights. Use
+// the completion time per byte of each NIC instead, which is the inverse of its
+// bandwidth share whatever the current split is, and keep the split equal unless one
+// NIC is clearly slower. Returns false until every NIC has been measured.
+static bool IbCastQpSchedFusedWeights(struct ncclIbNetCommBase* base) {
+  double nsPerByte[NCCL_IB_MAX_DEVS_PER_NIC] = {0}, rate[NCCL_IB_MAX_DEVS_PER_NIC] = {0};
+  int samples[NCCL_IB_MAX_DEVS_PER_NIC] = {0}, qps[NCCL_IB_MAX_DEVS_PER_NIC] = {0};
+
+  for (int qp = 0; qp < base->nqps; qp++) {
+    int dev = base->activeQps[qp]->devIndex;
+    qps[dev]++;
+    if (base->qpTxStats[qp].avgBytes > 0.0) {
+      nsPerByte[dev] += base->qpTxStats[qp].avgNs / base->qpTxStats[qp].avgBytes;
+      samples[dev]++;
+    }
+  }
+
+  int ndevs = 0;
+  double fastest = DBL_MAX, slowest = 0.0, rateSum = 0.0;
+  for (int dev = 0; dev < NCCL_IB_MAX_DEVS_PER_NIC; dev++) {
+    if (qps[dev] == 0) continue;
+    if (samples[dev] == 0) return false;
+    nsPerByte[dev] /= samples[dev];
+    fastest = std::min(fastest, nsPerByte[dev]);
+    slowest = std::max(slowest, nsPerByte[dev]);
+    ndevs++;
+  }
+  // Two thresholds: balancing the load narrows the gap, which must not undo the split at once.
+  base->fusedSkewed = slowest > fastest * (base->fusedSkewed ? QP_SCHED_FUSED_EXIT : QP_SCHED_FUSED_ENTER);
+
+  for (int dev = 0; dev < NCCL_IB_MAX_DEVS_PER_NIC; dev++) {
+    if (qps[dev] == 0) continue;
+    rate[dev] = base->fusedSkewed ? 1.0 / nsPerByte[dev] : 1.0;
+    rateSum += rate[dev];
+  }
+  // A slow NIC keeps at least half of an equal share, so it keeps being measured.
+  const double floorShare = 0.5 / ndevs;
+  double total = 0.0;
+  for (int dev = 0; dev < NCCL_IB_MAX_DEVS_PER_NIC; dev++) {
+    if (qps[dev] == 0) continue;
+    rate[dev] = std::max(rate[dev] / rateSum, floorShare);
+    total += rate[dev];
+  }
+  for (int qp = 0; qp < base->nqps; qp++) {
+    int dev = base->activeQps[qp]->devIndex;
+    base->qpTxSched[qp].weight = rate[dev] / total / qps[dev];
+  }
+  return true;
+}
+
 void IbCastQpSchedUpdateTx(struct ncclIbNetCommBase* base) {
   int qp;
   uint64_t minRttSample;
   double minRtt = DBL_MAX, rttSum = 0.0;
   struct ncclIbQpTxSchedScratchpad s;
   struct ncclIbRrTokens* tokens;
+
+  if (base->nDataQps > 1) {
+    if (!IbCastQpSchedFusedWeights(base)) return;
+    goto setTokens;
+  }
 
   for (qp = 0; qp < base->nqps; qp++) {
     if (base->qpTxStats[qp].rtt < minRtt) {
@@ -271,6 +327,7 @@ void IbCastQpSchedUpdateTx(struct ncclIbNetCommBase* base) {
   } else {
     for (qp = 0; qp < base->nqps; qp++) base->qpTxSched[qp].weight = s.rtt[qp] / rttSum;
   }
+setTokens:
   if (base->schedParms.logEnable) {
     if (!base->qpTxSchedInit) {
       for (qp = 0; qp < base->nqps; qp++) base->qpTxSched[qp].minWeight = DBL_MAX;
@@ -345,7 +402,15 @@ void IbCastQpSchedUpdateTxStats(struct ncclIbRemapWrId* remap, struct ncclIbNetC
   sampleTxTime =
     (((double)remap->tx.bytes) * ((double)BITS_PER_BYTE)) / (((double)IbCastDevs[ibDevIndex].speed) * ((double)MEG));
   sampleTxTimeNs = (uint64_t)(sampleTxTime * ((double)NSEC_PER_SEC));
-  rtt = sampleNs - sampleTxTimeNs;
+  // A sample can beat the line-rate estimate; do not let the difference wrap.
+  rtt = (sampleNs > sampleTxTimeNs) ? sampleNs - sampleTxTimeNs : 1;
+  // Fused comms weigh NICs by time per byte. Small sends are latency bound, so skip them.
+  if (base->nDataQps > 1 && remap->tx.bytes >= remap->parms.splitDataMin / 4) {
+    // Average time and size separately: a mean of per-send ratios is dominated by the small sends.
+    const double a = (qpTxStats->avgBytes == 0.0) ? 1.0 : QP_SCHED_FUSED_EWMA;
+    qpTxStats->avgNs += a * ((double)sampleNs - qpTxStats->avgNs);
+    qpTxStats->avgBytes += a * ((double)remap->tx.bytes - qpTxStats->avgBytes);
+  }
   qpTxStats->totRtt += rtt;
   qpTxStats->numMeasurements++;
   if ((qpTxStats->minRttSample == 0) || (rtt < qpTxStats->minRttSample)) qpTxStats->minRttSample = rtt;
@@ -375,7 +440,9 @@ int IbCastQpSchedGetEffectiveTxNqps(struct ncclIbRequest* req, int* startQpIndex
 
   if (req->base->nqps == 1) goto exit;
 
-  if (!parms->splitData) goto oneQp;
+  // A fused comm stripes large messages across its NICs even without split data:
+  // one QP per message would leave the NIC bandwidth unbalanced.
+  if (!parms->splitData && req->base->nDataQps == 1) goto oneQp;
 
   dataPerQp = (req->send.size * req->nreqs) / req->base->nqps;
   if (dataPerQp >= parms->splitDataMin) {

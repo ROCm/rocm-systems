@@ -329,8 +329,9 @@ ncclResult_t IbCastMultiSend(struct ncclIbSendComm* comm, int slot, int nqps, in
       if ((nqps > 1) && reqs[r]->desc.parms.enable && comm->base.qpTxSchedInit) {
         int weightedSendSize = (int)(((double)reqs[r]->send.size) * comm->base.qpTxSched[qpIndex].weight);
         chunkSize = (weightedSendSize / align) * align;
-        if (i == (nqps - 1)) length = std::max((int)(reqs[r]->send.size - sendOffsets[r]), chunkSize);
-        else length = chunkSize;
+        // The last QP takes what is left; no QP may run past the end of the message.
+        length = (int)(reqs[r]->send.size - sendOffsets[r]);
+        if (i != (nqps - 1)) length = std::min(length, chunkSize);
       } else if (!reqs[r]->desc.parms.enable && reqs[r]->send.size < splitDataThreshold) {
         // Use the active QP only for send below the threshold.
         chunkSize = (i == 0) ? reqs[r]->send.size : 0;

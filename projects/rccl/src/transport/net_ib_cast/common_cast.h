@@ -347,6 +347,8 @@ struct ncclIbQpTxStats {
   uint64_t totRtt;
   uint64_t numMeasurements;
   double rtt;
+  double avgNs;     // fused comms only: smoothed completion time of a send
+  double avgBytes;  // fused comms only: smoothed size of a send
 };
 
   // Scratchpad for computing scheduler weights
@@ -624,6 +626,7 @@ struct alignas(32) ncclIbNetCommBase {
   struct ncclIbQpTxSched qpTxSched[NCCL_IB_MAX_QPS];
   struct ncclIbRrQpTxSched rrQpTxSched;
   bool qpTxSchedInit;
+  bool fusedSkewed; // fused comms only: the split is currently unequal
   uint64_t nextQpTxSchedUpdateNs;
   uint64_t nextSchedLogNs;
   int remapHead;
@@ -975,6 +978,11 @@ ncclResult_t IbCastSetNetAttr(void* ctx, ncclNetAttr_t* netAttr);
 #define QP_SCHED_UPDATE_DEF (NSEC_PER_USEC * 50)
 #define QP_SCHED_WEIGHT_DEF QP_SCHED_WEIGHT_NONE
 #define QP_SCHED_SPLIT_DATA_MIN_DEF (64 * 1024)
+// Fused comms: smoothing factor of the send time and size. The split turns unequal when
+// the slowest to fastest NIC time per byte exceeds ENTER, and equal again below EXIT.
+#define QP_SCHED_FUSED_EWMA 0.01
+#define QP_SCHED_FUSED_ENTER 1.5
+#define QP_SCHED_FUSED_EXIT 1.15
 #define QP_SCHED_LOG_DEF NSEC_PER_SEC
 
 // CAST – each variable is accessible as RCCL_IB_QP_SCHED_* or NCCL_IB_QP_SCHED_*
