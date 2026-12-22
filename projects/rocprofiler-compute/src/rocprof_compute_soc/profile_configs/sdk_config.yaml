@@ -237,11 +237,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 22
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL1C
-      event: 30
   - name: GL1C_STARVE
     description: ''
     properties: []
@@ -282,11 +277,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 84
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 41
   - name: GL2C_MISS
     description: Number of cache misses.  UC reads count as misses.
     properties: []
@@ -295,11 +285,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 85
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 42
   - name: GL2C_ATOMIC
     description: ''
     properties: []
@@ -308,11 +293,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 75
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 9
   - name: GL2C_BUSY
     description: ''
     properties: []
@@ -337,11 +317,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 130
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 165
   - name: GL2C_EA_WRREQ_DRAM
     description: ''
     properties: []
@@ -350,11 +325,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 131
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 166
   - name: GL2C_READ_128_REQ
     description: ''
     properties: []
@@ -387,20 +357,10 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 73
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 5
   - name: GL2C_REQ
     description: ''
     properties: []
     definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 3
     - architectures:
       - gfx1250
       block: GL2C
@@ -413,11 +373,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 74
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 6
   - name: GRBM_COUNT
     description: Tie High - Count Number of Clocks
     properties: []
@@ -427,8 +382,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       block: GRBM
       event: 0
@@ -487,8 +440,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       block: GRBM
       event: 2
@@ -757,8 +708,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       block: SQ
       event: 3
@@ -798,11 +747,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 161
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 44
   - name: SQ_INSTS_GDS
     description: Total number of GDS (global data sync) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on GDS (global data sync) instructions.
     properties: []
@@ -847,11 +791,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 162
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 45
   - name: SQ_INSTS_SALU
     description: Total Number of SALU (Scalar ALU) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on SALU instructions.
     properties: []
@@ -876,11 +815,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 67
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 46
   - name: SQ_INSTS_SMEM
     description: Total number of SMEM (Scalar Memory Read) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on SMEM instructions.
     properties: []
@@ -905,11 +839,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 68
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 47
   - name: SQ_INSTS_TEX_LOAD
     description: The number of buffer load, image load, sample, or atomic (with return) texture instructions issued. The value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on TEX_LOAD instructions.
     properties: []
@@ -918,11 +847,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 164
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 54
   - name: SQ_INSTS_TEX_STORE
     description: The number of buffer store, image store, or atomic (without return) texture instructions issued. The value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on TEX_STORE instructions.
     properties: []
@@ -931,11 +855,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 165
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 55
   - name: SQ_INSTS_VALU
     description: The number of VALU (Vector ALU) instructions issued. The value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on VALU instructions.
     properties: []
@@ -951,11 +870,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 128
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 50
   - name: SQ_INST_LEVEL_LDS
     description: Level count number of in-flight LDS instructions. This value represents the number of instructions each wave spends executing instructions accessing the local data store (data shared between SIMDs on the same CU). Set next counter to ACCUM_PREV and divide by INSTS_LDS for average latency. Includes FLAT instructions. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
@@ -1192,8 +1106,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       block: SQ
       event: 4
@@ -1201,11 +1113,6 @@ rocprofiler-sdk:
     description: The cycles spent executing waves in the CUs. This value is reported per-SE (aggregates of SIMD values) and is nondeterministic. Units are in quad-cycles (4 cycles). Useful for determining how much time is spent executing wave code vs overhead/waiting. Low cycle count relative to actual number of cycles processed by the CU can indicate that the CU is stalling or is overloaded.
     properties: []
     definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 24
     - architectures:
       - gfx90a
       block: SQ
@@ -1247,11 +1154,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 99
-    - architectures:
       - gfx1250
       block: SQ
       event: 330
@@ -1263,11 +1165,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 64
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 39
   - name: SQ_INSTS_BRANCH
     description: Total number of BRANCH instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). This value SHOULD NOT be used in combination with SQ_ACTIVE_INST_MISC to calculate latency. SQ_ACTIVE_INST_MISC includes both BRANCH and SENDMSG instructions while this is only BRANCH.
     properties: []
@@ -1324,11 +1221,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 175
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 183
   - name: SQ_INSTS_FLAT_STORE
     description: ''
     properties: []
@@ -1337,11 +1229,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 176
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 184
   - name: SQ_INSTS_INTERNAL
     description: ''
     properties: []
@@ -1350,29 +1237,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 72
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 57
-  - name: SQ_INSTS_LDS_DIRECT_LOAD
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 165
-  - name: SQ_INSTS_LDS_PARAM_LOAD
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 166
   - name: SQ_INSTS_SENDMSG
     description: Total number of Sendmsg (typically an interrupt to the CPU host) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on Sendmsg instructions.
     properties: []
@@ -1426,11 +1290,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 163
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 53
   - name: SQ_INSTS_VALU_DP
     description: ''
     properties: []
@@ -1439,11 +1298,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 139
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 176
   - name: SQ_INSTS_VALU_TRANS
     description: ''
     properties: []
@@ -1452,20 +1306,10 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 135
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 164
   - name: SQ_ITEMS
     description: Number of valid items per wave. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
     definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 8
     - architectures:
       - gfx908
       - gfx90a
@@ -1624,11 +1468,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 663
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 326
   - name: SQC_DCACHE_INFLIGHT_LEVEL
     description: Level count total outstanding transactions in data cache (per-SQ, nondeterministic)
     properties: []
@@ -1775,11 +1614,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 662
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 325
   - name: SQC_ICACHE_BUSY_CYCLES
     description: Clock cycles while cache is reporting that it is busy. (No-Masking, nondeterministic, unwindowed)
     properties: []
@@ -1808,11 +1642,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 642
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 302
   - name: SQC_ICACHE_INFLIGHT_LEVEL
     description: Level count total outstanding transactions in instruction cache (per-SQ, nondeterministic)
     properties: []
@@ -1886,29 +1715,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 641
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 301
-  - name: SQC_LDS_BANK_CONFLICT
-    description: Number of cycles LDS is stalled by bank conflicts. (emulated, C1)
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 288
-  - name: SQC_LDS_IDX_ACTIVE
-    description: Number of cycles LDS is used for indexed (non-direct,non-interpolation) operations. {per-simd, emulated, C1}
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 293
   - name: SQC_TC_DATA_READ_REQ
     description: Number of data read requests to the TC (No-Masking, nondeterministic)
     properties: []
@@ -2005,24 +1811,6 @@ rocprofiler-sdk:
       - gfx950
       block: TCP
       event: 1
-  - name: TCP_REQ_MISS
-    description: Total cache requests that missed
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: TCP
-      event: 17
-  - name: TCP_REQ
-    description: Total cache line accesses
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: TCP
-      event: 9
   - name: TCP_TCP_LATENCY
     description: Total TCP wave latency (from first clock of wave entering to first clock of wave leaving), divide by TA_TCP_STATE_READ to avg wave latency
     properties: []
@@ -2036,22 +1824,11 @@ rocprofiler-sdk:
       - gfx950
       block: TCP
       event: 64
-  - name: TCP_TCP_TA_REQ_STALL
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: TCP
-      event: 39
   - name: GRBM_GUI_ACTIVE_sum
     description: ''
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GRBM_GUI_ACTIVE,sum)
   - name: SQ_BUSY_CYCLES_sum
@@ -2059,25 +1836,13 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_BUSY_CYCLES,sum)
-  - name: SQ_BUSY_CYCLES_avr
-    description: SQ_BUSY_CYCLES averaged over SQ (shader engine) instances. The Shader Processor Group (SPG) perf specification exposes this counter per SE; avr matches reduce(SQ_BUSY_CYCLES,avr) for occupancy-style ratios.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQ_BUSY_CYCLES,avr)
   - name: SQ_INSTS_FLAT_sum
     description: ''
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_FLAT,sum)
   - name: SQ_INSTS_LDS_sum
@@ -2085,8 +1850,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_LDS,sum)
   - name: SQ_INSTS_SALU_sum
@@ -2094,8 +1857,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_SALU,sum)
   - name: SQ_INSTS_SMEM_sum
@@ -2103,8 +1864,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_SMEM,sum)
   - name: SQ_INSTS_TEX_LOAD_sum
@@ -2112,8 +1871,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_TEX_LOAD,sum)
   - name: SQ_INSTS_TEX_STORE_sum
@@ -2121,8 +1878,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_TEX_STORE,sum)
   - name: SQ_INSTS_VALU_sum
@@ -2130,8 +1885,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_VALU,sum)
   - name: SQ_WAVE_CYCLES_sum
@@ -2139,8 +1892,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_WAVE_CYCLES,sum)
   - name: GL1C_BUSY_sum
@@ -2225,8 +1976,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL1C_REQ,sum)
   - name: GL1C_STARVE_sum
@@ -2241,8 +1990,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_ATOMIC,sum)
   - name: GL2C_BUSY_sum
@@ -2264,8 +2011,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_EA_RDREQ_DRAM,sum)
   - name: GL2C_EA_WRREQ_DRAM_sum
@@ -2273,8 +2018,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_EA_WRREQ_DRAM,sum)
   - name: GL2C_READ_128_REQ_sum
@@ -2303,8 +2046,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_READ,sum)
   - name: GL2C_REQ_sum
@@ -2312,8 +2053,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_REQ,sum)
   - name: GL2C_WRITE_sum
@@ -2321,8 +2060,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_WRITE,sum)
   - name: SPI_CSN_WAVE_sum
@@ -2344,8 +2081,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_ALL,sum)
   - name: SQ_INSTS_FLAT_LOAD_sum
@@ -2353,8 +2088,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_FLAT_LOAD,sum)
   - name: SQ_INSTS_FLAT_STORE_sum
@@ -2362,8 +2095,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_FLAT_STORE,sum)
   - name: SQ_INSTS_INTERNAL_sum
@@ -2371,33 +2102,13 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_INTERNAL,sum)
-  - name: SQ_INSTS_LDS_DIRECT_LOAD_sum
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQ_INSTS_LDS_DIRECT_LOAD,sum)
-  - name: SQ_INSTS_LDS_PARAM_LOAD_sum
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQ_INSTS_LDS_PARAM_LOAD,sum)
   - name: SQ_INSTS_TEX_sum
     description: ''
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_TEX,sum)
   - name: SQ_INSTS_VALU_DP_sum
@@ -2405,8 +2116,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_VALU_DP,sum)
   - name: SQ_INSTS_VALU_TRANS_sum
@@ -2414,8 +2123,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INSTS_VALU_TRANS,sum)
   - name: SQ_ITEMS_sum
@@ -2423,8 +2130,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_ITEMS,sum)
   - name: SQC_DCACHE_BUSY_CYCLES_sum
@@ -2439,8 +2144,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQC_DCACHE_HITS,sum)
   - name: SQC_DCACHE_INPUT_VALID_READYB_sum
@@ -2462,8 +2165,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQC_DCACHE_REQ,sum)
   - name: SQC_ICACHE_BUSY_CYCLES_sum
@@ -2478,8 +2179,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQC_ICACHE_HITS,sum)
   - name: SQC_ICACHE_INPUT_VALID_READYB_sum
@@ -2501,26 +2200,8 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQC_ICACHE_REQ,sum)
-  - name: SQC_LDS_BANK_CONFLICT_sum
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_BANK_CONFLICT,sum)
-  - name: SQC_LDS_IDX_ACTIVE_sum
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_IDX_ACTIVE,sum)
   - name: SQC_TC_DATA_READ_REQ_sum
     description: ''
     properties: []
@@ -2535,37 +2216,11 @@ rocprofiler-sdk:
     - architectures:
       - gfx1250
       expression: reduce(SQC_TC_INST_REQ,sum)
-  - name: TCP_REQ_MISS_sum
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(TCP_REQ_MISS,sum)
-  - name: TCP_REQ_sum
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(TCP_REQ,sum)
-  - name: TCP_TCP_TA_REQ_STALL_sum
-    description: ''
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(TCP_TCP_TA_REQ_STALL,sum)
   - name: GL2C_HIT_sum
     description: Number of cache hits. Sum over GL2C instances.
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_HIT,sum)
   - name: GL2C_MISS_sum
@@ -2573,8 +2228,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(GL2C_MISS,sum)
   - name: SQ_WAVES_sum
@@ -2586,8 +2239,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_WAVES,sum)
   - name: TA_TA_BUSY_sum
@@ -8931,8 +8582,6 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
-      - gfx1200
-      - gfx1201
       expression: reduce(SQ_WAVES,sum)
   - name: WriteSize
     description: The total kilobytes written to the video memory. This is measured with all extra fetches and any cache or memory effects taken into account.
@@ -13299,11 +12948,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 359
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 256
   - name: SQ_INST_ISSUE_TDM_STALL
     description: Cycles where one or more wave wants to issue a tendor DMA instruction, but fails to win arbitration. {nondeterministic}
     properties: []
@@ -13952,11 +13596,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 682
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 370
   - name: UTCL1_HITS
     description: ''
     properties: []
@@ -19425,8 +19064,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INST_CYCLES_VALU,sum)
   - name: SQ_INST_CYCLES_VALU_TRANS32_sum
@@ -19462,8 +19099,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INST_CYCLES_VALU_WMMA,sum)
   - name: SQ_INST_ISSUE_TDM_STALL_sum
@@ -19982,8 +19617,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQC_SMEM_LOAD_DWORDS,sum)
   - name: UTCL1_HITS_sum
@@ -21351,108 +20984,6 @@ rocprofiler-sdk:
     - architectures:
       - gfx1250
       expression: reduce(UTCL1_UTCL2_REQS_OUTSTANDING,sum)
-  - name: GL2C_EA_RDREQ_DRAM_32B
-    description: 32-byte-granule GL2C/EA read requests destined for DRAM. HW PERF_SEL 0xa7.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 167
-  - name: GL2C_EA_WRREQ_DRAM_32B
-    description: 32-byte-granule GL2C/EA write requests destined for DRAM. HW PERF_SEL 0xa8.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 168
-  - name: SQ_WMMA_VALU_INSTS
-    description: Number of WMMA VALU instructions issued per vec32.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 233
-  - name: SQ_WMMA_VALU_INSTS_sum
-    description: Per-SE sum of SQ_WMMA_VALU_INSTS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQ_WMMA_VALU_INSTS,sum)
-  - name: GL2C_EA_RDREQ_DRAM_32B_sum
-    description: Sum of GL2C/EA DRAM-destined read requests in 32-byte units across counter instances. Infinity Cache may serve this traffic before VRAM.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(GL2C_EA_RDREQ_DRAM_32B,sum)
-  - name: GL2C_EA_WRREQ_DRAM_32B_sum
-    description: Sum of GL2C/EA DRAM-destined write requests in 32-byte units across counter instances. Infinity Cache may absorb this traffic before VRAM.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(GL2C_EA_WRREQ_DRAM_32B,sum)
-  - name: SQC_LDS_STORE_DWORDS
-    description: Number of dwords LDS accessed for only store instructions.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 366
-  - name: SQC_LDS_STORE_DWORDS_sum
-    description: Per-instance sum of SQC_LDS_STORE_DWORDS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_STORE_DWORDS,sum)
-  - name: SQC_LDS_LOAD_DWORDS
-    description: Number of dwords LDS accessed for only load instructions.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 367
-  - name: SQC_LDS_LOAD_DWORDS_sum
-    description: Per-instance sum of SQC_LDS_LOAD_DWORDS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_LOAD_DWORDS,sum)
-  - name: SQC_LDS_ATOMIC_DWORDS
-    description: Number of dwords LDS accessed for only atomics instructions (with and without return).
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 368
-  - name: SQC_LDS_ATOMIC_DWORDS_sum
-    description: Per-instance sum of SQC_LDS_ATOMIC_DWORDS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_ATOMIC_DWORDS,sum)
   fw-restriction-schema-version: 1
   firmware_restrictions:
   - affected_architectures:
