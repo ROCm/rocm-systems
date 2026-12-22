@@ -33,7 +33,8 @@
  * two or more ranks, e.g. 2 nodes x 2 ranks.
  *
  * Every case GTEST_SKIPs (rather than fails) when a prerequisite is absent so
- * the suite is safe on machines without GIN-capable hardware.
+ * the suite is safe on machines without GIN-capable hardware. If one rank
+ * lacks a prerequisite, every rank skips.
  ************************************************************************/
 
 #include <mpi.h>
@@ -105,13 +106,7 @@ std::string cuMemReason() {
 
 /* Single-node runs need intranet mode, else the topology pruner removes the
  * NET node and GIN has no path to bind. */
-std::string intranetReason() {
-  MPI_Comm nodeComm;
-  MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &nodeComm);
-  int nodeSize = 0, worldSize = 0;
-  MPI_Comm_size(nodeComm, &nodeSize);
-  MPI_Comm_size(MPI_COMM_WORLD, &worldSize);
-  MPI_Comm_free(&nodeComm);
+std::string intranetReason(int nodeSize, int worldSize) {
   if (nodeSize != worldSize) return "";  /* genuinely multi-node */
   const char* intra = std::getenv("RCCL_ENABLE_INTRANET");
   if (!intra || std::strcmp(intra, "1") != 0)
@@ -119,11 +114,13 @@ std::string intranetReason() {
   return "";
 }
 
-std::string ginProxyTestSkipReason() {
-  for (auto check : {ginEnvDisabledReason, ginTypeReason, cuMemReason, intranetReason}) {
+/* Local checks only: no MPI calls, so a rank that fails an early check
+ * cannot skip a collective the other ranks enter. */
+std::string ginProxyTestSkipReason(int nodeSize, int worldSize) {
+  for (auto check : {ginEnvDisabledReason, ginTypeReason, cuMemReason}) {
     if (auto reason = check(); !reason.empty()) return reason;
   }
-  return "";
+  return intranetReason(nodeSize, worldSize);
 }
 
 /* Node-local rank and rank count, used to bind each MPI rank to its own GPU. */
@@ -133,6 +130,15 @@ void localRankOf(MPI_Comm world, int* localRank, int* localSize) {
   MPI_Comm_rank(nodeComm, localRank);
   MPI_Comm_size(nodeComm, localSize);
   MPI_Comm_free(&nodeComm);
+}
+
+/* True on every rank if it is true on any rank. A local copy of
+ * MPIHelpers::anyRankTrue (test/common/MPIHelpers.hpp), which is not on this
+ * binary's include path. */
+bool anyRankTrue(bool localValue) {
+  int value = localValue ? 1 : 0;
+  MPI_Allreduce(MPI_IN_PLACE, &value, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  return value != 0;
 }
 
 }  // namespace
@@ -264,17 +270,24 @@ class IRGinBarrierMPITest : public ::testing::Test {
     MPI_Comm_rank(MPI_COMM_WORLD, &worldRank_);
     MPI_Comm_size(MPI_COMM_WORLD, &worldSize_);
 
-    if (auto reason = ginProxyTestSkipReason(); !reason.empty())
-      GTEST_SKIP() << reason;
-    if (worldSize_ < 2)
-      GTEST_SKIP() << "Requires at least 2 ranks (got " << worldSize_ << ")";
-
-    int nDev = 0;
-    ASSERT_EQ(hipGetDeviceCount(&nDev), hipSuccess);
+    /* The ranks must agree on skipping: a rank that skips alone waits in
+     * TearDown's MPI_Barrier while the others wait in ncclCommInitRank. The
+     * GPU count differs per node, and so can the environment. */
     int local = 0, localSize = 0;
     localRankOf(MPI_COMM_WORLD, &local, &localSize);
-    if (nDev < localSize)
-      GTEST_SKIP() << "Requires >=" << localSize << " GPUs on this node (got " << nDev << ")";
+    std::string reason = ginProxyTestSkipReason(localSize, worldSize_);
+    if (reason.empty() && worldSize_ < 2)
+      reason = "Requires at least 2 ranks (got " + std::to_string(worldSize_) + ")";
+    if (reason.empty()) {
+      int nDev = 0;
+      if (hipGetDeviceCount(&nDev) != hipSuccess)
+        reason = "hipGetDeviceCount failed";
+      else if (nDev < localSize)
+        reason = "Requires >=" + std::to_string(localSize) + " GPUs on this node (got " +
+                 std::to_string(nDev) + ")";
+    }
+    if (anyRankTrue(!reason.empty()))
+      GTEST_SKIP() << (reason.empty() ? std::string("Another rank skipped") : reason);
     ASSERT_EQ(hipSetDevice(local), hipSuccess);
 
     ncclUniqueId id{};
