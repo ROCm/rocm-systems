@@ -7,7 +7,7 @@
  * are only valid while that context is alive and must not be used after
  * ph_ctx_free() is called on it.
  *
- * This header is the reader API. The writer API is profiler-hub/cpp/writer.hpp.
+ * This header is the reader API. The writer API is profiler-hub/cpp/writer_old.hpp.
  * The trimmer API is profiler_hub_trim.h.
  */
 

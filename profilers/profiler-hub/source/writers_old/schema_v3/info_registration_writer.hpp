@@ -3,16 +3,16 @@
 
 #pragma once
 
-#include "writers/info_registration_writer.hpp"
-#include "writers/schema_v3/common_insert_operations.hpp"
-#include "writers/writer_context.hpp"
+#include "writers_old/info_registration_writer.hpp"
+#include "writers_old/schema_v3/common_insert_operations.hpp"
+#include "writers_old/writer_context.hpp"
 
 #include "data_storage/schema_v3/insert_statements.hpp"
 #include "data_storage/schema_version.hpp"
 
 #include "common/string_conversions.hpp"
 #include "debug.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 
 #include <memory>
 #include <optional>
@@ -56,7 +56,7 @@ public:
     , m_common_ops(std::move(common_ops))
     {}
 
-    void register_node_info_impl(const writer_types::node_info_t& node_info)
+    void register_node_info_impl(const writer_types_old::node_info_t& node_info)
     {
         auto& node_info_utility = m_ctx->registry->node_info();
         if(is_already_registered(node_info_utility, node_info)) return;
@@ -75,7 +75,7 @@ public:
         LOG_TRACE("Registered node info: {}", profiler_hub::to_string(node_info));
     }
 
-    void register_process_info_impl(const writer_types::process_info_t& process_info)
+    void register_process_info_impl(const writer_types_old::process_info_t& process_info)
     {
         auto& process_info_utility = m_ctx->registry->process_info();
         if(is_already_registered(process_info_utility, process_info)) return;
@@ -101,7 +101,7 @@ public:
         LOG_TRACE("Registered process info: {}", profiler_hub::to_string(process_info));
     }
 
-    void register_agent_info_impl(const writer_types::agent_info_t& agent_info)
+    void register_agent_info_impl(const writer_types_old::agent_info_t& agent_info)
     {
         auto& agent_info_utility = m_ctx->registry->agent_info();
         if(is_already_registered(agent_info_utility, agent_info)) return;
@@ -144,7 +144,7 @@ public:
         LOG_TRACE("Registered agent info: {}", profiler_hub::to_string(agent_info));
     }
 
-    void register_pmc_info_impl(const writer_types::pmc_info_t& pmc_info)
+    void register_pmc_info_impl(const writer_types_old::pmc_info_t& pmc_info)
     {
         auto& pmc_info_utility = m_ctx->registry->pmc_info();
         if(is_already_registered(pmc_info_utility, pmc_info)) return;
@@ -194,7 +194,7 @@ public:
         LOG_TRACE("Registered pmc info: {}", profiler_hub::to_string(pmc_info));
     }
 
-    void register_thread_info_impl(const writer_types::thread_info_t& thread_info)
+    void register_thread_info_impl(const writer_types_old::thread_info_t& thread_info)
     {
         auto& thread_info_utility = m_ctx->registry->thread_info();
         if(is_already_registered(thread_info_utility, thread_info)) return;
@@ -221,7 +221,7 @@ public:
         LOG_TRACE("Registered thread info: {}", profiler_hub::to_string(thread_info));
     }
 
-    void register_stream_info_impl(const writer_types::stream_info_t& stream_info)
+    void register_stream_info_impl(const writer_types_old::stream_info_t& stream_info)
     {
         auto& stream_info_utility = m_ctx->registry->stream_info();
         if(is_already_registered(stream_info_utility, stream_info)) return;
@@ -244,7 +244,7 @@ public:
         LOG_TRACE("Registered stream info: {}", profiler_hub::to_string(stream_info));
     }
 
-    void register_queue_info_impl(const writer_types::queue_info_t& queue_info)
+    void register_queue_info_impl(const writer_types_old::queue_info_t& queue_info)
     {
         auto& queue_info_utility = m_ctx->registry->queue_info();
         if(is_already_registered(queue_info_utility, queue_info)) return;
@@ -268,7 +268,7 @@ public:
     }
 
     void register_code_object_info_impl(
-        const writer_types::code_object_info_t& code_object_info)
+        const writer_types_old::code_object_info_t& code_object_info)
     {
         auto& code_object_info_utility = m_ctx->registry->code_object_info();
         if(is_already_registered(code_object_info_utility, code_object_info)) return;
@@ -299,7 +299,7 @@ public:
     }
 
     void register_kernel_symbol_info_impl(
-        const writer_types::kernel_symbol_info_t& kernel_symbol_info)
+        const writer_types_old::kernel_symbol_info_t& kernel_symbol_info)
     {
         auto& kernel_symbol_info_utility = m_ctx->registry->kernel_symbol_info();
         if(is_already_registered(kernel_symbol_info_utility, kernel_symbol_info)) return;
@@ -333,7 +333,7 @@ public:
                   profiler_hub::to_string(kernel_symbol_info));
     }
 
-    void register_track_info_impl(const writer_types::track_info_t& track)
+    void register_track_info_impl(const writer_types_old::track_info_t& track)
     {
         auto& track_info_utility = m_ctx->registry->track_info();
         if(is_already_registered(track_info_utility, track)) return;

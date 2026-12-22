@@ -10,13 +10,13 @@
 
 #include <profiler-hub/cpp/shared_types.hpp>
 
-namespace profiler_hub::writer_types
+namespace profiler_hub::writer_types_old
 {
 
 /**
  * @brief OWNERSHIP MODEL
  *
- * All string fields in writer_types are NON-OWNING views (std::string_view).
+ * All string fields in writer_types_old are NON-OWNING views (std::string_view).
  * The caller MUST ensure the underlying string data remains valid for the
  * duration of the register_*() or insert_*() call.
  *
@@ -542,4 +542,4 @@ struct memory_alloc_data_t
     std::string_view      extdata = empty_json;
 };
 
-}  // namespace profiler_hub::writer_types
+}  // namespace profiler_hub::writer_types_old

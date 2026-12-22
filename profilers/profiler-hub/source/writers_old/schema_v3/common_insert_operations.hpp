@@ -3,13 +3,13 @@
 
 #pragma once
 
-#include "writers/common_insert_operations.hpp"
-#include "writers/writer_context.hpp"
+#include "writers_old/common_insert_operations.hpp"
+#include "writers_old/writer_context.hpp"
 
 #include "data_storage/schema_v3/insert_statements.hpp"
 #include "data_storage/schema_version.hpp"
 #include "json_serializers.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 
 #include "debug.hpp"
 
@@ -33,7 +33,7 @@ public:
     , m_stmts(std::move(stmts))
     {}
 
-    primary_key_t insert_event(const writer_types::event_data_t& event_data)
+    primary_key_t insert_event(const writer_types_old::event_data_t& event_data)
     {
         auto& string_info_utility = m_ctx->registry->string_info();
 
@@ -63,8 +63,8 @@ public:
         return pk;
     }
 
-    void insert_sample(const writer_types::sample_data_t& sample_data,
-                       const primary_key_t&               event_pk)
+    void insert_sample(const writer_types_old::sample_data_t& sample_data,
+                       const primary_key_t&                   event_pk)
     {
         auto& track_info_utility = m_ctx->registry->track_info();
 
@@ -95,7 +95,7 @@ public:
             pk, track_pk, sample_data.timestamp, event_pk, sample_data.extdata);
     }
 
-    void insert_arg(const writer_types::arg_data_t& arg_data, primary_key_t event_id)
+    void insert_arg(const writer_types_old::arg_data_t& arg_data, primary_key_t event_id)
     {
         if(arg_data.type.empty() || arg_data.name.empty())
         {
@@ -160,20 +160,22 @@ public:
         }
     }
 
-    void maybe_insert_sample(const writer_types::trace_environment_t& trace_env,
-                             uint64_t                                 timestamp,
-                             std::optional<primary_key_t>             event_pk)
+    void maybe_insert_sample(const writer_types_old::trace_environment_t& trace_env,
+                             uint64_t                                     timestamp,
+                             std::optional<primary_key_t>                 event_pk)
     {
         if(trace_env.track_name.has_value() && event_pk.has_value())
         {
-            const writer_types::track_info_t  track_info = { trace_env.track_name.value(),
-                                                             "{}",
-                                                             trace_env.node_id.value(),
-                                                             trace_env.process_id.value(),
-                                                             trace_env.thread_id.value() };
-            const writer_types::sample_data_t sample_data = { timestamp,
-                                                              track_info,
-                                                              "{}" };
+            const writer_types_old::track_info_t track_info = {
+                trace_env.track_name.value(),
+                "{}",
+                trace_env.node_id.value(),
+                trace_env.process_id.value(),
+                trace_env.thread_id.value()
+            };
+            const writer_types_old::sample_data_t sample_data = { timestamp,
+                                                                  track_info,
+                                                                  "{}" };
             insert_sample(sample_data, event_pk.value());
         }
     }

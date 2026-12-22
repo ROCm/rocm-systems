@@ -3,12 +3,12 @@
 
 #pragma once
 
-#include "writers/interfaces/pmc_event_writer_interface.hpp"
+#include "writers_old/interfaces/kernel_dispatch_writer_interface.hpp"
 
 namespace profiler_hub
 {
 
 template <typename SchemaTag>
-class pmc_event_writer;
+class kernel_dispatch_writer;
 
 }  // namespace profiler_hub

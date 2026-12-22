@@ -3,13 +3,13 @@
 
 #pragma once
 
-#include "writers/schema_v3/common_insert_operations.hpp"
-#include "writers/schema_v3/info_registration_writer.hpp"
-#include "writers/schema_v3/kernel_dispatch_writer.hpp"
-#include "writers/schema_v3/memory_alloc_writer.hpp"
-#include "writers/schema_v3/memory_copy_writer.hpp"
-#include "writers/schema_v3/pmc_event_writer.hpp"
-#include "writers/schema_v3/region_writer.hpp"
+#include "writers_old/schema_v3/common_insert_operations.hpp"
+#include "writers_old/schema_v3/info_registration_writer.hpp"
+#include "writers_old/schema_v3/kernel_dispatch_writer.hpp"
+#include "writers_old/schema_v3/memory_alloc_writer.hpp"
+#include "writers_old/schema_v3/memory_copy_writer.hpp"
+#include "writers_old/schema_v3/pmc_event_writer.hpp"
+#include "writers_old/schema_v3/region_writer.hpp"
 
 #include "data_storage/schema_v3/insert_statements.hpp"
 #include "data_storage/schema_version.hpp"

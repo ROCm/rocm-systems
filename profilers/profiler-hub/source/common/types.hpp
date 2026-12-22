@@ -8,7 +8,7 @@
 #include <optional>
 #include <string>
 
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 
 namespace profiler_hub::internal_types
 {
@@ -18,7 +18,7 @@ struct agent_unique_id_t
     std::optional<std::string> agent_type;
     size_t                     type_index;
 
-    agent_unique_id_t(const writer_types::agent_unique_id_t& agent_unique_id)
+    agent_unique_id_t(const writer_types_old::agent_unique_id_t& agent_unique_id)
     : agent_type(agent_unique_id.agent_type.has_value()
                      ? std::make_optional<std::string>(agent_unique_id.agent_type.value())
                      : std::nullopt)
@@ -36,7 +36,7 @@ struct pmc_info_unique_id_t
     std::string                      name;
     std::optional<agent_unique_id_t> agent_id;
 
-    pmc_info_unique_id_t(const writer_types::pmc_info_unique_id_t& pmc_info_unique_id)
+    pmc_info_unique_id_t(const writer_types_old::pmc_info_unique_id_t& pmc_info_unique_id)
     : name(pmc_info_unique_id.name)
     , agent_id(
           pmc_info_unique_id.agent_id.has_value()
@@ -54,11 +54,11 @@ struct track_info_t
 {
     std::optional<std::string> name;
 
-    writer_types::node_id_t                   node_id{};
-    std::optional<writer_types::process_id_t> process_id;
-    std::optional<writer_types::thread_id_t>  thread_id;
+    writer_types_old::node_id_t                   node_id{};
+    std::optional<writer_types_old::process_id_t> process_id;
+    std::optional<writer_types_old::thread_id_t>  thread_id;
 
-    track_info_t(const writer_types::track_info_t& track_info)
+    track_info_t(const writer_types_old::track_info_t& track_info)
     : name(track_info.name.has_value()
                ? std::make_optional<std::string>(track_info.name.value())
                : std::nullopt)

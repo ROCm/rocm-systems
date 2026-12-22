@@ -3,12 +3,12 @@
 
 #pragma once
 
-#include "writers/interfaces/kernel_dispatch_writer_interface.hpp"
+#include "writers_old/interfaces/memory_copy_writer_interface.hpp"
 
 namespace profiler_hub
 {
 
 template <typename SchemaTag>
-class kernel_dispatch_writer;
+class memory_copy_writer;
 
 }  // namespace profiler_hub

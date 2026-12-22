@@ -3,12 +3,12 @@
 
 #pragma once
 
-#include "writers/interfaces/info_registration_writer_interface.hpp"
-#include "writers/interfaces/kernel_dispatch_writer_interface.hpp"
-#include "writers/interfaces/memory_alloc_writer_interface.hpp"
-#include "writers/interfaces/memory_copy_writer_interface.hpp"
-#include "writers/interfaces/pmc_event_writer_interface.hpp"
-#include "writers/interfaces/region_writer_interface.hpp"
+#include "writers_old/interfaces/info_registration_writer_interface.hpp"
+#include "writers_old/interfaces/kernel_dispatch_writer_interface.hpp"
+#include "writers_old/interfaces/memory_alloc_writer_interface.hpp"
+#include "writers_old/interfaces/memory_copy_writer_interface.hpp"
+#include "writers_old/interfaces/pmc_event_writer_interface.hpp"
+#include "writers_old/interfaces/region_writer_interface.hpp"
 
 #include <type_traits>
 

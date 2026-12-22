@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT
 
 set(profiler-hub_sources
-    ${CMAKE_CURRENT_LIST_DIR}/writer.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/writer_impl.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/writer_old.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/writer_old_impl.cpp
     ${CMAKE_CURRENT_LIST_DIR}/insert_validator.cpp
     ${CMAKE_CURRENT_LIST_DIR}/json_serializers.cpp
     ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
