@@ -39,7 +39,7 @@ struct Result {
 // tree, with @p length as the input size.
 Result Query(unsigned int length) {
   FakeSysfsTree tree;
-  WriteGpuNode(tree, kNode, kCard, kGpuId, kUniqueId);
+  WriteGpuNode(tree, kNode, kCard, kGpuId, /*hive_id=*/0, kUniqueId);
   tree.WriteFile("card" + std::to_string(kCard) + "/device/device", "0x7551\n");
   FakeKfdTopology topology(tree);
 

@@ -3291,8 +3291,11 @@ void VFmacF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
                              (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |
                              (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   amdgpu::arith::execute_float_fma32<false>(
-      wf, rj_internal_arith_v_fma_f32_w32, rj_internal_arith_v_fma_f32_w64,
+      wf, (routed ? rj_internal_arith_v_fma_f32_w32 : rj_internal_arith_v_fma_f32_w32_gfx10),
+      (routed ? rj_internal_arith_v_fma_f32_w64 : rj_internal_arith_v_fma_f32_w64_gfx10),
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, vdst, true);
 }
 
@@ -6759,7 +6762,8 @@ void VCvtPkNormI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_float_pack(wf, rj_internal_arith_v_cvt_pk_norm_i16_f16_w32,
                                     rj_internal_arith_v_cvt_pk_norm_i16_f16_w64, flags, modifiers,
                                     vdst, src0, src1, /*half_sources=*/true);
@@ -6777,7 +6781,8 @@ RJ_NOINLINE void VCvtPkNormI16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const auto route = amdgpu::arith::decode_native_dpp(*this, wf);
   amdgpu::arith::execute_float_pack<true>(wf, rj_internal_arith_v_cvt_pk_norm_i16_f16_w32,
                                           rj_internal_arith_v_cvt_pk_norm_i16_f16_w64, flags,
@@ -6800,7 +6805,8 @@ void VCvtPkNormU16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_float_pack(wf, rj_internal_arith_v_cvt_pk_norm_u16_f16_w32,
                                     rj_internal_arith_v_cvt_pk_norm_u16_f16_w64, flags, modifiers,
                                     vdst, src0, src1, /*half_sources=*/true);
@@ -6818,7 +6824,8 @@ RJ_NOINLINE void VCvtPkNormU16F16Vop3::execute_modifier_impl(amdgpu::Wavefront &
                              ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
                              ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |
                              ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |
-                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);
+                             ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u) |
+                             ((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   const auto route = amdgpu::arith::decode_native_dpp(*this, wf);
   amdgpu::arith::execute_float_pack<true>(wf, rj_internal_arith_v_cvt_pk_norm_u16_f16_w32,
                                           rj_internal_arith_v_cvt_pk_norm_u16_f16_w64, flags,

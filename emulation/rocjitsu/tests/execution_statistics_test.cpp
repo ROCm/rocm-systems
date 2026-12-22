@@ -30,8 +30,9 @@ uint64_t execution_value(const stats::Scope &scope, std::string_view name) {
     }
     const auto record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
     if (record["record"].AsString().str() == "sample" &&
-        record["metric_id"].AsString().str().ends_with(":" + std::string(name)))
+        record["metric_id"].AsString().str().ends_with(":" + std::string(name))) {
       return std::stoull(record["value"].AsString().str());
+    }
   }
   ADD_FAILURE() << "missing metric " << name;
   return 0;
@@ -129,8 +130,9 @@ TEST_F(ExecutionStatisticsTest, RebindingSessionPreservesUserPluginsAndChangesSe
   // its engine before the second dispatch can be submitted.
   for (uint32_t step = 0;
        step < 10000 && fixture.mem->read64(rocjitsu::test::AqlQueue::DEFAULT_READ_PTR_ADDR) == 0;
-       ++step)
+       ++step) {
     ASSERT_TRUE(fixture.engine->step());
+  }
   ASSERT_EQ(fixture.mem->read64(rocjitsu::test::AqlQueue::DEFAULT_READ_PTR_ADDR), 1u);
   ASSERT_FALSE(fixture.cu()->has_active_wfs());
   ASSERT_FALSE(fixture.cp()->has_pending_aql_dispatch_work());
@@ -204,18 +206,21 @@ TEST_F(ExecutionStatisticsTest, InstructionOnlyHooksCountConcurrentAcceptedIssue
   for (auto &thread : threads) {
     auto *wave = fixture.cu()->dispatch_wf(1, 0, 32, 32);
     ASSERT_TRUE(wave);
-    if (&thread == &threads.front())
+    if (&thread == &threads.front()) {
       wave->set_plugin_state(0, std::make_unique<WavefrontState>());
+    }
     std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
     ASSERT_TRUE(instruction);
     ASSERT_TRUE(instruction->is_mfma());
     thread = std::jthread([&, wave, instruction = std::move(instruction)] {
-      for (uint32_t index = 0; index < 1000; ++index)
+      for (uint32_t index = 0; index < 1000; ++index) {
         group->onAmdgpuAsyncInstructionIssued(0, *instruction, *wave);
+      }
     });
   }
-  for (auto &thread : threads)
+  for (auto &thread : threads) {
     thread.join();
+  }
   EXPECT_EQ(execution_value(session_->value.scope("execution", 0)->value,
                             "execution.wave_instructions.matrix"),
             4000u);

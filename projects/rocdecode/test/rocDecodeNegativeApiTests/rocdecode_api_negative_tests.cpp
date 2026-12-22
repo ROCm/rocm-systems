@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <cstdio>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 RocDecodeApiNegativeTests:: RocDecodeApiNegativeTests() : decoder_create_info_{} {};
@@ -38,6 +39,18 @@ RocDecodeApiNegativeTests::~RocDecodeApiNegativeTests() {
 
 int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
     std::cout << "info: Executing negative test cases for the rocDecCreateDecoder API" << std::endl;
+    // A failed create returns no decoder: it sets *decoder_handle to NULL, and there is nothing to destroy. Each failed
+    // create below that has a handle to set checks that the handle is NULL after the call.
+    auto check_handle_null = [](const std::string &scenario, rocDecStatus status, rocDecDecoderHandle handle,
+                                rocDecDecoderHandle handle_before) {
+        if (handle == nullptr) {
+            return true;
+        }
+        std::cerr << scenario << ": rocDecCreateDecoder failed with " << rocDecGetErrorName(status) << " (" << status << ") but "
+                  << (handle == handle_before ? "left the decoder handle unchanged" : "returned a decoder handle") << " instead of setting it to NULL"
+                  << std::endl;
+        return false;
+    };
     // Scenario 1: Pass nullptr for decoder_handle and decoder_create_info
     rocDecStatus rocdecode_status = rocDecCreateDecoder(nullptr, nullptr);
     if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
@@ -45,15 +58,26 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 2: Pass an empty decoder_create_info_
-    rocdecode_status = rocDecCreateDecoder(&decoder_handle_, &decoder_create_info_);
+    // Scenario 2: Pass an empty decoder_create_info_, then a null decoder_create_info. The handle isn't null before either
+    // call, so a failed create that leaves it unchanged is caught too.
+    int sentinel = 0;
+    rocDecDecoderHandle sentinel_handle = &sentinel;
+    rocdecode_status = rocDecCreateDecoder(&sentinel_handle, &decoder_create_info_);
     if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
         std::cerr << "Expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 2 (empty decoder_create_info)", rocdecode_status, sentinel_handle, &sentinel)) {
+        return EXIT_FAILURE;
+    }
+    sentinel_handle = &sentinel;
+    rocdecode_status = rocDecCreateDecoder(&sentinel_handle, nullptr);
+    if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+        std::cerr << "Scenario 2 (null decoder_create_info): expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status)
+                  << " (" << rocdecode_status << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!check_handle_null("Scenario 2 (null decoder_create_info)", rocdecode_status, sentinel_handle, &sentinel)) {
         return EXIT_FAILURE;
     }
 
@@ -81,9 +105,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
                   << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 3 (device_id 255)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -96,9 +118,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 4 (width and height 0)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -111,9 +131,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 5 (codec_type 999)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -125,9 +143,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 6 (chroma_format 999)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -139,9 +155,7 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
         return EXIT_FAILURE;
     }
-    rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
-    if (rocdecode_status != ROCDEC_SUCCESS) {
-        std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+    if (!check_handle_null("Scenario 7 (bit_depth_minus_8 6)", rocdecode_status, decoder_handle_, nullptr)) {
         return EXIT_FAILURE;
     }
 
@@ -166,9 +180,80 @@ int RocDecodeApiNegativeTests::TestInvalidCreateDecoder() {
             std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
             return EXIT_FAILURE;
         }
-        rocdecode_status = rocDecDestroyDecoder(decoder_handle_);
+        if (!check_handle_null("Scenario 8 (target " + std::to_string(request.target_width) + "x" + std::to_string(request.target_height) + ")",
+                               rocdecode_status, decoder_handle_, nullptr)) {
+            return EXIT_FAILURE;
+        }
+    }
+
+    // Scenario 9: num_decode_surfaces must be 1 to 255. A larger count must fail before any surface is created, even
+    // UINT32_MAX; 256 is tried first, so a library without the check fails there instead of allocating UINT32_MAX
+    // surfaces. Creating with 255 and reconfiguring to 255 must succeed. The decoders are HEVC 8-bit 4:2:0 at the minimum
+    // coded size in the caps (at least 64x64), to keep 255 surfaces small; TestInvalidReconfigureDecoder checks that
+    // reconfigure rejects larger counts. The decoders use their own handles, and decoder_handle_ may still hold a handle
+    // destroyed above, so clear it, or the destructor would destroy it again if a check below fails.
+    decoder_handle_ = nullptr;
+    RocdecDecodeCaps decode_caps = {};
+    decode_caps.codec_type = rocDecVideoCodec_HEVC;
+    decode_caps.chroma_format = rocDecVideoChromaFormat_420;
+    decode_caps.bit_depth_minus_8 = 0;
+    rocdecode_status = rocDecGetDecoderCaps(&decode_caps);
+    if (rocdecode_status != ROCDEC_SUCCESS) {
+        std::cerr << "HEVC 8-bit 4:2:0: expected ROCDEC_SUCCESS from rocDecGetDecoderCaps but got " << rocDecGetErrorName(rocdecode_status)
+                  << " (" << rocdecode_status << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!decode_caps.is_supported) {
+        std::cout << "info: HEVC 8-bit 4:2:0 is not supported, num_decode_surfaces checks skipped" << std::endl;
+    } else {
+        const uint32_t width = decode_caps.min_width > 64 ? decode_caps.min_width : 64;
+        const uint32_t height = decode_caps.min_height > 64 ? decode_caps.min_height : 64;
+        const std::string config_name = "HEVC 8-bit 4:2:0 " + std::to_string(width) + "x" + std::to_string(height);
+        // Creates a decoder with num_decode_surfaces and, if that succeeds and reconfigure_surfaces isn't 0, reconfigures it to
+        // reconfigure_surfaces. Destroys the handle it gets and returns the create's status, or the reconfigure's if it made one.
+        auto create_decoder = [width, height](uint32_t num_decode_surfaces, uint32_t reconfigure_surfaces = 0) {
+            RocDecoderCreateInfo create_info = {};
+            create_info.codec_type = rocDecVideoCodec_HEVC;
+            create_info.chroma_format = rocDecVideoChromaFormat_420;
+            create_info.width = width;
+            create_info.height = height;
+            create_info.max_width = width;
+            create_info.max_height = height;
+            create_info.num_decode_surfaces = num_decode_surfaces;
+            create_info.num_output_surfaces = 1;
+            create_info.output_format = rocDecVideoSurfaceFormat_Native;
+            rocDecDecoderHandle handle = nullptr;
+            rocDecStatus status = rocDecCreateDecoder(&handle, &create_info);
+            if (status == ROCDEC_SUCCESS && reconfigure_surfaces != 0) {
+                RocdecReconfigureDecoderInfo reconfig_params = {};
+                reconfig_params.width = width;
+                reconfig_params.height = height;
+                reconfig_params.num_decode_surfaces = reconfigure_surfaces;
+                status = rocDecReconfigureDecoder(handle, &reconfig_params);
+            }
+            if (handle != nullptr) {
+                rocDecDestroyDecoder(handle);
+            }
+            return status;
+        };
+        for (uint32_t num_decode_surfaces : {256u, UINT32_MAX}) {
+            rocdecode_status = create_decoder(num_decode_surfaces);
+            if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+                std::cerr << config_name << " with " << num_decode_surfaces << " decode surfaces: expected ROCDEC_INVALID_PARAMETER but got "
+                          << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        rocdecode_status = create_decoder(255);
         if (rocdecode_status != ROCDEC_SUCCESS) {
-            std::cerr << "Expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+            std::cerr << config_name << " with 255 decode surfaces: expected ROCDEC_SUCCESS but got " << rocDecGetErrorName(rocdecode_status)
+                      << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        rocdecode_status = create_decoder(1, 255);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << config_name << " with 1 decode surface, reconfigured to 255: expected ROCDEC_SUCCESS but got "
+                      << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
             return EXIT_FAILURE;
         }
     }
@@ -207,8 +292,9 @@ int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
             std::cout << "info: " << config_name << " is not supported, skipped" << std::endl;
             continue;
         }
-        // Creates a decoder with the given coded size, destroys the handle it returns and returns the status of the create
-        auto create_decoder = [&config](uint32_t width, uint32_t height) {
+        // Creates a decoder with the given coded size, destroys the handle it returns and returns the status of the create.
+        // returned_handle tells whether the create returned a handle: a failed create must not, and a successful one must.
+        auto create_decoder = [&config](uint32_t width, uint32_t height, bool &returned_handle) {
             RocDecoderCreateInfo create_info = {};
             create_info.codec_type = config.codec_type;
             create_info.chroma_format = rocDecVideoChromaFormat_420;
@@ -222,6 +308,7 @@ int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
             create_info.output_format = rocDecVideoSurfaceFormat_Native;
             rocDecDecoderHandle handle = nullptr;
             rocDecStatus status = rocDecCreateDecoder(&handle, &create_info);
+            returned_handle = handle != nullptr;
             if (handle != nullptr) {
                 rocDecDestroyDecoder(handle);
             }
@@ -249,18 +336,30 @@ int RocDecodeApiNegativeTests::TestCreateDecoderSizeOutsideCaps() {
             std::cout << "info: " << config_name << " reports no maximum size, maximum checks skipped" << std::endl;
         }
         for (const auto &size : unsupported_sizes) {
-            rocdecode_status = create_decoder(size.width, size.height);
+            bool returned_handle = false;
+            rocdecode_status = create_decoder(size.width, size.height, returned_handle);
             if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
                 std::cerr << config_name << ": expected ROCDEC_NOT_SUPPORTED for " << size.width << "x" << size.height << " but got "
                           << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
                 return EXIT_FAILURE;
             }
+            if (returned_handle) {
+                std::cerr << config_name << ": rocDecCreateDecoder failed with " << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status
+                          << ") for " << size.width << "x" << size.height << " but returned a decoder handle" << std::endl;
+                return EXIT_FAILURE;
+            }
         }
         for (const auto &size : supported_sizes) {
-            rocdecode_status = create_decoder(size.width, size.height);
+            bool returned_handle = false;
+            rocdecode_status = create_decoder(size.width, size.height, returned_handle);
             if (rocdecode_status != ROCDEC_SUCCESS) {
                 std::cerr << config_name << ": expected ROCDEC_SUCCESS for " << size.width << "x" << size.height << " but got "
                           << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+            if (!returned_handle) {
+                std::cerr << config_name << ": rocDecCreateDecoder succeeded for " << size.width << "x" << size.height
+                          << " but returned no decoder handle" << std::endl;
                 return EXIT_FAILURE;
             }
         }
@@ -590,6 +689,53 @@ int RocDecodeApiNegativeTests::TestInvalidReconfigureDecoder() {
     rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
     if (rocdecode_status != ROCDEC_NOT_SUPPORTED) {
         std::cerr << "Expected ROCDEC_NOT_SUPPORTED but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+
+    // Scenario 7: Pass more decode surfaces than the maximum of 255, 256 first and then UINT32_MAX. The call must fail
+    // before it changes the decoder, so the decoder still has its surface afterwards, and frame 0, mapped before the
+    // call, is still mapped. The mapping check is skipped where frame 0 can't be mapped before anything is decoded.
+    reconfig_params.target_width = 0;
+    reconfig_params.target_height = 0;
+    void *dev_mem_ptr[3] = {};
+    uint32_t horizontal_pitch[3] = {};
+    RocdecProcParams vid_postproc_params = {};
+    size_t mapped_size = 0;
+    const bool frame_mapped = rocDecGetVideoFrame(decoder_handle_, 0, dev_mem_ptr, horizontal_pitch, &vid_postproc_params) == ROCDEC_SUCCESS &&
+                              hipMemPtrGetInfo(dev_mem_ptr[0], &mapped_size) == hipSuccess && mapped_size > 0;
+    if (!frame_mapped) {
+        std::cout << "info: frame 0 could not be mapped before decoding, so the mapping check after a rejected reconfigure is skipped" << std::endl;
+    }
+    for (uint32_t num_decode_surfaces : {256u, UINT32_MAX}) {
+        reconfig_params.num_decode_surfaces = num_decode_surfaces;
+        rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+        if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
+            std::cerr << "Reconfigure to " << num_decode_surfaces << " decode surfaces: expected ROCDEC_INVALID_PARAMETER but got "
+                      << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        RocdecDecodeStatus decode_status = {};
+        rocdecode_status = rocDecGetDecodeStatus(decoder_handle_, 0, &decode_status);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << "rocDecGetDecodeStatus after the rejected reconfigure to " << num_decode_surfaces << " decode surfaces: expected ROCDEC_SUCCESS but got "
+                      << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (frame_mapped) {
+            hipError_t hip_status = hipMemPtrGetInfo(dev_mem_ptr[0], &mapped_size);
+            if (hip_status != hipSuccess) {
+                std::cerr << "Frame 0 is no longer mapped after the rejected reconfigure to " << num_decode_surfaces << " decode surfaces: hipMemPtrGetInfo returned "
+                          << hipGetErrorName(hip_status) << " (" << hip_status << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+    }
+    // A valid reconfigure must still succeed after the rejected ones. Like any reconfigure, it also releases frame 0.
+    reconfig_params.num_decode_surfaces = decoder_create_info_.num_decode_surfaces;
+    rocdecode_status = rocDecReconfigureDecoder(decoder_handle_, &reconfig_params);
+    if (rocdecode_status != ROCDEC_SUCCESS) {
+        std::cerr << "Reconfigure back to " << decoder_create_info_.num_decode_surfaces << " decode surfaces after the rejected ones: expected ROCDEC_SUCCESS but got "
+                  << rocDecGetErrorName(rocdecode_status) << " (" << rocdecode_status << ")" << std::endl;
         return EXIT_FAILURE;
     }
 
@@ -1006,6 +1152,374 @@ int RocDecodeApiNegativeTests::TestParseVideoDataNotifyEos() {
     return result;
 }
 
+namespace {
+
+// Writes syntax elements most significant bit first, as the VP9 and AV1 headers code them.
+class HeaderBitWriter {
+public:
+    void Put(uint32_t value, int num_bits) {
+        for (int i = num_bits - 1; i >= 0; i--) {
+            if (bit_ == 0) {
+                data_.push_back(0);
+            }
+            if ((value >> i) & 1) {
+                data_.back() |= 0x80 >> bit_;
+            }
+            bit_ = (bit_ + 1) % 8;
+        }
+    }
+    // The bytes written so far, the last one padded with zero bits
+    const std::vector<uint8_t> &Bytes() const { return data_; }
+
+private:
+    std::vector<uint8_t> data_;
+    int bit_ = 0;
+};
+
+// A VP9 key frame, or intra only frame, of size x size pixels (VP9 bitstream specification 6.2). The uncompressed header
+// is followed by zero bytes for the compressed header and the tile data, which the parser hands to the decoder without
+// reading them. Profile 0 is written as 8 bit 4:2:0, profile 1 as 8 bit with the given subsampling (4:4:4 by default),
+// and profile 2 as 10 bit 4:2:0.
+std::vector<uint8_t> Vp9FormatChangeFrame(uint32_t profile, bool intra_only, uint32_t size = 64, uint32_t subsampling_x = 0,
+                                          uint32_t subsampling_y = 0) {
+    HeaderBitWriter bits;
+    bits.Put(2, 2);             // frame_marker
+    bits.Put(profile & 1, 1);   // profile_low_bit
+    bits.Put(profile >> 1, 1);  // profile_high_bit
+    bits.Put(0, 1);             // show_existing_frame
+    bits.Put(intra_only, 1);    // frame_type: KEY_FRAME, or NON_KEY_FRAME for an intra only frame
+    bits.Put(!intra_only, 1);   // show_frame: intra_only is coded only in a frame that is not shown
+    bits.Put(0, 1);             // error_resilient_mode
+    if (intra_only) {
+        bits.Put(1, 1);         // intra_only
+        bits.Put(0, 2);         // reset_frame_context
+    }
+    bits.Put(0x498342, 24);     // frame_sync_code
+    // color_config(), which an intra only frame of profile 0 doesn't code: it is 8 bit 4:2:0
+    if (!intra_only || profile > 0) {
+        if (profile >= 2) {
+            bits.Put(0, 1);     // ten_or_twelve_bit: 10 bit
+        }
+        bits.Put(2, 3);         // color_space: CS_BT_709
+        bits.Put(0, 1);         // color_range
+        if (profile == 1) {
+            bits.Put(subsampling_x, 1);
+            bits.Put(subsampling_y, 1);
+            bits.Put(0, 1);     // reserved_zero
+        }
+    }
+    if (intra_only) {
+        bits.Put(0xFF, 8);      // refresh_frame_flags
+    }
+    bits.Put(size - 1, 16);     // frame_width_minus_1
+    bits.Put(size - 1, 16);     // frame_height_minus_1
+    bits.Put(0, 1);             // render_and_frame_size_different
+    bits.Put(1, 1);             // refresh_frame_context
+    bits.Put(0, 1);             // frame_parallel_decoding_mode
+    bits.Put(0, 2);             // frame_context_idx
+    bits.Put(0, 6);             // loop_filter_level
+    bits.Put(0, 3);             // loop_filter_sharpness
+    bits.Put(0, 1);             // loop_filter_delta_enabled
+    bits.Put(1, 8);             // base_q_idx
+    bits.Put(0, 3);             // delta_coded of delta_q_y_dc, delta_q_uv_dc and delta_q_uv_ac
+    bits.Put(0, 1);             // segmentation_enabled
+    bits.Put(0, 1);             // tile_rows_log2; a frame up to 448 pixels wide codes no increment_tile_cols_log2
+    bits.Put(1, 16);            // header_size_in_bytes
+    std::vector<uint8_t> frame = bits.Bytes();
+    frame.insert(frame.end(), 8, 0);
+    return frame;
+}
+
+// Appends an OBU with obu_has_size_field set and a payload shorter than 128 bytes.
+void AppendFormatChangeObu(std::vector<uint8_t> &temporal_unit, uint32_t obu_type, const std::vector<uint8_t> &payload) {
+    temporal_unit.push_back(static_cast<uint8_t>((obu_type << 3) | 2));
+    temporal_unit.push_back(static_cast<uint8_t>(payload.size()));
+    temporal_unit.insert(temporal_unit.end(), payload.begin(), payload.end());
+}
+
+// A temporal unit with a temporal delimiter, a reduced still picture sequence header and a 64x64 key frame (AV1
+// bitstream specification 5), 4:2:0 or monochrome, of 8 or 10 bit. The frame header is followed by zero bytes for the
+// data of its one tile, which the parser hands to the decoder without reading it. seq_profile 1 makes it 4:4:4 instead.
+// A nonzero render_height gives the frame a render size of 64 x render_height, and bad_film_grain ends its header with
+// film grain parameters that have more luma points (15) than allowed (14), which the parser rejects after it has read the
+// rest of the header.
+std::vector<uint8_t> Av1FormatChangeFrame(bool ten_bit, bool mono_chrome, uint32_t render_height = 0, bool bad_film_grain = false,
+                                          uint32_t seq_profile = 0) {
+    HeaderBitWriter seq;
+    seq.Put(seq_profile, 3);    // seq_profile
+    seq.Put(1, 1);              // still_picture
+    seq.Put(1, 1);              // reduced_still_picture_header
+    seq.Put(0, 5);              // seq_level_idx[0]
+    seq.Put(5, 4);              // frame_width_bits_minus_1
+    seq.Put(5, 4);              // frame_height_bits_minus_1
+    seq.Put(63, 6);             // max_frame_width_minus_1
+    seq.Put(63, 6);             // max_frame_height_minus_1
+    seq.Put(0, 3);              // use_128x128_superblock, enable_filter_intra, enable_intra_edge_filter
+    seq.Put(0, 3);              // enable_superres, enable_cdef, enable_restoration
+    seq.Put(ten_bit, 1);        // high_bitdepth
+    if (seq_profile != 1) {
+        seq.Put(mono_chrome, 1);  // mono_chrome, which seq_profile 1 doesn't code: it is 4:4:4
+    }
+    seq.Put(0, 1);              // color_description_present_flag
+    seq.Put(0, 1);              // color_range
+    if (!mono_chrome) {
+        if (seq_profile == 0) {
+            seq.Put(0, 2);      // chroma_sample_position, coded only for 4:2:0
+        }
+        seq.Put(0, 1);          // separate_uv_delta_q
+    }
+    seq.Put(bad_film_grain, 1); // film_grain_params_present
+    seq.Put(1, 1);              // trailing_one_bit
+
+    HeaderBitWriter frame;
+    frame.Put(0, 1);            // disable_cdf_update
+    frame.Put(0, 1);            // allow_screen_content_tools
+    frame.Put(render_height != 0, 1);      // render_and_frame_size_different
+    if (render_height != 0) {
+        frame.Put(63, 16);                 // render_width_minus_1
+        frame.Put(render_height - 1, 16);  // render_height_minus_1
+    }
+    frame.Put(1, 1);            // uniform_tile_spacing_flag
+    frame.Put(1, 8);            // base_q_idx
+    frame.Put(0, mono_chrome ? 1 : 3);  // delta_coded of DeltaQYDc, and of DeltaQUDc and DeltaQUAc unless monochrome
+    frame.Put(0, 1);            // using_qmatrix
+    frame.Put(0, 1);            // segmentation_enabled
+    frame.Put(0, 1);            // delta_q_present
+    frame.Put(0, 6);            // loop_filter_level[0]
+    frame.Put(0, 6);            // loop_filter_level[1]
+    frame.Put(0, 3);            // loop_filter_sharpness
+    frame.Put(0, 1);            // loop_filter_delta_enabled
+    frame.Put(0, 1);            // tx_mode_select
+    frame.Put(0, 1);            // reduced_tx_set
+    if (bad_film_grain) {
+        frame.Put(1, 1);        // apply_grain
+        frame.Put(0, 16);       // grain_seed
+        frame.Put(15, 4);       // num_y_points, at most 14
+    }
+    std::vector<uint8_t> frame_obu = frame.Bytes();
+    frame_obu.insert(frame_obu.end(), 8, 0);
+
+    std::vector<uint8_t> temporal_unit;
+    AppendFormatChangeObu(temporal_unit, 2, {});           // OBU_TEMPORAL_DELIMITER
+    AppendFormatChangeObu(temporal_unit, 1, seq.Bytes());  // OBU_SEQUENCE_HEADER
+    AppendFormatChangeObu(temporal_unit, 6, frame_obu);    // OBU_FRAME
+    return temporal_unit;
+}
+
+typedef std::pair<uint32_t, int> PictureFormat;  // bit depth and rocDecVideoChromaFormat
+
+// Sequence and decode callbacks seen by TestParseVideoDataFormatChange()
+struct FormatChangeCallbacks {
+    rocDecVideoCodec codec = rocDecVideoCodec_VP9;
+    uint32_t rejected_bit_depth = 0;       // the sequence callback rejects this bit depth, as an app without such a decoder does,
+    int rejections_left = 0;               // this many times
+    std::vector<PictureFormat> sequences;  // format of each sequence callback, accepted or not
+    int keep_surfaces = 0;                 // sequence callbacks with ROCDEC_RECONFIG_KEEP_SURFACES
+    int cropped = 0;                       // sequence callbacks with a display area other than the coded frame
+    PictureFormat decoder_format = {0, -1};  // format of the last sequence that the sequence callback accepted
+    int pictures = 0;                      // decode callbacks
+    int pictures_of_another_format = 0;    // decode callbacks with a format other than decoder_format
+};
+
+int ROCDECAPI FormatChangeSequenceCallback(void *user_data, RocdecVideoFormat *video_format) {
+    FormatChangeCallbacks *callbacks = static_cast<FormatChangeCallbacks *>(user_data);
+    const PictureFormat format(video_format->bit_depth_luma_minus8 + 8, video_format->chroma_format);
+    callbacks->sequences.push_back(format);
+    if (video_format->reconfig_options == ROCDEC_RECONFIG_KEEP_SURFACES) {
+        callbacks->keep_surfaces++;
+    }
+    const auto &area = video_format->display_area;
+    if (area.left != 0 || area.top != 0 || area.right != static_cast<int>(video_format->coded_width) ||
+        area.bottom != static_cast<int>(video_format->coded_height)) {
+        callbacks->cropped++;
+    }
+    // An app that rejects the sequence keeps its decoder of the format before.
+    if (format.first == callbacks->rejected_bit_depth && callbacks->rejections_left > 0) {
+        callbacks->rejections_left--;
+        return 0;
+    }
+    callbacks->decoder_format = format;
+    return 1;
+}
+
+int ROCDECAPI FormatChangeDecodeCallback(void *user_data, RocdecPicParams *pic_params) {
+    FormatChangeCallbacks *callbacks = static_cast<FormatChangeCallbacks *>(user_data);
+    uint32_t bit_depth, mono_chrome = 0, subsampling_x, subsampling_y;
+    if (callbacks->codec == rocDecVideoCodec_VP9) {
+        const RocdecVp9PicParams &vp9 = pic_params->pic_params.vp9;
+        bit_depth = vp9.bit_depth;
+        subsampling_x = vp9.pic_fields.bits.subsampling_x;
+        subsampling_y = vp9.pic_fields.bits.subsampling_y;
+    } else {
+        const RocdecAv1PicParams &av1 = pic_params->pic_params.av1;
+        bit_depth = 8 + 2 * av1.bit_depth_idx;
+        mono_chrome = av1.seq_info_fields.fields.mono_chrome;
+        subsampling_x = av1.seq_info_fields.fields.subsampling_x;
+        subsampling_y = av1.seq_info_fields.fields.subsampling_y;
+    }
+    int chroma_format = mono_chrome ? rocDecVideoChromaFormat_Monochrome
+                        : subsampling_x && subsampling_y ? rocDecVideoChromaFormat_420
+                        : subsampling_x ? rocDecVideoChromaFormat_422 : rocDecVideoChromaFormat_444;
+    callbacks->pictures++;
+    if (callbacks->decoder_format != PictureFormat(bit_depth, chroma_format)) {
+        callbacks->pictures_of_another_format++;
+    }
+    return 1;
+}
+
+int ROCDECAPI FormatChangeDisplayCallback(void *, RocdecParserDispInfo *) { return 1; }
+
+// For example "8 bit 4:2:0, 10 bit 4:2:0", for the failure messages
+std::string PictureFormatNames(const std::vector<PictureFormat> &formats) {
+    const char *chroma_names[] = {"4:0:0", "4:2:0", "4:2:2", "4:4:4"};
+    std::string names;
+    for (const PictureFormat &format : formats) {
+        names += (names.empty() ? "" : ", ") + std::to_string(format.first) + " bit " +
+                 (format.second >= 0 && format.second <= 3 ? chroma_names[format.second] : "chroma format " + std::to_string(format.second));
+    }
+    return names.empty() ? "none" : names;
+}
+
+} // namespace
+
+int RocDecodeApiNegativeTests::TestParseVideoDataFormatChange() {
+    std::cout << "info: Executing bit depth and chroma format change test cases for the rocDecParseVideoData API" << std::endl;
+    int result = EXIT_SUCCESS;
+
+    // A decoder is created for one bit depth and chroma format, so the parser has to call the sequence callback before
+    // the first picture of another one, also when the frame size stays the same, with new surfaces, and hand the decode
+    // callback only pictures in the format of the last sequence that the callback accepted. The decode callback only
+    // reports success, so these tests need no decoder and no GPU.
+    const PictureFormat k8Bit420 = {8, rocDecVideoChromaFormat_420};
+    const PictureFormat k10Bit420 = {10, rocDecVideoChromaFormat_420};
+    const PictureFormat k8Bit422 = {8, rocDecVideoChromaFormat_422};
+    const PictureFormat k8Bit444 = {8, rocDecVideoChromaFormat_444};
+    const PictureFormat k8BitMonochrome = {8, rocDecVideoChromaFormat_Monochrome};
+    const struct {
+        const char *name;
+        rocDecVideoCodec codec;
+        std::vector<std::vector<uint8_t>> frames;
+        std::vector<PictureFormat> expected_sequences;
+        int expected_pictures;
+        const char *expected_results = nullptr;  // S for each frame that rocDecParseVideoData has to accept, E for each one it
+                                                 // has to reject; nullptr for all S
+        uint32_t rejected_bit_depth = 0;         // the sequence callback rejects this bit depth
+        int rejections = 0;                      // that many times
+        int expected_keep_surfaces = 0;          // sequence callbacks with ROCDEC_RECONFIG_KEEP_SURFACES
+    } test_cases[] = {
+        {"VP9 key frames of 8, 10 and 8 bit", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false), Vp9FormatChangeFrame(2, false), Vp9FormatChangeFrame(0, false)}, {k8Bit420, k10Bit420, k8Bit420}, 3},
+        {"VP9 4:4:4 key frame after a 4:2:0 key frame", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false), Vp9FormatChangeFrame(1, false)}, {k8Bit420, k8Bit444}, 2},
+        {"VP9 4:2:2 key frame after a 4:2:0 key frame", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false), Vp9FormatChangeFrame(1, false, 64, 1, 0)}, {k8Bit420, k8Bit422}, 2},
+        {"VP9 10 bit intra only frame after an 8 bit key frame", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false), Vp9FormatChangeFrame(2, true)}, {k8Bit420, k10Bit420}, 2},
+        // A smaller intra only frame of the same format would keep the surfaces, but surfaces of another format can't be
+        // kept. As they are replaced, an intra only frame that changes the format can also be larger.
+        {"VP9 10 bit intra only frame smaller than the 8 bit key frame before it", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false, 128), Vp9FormatChangeFrame(2, true, 64)}, {k8Bit420, k10Bit420}, 2},
+        {"VP9 10 bit intra only frame larger than the 8 bit key frame before it", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false, 64), Vp9FormatChangeFrame(2, true, 128)}, {k8Bit420, k10Bit420}, 2},
+        // Without a sequence before it, the reference slots that an intra only frame doesn't refresh hold no picture, so a
+        // stream that starts with one is skipped, as before.
+        {"VP9 stream that starts with an intra only frame", rocDecVideoCodec_VP9, {Vp9FormatChangeFrame(2, true)}, {}, 0},
+        // A smaller 8 bit intra only frame keeps the surfaces, but a 10 bit key frame of that size gets new ones.
+        {"VP9 10 bit key frame of the size of an 8 bit intra only frame that kept the surfaces", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false, 128), Vp9FormatChangeFrame(0, true, 64), Vp9FormatChangeFrame(2, false, 64)},
+         {k8Bit420, k8Bit420, k10Bit420}, 3, nullptr, 0, 0, 1},
+        // Key frames that keep the format and the size don't start a new sequence.
+        {"VP9 key frames of the same format", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(2, false), Vp9FormatChangeFrame(2, false)}, {k10Bit420}, 2},
+        // A format that the sequence callback rejects, or that the parser can't report, such as 4:4:0, makes
+        // rocDecParseVideoData return an error for every frame in that format, also for the frames after the first one,
+        // which keep it, so the decoder never gets a picture in a format it wasn't created for. The last key frame is
+        // larger, so that the sequence callback is called for it whether or not the parser retries the rejected
+        // sequence until a frame of the accepted format.
+        {"VP9 10 bit key frames that the sequence callback rejects", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false), Vp9FormatChangeFrame(2, false), Vp9FormatChangeFrame(2, false), Vp9FormatChangeFrame(0, false, 128)},
+         {k8Bit420, k10Bit420, k10Bit420, k8Bit420}, 2, "SEES", 10, 2},
+        {"VP9 4:4:0 key frames", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false), Vp9FormatChangeFrame(1, false, 64, 0, 1), Vp9FormatChangeFrame(1, false, 64, 0, 1),
+          Vp9FormatChangeFrame(0, false, 128)},
+         {k8Bit420, k8Bit420}, 2, "SEES"},
+        // After the sequence callback rejects a 10 bit key frame and then accepts a smaller 10 bit intra only frame, the
+        // surfaces are replaced, as the decoder is still the 8 bit one.
+        {"VP9 10 bit intra only frame after the 10 bit key frame before it was rejected", rocDecVideoCodec_VP9,
+         {Vp9FormatChangeFrame(0, false, 128), Vp9FormatChangeFrame(2, false, 128), Vp9FormatChangeFrame(2, true, 64)},
+         {k8Bit420, k10Bit420, k10Bit420}, 2, "SES", 10, 1},
+        {"AV1 key frames of 8, 10 and 8 bit", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(false, false), Av1FormatChangeFrame(true, false), Av1FormatChangeFrame(false, false)},
+         {k8Bit420, k10Bit420, k8Bit420}, 3},
+        {"AV1 monochrome key frame after a 4:2:0 key frame", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(false, false), Av1FormatChangeFrame(false, true)}, {k8Bit420, k8BitMonochrome}, 2},
+        {"AV1 4:4:4 key frame after a 4:2:0 key frame", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(false, false), Av1FormatChangeFrame(false, false, 0, false, 1)}, {k8Bit420, k8Bit444}, 2},
+        {"AV1 key frames of the same format", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(true, false), Av1FormatChangeFrame(true, false)}, {k10Bit420}, 2},
+        // Only a frame header that the parser accepts starts a new sequence for a format change: the sequence callback
+        // takes the display area from the frame header, and a rejected one would give its render size to the frames that
+        // follow.
+        {"AV1 10 bit key frame after a rejected 10 bit key frame of another render size", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(false, false), Av1FormatChangeFrame(true, false, 32, true), Av1FormatChangeFrame(true, false)},
+         {k8Bit420, k10Bit420}, 2, "SES"},
+        // As for VP9, a format that the sequence callback rejects makes rocDecParseVideoData return an error, and the
+        // decoder gets no picture in that format.
+        {"AV1 10 bit key frame that the sequence callback rejects", rocDecVideoCodec_AV1,
+         {Av1FormatChangeFrame(false, false), Av1FormatChangeFrame(true, false)},
+         {k8Bit420, k10Bit420}, 1, "SE", 10, 1},
+    };
+    for (const auto &test_case : test_cases) {
+        FormatChangeCallbacks callbacks;
+        callbacks.codec = test_case.codec;
+        callbacks.rejected_bit_depth = test_case.rejected_bit_depth;
+        callbacks.rejections_left = test_case.rejections;
+        RocdecParserParams params = {};
+        params.codec_type = test_case.codec;
+        params.max_num_decode_surfaces = 1;
+        params.max_display_delay = 1;
+        params.user_data = &callbacks;
+        params.pfn_sequence_callback = FormatChangeSequenceCallback;
+        params.pfn_decode_picture = FormatChangeDecodeCallback;
+        params.pfn_display_picture = FormatChangeDisplayCallback;
+        RocdecVideoParser parser_handle = nullptr;
+        rocDecStatus rocdecode_status = rocDecCreateVideoParser(&parser_handle, &params);
+        if (rocdecode_status != ROCDEC_SUCCESS) {
+            std::cerr << test_case.name << ": rocDecCreateVideoParser returned status " << rocdecode_status << std::endl;
+            result = EXIT_FAILURE;
+            continue;
+        }
+        std::string results;
+        for (const auto &frame : test_case.frames) {
+            RocdecSourceDataPacket packet = {};
+            packet.payload = frame.data();
+            packet.payload_size = static_cast<uint32_t>(frame.size());
+            results += rocDecParseVideoData(parser_handle, &packet) == ROCDEC_SUCCESS ? "S" : "E";
+        }
+        RocdecSourceDataPacket packet = {};
+        packet.flags = ROCDEC_PKT_ENDOFSTREAM;
+        rocdecode_status = rocDecParseVideoData(parser_handle, &packet);
+        rocDecDestroyVideoParser(parser_handle);
+        const std::string expected_results = test_case.expected_results ? test_case.expected_results : std::string(test_case.frames.size(), 'S');
+        if (rocdecode_status != ROCDEC_SUCCESS || results != expected_results || callbacks.sequences != test_case.expected_sequences ||
+            callbacks.keep_surfaces != test_case.expected_keep_surfaces || callbacks.cropped != 0 ||
+            callbacks.pictures != test_case.expected_pictures || callbacks.pictures_of_another_format != 0) {
+            std::cerr << test_case.name << ": expected results " << expected_results << " (S success, E error), status "
+                      << ROCDEC_SUCCESS << " at the end of the stream, sequence callbacks for "
+                      << PictureFormatNames(test_case.expected_sequences) << ", " << test_case.expected_keep_surfaces << " of them "
+                      << "keeping the surfaces and none with a display area other than the coded frame, and "
+                      << test_case.expected_pictures << " pictures, each in the format of "
+                      << "the last sequence that the sequence callback accepted, but got results " << results << ", status "
+                      << rocdecode_status << ", sequence callbacks for " << PictureFormatNames(callbacks.sequences) << ", "
+                      << callbacks.keep_surfaces << " of them keeping the surfaces and " << callbacks.cropped << " with another "
+                      << "display area, and " << callbacks.pictures << " pictures, " << callbacks.pictures_of_another_format
+                      << " of them in another format" << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
 int RocDecodeApiNegativeTests::TestinvalidDestroyVideoParser() {
     std::cout << "info: Executing negative test cases for the rocDecDestroyVideoParser API" << std::endl;
     // Scenario 1: Pass nullptr for parser_handle
@@ -1367,7 +1881,8 @@ int RocDecodeApiNegativeTests::RunTests() {
         TestDecodeFrameKeepsPicParams() ||
         TestInvalidGetDecodeStatus() || TestInvalidReconfigureDecoder() || TestFailedReconfigureDecoder() ||
         TestinvalidGetVideoFrame() || TestinvalidGetErrorName() ||
-        TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestinvalidDestroyVideoParser() ||
+        TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestParseVideoDataFormatChange() ||
+        TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
         TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
             std::cerr << "One or more negative tests failed." << std::endl;

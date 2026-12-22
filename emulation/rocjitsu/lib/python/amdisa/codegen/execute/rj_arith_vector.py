@@ -370,9 +370,22 @@ def gen_vector32(ctx: ExecuteContext) -> str | None:
         and not is_vop3
         and count <= 2
     ):
+        sdwa_modifiers = (
+            'sdwa_clamp_ ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u'
+            if arch in ('rdna1', 'rdna2')
+            and mnemonic
+            in (
+                'V_ADD_NC_U32',
+                'V_SUB_NC_U32',
+                'V_SUBREV_NC_U32',
+                'V_MUL_I32_I24',
+                'V_MUL_U32_U24',
+            )
+            else '0'
+        )
         fast_path = (
             f'  if (amdgpu::arith::try_execute_sdwa_integer32(*this, wf, {wave_api(func, 32)}, {wave_api(func, 64)},\n'
-            f'      wf.cu().arithmetic_flags(), 0, {dst[0]}, {", ".join(src)})) return;\n'
+            f'      wf.cu().arithmetic_flags(), {sdwa_modifiers}, {dst[0]}, {", ".join(src)})) return;\n'
         )
     elif arch == 'rdna3' and is_vop3 and mnemonic == 'V_PERM_B32':
         # The encoding names the literal form. Its Wave32 handler stays out of line.
@@ -501,10 +514,15 @@ def gen_carry32(ctx: ExecuteContext) -> str | None:
     )
     sdwa = ''
     if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2') and not is_vop3:
+        sdwa_modifiers = (
+            'sdwa_clamp_ ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u'
+            if arch in ('rdna1', 'rdna2')
+            else '0u'
+        )
         sdwa = (
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {\n'
             f'    amdgpu::arith::execute_sdwa_carry32<{str(with_carry).lower()}>(*this, wf, {wave_api(func, 32)}, {wave_api(func, 64)},\n'
-            f'        wf.cu().arithmetic_flags(), {modifiers}, {dst[0]}, {src[0]}, {src[1]}, input_carry, {result_writer});\n'
+            f'        wf.cu().arithmetic_flags(), {sdwa_modifiers}, {dst[0]}, {src[0]}, {src[1]}, input_carry, {result_writer});\n'
             '    return;\n  }\n'
         )
     ordinary = (
@@ -718,8 +736,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     lines = []
     sign_modifiers = (
         '((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |'
-        # gfx1150's inherited MOV ignores encoded sign modifiers.
-        if mnemonic == 'V_MOV_B16' and is_vop3 and arch != 'rdna3_5'
+        if mnemonic == 'V_MOV_B16' and is_vop3
         else ''
     )
     full_sources = mnemonic in BYTE_SHIFT_NAMES

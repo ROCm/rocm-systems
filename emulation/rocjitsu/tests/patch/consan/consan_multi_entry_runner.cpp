@@ -125,8 +125,9 @@ int run(int argc, char **argv) {
     const std::string_view option(argv[index]);
     constexpr std::string_view second_prefix = "--second-image=";
     if (option.starts_with(second_prefix)) {
-      if (images.size() != 1 || option.size() == second_prefix.size() || native_application)
+      if (images.size() != 1 || option.size() == second_prefix.size() || native_application) {
         return 3;
+      }
       images.push_back(option.substr(second_prefix.size()));
       continue;
     }
@@ -134,27 +135,32 @@ int run(int argc, char **argv) {
         option.starts_with("--application-workgroups=") ? "--application-workgroups="
         : option.starts_with("--trace-workgroups=")     ? "--trace-workgroups="
                                                         : "--cluster-size=";
-    if (!option.starts_with(prefix))
+    if (!option.starts_with(prefix)) {
       return 3;
+    }
     const std::string_view count = option.substr(prefix.size());
     uint32_t parsed_count = 0;
     const std::from_chars_result parsed =
         std::from_chars(count.data(), count.data() + count.size(), parsed_count);
-    if (parsed.ec != std::errc{} || parsed.ptr != count.data() + count.size())
+    if (parsed.ec != std::errc{} || parsed.ptr != count.data() + count.size()) {
       return 3;
+    }
     if (prefix == "--cluster-size=") {
-      if (cluster_size != 0 || (parsed_count != 1 && parsed_count != 2))
+      if (cluster_size != 0 || (parsed_count != 1 && parsed_count != 2)) {
         return 3;
+      }
       cluster_size = parsed_count;
     } else {
-      if (application_completion || native_application || parsed_count == 0 || parsed_count > 512)
+      if (application_completion || native_application || parsed_count == 0 || parsed_count > 512) {
         return 3;
+      }
       application_completion = true;
       workgroups = parsed_count;
     }
   }
-  if (cluster_size && (!application_completion || workgroups % cluster_size != 0))
+  if (cluster_size && (!application_completion || workgroups % cluster_size != 0)) {
     return 3;
+  }
   if (hsa_init() != HSA_STATUS_SUCCESS) {
     return 20;
   }
@@ -192,8 +198,9 @@ int run(int argc, char **argv) {
   uint32_t initializations = 1;
   uint32_t shutdowns = 0;
   if (native_application) {
-    if (!require(hsa_init(), "second HSA reference"))
+    if (!require(hsa_init(), "second HSA reference")) {
       return 20;
+    }
     ++initializations;
   }
   std::array<hsa_executable_t, 2> executables = {};
@@ -225,8 +232,9 @@ int run(int argc, char **argv) {
       const bool distinct =
           descriptor.queue != nullptr && std::find(native_queues.begin(), native_queues.end(),
                                                    descriptor.queue) == native_queues.end();
-      if (distinct)
+      if (distinct) {
         native_queues.push_back(descriptor.queue);
+      }
       if (!require(status, "AMD queue before image load") || !distinct) {
         result = 20;
         break;
@@ -246,17 +254,21 @@ int run(int argc, char **argv) {
                   "executable") ||
          !require(hsa_executable_load_agent_code_object(executables[image], initialized.gpu,
                                                         readers[image], nullptr, nullptr),
-                  "whole-image load")))
+                  "whole-image load"))) {
       result = 20;
-    else if (result == 0)
+    } else if (result == 0) {
       ++loads;
-    if (descriptor >= 0)
+    }
+    if (descriptor >= 0) {
       ::close(descriptor);
-    if (result == 0 && !require(hsa_executable_freeze(executables[image], nullptr), "freeze"))
+    }
+    if (result == 0 && !require(hsa_executable_freeze(executables[image], nullptr), "freeze")) {
       result = 20;
+    }
     for (Entry &entry : image_entries[image]) {
-      if (result != 0)
+      if (result != 0) {
         break;
+      }
       hsa_executable_symbol_t symbol = {};
       uint32_t argument_bytes = 0, group_bytes = 0, private_bytes = 0;
       if (!require(hsa_executable_get_symbol_by_name(executables[image], entry.name,
@@ -290,8 +302,9 @@ int run(int argc, char **argv) {
     }
     if (result == 0 && (image_entries[image][0].kernel == image_entries[image][1].kernel ||
                         image_entries[image][0].kernel == image_entries[image][2].kernel ||
-                        image_entries[image][1].kernel == image_entries[image][2].kernel))
+                        image_entries[image][1].kernel == image_entries[image][2].kernel)) {
       result = 20;
+    }
   }
   const hsa_amd_memory_pool_t pool = fine_pool(initialized.cpu);
   if (result == 0 &&
@@ -307,8 +320,9 @@ int run(int argc, char **argv) {
                  "queue")))) {
     result = 20;
   }
-  if (!native_application && queue)
+  if (!native_application && queue) {
     ++queues_created;
+  }
   if (result == 0 && native_application) {
     if (!require(hsa_shut_down(), "intermediate HSA shutdown")) {
       result = 22;
@@ -420,8 +434,9 @@ int run(int argc, char **argv) {
       result = 23;
     }
     std::cout << "{";
-    if (images.size() > 1)
+    if (images.size() > 1) {
       std::cout << "\"image\":" << image << ",";
+    }
     std::cout << "\"ordinal\":" << ordinal + 1 << ",\"entry\":\"" << entry.name
               << "\",\"native\":" << (native_application || index == 2 ? "true" : "false")
               << ",\"kernarg_bytes\":" << entry.argument_bytes
@@ -447,24 +462,28 @@ int run(int argc, char **argv) {
   }
   if (native_application) {
     for (hsa_queue_t *created : native_queues) {
-      if (require(hsa_queue_destroy(created), "native queue cleanup"))
+      if (require(hsa_queue_destroy(created), "native queue cleanup")) {
         ++queues_destroyed;
-      else if (result == 0)
+      } else if (result == 0) {
         result = 22;
+      }
     }
   } else if (queue) {
-    if (require(hsa_queue_destroy(queue), "queue cleanup"))
+    if (require(hsa_queue_destroy(queue), "queue cleanup")) {
       ++queues_destroyed;
-    else if (result == 0)
+    } else if (result == 0) {
       result = 22;
+    }
   }
   for (size_t image = 0; image < images.size(); ++image) {
     if (readers[image].handle &&
-        !require(hsa_code_object_reader_destroy(readers[image]), "reader cleanup") && result == 0)
+        !require(hsa_code_object_reader_destroy(readers[image]), "reader cleanup") && result == 0) {
       result = 22;
+    }
     if (executables[image].handle &&
-        !require(hsa_executable_destroy(executables[image]), "executable cleanup") && result == 0)
+        !require(hsa_executable_destroy(executables[image]), "executable cleanup") && result == 0) {
       result = 22;
+    }
   }
   if (arguments && !require(hsa_amd_memory_pool_free(arguments), "arguments cleanup") &&
       result == 0) {
@@ -475,19 +494,22 @@ int run(int argc, char **argv) {
   }
   while (shutdowns < initializations) {
     if (!require(hsa_shut_down(), "shutdown")) {
-      if (result == 0)
+      if (result == 0) {
         result = 22;
+      }
       break;
     }
     ++shutdowns;
   }
-  if (plugin)
+  if (plugin) {
     ::dlclose(plugin);
+  }
   std::cout << "{\"app_status\":" << result << ",\"finish_status\":";
-  if (native_application)
+  if (native_application) {
     std::cout << "null";
-  else
+  } else {
     std::cout << finish_status;
+  }
   std::cout << ",\"initializations\":" << initializations << ",\"shutdowns\":" << shutdowns
             << ",\"queues_created\":" << queues_created
             << ",\"queues_destroyed\":" << queues_destroyed << ",\"loads\":" << loads

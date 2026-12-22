@@ -12,8 +12,8 @@
 # and `ref:`) must stay on the same commit.
 #
 # The default family is gfx90a, which has no sandbox runner, so it uses its
-# normal runner (linux-gfx90a-1gpu-ossci-rocm). ci:gfx90a forces the gfx90a
-# tests on a pull request.
+# normal runner (linux-gfx90a-1gpu-ossci-rocm). Pull requests name gfx90a in
+# linux_test_amdgpu_families, so its tests run without the ci:gfx90a label.
 #
 # The build covers every Linux stage except math-libs (and fortran-bindings,
 # which wraps the math libraries). With no test:* label, TheRock tests every
@@ -75,7 +75,7 @@ permissions:
 
 jobs:
   ci:
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@7990fab9faec008aa6597189dd23550846c5df84 # 2026-12-16
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@51d62eaab0fe788f72c8f818a3ba1ba988b107b5 # 2026-12-22
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # A string, not a boolean: the called workflow only reads the literals
@@ -92,12 +92,16 @@ jobs:
       # gfx90a is the host-asan pull request test target. An empty value would
       # fall back to the presubmit families, which do not include it.
       linux_amdgpu_families: ${{ inputs.linux_amdgpu_families || 'gfx90a' }}
+      # Pull requests test gfx90a, so it needs no ci:gfx90a label. Every other
+      # family builds without tests. Empty otherwise, so a dispatch keeps the
+      # families it builds.
+      linux_test_amdgpu_families: ${{ github.event_name == 'pull_request' && 'gfx90a' || '' }}
       pr_labels: ${{ inputs.pr_labels || '' }}
       prebuilt_stages: ${{ inputs.prebuilt_stages || '' }}
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: 7990fab9faec008aa6597189dd23550846c5df84 # 2026-12-16
+      ref: 51d62eaab0fe788f72c8f818a3ba1ba988b107b5 # 2026-12-22
       external_repo: >-
         {
           "repository": "${{ github.repository }}",

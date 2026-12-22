@@ -8,7 +8,7 @@
 #define SIMDOJO_SIM_FUNCTIONAL_H_
 
 #include "simdojo/sim/component.h"
-#include "simdojo/sim/event_queue.h"
+#include "simdojo/sim/event.h"
 
 #include <string>
 #include <utility>

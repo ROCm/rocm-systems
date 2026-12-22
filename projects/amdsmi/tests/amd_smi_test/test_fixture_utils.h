@@ -5,6 +5,7 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstddef>
@@ -12,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -29,6 +31,7 @@ namespace amd::smi::test_hooks {
 void SetSysfsDrmRoot(const std::string& root);
 void SetKfdNodesPathRoot(const std::string& root);
 void SetAppTmpDir(const std::string& dir);
+void SetProcRoot(const std::string& root);
 }  // namespace amd::smi::test_hooks
 
 // Generic (not RAS-specific) fake-sysfs fixture tree, reusable by any unit
@@ -223,6 +226,28 @@ class ScopedRocmSmiDevice {
   std::string link_dir_;  // Directory holding the renderD link; empty if none was created.
 };
 
+// RAII: maps KFD GPU id `gpu_id` to device index `dev_index` in RocmSMI's KFD
+// node map, as KFD topology discovery does for a real GPU, so that the rocm_smi
+// process APIs report that device for a process KFD shows on that GPU. Restores
+// the map's previous entry for `gpu_id`, if any, on destruction.
+class ScopedKfdNode {
+ public:
+  ScopedKfdNode(uint64_t gpu_id, uint32_t dev_index);
+  ~ScopedKfdNode();
+
+  ScopedKfdNode(const ScopedKfdNode&) = delete;
+  ScopedKfdNode& operator=(const ScopedKfdNode&) = delete;
+
+ private:
+  uint64_t gpu_id_;
+  std::shared_ptr<amd::smi::KFDNode> previous_;
+};
+
+// Waits until a GPU's process list cached by an earlier query (for
+// AMDSMI_PROCESS_INFO_CACHE_MS, 1 ms by default) is stale, so that the next
+// query reads the processes a test set up instead of another test's.
+void WaitOutProcessListCache();
+
 // RAII: calls the real amdsmi_init()/amdsmi_shut_down() around a test case.
 // kNoHardwareDiscoveryInitFlags is not a public amdsmi_init_flags_t value --
 // amdsmi_init_flags_t has no defined "none" flag. Zero happens to make every
@@ -251,10 +276,11 @@ class ScopedAmdsmiInit {
 // nonzero location_id per node (a bdfid of 0 counts as unset), its render node, and an io_links
 // directory, which discovery requires even when the node has no links. As in sysfs, card<C> links
 // to the render node's directory, so a file written under either name is one file, and amd-smi
-// reads it through renderD<128 + C>. Call it before writing files under card<C>.
-// A non-zero unique_id is added to the node's properties file, where the library reads it.
+// reads it through renderD<128 + C>. Call it before writing files under card<C>. A nonzero
+// hive_id puts the node in an XGMI hive, and a nonzero unique_id is added to the node's
+// properties file, where the library reads it.
 void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id,
-                  uint64_t unique_id = 0);
+                  uint64_t hive_id = 0, uint64_t unique_id = 0);
 
 // A CPU node: discovery reads its links like any other node's, so it needs an io_links directory.
 void WriteCpuNode(FakeSysfsTree& tree, uint32_t node_idx);
@@ -283,3 +309,18 @@ class FakeKfdTopology {
   amd::smi::testing::ScopedOverride<std::string> tmp_dir_guard_;
   std::map<uint32_t, amdsmi_processor_handle> handles_;
 };
+
+// The WSL backend ignores the fake KFD and DRM trees, so tests built on FakeKfdTopology cannot run
+// there: amdsmi_init() picks that backend whenever /dev/dxg exists.
+#ifdef ENABLE_WSL_BACKEND
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED()                                             \
+  do {                                                                             \
+    if (access("/dev/dxg", F_OK) == 0) {                                           \
+      GTEST_SKIP() << "Skipped on WSL: the WSL backend ignores the fake KFD tree"; \
+    }                                                                              \
+  } while (0)
+#else
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED() \
+  do {                                 \
+  } while (0)
+#endif

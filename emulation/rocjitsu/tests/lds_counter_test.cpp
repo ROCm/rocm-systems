@@ -6,6 +6,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
@@ -57,26 +58,30 @@ TEST_P(LdsCounterTest, AppendAndConsumeBroadcastOldCounterToSparseActiveLanes) {
     auto decoder = Decoder::create(arch);
     auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, 16);
     ASSERT_NE(wf, nullptr);
-    wf->set_lds_size(1024);
     wf->set_exec(0x25);
-    wf->set_lds_size(1024);
-    wf->set_m0(0);
     wf->set_lds_size(512);
+    // RDNA ignores M0 for LDS counters. Use distinct values at the
+    // instruction offset and at the address that would include M0.
+    const bool rdna = arch_is_rdna(arch);
+    wf->set_m0(rdna ? 64 : 0);
+    const uint32_t offset = rdna ? 12 : 0;
     for (uint16_t op : {uint16_t{61}, uint16_t{62}}) {
-      wf->lds().write32(0, 99);
+      wf->lds().write32(offset, 99);
+      wf->lds().write32(offset + 64, 17);
       for (uint32_t lane = 0; lane < 6; ++lane) {
         cu->write_vgpr(wf->vgpr_alloc().base + 6, lane, 0xdeadbeef);
       }
       // LLVM encoding: GFX9 uses op 189/190; RDNA and CDNA5 use 61/62.
       const std::array<uint32_t, 2> words{
-          0xd8000000u | ((op + (gfx9() ? 128u : 0u)) << (gfx9() ? 17 : 18)), 6u << 24};
+          0xd8000000u | ((op + (gfx9() ? 128u : 0u)) << (gfx9() ? 17 : 18)) | offset, 6u << 24};
       std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
       ASSERT_NE(inst, nullptr);
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
       ASSERT_NE(inst->data(), nullptr);
       amdgpu::LocalMemPipeline pipeline;
       pipeline.issue(inst.release(), *wf);
-      EXPECT_EQ(wf->lds().read32(0), op == 61 ? 96u : 102u);
+      EXPECT_EQ(wf->lds().read32(offset), op == 61 ? 96u : 102u);
+      EXPECT_EQ(wf->lds().read32(offset + 64), 17u);
       for (uint32_t lane = 0; lane < 6; ++lane) {
         EXPECT_EQ(cu->read_vgpr(wf->vgpr_alloc().base + 6, lane),
                   (0x25 & (1u << lane)) ? 99u : 0xdeadbeefu);
