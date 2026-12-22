@@ -17,6 +17,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 
+- **Fixed the documented units of `amdsmi_process_info_t`'s `vram_usage` and `cu_occupancy`** (documentation-only ABI change).  
+  - The header gave `vram_usage` in MB and `cu_occupancy` as a percent; `amdsmi_get_gpu_compute_process_info()` and `amdsmi_get_gpu_compute_process_info_by_pid()` return bytes and a number of compute units.
+
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
@@ -208,9 +211,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
   - Corrected `counter_resolution` from 15.3 to 15.2587890625 microjoules per count, exactly 2^-16 joules per count.
   - Clarified the energy-counter documentation in `amdsmi_gpu_metrics_t` and `amdsmi_get_energy_count()`. Socket power remains in watts and counter resolution remains in microjoules per count; public signatures, structure layouts and binary ABI are unchanged.
-
-- **Fixed the documented units of `amdsmi_process_info_t`'s `vram_usage` and `cu_occupancy`** (documentation-only ABI change).  
-  - The header gave `vram_usage` in MB and `cu_occupancy` as a percent; `amdsmi_get_gpu_compute_process_info()` and `amdsmi_get_gpu_compute_process_info_by_pid()` return bytes and a number of compute units.
 
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
