@@ -42,6 +42,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -16078,7 +16079,7 @@ TEST(BinaryTranslatorE2E, Gfx1250StagesFlatScratchBaseInDestinationWhenSgprsAreL
 // that physical bank, rather than merely agreeing in the encoded low byte.
 TEST(BinaryTranslatorE2E, Gfx1250DestinationStagingExecutesInMatchingNonzeroBank) {
   constexpr uint8_t kMatchingBankOneMode = 0x41;
-  constexpr uint64_t kScratchBase = 0x1122334455667788ull;
+  constexpr uint64_t kScratchBase = 0x0000'3344'5566'7780ull;
   constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
   const auto set_vgpr_msb =
       cdna5::build_sopp(cdna5::kSSetVgprMsbSopp, {.simm16 = kMatchingBankOneMode});
@@ -16138,8 +16139,9 @@ TEST(BinaryTranslatorE2E, Gfx1250DestinationStagingExecutesInMatchingNonzeroBank
     offset += static_cast<size_t>(inst->size()) / sizeof(uint32_t);
   }
 
-  EXPECT_EQ(cu->read_vgpr(vb + 256, 0), static_cast<uint32_t>(kScratchBase));
-  EXPECT_EQ(cu->read_vgpr(vb + 257, 0), static_cast<uint32_t>(kScratchBase >> 32));
+  const uint64_t flat_scratch_base = kScratchBase | rocjitsu::amdgpu::encoded_lane_private_tag(*wf);
+  EXPECT_EQ(cu->read_vgpr(vb + 256, 0), static_cast<uint32_t>(flat_scratch_base));
+  EXPECT_EQ(cu->read_vgpr(vb + 257, 0), static_cast<uint32_t>(flat_scratch_base >> 32));
   EXPECT_EQ(wf->vgpr_msb_mode(), kMatchingBankOneMode);
 }
 

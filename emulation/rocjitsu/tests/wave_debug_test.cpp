@@ -15,6 +15,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -1627,7 +1628,9 @@ TEST(WaveDebugTest, FlatB64AtomicPreservesPrivateDwordsAndNeighboringLane) {
         wf->set_scratch_lane_size(256);
         wf->set_exec(private_lane ? 3 : 2);
         for (unsigned lane = 0; lane < 2; ++lane) {
-          const uint64_t address = lane ? global : (encoded_scratch ? scratch : private_base);
+          const uint64_t private_address =
+              encoded_scratch ? scratch | amdgpu::encoded_lane_private_tag(*wf) : private_base;
+          const uint64_t address = lane ? global : private_address;
           const auto base = wf->vgpr_alloc().base;
           fx.cu->write_vgpr(base + 2, lane, uint32_t(address));
           fx.cu->write_vgpr(base + 3, lane, uint32_t(address >> 32));

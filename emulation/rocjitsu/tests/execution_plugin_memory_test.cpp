@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/cdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decode_result.h"
 #include "rocjitsu/isa/decoder.h"
@@ -2376,8 +2377,10 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           for (uint32_t lane = 0; lane < 2; ++lane) {
             const bool private_lane =
                 space == Space::Scratch || (space == Space::GlobalAndScratch && lane == 1);
-            const uint64_t private_address =
-                arch == "cdna5" ? scratch + (uint64_t{lane} << 52) + 0x20 : private_base + 0x20;
+            const uint64_t private_address = arch == "cdna5"
+                                                 ? (scratch + (uint64_t{lane} << 52) + 0x20) |
+                                                       amdgpu::encoded_lane_private_tag(*wf)
+                                                 : private_base + 0x20;
             const uint64_t address = space == Space::Lds ? shared + lane * 4
                                      : private_lane      ? private_address
                                                          : global + lane * 4;

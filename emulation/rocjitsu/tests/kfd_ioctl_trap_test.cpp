@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/cwsr.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
@@ -1518,8 +1519,11 @@ void KfdIoctlTest::check_rejected_memory_violation(bool private_atomic) {
     wave->set_scratch_lane_size(64);
     wave->set_exec(1);
     const auto base = wave->vgpr_alloc().base;
-    cu->write_vgpr(base + 2, 0, scratch);
-    cu->write_vgpr(base + 3, 0, 1u << 20); // The gfx1250 scratch aperture begins at 1 << 52.
+    // Lane 1's private memory: the lane number starts at bit 52.
+    const uint64_t private_address =
+        (uint64_t{1} << 52) | scratch | rocjitsu::amdgpu::encoded_lane_private_tag(*wave);
+    cu->write_vgpr(base + 2, 0, static_cast<uint32_t>(private_address));
+    cu->write_vgpr(base + 3, 0, static_cast<uint32_t>(private_address >> 32));
     cu->step();
     ASSERT_TRUE(wave->memory_trap_pending());
     cu->step();

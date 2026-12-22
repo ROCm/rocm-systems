@@ -6991,7 +6991,8 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
   wf->set_exec(0x7ULL);
 
   constexpr uint64_t kScratchBase = 0x0002'0000'0000'0000ULL;
-  constexpr uint64_t kPrivateBase = 0x0007'0000'0000'0000ULL;
+  // gfx1250 identifies the private aperture by ADDR[63:58].
+  constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ULL;
   constexpr uint32_t kPrivateSegmentSize = 0x80;
   wf->set_scratch_base(kScratchBase);
   wf->set_scratch_lane_size(kPrivateSegmentSize);
@@ -7001,14 +7002,17 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
   cdna5::Operand flat_scratch_base(
       64, cdna5::OperandType::OPR_SRC,
       static_cast<int>(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO));
-  ASSERT_EQ(amdgpu::RegisterAccess(*wf).read_scalar64(flat_scratch_base), kScratchBase);
+  const uint64_t flat_scratch = amdgpu::RegisterAccess(*wf).read_scalar64(flat_scratch_base);
+  ASSERT_EQ(flat_scratch, kPrivateBase | kScratchBase);
 
+  // Compiled code forms a private pointer from FLAT_SCRATCH_BASE, the lane
+  // number at bit 52 and the lane's private byte offset.
   const uint64_t private_offsets[] = {0x10, 0x14, kPrivateSegmentSize + 0x20};
   uint32_t vbase = wf->vgpr_alloc().base;
   for (uint32_t lane = 0; lane < 3; ++lane) {
     uint64_t private_offset = private_offsets[lane];
     uint64_t flat_private_addr =
-        kScratchBase + (static_cast<uint64_t>(lane) << 52) + private_offset;
+        flat_scratch + (static_cast<uint64_t>(lane) << 52) + private_offset;
     cu->write_vgpr(vbase, lane, static_cast<uint32_t>(flat_private_addr));
     cu->write_vgpr(vbase + 1, lane, static_cast<uint32_t>(flat_private_addr >> 32));
   }
@@ -7032,6 +7036,56 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
   EXPECT_TRUE(d.requires_scratch_backing);
   EXPECT_EQ(d.scratch_lane_mask, 0x7u);
   EXPECT_EQ(d.scratch_addr_stride, 32u * sizeof(uint32_t));
+}
+
+// The compiler guards a flat atomic on a generic pointer with
+//   v_xor_b32    v17, src_flat_scratch_base_hi, ptr_hi
+//   v_cmp_lt_u32 s5, 0x3ffffff, v17
+// and sends lanes that fail the comparison through scratch instructions, so
+// FLAT_SCRATCH_BASE[63:58] must differ from every global pointer. A global
+// pointer just above the scratch base must also stay global for FLAT.
+TEST(Gfx1250AddrCalcTest, FlatScratchBaseSeparatesGlobalPointersFromPrivate) {
+  // An aperture without ADDR[63:58] bits, as the emulated KFD reports, and one with them.
+  for (uint64_t private_base : {0x0002'0000'0000'0000ULL, 0x1000'0000'0000'0000ULL}) {
+    SCOPED_TRACE(testing::Message() << std::hex << "private_base=0x" << private_base);
+    ScopedIsaExecutionBackend execution_backend_scope{&cdna5::execution_backend()};
+    amdgpu::GpuMemory mem("gfx1250_flat_global_mem");
+    amdgpu::L2Cache l2("gfx1250_flat_global_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna5;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 128;
+    cfg.vgprs_per_wf = 32;
+    cfg.lds_size_kb = 64;
+    auto cu = amdgpu::ComputeUnitCore::create("gfx1250_flat_global_cu", cfg, &mem, &l2);
+    ASSERT_NE(cu, nullptr);
+    auto *wf = cu->dispatch_wf(0, 0, 128, 32);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(0x1ULL);
+    constexpr uint64_t kScratchBase = 0x7330'd0a0'0000ULL;
+    wf->set_scratch_base(kScratchBase);
+    wf->set_scratch_lane_size(0x1000);
+    wf->set_apertures(0, 0, private_base, private_base + 0xffff'ffffULL,
+                      /*override_launch=*/true);
+
+    cdna5::Operand flat_scratch_base_hi(
+        32, cdna5::OperandType::OPR_SRC,
+        static_cast<int>(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_HI));
+    const uint32_t base_hi = amdgpu::RegisterAccess(*wf).read_scalar(flat_scratch_base_hi);
+    constexpr uint64_t kGlobal = kScratchBase + 0x1000'0000ULL;
+    EXPECT_GT(base_hi ^ static_cast<uint32_t>(kGlobal >> 32), 0x3ff'ffffU);
+
+    uint32_t vbase = wf->vgpr_alloc().base;
+    cu->write_vgpr(vbase, 0, static_cast<uint32_t>(kGlobal));
+    cu->write_vgpr(vbase + 1, 0, static_cast<uint32_t>(kGlobal >> 32));
+    cdna5::VflatMachineInst inst{};
+    inst.saddr = cdna5::OPR_SREG_NULL;
+    inst.vaddr = 0;
+    amdgpu::VectorMemState d(amdgpu::GLOBAL_MEM);
+    cdna5::flat_calculate_addresses(inst, *wf, d);
+    EXPECT_EQ(d.per_lane_addr[0], kGlobal);
+    EXPECT_EQ(d.scratch_lane_mask, 0u);
+  }
 }
 
 TEST(Gfx12AddrCalcTest, ScratchSignedOffsetsAreWidenedBeforeScalingAndAddressing) {
