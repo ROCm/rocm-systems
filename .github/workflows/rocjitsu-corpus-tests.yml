@@ -522,6 +522,11 @@ jobs:
           if [[ -n "${TEST_REGEX}" ]]; then
             CTEST_SELECTION=(-R "${TEST_REGEX}")
           fi
+          if [[ ! -e /dev/kfd ]]; then
+            # Native ROCr cannot enumerate an AMD GPU without KFD.
+            echo "Excluding physical GPU tests because /dev/kfd is absent."
+            CTEST_SELECTION+=(-LE '^physical-gpu$')
+          fi
           export PATH="${ROCJITSU_BUILD_DIR}/tools/rocjitsu:${PATH}"
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             "${CTEST_SELECTION[@]}" \
