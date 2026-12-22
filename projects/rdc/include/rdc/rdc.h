@@ -166,6 +166,13 @@ typedef enum { INTEGER = 0, DOUBLE, STRING, BLOB } rdc_field_type_t;
 #define RDC_MAX_CONFIG_SETTINGS 32
 
 /**
+ * @brief The largest configuration, in bytes, that rdc_test_case_run() takes. A diagnostic
+ * module can take less: the RVS module takes at most 1023 bytes, and gives a failed result
+ * for a larger one.
+ */
+#define RDC_MAX_DIAG_CONFIG_SIZE (1024 * 1024)
+
+/**
  * These enums are used to specify a particular field to be retrieved.
  */
 typedef enum {
@@ -1314,7 +1321,8 @@ rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *  @param[in] gpu_index GPU index corresponding to which the attributes
- *  should be fetched
+ *  should be fetched. A partition instance index has the attributes of the
+ *  GPU index of the same partition.
  *
  *  @param[out] p_rdc_attr GPU attribute corresponding to the gpu_index. Unless
  *  it is NULL, the struct is zeroed first, so fields the call does not fill
@@ -1759,7 +1767,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  UTF-8.
  *
  *  @param[in] config_size  Length of the configuration: RDC reads at most
- *  config_size bytes of config.
+ *  config_size bytes of config. At most ::RDC_MAX_DIAG_CONFIG_SIZE, also when
+ *  config is NULL.
  *
  *  @param[inout] result  The results of the test.
  *
@@ -1775,9 +1784,9 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  be reached, the connection failed during the run, rdcd ended the run
  *  without its result, or the configuration is not valid UTF-8. If the
  *  connection failed after rdcd sent the result, result holds it.
- *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
- *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
- *  holds.
+ *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, config_size is above
+ *  ::RDC_MAX_DIAG_CONFIG_SIZE, or, on a handle from rdc_connect(), the run
+ *  reported more GPU results than rdc_diag_test_result_t holds.
  */
 rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_diag_test_cases_t test_case, const char* config,
@@ -2114,13 +2123,14 @@ rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* r
  *  previous setting of that type, or their default when the group had none,
  *  and the group's settings stay as they were. A clock limit's default is the
  *  automatic performance level, after which a GPU gets the group's limit of the
- *  other clock again. amd-smi switches a GPU to the manual level before it
- *  writes a clock limit, so a GPU that rejects one goes back to the automatic
- *  level too when the group has no clock limit. A GPU that cannot be put back
- *  stays as it is, and RDC logs it as an error; when the group has a setting of
- *  that type, RDC tries to set it again within about a minute. On a GPU of the
- *  group that AMD SMI cannot identify (see rdc_device_get_all()), RDC tries to
- *  set the configuration within about a minute after AMD SMI identifies it.
+ *  other clock again. A GPU that rejects a clock limit is put back the same
+ *  way: the driver can keep the rejected limit staged, which fails the later
+ *  limits of the other clock. A GPU that cannot be put back stays as it is, and
+ *  RDC logs it as an error; when the group has a setting of that type, RDC
+ *  tries to set it again within about a minute. A GPU that rejected a clock
+ *  limit and cannot be put back can keep the rejected limit staged. On a GPU of
+ *  the group that AMD SMI cannot identify (see rdc_device_get_all()), RDC tries
+ *  to set the configuration within about a minute after AMD SMI identifies it.
  *
  *  @param[in] p_rdc_handle Node handle
  *
