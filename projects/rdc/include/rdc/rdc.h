@@ -638,7 +638,8 @@ typedef struct {
  * with a PID namespace of its own, the job lists every process whose start one
  * of its GPUs reported. A process is listed by the ID that the driver gives in
  * its start: that of the thread that opened the GPU, which is the process ID
- * when the process's first thread did.
+ * when the process's first thread did. If that thread has ended when RDC first
+ * asks, RDC cannot tell which process it was, and the job does not list it.
  */
 typedef struct {
   uint32_t num_gpus;                                    //!< Number of GPUs used by job
