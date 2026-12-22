@@ -1,6 +1,12 @@
 # Changelog for rocSHMEM
 ## Unreleased - rocSHMEM 3.10.0 for ROCm 10.4
 
+### Fixed
+* Fixed `rocshmem_ptr()` returning a non-NULL pointer for addresses that are not symmetric. The host paths of all
+  backends and the RO device path translated any address relative to the symmetric heap base; they now return NULL
+  for addresses outside the symmetric heap and outside buffers registered with `rocshmem_buffer_register_symmetric()`,
+  and return the correct peer address for registered buffers. Host `rocshmem_ptr()` now also checks that the library
+  is initialized.
 
 ### Changed
 * **Breaking (device bitcode only):** the `extern "C"` wrappers in `librocshmem_device_<arch>.bc` for alltoall,
