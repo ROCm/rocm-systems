@@ -131,6 +131,24 @@ groups:
     - rocrtstFunc.Signal_Batch_Arena_Sharing
     - rocrtstFunc.Signal_Handle_Hints
 
+  MemoryBatchCopy:
+    - rocrtstFunc.MemoryBatchCopy_Linear_Single
+    - rocrtstFunc.MemoryBatchCopy_Linear_Multi
+    - rocrtstFunc.MemoryBatchCopy_Linear_Peer
+    - rocrtstFunc.MemoryBatchCopy_Broadcast
+    - rocrtstFunc.MemoryBatchCopy_Swap
+    - rocrtstFunc.MemoryBatchCopy_Rect
+    - rocrtstFunc.MemoryBatchCopy_Indirect
+    - rocrtstFunc.MemoryBatchCopy_Dependency
+    - rocrtstFunc.MemoryBatchCopy_Mixed_Ops
+    - rocrtstFunc.MemoryBatchCopy_Negative
+    - rocrtstFunc.MemoryBatchCopy_SwapWaitProfiling
+    - rocrtstFunc.MemoryBatchCopy_SwapWaitGatesUngatedSwap
+    - rocrtstFunc.MemoryBatchCopy_BroadcastEarlyRelease
+    - rocrtstFunc.MemoryBatchCopy_Broadcast_ShaderBlit
+    - rocrtstFunc.MemoryBatchCopy_WaitMaskUnencodable
+    - rocrtstFunc.MemoryBatchCopy_Gated_Engine_Count
+
   Performance:
     - rocrtstPerf.Memory_Async_Copy_On_Engine
     - rocrtstPerf.ENQUEUE_LATENCY
@@ -233,6 +251,9 @@ platforms:
       # Multi-megabyte copies and scratch allocations sized to every CU of
       # the device, which is too slow on an emulator.
       - rocrtstFunc.MemoryCopyEngine_*
+      # Batch copies stage multi-megabyte buffers (MemoryBatchCopy_Linear_Multi moves about
+      # 17 MB per leg) under a 60 s completion timeout, which is too slow on an emulator.
+      - rocrtstFunc.MemoryBatchCopy_*
       - rocrtstFunc.Scratch_*
       # rocrtstFunc.BatchCopyDepSignalLimit_* is intentionally NOT blocked:
       # fixed small buffers, no per-CU scratch, so the cost reason above
@@ -241,7 +262,9 @@ platforms:
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
 
-  # FFM Simulator - only Core and Extended groups allowed
+  # FFM Simulator - only the groups named here are allowed. A suite that
+  # belongs to no group is skipped outright on this platform, so a suite meant
+  # to run here has to appear in groups: above and be named in allowed_groups.
   FFM_SIMULATOR:
     allowed_groups: [Core, Extended]
     blocked_tests:
@@ -258,10 +281,8 @@ platforms:
       - rocrtstFunc.TrapHandler_IllegalInstruction
       - rocrtstFunc.TrapHandler_MemoryViolation
       - rocrtstFunc.TrapHandler_ApertureViolation
-      # Reads host KFD sysfs directly; under FFM model mode (HSA_MODEL_TOPOLOGY)
-      # that path is absent and the model exposes only DoorbellType 2 GPUs, so
-      # there is nothing deprecated to skip. DoorbellTypeValidation.* (pure
-      # logic) still runs on FFM.
+      # KFD sysfs is absent under FFM model mode (HSA_MODEL_TOPOLOGY), so nothing deprecated is
+      # left to skip. DoorbellTypeValidation.* has no group, so it is skipped here like any other.
       - rocrtstFunc.GpuDiscoveryDeprecatedDoorbellTest
       # HSA_DEVICE_MEM_NO_HOST_ACCESS tests need the kernel to map device memory
       # PROT_NONE on the CPU. Under FFM model mode the model owns the backing
