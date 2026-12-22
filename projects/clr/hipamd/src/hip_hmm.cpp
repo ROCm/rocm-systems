@@ -405,50 +405,57 @@ hipError_t hipMemRangeGetAttributes(void** data, size_t* data_sizes,
 }
 
 // ================================================================================================
-hipError_t hipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr, size_t length,
-                                   unsigned int flags) {
-  HIP_INIT_API(hipStreamAttachMemAsync, stream, dev_ptr, length, flags);
+static hipError_t ihipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr, size_t length,
+                                           unsigned int flags) {
   // stream can be null, length can be 0.
-  if (dev_ptr == nullptr) {
-    HIP_RETURN(hipErrorInvalidValue);
+  if (dev_ptr == nullptr ||
+      (flags != hipMemAttachGlobal && flags != hipMemAttachHost && flags != hipMemAttachSingle)) {
+    return hipErrorInvalidValue;
   }
 
   getStreamPerThread(stream);
-  CHECK_STREAM_DETACHED_API(stream);
+  CHECK_STREAM_DETACHED(stream);
 
-  if (flags != hipMemAttachGlobal && flags != hipMemAttachHost && flags != hipMemAttachSingle) {
-    HIP_RETURN(hipErrorInvalidValue);
+  const bool null_stream = (stream == nullptr || stream == hipStreamLegacy);
+  if (flags == hipMemAttachSingle && null_stream) {
+    return hipErrorInvalidValue;
   }
 
-  if (flags == hipMemAttachSingle && !stream) {
-    HIP_RETURN(hipErrorInvalidValue);
+  hip::Stream* hip_stream = null_stream ? nullptr : reinterpret_cast<hip::Stream*>(stream);
+  if (hip_stream != nullptr) {
+    if (hip_stream->GetCaptureStatus() != hipStreamCaptureStatusNone) {
+      hip_stream->InvalidateCapture();
+      return hipErrorStreamCaptureUnsupported;
+    }
+  } else if (hip::getCurrentDevice()->StreamCaptureBlocking(true)) {
+    CHECK_STREAM_CAPTURING();
   }
-  // host-accessible region of system-allocated pageable memory.
-  // This type of memory may only be specified if the device associated with the
-  // stream reports a non-zero value for the device attribute hipDevAttrPageableMemoryAccess.
-  hip::Device* dev = hip::getCurrentDevice();
-  hip::Stream* hip_stream = (stream == nullptr || stream == hipStreamLegacy)
-                                ? dev->NullStream()
-                                : hip::getStream(stream);
+
+  hip::Device* dev = (hip_stream != nullptr) ? hip_stream->GetDevice() : hip::getCurrentDevice();
   size_t offset = 0;
   amd::Memory* memObj = getMemoryObject(dev, dev_ptr, offset);
-  if (memObj == nullptr) {
-    if (hip_stream->GetDevice()->devices()[0]->info().hmmCpuMemoryAccessible_ == 0) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-    if (length == 0) {
-      HIP_RETURN(hipErrorInvalidValue);
+  if (memObj != nullptr && IsManagedMemory(memObj->getMemFlags())) {
+    if (length != 0 && memObj->getSize() != length) {
+      return hipErrorInvalidValue;
     }
   } else {
-    if (memObj->getMemFlags() & (CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_ALLOC_HOST_PTR)) {
-      if (length != 0 && memObj->getSize() != length) {
-        HIP_RETURN(hipErrorInvalidValue);
-      }
+    // Host memory must be a non-empty range, and the device must support pageable memory access.
+    const bool device_memory = memObj != nullptr &&
+        (memObj->getMemFlags() & (CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_USE_HOST_PTR)) == 0;
+    if (device_memory || length == 0 || !dev->devices()[0]->info().hmmCpuMemoryAccessible_) {
+      return hipErrorInvalidValue;
     }
   }
 
-  // Unclear what should be done for this interface in AMD HMM, since it's generic SVM alloc
-  HIP_RETURN(hipSuccess);
+  // AMD devices don't restrict access to managed memory, so the association has no effect
+  return hipSuccess;
+}
+
+// ================================================================================================
+hipError_t hipStreamAttachMemAsync(hipStream_t stream, void* dev_ptr, size_t length,
+                                   unsigned int flags) {
+  HIP_INIT_API(hipStreamAttachMemAsync, stream, dev_ptr, length, flags);
+  HIP_RETURN(ihipStreamAttachMemAsync(stream, dev_ptr, length, flags));
 }
 
 // ================================================================================================

@@ -699,8 +699,9 @@ namespace hip {
     void SyncAllStreams(bool cpu_wait = true, bool wait_blocking_streams_only = false);
     /// Returns and clears an async error from blocking streams on this device
     hipError_t GetAndClearBlockingStreamsAsyncError();
-    /// Returns true if any stream on this device is in capture mode
-    bool StreamCaptureBlocking();
+    /// Returns true if any blocking stream on this device is capturing. Invalidated captures
+    /// count only if includeInvalidated is true.
+    bool StreamCaptureBlocking(bool includeInvalidated = false);
     /// Enqueue a barrier on blocking_stream that waits for all active blocking streams
     /// (or just the null stream) of this device. This doesn't stall the current thread.
     /// blocking_stream can be on the same or a different device.
