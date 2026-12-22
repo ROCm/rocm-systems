@@ -79,6 +79,9 @@ is_attached();
 bool
 supports_attachment();
 
+void
+prepare_hsa_api_table_replay();
+
 // call tool_attach function for all registered clients
 rocprofiler_status_t
 attach();

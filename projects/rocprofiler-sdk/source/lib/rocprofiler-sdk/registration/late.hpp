@@ -54,6 +54,25 @@ namespace late
 rocprofiler_status_t
 invoke_register_propagation();
 
+/**
+ * @brief Whether the current thread is synchronously re-propagating previously registered tables.
+ */
+bool
+is_repropagating_api_tables();
+
+class scoped_api_table_repropagation
+{
+public:
+    scoped_api_table_repropagation();
+    ~scoped_api_table_repropagation();
+
+    scoped_api_table_repropagation(const scoped_api_table_repropagation&) = delete;
+    scoped_api_table_repropagation& operator=(const scoped_api_table_repropagation&) = delete;
+
+private:
+    bool m_previous = false;
+};
+
 }  // namespace late
 }  // namespace registration
 }  // namespace rocprofiler

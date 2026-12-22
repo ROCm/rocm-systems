@@ -42,6 +42,24 @@ def node_exists(name, data, min_len=1):
         assert len(data[name]) >= min_len
 
 
+def test_app_dispatch_time(dispatch_times):
+    """Compare application queries with the corresponding profiled kernels."""
+    application, trace = dispatch_times
+    kernels = sorted(
+        (row for row in trace if row["Kernel_Name"] == "copyA"),
+        key=lambda row: int(row["Dispatch_Id"]),
+    )
+    # Builds with counted-queue support add one application interval and one traced intercepted
+    # kernel. The following counted dispatch bypasses SDK interception and therefore has no trace.
+    assert (len(application), len(kernels)) in ((8, 16), (9, 17))
+
+    # Each iteration queries the first kernel and then submits a second one with a barrier.
+    for query, kernel in zip(application, kernels[::2]):
+        assert int(query["End"]) - int(query["Start"]) == int(
+            kernel["End_Timestamp"]
+        ) - int(kernel["Start_Timestamp"])
+
+
 def test_data_structure(input_data):
     """verify minimum amount of expected data is present"""
     data = input_data
