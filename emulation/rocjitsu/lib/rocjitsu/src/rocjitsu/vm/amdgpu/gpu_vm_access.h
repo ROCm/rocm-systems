@@ -224,6 +224,14 @@ struct VmLocalGrant {
   uint64_t generation = 0;
 };
 
+/// Disjoint source rows and their spacing in a simulator-owned destination.
+struct VmStridedRead {
+  uint64_t address;
+  uint64_t stride;
+  size_t row_bytes;
+  size_t dst_pitch;
+};
+
 /// Copied local policy. The snapshot identified by identity() owns the counters
 /// and must be live whenever covers() is called on a populated view.
 class VmLocalGrantView {
@@ -1021,6 +1029,11 @@ public:
   /// The caller supplies simulator-owned storage disjoint from guest memory.
   [[nodiscard]] size_t try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
                                      std::span<std::byte> dst) const;
+  /// Copy a prefix in ordinary contiguous read spans. Returns the destination
+  /// byte offset reached, skipping the untouched gap after each completed row.
+  /// Recheck the grant before each span. A refused or faulting span stays untouched.
+  /// The destination must be simulator-owned and disjoint from guest memory.
+  [[nodiscard]] size_t try_read_strided(const VmStridedRead &read, std::span<std::byte> dst) const;
   /// Copied policy only; never refreshes metadata or authorizes a transfer.
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;
