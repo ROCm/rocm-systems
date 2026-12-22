@@ -53,6 +53,22 @@ __device__ __forceinline__ uint32_t resolve_tile_bytes(size_t cap_bytes) {
 // back, so double buffering would only halve the tile.
 constexpr size_t WgSlotBytes  = 16384;
 constexpr size_t MaxTileBytes = size_t{65535} << lds_stage::FlatCopyElementLog2;
+// Wave/lane slots below this copy gets as one tile and puts shallowly
+// double-buffered; larger slots double-buffer deep (measured).
+constexpr size_t SmallSlotBytes = 65536;
+
+template <MemcpyKind Kind>
+constexpr int TdmLoadPolicy =
+    is_put(Kind) ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::Default,
+                                                     lds_stage::tdm::Scope::Wgp)
+                 : lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::NonTemporal,
+                                                     lds_stage::tdm::Scope::System);
+template <MemcpyKind Kind>
+constexpr int TdmStorePolicy =
+    is_put(Kind) ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::NonTemporal,
+                                                     lds_stage::tdm::Scope::System)
+                 : lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::Default,
+                                                     lds_stage::tdm::Scope::Wgp);
 
 __device__ __forceinline__ int num_waves_in_block() {
   // Round up: a partial trailing wavefront is still a wave.
@@ -80,23 +96,34 @@ __device__ __forceinline__ uint32_t single_tile_bytes(size_t slot_bytes) {
   return min<size_t>(2 * resolve_tile_bytes(slot_bytes), MaxTileBytes);
 }
 
+template <MemcpyKind Kind>
+__device__ __forceinline__ uint32_t wave_tile_bytes(size_t slot_bytes) {
+  return (!is_put(Kind) && slot_bytes < SmallSlotBytes) ? single_tile_bytes(slot_bytes)
+                                                        : resolve_tile_bytes(slot_bytes);
+}
+
+// One wave's TDM copy through its slot (see SmallSlotBytes). Wave-level:
+// call it with uniform arguments, or from a single lane.
+template <MemcpyKind Kind>
+__device__ __forceinline__ void copy_wave_tdm(void* dst, void* src, size_t size, void* slot,
+                                              size_t slot_bytes, uint32_t tile_bytes) {
+  constexpr int LP = TdmLoadPolicy<Kind>;
+  constexpr int SP = TdmStorePolicy<Kind>;
+  if (slot_bytes >= SmallSlotBytes) {
+    lds_stage::tdm::copy_pipelined_deep<LP, SP>(dst, src, size, slot, tile_bytes);
+  } else {
+    lds_stage::tdm::copy_pipelined_shallow<LP, SP>(dst, src, size, slot, tile_bytes,
+                                                   /*double_buffered=*/is_put(Kind));
+  }
+}
+
 // Up to one TDM driver (lane 0) per wave, each on its share of the tiles
 // through its own slot; the remaining lanes cover what TDM doesn't.
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wg_lds_stage(void* dst, void* src,
                                                                      size_t size) {
-  constexpr int LoadPolicy =
-      is_put(Kind)
-          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::Default,
-                                              lds_stage::tdm::Scope::Wgp)
-          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::NonTemporal,
-                                              lds_stage::tdm::Scope::System);
-  constexpr int StorePolicy =
-      is_put(Kind)
-          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::NonTemporal,
-                                              lds_stage::tdm::Scope::System)
-          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::Default,
-                                              lds_stage::tdm::Scope::Wgp);
+  constexpr int LoadPolicy  = TdmLoadPolicy<Kind>;
+  constexpr int StorePolicy = TdmStorePolicy<Kind>;
 
   if (size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
     memcpy_wg<Kind, 4>(dst, src, size);
@@ -129,40 +156,20 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   memcpy_wg<Kind>(dst, src, size);
 }
 
-// Wave counterpart: lane 0 drives TDM (Put shallow, Get deep -- tuned
-// asymmetry).
+// Wave counterpart: lane 0 drives TDM through the wave's slot.
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wave_lds_stage(void* dst, void* src,
                                                                        size_t size) {
-  constexpr int LoadPolicy =
-      is_put(Kind)
-          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::Default,
-                                              lds_stage::tdm::Scope::Wgp)
-          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::NonTemporal,
-                                              lds_stage::tdm::Scope::System);
-  constexpr int StorePolicy =
-      is_put(Kind)
-          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::NonTemporal,
-                                              lds_stage::tdm::Scope::System)
-          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::Default,
-                                              lds_stage::tdm::Scope::Wgp);
-
   if (size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
     memcpy_wave<Kind>(dst, src, size);
     return;
   }
   void* wave_lds            = nullptr;
-  const uint32_t tile_bytes = resolve_tile_bytes(wave_lds_slot(num_waves_in_block(), &wave_lds));
+  const size_t slot_bytes   = wave_lds_slot(num_waves_in_block(), &wave_lds);
+  const uint32_t tile_bytes = wave_tile_bytes<Kind>(slot_bytes);
   if (tile_bytes > 0) {
-    if (is_thread_zero_in_wave()) {
-      if constexpr (is_put(Kind)) {
-        lds_stage::tdm::copy_pipelined_shallow<LoadPolicy, StorePolicy>(
-            dst, src, size, wave_lds, tile_bytes, /*double_buffered=*/true);
-      } else {
-        lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(dst, src, size, wave_lds,
-                                                                     tile_bytes);
-      }
-    }
+    if (is_thread_zero_in_wave())
+      copy_wave_tdm<Kind>(dst, src, size, wave_lds, slot_bytes, tile_bytes);
     const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
     if (covered < size) {
       memcpy_wave<Kind>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
@@ -178,21 +185,9 @@ template <MemcpyKind Kind = MemcpyKind::Put>
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_lane_lds_stage(void* dst, void* src,
                                                                        size_t size) {
-  constexpr int LoadPolicy =
-      is_put(Kind)
-          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::Default,
-                                              lds_stage::tdm::Scope::Wgp)
-          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::NonTemporal,
-                                              lds_stage::tdm::Scope::System);
-  constexpr int StorePolicy =
-      is_put(Kind)
-          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::NonTemporal,
-                                              lds_stage::tdm::Scope::System)
-          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::Default,
-                                              lds_stage::tdm::Scope::Wgp);
-
   void* wave_lds            = nullptr;
-  const uint32_t tile_bytes = resolve_tile_bytes(wave_lds_slot(num_waves_in_block(), &wave_lds));
+  const size_t slot_bytes   = wave_lds_slot(num_waves_in_block(), &wave_lds);
+  const uint32_t tile_bytes = wave_tile_bytes<Kind>(slot_bytes);
   if (tile_bytes == 0 ||
       size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
     memcpy_lane<Kind>(dst, src, size);
@@ -201,10 +196,9 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   for (uint64_t active = __ballot(1); active != 0; active &= active - 1) {
     const int lane = __builtin_ctzll(active);
     auto pick      = [lane](auto v) { return wave_uniform(__shfl(v, lane)); };
-    lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(
-        reinterpret_cast<void*>(pick(reinterpret_cast<uintptr_t>(dst))),
-        reinterpret_cast<void*>(pick(reinterpret_cast<uintptr_t>(src))), pick(size), wave_lds,
-        tile_bytes);
+    copy_wave_tdm<Kind>(reinterpret_cast<void*>(pick(reinterpret_cast<uintptr_t>(dst))),
+                        reinterpret_cast<void*>(pick(reinterpret_cast<uintptr_t>(src))), pick(size),
+                        wave_lds, slot_bytes, tile_bytes);
   }
   const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
   memcpy_lane<Kind>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
