@@ -1372,12 +1372,18 @@ RdcWatchTableImpl::Placements RdcWatchTableImpl::place_started_processes(
         continue;
       }
       for (const auto& job_id : jobs_holding(events[i].gpu_id, RDC_EVNT_NOTIF_PROCESS_START)) {
+        // Another GPU's report of a start that the job follows needs no answer.
         auto job = job_processes_.find(job_id);
-        if ((job != job_processes_.end() && job->second.count(pid) != 0) ||
-            !asked.insert({job_id, pid}).second) {
-          continue;
+        if (job != job_processes_.end()) {
+          auto process = job->second.find(pid);
+          if (process != job->second.end() &&
+              process->second.start_gpus.count(events[i].gpu_id) == 0) {
+            continue;
+          }
         }
-        queries.push_back({{job_id, pid}, job_gpus(job_id)});
+        if (asked.insert({job_id, pid}).second) {
+          queries.push_back({{job_id, pid}, job_gpus(job_id)});
+        }
       }
     }
   }
@@ -1410,11 +1416,16 @@ void RdcWatchTableImpl::process_event(const std::string& job_id, uint32_t gpu_in
       }
       processes.erase(process);
     }
-  } else if (process == processes.end()) {
-    // A process the job does not follow yet: the start of one it follows is another GPU's
-    // report of the same start. Without an answer for the job's GPUs, as for a job that started,
-    // or started again with the same ID, after AMD SMI was asked, the job asks later.
-    JobProcess entry{gpu_index, value, next_process_serial_++, false, false};
+  } else if (process == processes.end() || !process->second.start_gpus.insert(gpu_index).second) {
+    // A process the job does not follow yet. The start of one it follows is another GPU's report
+    // of the same start, unless that GPU reported it already: then it is a new process with the
+    // same ID, whose predecessor's end was lost, and it takes the predecessor's place. Without an
+    // answer for the job's GPUs, as for a job that started, or started again with the same ID,
+    // after AMD SMI was asked, the job asks later.
+    if (process != processes.end()) {
+      processes.erase(process);
+    }
+    JobProcess entry{gpu_index, value, next_process_serial_++, false, false, {gpu_index}};
     auto placement = placements.find({job_id, pid});
     if (placement != placements.end() && placement->second.gpus == job_gpus(job_id)) {
       entry.placed = placement->second.status == RDC_ST_OK;
@@ -1451,7 +1462,7 @@ void RdcWatchTableImpl::process_event(const std::string& job_id, uint32_t gpu_in
   }
 }
 
-void RdcWatchTableImpl::list_job_processes() {
+void RdcWatchTableImpl::list_job_processes(uint64_t before) {
   struct Query {
     std::string job_id;
     uint32_t pid;
@@ -1463,7 +1474,7 @@ void RdcWatchTableImpl::list_job_processes() {
     for (const auto& job : job_processes_) {
       const std::vector<uint32_t> gpus = job_gpus(job.first);
       for (const auto& process : job.second) {
-        if (!process.second.listed) {
+        if (!process.second.listed && process.second.serial < before) {
           queries.push_back({job.first, process.first, gpus});
         }
       }
@@ -1523,16 +1534,22 @@ rdc_status_t RdcWatchTableImpl::rdc_field_listen_notif(uint32_t timeout_ms) {
   uint32_t num_events = kMaxRSMIEvents;
 
   ret = notifications_->listen(events, &num_events, timeout_ms);
-
-  // The processes that the jobs follow and do not list yet, asked about again: this runs every
-  // second or two.
-  list_job_processes();
+  uint64_t first_new = 0;
+  {
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    first_new = next_process_serial_;
+  }
 
   // Update cache
   if (ret == RDC_ST_OK && num_events) {
     // Where each process that starts runs, asked before its start reaches the jobs.
     ret = rdc_notif_update_cache(events, num_events, place_started_processes(events, num_events));
   }
+
+  // The processes that the jobs followed before these events and do not list yet, asked about
+  // again: this runs every second or two. After the events, so that a new process with the ID of
+  // one followed has taken its place.
+  list_job_processes(first_new);
   return ret;
 }
 

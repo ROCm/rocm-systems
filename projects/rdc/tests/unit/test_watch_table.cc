@@ -142,6 +142,7 @@ class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
   };
   rdc_status_t process_uses_gpus(uint32_t pid, const std::vector<uint32_t>& gpu_indexes,
                                  bool* uses) override {
+    asks++;
     if (on_ask) on_ask();
     auto entry = process_gpus.find(pid);
     const Process& process = entry == process_gpus.end() ? others : entry->second;
@@ -153,6 +154,7 @@ class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
   std::map<uint32_t, Process> process_gpus;
   Process others{RDC_ST_NOT_SUPPORTED, {}};
   std::function<void()> on_ask;
+  int asks = 0;
 
   rdc_status_t acquire_smi_handle(RdcFieldKey) override { return RDC_ST_OK; }
   rdc_status_t delete_smi_handle(RdcFieldKey) override { return RDC_ST_OK; }
@@ -462,6 +464,7 @@ TEST_F(WatchTable, AJobListsOnlyTheProcessesOnItsGpus) {
     deliver(gpu, RDC_EVNT_NOTIF_PROCESS_START, "PID: 42  task: p", start);
   }
   ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  EXPECT_EQ(fetcher_->asks, 2);  // once per job: each start, then not again in that pass
   EXPECT_TRUE(processes(job_a).empty());
   EXPECT_TRUE(processes(job_b).empty());
 
@@ -480,6 +483,32 @@ TEST_F(WatchTable, AJobListsOnlyTheProcessesOnItsGpus) {
   ASSERT_EQ(processes(job_b).size(), 1u);
   EXPECT_EQ(processes(job_b)[0].stop_time, (start + 50) * 1000);
   EXPECT_EQ(watch_table_.job_process_count(), 0u);
+}
+
+// KFD reports the start of a process once per GPU. Another start of a process ID from a GPU that
+// reported it already is of a new process with that ID, whose predecessor's end was lost: it takes
+// the predecessor's place, and the job lists it with its own start once AMD SMI places it on the
+// job's GPU.
+TEST_F(WatchTable, ANewProcessWithTheIdOfOneWhoseEndWasLostTakesItsPlace) {
+  const rdc_gpu_group_t a = group("a", {0});
+  char job_a[64] = "job-a";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(a, job_a, 1, gauges_), RDC_ST_OK);
+  fetcher_->process_gpus[42] = {RDC_ST_OK, {1}};
+  const uint64_t first = now_ms() - 200;
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 42  task: first", first);
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  ASSERT_TRUE(processes(job_a).empty());
+
+  // Its end is lost, and the next process with ID 42 runs on the job's GPU.
+  fetcher_->process_gpus[42] = {RDC_ST_OK, {0}};
+  const uint64_t second = now_ms() - 100;
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 42  task: second", second);
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  const auto listed = processes(job_a);
+  ASSERT_EQ(listed.size(), 1u);
+  EXPECT_EQ(listed[0].start_time, second * 1000);
+  EXPECT_STREQ(listed[0].process_name, "second");
+  EXPECT_EQ(watch_table_.job_process_count(), 1u);
 }
 
 // A job on two GPUs gets the start of a process from both: it lists the process once, from the

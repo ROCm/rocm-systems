@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include <map>
 #include <memory>
 #include <mutex>  // NOLINT
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -183,6 +184,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
     uint64_t serial;        //!< the order in which the table began to follow it
     bool listed;            //!< the job lists it
     bool placed;            //!< AMD SMI found the process when asked
+    //!< The job's GPUs that reported its start. KFD reports a start once per GPU, so another
+    //!< start from one of them is of a new process with the same ID.
+    std::set<uint32_t> start_gpus;
   };
 
   //!< What AMD SMI answered (RdcMetricFetcher::process_uses_gpus()) for a process and the GPUs
@@ -195,8 +199,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
   using Placements = std::map<std::pair<std::string, uint32_t>, Placement>;
 
   //!< Asks AMD SMI, without watch_mutex_, where the processes run whose start the events report
-  //!< to a job that does not follow them yet. It runs on the notification thread, as do
-  //!< list_job_processes() and, for process events, process_event().
+  //!< to a job that does not follow them yet (or follows a process of the same ID that the start
+  //!< replaces). It runs on the notification thread, as do list_job_processes() and, for process
+  //!< events, process_event().
   Placements place_started_processes(const rdc_evnt_notification_t* events, uint32_t num_events);
 
   //!< Records a process start or end event of a GPU of the job, with what AMD SMI answered for a
@@ -205,8 +210,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
                      const Placements& placements);
 
   //!< Asks AMD SMI again, without watch_mutex_, where the processes run that the jobs follow and
-  //!< do not list yet: a job lists those on its GPUs and forgets those that ended.
-  void list_job_processes();
+  //!< do not list yet, of those the table began to follow before the serial `before`: a job lists
+  //!< those on its GPUs and forgets those that ended.
+  void list_job_processes(uint64_t before);
 
   //!< The GPUs of the job. The caller holds watch_mutex_.
   std::vector<uint32_t> job_gpus(const std::string& job_id) const;
