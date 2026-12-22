@@ -43,7 +43,7 @@ Although individual tests will compile with `hipcc`, ideally you should use `amd
 $ cd "$HIP_TESTS_DIR"
 $ mkdir -p build; cd build
 $ cmake ../catch -DHIP_PLATFORM=amd -DCMAKE_PREFIX_PATH=<HIP-Installed-Path> -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=amdclang++ -DCMAKE_C_COMPILER=amdclang -DCMAKE_HIP_COMPILER=amdclang++ -DOFFLOAD_ARCH_STR="--offload-arch=gfxXXXX"
-$ make -j$(nproc) build_tests
+$ make -j$(nproc) build_tests contract_tests
 $ ctest # run tests
 ```
 
