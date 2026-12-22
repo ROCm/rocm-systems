@@ -33,6 +33,7 @@ class SignalBatchTest : public TestBase {
   void NegativeArguments();
   void AgentQueries();
   void HandleHints();
+  void ArenasShareBlocks();
 
  private:
   std::vector<std::string> resultList_;

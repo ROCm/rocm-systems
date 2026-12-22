@@ -110,13 +110,25 @@ jobs:
                 ../../rocm-systems/projects/hipfile
             '
       - name: Build hipFile with ${{ matrix.sanitizer.name }} (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
+        # --parallel without a count passes a bare -j to make, which starts
+        # every compile it can at once: about 40 test sources here. With g++
+        # at -O3 and the sanitizers, those compiles peak at up to 1.7 GB each.
+        # Measured in the CI image limited to the runner's 4 CPUs and 16 GB,
+        # with no swap:
+        #
+        #   build         | peak memory | OOM kills | time
+        #   --------------|-------------|-----------|------
+        #   --parallel    |  16 GB (max)|         2 | 566 s
+        #   --parallel 4  |      6.0 GB |         0 | 558 s
+        #
+        # On the runner, an OOM kill ends the job with exit code 137.
         run: |
           docker exec \
             -t \
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              cmake --build . --parallel
+              cmake --build . --parallel "$(nproc)"
             '
       - name: Run unit tests under ${{ matrix.sanitizer.name }} (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
         # Sanitizer findings abort the offending test, failing the suite.
@@ -128,13 +140,14 @@ jobs:
             /bin/bash -c '
               ctest -V -L "unit" --parallel
             '
-      - name: Run the GPU-free stress tests under tsan (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
+      - name: Run the GPU-free stress tests under ${{ matrix.sanitizer.name }} (${{ matrix.compiler.cxx }}, ${{ matrix.build_type }})
         # batch_mt only exercises the batch context map, so it doesn't need a
         # GPU. A data race makes TSAN fail the program at exit, and gdb passes
         # that exit status on to ctest. gdb can't turn off ASLR under the
         # container's default seccomp profile, so this relies on the lowered
-        # ASLR entropy set above to keep TSAN from aborting at startup.
-        if: ${{ matrix.sanitizer.name == 'tsan' }}
+        # ASLR entropy set above to keep TSAN from aborting at startup. The
+        # asan build runs the program without gdb, since LeakSanitizer can't
+        # run under ptrace.
         run: |
           docker exec \
             -t \
@@ -234,13 +247,14 @@ jobs:
                 ../../rocm-systems/projects/hipfile
             '
       - name: Build the GPU stress tests with tsan
+        # One compile per CPU, as in the sanitizers job above.
         run: |
           docker exec \
             -t \
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              cmake --build . --parallel --target state_mt
+              cmake --build . --parallel "$(nproc)" --target state_mt
             '
       - name: Run the GPU stress tests under tsan
         # A data race makes TSAN fail the program at exit, and gdb passes that

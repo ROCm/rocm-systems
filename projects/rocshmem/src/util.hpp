@@ -31,6 +31,7 @@
 
 #include <cstdio>
 #include <cassert>
+#include <type_traits>
 #include <vector>
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
@@ -53,11 +54,12 @@ namespace rocshmem {
  * @param[in] fn_str   String describing checked function
  *
  */
-#define CHECK_NNULL(value, fn_str) do {                                        \
-  if (UNLIKELY(nullptr == (value))) {                                          \
-    LOG_ERROR_ABORT("%s: %s (%d)", fn_str, strerror(errno), errno);            \
-  }                                                                            \
-} while(0)
+#define CHECK_NNULL(value, fn_str)                                    \
+  do {                                                                \
+    if (UNLIKELY(nullptr == (value))) {                               \
+      LOG_ERROR_ABORT("%s: %s (%d)", fn_str, strerror(errno), errno); \
+    }                                                                 \
+  } while (0)
 
 /**
  * @name CHECK_ZERO
@@ -67,11 +69,12 @@ namespace rocshmem {
  * @param[in] fn_str   String describing checked function
  *
  */
-#define CHECK_ZERO(value, fn_str) do {                                         \
-  if (UNLIKELY(0 != (value))) {                                                \
-    LOG_ERROR_ABORT("%s: %s (%d)", fn_str, strerror(errno), errno);            \
-  }                                                                            \
-} while(0)
+#define CHECK_ZERO(value, fn_str)                                     \
+  do {                                                                \
+    if (UNLIKELY(0 != (value))) {                                     \
+      LOG_ERROR_ABORT("%s: %s (%d)", fn_str, strerror(errno), errno); \
+    }                                                                 \
+  } while (0)
 
 /**
  * @name CHECK_HIP
@@ -80,12 +83,13 @@ namespace rocshmem {
  * @param[in] instr    HIP function to run and check
  *
  */
-#define CHECK_HIP(instr) do {                                                  \
-  hipError_t error = (instr);                                                  \
-  if (error != hipSuccess) {                                                   \
-    LOG_ERROR_ABORT(#instr ": %s (%d)", hipGetErrorString(error), error);       \
-  }                                                                            \
-} while(0)
+#define CHECK_HIP(instr)                                                    \
+  do {                                                                      \
+    hipError_t error = (instr);                                             \
+    if (error != hipSuccess) {                                              \
+      LOG_ERROR_ABORT(#instr ": %s (%d)", hipGetErrorString(error), error); \
+    }                                                                       \
+  } while (0)
 
 /**
  * @name CHECK_HSA
@@ -94,54 +98,55 @@ namespace rocshmem {
  * @param[in] cmd HSA function to run and check
  *
  */
-#define CHECK_HSA(cmd) do {                                                    \
-  hsa_status_t error = cmd;                                                    \
-  if (error != HSA_STATUS_SUCCESS) {                                           \
-    LOG_ERROR_EXIT(#cmd ": %d", error);                                        \
-  }                                                                            \
-} while (0)
+#define CHECK_HSA(cmd)                    \
+  do {                                    \
+    hsa_status_t error = cmd;             \
+    if (error != HSA_STATUS_SUCCESS) {    \
+      LOG_ERROR_EXIT(#cmd ": %d", error); \
+    }                                     \
+  } while (0)
 
 /* Helper Macros for handling dynamic libraries */
 #define PPCAT_NX(prefix, func_name) prefix##func_name
-#define PPCAT(prefix, func_name) PPCAT_NX(prefix, func_name)
+#define PPCAT(prefix, func_name)    PPCAT_NX(prefix, func_name)
 
 #define STRINGIFY_NX(name) #name
-#define STRINGIFY(name) STRINGIFY_NX(name)
+#define STRINGIFY(name)    STRINGIFY_NX(name)
 
 #define DLSYM_OPT_HELPER(func_struct, prefix, handle, func_name)                            \
-do {                                                                                        \
-  *(void **) (&func_struct.func_name) = dlsym(handle, STRINGIFY(PPCAT(prefix, func_name))); \
-} while (0)
+  do {                                                                                      \
+    *(void**)(&func_struct.func_name) = dlsym(handle, STRINGIFY(PPCAT(prefix, func_name))); \
+  } while (0)
 
 #define DLSYM_HELPER(func_struct, prefix, handle, func_name)                                \
-do {                                                                                        \
-  *(void **) (&func_struct.func_name) = dlsym(handle, STRINGIFY(PPCAT(prefix, func_name))); \
-  if (!func_struct.func_name) {                                                             \
-    LOG_WARN("Failed to find function %s",  STRINGIFY(PPCAT(prefix, func_name)));           \
-    dlclose(handle);                                                                        \
-    handle = nullptr;                                                                       \
-    return ROCSHMEM_ERROR;                                                                  \
-  }                                                                                         \
-} while (0)
+  do {                                                                                      \
+    *(void**)(&func_struct.func_name) = dlsym(handle, STRINGIFY(PPCAT(prefix, func_name))); \
+    if (!func_struct.func_name) {                                                           \
+      LOG_WARN("Failed to find function %s", STRINGIFY(PPCAT(prefix, func_name)));          \
+      dlclose(handle);                                                                      \
+      handle = nullptr;                                                                     \
+      return ROCSHMEM_ERROR;                                                                \
+    }                                                                                       \
+  } while (0)
 
-#define DLSYM_VAR_HELPER(func_struct, handle, var_name)                     \
-do {                                                                        \
-  *(void **) (&func_struct.var_name) = dlsym(handle, STRINGIFY(var_name));  \
-  if (!func_struct.var_name) {                                             \
-    LOG_WARN("Failed to find function %s",  STRINGIFY(var_name));          \
-    dlclose(handle);                                                        \
-    handle = nullptr;                                                       \
-    return ROCSHMEM_ERROR;                                                  \
-  }                                                                         \
-} while (0)
+#define DLSYM_VAR_HELPER(func_struct, handle, var_name)                    \
+  do {                                                                     \
+    *(void**)(&func_struct.var_name) = dlsym(handle, STRINGIFY(var_name)); \
+    if (!func_struct.var_name) {                                           \
+      LOG_WARN("Failed to find function %s", STRINGIFY(var_name));         \
+      dlclose(handle);                                                     \
+      handle = nullptr;                                                    \
+      return ROCSHMEM_ERROR;                                               \
+    }                                                                      \
+  } while (0)
 
 extern const int gpu_clock_freq_mhz;
-
 
 typedef struct device_prop {
   int warpSize;
   int maxThreadsPerBlock;
   char gcnArchName[256];
+  int integrated;  // APU (unified memory) vs discrete GPU
 } device_prop_t;
 
 extern std::vector<device_prop_t> device_properties;
@@ -161,12 +166,86 @@ extern std::vector<device_prop_t> device_properties;
   return device_properties[device_id].gcnArchName;
 }
 
+// True on an APU / integrated GPU (CPU-GPU unified memory), false on a
+// discrete GPU. Used to pick host-coherent vs fine-grained-device memory for
+// CPU/GPU-shared control flags that are signaled with unfenced CPU stores.
+[[maybe_unused]] static bool is_integrated_device(int device_id) {
+  assert(static_cast<int>(device_properties.size()) > device_id);
+  return device_properties[device_id].integrated != 0;
+}
+
 /* Device-side internal functions */
 [[maybe_unused]] __device__ __forceinline__ uint32_t lowerID() {
   return __ffsll(__ballot(1)) - 1;
 }
 
-[[maybe_unused]] __device__ __forceinline__ int wave_SZ() { return __popcll(__ballot(1)); }
+[[maybe_unused]] __device__ __forceinline__ int wave_SZ() {
+  return __popcll(__ballot(1));
+}
+
+/*
+ * Returns v as read from the first active lane, which tells the compiler the
+ * value is wave-uniform so it can live in SGPRs and drive scalar branches.
+ *
+ * Only use this on values that are already identical in every active lane by
+ * API contract: arguments of _wave/_wg calls and fields loaded from team or
+ * context objects. The compiler cannot prove that on its own: arguments of an
+ * out-of-line function arrive in VGPRs, and every load through a generic
+ * (flat) pointer is treated as divergent. Divergent-looking values turn
+ * barrier-containing path selection into exec-mask regions (see
+ * IPCContext::reduce_wg) and force a v_readfirstlane waterfall around every
+ * buffer load/store whose resource is built from them (copy_bulk).
+ *
+ * Do not use on per-thread API arguments (rocshmem_putmem, ...): lanes may
+ * pass different values there.
+ *
+ * __builtin_amdgcn_readfirstlane only takes int, so 64-bit values (pointers,
+ * size_t) are read as two 32-bit halves. A bool is read as an int; use it to
+ * make a path selection uniform when the values it is computed from must keep
+ * their provenance (pointers used for memory access).
+ *
+ * A pointer rebuilt from integers has lost its provenance, so every access
+ * through it would be a flat_* instruction. The result is therefore returned
+ * through the global address space, which turns those accesses into global_*.
+ * Only pass pointers to global memory (symmetric heap, peer-mapped heap,
+ * device buffers), never LDS or scratch.
+ */
+template <typename T>
+[[maybe_unused]] __device__ __forceinline__ T wave_uniform(T v) {
+  static_assert(sizeof(T) == 1 || sizeof(T) == 4 || sizeof(T) == 8,
+                "wave_uniform: bool, 32- or 64-bit values only");
+  if constexpr (sizeof(T) == 1) {
+    static_assert(std::is_same_v<T, bool>, "wave_uniform: bool is the only 1-byte type");
+    return __builtin_amdgcn_readfirstlane(static_cast<int>(v)) != 0;
+  } else if constexpr (sizeof(T) == 4) {
+    return __builtin_bit_cast(T, __builtin_amdgcn_readfirstlane(__builtin_bit_cast(int, v)));
+  } else {
+    uint64_t u  = __builtin_bit_cast(uint64_t, v);
+    uint32_t lo = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u)));
+    uint32_t hi = static_cast<uint32_t>(__builtin_amdgcn_readfirstlane(static_cast<int>(u >> 32)));
+    const uint64_t r = (static_cast<uint64_t>(hi) << 32) | lo;
+    if constexpr (std::is_pointer_v<T>) {
+      using Pointee = std::remove_pointer_t<T>;
+      return (T)(__attribute__((address_space(1))) Pointee*)r;
+    } else {
+      return __builtin_bit_cast(T, r);
+    }
+  }
+}
+
+/*
+ * wave_uniform() for code shared by per-thread and _wave/_wg callers: only the
+ * group callers may assume the value is uniform, so this is the identity
+ * unless Uniform is set.
+ */
+template <bool Uniform, typename T>
+[[maybe_unused]] __device__ __forceinline__ T wave_uniform_if(T v) {
+  if constexpr (Uniform) {
+    return wave_uniform(v);
+  } else {
+    return v;
+  }
+}
 
 /*
  * Returns true if the caller's thread index is (0, 0, 0) in its block.
@@ -218,8 +297,7 @@ extern std::vector<device_prop_t> device_properties;
  * in the grid. Callers from the same block will have the same index.
  */
 [[maybe_unused]] __device__ __forceinline__ int get_flat_grid_id() {
-  return hipBlockIdx_x + hipBlockIdx_y * hipGridDim_x +
-         hipBlockIdx_z * hipGridDim_x * hipGridDim_y;
+  return hipBlockIdx_x + hipBlockIdx_y * hipGridDim_x + hipBlockIdx_z * hipGridDim_x * hipGridDim_y;
 }
 
 /*
@@ -263,7 +341,8 @@ extern std::vector<device_prop_t> device_properties;
   return get_active_lane_num(get_active_lane_mask());
 }
 
-[[maybe_unused]] __device__ __forceinline__ int get_first_active_lane_id(uint64_t active_lane_mask) {
+[[maybe_unused]] __device__ __forceinline__ int get_first_active_lane_id(
+    uint64_t active_lane_mask) {
   return countr_zero(active_lane_mask);
 }
 
@@ -304,13 +383,14 @@ __device__ __forceinline__ bool is_last_active_lane() {
   __threadfence();
   __syncthreads();
   if (threadIdx.x == 0) {
-    atomic::fetch_add<atomic::memory_scope::device,
-                      atomic::memory_order::relaxed>(&global_counter[0], 1);
+    atomic::fetch_add<atomic::memory_scope::device, atomic::memory_order::relaxed>(
+        &global_counter[0], 1);
   }
   __syncthreads();
   if (threadIdx.x == 0) {
-    while (atomic::load<atomic::memory_scope::device,
-           atomic::memory_order::relaxed>(global_counter) != num_blocks);
+    while (atomic::load<atomic::memory_scope::device, atomic::memory_order::relaxed>(
+               global_counter) != num_blocks)
+      ;
   }
   __syncthreads();
 }
@@ -322,13 +402,11 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Each thread in wave tries to acquire a different lock.
  */
-[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_unique(uint32_t *lock) {
+[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_unique(uint32_t* lock) {
   uint32_t lock_val = SPIN_LOCK_UNLOCKED;
 
-  atomic::compare_exchange_strong<
-    atomic::memory_scope::device,
-    atomic::memory_order::acquire,
-    atomic::memory_order::acquire>(lock, lock_val, SPIN_LOCK_LOCKED);
+  atomic::compare_exchange_strong<atomic::memory_scope::device, atomic::memory_order::acquire,
+                                  atomic::memory_order::acquire>(lock, lock_val, SPIN_LOCK_LOCKED);
 
   return lock_val == SPIN_LOCK_UNLOCKED;
 }
@@ -337,7 +415,7 @@ __device__ __forceinline__ bool is_last_active_lane() {
  * Each thread in wave acquires a different lock.
  * (deadlock if locks are not different)
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_unique(uint32_t *lock) {
+[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_unique(uint32_t* lock) {
   while (!spin_lock_try_acquire_unique(lock)) {
     // spin
   }
@@ -346,23 +424,23 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Each thread in wave releases a different lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_unique(uint32_t *lock) {
-  atomic::store<atomic::memory_scope::device,
-                atomic::memory_order::release>(lock, SPIN_LOCK_UNLOCKED);
+[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_unique(uint32_t* lock) {
+  atomic::store<atomic::memory_scope::device, atomic::memory_order::release>(lock,
+                                                                             SPIN_LOCK_UNLOCKED);
 }
 
 /*
  * Threads in activemask together try to acquire the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_shared(uint32_t *lock, uint64_t activemask) {
+[[maybe_unused]] __device__ __forceinline__ bool spin_lock_try_acquire_shared(uint32_t* lock,
+                                                                              uint64_t activemask) {
   uint32_t lock_val = SPIN_LOCK_INVALID;
 
   if (is_first_active_lane(activemask)) {
     lock_val = SPIN_LOCK_UNLOCKED;
-    atomic::compare_exchange_strong<
-      atomic::memory_scope::device,
-      atomic::memory_order::acquire,
-      atomic::memory_order::acquire>(lock, lock_val, SPIN_LOCK_LOCKED);
+    atomic::compare_exchange_strong<atomic::memory_scope::device, atomic::memory_order::acquire,
+                                    atomic::memory_order::acquire>(lock, lock_val,
+                                                                   SPIN_LOCK_LOCKED);
   }
   lock_val = __shfl(lock_val, get_first_active_lane_id(activemask));
 
@@ -372,7 +450,8 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together acquire the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_shared(uint32_t *lock, uint64_t activemask) {
+[[maybe_unused]] __device__ __forceinline__ void spin_lock_acquire_shared(uint32_t* lock,
+                                                                          uint64_t activemask) {
   while (!spin_lock_try_acquire_shared(lock, activemask)) {
     // spin
   }
@@ -381,14 +460,15 @@ __device__ __forceinline__ bool is_last_active_lane() {
 /*
  * Threads in activemask together release the same lock.
  */
-[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_shared(uint32_t *lock, uint64_t activemask) {
+[[maybe_unused]] __device__ __forceinline__ void spin_lock_release_shared(uint32_t* lock,
+                                                                          uint64_t activemask) {
   if (is_first_active_lane(activemask)) {
-    atomic::store<atomic::memory_scope::device,
-                  atomic::memory_order::release>(lock, SPIN_LOCK_UNLOCKED);
+    atomic::store<atomic::memory_scope::device, atomic::memory_order::release>(lock,
+                                                                               SPIN_LOCK_UNLOCKED);
   }
 }
 
-#define LOAD(VAR) __atomic_load_n((VAR), __ATOMIC_SEQ_CST)
+#define LOAD(VAR)       __atomic_load_n((VAR), __ATOMIC_SEQ_CST)
 #define STORE(DST, SRC) __atomic_store_n((DST), (SRC), __ATOMIC_SEQ_CST)
 
 enum class MemcpyKind { Put, Get, PutBlocking, GetBlocking };
@@ -404,33 +484,46 @@ constexpr bool is_blocking(MemcpyKind k) {
 // Whenever LoadPolicy/StorePolicy isn't Standard, the tail loop's
 // AsmAccess::load/store (assembly.hpp) require dst/src to be genuine global
 // addresses (symmetric heap, or an IPC/RDMA-mapped remote of it).
-template <int ChunkSize, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll>
-__device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, 
-                                          int tid, int stride) {
-  using Acc = AsmAccess<ChunkSize, LoadPolicy, StorePolicy>;
-  using T = typename Acc::type;
+//
+// Uniform: dst/src/n_chunks are the same in every lane (wave/wg copies). The
+// buffer resources are then built from wave_uniform() bases so they live in
+// SGPRs; otherwise the backend wraps every buffer op in a v_readfirstlane
+// waterfall loop, which also drains loadcnt before each load. Only the
+// resource bases are made uniform: dst/src keep their provenance, so the
+// tail loop's plain accesses stay global_* instead of degrading to flat_*.
+template <typename ChunkT, CachePolicy LoadPolicy, CachePolicy StorePolicy, int Unroll,
+          bool Uniform = false>
+__device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, int tid, int stride) {
+  constexpr int ChunkSize = sizeof(ChunkT);
+  using Acc               = AsmAccess<ChunkT, LoadPolicy, StorePolicy>;
+  using T                 = typename Acc::type;
 
   const uint32_t buf_bytes = static_cast<uint32_t>(n_chunks * ChunkSize);
   i32x4_t src_rsrc, dst_rsrc;
-  src_rsrc = make_buffer_resource(src, buf_bytes);
-  dst_rsrc = make_buffer_resource(dst, buf_bytes);
+  if constexpr (Uniform) {
+    src_rsrc = make_buffer_resource(wave_uniform(src), buf_bytes);
+    dst_rsrc = make_buffer_resource(wave_uniform(dst), buf_bytes);
+  } else {
+    src_rsrc = make_buffer_resource(src, buf_bytes);
+    dst_rsrc = make_buffer_resource(dst, buf_bytes);
+  }
 
   int chunk_batch = stride * Unroll;
-  int offset = 0;
-  T regs[Unroll] = {};
+  int offset      = 0;
+  T regs[Unroll]  = {};
 
   // Unrolled block copy: issue all Unroll loads first to fill the memory pipeline,
   // then drain with stores. Hardware RAW tracking ensures load→store ordering per reg.
   for (; offset + chunk_batch <= n_chunks; offset += chunk_batch) {
-    #pragma unroll
+#pragma unroll
     for (int u = 0; u < Unroll; ++u) {
       regs[u] = Acc::load_buffer(src_rsrc,
-          static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize));
+                                 static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize));
     }
-    #pragma unroll
+#pragma unroll
     for (int u = 0; u < Unroll; ++u) {
-      Acc::store_buffer(dst_rsrc,
-          static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize), regs[u]);
+      Acc::store_buffer(dst_rsrc, static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize),
+                        regs[u]);
     }
   }
 
@@ -445,38 +538,44 @@ template <CachePolicy LP, CachePolicy SP>
 __device__ __forceinline__ void copy_prefix(uint8_t* dst, uint8_t* src, size_t prefix) {
   // Bottom-up evaluation mathematically guarantees alignment buildup without checking
   if (prefix & 1) {
-    AsmAccess<1, LP, SP>::store(dst, AsmAccess<1, LP, SP>::load(src));
-    dst += 1; src += 1;
+    AsmAccess<uint8_t, LP, SP>::store(dst, AsmAccess<uint8_t, LP, SP>::load(src));
+    dst += 1;
+    src += 1;
   }
   if (prefix & 2) {
-    AsmAccess<2, LP, SP>::store(dst, AsmAccess<2, LP, SP>::load(src));
-    dst += 2; src += 2;
+    AsmAccess<uint16_t, LP, SP>::store(dst, AsmAccess<uint16_t, LP, SP>::load(src));
+    dst += 2;
+    src += 2;
   }
   if (prefix & 4) {
-    AsmAccess<4, LP, SP>::store(dst, AsmAccess<4, LP, SP>::load(src));
-    dst += 4; src += 4;
+    AsmAccess<uint32_t, LP, SP>::store(dst, AsmAccess<uint32_t, LP, SP>::load(src));
+    dst += 4;
+    src += 4;
   }
   if (prefix & 8) {
-    AsmAccess<8, LP, SP>::store(dst, AsmAccess<8, LP, SP>::load(src));
+    AsmAccess<uint64_t, LP, SP>::store(dst, AsmAccess<uint64_t, LP, SP>::load(src));
   }
 }
 
 template <CachePolicy LP, CachePolicy SP>
 __device__ __forceinline__ void copy_suffix(uint8_t* dst, uint8_t* src, size_t remainder) {
   if (remainder & 8) {
-    AsmAccess<8, LP, SP>::store(dst, AsmAccess<8, LP, SP>::load(src));
-    dst += 8; src += 8;
+    AsmAccess<uint64_t, LP, SP>::store(dst, AsmAccess<uint64_t, LP, SP>::load(src));
+    dst += 8;
+    src += 8;
   }
   if (remainder & 4) {
-    AsmAccess<4, LP, SP>::store(dst, AsmAccess<4, LP, SP>::load(src));
-    dst += 4; src += 4;
+    AsmAccess<uint32_t, LP, SP>::store(dst, AsmAccess<uint32_t, LP, SP>::load(src));
+    dst += 4;
+    src += 4;
   }
   if (remainder & 2) {
-    AsmAccess<2, LP, SP>::store(dst, AsmAccess<2, LP, SP>::load(src));
-    dst += 2; src += 2;
+    AsmAccess<uint16_t, LP, SP>::store(dst, AsmAccess<uint16_t, LP, SP>::load(src));
+    dst += 2;
+    src += 2;
   }
   if (remainder & 1) {
-    AsmAccess<1, LP, SP>::store(dst, AsmAccess<1, LP, SP>::load(src));
+    AsmAccess<uint8_t, LP, SP>::store(dst, AsmAccess<uint8_t, LP, SP>::load(src));
   }
 }
 
@@ -487,40 +586,51 @@ __device__ __forceinline__ void copy_remainder(uint8_t* dst, uint8_t* src, int s
     uintptr_t align = reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src);
 
     if (__builtin_expect(size >= 8 && __builtin_is_aligned(align, 8), 1)) {
-      auto val = AsmAccess<8, LP, SP>::load(src);
-      AsmAccess<8, LP, SP>::store(dst, val);
-      dst += 8; src += 8; size -= 8;
-    }
-    else if (size >= 4 && __builtin_is_aligned(align, 4)) {
-      auto val = AsmAccess<4, LP, SP>::load(src);
-      AsmAccess<4, LP, SP>::store(dst, val);
-      dst += 4; src += 4; size -= 4;
-    }
-    else if (size >= 2 && __builtin_is_aligned(align, 2)) {
-      auto val = AsmAccess<2, LP, SP>::load(src);
-      AsmAccess<2, LP, SP>::store(dst, val);
-      dst += 2; src += 2; size -= 2;
-    }
-    else {
-      auto val = AsmAccess<1, LP, SP>::load(src);
-      AsmAccess<1, LP, SP>::store(dst, val);
-      dst += 1; src += 1; size -= 1;
+      auto val = AsmAccess<uint64_t, LP, SP>::load(src);
+      AsmAccess<uint64_t, LP, SP>::store(dst, val);
+      dst += 8;
+      src += 8;
+      size -= 8;
+    } else if (size >= 4 && __builtin_is_aligned(align, 4)) {
+      auto val = AsmAccess<uint32_t, LP, SP>::load(src);
+      AsmAccess<uint32_t, LP, SP>::store(dst, val);
+      dst += 4;
+      src += 4;
+      size -= 4;
+    } else if (size >= 2 && __builtin_is_aligned(align, 2)) {
+      auto val = AsmAccess<uint16_t, LP, SP>::load(src);
+      AsmAccess<uint16_t, LP, SP>::store(dst, val);
+      dst += 2;
+      src += 2;
+      size -= 2;
+    } else {
+      auto val = AsmAccess<uint8_t, LP, SP>::load(src);
+      AsmAccess<uint8_t, LP, SP>::store(dst, val);
+      dst += 1;
+      src += 1;
+      size -= 1;
     }
   }
 }
 
-template <int ChunkSize, CachePolicy LP, CachePolicy SP, int Unroll>
-__device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
-                                                  size_t size, int tid,
+// Uniform: see copy_bulk. The caller must also pass a uniform size.
+template <typename ChunkT, CachePolicy LP, CachePolicy SP, int Unroll, bool Uniform = false>
+__device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src, size_t size, int tid,
                                                   int stride) {
-  uintptr_t dst_addr = reinterpret_cast<uintptr_t>(dst);
-  uintptr_t src_addr = reinterpret_cast<uintptr_t>(src);
+  constexpr int ChunkSize = sizeof(ChunkT);
+  uintptr_t dst_addr      = reinterpret_cast<uintptr_t>(dst);
+  uintptr_t src_addr      = reinterpret_cast<uintptr_t>(src);
+  if constexpr (Uniform) {
+    // Alignment/prefix decisions become scalar branches. Only the integer
+    // copies are made uniform; dst/src themselves are left alone.
+    dst_addr = wave_uniform(dst_addr);
+    src_addr = wave_uniform(src_addr);
+  }
 
   if (((dst_addr ^ src_addr) & (ChunkSize - 1)) != 0) {
-    for (size_t i = static_cast<size_t>(tid); i < size;
-        i += static_cast<size_t>(stride)) {
-      auto val = AsmAccess<1, LP, SP>::load(src + i);
-      AsmAccess<1, LP, SP>::store(dst + i, val);
+    for (size_t i = static_cast<size_t>(tid); i < size; i += static_cast<size_t>(stride)) {
+      auto val = AsmAccess<uint8_t, LP, SP>::load(src + i);
+      AsmAccess<uint8_t, LP, SP>::store(dst + i, val);
     }
     return;
   }
@@ -533,16 +643,14 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
   src += prefix;
   size -= prefix;
 
-  int n_chunks = static_cast<int>(size / ChunkSize);
+  int n_chunks  = static_cast<int>(size / ChunkSize);
   int remainder = static_cast<int>(size % ChunkSize);
 
-  copy_bulk<ChunkSize, LP, SP, Unroll>(dst, src, n_chunks, tid, stride);
+  copy_bulk<ChunkT, LP, SP, Unroll, Uniform>(dst, src, n_chunks, tid, stride);
 
   if (tid == 0 && remainder > 0) {
-    copy_suffix<LP, SP>(
-        dst + static_cast<size_t>(n_chunks) * ChunkSize,
-        src + static_cast<size_t>(n_chunks) * ChunkSize,
-        remainder);
+    copy_suffix<LP, SP>(dst + static_cast<size_t>(n_chunks) * ChunkSize,
+                        src + static_cast<size_t>(n_chunks) * ChunkSize, remainder);
   }
 }
 
@@ -551,7 +659,8 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
 // ==============================================================================
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_lane(void* dst, void* src, size_t size) {
-  if (size == 0) return;
+  if (size == 0)
+    return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
@@ -559,28 +668,23 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   // Many threads, large transfer: use cached Standard policy + system fences
   if (size >= 16 && get_flat_block_size() > 4) {
     if constexpr (!is_put(Kind)) {
-      atomic::threadfence<atomic::memory_scope::system,
-                          atomic::memory_order::acquire>();
+      atomic::threadfence<atomic::memory_scope::system, atomic::memory_order::acquire>();
     }
 
-    copy_aligned_body<16, CachePolicy::Standard, CachePolicy::Standard, Unroll>(
+    copy_aligned_body<__uint128_t, CachePolicy::Standard, CachePolicy::Standard, Unroll>(
         static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, 0, 1);
 
     if constexpr (is_put(Kind)) {
-      atomic::threadfence<atomic::memory_scope::system,
-                          atomic::memory_order::release>();
+      atomic::threadfence<atomic::memory_scope::system, atomic::memory_order::release>();
     }
   }
   // Normal cache-bypass path for small transfers or single-lane execution
   else {
     if (size >= 16) {
-      copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
-                                            static_cast<uint8_t*>(src),
-                                            size, 0, 1);
+      copy_aligned_body<__uint128_t, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
+                                                     static_cast<uint8_t*>(src), size, 0, 1);
     } else {
-      copy_remainder<LP, SP>(static_cast<uint8_t*>(dst),
-                             static_cast<uint8_t*>(src),
-                             size);
+      copy_remainder<LP, SP>(static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size);
     }
   }
 }
@@ -589,7 +693,11 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 // dst/src and only differs by wave_tid/wave_size
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wave(void* dst, void* src, size_t size) {
-  if (size == 0) return;
+  // See copy_bulk: size drives branches; dst/src are made uniform only where
+  // they feed control flow or a buffer resource.
+  size = wave_uniform(size);
+  if (size == 0)
+    return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
@@ -598,49 +706,43 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
   int wave_size{wave_SZ()};
 
   if (size >= 16) {
-    copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
-                                          static_cast<uint8_t*>(src),
-                                          size, wave_tid, wave_size);
+    copy_aligned_body<__uint128_t, LP, SP, Unroll, /*Uniform=*/true>(
+        static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, wave_tid, wave_size);
   } else {
     // Small sizes skip bulk setup entirely
     if (wave_tid == 0) {
-      copy_remainder<LP, SP>(static_cast<uint8_t*>(dst),
-                             static_cast<uint8_t*>(src),
-                             size);
+      copy_remainder<LP, SP>(static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size);
     }
   }
 }
 
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_wg(void* dst, void* src,
-                                                             size_t size) {
-  if (size == 0) return;
+[[maybe_unused]] __device__ __forceinline__ void memcpy_wg(void* dst, void* src, size_t size) {
+  // Group-cooperative like memcpy_wave: every thread passes the same values.
+  size = wave_uniform(size);
+  if (size == 0)
+    return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
   constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
 
-  int tid = get_flat_block_id();
+  int tid    = get_flat_block_id();
   int stride = get_flat_block_size();
 
   if (size >= 16) {
-    copy_aligned_body<16, LP, SP, Unroll>(static_cast<uint8_t*>(dst),
-                                          static_cast<uint8_t*>(src),
-                                          size, tid, stride);
+    copy_aligned_body<__uint128_t, LP, SP, Unroll, /*Uniform=*/true>(
+        static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, tid, stride);
   } else {
     // Small sizes skip bulk setup entirely
     if (tid == 0) {
-      copy_remainder<LP, SP>(static_cast<uint8_t*>(dst),
-                             static_cast<uint8_t*>(src),
-                             size);
+      copy_remainder<LP, SP>(static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size);
     }
   }
 }
 
 /* Is ptr_b in range [ptr_a, ptr_a + len_a) */
 [[maybe_unused]]
-__host__ __device__ static bool
-is_ptr_in_range(uintptr_t ptr_a, size_t len_a, uintptr_t ptr_b) {
-
+__host__ __device__ static bool is_ptr_in_range(uintptr_t ptr_a, size_t len_a, uintptr_t ptr_b) {
   if ((len_a == 0) || (ptr_b < ptr_a)) {
     return false;
   }

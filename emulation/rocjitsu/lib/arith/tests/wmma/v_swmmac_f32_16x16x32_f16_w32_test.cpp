@@ -28,16 +28,18 @@ using Registers = rocjitsu::arith::test::Registers<64, 32>;
 // and semantics.
 TEST(SwmmacF32F16K32W32, Arithmetic) {
   rocjitsu::arith::test::expect_sparse_modifiers<false, 32, false>(
-      rj_arith_v_swmmac_f32_16x16x32_f16_w32);
+      rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32);
 
   // Selected gfx1201 captures from rocjitsu's RdnaSwmmacFloat tests: B sign
   // follows compressed slots, and accumulator ABS precedes NEG.
   const struct {
     uint32_t a, b, c, mode, expected;
   } captures[] = {{0xbc003c00U, 0x42004000U, 0xbf000000U,
-                   RJ_ARITH_SWMMAC_INDEX_KEY_1 | RJ_ARITH_WMMA_NEG_HI_B, 0x422e0000U},
+                   RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 | RJ_INTERNAL_ARITH_WMMA_NEG_HI_B,
+                   0x422e0000U},
                   {0x3c003c00U, 0x40004000U, 0xbf000000U,
-                   RJ_ARITH_SWMMAC_INDEX_KEY_1 | RJ_ARITH_WMMA_ABS_C | RJ_ARITH_WMMA_NEG_C,
+                   RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 | RJ_INTERNAL_ARITH_WMMA_ABS_C |
+                       RJ_INTERNAL_ARITH_WMMA_NEG_C,
                    0x41fc0000U}};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (const auto &capture : captures) {
@@ -48,10 +50,10 @@ TEST(SwmmacF32F16K32W32, Arithmetic) {
         std::fill_n(r.v[reg + 24], 32, capture.c);
       }
       std::fill_n(r.v[16], 32, 0xeeddc988U);
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_f16_w32(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                       capture.mode, r.v + 24, r.v, r.v + 8,
-                                                       r.v + 16),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, capture.mode, r.v + 24, r.v,
+                    r.v + 8, r.v[16]),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[24][0], capture.expected);
     }
   }
@@ -131,17 +133,17 @@ TEST(SwmmacF32F16K32W32, Arithmetic) {
   // clang-format on
 
   rocjitsu::arith::test::expect_matrix_guest_controls<true, false>(
-      rj_arith_v_swmmac_f32_16x16x32_f16_w32, input, 12, 0, 4, 20);
+      rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32, input, 12, 0, 4, 20);
 
   rocjitsu::arith::test::expect_matrix_invalid_flags(
-      rj_arith_v_swmmac_f32_16x16x32_f16_w32, input, 12, 0, 4, 20,
-      rocjitsu::arith::test::kFloatingWmmaModifiers | RJ_ARITH_SWMMAC_INDEX_KEY_1);
+      rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32, input, 12, 0, 4, 20,
+      rocjitsu::arith::test::kFloatingWmmaModifiers | RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1);
 
   // A occupies 4 registers, B 8, C/D 8. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
-  const uint64_t modes[] = {0, RJ_ARITH_SWMMAC_INDEX_KEY_1};
-  rocjitsu::arith::test::expect_sparse_destination_order(rj_arith_v_swmmac_f32_16x16x32_f16_w32,
-                                                         input, /*b=*/4, /*index=*/20);
+  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1};
+  rocjitsu::arith::test::expect_sparse_destination_order(
+      rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32, input, /*b=*/4, /*index=*/20);
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -152,13 +154,13 @@ TEST(SwmmacF32F16K32W32, Arithmetic) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = selected_input;
-          ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x32_f16_w32(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v + 20),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v[20]),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + (row % 8)][col + 16 * (row / 8)];
-              if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+              if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 EXPECT_EQ(actual, std::bit_cast<uint32_t>(golden[row][col]));
               } else {
                 rocjitsu::arith::test::expect_f32(actual, golden[row][col], semantics,
@@ -172,7 +174,7 @@ TEST(SwmmacF32F16K32W32, Arithmetic) {
       }
     }
   }
-  rocjitsu::arith::test::expect_sparse_aliasing(rj_arith_v_swmmac_f32_16x16x32_f16_w32, input,
-                                                /*outputs=*/8, /*b=*/4, /*index=*/20, {0, 2, 4, 20},
-                                                cpu_levels);
+  rocjitsu::arith::test::expect_sparse_aliasing(
+      rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32, input,
+      /*outputs=*/8, /*b=*/4, /*index=*/20, {0, 2, 4, 20}, cpu_levels);
 }

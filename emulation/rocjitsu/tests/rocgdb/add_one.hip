@@ -14,8 +14,9 @@
 
 __global__ void add_one(int *data, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
-  if (i < n)
+  if (i < n) {
     data[i] += 1;
+  }
 }
 
 int main() {
@@ -25,14 +26,17 @@ int main() {
     std::fprintf(stderr, "hipMalloc failed\n");
     return 1;
   }
-  if (hipMemset(d, 0, n * sizeof(int)) != hipSuccess)
+  if (hipMemset(d, 0, n * sizeof(int)) != hipSuccess) {
     return 2;
+  }
   add_one<<<dim3(1), dim3(64)>>>(d, n);
-  if (hipDeviceSynchronize() != hipSuccess)
+  if (hipDeviceSynchronize() != hipSuccess) {
     return 3;
+  }
   int host[n];
-  if (hipMemcpy(host, d, n * sizeof(int), hipMemcpyDeviceToHost) != hipSuccess)
+  if (hipMemcpy(host, d, n * sizeof(int), hipMemcpyDeviceToHost) != hipSuccess) {
     return 4;
+  }
   hipFree(d);
   std::printf("add_one done: host[0]=%d host[63]=%d\n", host[0], host[n - 1]);
   return 0;

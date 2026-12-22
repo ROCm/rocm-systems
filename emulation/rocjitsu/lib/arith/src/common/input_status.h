@@ -36,8 +36,8 @@ inline InputClasses classify_input(typename L::V v) {
 }
 
 inline uint32_t input_causes(uint32_t invalid, uint32_t denormal, uint32_t active, bool flush) {
-  return (invalid & active ? RJ_ARITH_EXCEPTION_INVALID : 0) |
-         (!flush && (denormal & active) ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0);
+  return (invalid & active ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID : 0) |
+         (!flush && (denormal & active) ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM : 0);
 }
 
 inline uint32_t pair_causes(InputClasses a, InputClasses b, uint32_t active, bool flush,
@@ -57,7 +57,7 @@ inline uint32_t selection_scale_causes(uint64_t selected, unsigned scale, uint32
   const uint64_t mag = selected & uint64_t(F::sign - 1);
   const uint64_t threshold = F::infinity - (typename F::Bits(scale) << F::fraction);
   const bool overflow = mag > threshold - 1 && uint64_t(F::infinity) > mag;
-  return (overflow && (active & 1)) ? RJ_ARITH_EXCEPTION_OVERFLOW : 0;
+  return (overflow && (active & 1)) ? RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW : 0;
 }
 
 inline uint32_t frexp_causes(InputClasses a, uint32_t active, bool flush) {
@@ -69,9 +69,9 @@ template <int Bits>
 inline uint32_t integral_causes(uint64_t raw, uint32_t active, uint64_t flags, uint32_t mode) {
   auto c = classify_input<Bits>(raw);
   uint32_t causes =
-      input_causes(c.snan, c.denormal, active, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+      input_causes(c.snan, c.denormal, active, flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
   if constexpr (Bits != 16) {
-    unsigned scale = (mode & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
+    unsigned scale = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) >> RJ_INTERNAL_ARITH_ALU_OMOD_SHIFT;
     causes |= selection_scale_causes<Bits>(raw, scale, active);
   }
   return causes;

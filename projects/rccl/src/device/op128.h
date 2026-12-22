@@ -410,7 +410,7 @@ __device__ __forceinline__ bool waveStore16Begin(uintptr_t addr, WaveStore16& w)
 __device__ __forceinline__ void waveStore16(WaveStore16 const& w, uint32_t ioff, BytePack<16> value) {
   // cpol SCOPE_SYS, the scope the DWORDX4 store builtin gives.
   __builtin_amdgcn_raw_buffer_store_b128(value.v4u, w.rsrc, w.voff + ioff, 0,
-                                         createCachePolicy(TemporalHint::RT, MemScope::SYS));
+                                         cachePolicy<TemporalHint::RT, MemScope::SYS>);
 }
 #else
 #define RCCL_SIMPLE_BUFFER_STORE 0

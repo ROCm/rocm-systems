@@ -54,7 +54,7 @@ void check_register(Call call, Reference reference, uint64_t modifiers = 0) {
           }
           reference(expected, input, exec_mask, mode, aliasing_offset, scenario);
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual, aliasing_offset, scenario),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < RegisterCount; ++reg) {
             for (int lane = 0; lane < Lanes; ++lane) {
               ASSERT_EQ(actual.v[reg][lane], expected.v[reg][lane])
@@ -80,19 +80,19 @@ void check_register(Call call, Reference reference, uint64_t modifiers = 0) {
 // Return the moved word or selected halfword, preserving untouched destination bits.
 inline uint32_t moved_word(uint32_t a, uint32_t old, uint64_t mode, bool half) {
   if (!half) {
-    if (mode & RJ_ARITH_ALU_ABS_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       a &= 0x7fffffffU;
     }
-    return a ^ (mode & RJ_ARITH_ALU_NEG_A ? 0x80000000U : 0);
+    return a ^ (mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000U : 0);
   }
-  uint32_t value = (a >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) & 0xffffU;
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  uint32_t value = (a >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)) & 0xffffU;
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     value &= 0x7fffU;
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     value ^= 0x8000U;
   }
-  int shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   return (old & ~(0xffffU << shift)) | (value << shift);
 }
 

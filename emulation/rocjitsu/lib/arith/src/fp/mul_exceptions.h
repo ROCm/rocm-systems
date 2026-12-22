@@ -26,7 +26,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // products fit exactly in the FP64 intermediate.
 template <bool Dx9Zero = false>
 inline uint32_t mul_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint32_t modifiers) {
-  if (modifiers & RJ_ARITH_ALU_CLAMP) {
+  if (modifiers & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     return 0;
   }
   a = alu_input_bits(a, modifiers);
@@ -40,25 +40,25 @@ inline uint32_t mul_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint3
     const double product = double(as_float(a)) * double(as_float(b));
     const float nearest = float(product);
     if ((as_bits(nearest) >> 23 & 255U) - 2U < 250U) {
-      return (modifiers & RJ_ARITH_ALU_OMOD_MASK) || double(nearest) == product
+      return (modifiers & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) || double(nearest) == product
                  ? 0
-                 : RJ_ARITH_EXCEPTION_INEXACT;
+                 : RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     }
   }
   const bool signaling =
       (ma > 0x7f800000U && !(ma & 0x00400000U)) || (mb > 0x7f800000U && !(mb & 0x00400000U));
   if (ma > 0x7f800000U || mb > 0x7f800000U) {
-    return signaling ? RJ_ARITH_EXCEPTION_INVALID : 0;
+    return signaling ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID : 0;
   }
   uint32_t causes = 0;
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     ma = ma < 0x00800000U ? 0 : ma;
     mb = mb < 0x00800000U ? 0 : mb;
   } else if ((ma && ma < 0x00800000U) || (mb && mb < 0x00800000U)) {
-    causes = RJ_ARITH_EXCEPTION_INPUT_DENORM;
+    causes = RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
   }
   if ((!ma && mb == 0x7f800000U) || (!mb && ma == 0x7f800000U)) {
-    return Dx9Zero ? causes : causes | RJ_ARITH_EXCEPTION_INVALID;
+    return Dx9Zero ? causes : causes | RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   if (ma >= 0x7f800000U || mb >= 0x7f800000U || !ma || !mb) {
     return causes;
@@ -66,18 +66,18 @@ inline uint32_t mul_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint3
   // The signed product decides the direction of guest directed rounding.
   a = (a & 0x80000000U) | ma;
   b = (b & 0x80000000U) | mb;
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   const uint64_t exact = fma_finite_round_odd(a, b, 0);
   const uint32_t result =
-      fma_narrow_f32(exact, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
+      fma_narrow_f32(exact, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, rounding);
   uint32_t status = rounding_causes<false>(exact, result, rounding);
   const unsigned omod = (modifiers >> 6) & 3;
   if (omod) {
-    status &= RJ_ARITH_EXCEPTION_OVERFLOW;
+    status &= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     if (!status && omod != 3) {
       // Scaling by 2 or 4 adds to the exponent of the unbounded-exponent rounding.
       status = rounding_causes<false>(exact + (uint64_t(omod) << 52), 0, rounding) &
-               RJ_ARITH_EXCEPTION_OVERFLOW;
+               RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     }
   }
   return causes | status;

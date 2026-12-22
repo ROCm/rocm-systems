@@ -41,6 +41,7 @@
 #include "fakes/net_ib_cast_multiplane_fakes.h"
 #include "fakes/net_ib_cast_p2p_fakes.h"
 #include "fakes/net_ib_cast_p2p_resiliency_fakes.h"
+#include "fakes/net_ib_cast_scheduler_fakes.h"
 #include "fakes/os_fakes.h"
 #include "fakes/rocmwrap_fakes.h"
 #include "fakes/socket_fakes.h"
@@ -282,6 +283,7 @@ class NetIbCastConnectMicrotest : public ::testing::Test {
     ResetNetIbCastMultiplaneFakes();
     ResetNetIbCastP2pFakes();
     ResetNetIbCastP2pResiliencyFakes();
+    ResetNetIbCastSchedulerFakes();
     ResetHipFakes();
     ResetLibcFakes();
     ResetEnvFakes();
@@ -1245,6 +1247,19 @@ TEST_F(NetIbCastConnectQpMicrotest, Create_IonicSetsFeatureBitsAndCtsSlot) {
   EXPECT_EQ(verbs_.creates.back().attr.cap.max_inline_data, sizeof(ncclIbSendFifoCtsInline));
 }
 
+// NIC Fusion clears CTS Inline Data but keeps IB Use Inline, which then posts the full CTS entry.
+TEST_F(NetIbCastConnectQpMicrotest, Create_IonicIbInlineWithoutCtsInlineData_FitsTheFullCtsEntry) {
+  ncclIbQpCreateAttr a = Attr(/*ionic=*/true);
+  ncclIbQp qp = {};
+  IbCastUseInline = true;
+  IbCastAinicCtsInlineData = false;
+  ASSERT_EQ(IbCastQpCreate(&qp, &a), ncclSuccess);
+  EXPECT_EQ(verbs_.creates.back().attr.cap.max_inline_data, sizeof(ncclIbSendFifo));
+  IbCastAinicCtsInlineData = true;
+  ASSERT_EQ(IbCastQpCreate(&qp, &a), ncclSuccess);
+  EXPECT_EQ(verbs_.creates.back().attr.cap.max_inline_data, sizeof(ncclIbSendFifoCtsInline));
+}
+
 TEST_F(NetIbCastConnectQpMicrotest, Create_IonicScalesQueueDepthsOnlyForSharedQps) {
   const int mult = rcclParamIbCastQpDepthMultiplier();
   ASSERT_GT(mult, 1);
@@ -1578,6 +1593,22 @@ TEST_F(NetIbCastConnectMicrotest, MatchingScheme_FollowsOffloadSharingOooRqFailo
   IbCastQpSharingGlobalEnable = true;
   EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ID);
   EXPECT_EQ(IbCastResolveRecvMatchingScheme(true), BY_ORDER);
+}
+
+TEST_F(NetIbCastConnectMicrotest, MatchingScheme_AinicWithSchedulerOn_ResolvesUnsetToByIndex) {
+  Ainic();
+  castGlobalQpSchedParms.enable = true;
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_INDEX);
+  EXPECT_FALSE(IbCastByOrderRequested());
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(true), BY_ORDER);
+  Param("IB_OOO_RQ", 1);
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ID);
+  Param("IB_OOO_RQ", 0);
+  Param("IB_RECEIVER_SIDE_MATCHING_SCHEME", BY_ORDER);
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ORDER);
+  Param("IB_RECEIVER_SIDE_MATCHING_SCHEME", -2);
+  castGlobalQpSchedParms.enable = false;
+  EXPECT_EQ(IbCastResolveRecvMatchingScheme(false), BY_ORDER);
 }
 
 TEST_F(NetIbCastConnectMicrotest, CtsOffload_IsOffForP2pOnlyWhenP2pDisablesIt) {
@@ -1950,14 +1981,39 @@ TEST_F(NetIbCastConnectHandshakeMicrotest, Rma_UsesOneQpAndAFlushQp) {
   h.isRMA = true;
   ncclIbSendComm* s = nullptr;
   ncclIbRecvComm* r = nullptr;
+  const int recvsBefore = verbs_.postRecvs;
   ASSERT_EQ(Handshake(&h, lc, &s, &r), ncclSuccess);
   EXPECT_EQ(s->base.nqps, 1);
   EXPECT_EQ(r->base.nqps, 1);
+  // Only write-only RMA consumes receive queue entries (WRITE_WITH_IMM); a native RMA comm must not prepost any.
+  EXPECT_FALSE(r->prepostReceiveWorkRequests);
+  EXPECT_EQ(verbs_.postRecvs, recvsBefore);
   EXPECT_FALSE(s->useCtsOffload);
   EXPECT_EQ(r->flushEnabled, 1);
   EXPECT_NE(r->devs[0].gpuFlush.qp.qp, nullptr);
   EXPECT_EQ(r->devs[0].gpuFlush.gpuFlushGpuMem, nullptr);
   EXPECT_EQ(r->devs[0].gpuFlush.dmabufFd, -1);
+  const auto rInit = verbs_.ModifiesOf(r->base.qps[0].qp).front();
+  EXPECT_EQ(rInit.attr.qp_access_flags,
+            (unsigned)(IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_REMOTE_READ));
+}
+
+TEST_F(NetIbCastConnectHandshakeMicrotest, RmaWriteOnly_DropsRemoteReadAndAtomicAndPreposts) {
+  Param("RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING", 0);
+  void* lc = nullptr;
+  ncclIbHandle h = Listen(0, &lc);
+  h.isRMA = true;
+  h.isRmaWriteOnly = true;
+  ncclIbSendComm* s = nullptr;
+  ncclIbRecvComm* r = nullptr;
+  const int recvsBefore = verbs_.postRecvs;
+  ASSERT_EQ(Handshake(&h, lc, &s, &r), ncclSuccess);
+  EXPECT_EQ(s->base.nqps, 1);
+  EXPECT_EQ(r->base.nqps, 1);
+  EXPECT_TRUE(r->prepostReceiveWorkRequests);
+  const auto rInit = verbs_.ModifiesOf(r->base.qps[0].qp).front();
+  EXPECT_EQ(rInit.attr.qp_access_flags, (unsigned)IBV_ACCESS_REMOTE_WRITE);
+  EXPECT_GT(verbs_.postRecvs, recvsBefore);
 }
 
 TEST_F(NetIbCastConnectHandshakeMicrotest, Rma_AinicRoundRobinsEachContextsPeersOverThePipelines) {

@@ -12,16 +12,19 @@
 #include "nccl_fakes.h"  // g_loadParam, for the NCCL_PARAM defaults this stands in for
 #include "alloc.h"
 #include "comm.h"
+#include "rccl_common.h"
 #include "gdrwrap.h"
 #include "utils.h"
 
 #include "fakes/comm_fakes.h"
 
 #include "signature-drift.h"
+#include "fail_loud.h"
 
 ASSERT_HOOK_MATCHES_PROD(g_commSetAsyncError, ncclCommSetAsyncError);
 ASSERT_HOOK_MATCHES_PROD(g_commCount, ncclCommCount);
 ASSERT_HOOK_MATCHES_PROD(g_commUserRank, ncclCommUserRank);
+ASSERT_HOOK_MATCHES_PROD(g_rcclFp8RsWidenScratch, rcclFp8RsWidenScratch);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 // --- Controllable seam ----------------------------------------------------
@@ -61,6 +64,14 @@ static ncclResult_t DefaultCommUserRank(const ncclComm_t comm, int* rank) {
 std::function<ncclResult_t(const ncclComm_t, int*)> g_commUserRank = DefaultCommUserRank;
 ncclResult_t ncclCommUserRank(const ncclComm_t comm, int* rank) { return g_commUserRank(comm, rank); }
 
+static ncclResult_t DefaultFp8RsWidenScratch(struct ncclComm*, size_t, float**) {
+  FailLoudUnfaked("comm_fakes", "rcclFp8RsWidenScratch");
+}
+std::function<ncclResult_t(struct ncclComm*, size_t, float**)> g_rcclFp8RsWidenScratch = DefaultFp8RsWidenScratch;
+ncclResult_t rcclFp8RsWidenScratch(struct ncclComm* comm, size_t bytes, float** scratch) {
+  return g_rcclFp8RsWidenScratch(comm, bytes, scratch);
+}
+
 // alloc.h per-device allocation counters, defined in src/init.cc.
 struct allocationTracker allocTracker[MAX_ALLOC_TRACK_NGPU] = {};
 
@@ -68,6 +79,7 @@ void ResetCommFakes() {
   g_commSetAsyncError = DefaultCommSetAsyncError;
   g_commCount = DefaultCommCount;
   g_commUserRank = DefaultCommUserRank;
+  g_rcclFp8RsWidenScratch = DefaultFp8RsWidenScratch;
   g_commEnsureReadyResult = ncclSuccess;
   g_envCtaPolicy = NCCL_CONFIG_UNDEF_INT;
   ncclGdrCopy = nullptr;

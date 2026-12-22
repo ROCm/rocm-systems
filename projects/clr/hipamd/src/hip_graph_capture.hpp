@@ -5,6 +5,9 @@
  */
 
 #pragma once
+namespace amd {
+struct DynDataPrefetchConfig;
+}
 namespace hip {
 // forward declaration of capture methods
 
@@ -13,7 +16,8 @@ namespace hip {
 hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFunction,
                                         dim3& gridDim, dim3& blockDim, void**& args,
                                         size_t& sharedMemBytes, dim3& clusterDim,
-                                        bool& clusterDimsSpecified);
+                                        bool& clusterDimsSpecified,
+                                        const amd::DynDataPrefetchConfig* dynDataPrefetchConfig = nullptr);
 
 hipError_t capturehipExtModuleLaunchKernel(hipStream_t& stream, hipFunction_t& f,
                                            uint32_t& globalWorkSizeX, uint32_t& globalWorkSizeY,
@@ -105,7 +109,7 @@ hipError_t capturehipMemsetAsync(hipStream_t& stream, void*& dst, int& value, si
                                  size_t& sizeBytes);
 
 hipError_t capturehipMemset2DAsync(hipStream_t& stream, void*& dst, size_t& pitch, int& value,
-                                   size_t& width, size_t& height);
+                                   size_t& elementSize, size_t& width, size_t& height);
 
 hipError_t capturehipMemset3DAsync(hipStream_t& stream, hipPitchedPtr& pitchedDevPtr, int& value,
                                    hipExtent& extent);

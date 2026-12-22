@@ -30,15 +30,16 @@ inline void execute_mfma_f64_shape(amdgpu::ComputeUnitCore &cu, uint32_t m, uint
       ASSERT_EQ(batch, 1U);
       amdgpu::arith::exec_dense_fp_matrix<2, 8, 64, 8, false, true>(
           *wave,
-          cdna4 ? rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950 : rj_arith_v_mfma_f64_16x16x4_f64_w64,
+          cdna4 ? rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950
+                : rj_internal_arith_v_mfma_f64_16x16x4_f64_w64,
           flags, controls, d, a, b, c, inline_c);
     } else {
       ASSERT_EQ(m, 4U);
       ASSERT_EQ(batch, 4U);
       amdgpu::arith::exec_dense_fp_matrix<2, 2, 64, 2, false, true>(
           *wave,
-          cdna4 ? rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950
-                : rj_arith_v_mfma_f64_4x4x4_4b_f64_w64,
+          cdna4 ? rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950
+                : rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64,
           flags, controls, d, a, b, c, inline_c);
     }
   };

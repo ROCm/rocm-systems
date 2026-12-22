@@ -428,8 +428,10 @@ struct DispatchEntry {
   /// Number of physical scratch scoreboard slots backed in each shader engine.
   /// Unlimited for dispatches without runtime scratch occupancy metadata.
   uint32_t scratch_wave_limit_per_se = std::numeric_limits<uint32_t>::max();
-  /// Number of wave slices between adjacent shader-engine scratch regions.
-  /// Zero selects the model's full physical capacity for simulator-owned backing.
+  /// Shader engines per XCC, derived from the device before dispatch or fan-out.
+  uint32_t scratch_shader_engine_count = 0;
+  /// Slot stride between shader engines in the shared backing. A caller-built
+  /// shard may specify a stride or leave zero to select the device bound.
   uint32_t scratch_wave_stride_per_se = 0;
   /// Per-wave byte stride provisioned by the runtime; zero selects synthetic sizing.
   uint64_t scratch_wave_bytes = 0;
@@ -539,8 +541,16 @@ struct DispatchEntry {
 
   WorkgroupCoord local_wg_coord(uint32_t local_wg_id) const {
     uint32_t gx = grid_wgs_x == 0 ? 1 : grid_wgs_x;
+    if (local_wg_id < gx) {
+      return {local_wg_id, 0, 0};
+    }
     uint32_t gy = grid_wgs_y == 0 ? 1 : grid_wgs_y;
     return {local_wg_id % gx, (local_wg_id / gx) % gy, local_wg_id / (gx * gy)};
+  }
+
+  WorkgroupCoord relative_wg_coord(uint32_t global_wg_id) const {
+    return local_wg_coord(global_wg_id >= workgroup_id_offset ? global_wg_id - workgroup_id_offset
+                                                              : global_wg_id);
   }
 
   uint32_t flatten_local_wg_coord(WorkgroupCoord coord) const {
@@ -695,27 +705,23 @@ inline constexpr uint32_t kPackedTidZShift = 20;
                                                         uint32_t wf_index_in_wg, uint32_t lane,
                                                         uint32_t wave_size) {
   const uint32_t workgroup_size_x = nonzero_dim(entry.workgroup_size_x);
-  const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   const uint32_t flat_id = wf_index_in_wg * wave_size + lane;
+  if (flat_id < workgroup_size_x) {
+    return {flat_id, 0, 0};
+  }
+  const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   return {flat_id % workgroup_size_x, (flat_id / workgroup_size_x) % workgroup_size_y,
           flat_id / (workgroup_size_x * workgroup_size_y)};
 }
 
 [[nodiscard]] inline uint64_t initial_exec_mask_for_wave(const DispatchEntry &entry,
-                                                         uint32_t global_wg_id,
+                                                         WorkgroupCoord coord,
                                                          uint32_t wf_index_in_wg,
                                                          uint32_t wave_size) {
   assert(wave_size <= 64 && "AMDGPU wave size must not exceed 64 lanes");
   assert(entry.grid_size_x != 0 && entry.grid_size_y != 0 && entry.grid_size_z != 0 &&
          "kernel dispatch grid dimensions must be nonzero");
-  const uint32_t relative_wg_id = global_wg_id >= entry.workgroup_id_offset
-                                      ? global_wg_id - entry.workgroup_id_offset
-                                      : global_wg_id;
-  const uint32_t grid_wgs_x = nonzero_dim(entry.grid_wgs_x);
-  const uint32_t grid_wgs_y = nonzero_dim(entry.grid_wgs_y);
-  const uint32_t wg_x = relative_wg_id % grid_wgs_x;
-  const uint32_t wg_y = (relative_wg_id / grid_wgs_x) % grid_wgs_y;
-  const uint32_t wg_z = relative_wg_id / (grid_wgs_x * grid_wgs_y);
+  const auto [wg_x, wg_y, wg_z] = coord;
   const uint32_t workgroup_size_x = nonzero_dim(entry.workgroup_size_x);
   const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   const uint32_t workgroup_size_z = nonzero_dim(entry.workgroup_size_z);
@@ -749,6 +755,14 @@ inline constexpr uint32_t kPackedTidZShift = 20;
   return mask;
 }
 
+[[nodiscard]] inline uint64_t initial_exec_mask_for_wave(const DispatchEntry &entry,
+                                                         uint32_t global_wg_id,
+                                                         uint32_t wf_index_in_wg,
+                                                         uint32_t wave_size) {
+  return initial_exec_mask_for_wave(entry, entry.relative_wg_coord(global_wg_id), wf_index_in_wg,
+                                    wave_size);
+}
+
 /// @brief Shader dispatches currently executing within a PM4 command stream.
 struct Pm4DispatchState {
   std::deque<DispatchEntry> entries;
@@ -768,6 +782,17 @@ struct ComputeQueueRecord : ComputeQueueConfig {
         read_pointer_journal(read_ptr_va, initial_consumer_cursor,
                              packet_format == QueuePacketFormat::Pm4 ? sizeof(uint32_t)
                                                                      : sizeof(uint64_t)) {}
+
+  VmAccessOutcome publish_pm4_read_pointer() {
+    if (!read_pointer_journal.publication_pending()) {
+      return VmAccessOutcome::Complete;
+    }
+    const auto outcome = read_pointer_journal.publish();
+    if (outcome == VmAccessOutcome::Complete && packet_callbacks.publish_read_pointer) {
+      packet_callbacks.publish_read_pointer(read_pointer_journal.cursor() % (ring_size / 4));
+    }
+    return outcome;
+  }
 
   /// Registers survive IB return; command frames retain their own fetch positions.
   ComputeCommandState commands;

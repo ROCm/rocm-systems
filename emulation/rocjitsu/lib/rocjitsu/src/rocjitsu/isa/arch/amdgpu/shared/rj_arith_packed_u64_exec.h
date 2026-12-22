@@ -105,7 +105,7 @@ inline void execute_packed_u64(Wavefront &wave, Function function, uint64_t modi
     }
   };
   if (auto status = registers.try_bulk_write_operand<4>(destination, exec_mask, invoke)) {
-    if (*status != RJ_ARITH_SUCCESS) {
+    if (*status != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     }
     return;
@@ -114,7 +114,7 @@ inline void execute_packed_u64(Wavefront &wave, Function function, uint64_t modi
   uint32_t result[4][32];
   uint32_t *d[] = {result[0], result[1], result[2], result[3]};
   const uint32_t write_mask = exec_mask & uint32_t(wave.vgpr_write_mask());
-  if (invoke(d, write_mask) != RJ_ARITH_SUCCESS) {
+  if (invoke(d, write_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }
