@@ -62,11 +62,6 @@ class _FakeLogger:
 
 
 class _FakeHelpers:
-    def __init__(self, memory_partition_config):
-        # What the real interface returns for amdsmi_get_gpu_memory_partition_config,
-        # or the exception it raises.
-        self._memory_partition_config = memory_partition_config
-
     def handle_gpus(self, args, _logger, _func):
         return False, args.gpu
 
@@ -142,7 +137,7 @@ class TestCliStaticPartition(unittest.TestCase):
         self.__class__._memory_partition_config = memory_partition_config
         commands = object.__new__(self.static_module.StaticCommands)
         commands.logger = _FakeLogger(fmt)
-        commands.helpers = _FakeHelpers(memory_partition_config)
+        commands.helpers = _FakeHelpers()
         commands.group_check_printed = True
         args = argparse.Namespace(
             gpu=object(),

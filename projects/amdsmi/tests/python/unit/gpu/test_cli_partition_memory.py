@@ -56,9 +56,6 @@ class _FakeLogger:
 
 
 class _FakeHelpers:
-    def __init__(self, memory_partition_config):
-        self._memory_partition_config = memory_partition_config
-
     def check_required_groups(self):
         pass
 
@@ -104,7 +101,7 @@ class TestCliPartitionMemory(unittest.TestCase):
         self.__class__._memory_partition_config = memory_partition_config
         commands = object.__new__(self.partition_module.PartitionCommands)
         commands.logger = _FakeLogger(fmt)
-        commands.helpers = _FakeHelpers(memory_partition_config)
+        commands.helpers = _FakeHelpers()
         commands.group_check_printed = True
         args = argparse.Namespace(gpu=["gpu0"], current=False, memory=True, accelerator=False)
 
