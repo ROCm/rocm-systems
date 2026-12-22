@@ -531,8 +531,8 @@ TEST(counters_queue_hooks, destroy_queue_releases_runtime_queue_while_retiring)
     EXPECT_TRUE(probe.found_in_cb);
     EXPECT_EQ(probe.resolved_id.handle, expected_agent_id.handle);
 
-    bool still_present = false;
-    const auto check   = [&](const hsa::Queue* queue_ptr) {
+    bool       still_present = false;
+    const auto check         = [&](const hsa::Queue* queue_ptr) {
         if(queue_ptr->get_id().handle == kQueueId) still_present = true;
     };
     controller->iterate_queues(check);

@@ -671,7 +671,8 @@ QueueController::destroy_queue(hsa_queue_t*                                 id,
     owned->_synced_in_destroy = true;
 
     // Release the runtime queue while the wrapper is still in _retiring_queues, so synchronous
-    // runtime callbacks fired during destruction (scratch memory free events) can resolve its agent.
+    // runtime callbacks fired during destruction (scratch memory free events) can resolve its
+    // agent.
     hsa_status_t status = HSA_STATUS_SUCCESS;
     if(destroy_fn != nullptr) status = destroy_fn(id);
 
