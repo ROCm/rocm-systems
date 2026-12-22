@@ -792,6 +792,9 @@ contract:
   Contract_GraphUpdate_HipGraphExecUpdate_Default_AppliesChangedMemsetValue:
     <<: *level_0
     tags: [graph_update, P0]
+  Contract_GraphUpdate_HipGraphExecUpdate_CooperativeTransition_ReportsAttributesChanged:
+    <<: *level_0
+    tags: [graph_update, P0]
   Contract_GraphUpdate_HipGraphExecUpdate_Default_ReportsTopologyChanged:
     <<: *level_0
     tags: [graph_update, P0]
@@ -1087,6 +1090,9 @@ contract:
       reason: "AIRUNTIME-3125 - test takes too long on WSL (~104s). Skipping for now."
     tags: [graph_node_enabled, P0]
   Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_Cooperative_RoundTrips:
+    <<: *level_0
+    tags: [graph_node_attributes, P0]
+  Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_OversizedGrid_RejectsCooperative:
     <<: *level_0
     tags: [graph_node_attributes, P0]
   Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_AccessPolicyWindow_RoundTrips:

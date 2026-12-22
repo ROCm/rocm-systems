@@ -17,6 +17,8 @@ constexpr size_t kElementCount = 128;
 
 constexpr size_t kSmallElementCount = 64;
 
+__global__ void NoopKernel() {}
+
 std::array<uint8_t, kElementCount> MakePattern(uint8_t seed) {
   std::array<uint8_t, kElementCount> pattern{};
   for (size_t i = 0; i < pattern.size(); ++i) {
@@ -163,6 +165,37 @@ HIP_TEST_CASE(Contract_GraphUpdate_HipGraphExecUpdate_Default_AppliesChangedMems
   for (const auto value : dst) {
     REQUIRE(value == updated_pattern);
   }
+}
+
+// @asserts: hipGraphExecUpdate - changing only the cooperative flag fails with hipGraphExecUpdateErrorAttributesChanged
+HIP_TEST_CASE(Contract_GraphUpdate_HipGraphExecUpdate_CooperativeTransition_ReportsAttributesChanged) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
+  hip::contract::ContractCleanup cleanup;
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
+
+  hipKernelNodeParams params{};
+  params.func = reinterpret_cast<void*>(NoopKernel);
+  params.gridDim = dim3(1);
+  params.blockDim = dim3(1);
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddKernelNode(&node, graph, nullptr, 0, &params));
+
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  cleanup.Add([exec] { (void)hipGraphExecDestroy(exec); });
+
+  hipKernelNodeAttrValue attr{};
+  attr.cooperative = 1;
+  HIP_CHECK(hipGraphKernelNodeSetAttribute(node, hipKernelNodeAttributeCooperative, &attr));
+
+  hipGraphNode_t error_node = nullptr;
+  hipGraphExecUpdateResult result = hipGraphExecUpdateSuccess;
+  HIP_CHECK_ERROR(hipGraphExecUpdate(exec, graph, &error_node, &result),
+                  hipErrorGraphExecUpdateFailure);
+  REQUIRE(result == hipGraphExecUpdateErrorAttributesChanged);
 }
 
 // @asserts: hipGraphExecUpdate - updating against a graph with different topology reports failure via return code or result enum

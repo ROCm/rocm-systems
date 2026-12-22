@@ -14,6 +14,8 @@
 namespace {
 constexpr int kInitialValue = 7;
 
+__global__ void NoopKernel() {}
+
 __global__ void WriteValueKernel(int* output, int value) {
   if (threadIdx.x == 0 && blockIdx.x == 0) {
     *output = value;
@@ -73,6 +75,39 @@ HIP_TEST_CASE(Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_Cooper
   HIP_CHECK(get_status);
 
   REQUIRE(get_value.cooperative == 1);
+}
+
+// @asserts: hipGraphKernelNodeSetAttribute - an oversized cooperative grid returns hipErrorCooperativeLaunchTooLarge and leaves the attribute unchanged
+HIP_TEST_CASE(Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_OversizedGrid_RejectsCooperative) {
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+
+  constexpr int kThreads = 64;
+  int device = 0;
+  int sm_count = 0;
+  int blocks_per_sm = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  HIP_CHECK(hipDeviceGetAttribute(&sm_count, hipDeviceAttributeMultiprocessorCount, device));
+  HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks_per_sm, NoopKernel, kThreads, 0));
+  REQUIRE(blocks_per_sm > 0);
+
+  hip::contract::ContractCleanup cleanup;
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
+
+  hipKernelNodeParams params{};
+  params.func = reinterpret_cast<void*>(NoopKernel);
+  params.blockDim = dim3(kThreads);
+  params.gridDim = dim3(2 * blocks_per_sm * sm_count + 1);
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddKernelNode(&node, graph, nullptr, 0, &params));
+
+  hipKernelNodeAttrValue attr{};
+  attr.cooperative = 1;
+  HIP_CHECK_ERROR(hipGraphKernelNodeSetAttribute(node, hipKernelNodeAttributeCooperative, &attr),
+                  hipErrorCooperativeLaunchTooLarge);
+  HIP_CHECK(hipGraphKernelNodeGetAttribute(node, hipKernelNodeAttributeCooperative, &attr));
+  REQUIRE(attr.cooperative == 0);
 }
 
 // @asserts: hipGraphKernelNodeSetAttribute - an access-policy-window attribute set on a kernel node round-trips through a subsequent get
