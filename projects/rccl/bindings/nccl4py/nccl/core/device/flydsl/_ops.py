@@ -269,6 +269,13 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": [],
         "ret": "uint64",
     },
+    # Align ncclGin_C storage to this: under-aligned storage faults on the
+    # 8-byte load of its ncclDevComm reference.
+    "gin_alignof": {
+        "symbol": "ncclGin_C_alignof",
+        "args": [],
+        "ret": "uint64",
+    },
     "gin_init": {
         "symbol": "ncclGin_C_init_P",
         "args": ["uint64",    # ncclGin_C* net (caller-allocated)
@@ -443,6 +450,10 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": ["uint64", "uint64", "int32", "uint32"],
         "ret": "void",
     },
+    # Explicit teams and handles. This builds no dense GIN barrier, so with a
+    # FULL GIN connection and more than one GPU per node a sync with the Put
+    # fence selects no barrier and returns at once. For the world barrier use
+    # hybrid_barrier_init_world.
     "hybrid_barrier_init": {
         "symbol": "ncclBarrierSessionInit_P",
         "args": ["uint64",                      # session
@@ -452,6 +463,17 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "uint64",                      # ncclGin_C*
                  "uint64",                      # ncclLsaBarrierHandle*
                  "uint32", "uint32",            # outer signal0, unused
+                 "uint32"],                     # index
+        "ret": "void",
+    },
+    # The world hybrid barrier (ncclTeamTagWorld): LSA, rail and dense GIN
+    # teams and the hybrid barrier handles come from the devcomm, which needs
+    # barrierCount > index.
+    "hybrid_barrier_init_world": {
+        "symbol": "ncclBarrierSessionInitWorld_P",
+        "args": ["uint64",                      # session
+                 "uint64",                      # coop
+                 "uint64",                      # ncclGin_C*
                  "uint32"],                     # index
         "ret": "void",
     },
