@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -37,6 +38,44 @@ verify_buffer_contains(const T& sample, const std::uint8_t* buffer, size_t& buff
     auto const    deserialized = rocprofsys::trace_cache::deserialize<T>(deserialize_ptr);
     EXPECT_EQ(deserialized, sample);
     buffer_pos += size;
+}
+
+// Counts the records of one type in a flushed stream. Returns -1 when the
+// stream is not a sequence of whole records.
+template <typename T>
+int
+count_records(const std::string& buffer_data)
+{
+    constexpr size_t k_frame_size = sizeof(test_type_identifier_t) + sizeof(size_t);
+
+    int    record_count = 0;
+    size_t buffer_pos   = 0;
+    while(buffer_pos < buffer_data.size())
+    {
+        if(buffer_data.size() - buffer_pos < k_frame_size)
+        {
+            return -1;
+        }
+        test_type_identifier_t type_id{};
+        std::memcpy(&type_id, buffer_data.data() + buffer_pos, sizeof(type_id));
+        buffer_pos += sizeof(type_id);
+
+        size_t size = 0;
+        std::memcpy(&size, buffer_data.data() + buffer_pos, sizeof(size));
+        buffer_pos += sizeof(size);
+
+        if(size > buffer_data.size() - buffer_pos)
+        {
+            return -1;
+        }
+        buffer_pos += size;
+
+        if(type_id == T::type_identifier)
+        {
+            ++record_count;
+        }
+    }
+    return record_count;
 }
 
 struct mock_worker_t
@@ -534,4 +573,117 @@ TEST_F(buffer_storage_test, repeated_fragmentation)
     EXPECT_EQ(sample1_count, cycle_count);
     EXPECT_EQ(sample3_count, cycle_count * iter_count);
     EXPECT_GT(fragmented_space_count, 0);
+}
+
+TEST_F(buffer_storage_test, record_larger_than_buffer_is_dropped)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    const size_t oversize = rocprofsys::trace_cache::k_buffer_size +
+                            rocprofsys::trace_cache::k_buffer_size / 4;
+    const test_sample_3 oversized_sample(std::vector<std::uint8_t>(oversize, 0xEE));
+    const test_sample_1 small_sample(7, "after oversize");
+
+    EXPECT_NO_THROW(storage.store(oversized_sample));
+    EXPECT_NO_THROW(storage.store(small_sample));
+
+    g_mock_worker->execute_flush(true);
+    EXPECT_NO_THROW(storage.shutdown());
+
+    const std::string buffer_data = g_mock_worker->m_output_string_stream.str();
+    EXPECT_EQ(count_records<test_sample_3>(buffer_data), 0);
+
+    const std::uint8_t* buffer =
+        reinterpret_cast<const std::uint8_t*>(buffer_data.data());
+    size_t buffer_pos = 0;
+    verify_buffer_contains(small_sample, buffer, buffer_pos);
+    EXPECT_EQ(buffer_pos, buffer_data.size());
+}
+
+TEST_F(buffer_storage_test, full_buffer_drops_new_record_and_keeps_stored_ones)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    // Three records fill the buffer; nothing flushes, so the fourth has no room.
+    const size_t        payload_size  = rocprofsys::trace_cache::k_buffer_size / 10 * 3;
+    const int           fitting_count = 3;
+    const test_sample_3 sample(std::vector<std::uint8_t>(payload_size, 0xAB));
+
+    for(int i = 0; i < fitting_count; ++i)
+    {
+        EXPECT_NO_THROW(storage.store(sample));
+    }
+    EXPECT_NO_THROW(storage.store(sample));
+
+    g_mock_worker->execute_flush(true);
+    const std::string first_flush = g_mock_worker->m_output_string_stream.str();
+    EXPECT_EQ(count_records<test_sample_3>(first_flush), fitting_count);
+
+    // The flush freed the buffer, so the storage takes records again.
+    EXPECT_NO_THROW(storage.store(sample));
+    g_mock_worker->execute_flush(true);
+    EXPECT_NO_THROW(storage.shutdown());
+
+    const std::string buffer_data = g_mock_worker->m_output_string_stream.str();
+    EXPECT_EQ(count_records<test_sample_3>(buffer_data), fitting_count + 1);
+}
+
+TEST_F(buffer_storage_test, writer_waits_for_flush_when_buffer_is_full)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    const size_t        payload_size  = rocprofsys::trace_cache::k_buffer_size / 10 * 3;
+    const int           fitting_count = 3;
+    const int           record_count  = 5;
+    const test_sample_3 sample(std::vector<std::uint8_t>(payload_size, 0xCD));
+
+    std::atomic<int>  stored_count{ 0 };
+    std::atomic<bool> writer_done{ false };
+    std::thread       writer([&]() {
+        for(int i = 0; i < record_count; ++i)
+        {
+            EXPECT_NO_THROW(storage.store(sample));
+            ++stored_count;
+        }
+        writer_done = true;
+    });
+
+    // Let the writer fill the buffer and run into the full buffer before the
+    // first flush, like a writer that is faster than the flush thread.
+    while(stored_count < fitting_count)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    while(!writer_done)
+    {
+        g_mock_worker->execute_flush();
+        std::this_thread::sleep_for(rocprofsys::trace_cache::k_cache_file_flush_timeout);
+    }
+    writer.join();
+
+    g_mock_worker->execute_flush(true);
+    EXPECT_NO_THROW(storage.shutdown());
+
+    const std::string buffer_data = g_mock_worker->m_output_string_stream.str();
+    EXPECT_EQ(count_records<test_sample_3>(buffer_data), record_count);
 }

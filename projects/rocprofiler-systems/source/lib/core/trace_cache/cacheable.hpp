@@ -27,6 +27,8 @@ using namespace common::units::literals;
 constexpr size_t k_buffer_size              = static_cast<size_t>((100_mib).to_bytes());
 constexpr size_t k_flush_threshold          = static_cast<size_t>((80_mib).to_bytes());
 constexpr auto   k_cache_file_flush_timeout = 10ms;
+// Longest time a writer waits for the flush worker to free space in a full buffer.
+constexpr auto k_buffer_space_wait_timeout = 1s;
 
 constexpr auto k_absolute = "ABS";
 
