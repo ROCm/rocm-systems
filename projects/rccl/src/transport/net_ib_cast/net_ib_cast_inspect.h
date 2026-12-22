@@ -57,6 +57,7 @@ ncclResult_t ncclIbCastSetSchedParms(void* sendComm, bool schedEnable, bool doWr
 struct ncclIbCastDeviceCaps {
   bool udSupported;
   bool rdmaReadSupported;
+  bool atomicSupported;
 };
 
 ncclResult_t ncclIbCastGetDeviceCaps(int dev, struct ncclIbCastDeviceCaps* out);

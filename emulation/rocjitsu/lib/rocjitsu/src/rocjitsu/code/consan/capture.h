@@ -40,10 +40,12 @@ enum class ExecutionMode { Controlled, Application };
 }
 
 [[nodiscard]] constexpr std::optional<ExecutionMode> capture_execution_mode(uint32_t conditions) {
-  if (conditions == kControlledExecutionConditions)
+  if (conditions == kControlledExecutionConditions) {
     return ExecutionMode::Controlled;
-  if (conditions == kApplicationExecutionConditions)
+  }
+  if (conditions == kApplicationExecutionConditions) {
     return ExecutionMode::Application;
+  }
   return std::nullopt;
 }
 
@@ -65,6 +67,8 @@ public:
   bool operator==(const CaptureHeader &) const = default;
 };
 
+inline constexpr uint32_t kPublicationExclusiveDispatch = 1;
+
 /// @brief Owning evidence for one execution in a capture, not live process state.
 class CapturedExecution {
 public:
@@ -80,6 +84,9 @@ public:
   uint32_t storage_generation = 0;
   // Completion/visibility/forwarding evidence, not a live HSA signal value.
   uint32_t completion = kCompletionVisibleForwarded;
+  // Caller attests exclusive, unaliased global storage and immutable kernargs
+  // through completion. Only the defined assertion can close external actors.
+  uint32_t publication_isolation = 0;
   // Copied dispatch context. Its saved addresses must not be dereferenced by
   // offline readers, which need no live application or HSA allocations.
   std::array<uint8_t, kContextBytes> context{};

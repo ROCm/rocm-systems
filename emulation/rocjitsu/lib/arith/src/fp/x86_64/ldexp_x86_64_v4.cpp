@@ -30,41 +30,41 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       auto high =
           _mm512_cvtepu32_epi64(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a[1] + lane)));
       auto bits = _mm512_or_si512(low, _mm512_slli_epi64(high, 32));
-      if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         bits = _mm512_and_si512(bits, _mm512_set1_epi64(INT64_MAX));
       }
-      if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
         bits = _mm512_xor_si512(bits, _mm512_set1_epi64(INT64_MIN));
       }
-      if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
         bits = _mm512_castpd_si512(flush_denorm_f64(_mm512_castsi512_pd(bits)));
       }
       auto exponent =
           _mm512_cvtepi32_pd(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane)));
       auto value = _mm512_scalef_pd(_mm512_castsi512_pd(bits), exponent);
-      if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) ||
-          (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
+      if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) ||
+          (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
         auto exact_exponent = _mm512_add_pd(_mm512_getexp_pd(_mm512_castsi512_pd(bits)), exponent);
         auto tiny_before_rounding =
             _mm512_cmp_pd_mask(exact_exponent, _mm512_set1_pd(-1022), _CMP_LT_OQ);
-        auto zero = instruction_flags & RJ_ARITH_ALU_OMOD_HALF
+        auto zero = instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF
                         ? _mm512_setzero_pd()
                         : _mm512_castsi512_pd(_mm512_and_si512(bits, _mm512_set1_epi64(INT64_MIN)));
         value = _mm512_mask_mov_pd(value, tiny_before_rounding, zero);
       }
-      if (instruction_flags & RJ_ARITH_ALU_OMOD_HALF) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
         value = prepare_omod_f64(value, instruction_flags);
         value = _mm512_mul_pd(value, _mm512_set1_pd(scales[(instruction_flags >> 6) & 3]));
       }
-      if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         auto clamped = _mm512_min_pd(_mm512_max_pd(value, _mm512_setzero_pd()), _mm512_set1_pd(1));
-        if (GuestDenormals && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+        if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
           clamped =
               _mm512_mask_mov_pd(clamped, _mm512_cmp_pd_mask(value, value, _CMP_UNORD_Q), value);
         }
         value = clamped;
       }
-      if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
         value = flush_denorm_f64(value);
       }
       bits = _mm512_castpd_si512(value);
@@ -74,13 +74,13 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
                           _mm512_cvtepi64_epi32(_mm512_srli_epi64(bits, 32)));
     } else {
       auto bits = _mm512_loadu_si512(a[0] + lane);
-      if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
         bits = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
       }
-      if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
         bits = _mm512_xor_si512(bits, _mm512_set1_epi32(INT32_MIN));
       }
-      if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
         bits = _mm512_castps_si512(flush_denorm_f32(_mm512_castsi512_ps(bits)));
       }
       auto exponent = _mm512_loadu_si512(b + lane);
@@ -90,30 +90,30 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       exponent = _mm512_min_epi32(_mm512_max_epi32(exponent, _mm512_set1_epi32(-4096)),
                                   _mm512_set1_epi32(4096));
       auto value = _mm512_scalef_ps(_mm512_castsi512_ps(bits), _mm512_cvtepi32_ps(exponent));
-      if ((instruction_flags & RJ_ARITH_ALU_OMOD_HALF) ||
-          (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
+      if ((instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) ||
+          (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
         auto exact_exponent = _mm512_add_ps(_mm512_getexp_ps(_mm512_castsi512_ps(bits)),
                                             _mm512_cvtepi32_ps(exponent));
         auto tiny_before_rounding =
             _mm512_cmp_ps_mask(exact_exponent, _mm512_set1_ps(-126), _CMP_LT_OQ);
-        auto zero = instruction_flags & RJ_ARITH_ALU_OMOD_HALF
+        auto zero = instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF
                         ? _mm512_setzero_ps()
                         : _mm512_castsi512_ps(_mm512_and_si512(bits, _mm512_set1_epi32(INT32_MIN)));
         value = _mm512_mask_mov_ps(value, tiny_before_rounding, zero);
       }
-      if (instruction_flags & RJ_ARITH_ALU_OMOD_HALF) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
         value = prepare_omod_f32(value, instruction_flags);
         value = _mm512_mul_ps(value, _mm512_set1_ps(scales[(instruction_flags >> 6) & 3]));
       }
-      if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         auto clamped = _mm512_min_ps(_mm512_max_ps(value, _mm512_setzero_ps()), _mm512_set1_ps(1));
-        if (GuestDenormals && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+        if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
           clamped =
               _mm512_mask_mov_ps(clamped, _mm512_cmp_ps_mask(value, value, _CMP_UNORD_Q), value);
         }
         value = clamped;
       }
-      if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+      if (GuestDenormals && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
         value = flush_denorm_f32(value);
       }
       _mm512_storeu_si512(result[0] + lane, _mm512_castps_si512(value));
@@ -185,7 +185,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
   const __mmask16 to_zero = is_neg | is_nan;
   clo = _mm512_mask_mov_epi32(clo, to_zero, zero);
   chi = _mm512_mask_mov_epi32(chi, to_zero, zero);
-  if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
     lo = _mm512_mask_mov_epi32(clo, is_nan, lo);
     hi = _mm512_mask_mov_epi32(chi, is_nan, hi);
   } else {
@@ -213,10 +213,10 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     const auto a_hi = _mm512_loadu_si512(a[1] + lane);
     const auto b_orig = _mm512_loadu_si512(b + lane);
     auto hi = a_hi;
-    if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       hi = _mm512_and_si512(hi, _mm512_set1_epi32(INT32_MAX));
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       hi = _mm512_xor_si512(hi, _mm512_set1_epi32(INT32_MIN));
     }
     const auto mag_hi = _mm512_and_si512(hi, _mm512_set1_epi32(INT32_MAX));
@@ -236,7 +236,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     auto out_lo = a_lo;
     auto out_hi = _mm512_add_epi32(hi, _mm512_slli_epi32(total_adj, 20));
     __mmask16 is_zero = _mm512_cmpeq_epi32_mask(mag_hi, zero) & _mm512_cmpeq_epi32_mask(a_lo, zero);
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       const __mmask16 tiny = _mm512_cmpeq_epi32_mask(exp, zero);
       out_lo = _mm512_mask_mov_epi32(out_lo, tiny, zero);
       is_zero |= tiny;
@@ -253,7 +253,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
                 _mm512_set1_epi32(-1));
         spec_hi = _mm512_mask_or_epi32(spec_hi, is_nan, spec_hi, _mm512_set1_epi32(0x00080000));
       }
-      if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+      if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
         spec_hi = _mm512_mask_and_epi32(spec_hi, is_zero, spec_hi, _mm512_set1_epi32(INT32_MIN));
       }
       if (omod) {
@@ -261,7 +261,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       }
       out_hi = _mm512_mask_mov_epi32(out_hi, special, spec_hi);
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       clamp_f64_cold(out_lo, out_hi, flags);
     }
     uint32_t repairs = uint16_t(~(normal | special));
@@ -292,13 +292,13 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     const auto a_orig = _mm512_loadu_si512(a + lane);
     const auto b_orig = _mm512_loadu_si512(b + lane);
     auto raw = a_orig;
-    if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       raw = _mm512_and_si512(raw, _mm512_set1_epi32(INT32_MAX));
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       raw = _mm512_xor_si512(raw, _mm512_set1_epi32(INT32_MIN));
     }
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       raw = _mm512_castps_si512(flush_denorm_f32(_mm512_castsi512_ps(raw)));
     }
     const auto magnitude = _mm512_and_si512(raw, _mm512_set1_epi32(INT32_MAX));
@@ -326,9 +326,9 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
       }
       value = _mm512_mask_mov_epi32(value, special, special_value);
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       value = _mm512_castps_si512(
-          clamp_f32(_mm512_castsi512_ps(value), flags & RJ_ARITH_FP_DX10_CLAMP_OFF));
+          clamp_f32(_mm512_castsi512_ps(value), flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF));
     }
     const uint32_t repairs = uint16_t(~(normal | special));
     if (repairs) {
@@ -345,7 +345,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
 // modifiers, input-denorm flush, or boundary/subnormal repairs).
 void ldexp_f64_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a, const uint32_t *b) {
-  if (instruction_flags || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+  if (instruction_flags || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
     return ldexp_f64_exact_cold_v4(flags, exec_mask, instruction_flags, d, a, b);
   }
   const auto zero = _mm512_setzero_si512();
@@ -423,7 +423,7 @@ void ldexp_guest_x86_64_v4(bool fp64, uint64_t flags, uint32_t exec_mask,
 // jmp tail call for modifiers, input flush, or boundary/subnormal lanes.
 void ldexp_f32_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                                uint32_t *d, const uint32_t *a, const uint32_t *b) {
-  if (instruction_flags || (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
+  if (instruction_flags || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)) [[unlikely]] {
     return ldexp_f32_exact_cold_v4(flags, exec_mask, instruction_flags, d, a, b);
   }
   const auto zero = _mm512_setzero_si512();

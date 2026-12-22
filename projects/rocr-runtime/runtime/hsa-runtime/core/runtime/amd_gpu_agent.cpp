@@ -81,7 +81,7 @@
 #include "amd_trap_handler_v2.h"
 #include "amd_blit_shaders_v2.h"
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 // libdrm headers
 #include <xf86drm.h>
 #include <amdgpu.h>
@@ -288,7 +288,7 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
                              : HSA_AMD_COHERENCY_TYPE_NONCOHERENT);
 
   max_queues_ = core::Runtime::runtime_singleton_->flag().max_queues();
-#if !defined(HSA_LARGE_MODEL) || !defined(__linux__)
+#if !defined(HSA_LARGE_MODEL) || !(defined(__linux__) || defined(__FreeBSD__))
   if (max_queues_ == 0) {
     max_queues_ = 10;
   }
@@ -464,6 +464,21 @@ namespace {
            // The gfx13 build of blit_swapCopy.s assembles but has not run on
            // gfx13 hardware. Left unsupported until it does.
            {NULL, 0, 0, 0},                                           // gfx13 (not supported)
+       }},
+      {"BroadcastCopy",
+       {
+           {kCodeBroadcastCopy9, sizeof(kCodeBroadcastCopy9), 20, 20},        // gfx9
+           {kCodeBroadcastCopy9, sizeof(kCodeBroadcastCopy9), 20, 20},        // gfx90a
+           {kCodeBroadcastCopy9, sizeof(kCodeBroadcastCopy9), 20, 20},        // gfx942
+           {kCodeBroadcastCopy1010, sizeof(kCodeBroadcastCopy1010), 20, 20},  // gfx1010
+           {kCodeBroadcastCopy10, sizeof(kCodeBroadcastCopy10), 20, 20},      // gfx10
+           {kCodeBroadcastCopy11, sizeof(kCodeBroadcastCopy11), 20, 20},      // gfx11
+           {kCodeBroadcastCopy12, sizeof(kCodeBroadcastCopy12), 20, 20},      // gfx12
+           {kCodeBroadcastCopy1250, sizeof(kCodeBroadcastCopy1250), 20, 20},  // gfx1250
+           {NULL, 0, 0, 0},                                                   // gfx1250_rev0 (no revision-specific blob)
+           // The gfx13 build of blit_broadcastCopy.s assembles but has not run
+           // on gfx13 hardware. Left unsupported until it does.
+           {NULL, 0, 0, 0},                                                   // gfx13 (not supported)
        }}};
 
   // @brief Returns the shader named func_name built for isa, or NULL when this
@@ -728,7 +743,7 @@ void GpuAgent::InitScratchPool() {
   queue_scratch_len_ = AlignUp(32 * 64 * num_cu * scratch_per_thread_, 65536);
   size_t max_scratch_len = queue_scratch_len_ * max_queues_;
 
-#if defined(HSA_LARGE_MODEL) && defined(__linux__)
+#if defined(HSA_LARGE_MODEL) && (defined(__linux__) || defined(__FreeBSD__))
   // For 64-bit linux use max queues unless otherwise specified
   if ((max_scratch_len == 0) || (max_scratch_len > MaxScratchDevice())) {
     max_scratch_len = MaxScratchDevice();  // 4GB per XCC aperture max
@@ -1709,29 +1724,18 @@ hsa_status_t GpuAgent::QueryPreferredEngine(core::Agent& dst_agent, core::Agent&
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t GpuAgent::DmaCopyFanOutOp(
-    hsa_amd_memory_copy_op_type_t op,
-    core::Signal& out_signal,
-    std::vector<core::Signal*>& dep_signals,
-    uint16_t num_entries,
-    const void* const* src_list,
-    void* const* dst_list,
-    const hsa_agent_t* dst_agent_list,
-    const size_t* size_list,
-    uint32_t coord_engine,
-    uint32_t max_engines,
-    const size_t* dst_size_list) {
-  if (profiling_enabled())
-    out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
-
-  // Resolve per-entry SDMA engines.
+hsa_status_t GpuAgent::ResolveFanOutEngines(uint16_t num_entries,
+                                            const hsa_agent_t* dst_agent_list,
+                                            const size_t* size_list, uint32_t coord_engine,
+                                            uint32_t max_engines, FanOutEngine* coord,
+                                            std::vector<FanOutEngine>* out_engines) {
   const uint32_t total_sdma = num_h2d_d2h_engines_ + num_p2p_engines_;
 
   uint32_t coord_idx = coord_engine ? coord_engine : BlitHostToDev;
   BlitSdmaBase* coordinator = nullptr;
 
-  struct EngineSlot { BlitSdmaBase* blit; uint32_t idx; };
-  std::vector<EngineSlot> engines(num_entries);
+  std::vector<FanOutEngine>& engines = *out_engines;
+  engines.assign(num_entries, FanOutEngine{nullptr, 0});
 
   // Resolve coordinator from topology when not explicitly supplied.
   // Use a deterministic base engine (entry 0) so the engine set rotates within
@@ -1750,7 +1754,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   coordinator = static_cast<BlitSdmaBase*>((*coord_blit).get());
 
-  std::fill(engines.begin(), engines.end(), EngineSlot{coordinator, coord_idx});
+  std::fill(engines.begin(), engines.end(), FanOutEngine{coordinator, coord_idx});
 
   constexpr size_t kLargeCopyMinSize = 1ull << 30;
   constexpr uint32_t kMaxCopiesPerEngine = 8;
@@ -1826,8 +1830,35 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     }
   }
 
-  if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP &&
-      !coordinator->SwapSupported() && !coordinator->IsGfx125Plus())
+  *coord = FanOutEngine{coordinator, coord_idx};
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t GpuAgent::DmaCopyFanOutOp(
+    hsa_amd_memory_copy_op_type_t op,
+    core::Signal& out_signal,
+    std::vector<core::Signal*>& dep_signals,
+    uint16_t num_entries,
+    const void* const* src_list,
+    void* const* dst_list,
+    const hsa_agent_t* dst_agent_list,
+    const size_t* size_list,
+    uint32_t coord_engine,
+    uint32_t max_engines,
+    const size_t* dst_size_list) {
+  if (profiling_enabled())
+    out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
+
+  // Resolve per-entry SDMA engines.
+  FanOutEngine coord{};
+  std::vector<FanOutEngine> engines;
+  const hsa_status_t resolved = ResolveFanOutEngines(num_entries, dst_agent_list, size_list,
+                                                     coord_engine, max_engines, &coord, &engines);
+  if (resolved != HSA_STATUS_SUCCESS) return resolved;
+  BlitSdmaBase* const coordinator = coord.blit;
+  const uint32_t coord_idx = coord.idx;
+
+  if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP && !coordinator->SwapSupported())
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   // Swap ops alignment validation
@@ -1991,11 +2022,53 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     prologue_signal.release();
   });
 
+  // Drives a fused prologue to 0 once the caller's dependencies reach 0. On
+  // profiled gfx125+ it is the only gate in front of the bodies, so it must
+  // be neither released early nor left at 1.
+  auto release_prologue_after_deps = [&]() noexcept {
+    if (!fused || !prologue_signal) return;
+    struct DepRelease {
+      std::atomic<size_t> remaining;
+      core::Signal* prologue;
+    };
+    try {
+      std::vector<core::Signal*> pending_deps;
+      for (core::Signal* s : dep_signals)
+        if (s->LoadRelaxed() != 0) pending_deps.push_back(s);
+      if (pending_deps.empty()) {
+        prologue_signal->StoreRelease(0);
+        return;
+      }
+      auto* rel = new DepRelease{{pending_deps.size()}, prologue_signal.get()};
+      for (core::Signal* s : pending_deps) {
+        core::Runtime::runtime_singleton_->SetAsyncSignalHandler(
+            core::Signal::Convert(s), HSA_SIGNAL_CONDITION_EQ, 0,
+            [](hsa_signal_value_t, void* arg) -> bool {
+              auto* r = reinterpret_cast<DepRelease*>(arg);
+              if (r->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                r->prologue->StoreRelease(0);
+                delete r;
+              }
+              return false;
+            },
+            reinterpret_cast<void*>(rel));
+      }
+    } catch (...) {
+      // No memory for the deferred release: wait for the deps on this thread.
+      for (core::Signal* s : dep_signals)
+        s->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, -1, HSA_WAIT_STATE_BLOCKED);
+      prologue_signal->StoreRelease(0);
+    }
+  };
+
   // A later submission failure must not stall engines that already queued
-  // bodies waiting on the prologue signal; release it so they drain instead.
+  // bodies waiting on the prologue signal. The lost prologue also polled the
+  // caller's dependencies, so releasing it immediately would let queued
+  // bodies run before those deps are satisfied; release_prologue_after_deps
+  // defers that release until the deps actually reach 0.
   auto fail = [&](hsa_status_t err) {
     if (!packets_live) return err;
-    if (fused && prologue_signal) prologue_signal->StoreRelease(0);
+    release_prologue_after_deps();
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
              static_cast<int>(err), rendezvous_signal_ptrs.size() + (prologue_signal ? 1 : 0));
@@ -2182,35 +2255,12 @@ bool GpuAgent::PrefersSdmaBlit() const {
 }
 
 uint32_t GpuAgent::MaxBroadcastDestinations() const {
-  // Only the SDMA engines carry a broadcast. When SDMA is unavailable
-  // DmaCopyBatchFallback has no shader equivalent for broadcast and rejects the
-  // op, so nothing can service it and the agent accepts no destinations at all.
-  // Answered from the SDMA preference rather than from a blit object so that
-  // querying this attribute does not force a blit - and its queue - to be
-  // created as a side effect.
-  //
-  // The preference is what the agent is configured for, which is not identical
-  // to what DmaCopyBroadcast finds at submit time: it tests the H2D blit's
-  // isSDMA(), and blit creation falls back to a kernel blit if CreateBlitSdma
-  // fails to initialise an SDMA queue. An agent in that state reports a ceiling
-  // it will not honour. That is deliberate - this attribute describes the
-  // agent's configuration, not the momentary availability of DMA resources, so
-  // it stays stable across queries and cannot be perturbed by asking. The
-  // header documents that a copy within the ceiling may still be rejected.
-  if (!PrefersSdmaBlit()) return 0;
+  // No engine can service a broadcast when SDMA is unavailable and the
+  // compute-shader fallback isn't built for this generation.
+  if (!PrefersSdmaBlit() && !IsShaderAvailable("BroadcastCopy")) return 0;
 
-  // No routing inside DmaCopyBroadcast caps the destination count below the
-  // API's own. The dedicated multicast packet describes at most
-  // BlitSdmaBase::kMaxMulticastDsts destinations, but a request exceeding that
-  // is sent to per-entry fan-out rather than refused, so the count an agent
-  // accepts does not depend on which engine happens to service the copy - or,
-  // equivalently, on the transfer size that selects between them. That matters
-  // because this query carries no size and so could not describe a
-  // size-dependent ceiling honestly.
-  //
-  // What remains is the limit of the request itself:
-  // hsa_amd_memory_copy_op_t::num_entries is a uint16_t, so no larger count
-  // can even be expressed.
+  // Neither routing caps the destination count below the API's own limit:
+  // both split an oversized request rather than refuse it.
   return std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max();
 }
 
@@ -2232,9 +2282,9 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
   //   Below kB2BMinSize the broadcast packet (2-dst) is used instead; above
   //   kB2BMaxSize fan-out parallelises across engines. Kept consistent with
   //   DmaCopyMulti and independent of the gfx125+ multicast threshold.
-  constexpr size_t kMulticastMaxSize = 256 * 1024;
-  constexpr size_t kB2BMinSize = 16 * 1024;
-  constexpr size_t kB2BMaxSize = 64 * 1024;
+  constexpr size_t kMulticastMaxSize = kBcastMulticastMaxSize;
+  constexpr size_t kB2BMinSize = kLinearB2BMinSize;
+  constexpr size_t kB2BMaxSize = kLinearB2BMaxSize;
 
   // Try HW broadcast/multicast or linearB2B on one engine.
   {
@@ -2281,7 +2331,7 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
         }
         // Larger than the multicast limit: fall through to fan-out below.
       } else {
-        // Non-gfx125+: linearB2B for [16KB, 256KB], broadcast for < 16KB,
+        // Non-gfx125+: linearB2B for [16KB, 64KB], broadcast for < 16KB,
         // else fall through to fan-out which parallelises across engines.
         // HSA_SDMA_LINEAR_B2B: 1=force B2B, 0=force broadcast, unset=auto
         // (kept consistent with DmaCopyMulti, which honors the same override).
@@ -2315,8 +2365,14 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
                    dep_signals.empty() ? 0 : core::Signal::Convert(dep_signals[0]).handle,
                    core::Signal::Convert(out_signal_obj).handle);
           std::vector<void*> dsts(op.dst_list, op.dst_list + num_entries);
-          return sdma_blit->SubmitLinearCopyBroadcastCommand(
+          const hsa_status_t bcast = sdma_blit->SubmitLinearCopyBroadcastCommand(
               dsts, op.src, op.size, dep_signals, out_signal);
+          // INVALID_ARGUMENT for a non-zero size: no shared packet fits this destination pair and
+          // nothing was queued. Fan-out serves it only with SDMA atomics; without them its epilogue
+          // completes the batch-shared signal with an absolute value computed at submission.
+          if (bcast != HSA_STATUS_ERROR_INVALID_ARGUMENT || op.size == 0 ||
+              !sdma_blit->PlatformAtomicSupport())
+            return bcast;
         }
       }
     }
@@ -2331,6 +2387,117 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
                          op.dst_agent_list, sizes.data());
 }
 
+
+bool GpuAgent::LinearEntriesUseB2B(const hsa_amd_memory_copy_op_t& op) {
+  const auto b2b_flag = core::Runtime::runtime_singleton_->flag().sdma_linear_b2b();
+  for (uint16_t e = 0; e < op.num_entries; e++) {
+    if (b2b_flag != Flag::SDMA_ENABLE &&
+        !(b2b_flag == Flag::SDMA_DEFAULT && op.size_list[e] >= kLinearB2BMinSize &&
+          op.size_list[e] <= kLinearB2BMaxSize))
+      return false;
+  }
+  return true;
+}
+
+bool GpuAgent::BroadcastMayFanOut(const hsa_amd_memory_copy_op_t& op) {
+  // Mirrors DmaCopyBroadcast's route selection.
+  lazy_ptr<core::Blit>& blit = GetBlitObject(BlitHostToDev);
+  if (!blit->isSDMA()) return true;
+  BlitSdmaBase* sdma_blit = static_cast<BlitSdmaBase*>((*blit).get());
+  const Flag& flag = core::Runtime::runtime_singleton_->flag();
+  if (sdma_blit->IsGfx125Plus()) {
+    const auto mc_flag = flag.sdma_multicast();
+    const bool use_multicast =
+        (op.num_entries <= BlitSdmaBase::kMaxMulticastDsts) &&
+        ((mc_flag == Flag::SDMA_ENABLE) ||
+         (mc_flag == Flag::SDMA_DEFAULT && op.size <= kBcastMulticastMaxSize));
+    return !use_multicast;
+  }
+  const auto b2b_flag = flag.sdma_linear_b2b();
+  const bool use_linear_b2b = (b2b_flag == Flag::SDMA_ENABLE) ||
+      (b2b_flag == Flag::SDMA_DEFAULT && op.size >= kLinearB2BMinSize &&
+       op.size <= kLinearB2BMaxSize);
+  if (use_linear_b2b) return false;
+  if (!sdma_blit->BroadcastSupported() || op.size >= kLinearB2BMinSize) return true;
+  // The broadcast packet serves the op unless a destination pair differs in its low address
+  // bits; DmaCopyBroadcast then fans out only with platform atomics.
+  if (op.size == 0 || !sdma_blit->PlatformAtomicSupport()) return false;
+  constexpr size_t kMask = SDMA_PKT_COPY_LINEAR_BROADCAST::kDstAlignMask_;
+  for (uint32_t i = 0; i + 1 < op.num_entries; i += 2) {
+    if ((reinterpret_cast<uintptr_t>(op.dst_list[i]) & kMask) !=
+        (reinterpret_cast<uintptr_t>(op.dst_list[i + 1]) & kMask))
+      return true;
+  }
+  return false;
+}
+
+void GpuAgent::PrepareBatchOpEngines(const hsa_amd_memory_copy_op_t& op, uint32_t index) {
+  FanOutEngine coord{};
+  std::vector<FanOutEngine> engines;
+  switch (op.type) {
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
+    if (op.num_entries > 0) {
+      // linearB2B runs on BlitHostToDev alone, which planning already created.
+      if (!LinearEntriesUseB2B(op))
+        (void)ResolveFanOutEngines(op.num_entries, op.dst_agent_list, op.size_list, 0, 0, &coord,
+                                   &engines);
+      return;
+    }
+    // Without a wait or signal, planning already created this op's engine.
+    if (op.wait.function == HSA_AMD_MEMORY_COPY_WAIT_ALWAYS &&
+        op.signal.operation == HSA_AMD_MEMORY_COPY_SIGNAL_NONE)
+      return;
+    // DmaCopyBatch rotates a wait/signal copy's engine by its op index.
+    core::Agent* dst_agent = core::Agent::Convert(op.dst_agent);
+    core::Agent* src_agent = core::Agent::Convert(op.src_agent);
+    uint32_t rec_mask = 0;
+    DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
+    int engine_offset = NthSdmaEngine(rec_mask, index);
+    if (!engine_offset) {
+      const bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
+                           dst_agent->device_type() == core::Agent::kAmdGpuDevice);
+      engine_offset = is_h2d ? BlitHostToDev : BlitDevToHost;
+    }
+    if (ResolveDmaEngine(*dst_agent, *src_agent, true, &engine_offset) == HSA_STATUS_SUCCESS)
+      (void)GetBlitObject(engine_offset)->isSDMA();
+    return;
+  }
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST: {
+    if (!BroadcastMayFanOut(op)) return;
+    const std::vector<size_t> sizes(op.num_entries, op.size);
+    (void)ResolveFanOutEngines(op.num_entries, op.dst_agent_list, sizes.data(), 0, 0, &coord,
+                               &engines);
+    return;
+  }
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP: {
+    // A shader swap runs on BlitDevToDev, which planning already created.
+    if (SwapUsesShaderBlit()) return;
+    if (op.num_entries == 0) {
+      const size_t size_arr[1] = {op.src_size};
+      (void)ResolveFanOutEngines(1, &op.dst_agent, size_arr, 0, 0, &coord, &engines);
+      return;
+    }
+    (void)ResolveFanOutEngines(op.num_entries, op.dst_agent_list, op.size_list, 0, 0, &coord,
+                               &engines);
+    return;
+  }
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC:
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST:
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST: {
+    if (op.num_entries == 0) {
+      const size_t size_arr[1] = {op.size};
+      (void)ResolveFanOutEngines(1, &op.dst_agent, size_arr, 0, 0, &coord, &engines);
+      return;
+    }
+    (void)ResolveFanOutEngines(op.num_entries, op.dst_agent_list, op.size_list, 0, 0, &coord,
+                               &engines);
+    return;
+  }
+  default:
+    // RECT resolved its engine during planning.
+    return;
+  }
+}
 
 bool GpuAgent::SwapUsesShaderBlit() {
   lazy_ptr<core::Blit>& sdma_blit = GetBlitObject(BlitHostToDev);
@@ -2466,12 +2633,26 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
     return blit_dev->SubmitSwapCopyCommand(op.num_entries, op.src_list, op.dst_list,
                                            op.size_list, dep_signals, out_signal);
   }
-  case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST: {
+    // Broadcast shader fallback: one source written to each of op.dst_list.
+    lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
+
+    // Reject where the broadcast shader is not built for this ISA, rather than
+    // completing without copying anything. BlitDevToDev is always a kernel blit.
+    if (!IsShaderAvailable("BroadcastCopy")) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+    // async_copy_agent() is set inside SubmitBroadcastCopyCommand once the
+    // dispatch count is known, not here - same reasoning as the SWAP case
+    // above.
+
+    return blit_dev->SubmitBroadcastCopyCommand(op.src, op.dst_list, op.num_entries, op.size,
+                                                dep_signals, out_signal);
+  }
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST:
   case HSA_AMD_MEMORY_COPY_OP_RECT:
-    // No shader-blit equivalent yet for broadcast, indirect or rect.
+    // No shader-blit equivalent yet for indirect or rect.
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
@@ -2573,8 +2754,14 @@ hsa_status_t GpuAgent::PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& 
   }
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
     return PlanSwapShaderBlit(op, dep_signals.size());
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST: {
+    if (!IsShaderAvailable("BroadcastCopy")) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    return blit_dev->PlanBroadcastCopyCommand(op.src, op.dst_list, op.num_entries, op.size,
+                                              dep_signals.size());
+  }
   default:
-    // DmaCopyBatchFallback rejects every other type.
+    // DmaCopyBatchFallback rejects every other type: indirect and rect have no shader-blit
+    // equivalent yet.
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 }
@@ -2655,6 +2842,18 @@ hsa_status_t GpuAgent::PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uin
       status = GetBlitObject(engine_offset)->PlanLinearCopyCommand(num_deps, op.size);
     }
     if (status != HSA_STATUS_SUCCESS) return status;
+  }
+
+  // A blit created after Reserve() that falls back to a kernel blit initialises through
+  // QueueUtility, behind any slots this call reserved there. When this call reserves that queue,
+  // through any blit, create every engine its SDMA-served ops can submit to now.
+  BlitQueueBudget* budget = BlitQueueBudget::Current();
+  lazy_ptr<core::Queue>& utility = queues_[QueueUtility];
+  if (budget == nullptr || utility.empty() || !budget->Gates(utility->public_handle()))
+    return HSA_STATUS_SUCCESS;
+  for (uint32_t i = 0; i < num_ops; ++i) {
+    if (BatchOpUsesShaderFallback(ops[i])) continue;
+    PrepareBatchOpEngines(ops[i], i);
   }
   return HSA_STATUS_SUCCESS;
 }
@@ -2776,18 +2975,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       if (op.num_entries > 0) {
         // Multi-entry linear: check if all entries qualify for B2B (serialize
         // on one engine) or use full fan-out across engines.
-        constexpr size_t kB2BMinSize = 16 * 1024;
-        constexpr size_t kB2BMaxSize = 64 * 1024;
-        const auto b2b_flag = core::Runtime::runtime_singleton_->flag().sdma_linear_b2b();
-        bool all_b2b = true;
-        for (uint16_t e = 0; e < op.num_entries; e++) {
-          if (b2b_flag != Flag::SDMA_ENABLE &&
-              !(b2b_flag == Flag::SDMA_DEFAULT &&
-                op.size_list[e] >= kB2BMinSize && op.size_list[e] <= kB2BMaxSize)) {
-            all_b2b = false;
-            break;
-          }
-        }
+        const bool all_b2b = LinearEntriesUseB2B(op);
         if (all_b2b) {
           status = DmaCopyFanOutOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, out_signal, *op_deps,
                                    op.num_entries, const_cast<const void* const*>(op.src_list),
@@ -2926,6 +3114,40 @@ void GpuAgent::GetInfoMemoryProperties(uint8_t value[8]) const {
   // Fill the HSA_AMD_MEMORY_PROPERTY_AGENT_IS_APU flag
   if (properties_.Integrated)
       setFlag(HSA_AMD_MEMORY_PROPERTY_AGENT_IS_APU);
+}
+
+void GpuAgent::GetInfoMemoryCopyProperties(uint8_t value[8]) const {
+  auto setFlag = [&](uint32_t bit) {
+    assert(bit < 8 * 8 && "Flag value exceeds input parameter size");
+
+    uint index = bit / 8;
+    uint subBit = bit % 8;
+    ((uint8_t*)value)[index] |= 1 << subBit;
+  };
+
+  // None of these operation types has a shader-blit equivalent, so all need SDMA.
+  if (!PrefersSdmaBlit()) return;
+
+  const int32_t major = supported_isas()[0]->GetMajorVersion();
+  const int32_t minor = supported_isas()[0]->GetMinorVersion();
+
+  // DmaCopyRect rejects ISAs older than gfx9.
+  if (major >= 9) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_RECT);
+
+  // A broadcast is served by the SDMA multicast/broadcast packet or by per-destination
+  // fan-out, so every agent that copies with SDMA accepts it.
+  if (MaxBroadcastDestinations() > 0) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_BROADCAST);
+
+  // gfx125+ fan-out refuses copies without 64-bit platform atomics (DmaCopyFanOutOp).
+  // Read the link to the nearest CPU, as the SDMA blit does, so the query agrees.
+  const bool gfx125plus = BlitSdmaBase::IsaSupportsIndirectCopy(major, minor);
+  const core::Runtime::LinkInfo link = core::Runtime::runtime_singleton_->GetLinkInfo(
+      node_id(), GetNearestCpuAgent()->node_id());
+  const bool fanout_atomics = !gfx125plus || link.info.atomic_support_64bit;
+
+  if (BlitSdmaBase::IsaSupportsSwap(major, minor) && fanout_atomics)
+    setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_SWAP);
+  if (gfx125plus && fanout_atomics) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT);
 }
 
 void GpuAgent::GetAqlInfoProperties(uint8_t value[8]) const {
@@ -3292,6 +3514,10 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
     case HSA_AMD_AGENT_INFO_MEMORY_PROPERTIES:
       memset(value, 0, sizeof(uint8_t) * 8);
       GetInfoMemoryProperties((uint8_t*)value);
+      break;
+    case HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES:
+      memset(value, 0, sizeof(uint8_t) * 8);
+      GetInfoMemoryCopyProperties((uint8_t*)value);
       break;
     case HSA_AMD_AGENT_INFO_AQL_EXTENSIONS:
       memset(value, 0, sizeof(uint8_t) * 8);
@@ -4106,10 +4332,6 @@ bool GpuAgent::current_coherency_type(hsa_amd_coherency_type_t type) {
 
 uint16_t GpuAgent::GetMicrocodeVersion() const {
   return (properties_.uCodeEngineVersions.uCodeCompute);
-}
-
-uint16_t GpuAgent::GetSdmaMicrocodeVersion() const {
-  return (properties_.uCodeEngineVersions.uCodeSDMA);
 }
 
 void GpuAgent::SyncClocks() {

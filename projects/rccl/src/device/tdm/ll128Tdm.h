@@ -15,8 +15,8 @@
 
 static constexpr int TdmAlign = 128;
 // storeUser128 takes system scope only when the buffer is registered.
-static constexpr CachePolicy TdmStoreDevPolicy = createCachePolicy(TemporalHint::RT, MemScope::DEV);
-static constexpr CachePolicy TdmStoreSysPolicy = createCachePolicy(TemporalHint::RT, MemScope::SYS);
+static constexpr CachePolicy TdmStoreDevPolicy = cachePolicy<TemporalHint::RT, MemScope::DEV>;
+static constexpr CachePolicy TdmStoreSysPolicy = cachePolicy<TemporalHint::RT, MemScope::SYS>;
 
 __device__ __forceinline__ int tdmSlotIx(int g) const {
   return ll128SlotIx<NCCL_LL128_LINEELEMS, WARP_SIZE>(g, wid);

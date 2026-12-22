@@ -122,6 +122,7 @@ protected:
   using DeallocFn = void (*)(void *, void *);
 
   static void activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool);
+  static void mark_nondeterministic_valu_source(Instruction &inst, uint32_t selector);
   static Result validate_instruction_operands(const Instruction &inst,
                                               const DecodeErrorEmitter &emit_error);
 
@@ -157,6 +158,9 @@ public:
     }
     if (validate_instruction_operands(*result.value(), emit_error).failed()) [[unlikely]] {
       return Result::failure();
+    }
+    if constexpr (requires { Isa::NONDETERMINISTIC_VALU_SELECTOR; }) {
+      mark_nondeterministic_valu_source(*result.value(), Isa::NONDETERMINISTIC_VALU_SELECTOR);
     }
     // Mark only validated decodes. A custom subclass of a generated
     // instruction can expose a different set of explicit operands.

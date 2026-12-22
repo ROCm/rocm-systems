@@ -24,8 +24,8 @@ namespace {
 template <Unary Op>
 [[gnu::noinline]] void apply_half_output_cold(uint32_t *d, uint32_t exec_mask, uint64_t flags,
                                               uint32_t mode) {
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
-  const bool saturate = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
+  const bool saturate = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
   const unsigned omod = (mode >> 6) & 3;
   const __m512i mask_abs16 = _mm512_set1_epi32(0x7fff);
   const __m512i mask_sign16 = _mm512_set1_epi32(0x8000);
@@ -58,13 +58,13 @@ template <Unary Op>
       value = _mm512_mask_mov_epi32(
           value, _mm512_cmplt_epu32_mask(magnitude, _mm512_set1_epi32(0x7c00)), scaled);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       __m512i clamp_magnitude = _mm512_and_si512(value, mask_abs16);
       __mmask16 clamp_nan = _mm512_cmpgt_epu32_mask(clamp_magnitude, _mm512_set1_epi32(0x7c00));
       __mmask16 clamp_negative = _mm512_test_epi32_mask(value, mask_sign16);
       __m512i clamped = _mm512_maskz_mov_epi32(~(clamp_nan | clamp_negative),
                                                _mm512_min_epu32(value, _mm512_set1_epi32(0x3c00)));
-      value = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)
+      value = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)
                   ? _mm512_mask_mov_epi32(clamped, clamp_nan, value)
                   : clamped;
     }
@@ -81,22 +81,23 @@ template <Unary Op>
 void half_trans_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                                 const uint32_t *a, bool quiet_snan) {
   static_assert(half_unary_rcp_rsq_sqrt<Op> || Op == Unary::Exp || Op == Unary::Log);
-  const int a_shift = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
-  const bool saturate = (flags & RJ_ARITH_FP16_OVFL) != 0;
+  const int a_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
+  const bool saturate = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
   const __m512i mask_abs16 = _mm512_set1_epi32(0x7fff);
   const __m512i mask_sign16 = _mm512_set1_epi32(0x8000);
 
   for (int lane = 0; lane < 32; lane += 16) {
     __m512i words = _mm512_loadu_si512(a + lane);
-    __m512i raw = _mm512_and_si512(_mm512_srl_epi32(words, _mm_cvtsi32_si128(a_shift)),
-                                   _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-    if (mode & RJ_ARITH_ALU_NEG_A) {
+    __m512i raw =
+        _mm512_and_si512(_mm512_srl_epi32(words, _mm_cvtsi32_si128(a_shift)),
+                         _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       raw = _mm512_xor_si512(raw, mask_sign16);
     }
     __m512i raw_magnitude = _mm512_and_si512(raw, mask_abs16);
     __mmask16 is_nan = _mm512_cmpgt_epu32_mask(raw_magnitude, _mm512_set1_epi32(0x7c00));
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       __mmask16 tiny = _mm512_cmplt_epu32_mask(raw_magnitude, _mm512_set1_epi32(0x400));
       raw = _mm512_mask_and_epi32(raw, tiny, raw, mask_sign16);
       raw_magnitude = _mm512_maskz_mov_epi32(~tiny, raw_magnitude);
@@ -155,7 +156,7 @@ void half_trans_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
       value = _mm512_mask_mov_epi32(value, is_nan, nan_out);
     }
 
-    if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
       __mmask16 tiny =
           _mm512_cmplt_epu32_mask(_mm512_and_si512(value, mask_abs16), _mm512_set1_epi32(0x400));
       value = _mm512_mask_and_epi32(value, tiny, value, mask_sign16);
@@ -166,7 +167,7 @@ void half_trans_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
         shifted, _mm512_and_si512(old, _mm512_set1_epi32(d_shift ? 0xffff : int(0xffff0000U))));
     _mm512_mask_storeu_epi32(d + lane, __mmask16(exec_mask >> lane), merged);
   }
-  if (mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) [[unlikely]] {
+  if (mode & (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP)) [[unlikely]] {
     apply_half_output_cold<Op>(d, exec_mask, flags, mode);
   }
 }

@@ -871,8 +871,11 @@ typedef enum hsa_amd_agent_info_s {
    */
   HSA_AMD_AGENT_INFO_COOPERATIVE_COMPUTE_UNIT_COUNT = 0xA014,
   /**
-   * Queries the amount of memory available in bytes accross all global pools
-   * owned by the agent.
+   * Queries the amount of memory, in bytes, currently available to the agent for
+   * new allocations. The value is the kernel driver's available-memory figure for
+   * the agent's device or partition, plus memory held in this process's runtime
+   * allocation caches and unreserved scratch cache. It is not a per-process quota:
+   * allocations made by other processes change it.
    * The type of this attribute is uint64_t.
    */
   HSA_AMD_AGENT_INFO_MEMORY_AVAIL = 0xA015,
@@ -1086,13 +1089,17 @@ typedef enum hsa_amd_agent_info_s {
    * rejected if the agent's DMA engines cannot be brought up.
    *
    * A broadcast is carried by the agent's DMA engines, either by a dedicated
-   * multicast packet or by per-destination fan-out. Which of the two services
-   * a given copy depends on the transfer size and on how many destinations
-   * the packet can describe, and is not observable here - a request larger
-   * than one routing can take is served by the other rather than rejected.
-   * The reported count therefore holds at every transfer size, and is the
-   * limit of ::hsa_amd_memory_copy_op_t::num_entries itself on any agent able
-   * to service a broadcast at all.
+   * multicast packet or by per-destination fan-out, or, where the DMA engines
+   * are unavailable, by a compute-shader blit. Which of these services a given
+   * copy depends on the agent's configuration, the transfer size and how many
+   * destinations the packet can describe, and is not observable here - a
+   * request larger than one routing can take is split, or served by another
+   * routing, rather than rejected.
+   * The reported count is the limit of ::hsa_amd_memory_copy_op_t::num_entries
+   * itself on any agent able to service a broadcast at all. A broadcast served
+   * by a compute-shader blit with dependency signals or a wait is submitted as
+   * one queue reservation and can be rejected with
+   * ::HSA_STATUS_ERROR_OUT_OF_RESOURCES below that count.
    * The type of this attribute is uint32_t.
    */
   HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS = 0xA12A
@@ -1482,7 +1489,8 @@ typedef enum {
   /**
    * ::hsa_amd_signal_batch_create only: allocate the members from a device pool
    * as with ::HSA_AMD_MEMORY_POOL_UNCACHED_FLAG, so no GPU cache holds their
-   * lines. Ignored for system memory pools and by ::hsa_amd_signal_create.
+   * lines. Batches of up to 2 MiB are uncached either way. Ignored for system
+   * memory pools and by ::hsa_amd_signal_create.
    */
   HSA_AMD_SIGNAL_UNCACHED = 4,
 } hsa_amd_signal_attribute_t;
@@ -2241,12 +2249,17 @@ typedef struct hsa_amd_signal_batch_s {
 } hsa_amd_signal_batch_t;
 
 /**
- * @brief Create @p count signals in one contiguous allocation from @p pool.
+ * @brief Create @p count signals in one contiguous range of memory from @p pool.
  *
  * Members are ordinary signals and may be used with every hsa_signal_* API.
  * Each member must be destroyed with hsa_signal_destroy, and the batch with
- * ::hsa_amd_signal_batch_destroy, in any order. The batch memory is released
- * once all of them have been destroyed.
+ * ::hsa_amd_signal_batch_destroy, in any order. The batch's memory is given
+ * back to the runtime once all of them have been destroyed.
+ *
+ * Batches of up to 2 MiB are sub-allocated from internal uncached blocks of
+ * @p pool, which the runtime keeps for later batches, as it does for small
+ * ::hsa_amd_memory_pool_allocate buffers. A block is accessible to the
+ * consumers of every batch in it.
  *
  * Interrupt-capable members each consume a KFD event, of which a process has a
  * limited number (about 4096). Members created after that limit busy-wait.
@@ -2713,9 +2726,10 @@ typedef struct hsa_amd_memory_copy_op_s {
  * by @c rect_src, @c rect_dst, and @c range_list, each under the requirements of
  * hsa_amd_memory_async_copy_rect, and requires SDMA.
  *
- * A SWAP that is served by a shader blit reports copy profiling timestamps
- * (hsa_amd_profiling_get_async_copy_time) only when it completes in one
- * dispatch.
+ * A SWAP or BROADCAST that is served by a shader blit reports copy profiling
+ * timestamps (hsa_amd_profiling_get_async_copy_time) only when it completes
+ * in one dispatch. A BROADCAST needs more than one dispatch when it has more
+ * than 1024 destinations or copies more than 4 GiB minus 16 bytes to each.
  *
  * A completion signal must not be passed as a dependent signal of another
  * call until the call that owns it has returned.

@@ -15,8 +15,8 @@
 TEST(Stride, ProgressionsMismatchesAndOverflow) {
   for (uint64_t cpu : array_test::levels()) {
     std::minstd_rand rng;
-    SCOPED_TRACE(rj_cpu_name(cpu));
-    EXPECT_EQ(rj_array_strided_prefix_u64(cpu, nullptr, 0, 1), 0);
+    SCOPED_TRACE(rj_internal_cpu_name(cpu));
+    EXPECT_EQ(rj_internal_array_strided_prefix_u64(cpu, nullptr, 0, 1), 0);
     for (int count = 1; count <= 70; ++count) {
       SCOPED_TRACE(count);
       for (uint32_t stride : {1U, 4U, UINT32_MAX}) {
@@ -27,12 +27,13 @@ TEST(Stride, ProgressionsMismatchesAndOverflow) {
         for (int i = 0; i < count; ++i) {
           values[i] = base + uint64_t(i) * stride;
         }
-        EXPECT_EQ(rj_array_strided_prefix_u64(cpu, values, count, stride), count);
+        EXPECT_EQ(rj_internal_array_strided_prefix_u64(cpu, values, count, stride), count);
         if (count > 1) {
           for (int i = 0; i < count; ++i) {
             for (uint64_t bit : {UINT64_C(1), UINT64_C(1) << 32, UINT64_C(1) << 63}) {
               values[i] ^= bit;
-              EXPECT_EQ(rj_array_strided_prefix_u64(cpu, values, count, stride), i == 0 ? 1 : i)
+              EXPECT_EQ(rj_internal_array_strided_prefix_u64(cpu, values, count, stride),
+                        i == 0 ? 1 : i)
                   << i;
               values[i] ^= bit;
             }
@@ -43,12 +44,12 @@ TEST(Stride, ProgressionsMismatchesAndOverflow) {
         for (int i = 0; i < count; ++i) {
           values[i] = base + uint64_t(i) * stride;
         }
-        EXPECT_EQ(rj_array_strided_prefix_u64(cpu, values, count, stride), count);
+        EXPECT_EQ(rj_internal_array_strided_prefix_u64(cpu, values, count, stride), count);
         if (count > 1) {
           for (int i = 0; i < count; ++i) {
             values[i] += 1;
           }
-          EXPECT_EQ(rj_array_strided_prefix_u64(cpu, values, count, stride), count - 1);
+          EXPECT_EQ(rj_internal_array_strided_prefix_u64(cpu, values, count, stride), count - 1);
         }
       }
     }
@@ -69,7 +70,7 @@ TEST(Stride, NoReadBeyondLogicalEnd) {
       for (int i = 0; i < count; ++i) {
         values[i] = 0x12340000ULL + i * 16;
       }
-      EXPECT_EQ(rj_array_strided_prefix_u64(cpu, values, count, 16), count) << count;
+      EXPECT_EQ(rj_internal_array_strided_prefix_u64(cpu, values, count, 16), count) << count;
     }
   }
   EXPECT_EQ(munmap(mapping, page * 2), 0);
@@ -106,15 +107,15 @@ TEST(Stride, RequestedBackendsActuallyExecute) {
   }
   for (uint64_t cpu : array_test::levels()) {
     calls[0] = calls[1] = calls[2] = 0;
-    EXPECT_EQ(rj_array_strided_prefix_u64(cpu, values, 32, 4), 32);
+    EXPECT_EQ(rj_internal_array_strided_prefix_u64(cpu, values, 32, 4), 32);
     int expected = 0;
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-    if (cpu >= RJ_CPU_X86_64_V3) {
+    if (cpu >= RJ_INTERNAL_CPU_X86_64_V3) {
       expected = 1;
     }
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-    if (cpu >= RJ_CPU_X86_64_V4) {
+    if (cpu >= RJ_INTERNAL_CPU_X86_64_V4) {
       expected = 2;
     }
 #endif

@@ -68,6 +68,140 @@ TEST(WaitcheckTest, Gfx1100ReportsMissingVmcntBeforeGlobalLoadUse) {
   EXPECT_NE(report.diagnostics[0].message.find("s_waitcnt vmcnt(0)"), std::string::npos);
 }
 
+TEST(WaitcheckTest, Gfx11SampleAndLoadVmcntFollowsTheDescriptor) {
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5}) {
+    for (const bool sample_first : {false, true}) {
+      // The W7900 probe uses disjoint destinations v16 and v20.
+      std::vector<uint32_t> code;
+      if (sample_first) {
+        code = {0xf07c0104u, 0x18041004u,  // image_sample_lz v16, v[4:5]
+                0xdc520000u, 0x147c000au}; // global_load_b32 v20, v[10:11], off
+      } else {
+        code = {0xdc520000u, 0x107c0008u,  // global_load_b32 v16, v[8:9], off
+                0xf07c0104u, 0x18041402u}; // image_sample_lz v20, v[2:3]
+      }
+      code.push_back(0xbf8907f7u); // s_waitcnt vmcnt(1)
+      code.push_back(0x7e380310u); // v_mov_b32 v28, v16
+      for (const bool ordered : {false, true}) {
+        amdhsa::kernel_descriptor_t kd{};
+        kd.compute_pgm_rsrc1 = 7;
+        RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED, ordered);
+        const auto kernel = waitcheck_kernel_from_descriptor(
+            "mixed", 0, 0, code.size() * sizeof(uint32_t), arch, kd);
+        const auto report = analyze_waitcnts_for_kernel(TestCodeObject(code), arch, kernel);
+        ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+        ASSERT_EQ(report.diagnostics.size(), ordered ? 0u : 1u) << diagnostic_summary(report);
+        if (!ordered) {
+          EXPECT_EQ(report.diagnostics.front().reg.index, 16u);
+          EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+        }
+      }
+      // A descriptorless stream cannot assume ordered completion.
+      const auto report = analyze_waitcnts(code, arch);
+      ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+      EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Gfx11OrderedVmcntDoesNotOrderMixedWritebacks) {
+  const std::vector<uint32_t> code{
+      0xf07c0104u, 0x18041004u, // image_sample_lz v16, v[4:5]
+      0xdc520000u, 0x107c000au, // global_load_b32 v16, v[10:11], off
+  };
+  amdhsa::kernel_descriptor_t kd{};
+  kd.compute_pgm_rsrc1 = 7;
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED, 1);
+  constexpr auto arch = IsaFamily::Rdna3;
+  const auto kernel =
+      waitcheck_kernel_from_descriptor("overwrite", 0, 0, code.size() * sizeof(uint32_t), arch, kd);
+  const auto report = analyze_waitcnts_for_kernel(TestCodeObject(code), arch, kernel);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::Def);
+  EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+}
+
+TEST(WaitcheckTest, Gfx11VmcntOrderingRequiresEveryAliasedDescriptor) {
+  const std::vector<uint32_t> code{
+      0xf07c0104u, 0x18041004u, // image_sample_lz v16, v[4:5]
+      0xdc520000u, 0x147c000au, // global_load_b32 v20, v[10:11], off
+      0xbf8907f7u, 0x7e380310u, // s_waitcnt vmcnt(1), v_mov_b32 v28, v16
+      0xbfb00000u};
+  auto image = waitcheck_test::make_gfx1100_code_object(code);
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  Elf64_Shdr rodata{};
+  std::memcpy(&rodata, image.data() + header.e_shoff + 2 * sizeof(rodata), sizeof(rodata));
+  using Descriptor = amdhsa::kernel_descriptor_t;
+  ASSERT_EQ(rodata.sh_size, 2 * sizeof(Descriptor));
+  for (unsigned mask : {1, 2, 3}) {
+    for (unsigned i = 0; i < 2; ++i) {
+      uint32_t rsrc1 = 7;
+      RJ_AMDHSA_BITS_SET(rsrc1, amdhsa::COMPUTE_PGM_RSRC1_MEM_ORDERED, (mask >> i) & 1);
+      const auto offset = rodata.sh_offset + i * sizeof(Descriptor);
+      std::memcpy(image.data() + offset + offsetof(Descriptor, compute_pgm_rsrc1), &rsrc1,
+                  sizeof(rsrc1));
+    }
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts_for_kernel(object, IsaFamily::Rdna3, 0);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    EXPECT_EQ(report.diagnostics_observed, mask == 3 ? 0u : 1u) << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, Rdna35NsaBvhPointerUsesVgprZeroOutsideTheAllocation) {
+  for (uint32_t address : {254u, 255u}) {
+    // lds_direct_load v0 followed by image_bvh64_intersect_ray with a
+    // two-word node pointer and separately encoded ray coordinates.
+    const std::vector<uint32_t> code{0xce150100u, 0xf06bf0cfu, 0x7f00u | address, 0x006c7e02u};
+    WaitcheckKernelInfo kernel;
+    kernel.code_size = code.size() * sizeof(uint32_t);
+    kernel.wavefront_size = 32;
+    kernel.min_vgprs = kernel.max_vgprs = kernel.max_memory_vgprs = 256;
+    const auto report =
+        analyze_waitcnts_for_kernel(TestCodeObject(code), rocjitsu::IsaFamily::Rdna3_5, kernel);
+    ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), address == 255 ? 1u : 0u) << diagnostic_summary(report);
+    if (address == 255) {
+      EXPECT_EQ(report.diagnostics.front().counter, WaitCounterKind::Exp);
+      EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 0, 1}));
+    }
+  }
+}
+
+TEST(WaitcheckTest, Rdna35PointSamplesCanUseDifferentWritebackPaths) {
+  // image_sample_lz v3, v8, s[0:7], s[0:3] dmask:1 dim:1D.
+  std::vector<uint32_t> program{0xf07c0100u, 0x308u, 0xf07c0100u, 0x308u};
+  const auto report = analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3_5);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::Load);
+  EXPECT_EQ(report.diagnostics[0].access, WaitcheckAccessKind::Def);
+  EXPECT_EQ(report.diagnostics[0].required_count, 0u);
+  EXPECT_TRUE(analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3).passed());
+  program.insert(program.begin() + 2, 0xbf8903f7u); // s_waitcnt vmcnt(0).
+  EXPECT_TRUE(analyze_waitcnts(program, rocjitsu::IsaFamily::Rdna3_5).passed());
+}
+
+TEST(WaitcheckTest, Rdna35SampleOverwriteCanRequireAStrongerWaitThanItsSource) {
+  constexpr uint32_t sample = 0xf0800100u; // image_sample_c
+  constexpr uint32_t point = 0xf07c0100u;  // image_sample_lz
+  for (bool incoming_point : {false, true}) {
+    // Produce v128, v3 and v5. The last sample reads v128 and writes
+    // v3. Only one younger request separates the two writes to v3.
+    const std::vector<uint32_t> code{sample, 0x8040u, incoming_point ? sample : point, 0x340u,
+                                     sample, 0x540u,  incoming_point ? point : sample, 0x380u};
+    const auto report = analyze_waitcnts(code, rocjitsu::IsaFamily::Rdna3_5);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+    for (const auto &d : report.diagnostics) {
+      EXPECT_EQ(d.section_offset, 24u);
+      EXPECT_EQ(d.required_count, d.access == WaitcheckAccessKind::Def ? 1u : 2u);
+    }
+  }
+}
+
 TEST(WaitcheckTest, Rdna35ReportsMissingVmcntBeforeGlobalLoadUse) {
   std::vector<uint32_t> program;
   append_gfx1100_global_load_b32_v0_v8_s0(program);
@@ -955,6 +1089,69 @@ TEST(WaitcheckTest, Rdna3TransWindowsAdvanceOnlyForGuaranteedIssues) {
             << diagnostic_summary(report);
         EXPECT_EQ(report.counter_parity_exact, unsigned(needed && wait));
       }
+    }
+  }
+}
+
+// On the empty arm the saved mask is unchanged and s9 still contains all
+// ones. A live result therefore guarantees that the second EXECZ falls
+// through. The compare and five moves supply the full VALU gap.
+TEST(WaitcheckTest, Rdna3TransGapUsesMaskFactsOnEachArm) {
+  for (bool intact : {false, true}) {
+    for (bool shorten : {false, true}) {
+      std::vector<uint32_t> words{0xbfa50012,                         // s_cbranch_execz done
+                                  intact ? 0xbe8900c1u : 0xbe890007u, // s_mov_b32 s9, -1 or s7
+                                  0xbe88007e,                         // s_mov_b32 s8, exec_lo
+                                  0x7e085505,                         // v_rcp_f32 v4, v5
+                                  0x7d9a0c81,                         // v_cmpx_ne_u32 1, v6
+                                  0xbfa50003,                         // s_cbranch_execz empty
+                                  0xbe890080,                         // s_mov_b32 s9, 0
+                                  0xbf880f9f,   // s_waitcnt_depctr depctr_va_vdst(0)
+                                  0xbfa00008,   // s_branch read
+                                  0x8c7e087e,   // empty: s_or_b32 exec_lo, exec_lo, s8
+                                  0x8b7e097e,   // s_and_b32 exec_lo, exec_lo, s9
+                                  0xbfa50005};  // s_cbranch_execz read
+      words.insert(words.end(), 5, 0x7e000301); // v_mov_b32 v0, v1
+      if (shorten) {
+        words.back() = 0xbf800000; // s_nop 0
+      }
+      words.insert(words.end(), {0xbefe00c1, 0x060608f0, 0xbfb00000}); // Enable all lanes, read v4.
+      const auto image =
+          waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1100, true);
+      AmdGpuCodeObject object(image.data(), image.size());
+      const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna3, {});
+      ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+      const bool hazard = std::ranges::any_of(report.diagnostics, [](const auto &d) {
+        return d.counter == WaitCounterKind::VaVdst && d.producer_section_offset == 0xc &&
+               d.section_offset == 0x48;
+      });
+      EXPECT_EQ(hazard, shorten || !intact) << diagnostic_summary(report);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Rdna3TransReadImpliesIssueOnlyUnderItsOwnMask) {
+  for (bool reset : {false, true}) {
+    for (unsigned slots : {1u, 2u, 3u}) {
+      std::vector<uint32_t> words{0xbfa50000u, 0x7e085505u}; // EXECZ to done, v_rcp_f32 v4, v5
+      words.insert(words.end(), 4, 0x7e000301);              // v_mov_b32 v0, v1
+      words.push_back(0xbefe0007);                           // s_mov_b32 exec_lo, s7
+      words.insert(words.end(), slots, 0x7e000301);
+      if (reset) {
+        words.push_back(0xbefe00c1); // s_mov_b32 exec_lo, -1
+      }
+      words.push_back(0x060608f0); // v_add_f32 v3, 0.5, v4
+      words.front() |= static_cast<uint32_t>(words.size() - 1);
+      words.push_back(0xbfb00000); // s_endpgm
+      const auto image =
+          waitcheck_test::make_gfx_code_object(words, EF_AMDGPU_MACH_AMDGCN_GFX1100, true);
+      AmdGpuCodeObject object(image.data(), image.size());
+      const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Rdna3, {});
+      ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+      const bool hazard = std::ranges::any_of(report.diagnostics, [](const auto &d) {
+        return d.counter == WaitCounterKind::VaVdst && d.producer_section_offset == 4;
+      });
+      EXPECT_EQ(hazard, reset || slots < 2) << diagnostic_summary(report);
     }
   }
 }
@@ -2066,6 +2263,50 @@ TEST(WaitcheckTest, Gfx11ExecBranchPreservesAConditionalScalarMaskWrite) {
       return finding.counter == WaitCounterKind::Ds && finding.section_offset == 0x24 &&
              finding.producer_section_offset == 4;
     })) << diagnostic_summary(report);
+  }
+}
+
+// Every lane of the initial FLAT belongs to one of the complementary masks.
+// A resumable trap can bypass both younger loads and reach the same read.
+TEST(WaitcheckTest, Gfx11FlatQueueAgeHonorsTrapTermination) {
+  for (const uint32_t mach : {EF_AMDGPU_MACH_AMDGCN_GFX1100, EF_AMDGPU_MACH_AMDGCN_GFX1150}) {
+    const auto arch = mach == EF_AMDGPU_MACH_AMDGCN_GFX1100 ? rocjitsu::IsaFamily::Rdna3
+                                                            : rocjitsu::IsaFamily::Rdna3_5;
+    for (unsigned count : {0u, 1u, 2u}) {
+      const std::vector<uint32_t> words{0xdc500000,
+                                        0x027c0000, // flat_load_b32 v2, v[0:1]
+                                        0xbf068003, // s_cmp_eq_u32 s3, 0
+                                        0xbfa1000c, // s_cbranch_scc0 trap
+                                        0xbe842005, // s_and_saveexec_b32 s4, s5
+                                        0xbfa50002, // s_cbranch_execz other
+                                        0xdc500000,
+                                        0x037c0000, // flat_load_b32 v3, v[0:1]
+                                        0x8d7e047e, // other: s_xor_b32 exec_lo, exec_lo, s4
+                                        0xbfa50002, // s_cbranch_execz restore
+                                        0xdc500000,
+                                        0x047c0000, // flat_load_b32 v4, v[0:1]
+                                        0xbefe0004, // restore: s_mov_b32 exec_lo, s4
+                                        0xbf890007u |
+                                            (count << 4), // read: s_waitcnt vmcnt(0) lgkmcnt(count)
+                                        0x7e0c0302,       // v_mov_b32 v6, v2
+                                        0xbfb00000,       // s_endpgm
+                                        0xbf900002,       // trap: s_trap 2
+                                        0xbfa0fffb};      // s_branch read
+      const auto image = waitcheck_test::make_gfx_code_object(words, mach, true);
+      AmdGpuCodeObject object(image.data(), image.size());
+      for (bool aborts : {false, true}) {
+        SCOPED_TRACE(testing::Message() << arch << " trap aborts " << aborts << " LGKM " << count);
+        WaitcheckOptions options;
+        options.assume_trap_two_aborts = aborts;
+        const auto report = analyze_waitcnts(object, arch, options);
+        ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+        const bool pending = std::ranges::any_of(report.diagnostics, [](const auto &d) {
+          return d.counter == WaitCounterKind::Ds && d.producer_section_offset == 0 &&
+                 d.section_offset == 0x38;
+        });
+        EXPECT_EQ(pending, count > (aborts ? 1u : 0u)) << diagnostic_summary(report);
+      }
+    }
   }
 }
 
@@ -3402,6 +3643,94 @@ TEST(WaitcheckTest, Rdna4BlockTransfersSelectIndividualDwords) {
         }
       }
     }
+  }
+}
+
+TEST(WaitcheckTest, Rdna1FlatStoreDrainNeedsAnAllocatedPrivateAddress) {
+  struct Case {
+    uint32_t bytes;
+    bool weak = false;
+    bool shared = false;
+  };
+  for (auto [bytes, weak, shared] :
+       {Case{0}, Case{16}, Case{20}, Case{20, true}, Case{20, false, true}}) {
+    SCOPED_TRACE(shared);
+    SCOPED_TRACE(bytes);
+    SCOPED_TRACE(weak);
+    const auto report = analyze_rdna1_workgroup_id_x(
+        {
+            0xb98af814u, // s_setreg_b32 hwreg(HW_REG_FLAT_SCR_LO), s10
+            0xb98bf815u, // s_setreg_b32 hwreg(HW_REG_FLAT_SCR_HI), s11
+            0xbf880007u, // s_cbranch_execz end
+            // s_mov_b64 s[8:9], src_shared_base or src_private_base
+            shared ? 0xbe8804ebu : 0xbe8804edu,
+            0x7e020209u, // v_mov_b32_e32 v1, s9
+            0x7e000290u, // v_mov_b32_e32 v0, 16
+            0xdc700000u,
+            0x007d0200u,        // flat_store_dword v[0:1], v2
+            0xbbfd0000u | weak, // s_waitcnt_vscnt null, 0 or 1
+            0xbe843c05u,        // s_and_saveexec_b32 s4, s5
+            0xbf810000u,        // s_endpgm
+        },
+        bytes);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool warned = std::ranges::any_of(report.diagnostics, [](const auto &d) {
+      return d.counter == WaitCounterKind::VmVsrc && d.reg.cls == RegClass::EXEC;
+    });
+    EXPECT_EQ(warned, shared || bytes < 20 || weak) << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, Rdna1RestoringExecCanExposeAnOlderFlatAddress) {
+  // The private high word is written with EXEC empty. Restoring the saved
+  // lanes exposes the LDS address, which a zero store wait cannot drain.
+  const auto report = analyze_rdna1_workgroup_id_x(
+      {
+          0xbf88000bu, // s_cbranch_execz end
+          0xbe8c04ebu, // s_mov_b64 s[12:13], src_shared_base
+          0x7e02020du, // v_mov_b32 v1, s13
+          0xbe8804edu, // s_mov_b64 s[8:9], src_private_base
+          0x7e000290u, // v_mov_b32 v0, 16
+          0xbe843c80u, // s_and_saveexec_b32 s4, 0
+          0x7e020209u, // v_mov_b32 v1, s9
+          0x887e047eu, // s_or_b32 exec_lo, exec_lo, s4
+          0xdc700000u,
+          0x007d0200u, // flat_store_dword v[0:1], v2
+          0xbbfd0000u, // s_waitcnt_vscnt null, 0
+          0xbe843c05u, // s_and_saveexec_b32 s4, s5
+          0xbf810000u, // s_endpgm
+      },
+      20);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  const bool warned = std::ranges::any_of(report.diagnostics, [](const auto &d) {
+    return d.counter == WaitCounterKind::VmVsrc && d.reg.cls == RegClass::EXEC;
+  });
+  EXPECT_TRUE(warned) << diagnostic_summary(report);
+}
+
+TEST(WaitcheckTest, Rdna1IndependentMaskTestsPreserveEarlierIntersection) {
+  for (bool overwrite : {false, true}) {
+    SCOPED_TRACE(overwrite);
+    const auto report = analyze_rdna1_workgroup_id_x({
+        0xbf88000bu, // s_cbranch_execz end
+        0x87067e06u, // s_and_b32 s6, s6, exec_lo
+        0xbf840009u, // s_cbranch_scc0 end
+        0xdc708000u,
+        0x007d0200u,                           // global_store_dword v[0:1], v2, off
+        0x870a7e07u,                           // s_and_b32 s10, s7, exec_lo
+        0xbf850003u,                           // s_cbranch_scc1 wait
+        overwrite ? 0xbe86030bu : 0xbf800000u, // s_mov_b32 s6, s11 or s_nop
+        0x870a067eu,                           // s_and_b32 s10, exec_lo, s6
+        0xbf840001u,                           // s_cbranch_scc0 save
+        0xbfa3ff03u,                           // s_waitcnt_depctr depctr_vm_vsrc(0)
+        0xbe8e3d0fu,                           // s_or_saveexec_b32 s14, s15
+        0xbf810000u,                           // s_endpgm
+    });
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool warned = std::ranges::any_of(report.diagnostics, [](const auto &d) {
+      return d.counter == WaitCounterKind::VmVsrc && d.reg.cls == RegClass::EXEC;
+    });
+    EXPECT_EQ(warned, overwrite) << diagnostic_summary(report);
   }
 }
 

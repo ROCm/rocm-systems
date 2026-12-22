@@ -581,11 +581,16 @@ class CodeGenerator:
         'image_store': 'vmem_store',
         'image_atomic': 'vmem_atomic',
         'image_sample': 'vmem_load',
+        'bvh_load': 'vmem_load',
     }
     _MEMORY_CLASSES = frozenset(_MEMORY_ISSUE_KINDS) - {'ds_barrier_arrive_async'}
 
     # Forms routed through prepare_image_access or prepare_image_sample. GFX11
     # also has dedicated packed, MSAA, atomic and BVH issue paths.
+    _GFX12_BVH_PAIRS = {
+        'IMAGE_BVH_DUAL_INTERSECT_RAY': 'BvhDual',
+        'IMAGE_BVH8_INTERSECT_RAY': 'Bvh8',
+    }
     _IMAGE_MEMORY_ARCHITECTURES = frozenset(
         ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4')
     )
@@ -602,8 +607,6 @@ class CodeGenerator:
             sampled=True, gather=True, zero_lod=True
         ),
     }
-
-    _RDNA4_GATHER_OPS = {'IMAGE_GATHER4', 'IMAGE_GATHER4_L'}
 
     # Shared scalar execution uses these encoding values without including one
     # ISA's generated operand enums. Validate the corresponding OPR_SSRC
@@ -696,6 +699,9 @@ class CodeGenerator:
             return None if form.coarse_derivatives or form.packed_texels else form
         return self._IMAGE_INSTRUCTION_FORMS.get(name)
 
+    def _uses_gfx12_msaa_load(self, name: str) -> bool:
+        return self.isa_spec.arch_name == 'rdna4' and name == 'IMAGE_MSAA_LOAD'
+
     def _uses_image_access_or_sample(self, name: str) -> bool:
         arch = self.isa_spec.arch_name
         if name == 'IMAGE_MSAA_LOAD':
@@ -710,9 +716,9 @@ class CodeGenerator:
             return arch in ('rdna1', 'rdna2') or (
                 arch in ('cdna2', 'rdna4') and form.pixels == 1
             )
-        if arch in ('rdna1', 'rdna2') and self._image_sample_form(name):
+        if arch in ('rdna1', 'rdna2', 'rdna4') and self._image_sample_form(name):
             return True
-        if arch == 'rdna4' and name in self._RDNA4_GATHER_OPS:
+        if arch == 'rdna4' and name == 'IMAGE_GET_LOD':
             return True
         return (
             arch in self._IMAGE_MEMORY_ARCHITECTURES
@@ -775,6 +781,8 @@ class CodeGenerator:
         )
 
     def _image_instruction_form(self, name: str) -> _ImageInstructionForm:
+        if name == 'IMAGE_GET_LOD':
+            return _ImageInstructionForm(sampled=True)
         if name == 'IMAGE_MSAA_LOAD':
             return _ImageInstructionForm(msaa=True)
         if name.startswith('IMAGE_ATOMIC_'):
@@ -782,9 +790,7 @@ class CodeGenerator:
         if form := self._image_pixel_form(name):
             return form
         arch = self.isa_spec.arch_name
-        if arch in ('rdna1', 'rdna2') or (
-            arch == 'rdna4' and name in self._RDNA4_GATHER_OPS
-        ):
+        if arch in ('rdna1', 'rdna2', 'rdna4'):
             if form := self._image_sample_form(name):
                 return form
         return self._IMAGE_INSTRUCTION_FORMS[name]
@@ -801,6 +807,9 @@ class CodeGenerator:
             fields.append('.kind = amdgpu::ImageAddressKind::ResourceInfo')
         elif self.isa_spec.profile.image_dimensions_in_resource:
             return None
+        elif name in self._GFX12_BVH_PAIRS:
+            kind = self._GFX12_BVH_PAIRS[name]
+            fields.append(f'.kind = amdgpu::ImageAddressKind::{kind}')
         elif name in MIMG_BVH_INSTRUCTIONS:
             kind = 'Bvh64' if 'BVH64' in name else 'Bvh'
             fields.append(f'.kind = amdgpu::ImageAddressKind::{kind}')
@@ -840,7 +849,7 @@ class CodeGenerator:
     def _image_d16_components(self, name: str) -> str:
         if name.startswith('IMAGE_GATHER') or (
             name == 'IMAGE_MSAA_LOAD'
-            and self.isa_spec.profile.has_gfx11_image_address_extension
+            and self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
         ):
             return '4u'
         drops_empty = (
@@ -1528,14 +1537,14 @@ class CodeGenerator:
             and sem.name == 'V_CNDMASK_B32'
         ):
             return 1 << 31
-        if self.isa_spec.arch_name in ('rdna3', 'rdna4'):
+        if self.isa_spec.arch_name.startswith('rdna'):
+            # Moves that stage SRC0 themselves apply signs after resolving M0.
+            if self._semantic_stages_src0(sem):
+                return 0
             if sem.name in ('V_MOV_B32', 'V_MOVRELD_B32', 'V_CNDMASK_B32'):
                 return 1 << 31
             if sem.name == 'V_MOV_B16':
                 return 1 << 15
-            # Relative-source moves apply signs after resolving M0.
-            if sem.semantic_class == 'vector_movrel':
-                return 0
         if sem.name == 'V_PK_FMAC_F16':
             return 0
         bit = {
@@ -1991,7 +2000,10 @@ class CodeGenerator:
             and sem.semantic_class == 'vector_movrel'
             and (
                 sem.operation in ('src', 'srcdst', 'srcdst2')
-                or (sem.operation == 'dst' and self.isa_spec.arch_name == 'rdna3_5')
+                or (
+                    sem.operation == 'dst'
+                    and self.isa_spec.arch_name in ('rdna1', 'rdna2', 'rdna3_5')
+                )
             )
         )
 
@@ -2496,9 +2508,16 @@ class CodeGenerator:
                 '!valu_destinations_in_range(instruction, wf))\n'
                 '                return;'
             )
-        if arch in {'cdna2', 'cdna3', 'cdna4'}:
+        if arch in {'cdna2', 'cdna3', 'cdna4', 'cdna5'}:
+            # Returning atomics with invalid destinations still issue, but
+            # plugins must not observe active source lanes in the callback.
+            check_memory = (
+                'instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::Atomic'
+                if arch == 'cdna5'
+                else 'instruction.is_memory_op()'
+            )
             destination_check += (
-                '\n              if (instruction.is_memory_op() && '
+                f'\n              if ({check_memory} && '
                 'wf.memory_destination_out_of_range(instruction)) [[unlikely]] {\n'
                 '                execute_with_empty_memory_mask(static_cast<Derived &>(instruction), wf);\n'
                 '                return;\n'
@@ -6068,12 +6087,12 @@ class CodeGenerator:
                       auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         const uint32_t *const *c) {{
-                        return rj_arith_v_mfma_scale_f32_{spec.m}x{spec.n}x{spec.k}_f8f6f4_w64(
+                        return rj_internal_arith_v_mfma_scale_f32_{spec.m}x{spec.n}x{spec.k}_f8f6f4_w64(
                             flags, controls, d, a, b, c, scales_a, scales_b);
                       }};
                       auto registers_for = [](uint32_t fmt) {{ return fmt < 2 ? 8u : fmt < 4 ? 6u : 4u; }};
                       amdgpu::arith::exec_dense_fp_matrix<8, {spec.m * spec.n // 64}, 64>(
-                          wf, invoke, cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0),
+                          wf, invoke, cu.arithmetic_flags() | (wf.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0),
                           controls, dst, s0b, s1b, s2,
                           !src2.decoded_vgpr() ? std::optional<uint32_t>(const_acc) : std::nullopt,
                           ~uint64_t{{0}}, ~uint64_t{{0}}, registers_for(inst_.cbsz), registers_for(inst_.blgp));
@@ -6727,20 +6746,23 @@ class CodeGenerator:
               const uint32_t *sa[] = {scales_a[0], scales_a[1]};
               const uint32_t *sb[] = {scales_b[0], scales_b[1]};
               uint64_t controls = wide ? 0 : matrix_a_fmt | (uint64_t(matrix_b_fmt) << 3);
-              if (inst_.neg & 4) controls |= RJ_ARITH_WMMA_MIXED_NEG_C;
-              if (inst_.neg_hi & 4) controls |= RJ_ARITH_WMMA_MIXED_ABS_C;
+              if (inst_.neg & 4) controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
+              if (inst_.neg_hi & 4) controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C;
               controls |= uint64_t(scale0_inline_zero ? 0 : matrix_a_scale_fmt) << 8;
               controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
               controls |= uint64_t(matrix_a_scale & 1) << 12;
               controls |= uint64_t(matrix_b_scale & 1) << 13;
-              auto entry = wide ? (scale16 ? rj_arith_v_wmma_scale16_f32_32x16x128_f4_w32
-                                           : rj_arith_v_wmma_scale_f32_32x16x128_f4_w32)
-                                : (scale16 ? rj_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32
-                                           : rj_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32);
               auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                 const uint32_t *const *a, const uint32_t *const *b,
                                 const uint32_t *const *c) {
-                return entry(flags, controls, d, a, b, c, sa, sb);
+                if (scale16) {
+                  auto entry = wide ? rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32
+                                    : rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32;
+                  return entry(flags, controls, d, a, b, c, sa, sb);
+                }
+                auto entry = wide ? rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32
+                                  : rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32;
+                return entry(flags, controls, d, a, b, c, sa[0], sb[0]);
               };
               auto registers_for = [](uint32_t fmt) { return fmt < 2 ? 16u : fmt < 4 ? 12u : 8u; };
               if (wide) {
@@ -7569,7 +7591,7 @@ class CodeGenerator:
             if sem.name == 'S_CODE_END':
                 return '  wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::IllegalInstruction);'
             if sem.name == 'V_CLREXCP':
-                return '  wf.set_trapsts(wf.trapsts() & ~amdgpu::kAluExceptionTrapstsMask);'
+                return '  amdgpu::clear_alu_exceptions(wf);'
             if sem.name == 'S_SETHALT':
                 return '  wf.set_shader_halt(simm16.encoding_value_);'
             if sem.name == 'S_SETPRIO':
@@ -7905,10 +7927,8 @@ class CodeGenerator:
             return '\n'.join(L)
 
         if cls == 'scalar_shader_cycles':
-            L.append('  auto *engine = wf.cu().engine();')
-            L.append('  uint64_t cycles = engine ? engine->global_time() : 0;')
             L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, cycles);'
+                f'  amdgpu::RegisterAccess(wf).write_scalar64({dst_ops[0]}, wf.shader_cycles_or_global_time());'
             )
             return '\n'.join(L)
 
@@ -7942,7 +7962,7 @@ class CodeGenerator:
                 '  int32_t barrier_id = amdgpu::barrier_operand_id(source, source_is_m0);'
             )
             L.append(
-                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, wf.barrier_state(barrier_id));'
+                f'  amdgpu::RegisterAccess(wf).write_scalar({dst_ops[0]}, wf.read_barrier_state(barrier_id));'
             )
             return '\n'.join(L)
 
@@ -8414,21 +8434,28 @@ class CodeGenerator:
         # and GFX12 VIMAGE/VSAMPLE carry five/four explicit selectors. Decode
         # the machine-inst fields for execution while retaining operand widths
         # for static liveness.
-        if (
-            cls == 'image_bvh'
-            and self.isa_spec.profile.has_gfx11_image_address_extension
+        if self._uses_mimg_bvh(cls) or (
+            cls == 'image_bvh' and self.isa_spec.arch_name == 'rdna4'
         ):
             wide = str(inst.name == 'IMAGE_BVH64_INTERSECT_RAY').lower()
             L = [
                 '  std::unique_ptr<amdgpu::VectorMemState> d = acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);',
                 f'  {self._memory_cache_policy()}',
             ]
-            self._append_wait_counter_type(L, sem, 'buffer_load')
-            L += [
-                '  if (amdgpu::prepare_bvh_intersection(wf, *d, inst_,',
-                f'                                       raw_encoding(), {wide}).failed()) return;',
-                '  set_data(std::move(d));',
-            ]
+            self._append_wait_counter_type(
+                L, sem, self._memory_issue_semantic_class(sem)
+            )
+            if inst.name in self._GFX12_BVH_PAIRS:
+                eight = str(inst.name == 'IMAGE_BVH8_INTERSECT_RAY').lower()
+                L.append(
+                    f'  if (amdgpu::prepare_bvh_pair(wf, *d, inst_, {eight}).failed()) return;'
+                )
+            else:
+                L += [
+                    '  if (amdgpu::prepare_bvh_intersection(wf, *d, inst_,',
+                    f'                                       raw_encoding(), {wide}).failed()) return;',
+                ]
+            L.append('  set_data(std::move(d));')
             return '\n'.join(L)
 
         if (
@@ -8601,13 +8628,18 @@ class CodeGenerator:
                 '  set_data(std::move(d));',
             ]
             return '\n'.join(L)
-        gfx12_sample = (
+        gfx12_sample = self._uses_gfx12_msaa_load(image_name) or (
             self.isa_spec.arch_name == 'rdna4'
-            and cls == 'image_sample'
+            and (cls == 'image_sample' or image_name == 'IMAGE_GET_LOD')
             and self._uses_image_access_or_sample(image_name)
         )
         if (
-            self.isa_spec.profile.has_gfx11_image_address_extension or gfx12_sample
+            self.isa_spec.profile.has_gfx11_image_address_extension
+            or gfx12_sample
+            or (
+                image_name == 'IMAGE_GET_LOD'
+                and self.isa_spec.arch_name in ('rdna1', 'rdna2')
+            )
         ) and (form := self._graphics_image_form(image_name)):
             transfer_mode = form.transfer_mode
             query = image_name == 'IMAGE_GET_LOD'
@@ -8665,15 +8697,6 @@ class CodeGenerator:
                 'amdgpu::InstructionExecutionError::UnimplementedInstruction);'
             )
             return '\n'.join(L)
-
-        if inst.name == 'IMAGE_GET_LOD' and self.isa_spec.arch_name in (
-            'rdna1',
-            'rdna2',
-        ):
-            return (
-                '  amdgpu::execute_gfx10_image_get_lod(wf, inst_.srsrc * 4, inst_.ssamp * 4, '
-                f'inst_.vdata, {self._image_coordinates()}, {image_controls}}});'
-            )
 
         if cls == 'image_query' and inst.name.upper() == 'IMAGE_GET_RESINFO':
             vimage_encoding = self.isa_spec.arch_name == 'rdna4'
@@ -8955,6 +8978,8 @@ class CodeGenerator:
         if kind is None:
             return None
         waitcnt_family = self.isa_spec.profile.waitcnt_family
+        if sem_class == 'bvh_load' and waitcnt_family == 'gfx12':
+            return 'amdgpu::WaitCounterType::BVHCNT'
         if sem_class == 'image_sample' and waitcnt_family == 'gfx12':
             return 'amdgpu::WaitCounterType::SAMPLECNT'
         if waitcnt_family not in ('gfx9', 'gfx10', 'gfx11', 'gfx12'):
@@ -9158,6 +9183,13 @@ class CodeGenerator:
             'rdna3_5',
         )
 
+    def _uses_mimg_bvh(self, semantic_class: str) -> bool:
+        """GFX10.3 and GFX11 share the four-child MIMG intersection pipeline."""
+        return semantic_class == 'image_bvh' and (
+            self.isa_spec.arch_name == 'rdna2'
+            or self.isa_spec.profile.has_gfx11_image_address_extension
+        )
+
     def _uses_gfx11_image_transfer_atomic(
         self, sem: InstructionSemantics | None
     ) -> bool:
@@ -9170,10 +9202,12 @@ class CodeGenerator:
 
     def _memory_issue_semantic_class(self, sem: InstructionSemantics) -> str:
         """Return the issue-metadata variant for one decoded instruction."""
-        if (
-            self.isa_spec.profile.has_gfx11_image_address_extension
-            and sem.semantic_class == 'image_bvh'
-        ):
+        if self.isa_spec.arch_name == 'rdna4' and sem.semantic_class == 'image_bvh':
+            return 'bvh_load'
+        # VSAMPLE multisample loads complete on SAMPLECNT even without a sampler.
+        if self._uses_gfx12_msaa_load(sem.name):
+            return 'image_sample'
+        if self._uses_mimg_bvh(sem.semantic_class):
             return 'buffer_load'
         if self._uses_gfx11_image_transfer_atomic(sem):
             return 'buffer_atomic'
@@ -10153,12 +10187,12 @@ class CodeGenerator:
         L.append('  d->wg_id = wf.wg_id();')
         L.append('  d->wf_id = wf.wf_id();')
         L.append('  uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);')
+        base = 'uint64_t{wf.lds_base()}'
+        if self.isa_spec.profile.lds_counter_uses_m0:
+            base += ' + wf.m0()'
         if self._uses_gds_m0_window('ds_append_consume'):
-            L.append(
-                '  uint64_t addr = (d->gds_m0 ? uint64_t{*d->gds_m0 >> 16} : uint64_t{wf.lds_base()} + wf.m0()) + offset;'
-            )
-        else:
-            L.append('  uint64_t addr = uint64_t{wf.lds_base()} + wf.m0() + offset;')
+            base = f'(d->gds_m0 ? uint64_t{{*d->gds_m0 >> 16}} : {base})'
+        L.append(f'  uint64_t addr = {base} + offset;')
         L.append('  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {')
         L.append('    if (exec & (1ULL << lane))')
         L.append('      d->per_lane_addr[lane] = addr;')
@@ -11637,15 +11671,15 @@ class CodeGenerator:
                         if self.semantics
                         else None
                     )
-                    bvh_addresses = (
-                        self.isa_spec.profile.has_gfx11_image_address_extension
-                        and inst_sem
-                        and inst_sem.semantic_class == 'image_bvh'
+                    bvh_addresses = inst_sem and self._uses_mimg_bvh(
+                        inst_sem.semantic_class
                     )
                     if bvh_addresses:
                         wide = str(inst.name == 'IMAGE_BVH64_INTERSECT_RAY').lower()
                         image_registers = (
-                            f'amdgpu::gfx11_bvh_registers({wide}, inst_.a16, inst_.vaddr, '
+                            self._image_coordinates()
+                            if self.isa_spec.arch_name == 'rdna2'
+                            else f'amdgpu::gfx11_bvh_registers({wide}, inst_.a16, inst_.vaddr, '
                             'inst_.nsa ? raw_encoding() + 2 : nullptr)'
                         )
                         image_words = f'amdgpu::bvh_address_words({wide}, inst_.a16)'
@@ -12036,7 +12070,16 @@ class CodeGenerator:
                             and opnd.fieldless
                             and opnd.operand_type == 'OPR_FLAT_SCRATCH'
                         )
-                        if (opnd.is_input or _is_vector_atomic_payload) and not (
+                        # The paired ray forms label the entire scattered VADDR
+                        # as an output. Both read every group and only instance
+                        # lanes write origin and direction. ImageAddressInstruction
+                        # describes those implicit destinations.
+                        pair_address = (
+                            inst.name in self._GFX12_BVH_PAIRS and opnd.name == 'vaddr'
+                        )
+                        if (
+                            opnd.is_input or _is_vector_atomic_payload or pair_address
+                        ) and not (
                             _is_optional_vflat_saddr or _is_optional_flat_scratch
                         ):
                             opnd_body.append(
@@ -12152,8 +12195,10 @@ class CodeGenerator:
                             conditional_dst_body.append(
                                 'if (!inst_.lds) dst_operands_[num_dst_++] = &vdst;'
                             )
-                        elif opnd.is_output and not (
-                            dedicated_flat_lds_load and opnd.name == 'vdst'
+                        elif (
+                            opnd.is_output
+                            and not pair_address
+                            and not (dedicated_flat_lds_load and opnd.name == 'vdst')
                         ):
                             opnd_body.append(
                                 f'dst_operands_[{dst_idx}] = &{destination_operand};'
@@ -12597,8 +12642,13 @@ class CodeGenerator:
                                     '}'
                                 )
                             )
+                        if self._uses_gfx12_msaa_load(inst.name):
+                            access_conditions.append(
+                                'ImageAddressInstruction::amdgpu_register_modifiers(modifiers);'
+                            )
                         if rdna_image and (
                             self._uses_image_access_or_sample(inst.name)
+                            or self._uses_gfx12_msaa_load(inst.name)
                             or extended_image_addresses
                             or gfx10_get_lod
                         ):
@@ -12617,9 +12667,13 @@ class CodeGenerator:
                                 assert form is not None
                                 mode = form.sample_mode
                                 split_route = (
-                                    self.isa_spec.profile.has_gfx11_image_address_extension
-                                    or gfx12
-                                ) and self._uses_image_access_or_sample(inst.name)
+                                    not query
+                                    and (
+                                        self.isa_spec.profile.has_gfx11_image_address_extension
+                                        or gfx12
+                                    )
+                                    and self._uses_image_access_or_sample(inst.name)
+                                )
                                 sampler = 'inst_.samp' if gfx12 else 'inst_.ssamp * 4'
                                 fields = [
                                     f'.sampler = uint16_t({sampler})',
@@ -13860,14 +13914,12 @@ class CodeGenerator:
                                 accepts_literal64 = self._operand_selector_contains(
                                     literal_operand_type, 254
                                 )
-                                # F16 pseudo-scalar V_S_* instructions always
-                                # consume literal bits [15:0]. Unlike generic
-                                # true16 VOP3 operands, OPSEL does not select a
-                                # literal half for this instruction family.
-                                pseudo_scalar_f16 = (
-                                    inst_sem is not None
-                                    and inst_sem.semantic_class == 'pseudo_scalar_unary'
-                                    and inst_sem.data_type == 'f16'
+                                # gfx1201 selects either half of the literal, just
+                                # as it does for SGPR sources. gfx1250 retains
+                                # its low-half policy.
+                                pseudo_low_literal = (
+                                    self._pseudo_scalar_f16_uses_raw_inline(inst_sem)
+                                    and self.isa_spec.arch_name.lower() != 'rdna4'
                                 )
                                 fixup = self._literal_operand_fixup_stmt(
                                     opnd,
@@ -13881,7 +13933,7 @@ class CodeGenerator:
                                         and self.isa_spec.profile.has_src_modifiers(
                                             enc.enc_name
                                         )
-                                        and not pseudo_scalar_f16
+                                        and not pseudo_low_literal
                                         else None
                                     ),
                                     self.isa_spec.arch_name,
@@ -14660,13 +14712,7 @@ class CodeGenerator:
                                     mask = f'(amdgpu::vop3_opsel(inst_) & 8u) ? 0xc : {low}'
                                 elif interp_half_result or (
                                     enc.enc_name.upper() == 'ENC_VOP3'
-                                    and (
-                                        self._vop3_uses_half_selectors(inst)
-                                        # Normalized GFX10 writes already used OPSEL
-                                        # through the legacy raw-register helper.
-                                        or inst.name
-                                        in ('V_CVT_NORM_I16_F16', 'V_CVT_NORM_U16_F16')
-                                    )
+                                    and self._vop3_uses_half_selectors(inst)
                                 ):
                                     mask = '(amdgpu::vop3_opsel(inst_) & 8) ? 0xc : 0x3'
                                 statement = (
@@ -14698,6 +14744,15 @@ class CodeGenerator:
                                 opnd.data_format_name == 'FMT_NUM_F16'
                                 and self._pseudo_scalar_f16_uses_raw_inline(inst_sem)
                             ):
+                                inline_format = 'F32'
+                            elif (
+                                self.isa_spec.arch_name == 'rdna4'
+                                and opnd.name == 'src0'
+                                and opnd.data_format_name
+                                in ('FMT_NUM_PK2_FP8', 'FMT_NUM_PK2_BF8')
+                            ):
+                                # Packed widening uses FP32 inline bits. Keep
+                                # the VOP1 VGPR selector's high-half bit.
                                 inline_format = 'F32'
                             elif opnd.data_format_name == 'FMT_NUM_BF16':
                                 inline_format = (
@@ -14836,7 +14891,10 @@ class CodeGenerator:
                         self.isa_spec.arch_name in ('cdna2', 'rdna1', 'rdna2', 'rdna4')
                         and inst_sem
                         and inst_sem.semantic_class in ('image_load', 'image_sample')
-                        and self._uses_image_access_or_sample(inst.name)
+                        and (
+                            self._uses_image_access_or_sample(inst.name)
+                            or self._uses_gfx12_msaa_load(inst.name)
+                        )
                     ):
                         sampled_result = str(
                             inst_sem.semantic_class == 'image_sample'
@@ -14870,11 +14928,12 @@ class CodeGenerator:
                         'rdna2',
                         'rdna3',
                         'rdna3_5',
+                        'rdna4',
                     ):
                         ctor_body_parts.append(
                             'if (mimg_has_status(&inst_, true)) flags_ |= INCLUDES_UNWRITTEN_LAST_VGPR;'
                         )
-                        if self.isa_spec.profile.has_gfx11_image_address_extension:
+                        if self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4'):
                             ctor_body_parts.append(
                                 'else if (inst_.tfe) flags_ |= RESERVES_UNWRITTEN_VGPR;'
                             )
@@ -15133,8 +15192,14 @@ class CodeGenerator:
                         and (
                             not _mem_sem.semantic_class.startswith('image_')
                             or self._uses_image_access_or_sample(inst.name)
+                            or self._uses_gfx12_msaa_load(inst.name)
                             or self._memory_issue_semantic_class(_mem_sem)
-                            in ('buffer_store', 'buffer_load', 'buffer_atomic')
+                            in (
+                                'buffer_store',
+                                'buffer_load',
+                                'buffer_atomic',
+                                'bvh_load',
+                            )
                         )
                     ):
                         ctor_body_parts.append(
@@ -15538,10 +15603,10 @@ class CodeGenerator:
                                     'dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&\n'
                                     '      dpp_ctrl_ <= amdgpu::dpp::ROW_SHARE_MAX && wf.exec()) {\n'
                                     '    const uint64_t semantics = '
-                                    'wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;\n'
+                                    'wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;\n'
                                     '    if (semantics == '
-                                    'RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||\n'
-                                    '        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+                                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||\n'
+                                    '        semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
                                     '      wf.report_instruction_execution_error(\n'
                                     '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
                                     '      return;\n'
@@ -15800,7 +15865,7 @@ class CodeGenerator:
                                         if index == 1
                                         and inst.name == 'V_CNDMASK_B32'
                                         and self.isa_spec.arch_name
-                                        in ('rdna2', 'rdna3', 'rdna4')
+                                        in ('rdna2', 'rdna3', 'rdna3_5', 'rdna4')
                                         else ''
                                     )
                                     _dpp_source_setup += (
@@ -16312,19 +16377,12 @@ class CodeGenerator:
                                     '  if (inst_.src0 == amdgpu::SRC_SDWA) {\n'
                                     '    std::optional<StagedOperand> selected;\n'
                                     '    amdgpu::sdwa::stage_source(src0, sdwa_src0_sel_, sdwa_src0_sext_,\n'
-                                    '        sdwa_src0_neg_, sdwa_src0_abs_, amdgpu::sdwa::SourceModifierFormat::NONE, selected, wf);\n'
+                                    '        sdwa_src0_neg_, sdwa_src0_abs_, amdgpu::sdwa::SourceModifierFormat::F32, selected, wf);\n'
                                     '    ScopedOperandDelegate binding(src0, selected ? &*selected : nullptr);\n'
                                     '    amdgpu::arith::execute_move32(*this, wf, vdst, src0);\n'
                                     '    return;\n  }\n'
                                 )
-                            if (
-                                inst.name == 'V_MOV_B16'
-                                and self.isa_spec.arch_name == 'rdna3_5'
-                            ):
-                                # gfx1150's inherited MOV ignores encoded sign modifiers,
-                                # matching gen_integer16's non-DPP binding.
-                                sign_fields = None
-                            elif _enc_upper == 'ENC_VOP3':
+                            if _enc_upper == 'ENC_VOP3':
                                 sign_fields = 'inst_.abs', 'inst_.neg'
                             elif any(_dpp_sign_bits[:1]):
                                 sign_fields = (
@@ -16334,17 +16392,17 @@ class CodeGenerator:
                             else:
                                 sign_fields = None
                             modifiers = (
-                                f'(({sign_fields[0]} & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | '
-                                f'(({sign_fields[1]} & 1) ? RJ_ARITH_ALU_NEG_A : 0u)'
+                                f'(({sign_fields[0]} & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) | '
+                                f'(({sign_fields[1]} & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u)'
                                 if sign_fields
                                 else '0'
                             )
                             half = inst.name == 'V_MOV_B16'
                             if half and _enc_upper == 'ENC_VOP3':
                                 modifiers += (
-                                    ' | ((amdgpu::vop3_opsel(inst_) & 1) ? RJ_ARITH_ALU_HIGH_A : 0u)'
-                                    ' | ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_ARITH_ALU_HIGH_D : 0u)'
-                                    ' | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)'
+                                    ' | ((amdgpu::vop3_opsel(inst_) & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u)'
+                                    ' | ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)'
+                                    ' | (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u)'
                                 )
                             modifier_exec_impl = cgen.Line(
                                 f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
@@ -16422,14 +16480,19 @@ class CodeGenerator:
                                 if profile.mimg_max_nsa_words > 0
                                 else 'src_operands_[operand_index] != &vaddr'
                             )
-                            single_address_spelling = (
-                                '  if (count == 1) {\n'
-                                '    out += "v" + std::to_string(registers[0]);\n'
-                                '    return;\n'
-                                '  }\n'
-                                if self.isa_spec.arch_name == 'rdna4'
-                                else ''
-                            )
+                            if self.isa_spec.arch_name == 'rdna4':
+                                address_spelling = f'  amdgpu::append_gfx12_image_address(out, inst_, {coordinate_count});\n'
+                            else:
+                                address_spelling = (
+                                    f'  const auto registers = {address_registers};\n'
+                                    f'  const uint32_t count = {coordinate_count};\n'
+                                    '  out += "[";\n'
+                                    '  for (uint32_t index = 0; index < count; ++index) {\n'
+                                    '    if (index != 0) out += ", ";\n'
+                                    '    out += "v" + std::to_string(registers[index]);\n'
+                                    '  }\n'
+                                    '  out += "]";\n'
+                                )
                             inst_impls.append(
                                 cgen.Line(
                                     f'void {inst.fmt_name}::append_src_operand'
@@ -16439,22 +16502,14 @@ class CodeGenerator:
                                     'out, operand_index);\n'
                                     '    return;\n'
                                     '  }\n'
-                                    f'  const auto registers = {address_registers};\n'
-                                    f'  const uint32_t count = {coordinate_count};\n'
-                                    f'{single_address_spelling}'
-                                    '  out += "[";\n'
-                                    '  for (uint32_t index = 0; index < count; ++index) {\n'
-                                    '    if (index != 0) out += ", ";\n'
-                                    '    out += "v" + std::to_string(registers[index]);\n'
-                                    '  }\n'
-                                    '  out += "]";\n'
+                                    f'{address_spelling}'
                                     '}'
                                 )
                             )
                         query_inputs = None
                         if resource_info or gfx10_get_lod:
                             query_inputs = 'inst_.dmask'
-                        elif extended_image_addresses and inst.name == 'IMAGE_GET_LOD':
+                        elif inst.name == 'IMAGE_GET_LOD':
                             query_inputs = 'inst_.dmask || inst_.lwe'
                         static_coordinate_count = (
                             f'({query_inputs}) ? ({coordinate_count}) : 0u'
@@ -16875,6 +16930,12 @@ class CodeGenerator:
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/image_transfer.h', False)
                     )
+                if self.isa_spec.arch_name in ('rdna1', 'rdna2') and any(
+                    i.name.upper() == 'IMAGE_GET_LOD' for i in all_insts
+                ):
+                    cpp_includes.append(
+                        ('rocjitsu/isa/arch/amdgpu/shared/image_transfer.h', False)
+                    )
                 if any(i.name.upper() == 'IMAGE_GET_RESINFO' for i in all_insts):
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/image_resource.h', False)
@@ -16886,6 +16947,10 @@ class CodeGenerator:
                     cpp_includes.append(
                         ('rocjitsu/isa/arch/amdgpu/shared/image_transfer.h', False)
                     )
+                if (
+                    self._uses_mimg_bvh('image_bvh')
+                    or self.isa_spec.arch_name == 'rdna4'
+                ) and any(i.name in MIMG_BVH_INSTRUCTIONS for i in all_insts):
                     cpp_includes.append(
                         ('rocjitsu/vm/amdgpu/cu/graphics/bvh_intersection.h', False)
                     )
@@ -17011,7 +17076,10 @@ class CodeGenerator:
                     i.name in DS_NAMES for i in all_insts
                 ):
                     cpp_includes.append(
-                        ('rocjitsu/isa/arch/amdgpu/shared/rj_arith_ds_exec.h', False)
+                        (
+                            'rocjitsu/isa/arch/amdgpu/shared/rj_arith_ds_exec.h',
+                            False,
+                        )
                     )
                 from amdisa.codegen.execute.rj_arith_lane import (
                     LANE_HEADER_NAMES,
@@ -17807,12 +17875,7 @@ class CodeGenerator:
                 requires_compute_unit = has_rj_arith_scalar or any(
                     self.semantics
                     and (s := self.semantics.instructions.get(i.name))
-                    and s.semantic_class
-                    in (
-                        'scalar_shader_cycles',
-                        'scalar_sendmsg_rtn',
-                        'vector_cvt_scale',
-                    )
+                    and s.semantic_class in ('scalar_sendmsg_rtn', 'vector_cvt_scale')
                     for i in all_insts
                 )
                 if requires_compute_unit:
@@ -18903,7 +18966,6 @@ class CodeGenerator:
             '#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"',
             '#include "rocjitsu/vm/amdgpu/cu/mem_state.h"',
             '#include "rocjitsu/vm/amdgpu/cu/register_access.h"',
-            '#include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/scalar_f16_source.h"',
             '#include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"',

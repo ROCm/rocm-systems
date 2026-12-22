@@ -629,6 +629,23 @@ fn captured_output_is_complete_for_a_process_that_writes_and_exits_immediately()
     }
 }
 
+/// Start a workload on profile `p` and wait until it can be interrupted.
+fn interruptible_run(env: &Env, workload: &str) -> (harness::Run, String) {
+    // If a foreground `touch` exits normally as SIGINT arrives, the shell
+    // can continue into the next command. Create the marker in the shell.
+    let started = env.root().join(marker("started"));
+    let script = format!(r#": > "$1"; {workload}"#);
+    let mut run = env.spawn_run(
+        &["--profile", "p"],
+        &["/bin/sh", "-c", &script, "sh", started.to_str().unwrap()],
+    );
+    let id = run.await_ready(Duration::from_secs(90));
+    wait_for("the workload to start", Duration::from_secs(30), || {
+        started.exists()
+    });
+    (run, id)
+}
+
 #[test]
 fn a_run_serves_a_socket_only_while_it_is_alive() {
     let env = Env::new();
@@ -637,19 +654,8 @@ fn a_run_serves_a_socket_only_while_it_is_alive() {
     }
     env.create_profile("p");
 
-    // The workload announces itself, so the interrupt below lands on a
-    // run that is fully up rather than one still starting: mirage
-    // installs its signal handler around the workload, and a signal
-    // arriving before that would kill it outright — which is a real
-    // behaviour, but not the one this test is about.
-    let started = env.root().join("serving");
-    let script = format!("touch {}; sleep 300", started.display());
-    let mut run = env.spawn_run(&["--profile", "p"], &["/bin/sh", "-c", &script]);
-    let id = run.await_ready(Duration::from_secs(90));
+    let (mut run, id) = interruptible_run(&env, "exec sleep 300");
     assert_eq!(env.live_runs(), vec![id.clone()]);
-    wait_for("the workload to start", Duration::from_secs(30), || {
-        started.exists()
-    });
 
     // Ctrl-C, as a user would. The socket is the only advertisement a
     // session has, so leaving one behind would mean `mirage exec` offers
@@ -699,18 +705,11 @@ fn an_interrupted_run_exits_with_128_plus_the_signal() {
         (Signal::SIGHUP, 129),
     ] {
         let tag = marker("exit-code");
-        let started = env.root().join(format!("started-{signal:?}"));
-        let script = format!("touch {}; {}", started.display(), tagged_sleep(&tag));
-        let mut run = env.spawn_run(&["--profile", "p"], &["/bin/sh", "-c", &script]);
-        run.await_ready(Duration::from_secs(90));
         // Signalling a run whose workload has not started yet takes the
         // bring-up path, which returns the same number for a different
         // reason — so the test would pass without saying anything about
         // the path it is named for.
-        wait_for("the workload to start", Duration::from_secs(30), || {
-            started.exists()
-        });
-
+        let (mut run, _) = interruptible_run(&env, &tagged_sleep(&tag));
         run.signal(signal);
         let out = run.wait(Duration::from_secs(30));
         assert_eq!(

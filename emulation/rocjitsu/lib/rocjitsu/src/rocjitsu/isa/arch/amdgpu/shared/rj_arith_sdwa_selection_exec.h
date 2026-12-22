@@ -40,12 +40,11 @@ inline void execute_sdwa_selection(Inst &inst, Wavefront &wave, FloatBinary32Fun
   uint32_t *d = result;
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   flags = Bits == 16 ? float16_flags(wave, flags, rdna3) : float32_flags(wave, flags, rdna3);
-  modifiers |= sdwa_float_modifiers(inst) | (CoreOutputModifiers ? 0u : RJ_ARITH_ALU_SDWA);
-  const int status =
-      wave.wf_size() == 32
-          ? wave32(flags, uint32_t(exec_mask), modifiers, &d, &a.data, &b.data, &causes)
-          : wave64(flags, exec_mask, modifiers, &d, &a.data, &b.data, &causes);
-  if (status != RJ_ARITH_SUCCESS) {
+  modifiers |= sdwa_float_modifiers(inst) | (CoreOutputModifiers ? 0u : RJ_INTERNAL_ARITH_ALU_SDWA);
+  const int status = wave.wf_size() == 32
+                         ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, b.data, &causes)
+                         : wave64(flags, exec_mask, modifiers, d, a.data, b.data, &causes);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
   }

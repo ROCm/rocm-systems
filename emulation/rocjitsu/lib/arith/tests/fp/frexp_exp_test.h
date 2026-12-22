@@ -34,13 +34,14 @@ void compute_frexp_exp_expected(const rocjitsu::arith::test::Registers<10, Lanes
     if (!((exec_mask >> lane) & 1)) {
       continue;
     }
-    const int a_half = Width == 16 && bool(instruction_flags & RJ_ARITH_ALU_HIGH_A);
-    const int d_half = Width == 16 && bool(instruction_flags & RJ_ARITH_ALU_HIGH_D);
+    const int a_half = Width == 16 && bool(instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_A);
+    const int d_half = Width == 16 && bool(instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D);
     // DPP8 reverses each group; FI controls reads from inactive sources.
-    int source_lane = instruction_flags & RJ_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
+    int source_lane =
+        instruction_flags & RJ_INTERNAL_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
     uint64_t a = rocjitsu::arith::test::read_fp(input.v, source_lane, Width, a_half);
-    if ((instruction_flags & RJ_ARITH_DPP8) && !(instruction_flags & RJ_ARITH_DPP_FI) &&
-        !((exec_mask >> source_lane) & 1)) {
+    if ((instruction_flags & RJ_INTERNAL_ARITH_DPP8) &&
+        !(instruction_flags & RJ_INTERNAL_ARITH_DPP_FI) && !((exec_mask >> source_lane) & 1)) {
       a = 0;
     }
 
@@ -81,28 +82,32 @@ void check_frexp_exp(Call call) {
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
   Registers input = rocjitsu::arith::test::make_fp_inputs<Width, Lanes>();
 
-  rocjitsu::arith::test::expect_invalid_fp_requests([&](uint64_t flags,
-                                                        uint64_t instruction_flags) {
-    Registers r = input;
-    int aliasing_offset = 6;
-    Mask exec_mask = ~Mask(0);
-    uint32_t fp_status = 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+  rocjitsu::arith::test::expect_invalid_fp_requests(
+      [&](uint64_t flags, uint64_t instruction_flags) {
+        Registers r = input;
+        int aliasing_offset = 6;
+        Mask exec_mask = ~Mask(0);
+        uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-    int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, &fp_status);
-    r.expect_preserved(input, 0, 0);
-    EXPECT_EQ(fp_status, 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0);
-    EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, &fp_status), result);
-    return result;
-  });
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset],
+                          r.template operand < Width == 64 ? 2 : 1 > (0), &fp_status);
+        r.expect_preserved(input, 0, 0);
+        EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
+        EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, &fp_status), result);
+        return result;
+      });
 
-  std::vector<uint64_t> instruction_flag_cases = {0, RJ_ARITH_ALU_NEG_A, RJ_ARITH_ALU_CLAMP};
+  std::vector<uint64_t> instruction_flag_cases = {0, RJ_INTERNAL_ARITH_ALU_NEG_A,
+                                                  RJ_INTERNAL_ARITH_ALU_CLAMP};
   if constexpr (Width == 16) {
-    instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D);
   }
   if constexpr (Width != 64) {
-    instruction_flag_cases.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT));
-    instruction_flag_cases.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) |
-                                     RJ_ARITH_DPP_FI | RJ_ARITH_ALU_NEG_A);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_DPP8 |
+                                     (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT));
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_DPP8 |
+                                     (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+                                     RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A);
   }
   std::vector<int> aliasing_offsets = {6, 0, 2};
 
@@ -112,13 +117,17 @@ void check_frexp_exp(Call call) {
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   if constexpr (Width == 16) {
     for (uint64_t cpu : cpu_levels) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t semantics :
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (bool flush : {false, true}) {
           Registers r;
           r.v[0][0] = 0x0001U;
           uint32_t fp_status = 0;
-          uint64_t flags = cpu | semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          ASSERT_EQ(call(flags, Mask(1), 0, r.v + 1, r.v, &fp_status), RJ_ARITH_SUCCESS);
+          uint64_t flags =
+              cpu | semantics | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
+          ASSERT_EQ(call(flags, Mask(1), 0, r.v[1], r.template operand < Width == 64 ? 2 : 1 > (0),
+                         &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(uint16_t(r.v[1][0]), uint16_t(flush ? 0 : -23));
         }
       }
@@ -136,24 +145,25 @@ void check_frexp_exp(Call call) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result =
-                call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, &fp_status);
-            if (!Reports && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset],
+                              r.template operand < Width == 64 ? 2 : 1 > (0), &fp_status);
+            if (!Reports &&
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             uint32_t expected_status = 0x80000000U;
-            if (Reports && !(instruction_flags & RJ_ARITH_ALU_CLAMP) &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (Reports && !(instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               for (int lane = 0; lane < Lanes; ++lane) {
                 if (!(exec_mask >> lane & 1)) {
                   continue;
                 }
                 int source = lane;
-                if (instruction_flags & (RJ_ARITH_DPP8 | RJ_ARITH_DPP16)) {
+                if (instruction_flags & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) {
                   if (!dpp_source(instruction_flags, exec_mask, lane, source) || source < 0) {
                     continue;
                   }
@@ -164,14 +174,15 @@ void check_frexp_exp(Call call) {
                 constexpr uint64_t min = Width == 16   ? 0x400
                                          : Width == 32 ? 0x800000
                                                        : 0x10000000000000ULL;
-                const auto raw = read_fp(input.v, source, Width,
-                                         Width == 16 && (instruction_flags & RJ_ARITH_ALU_HIGH_A));
+                const auto raw =
+                    read_fp(input.v, source, Width,
+                            Width == 16 && (instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_A));
                 const auto mag = raw & ((uint64_t(1) << (Width - 1)) - 1);
                 if (mag == inf || (mag > inf && !(mag & (min / 2)))) {
-                  expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+                  expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
                 }
                 if (mag && mag < min) {
-                  expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                  expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
                 }
               }
             }

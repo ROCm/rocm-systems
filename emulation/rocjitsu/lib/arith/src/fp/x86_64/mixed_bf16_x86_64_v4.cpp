@@ -12,18 +12,18 @@
 void rocjitsu::arith::mixed_bf16_x86_64_v4(MixedFma destination, uint32_t exec_mask, uint32_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            const uint32_t *c) {
-  const bool clamp = mode & RJ_ARITH_ALU_CLAMP;
+  const bool clamp = mode & RJ_INTERNAL_ARITH_ALU_CLAMP;
 
   auto input = [](const uint32_t *source, uint32_t mode) {
     auto bits = _mm512_loadu_si512(source);
-    if (mode & RJ_ARITH_MIX_BF16_A) {
-      bits = mode & RJ_ARITH_ALU_HIGH_A ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
-                                        : _mm512_slli_epi32(bits, 16);
+    if (mode & RJ_INTERNAL_ARITH_MIX_BF16_A) {
+      bits = mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? _mm512_and_si512(bits, _mm512_set1_epi32(-65536))
+                                                 : _mm512_slli_epi32(bits, 16);
     }
-    if (mode & RJ_ARITH_ALU_ABS_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       bits = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
     }
-    if (mode & RJ_ARITH_ALU_NEG_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       bits = _mm512_xor_si512(bits, _mm512_set1_epi32(INT32_MIN));
     }
     return _mm512_castsi512_ps(bits);

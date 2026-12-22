@@ -63,6 +63,19 @@ class BlitSdmaBase : public core::Blit {
   static const size_t kMaxSingleCopySize;
   static const size_t kMaxSingleFillSize;
   virtual bool isSDMA() const override { return true; }
+
+  /// @brief True if SDMA on this ISA has the linear swap copy packet (gfx94x and gfx125+).
+  /// Used by BlitSdma::Init and HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  static bool IsaSupportsSwap(int32_t major, int32_t minor) {
+    return (major == 9 && minor >= 4) || (major == 12 && minor >= 5);
+  }
+
+  /// @brief True if SDMA on this ISA has the linear wait/signal-indirect copy packet (gfx125+).
+  /// Used by BlitSdma::Init and HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  static bool IsaSupportsIndirectCopy(int32_t major, int32_t minor) {
+    return major == 12 && minor >= 5;
+  }
+
   virtual hsa_status_t Initialize(const core::Agent& agent, bool use_xgmi,
                                   size_t linear_copy_size_override, int rec_engine) = 0;
   virtual hsa_status_t SubmitCopyRectCommand(const hsa_amd_memory_copy_rect_ptr_t* srcs,
@@ -85,10 +98,10 @@ class BlitSdmaBase : public core::Blit {
   /// multicast packet is submitted through the classic prologue/copy/epilogue
   /// path so start/end timestamps are collected.  Otherwise it fuses the GCR
   /// invalidate prologue, poll+copy+signal, and the GCR writeback + mailbox
-  /// epilogue into a single ring reservation: dep_signals[0] folds into each
-  /// chunk's packet WAIT and out_signal is decremented by every chunk's SIGNAL
-  /// (the count is pre-loaded accordingly); any remaining dep_signals are
-  /// emitted as poll commands.
+  /// epilogue into a single ring reservation: dep_signals[0] folds into the
+  /// first chunk's packet WAIT, only the final chunk's inline SIGNAL
+  /// decrements out_signal (a single decrement, no host pre-load of the
+  /// count), and any remaining dep_signals are emitted as poll commands.
   virtual hsa_status_t SubmitLinearCopyMulticastCommand(
       const std::vector<void*>& dsts, const void* src, size_t size,
       std::vector<core::Signal*>& dep_signals,
@@ -135,10 +148,12 @@ class BlitSdmaBase : public core::Blit {
   virtual size_t MaxSingleLinearCopySize() const = 0;
 
   /// @brief Single-doorbell WaitSignal copy for gfx125+ single copies.
-  /// Emits GCR invalidate + dep polls + N WaitSignal copy packets +
-  /// GCR writeback + mailbox/trap — all in one ring reservation.
-  /// On the unprofiled path every copy packet waits on the first dependency
-  /// and signals, so out_signal is pre-incremented by num_copy_command - 1.
+  /// Emits [GCR invalidate when useGCR] + dep polls + N WaitSignal copy
+  /// packets + [GCR writeback when useGCR] + [mailbox fence + trap when
+  /// out_signal has a mailbox], all in one ring reservation.
+  /// On the unprofiled path only the first copy packet carries an inline
+  /// WAIT and only the last an inline SIGNAL, giving out_signal a single
+  /// decrement.
   /// When profiling is enabled, every dependency is polled before the start
   /// SDMA timestamp, the end timestamp follows the copy packets, the packets
   /// carry no inline WAIT or SIGNAL, and out_signal completes after the end
@@ -515,7 +530,8 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   void BuildMulticastWaitSignalCopyCommand(
       char* cmd_addr, uint32_t num_copy_command,
       const std::vector<void*>& dsts, const void* src, size_t size,
-      const core::Signal* wait_signal, core::Signal* signal_signal);
+      const core::Signal* wait_signal, core::Signal* signal_signal,
+      bool boundary_wait_signal);
 
   void BuildSwapCopyCommand(char* cmd_addr, uint32_t num_copy_command,
                             void* addr_a, void* addr_b, size_t size);
@@ -700,7 +716,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   /// True for gfx125+ (major=12 minor>=5): multicast, wait/signal packets, 64b poll/fence.
   bool is_gfx125plus_;
 
-  /// True if SDMA supports linear swap copy (gfx94X+).
+  /// True if SDMA supports linear swap copy (gfx94x and gfx125+).
   bool swap_supported_;
 
   /// True if SDMA supports the linear wait/signal-indirect copy packet (gfx125+).

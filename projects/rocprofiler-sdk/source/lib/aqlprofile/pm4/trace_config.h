@@ -61,11 +61,11 @@ struct TraceConfig
     // SPM sample interval type: 0 = GFXCLK/SCLK, 1 = GPUCLK/REFCLK interval
     uint32_t spm_sample_interval_type = 0;
 
-    void*    control_buffer_ptr   = nullptr;
-    uint32_t control_buffer_size  = 0;
-    void*    data_buffer_ptr      = nullptr;
-    uint64_t data_buffer_size     = 0;
-    void*    spm_sample_count_ptr = nullptr;
+    void*    control_buffer_ptr        = nullptr;
+    uint32_t control_buffer_size       = 0;
+    void*    data_buffer_ptr           = nullptr;
+    uint64_t data_buffer_size          = 0;
+    bool     spm_emit_wait_before_stop = false;
 
     // concurrent kernels mode
     uint32_t concurrent = 0;

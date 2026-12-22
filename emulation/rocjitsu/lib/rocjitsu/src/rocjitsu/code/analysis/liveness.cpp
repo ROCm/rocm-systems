@@ -654,7 +654,7 @@ void LivenessAnalysis::analyze(KernelBlockScope blocks, bool restrict_live_befor
     const int successor_count = static_cast<int>(successors[idx].size());
     const uint64_t *const *sources =
         successor_count == 0 ? nullptr : successor_words.data() + successor_offsets[idx];
-    if (rj_array_update_liveness_u64(
+    if (rj_internal_array_update_liveness_u64(
             cpu_flags, state.live_in.bit_words().data(), state.live_out.bit_words().data(),
             state.kill.bit_words().data(), state.gen.bit_words().data(), sources, successor_count,
             static_cast<int>(state.live_in.bit_words().size()))) {
