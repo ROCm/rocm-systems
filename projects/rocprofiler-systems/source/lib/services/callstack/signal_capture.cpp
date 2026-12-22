@@ -167,7 +167,7 @@ capture_sample(snapshot_ring& ring, const void* ucontext) noexcept
     // syscall (async-signal-safe) and returns a SHORT read on EFAULT instead of
     // faulting, so we record exactly the bytes that were actually readable.
     iovec local{};
-    local.iov_base = slot->stack.get();
+    local.iov_base = slot->stack;
     local.iov_len  = k_stack_snapshot_bytes;
     iovec remote{};
     // NOLINTNEXTLINE(performance-no-int-to-ptr): rsp is a sampled VA by nature
@@ -541,8 +541,8 @@ signal_capture::unwind_into(streaming_pipeline& pipeline, dwarf_unwinder& unwind
         .regs         = snap.regs.data(),
         .stack_addr   = snap.stack_base_addr,
         .stack =
-            std::span<const std::byte>{
-                reinterpret_cast<const std::byte*>(snap.stack.get()), snap.stack_size },
+            std::span<const std::byte>{ reinterpret_cast<const std::byte*>(snap.stack),
+                                        snap.stack_size },
     };
     const std::size_t n_frames =
         unwinder.unwind(ms, std::span<std::uint64_t>{ m_frame_buf });

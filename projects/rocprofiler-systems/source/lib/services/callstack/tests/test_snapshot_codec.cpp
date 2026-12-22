@@ -4,6 +4,7 @@
 #include "services/callstack/chunk_framer.hpp"
 #include "services/callstack/reader.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_ring.hpp"
 
 #include <gtest/gtest.h>
 
@@ -12,7 +13,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <memory>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -54,6 +54,12 @@ struct recording_handler : record_handler_interface
     std::vector<rebuilt_snapshot> snapshots;
 };
 
+/// A snapshot outside a ring, with its own memory for the stack copy.
+struct owned_snapshot : snapshot
+{
+    std::vector<std::uint8_t> memory;
+};
+
 /// A thread's stack memory; make_snapshot() copies from it as the signal handler does.
 struct simulated_stack
 {
@@ -89,17 +95,18 @@ struct simulated_stack
         }
     }
 
-    [[nodiscard]] snapshot make_snapshot(std::uint64_t timestamp_ns) const
+    [[nodiscard]] owned_snapshot make_snapshot(std::uint64_t timestamp_ns) const
     {
-        snapshot made;
+        owned_snapshot made;
         made.ts_ns           = timestamp_ns;
         made.stack_base_addr = k_stack + offset;
         // Shorter at the top of the stack, as process_vm_readv() returns it.
         made.stack_size = static_cast<std::uint32_t>(
             std::min<std::size_t>(k_snapshot_stack_bytes, memory.size() - offset));
-        made.regs  = regs;
-        made.stack = std::make_unique<std::uint8_t[]>(k_snapshot_stack_bytes);
-        std::memcpy(made.stack.get(), memory.data() + offset, made.stack_size);
+        made.regs = regs;
+        made.memory.resize(k_snapshot_stack_bytes);
+        made.stack = made.memory.data();
+        std::memcpy(made.stack, memory.data() + offset, made.stack_size);
         return made;
     }
 
@@ -140,9 +147,8 @@ protected:
         EXPECT_EQ(rebuilt.regs, original.regs);
         EXPECT_EQ(rebuilt.stack_addr, original.stack_base_addr);
         ASSERT_EQ(rebuilt.stack.size(), original.stack_size);
-        EXPECT_EQ(
-            std::memcmp(rebuilt.stack.data(), original.stack.get(), original.stack_size),
-            0);
+        EXPECT_EQ(std::memcmp(rebuilt.stack.data(), original.stack, original.stack_size),
+                  0);
     }
 
     void SetUp() override { m_framer.start(); }
@@ -219,8 +225,8 @@ TEST_F(snapshot_codec_test_interface, random_walk_round_trips)
 {
     constexpr std::size_t k_snapshots = 20'000;
 
-    simulated_stack       stack;
-    std::vector<snapshot> written;
+    simulated_stack             stack;
+    std::vector<owned_snapshot> written;
     written.reserve(k_snapshots);
     for(std::size_t i = 0; i < k_snapshots; ++i)
     {

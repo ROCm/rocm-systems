@@ -14,7 +14,7 @@
  * unwind needs (saved GPRs + a bounded copy of the user stack + the stack base
  * address).
  *
- * ALL storage is allocated when the ring is constructed (in attach_tid, off the
+ * ALL storage is reserved when the ring is constructed (in attach_tid, off the
  * signal path); the handler only fills a slot and publishes it with a release
  * store.
  *
@@ -29,8 +29,10 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <new>
 #include <vector>
+
+#include <sys/mman.h>
 
 namespace rocprofsys::services::callstack
 {
@@ -58,19 +60,23 @@ struct snapshot
     /**
      * Bounded copy of the user stack starting at @ref stack_base_addr.
      *
-     * Heap-allocated once at ring construction and reused per slot; capacity is
-     * fixed at snapshot_ring construction (stack_snapshot_bytes).
+     * Points into the ring's memory; the capacity is fixed at snapshot_ring
+     * construction (stack_capacity).
      */
-    std::unique_ptr<std::uint8_t[]> stack;
+    std::uint8_t* stack = nullptr;
 };
 
 /**
  * @brief Fixed-capacity lock-free SPSC ring of snapshot records.
  *
- * Bounded ring buffer with a power-of-two slot count. The producer (signal
- * handler) advances a head index; the consumer (worker) advances a tail index.
- * Both are std::atomic with acquire/release ordering, giving a wait-free,
- * allocation-free acquire() + commit() that are safe to call from a signal handler.
+ * The producer (signal handler) always takes the first free slot, so a ring that is
+ * nearly empty touches only its first slots, and only those cost memory. A bit mask
+ * holds the free slots. The order of the samples is a circular array of slot numbers:
+ * the producer advances its head index, the consumer (worker) its tail index. All of it
+ * is wait-free and allocation-free: acquire() + commit() are safe to call from a signal
+ * handler.
+ *
+ * The memory of a slot that was used once is kept until the ring is destroyed.
  *
  * Overflow policy: when the ring is full, acquire() drops the new snapshot and
  * increments an atomic lost counter. The producer never blocks and never overwrites
@@ -84,21 +90,26 @@ class snapshot_ring
 {
 public:
     /**
-     * @brief Construct and preallocate every slot.
+     * @brief Construct and reserve the memory of every slot.
      *
      * @param capacity        Number of slots. Rounded up to a power of two,
-     *                         minimum 2. All slots are allocated here.
+     *                         minimum 64.
      * @param stack_capacity  Bytes of stack storage per slot.
+     * @throws std::bad_alloc When the memory cannot be reserved.
      */
     snapshot_ring(std::size_t capacity, std::uint32_t stack_capacity)
-    : m_mask{ round_up_pow2(capacity) - 1 }
-    , m_slots(m_mask + 1)
+    : m_slots(std::bit_ceil(std::max(capacity, k_slots_per_word)))
+    , m_order(m_slots.size())
+    , m_free_slots(m_slots.size() / k_slots_per_word)
+    , m_stacks{ m_slots.size() * stack_capacity }
     {
-        for(auto& slot : m_slots)
+        for(std::size_t i = 0; i < m_slots.size(); ++i)
         {
-            // Not zeroed: the worker creates the ring, and clearing it would keep the
-            // worker from draining the others (0.3 ms for 256 x 8 KiB).
-            slot.stack = std::make_unique_for_overwrite<std::uint8_t[]>(stack_capacity);
+            m_slots[i].stack = m_stacks.data() + (i * stack_capacity);
+        }
+        for(auto& word : m_free_slots)
+        {
+            word.store(~std::uint64_t{ 0 }, std::memory_order_relaxed);
         }
     }
 
@@ -109,58 +120,65 @@ public:
     ~snapshot_ring()                               = default;
 
     /**
-     * @brief Reserve the next writable slot, or nullptr if the ring is full.
+     * @brief Reserve the first free slot, or nullptr if the ring is full.
      *
-     * ASYNC-SIGNAL-SAFE. Reads both indices, computes free space; returns a
-     * pointer to the slot the producer should fill, WITHOUT advancing the head.
-     * The producer fills the slot then calls commit() to publish it. On a full
-     * ring this increments the lost counter and returns nullptr.
+     * ASYNC-SIGNAL-SAFE. Returns a pointer to the slot the producer should fill,
+     * WITHOUT taking it: the producer fills the slot then calls commit() to publish it.
+     * A handler that never gets to commit() costs nothing, the next acquire() returns
+     * the same slot. On a full ring this increments the lost counter and returns
+     * nullptr.
      *
      * @return Slot to fill, or nullptr when the ring is full.
      */
     [[nodiscard]] snapshot* acquire() noexcept
     {
-        const std::size_t head = m_head.load(std::memory_order_relaxed);
-        const std::size_t tail = m_tail.load(std::memory_order_acquire);
-        if(head - tail > m_mask)
+        for(std::size_t word = 0; word < m_free_slots.size(); ++word)
         {
-            m_lost.fetch_add(1, std::memory_order_relaxed);
-            return nullptr;
+            // Pairs with consume(): the worker has finished reading a slot seen free.
+            const auto free_bits = m_free_slots[word].load(std::memory_order_acquire);
+            if(free_bits != 0)
+            {
+                m_acquired = (word * k_slots_per_word) +
+                             static_cast<std::size_t>(std::countr_zero(free_bits));
+                return &m_slots[m_acquired];
+            }
         }
-        return &m_slots[head & m_mask];
+        m_lost.fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
     }
 
     /**
      * @brief Publish the slot returned by the most recent acquire().
      *
      * ASYNC-SIGNAL-SAFE. Release-stores the advanced head so the consumer sees
-     * a fully written slot. Must be called exactly once per non-null acquire().
+     * a fully written slot. Must be called at most once per non-null acquire().
      *
      * @return Number of committed, not yet consumed slots including this one.
      */
     std::size_t commit() noexcept
     {
-        const std::size_t head = m_head.load(std::memory_order_relaxed) + 1;
-        m_head.store(head, std::memory_order_release);
-        return head - m_tail.load(std::memory_order_acquire);
+        const std::size_t head = m_head.load(std::memory_order_relaxed);
+        // Before the head: once the worker sees the sample it may free the slot again.
+        m_free_slots[m_acquired / k_slots_per_word].fetch_and(~slot_bit(m_acquired),
+                                                              std::memory_order_relaxed);
+        m_order[head & order_mask()] = static_cast<std::uint32_t>(m_acquired);
+        m_head.store(head + 1, std::memory_order_release);
+        return head + 1 - m_tail.load(std::memory_order_acquire);
     }
 
     /**
      * @brief Fill depth at which the producer should wake the consumer.
      *
-     * A quarter of the capacity (at least 1): the consumer's own timeout covers
-     * a ring that fills more slowly, so only crossing this depth needs a wake.
+     * A quarter of the capacity: the consumer's own timeout covers a ring that
+     * fills more slowly, so only crossing this depth needs a wake.
      */
-    [[nodiscard]] std::size_t wake_depth() const noexcept
-    {
-        return std::max<std::size_t>((m_mask + 1) / 4, 1);
-    }
+    [[nodiscard]] std::size_t wake_depth() const noexcept { return m_slots.size() / 4; }
 
     /**
      * @brief Pop the oldest committed slot, or nullptr if empty.
      *
-     * Consumer side (worker). The returned pointer is valid until the next
-     * pop(); the consumer must finish reading before calling pop() again.
+     * Consumer side (worker). The returned pointer is valid until consume();
+     * the consumer must finish reading before it.
      *
      * @return Oldest committed snapshot, or nullptr when the ring is empty.
      */
@@ -172,18 +190,23 @@ public:
         {
             return nullptr;
         }
-        return &m_slots[tail & m_mask];
+        return &m_slots[m_order[tail & order_mask()]];
     }
 
     /**
      * @brief Release the slot returned by the most recent pop().
      *
-     * Consumer side. Advances the tail, freeing the slot for the producer.
+     * Consumer side. Advances the tail, then frees the slot for the producer.
      */
     void consume() noexcept
     {
-        m_tail.store(m_tail.load(std::memory_order_relaxed) + 1,
-                     std::memory_order_release);
+        const std::size_t tail = m_tail.load(std::memory_order_relaxed);
+        const std::size_t slot = m_order[tail & order_mask()];
+        // The tail first: a producer that takes the freed slot may reuse this entry of
+        // m_order.
+        m_tail.store(tail + 1, std::memory_order_release);
+        m_free_slots[slot / k_slots_per_word].fetch_or(slot_bit(slot),
+                                                       std::memory_order_release);
     }
 
     /**
@@ -196,17 +219,63 @@ public:
     }
 
 private:
-    static constexpr std::size_t round_up_pow2(std::size_t n) noexcept
+    static constexpr std::size_t k_slots_per_word = 64;
+    static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+
+    // The stack copies of all slots in one mapping. Not zeroed and not touched: a page
+    // costs memory from its first use on.
+    class stack_block
     {
-        const std::size_t p = std::bit_ceil(n);
-        return p < 2 ? std::size_t{ 2 } : p;
+    public:
+        explicit stack_block(std::size_t size)
+        : m_size{ size }
+        , m_data{ ::mmap(nullptr, size, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) }
+        {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast): a libc macro
+            if(m_data == MAP_FAILED)
+            {
+                throw std::bad_alloc{};
+            }
+            // With huge pages the first use of one slot would cost 2 MiB. It fails only
+            // on a kernel without them.
+            (void) ::madvise(m_data, m_size, MADV_NOHUGEPAGE);
+        }
+
+        stack_block(const stack_block&)            = delete;
+        stack_block& operator=(const stack_block&) = delete;
+        stack_block(stack_block&&)                 = delete;
+        stack_block& operator=(stack_block&&)      = delete;
+        ~stack_block() { (void) ::munmap(m_data, m_size); }
+
+        [[nodiscard]] std::uint8_t* data() const noexcept
+        {
+            return static_cast<std::uint8_t*>(m_data);
+        }
+
+    private:
+        std::size_t m_size;
+        void*       m_data;
+    };
+
+    [[nodiscard]] static constexpr std::uint64_t slot_bit(std::size_t slot) noexcept
+    {
+        return std::uint64_t{ 1 } << (slot % k_slots_per_word);
     }
+
+    [[nodiscard]] std::size_t order_mask() const noexcept { return m_order.size() - 1; }
 
     std::atomic<std::size_t>   m_head{ 0 };
     std::atomic<std::size_t>   m_tail{ 0 };
     std::atomic<std::uint64_t> m_lost{ 0 };
-    std::size_t                m_mask = 0;
     std::vector<snapshot>      m_slots;
+    // Slot numbers of the committed samples, oldest at the tail.
+    std::vector<std::uint32_t> m_order;
+    // One bit per slot, set while the slot is free.
+    std::vector<std::atomic<std::uint64_t>> m_free_slots;
+    stack_block                             m_stacks;
+    // Producer only: the slot of the last acquire().
+    std::size_t m_acquired = 0;
 };
 
 }  // namespace rocprofsys::services::callstack

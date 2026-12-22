@@ -140,7 +140,7 @@ public:
                                 const snapshot& now) noexcept
     {
         const auto        addr  = now.stack_base_addr;
-        const auto*       stack = reinterpret_cast<const std::byte*>(now.stack.get());
+        const auto*       stack = reinterpret_cast<const std::byte*>(now.stack);
         const word_range  words{ addr, now.stack_size };
         const std::size_t edge_bytes  = now.stack_size - (words.end - words.begin);
         const auto        known_begin = std::max(words.begin, previous.words.begin);
@@ -204,7 +204,7 @@ private:
     result encode_full(snapshot_window& previous, std::uint32_t tid, const snapshot& now,
                        word_range words) noexcept
     {
-        const auto* stack = reinterpret_cast<const std::byte*>(now.stack.get());
+        const auto* stack = reinterpret_cast<const std::byte*>(now.stack);
         begin_body(now.ts_ns, tid);
         put(now.stack_size);
         put_bytes(reinterpret_cast<const std::byte*>(now.regs.data()),
