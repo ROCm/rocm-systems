@@ -6344,8 +6344,9 @@ TEST(InstrumentorProbePatch, CallableSitesReplayAnEntireVflatInstructionOnce) {
     const auto check_execution = [&](const std::vector<uint32_t> &code, uint32_t callback_value) {
       test::DbiSim sim;
       ASSERT_NO_FATAL_FAILURE(sim.initialize(target.sim, target.wave));
-      if (target.wave == 32)
+      if (target.wave == 32) {
         sim.set_wave32_dispatch();
+      }
       const std::array<uint32_t, 4> initial = {0xfeedface, 7, 0, 0};
       const std::array<uint32_t, 4> expected = {0xfeedface, 7 + target.wave, 1, callback_value};
       sim.write_memory(
@@ -6377,10 +6378,11 @@ TEST(InstrumentorProbePatch, CallableSitesReplayAnEntireVflatInstructionOnce) {
       EXPECT_EQ(site.original_size, 12u);
       ASSERT_EQ(site.guest_size, 12u);
       EXPECT_GT(site.instrumentation_size, 0u);
-      if (kind == InstrumentationKind::BeforeInst)
+      if (kind == InstrumentationKind::BeforeInst) {
         EXPECT_EQ(site.instrumentation_offset + site.instrumentation_size, site.guest_offset);
-      else
+      } else {
         EXPECT_EQ(site.guest_offset + site.guest_size, site.instrumentation_offset);
+      }
       EXPECT_EQ(result.patches.front().return_target, anchor + site.original_size);
       const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
       ASSERT_TRUE(patched.is_valid());
@@ -7836,12 +7838,13 @@ std::vector<uint8_t> callable_capability_kernel(std::span<const uint32_t> produc
 
 InstrumentationOptions callable_capability_options(const KernelDescriptorInfo &kernel,
                                                    bool explicit_entry) {
-  if (explicit_entry)
+  if (explicit_entry) {
     return {.register_growth = std::nullopt,
             .entries = {{.descriptor_file_offset = kernel.descriptor_file_offset,
                          .preservation = GuestStatePreservation::DeclaredRegisters,
                          .register_growth = OriginalRegisterCounts{.sgprs = 32, .vgprs = 64},
                          .cdna5_spacing = Cdna5CallableSpacing::ConservativeKnownProducers}}};
+  }
   return {.preservation = GuestStatePreservation::DeclaredRegisters,
           .register_growth = OriginalRegisterCounts{.sgprs = 32, .vgprs = 64},
           .cdna5_spacing = Cdna5CallableSpacing::ConservativeKnownProducers};
@@ -7990,8 +7993,9 @@ TEST(InstrumentorCallableCapability, MixedInvalidProbeOrAbiFailuresStayFatalInEi
                                           .probe_obj = &invalid_probe,
                                           .probe_symbol = "invalid",
                                           .probe_args = {}};
-          if (invalid_abi)
+          if (invalid_abi) {
             invalid.probe_args.assign(kMaxProbeArgVgprs + 1, probe_arg_imm(0));
+          }
           const InstrumentationPoint capability = {.anchor_offset = 28,
                                                    .kind = InstrumentationKind::KernelExit,
                                                    .probe_obj = &probe,
@@ -8084,8 +8088,9 @@ TEST(InstrumentorCallableCapability, InvalidCallbackAtCapabilitySiteRemainsFatal
                                       .probe_obj = &probe,
                                       .probe_symbol = "invalid",
                                       .probe_args = {}};
-        if (test_case.kind == InvalidCallback::ArgumentLimit)
+        if (test_case.kind == InvalidCallback::ArgumentLimit) {
           point.probe_args.assign(kMaxProbeArgVgprs + 1, probe_arg_imm(0));
+        }
         instrumentor.add_point(point);
         if (validate_only) {
           const Instrumentor::ValidationResult result = instrumentor.validate_points();
@@ -9994,8 +9999,9 @@ TEST(InstrumentorDisjointEntries, UnspecifiedKernargSizesUseEachOriginalEntryMet
     const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
     const AmdGpuCodeObject source(image.data(), image.size());
     InstrumentationOptions options;
-    for (size_t index = 0; index < kernels.size(); ++index)
+    for (size_t index = 0; index < kernels.size(); ++index) {
       options.entries.push_back(entry_growth_request(kernels[index], index));
+    }
     Instrumentor instrumentor(source, kArch, options);
     add_entry_growth_points(instrumentor, probe, kernels[0].entry_text_offset);
     add_entry_growth_points(instrumentor, probe, kernels[1].entry_text_offset);

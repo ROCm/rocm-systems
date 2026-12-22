@@ -203,6 +203,10 @@ else()
       list(APPEND HSAKMT_SRC "src/perfctr.c" "src/pmc_table.c")
       ## Per-OS KFD topology reader; see src/topology_dinfo.h.
       list(APPEND HSAKMT_SRC "src/linux/topology_dinfo.c")
+    elseif (CMAKE_SYSTEM_NAME MATCHES "FreeBSD")
+      ## No perf_event_open(2): performance counters report NOT_SUPPORTED.
+      ## The topology is read from sysctl(3) instead of sysfs.
+      list(APPEND HSAKMT_SRC "src/freebsd/perfctr.c" "src/freebsd/topology_dinfo.c")
     endif()
   endif()
 
@@ -213,7 +217,15 @@ else()
   target_sources ( ${HSAKMT_TARGET} PRIVATE ${HSAKMT_SRC} )
 
   if (UNIX)
-    set(EXTRA_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    ## Each OS keeps its own copy of the KFD UAPI headers (kfd_ioctl.h,
+    ## udmabuf.h) under include/hsakmt/<os>/.  Exactly one of them goes on the
+    ## include path, so sources include them without naming an OS.
+    if (CMAKE_SYSTEM_NAME MATCHES "FreeBSD")
+      set(HSAKMT_OS_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include/hsakmt/freebsd)
+    else()
+      set(HSAKMT_OS_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include/hsakmt/linux)
+    endif()
+    set(EXTRA_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/src ${HSAKMT_OS_INCLUDE_DIRS})
   else()
     set(EXTRA_INCLUDE_DIRS 
       ${DK_HEADER}/ms_sdk/include/shared
@@ -227,10 +239,6 @@ else()
       ${CMAKE_CURRENT_SOURCE_DIR}/../runtime/hsa-runtime)
   endif()
 
-  if (CMAKE_SYSTEM_NAME MATCHES "Linux")
-    target_include_directories( ${HSAKMT_TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/hsakmt/linux )
-  endif()
-
   ## Add headers.  The public headers need to point at their location in both build and install
   ## directory layouts.  This declaration allows publishing library use data to downstream clients.
   target_include_directories( ${HSAKMT_TARGET}
@@ -239,6 +247,12 @@ else()
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
     ${EXTRA_INCLUDE_DIRS} )
+  if (HSAKMT_OS_INCLUDE_DIRS)
+    # In-tree users that include "kfd_ioctl.h" (ROCr's core dump code) get
+    # the same per-OS copy.  The directory is never installed.
+    target_include_directories( ${HSAKMT_TARGET}
+      PUBLIC "$<BUILD_INTERFACE:${HSAKMT_OS_INCLUDE_DIRS}>" )
+  endif()
 
   if (WIN32)
     add_compile_definitions(__AMD64__ LITTLEENDIAN_CPU HSA_LARGE_MODEL NOMINMAX)
@@ -275,6 +289,12 @@ else()
     # asserted here; the resolved path is deliberately not propagated.
     find_library(LIBC NAMES c REQUIRED)
     find_package(NUMA)
+    # Some NUMA package configs (e.g. FreeBSD's libnuma shim) only export
+    # the NUMA::numa imported target and leave NUMA_LIBRARIES empty, which
+    # would leave libnuma unlinked.
+    if(NUMA_FOUND AND NOT NUMA_LIBRARIES AND TARGET NUMA::numa)
+      set(NUMA_LIBRARIES NUMA::numa)
+    endif()
     if(NUMA_FOUND)
       set(NUMA "${NUMA_LIBRARIES}")
       # When NUMA was found as a target, ensure consumers can find it too
@@ -435,7 +455,7 @@ else()
   endif()
   # Install public headers
   install ( DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/${HSAKMT_TARGET} DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
-    COMPONENT dev PATTERN "linux" EXCLUDE PATTERN "*virtio*" EXCLUDE)
+    COMPONENT dev PATTERN "linux" EXCLUDE PATTERN "freebsd" EXCLUDE PATTERN "*virtio*" EXCLUDE)
 
   # Record our usage data for clients find_package calls. On Windows, this is
   # only relocatable for the prebuilt WKMI path because that path installs
@@ -506,16 +526,18 @@ else()
     add_library (${HSAKMT_STATIC_DRM_TARGET}  STATIC "")
     target_sources (${HSAKMT_STATIC_DRM_TARGET} PRIVATE ${HSAKMT_SRC})
 
-    if (CMAKE_SYSTEM_NAME MATCHES "Linux")
-      target_include_directories( ${HSAKMT_STATIC_DRM_TARGET} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include/hsakmt/linux )
-    endif()
-
     target_include_directories( ${HSAKMT_STATIC_DRM_TARGET}
       PUBLIC
       $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
       $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
       PRIVATE
       ${EXTRA_INCLUDE_DIRS} )
+    if (HSAKMT_OS_INCLUDE_DIRS)
+      # In-tree users that include "kfd_ioctl.h" (ROCr's core dump code) get
+      # the same per-OS copy.  The directory is never installed.
+      target_include_directories( ${HSAKMT_STATIC_DRM_TARGET}
+        PUBLIC "$<BUILD_INTERFACE:${HSAKMT_OS_INCLUDE_DIRS}>" )
+    endif()
 
     ## Set the VERSION and SOVERSION values
     set_property(TARGET ${HSAKMT_STATIC_DRM_TARGET} PROPERTY LINK_FLAGS ${HSAKMT_LINK_FLAGS}

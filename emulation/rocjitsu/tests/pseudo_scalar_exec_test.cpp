@@ -76,6 +76,12 @@ constexpr std::array<PseudoScalarProfile, 2> kProfiles{{
      cdna5::kSSetregImm32B32Sopk},
 }};
 
+// Half test cases store the input in bits [15:0] and poison the unused half.
+// gfx1201 reads bits [31:16] under OP_SEL[0]. The gfx1250 fallback reads [15:0].
+uint32_t scalar_source(const PseudoScalarProfile &profile, uint32_t bits, bool opsel) {
+  return opsel && profile.arch == rocjitsu::IsaFamily::Rdna4 ? std::rotl(bits, 16) : bits;
+}
+
 struct PseudoScalarCase {
   std::string_view mnemonic;
   uint32_t source;
@@ -188,7 +194,7 @@ constexpr std::array<PseudoScalarSpecialCase, 92> kSpecialCases{{
      0,
      0x00004000u,
      "0x4400",
-     {.source_opsel = true, .use_literal = true, .literal = 0xCAFE4400u}},
+     {.use_literal = true, .literal = 0xCAFE4400u}},
     {"abs_modifier", "v_s_sqrt_f32", f32_bits(-4.0f), f32_bits(2.0f), "", {.abs_src0 = true}},
     {"neg_modifier", "v_s_rcp_f32", f32_bits(2.0f), f32_bits(-0.5f), "", {.neg_src0 = true}},
     {"omod_modifier", "v_s_sqrt_f32", f32_bits(4.0f), f32_bits(1.0f), "", {.omod = 3}},
@@ -865,7 +871,9 @@ TEST_P(PseudoScalarExecTest, ExecutesAtExecZeroWithDestinationOpselZeroAndUsesLo
   ASSERT_EQ(std::string_view(instruction->mnemonic()), test_case.mnemonic) << profile.name;
   EXPECT_EQ(instruction->size(), 8u);
 
-  fixture.compute_unit->write_sgpr(fixture.sgpr_base() + kSourceSgpr, test_case.source);
+  fixture.compute_unit->write_sgpr(
+      fixture.sgpr_base() + kSourceSgpr,
+      scalar_source(profile, test_case.source, test_case.set_source_opsel));
   fixture.compute_unit->write_sgpr(fixture.sgpr_base() + kDestinationSgpr, kDestinationSentinel);
   fixture.wavefront->set_exec(0);
 
@@ -893,9 +901,10 @@ TEST_P(PseudoScalarExecTest, ExecutesWithVccAsSourceAndDestination) {
     std::unique_ptr<Instruction> instruction(decode_valid(*fixture.decoder, words.data()));
     ASSERT_NE(instruction, nullptr);
 
+    const uint32_t bits = scalar_source(profile, test_case.source, test_case.set_source_opsel);
     const uint64_t source = selector == kVccSelectors[0]
-                                ? (uint64_t{kOtherHalfSentinel} << 32) | test_case.source
-                                : (uint64_t{test_case.source} << 32) | kOtherHalfSentinel;
+                                ? (uint64_t{kOtherHalfSentinel} << 32) | bits
+                                : (uint64_t{bits} << 32) | kOtherHalfSentinel;
     const uint64_t expected = selector == kVccSelectors[0]
                                   ? (uint64_t{kOtherHalfSentinel} << 32) | test_case.expected
                                   : (uint64_t{test_case.expected} << 32) | kOtherHalfSentinel;
@@ -925,6 +934,28 @@ TEST(PseudoScalarSpecialSourceTest, Rdna4HalfTranscendentalsReadSpecialScalarSou
         fixture.compute_unit->execute_instruction(inst.get(), *fixture.wavefront).succeeded());
     EXPECT_EQ(fixture.compute_unit->read_sgpr(fixture.sgpr_base() + dest),
               selector == 253u ? 0x0c00u : 0x4000u);
+  }
+}
+
+TEST(PseudoScalarDecodeTest, Gfx1201SelectsLiteralHalfAndReplicatesScalarDestination) {
+  for (unsigned width : {32u, 64u}) {
+    PseudoScalarFixture fixture(kProfiles[0], width);
+    ASSERT_TRUE(fixture.ready());
+    fixture.wavefront->set_exec_raw(0);
+    for (unsigned sel : {0u, 1u, 8u, 9u}) {
+      SCOPED_TRACE(sel);
+      auto words = encode_vop3(fixture.profile, "v_s_sqrt_f16", 4, 0,
+                               {.use_literal = true, .literal = 0x44003c00});
+      words[0] |= sel << 11;
+      std::unique_ptr<Instruction> inst(decode_valid(*fixture.decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      fixture.compute_unit->write_sgpr(fixture.sgpr_base() + 4, 0xdeadbeef);
+      ASSERT_TRUE(
+          fixture.compute_unit->execute_instruction(inst.get(), *fixture.wavefront).succeeded());
+      const uint32_t half = (sel & 1) ? 0x4000u : 0x3c00u;
+      EXPECT_EQ(fixture.compute_unit->read_sgpr(fixture.sgpr_base() + 4),
+                (sel & 8) ? (half << 16) | half : half);
+    }
   }
 }
 
@@ -988,7 +1019,9 @@ TEST_P(PseudoScalarSpecialExecTest, CoversLiteralModifierAndModeBehavior) {
     EXPECT_EQ(instruction->src_operand(0)->name(), test_case.expected_operand_name);
   }
 
-  fixture.compute_unit->write_sgpr(fixture.sgpr_base() + kSourceSgpr, test_case.source);
+  fixture.compute_unit->write_sgpr(
+      fixture.sgpr_base() + kSourceSgpr,
+      scalar_source(profile, test_case.source, test_case.encoding.source_opsel));
   fixture.compute_unit->write_sgpr(fixture.sgpr_base() + kDestinationSgpr, kDestinationSentinel);
   fixture.wavefront->set_mode_raw(test_case.mode);
   fixture.wavefront->set_exec(0);
@@ -1052,7 +1085,8 @@ TEST(PseudoScalarModeIntegrationTest, SetregInstructionsUpdateModesConsumedByPse
     ASSERT_NE(log, nullptr);
 
     fixture.wavefront->set_mode_raw(0);
-    fixture.compute_unit->write_sgpr(fixture.sgpr_base() + kSourceSgpr, 0xCAFE0001u);
+    fixture.compute_unit->write_sgpr(fixture.sgpr_base() + kSourceSgpr,
+                                     scalar_source(profile, 0xCAFE0001u, true));
     EXPECT_TRUE(fixture.compute_unit->execute_instruction(set_denorm.get(), *fixture.wavefront)
                     .succeeded());
     EXPECT_TRUE(

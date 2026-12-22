@@ -260,6 +260,10 @@ public:
   /// @param code Exit code (0 = success).
   void request_exit(std::string reason, int code = 0);
 
+  /// @brief Thread-safe snapshot of whether the engine is stopping or stopped.
+  /// This can become true before run() returns, even for a zero-code exit.
+  [[nodiscard]] bool is_stopping() const { return done_.load(std::memory_order_acquire); }
+
   /// @brief Register the calling component as a primary (work-producing).
   ///
   /// @details Primary components participate in the end-of-simulation consensus
@@ -368,6 +372,9 @@ public:
   /// @param timestamp Simulation tick at which the event fires.
   /// @param message Optional message payload (ownership transferred).
   void schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message = nullptr);
+
+  /// @brief Preempt a timer with one pending local firing on its owning partition.
+  void bring_forward(Event *timer, Tick timestamp);
 
 private:
   ExitStatus run_workers(void (*run_worker)(SimulationEngine &, PartitionID));

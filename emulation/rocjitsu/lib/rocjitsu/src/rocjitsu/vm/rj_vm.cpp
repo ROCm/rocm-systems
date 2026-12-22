@@ -5,6 +5,7 @@
 
 #include "embedded_schema.h"
 #include "rocjitsu/config/checkpoint.h"
+#include "rocjitsu/config/topology_provider.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -36,25 +37,30 @@ RJ_DIAGNOSTIC_POP
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace rocjitsu;
 
 namespace {
 
-void record_statistics_exit(rj_vm_t *vm, const simdojo::ExitStatus &exit) {
-  if (!vm->vm || !vm->vm->statistics())
+void record_vm_exit(rj_vm_t *vm, const simdojo::ExitStatus &exit) {
+  vm->stop_requested.store(true, std::memory_order_release);
+  if (!vm->vm || !vm->vm->statistics()) {
     return;
+  }
   const auto &statistics = vm->vm->statistics();
   statistics->value.mark_run_complete();
   const bool orderly = exit.reason == simdojo::ExitReason::EXIT_REQUEST &&
                        vm->statistics_orderly_stop.load(std::memory_order_acquire);
   if (exit.code != 0 || (exit.reason != simdojo::ExitReason::COMPLETED && !orderly) ||
       exit.cause == simdojo::ExitCause::MAX_TICKS ||
-      exit.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL)
+      exit.cause == simdojo::ExitCause::ACTIVE_PRIMARY_STALL) {
     statistics->value.mark_incomplete();
-  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu)
+  }
+  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
     vm->vm->soc(gpu)->mark_statistics_incomplete_if_pending();
+  }
 }
 
 void shutdown_plugin_group(rj_vm_t *vm) {
@@ -447,7 +453,7 @@ rj_status_t rj_vm_step(rj_vm_t *vm, int *active) {
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   bool any_active = vm->engine->step();
   if (!any_active) {
-    record_statistics_exit(vm, vm->engine->last_exit());
+    record_vm_exit(vm, vm->engine->last_exit());
   }
   if (vm->engine->exit_code() != 0) {
     return ROCJITSU_STATUS_ERROR;
@@ -470,7 +476,7 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
   const SimulatedKfd::ScopedIngressCache ingress_cache;
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   auto exit = vm->engine->run_with_worker_scope<amdgpu::WorkerDecodeCacheScope>();
-  record_statistics_exit(vm, exit);
+  record_vm_exit(vm, exit);
 
   if (ticks_executed) {
     *ticks_executed = exit.tick;
@@ -483,8 +489,17 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
 }
 
 void rocjitsu::request_vm_shutdown(rj_vm_t *vm, const char *reason) {
-  if (!vm || !vm->engine)
+  if (!vm || !vm->engine) {
     return;
+  }
+  // A component can stop the engine directly before run() reports its exit.
+  if (vm->stop_requested.exchange(true, std::memory_order_acq_rel) || vm->engine->is_stopping()) {
+    return;
+  }
+  config::drain_topology(std::as_const(*vm->engine).topology());
+  if (vm->engine->is_stopping()) {
+    return;
+  }
   vm->statistics_orderly_stop.store(true, std::memory_order_release);
   vm->engine->request_exit(reason ? reason : "orderly shutdown");
 }
@@ -493,8 +508,10 @@ void rj_vm_request_exit(rj_vm_t *vm, const char *reason) {
   if (!vm || !vm->engine) {
     return;
   }
-  if (vm->vm && vm->vm->statistics())
+  vm->stop_requested.store(true, std::memory_order_release);
+  if (vm->vm && vm->vm->statistics()) {
     vm->vm->statistics()->value.mark_incomplete();
+  }
   vm->engine->request_exit(reason ? reason : "shutdown");
 }
 

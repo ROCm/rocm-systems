@@ -180,3 +180,202 @@ class TestAmppValidators(unittest.TestCase):
 
     def test_float_truncates_toward_zero(self):
         self.assertEqual(self.helpers_cls.parse_ampp_field_value(300.9), 300)
+
+    def test_format_ampp_field_unknown_name_passes_through(self):
+        field = {
+            "name": "PPT0_Limit",
+            "unit": "W",
+            "value": 250,
+            "limit_min": 100,
+            "limit_max": 400,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field), ("PPT0_Limit", "250 W (min=100, max=400)")
+        )
+
+    def test_format_ampp_field_known_name_decodes_value_and_renames(self):
+        # The real driver's sysfs field name is lowercase (see
+        # is_node_scoped_field()'s literal "node_" prefix check in
+        # rocm_smi_ampp.cc); the override lookup must match it
+        # case-insensitively, the same way amdsmi_configure_ampp_profile()
+        # already does for field names.
+        field = {
+            "name": "node_power_balancing_mode",
+            "unit": "-",
+            "value": 2,
+            "limit_min": 1,
+            "limit_max": 2,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field),
+            ("node_power_management_balancing_mode", "2 (1=Power, 2=Frequency)"),
+        )
+
+    def test_format_ampp_field_known_name_unknown_value_falls_back_but_keeps_rename(self):
+        field = {
+            "name": "node_power_balancing_mode",
+            "unit": "-",
+            "value": 9,
+            "limit_min": 1,
+            "limit_max": 2,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field),
+            ("node_power_management_balancing_mode", "9 - (min=1, max=2)"),
+        )
+
+    def test_format_ampp_field_boost_mode_decodes_value(self):
+        field = {
+            "name": "boost_mode",
+            "unit": "-",
+            "value": 1,
+            "limit_min": 0,
+            "limit_max": 1,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field), ("boost_mode", "1 (0=No Boost, 1=Boost)")
+        )
+
+    def test_format_ampp_field_node_power_boost_mode_decodes_value_and_renames(self):
+        field = {
+            "name": "node_power_boost_mode",
+            "unit": "-",
+            "value": 1,
+            "limit_min": 0,
+            "limit_max": 1,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field),
+            ("node_power_management_boost_mode", "1 (0=No Boost, 1=Boost)"),
+        )
+
+    def test_format_ampp_field_node_power_limit_renames_only_no_decode(self):
+        # NODE_POWER_LIMIT is a continuous Watts value, not an enum -- it
+        # should keep the raw "<value> <unit> (min=.., max=..)" rendering
+        # under the new display name, not grow a legend.
+        field = {
+            "name": "node_power_limit",
+            "unit": "W",
+            "value": 16000,
+            "limit_min": 8000,
+            "limit_max": 16000,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field),
+            ("node_power_management_limit", "16000 W (min=8000, max=16000)"),
+        )
+
+    def test_format_ampp_field_max_ucie_dpm_level_decodes_value(self):
+        field = {
+            "name": "max_ucie_dpm_level",
+            "unit": "-",
+            "value": 1,
+            "limit_min": 0,
+            "limit_max": 1,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field),
+            ("max_ucie_dpm_level", "1 (0=lower, 1=higher)"),
+        )
+
+    def test_format_ampp_field_min_ucie_dpm_level_decodes_value(self):
+        field = {
+            "name": "min_ucie_dpm_level",
+            "unit": "-",
+            "value": 0,
+            "limit_min": 0,
+            "limit_max": 1,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field),
+            ("min_ucie_dpm_level", "0 (0=lower, 1=higher)"),
+        )
+
+    def test_resolve_ampp_field_key_renamed_display_name_resolves_to_raw(self):
+        # Any case/whitespace variant of a renamed field's displayed name
+        # should resolve back to the raw key format_ampp_field renamed it from.
+        for display_variant in (
+            "NODE_POWER_MANAGEMENT_BALANCING_MODE",
+            "node_power_management_balancing_mode",
+            "  Node_Power_Management_Balancing_Mode  ",
+            "node power management balancing mode",
+        ):
+            with self.subTest(display_variant=display_variant):
+                self.assertEqual(
+                    self.helpers_cls.resolve_ampp_field_key(display_variant),
+                    "node_power_balancing_mode",
+                )
+
+    def test_resolve_ampp_field_key_other_renamed_fields(self):
+        self.assertEqual(
+            self.helpers_cls.resolve_ampp_field_key("NODE_POWER_MANAGEMENT_BOOST_MODE"),
+            "node_power_boost_mode",
+        )
+        self.assertEqual(
+            self.helpers_cls.resolve_ampp_field_key("NODE_POWER_MANAGEMENT_LIMIT"),
+            "node_power_limit",
+        )
+
+    def test_resolve_ampp_field_key_non_renamed_field_passes_through(self):
+        # BOOST_MODE/MAX_UCIE_DPM_LEVEL/MIN_UCIE_DPM_LEVEL have overrides but
+        # no rename (display_name is None), so they pass through unchanged.
+        for name in ("BOOST_MODE", "boost_mode", "MAX_UCIE_DPM_LEVEL", "MIN_UCIE_DPM_LEVEL"):
+            with self.subTest(name=name):
+                self.assertEqual(self.helpers_cls.resolve_ampp_field_key(name), name)
+
+    def test_resolve_ampp_field_key_raw_renamed_name_passes_through(self):
+        # The raw key itself (not its display name) has no matching
+        # override's display_name, so it is left unchanged.
+        self.assertEqual(
+            self.helpers_cls.resolve_ampp_field_key("NODE_POWER_BALANCING_MODE"),
+            "NODE_POWER_BALANCING_MODE",
+        )
+
+    def test_resolve_ampp_field_key_unknown_field_passes_through(self):
+        self.assertEqual(self.helpers_cls.resolve_ampp_field_key("PPT0_Limit"), "PPT0_Limit")
+        self.assertEqual(self.helpers_cls.resolve_ampp_field_key(""), "")
+
+    def test_ampp_display_name_tolerates_case_and_whitespace_variants(self):
+        for raw_variant in (
+            "node_power_limit",
+            "NODE_POWER_LIMIT",
+            "  Node_Power_Limit  ",
+            "node power limit",
+        ):
+            with self.subTest(raw_variant=raw_variant):
+                self.assertEqual(
+                    self.helpers_cls.ampp_display_name(raw_variant), "node_power_management_limit"
+                )
+
+    def test_ampp_display_name_unknown_name_passes_through_verbatim(self):
+        self.assertEqual(self.helpers_cls.ampp_display_name("PPT0_Limit"), "PPT0_Limit")
+
+    def test_normalize_ampp_field_key_strips_lowercases_and_replaces_spaces(self):
+        self.assertEqual(
+            self.helpers_cls._normalize_ampp_field_key("  Node Power Limit  "), "node_power_limit"
+        )
+
+    def test_format_ampp_field_lookup_tolerates_case_and_whitespace_variants(self):
+        # The *lookup* must be robust to case/whitespace variation regardless
+        # of exact spelling (the legend still decodes correctly); the
+        # returned name is always the verbatim input for a decode-only field.
+        field = {
+            "name": "MAX_UCIE DPM LEVEL",
+            "unit": "-",
+            "value": 1,
+            "limit_min": 0,
+            "limit_max": 1,
+            "has_limits": True,
+        }
+        self.assertEqual(
+            self.helpers_cls.format_ampp_field(field),
+            ("MAX_UCIE DPM LEVEL", "1 (0=lower, 1=higher)"),
+        )

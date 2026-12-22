@@ -816,7 +816,7 @@ Field | Content
 `external_rev_id` | amdgpu `external_rev`; family-scoped, so interpret it alongside `device_id` (`"N/A"` if not supported)
 `asic_serial` | asic serial
 `oam_id` | oam id
-`physical_acc_id` | physical accelerator ID (UALoE-backed; `"N/A"` if not supported)
+`physical_acc_id` | physical accelerator ID (UALoE-backed; falls back to `oam_id` when there is no UALink fabric, `"N/A"` if neither is available)
 `num_of_compute_units` | number of compute units on asic
 `target_graphics_version` | hardware graphics version
 `subsystem_id` |  subsystem id
@@ -1439,7 +1439,7 @@ Field | Description | Units
 `gfx_voltage` | voltage gfx | mV
 `soc_voltage` | voltage soc | mV
 `mem_voltage` | voltage mem | mV
-`power_limit` | power limit | W
+`power_limit` | power limit | uW
 `ubb_power` | UBB (baseboard) node power | W
 
 Exceptions that can be thrown by `amdsmi_get_power_info` function:
