@@ -33,6 +33,7 @@
  */
 
 #include "services/callstack/ring_table.hpp"
+#include "services/callstack/snapshot_ring.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -180,10 +181,10 @@ private:
     /** Per-attached-tid state (handler reads the ring*). */
     struct thread_state
     {
-        timer_t                                    timer{};
-        std::unique_ptr<ring_table::snapshot_ring> ring;
-        ring_table::ticket                         ticket;
-        std::uint64_t                              forwarded_lost = 0;
+        timer_t                        timer{};
+        std::unique_ptr<snapshot_ring> ring;
+        ring_table::ticket             ticket;
+        std::uint64_t                  forwarded_lost = 0;
     };
 
     std::uint32_t                           m_freq_hz;
@@ -198,13 +199,13 @@ private:
     /** A detached thread's ring, kept until no handler can still be writing to it. */
     struct retired_ring
     {
-        std::unique_ptr<ring_table::snapshot_ring> ring;
-        ring_table::ticket                         ticket;
+        std::unique_ptr<snapshot_ring> ring;
+        ring_table::ticket             ticket;
     };
 
     /** Make @p ticket invalid for the handler and park its ring for reclaiming. */
-    void retire_ring(ring_table::ticket                         ticket,
-                     std::unique_ptr<ring_table::snapshot_ring> ring) noexcept;
+    void retire_ring(ring_table::ticket             ticket,
+                     std::unique_ptr<snapshot_ring> ring) noexcept;
 
     /** Free every retired ring that no handler is inside any more. */
     void reclaim_retired() noexcept;

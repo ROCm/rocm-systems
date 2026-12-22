@@ -19,6 +19,7 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/ring_table.hpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/snapshot_ring.hpp
 )
 
 target_include_directories(

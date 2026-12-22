@@ -15,6 +15,7 @@
  */
 
 #include "common/defines.h"
+#include "services/callstack/snapshot_ring.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,16 +25,12 @@
 #include <cstdint>
 #include <optional>
 
-#include <cpu_snap/sampling/triggers/signal/snapshot.hpp>
-
 namespace rocprofsys::services::callstack
 {
 
 class ring_table
 {
 public:
-    using snapshot_ring = ::cpu_snap::sampling::triggers::signal::snapshot_ring;
-
     /** Number of slots, and so of threads sampled at the same time. rocprof-sys does not
      * trace more threads than this either. */
     static constexpr std::size_t k_slots = ROCPROFSYS_MAX_THREADS;

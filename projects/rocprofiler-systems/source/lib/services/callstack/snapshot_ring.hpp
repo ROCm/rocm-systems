@@ -1,9 +1,12 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
- * @file snapshot.hpp
+ * @file snapshot_ring.hpp
  * @brief Async-signal-safe per-thread snapshot record and SPSC ring used by
- *        the signal/timer capture backend.
+ *        signal_capture.
  *
  * One snapshot is produced inside the timer-delivered signal handler (single
  * producer, the sampled thread) and consumed off-handler by the sampler worker
@@ -11,58 +14,55 @@
  * unwind needs (saved GPRs + a bounded copy of the user stack + the stack base
  * address).
  *
- * The ring is a fixed-capacity, preallocated, lock-free single-producer /
- * single-consumer queue. ALL storage is allocated when the ring is constructed
- * (in attach_tid, off the signal path); the handler only fills a slot and
- * publishes it with a release store. No allocation, lock, or throw is reachable
- * from push().
+ * ALL storage is allocated when the ring is constructed (in attach_tid, off the
+ * signal path); the handler only fills a slot and publishes it with a release
+ * store.
  *
- * Header-only. C++20. x86_64.
+ * x86_64.
  */
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <memory>
 #include <vector>
 
-#include "cpu_snap/sampling/unwind/perf_regs.hpp"
+#include <cpu_snap/sampling/unwind/perf_regs.hpp>
 
-namespace cpu_snap::sampling::triggers::signal
+namespace rocprofsys::services::callstack
 {
 
 /**
  * @brief One sampled snapshot captured inside the signal handler.
  *
- * Fixed-size POD. The register array is packed in the same PERF_REG_X86_* slot
- * order every regs_and_stack unwinder consumes (see k_perf_dwarf_n_regs_x86_64),
- * so a snapshot can be fed straight into dwarf_unwinder::unwind or
- * dwarf_unwinder::unwind without repacking. The stack copy is a bounded
- * slab starting at the interrupted RSP.
+ * The register array is packed in the PERF_REG_X86_* slot order that dwarf_unwinder
+ * consumes (see k_perf_dwarf_n_regs_x86_64). The stack copy is a bounded slab
+ * starting at the interrupted RSP.
  *
  * @note The handler fills regs + stack_size bytes of stack + the scalar fields;
  *       indices [stack_size, capacity) of stack are unspecified.
  */
 struct snapshot
 {
-    /** Sample timestamp in nanoseconds of the configured sampler clock (matches the perf path). */
+    /** Sample timestamp in nanoseconds of the timeline clock. */
     std::uint64_t ts_ns = 0;
     /** Base address (interrupted RSP) of the captured stack slab in the thread VAS. */
     std::uint64_t stack_base_addr = 0;
     /** Number of valid bytes in @ref stack. */
     std::uint32_t stack_size = 0;
     /** Saved GPRs packed in PERF_REG_X86_* slot order (RIP at slot 8, RSP at slot 7). */
-    std::array<std::uint64_t, unwind::k_perf_dwarf_n_regs_x86_64> regs{};
+    std::array<std::uint64_t, ::cpu_snap::sampling::unwind::k_perf_dwarf_n_regs_x86_64>
+        regs{};
     /**
      * Bounded copy of the user stack starting at @ref stack_base_addr.
      *
      * Heap-allocated once at ring construction and reused per slot; capacity is
      * fixed at snapshot_ring construction (stack_snapshot_bytes).
      */
-    std::unique_ptr<std::uint8_t[]> stack;  // NOLINT(cppcoreguidelines-avoid-c-arrays)
+    std::unique_ptr<std::uint8_t[]> stack;
 };
 
 /**
@@ -71,11 +71,11 @@ struct snapshot
  * Bounded ring buffer with a power-of-two slot count. The producer (signal
  * handler) advances a head index; the consumer (worker) advances a tail index.
  * Both are std::atomic with acquire/release ordering, giving a wait-free,
- * allocation-free push() that is safe to call from a signal handler.
+ * allocation-free acquire() + commit() that are safe to call from a signal handler.
  *
- * Overflow policy: when the ring is full, push() drops the new snapshot and
- * increments an atomic lost counter (surfaced like perf PERF_RECORD_LOST). The
- * producer never blocks and never overwrites unconsumed data.
+ * Overflow policy: when the ring is full, acquire() drops the new snapshot and
+ * increments an atomic lost counter. The producer never blocks and never overwrites
+ * unconsumed data.
  *
  * @note Single producer, single consumer only. The producer is exactly one
  *       thread (the sampled thread, in-handler); the consumer is exactly one
@@ -93,13 +93,13 @@ public:
      */
     snapshot_ring(std::size_t capacity, std::uint32_t stack_capacity)
     : m_mask{ round_up_pow2(capacity) - 1 }
-    , m_stack_capacity{ stack_capacity }
     , m_slots(m_mask + 1)
     {
         for(auto& slot : m_slots)
         {
-            slot.stack = std::make_unique<std::uint8_t[]>(  // NOLINT(cppcoreguidelines-avoid-c-arrays)
-                stack_capacity);
+            // Not zeroed: the worker creates the ring, and clearing it would keep the
+            // worker from draining the others (0.3 ms for 256 x 8 KiB).
+            slot.stack = std::make_unique_for_overwrite<std::uint8_t[]>(stack_capacity);
         }
     }
 
@@ -107,13 +107,7 @@ public:
     snapshot_ring& operator=(const snapshot_ring&) = delete;
     snapshot_ring(snapshot_ring&&)                 = delete;
     snapshot_ring& operator=(snapshot_ring&&)      = delete;
-    ~snapshot_ring()                                      = default;
-
-    /** @brief Per-slot stack copy capacity in bytes. */
-    [[nodiscard]] std::uint32_t stack_capacity() const noexcept
-    {
-        return m_stack_capacity;
-    }
+    ~snapshot_ring()                               = default;
 
     /**
      * @brief Reserve the next writable slot, or nullptr if the ring is full.
@@ -209,12 +203,11 @@ private:
         return p < 2 ? std::size_t{ 2 } : p;
     }
 
-    std::atomic<std::size_t>     m_head{ 0 };
-    std::atomic<std::size_t>     m_tail{ 0 };
-    std::atomic<std::uint64_t>   m_lost{ 0 };
-    std::size_t                  m_mask           = 0;
-    std::uint32_t                m_stack_capacity = 0;
-    std::vector<snapshot> m_slots;
+    std::atomic<std::size_t>   m_head{ 0 };
+    std::atomic<std::size_t>   m_tail{ 0 };
+    std::atomic<std::uint64_t> m_lost{ 0 };
+    std::size_t                m_mask = 0;
+    std::vector<snapshot>      m_slots;
 };
 
-}  // namespace cpu_snap::sampling::triggers::signal
+}  // namespace rocprofsys::services::callstack
