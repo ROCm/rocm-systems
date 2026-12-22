@@ -566,6 +566,7 @@ TEST(GpuUnit, SysfsDrmRootLocalCpulistUsesOverride) {
   WriteIoLink(tree, kGpuNode, kLinkIndex, kCpuNode, amd::smi::IOLINK_TYPE_PCIEXPRESS, kPcieWeight);
   tree.WriteFile(card_dir + "numa_node", "0\n");
   tree.WriteFile(card_dir + "local_cpulist", "0-3,64\n");
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   FakeKfdTopology topology(tree);
 
   uint64_t cpu_set[kCpuSetSize] = {};

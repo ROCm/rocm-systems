@@ -118,6 +118,24 @@ TEST(ApiChecks, GroupsRejectNamesThatDoNotFit) {
   });
 }
 
+// A configuration above RDC_MAX_DIAG_CONFIG_SIZE is refused before RDC uses its handle, so in
+// both modes; a NULL handle is still reported first.
+TEST(ApiChecks, TestCaseRunRefusesAConfigAboveTheLimitBeforeUsingTheHandle) {
+  const std::string over(RDC_MAX_DIAG_CONFIG_SIZE + 1, 'x');
+  in_child([&] {
+    rdc_diag_test_result_t result = {};
+    EXPECT_EQ(rdc_test_case_run(kBadHandle, 1, RDC_DIAG_NODE_TOPOLOGY, over.data(), over.size(),
+                                &result, nullptr),
+              RDC_ST_BAD_PARAMETER);
+    EXPECT_EQ(rdc_test_case_run(kBadHandle, 1, RDC_DIAG_NODE_TOPOLOGY, nullptr, over.size(),
+                                &result, nullptr),
+              RDC_ST_BAD_PARAMETER);
+    EXPECT_EQ(rdc_test_case_run(nullptr, 1, RDC_DIAG_NODE_TOPOLOGY, over.data(), over.size(),
+                                &result, nullptr),
+              RDC_ST_INVALID_HANDLER);
+  });
+}
+
 // Values the cache returns carry RDC_ST_OK and all of their data, also into a
 // struct the caller did not clear.
 TEST(CacheValues, ValuesCarryTheirStatusAndData) {

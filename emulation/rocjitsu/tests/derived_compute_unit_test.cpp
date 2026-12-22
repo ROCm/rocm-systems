@@ -107,8 +107,9 @@ TEST_F(DerivedComputeUnitTest, ExecutesThroughTheModelClass) {
   std::unique_ptr<ClockedComputeUnit> cu = create_compute_unit<ClockedComputeUnit>(
       "clocked_cu", config_for(rocjitsu::IsaFamily::Rdna4), &memory, &l2, {}, 0u);
   memory.write32(kProgram, kMovS5);
-  for (uint32_t i = 1; i <= 4; ++i)
+  for (uint32_t i = 1; i <= 4; ++i) {
     memory.write32(kProgram + i * 4, kEndpgm);
+  }
   EXPECT_EQ(cu->schedule_work_calls(), 0u);
   Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, 256);
   ASSERT_NE(wave, nullptr);
@@ -455,8 +456,9 @@ TEST_F(ShaderEngineScratchTest, IdsStayBelowTheEnginesScratchWaves) {
 }
 
 TEST_F(ShaderEngineScratchTest, FixedCusCannotRestoreAnEngineId) {
-  for (auto &cu : cus)
+  for (auto &cu : cus) {
     cu->shared = false;
+  }
   EXPECT_FALSE(cus[0]->takes_shader_engine_scratch_ids());
   EXPECT_EQ(cus[0]->dispatch_wf_at(0, 0, kProgram, 104, 32, 0, std::nullopt, 1u), nullptr);
   // The slot stays idle and keeps its fixed ID for a restore without one.
@@ -660,8 +662,9 @@ TEST_F(ShaderEngineScratchTest, ClusterPeersCountAgainstTheEnginesIds) {
 }
 
 TEST_F(ShaderEngineScratchTest, FixedIdsConfineScratchWavesToTheirCus) {
-  for (auto &cu : cus)
+  for (auto &cu : cus) {
     cu->shared = false;
+  }
   constexpr uint32_t kLimit = 4;
   // CU 1's fixed IDs 4..7 all lie past the limit; CU 0 holds 0..3.
   EXPECT_FALSE(cus[1]->can_accept_workgroup(1, 0, kLimit));

@@ -35,12 +35,6 @@ external interface. Dedicated umbrella-header tests still include the umbrella.
 Short arithmetic names such as `a`, `b`, `c`, and `d` are appropriate when they
 match instruction operands or a nearby mathematical expression.
 
-## Control flow
-
-Always use braces around control-flow bodies, including single-statement
-`if`, `else`, `for`, `while`, and `do` bodies. The local `.clang-format`
-inherits Rocjitsu’s formatting and enables brace insertion.
-
 ## Comments
 
 Prefer short, precise comments over verbose descriptions. File comments explain
