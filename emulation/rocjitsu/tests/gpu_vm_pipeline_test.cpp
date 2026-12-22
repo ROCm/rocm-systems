@@ -2908,8 +2908,9 @@ TEST(GpuVmPipeline, EmptyVectorRequestsZeroFillWithoutIngress) {
       EXPECT_EQ(calls, 0);
       EXPECT_EQ(result, amdgpu::VmAccessOutcome::Complete);
       EXPECT_EQ(state.response_data.size(), state.wf_size * 16u);
-      for (size_t i = 0; i < state.response_data.size(); ++i)
+      for (size_t i = 0; i < state.response_data.size(); ++i) {
         EXPECT_EQ(state.response_data.data()[i], 0u);
+      }
     } else {
       EXPECT_EQ(calls, 1);
       EXPECT_EQ(result, amdgpu::VmAccessOutcome::Unavailable);
@@ -2950,6 +2951,11 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     TestMemoryInstruction instruction(std::move(sample));
     Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
     bool open = false;
+    pipeline.set_local_range_handler(
+        [](uint32_t, const amdgpu::GpuVmAccess &, amdgpu::MemoryIngressSpan) {
+          ADD_FAILURE() << "A single contiguous grant cannot describe the contributing taps";
+          return amdgpu::MemoryIngressAdmission{};
+        });
     std::vector<uint64_t> routed, admitted;
     context.external->data_route = [&](uint64_t address, size_t bytes, amdgpu::VmAccessKind kind) {
       EXPECT_EQ(bytes, sizeof(uint32_t));
@@ -2993,6 +2999,51 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     EXPECT_EQ(tap(1), 0u);
     EXPECT_EQ(tap(2), second_value);
   }
+}
+
+TEST(GpuVmPipeline, PairedBvhRequiresAdmissionForBothNodes) {
+  class Pipeline : public amdgpu::GlobalMemPipeline {
+  public:
+    using GlobalMemPipeline::GlobalMemPipeline;
+    using GlobalMemPipeline::initiate_access;
+  };
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize(/*legacy_cache_compatible=*/true));
+  Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+  auto load = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  load->is_load = true;
+  load->elem_size = 64;
+  load->num_elems = 4;
+  load->wf_size = context.wf->wf_size();
+  load->exec_mask = load->lane_mask = 1;
+  load->per_lane_addr[0] = 0x300;
+  load->bvh = std::make_unique<amdgpu::BvhIntersectionAccess>();
+  load->bvh->pair = std::make_unique<amdgpu::BvhPairAccess>();
+  auto &pair = *load->bvh->pair;
+  pair.inputs.fetch[0] = pair.inputs.fetch[1] = 1;
+  pair.second_address[0] = 0x900;
+  TestMemoryInstruction inst(std::move(load));
+  // The first node's local grant cannot cover the second node.
+  pipeline.set_local_range_handler(
+      [](uint32_t, const amdgpu::GpuVmAccess &,
+         amdgpu::MemoryIngressSpan span) -> std::optional<amdgpu::MemoryIngressAdmission> {
+        if (span.address + span.size <= 0x800) {
+          return amdgpu::MemoryIngressAdmission{};
+        }
+        return std::nullopt;
+      });
+  std::vector<uint64_t> admitted;
+  pipeline.set_ingress_handler(
+      [&](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan> spans) {
+        for (const auto &span : spans) {
+          EXPECT_EQ(span.size, 64u);
+          admitted.push_back(span.address);
+        }
+        return amdgpu::MemoryIngressAdmission{.outcome = amdgpu::VmAccessOutcome::Unavailable,
+                                              .permit = {}};
+      });
+  EXPECT_EQ(pipeline.initiate_access(inst, *context.wf), amdgpu::VmAccessOutcome::Unavailable);
+  EXPECT_EQ(admitted, (std::vector<uint64_t>{0x300, 0x900}));
 }
 
 TEST(GpuVmPipeline, LocalRangePermitReleasedAfterStoreOrBeforeExactIngress) {
@@ -4679,8 +4730,9 @@ int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) 
       continue;
     }
     const auto record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
-    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name))
+    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name)) {
       continue;
+    }
     const std::string value = record["value"].AsString().str();
     int64_t parsed = 0;
     const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
@@ -4779,15 +4831,17 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
       context.wf->pc = kCodeAddress;
       context.wf->set_exec(1);
       if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
-        if (store)
+        if (store) {
           context.external->unavailable_write_call = 1;
-        else
+        } else {
           context.external->unavailable_read_call = 2;
+        }
       } else if (outcome == amdgpu::VmAccessOutcome::Faulted) {
-        if (store)
+        if (store) {
           context.external->faulted_write_call = 1;
-        else
+        } else {
           context.external->faulted_read_call = 2;
+        }
       }
 
       EXPECT_EQ(context.cu->step(), outcome != amdgpu::VmAccessOutcome::Faulted);

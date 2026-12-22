@@ -14,6 +14,7 @@ Run with:  python3 -m unittest discover -s projects/amdsmi/tests/amdsmi_build
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import tempfile
 import textwrap
@@ -254,6 +255,224 @@ class SummarizeTests(unittest.TestCase):
             summary = results / "summary.md"
             self.assertEqual(rab.summarize_results(results, "TestOS", summary), 1)
             self.assertIn("unit test (exit 1)", summary.read_text())
+
+    def test_a_huge_log_gives_a_short_summary_that_keeps_the_failures(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            noise = "".join(f"[       OK ] Suite.Test{i} (1 ms)\n" for i in range(200000))
+            failed = "[  FAILED  ] Suite.Broken (5 ms)\n"
+            (results / "amdsmi_tests.log").write_text(
+                noise + failed + "[  FAILED  ] 1 test\nExit code: 1\n"
+            )
+            (results / "build_result.txt").write_text(
+                "BUILD FAILED: make exited 2\n" + "x" * 3_000_000 + "\nlast error\n"
+            )
+            summary = results / "summary.md"
+            n = rab.summarize_results(results, "TestOS", summary)
+            text = summary.read_text()
+            self.assertEqual(n, 2)
+            self.assertLess(len(text), 100_000)
+            self.assertIn("Suite.Broken", text)
+            self.assertIn("last error", text)
+            self.assertIn("BUILD FAILED: make exited 2", text)
+            self.assertIn("lines not shown", text)
+
+    def test_excerpt_of_a_short_log_is_the_whole_log(self):
+        self.assertEqual(rab._excerpt("a\nb\nc"), "```\na\nb\nc\n```")
+
+    def test_gtest_assertion_above_a_failed_line_is_kept(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            noise = "".join(f"[       OK ] Suite.Test{i} (1 ms)\n" for i in range(500))
+            failure = (
+                "src/foo_test.cc:123: Failure\n"
+                "Expected equality of these values:\n"
+                "  GetValue()\n"
+                "    Which is: 1\n"
+                "  2\n"
+                "[  FAILED  ] Suite.Broken (3 ms)\n"
+            )
+            (results / "amdsmi_tests.log").write_text(noise + failure + noise + "Exit code: 1\n")
+            summary = results / "summary.md"
+            rab.summarize_results(results, "TestOS", summary)
+            text = summary.read_text()
+            self.assertIn("src/foo_test.cc:123: Failure", text)
+            self.assertIn("Which is: 1", text)
+            self.assertIn("[  FAILED  ] Suite.Broken", text)
+            self.assertNotIn("Suite.Test3 ", text)
+
+    def test_unittest_traceback_under_a_fail_line_is_kept(self):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            sep = "=" * 70 + "\n"
+            dash = "-" * 70 + "\n"
+            first = (
+                sep
+                + "FAIL: test_a (mod.Case.test_a)\n"
+                + dash
+                + "Traceback (most recent call last):\n"
+                + '  File "tests/test_mod.py", line 9, in test_a\n'
+                + "    self.assertEqual(1, 2)\n"
+                + "AssertionError: 1 != 2\n\n"
+            )
+            # A deep traceback pushes the first failure out of the last 40 lines.
+            deep = "".join(
+                f'  File "lib/deep.py", line {n}, in f{n}\n    f{n + 1}()\n' for n in range(30)
+            )
+            second = (
+                sep
+                + "ERROR: test_b (mod.Case.test_b)\n"
+                + dash
+                + "Traceback (most recent call last):\n"
+                + deep
+                + "RecursionError: maximum depth\n\n"
+            )
+            progress = "".join(f"test_{i} ... ok\n" for i in range(300))
+            (results / "integration_test_output.txt").write_text(
+                progress
+                + first
+                + second
+                + "Ran 300 tests\n\nFAILED (failures=1, errors=1)\nExit code: 1\n"
+            )
+            summary = results / "summary.md"
+            rab.summarize_results(results, "TestOS", summary)
+            text = summary.read_text()
+            self.assertIn('File "tests/test_mod.py", line 9, in test_a', text)
+            self.assertIn("AssertionError: 1 != 2", text)
+            self.assertIn("RecursionError: maximum depth", text)
+            self.assertNotIn("test_3 ... ok", text)
+
+    def test_context_stays_within_the_size_budget(self):
+        block = "".join(f"detail line {k} " + "x" * 300 + "\n" for k in range(6))
+        log = "".join(block + f"[  FAILED  ] Suite.Test{i}\n" for i in range(100))
+        excerpt = rab._excerpt(log, re.compile(r"\[  FAILED  \]"), before=6)
+        self.assertLess(len(excerpt), rab.SUMMARY_MAX_CHARS + 2_000)
+        self.assertIn("[  FAILED  ] Suite.Test0", excerpt)
+        self.assertIn("detail line 5", excerpt)
+
+    def test_a_spent_budget_trims_the_far_context_of_every_failure(self):
+        log = "".join(
+            "".join(f"detail {i}.{k} " + "x" * 300 + "\n" for k in range(6))
+            + f"[  FAILED  ] Suite.Test{i}\n"
+            for i in range(100)
+        )
+        excerpt = rab._excerpt(log, re.compile(r"\[  FAILED  \]"), before=6)
+        # The line next to the failure is kept for the first failures, the farthest is not.
+        self.assertIn("detail 0.5 ", excerpt)
+        self.assertIn("detail 10.5 ", excerpt)
+        self.assertNotIn("detail 0.0 ", excerpt)
+
+    def test_the_number_of_failing_lines_shown_is_capped(self):
+        log = "".join(f"[  FAILED  ] Suite.Test{i}\n" for i in range(500))
+        excerpt = rab._excerpt(log, re.compile(r"\[  FAILED  \]"))
+        self.assertLessEqual(
+            excerpt.count("[  FAILED  ]"), rab.SUMMARY_MAX_MATCHES + rab.SUMMARY_TAIL_LINES
+        )
+        self.assertIn("lines not shown", excerpt)
+
+    def test_a_pattern_with_no_context_shows_only_the_matching_line(self):
+        log = "".join(f"noise {i}\n" for i in range(100)) + "FAIL: x\n"
+        log += "".join(f"after {i}\n" for i in range(100))
+        excerpt = rab._excerpt(log, re.compile("FAIL:"), before=0, after=0)
+        self.assertIn("FAIL: x", excerpt)
+        self.assertNotIn("noise 99", excerpt)
+        self.assertNotIn("after 0\n", excerpt)
+
+    def _summary_text(self, name, content):
+        with tempfile.TemporaryDirectory() as td:
+            results = Path(td)
+            (results / name).write_text(content)
+            summary = results / "summary.md"
+            rab.summarize_results(results, "TestOS", summary)
+            return summary.read_text()
+
+    def test_nic_failing_check_early_in_a_long_suite_is_kept(self):
+        checks = "".join(f"  PASS: check {i}\n" for i in range(177))
+        checks = checks.replace("  PASS: check 50\n", "  FAIL: check 50 - bad value\n")
+        text = self._summary_text(
+            "test_nic_stats_suite.log", checks + "\n177 tests run, 1 failed\nExit code: 1\n"
+        )
+        self.assertIn("FAIL: check 50 - bad value", text)
+        self.assertNotIn("PASS: check 60", text)
+
+    def test_nic_crash_without_a_failing_check_shows_the_tail(self):
+        text = self._summary_text(
+            "test_nic_stats_suite.log", "  PASS: check 1\nsegmentation fault\nExit code: 139\n"
+        )
+        self.assertIn("segmentation fault", text)
+
+    def test_stage_failure_keeps_its_headline_and_last_error(self):
+        steps = "".join(f"step {i}\n" for i in range(100))
+        text = self._summary_text(
+            "build_result.txt", "BUILD FAILED: make exited 2\n" + steps + "last error\n"
+        )
+        self.assertIn("BUILD FAILED: make exited 2", text)
+        self.assertIn("last error", text)
+        self.assertNotIn("step 50\n", text)
+
+    def test_example_crash_keeps_three_lines_each_side(self):
+        pre = "".join(f"pre {i}\n" for i in range(100))
+        post = "".join(f"post {i}\n" for i in range(100))
+        text = self._summary_text("amd_smi_drm_ex.log", pre + "SIGSEGV\n" + post)
+        self.assertIn("pre 97\n", text)
+        self.assertNotIn("pre 96\n", text)
+        self.assertIn("post 2\n", text)
+        self.assertNotIn("post 3\n", text)
+
+    def test_python_failure_keeps_twelve_lines_after_and_none_before(self):
+        pre = "".join(f"pre {i}\n" for i in range(100))
+        post = "".join(f"post {i}\n" for i in range(100))
+        text = self._summary_text("unit_test_output.txt", pre + "FAIL: test_a\n" + post)
+        self.assertIn("post 11\n", text)
+        self.assertNotIn("post 12\n", text)
+        self.assertNotIn("pre 99\n", text)
+
+    def test_a_line_that_does_not_fit_ends_the_context(self):
+        log = "noise\n" * 10 + "MATCH\n" + "B" * 60 + "\nc\n" + "noise\n" * 50
+        with mock.patch.object(rab, "SUMMARY_TAIL_LINES", 1), mock.patch.object(
+            rab, "SUMMARY_MAX_CHARS", 50
+        ):
+            excerpt = rab._excerpt(log, re.compile("MATCH"), after=3)
+        self.assertIn("MATCH", excerpt)
+        self.assertNotIn("\nc\n", excerpt)
+
+    def test_a_line_that_does_not_fit_stops_all_further_context(self):
+        log = (
+            "n0\nn1\n"
+            + "L" * 60
+            + "\nMATCH1\nafter-1-m1\nafter-2-m1\n"
+            + "filler\n" * 5
+            + "before-2-m2\nbefore-1-m2\nMATCH2\nafter-1-m2\nafter-2-m2\n"
+            + "filler\n" * 50
+            + "end\n"
+        )
+        with mock.patch.object(rab, "SUMMARY_TAIL_LINES", 1), mock.patch.object(
+            rab, "SUMMARY_MAX_CHARS", 50
+        ):
+            excerpt = rab._excerpt(log, re.compile("MATCH"), before=2, after=2)
+        self.assertIn("MATCH1", excerpt)
+        self.assertIn("MATCH2", excerpt)
+        for line in ("n1", "after-1-m1", "after-2-m1", "before-1-m2", "before-2-m2", "after-1-m2"):
+            self.assertNotIn(line, excerpt)
+
+    def test_gtest_failure_keeps_exactly_six_lines_above_it(self):
+        pre = "".join(f"pre {i}\n" for i in range(10))
+        post = "".join(f"post {i}\n" for i in range(100))
+        log = pre + "[  FAILED  ] Suite.A\n" + post + "Exit code: 1\n"
+        text = self._summary_text("amdsmi_tests.log", log)
+        self.assertIn("pre 4\n", text)
+        self.assertNotIn("pre 3\n", text)
+        self.assertNotIn("post 0\n", text)
+
+    def test_nic_failing_check_keeps_its_detail_lines(self):
+        checks = "".join(f"  PASS: check {i}\n" for i in range(177))
+        failing = "  FAIL: check 50\n" + "".join(f"    detail {c}\n" for c in "abcd")
+        checks = checks.replace("  PASS: check 50\n", failing)
+        text = self._summary_text(
+            "test_nic_log_suite.log", checks + "\n177 tests run, 1 failed\nExit code: 1\n"
+        )
+        self.assertIn("detail c", text)
+        self.assertNotIn("detail d", text)
 
 
 class BuildWheelTests(unittest.TestCase):

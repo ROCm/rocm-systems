@@ -224,17 +224,21 @@ inline void execute_routed_float_compare(Wavefront &wave, FloatCompare32Function
                                          uint8_t bytes_a, uint8_t bytes_b, Commit commit) {
   uint64_t flags = wave.cu().arithmetic_flags();
   const uint32_t denorm = Bits == 32 ? wave.fp_denorm_mode_f32() : wave.fp_denorm_mode_f16_f64();
-  if (!(denorm & 1))
+  if (!(denorm & 1)) {
     flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  if (wave.ieee_mode())
+  }
+  if (wave.ieee_mode()) {
     flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
-  if (pre_gfx12 && !wave.dx10_clamp())
+  }
+  if (pre_gfx12 && !wave.dx10_clamp()) {
     flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+  }
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, source_a, read_a, bytes_a);
   VectorInput32 b(registers, wave, source_b, read_b, bytes_b);
-  if (wave.instruction_execution_failed())
+  if (wave.instruction_execution_failed()) {
     return;
+  }
   const uint64_t exec = wave.exec();
   uint32_t causes = 0;
   uint64_t result = 0;
@@ -244,8 +248,9 @@ inline void execute_routed_float_compare(Wavefront &wave, FloatCompare32Function
   } else {
     uint32_t result32;
     status = wave32(flags, uint32_t(exec), modifiers, &result32, a.data, b.data, &causes);
-    if (status == RJ_INTERNAL_ARITH_SUCCESS)
+    if (status == RJ_INTERNAL_ARITH_SUCCESS) {
       result = result32;
+    }
   }
   if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
@@ -276,8 +281,9 @@ inline void execute_dpp_float_compare(const Inst &inst, Wavefront &wave,
   } else {
     mode |= uint64_t(inst.dpp_modifiers_.absolute & 3u) * RJ_INTERNAL_ARITH_ALU_ABS_A |
             uint64_t(inst.dpp_modifiers_.negate & 3u) * RJ_INTERNAL_ARITH_ALU_NEG_A;
-    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B))
+    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B)) {
       b_lanes = wave.exec();
+    }
   }
   const uint8_t bytes_a = Bits == 32 ? 15 : (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 12 : 3;
   const uint8_t bytes_b = Bits == 32 ? 15 : (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B) ? 12 : 3;

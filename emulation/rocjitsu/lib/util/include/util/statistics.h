@@ -195,10 +195,11 @@ inline void Metric::write_summary_samples(std::ostream &output, std::string_view
                                                         {".variance", snapshot.variance}};
   for (const auto &[suffix, value] : values) {
     output << sample_prefix("sample", scope_id, suffix);
-    if (snapshot.invalid || snapshot.count == 0)
+    if (snapshot.invalid || snapshot.count == 0) {
       output << ",\"value\":null,\"availability\":\"unavailable\"}\n";
-    else
+    } else {
       output << std::format(",\"value\":{:.17g}}}\n", value);
+    }
   }
 }
 
@@ -259,15 +260,18 @@ inline Scope::Scope(std::string id, std::string name, ConfigHandle config, Metad
 namespace detail {
 
 inline bool metric_selected(const Config &config, std::string_view name) {
-  if (!config.enabled)
+  if (!config.enabled) {
     return false;
-  if (config.include.empty())
+  }
+  if (config.include.empty()) {
     return true;
+  }
   for (const std::string &pattern : config.include) {
     if (pattern == name ||
         (pattern.ends_with('*') &&
-         name.starts_with(std::string_view(pattern).substr(0, pattern.size() - 1))))
+         name.starts_with(std::string_view(pattern).substr(0, pattern.size() - 1)))) {
       return true;
+    }
   }
   return false;
 }
@@ -287,9 +291,11 @@ inline const Metric &Scope::descriptor(const MetricHandle &metric) {
 }
 
 inline const Scope::MetricHandle *Scope::find(std::string_view name) const {
-  for (const MetricHandle &metric : metrics_)
-    if (descriptor(metric).name() == name)
+  for (const MetricHandle &metric : metrics_) {
+    if (descriptor(metric).name() == name) {
       return &metric;
+    }
+  }
   return nullptr;
 }
 
@@ -318,10 +324,12 @@ inline void Scope::reject_registration(std::string_view name) {
 
 inline CounterHandle Scope::counter(std::string name, std::string unit, std::string description,
                                     std::string domain) {
-  if (!selected(name))
+  if (!selected(name)) {
     return {};
-  if (domain.empty())
+  }
+  if (domain.empty()) {
     domain = config_->value.default_domain;
+  }
   std::lock_guard lock(mutex_);
   if (const MetricHandle *existing = find(name)) {
     const auto *typed = std::get_if<CounterHandle>(existing);
@@ -331,8 +339,9 @@ inline CounterHandle Scope::counter(std::string name, std::string unit, std::str
     }
     return *typed;
   }
-  if (!can_register(name, false))
+  if (!can_register(name, false)) {
     return {};
+  }
   auto result = CounterHandle::make(std::move(name), std::move(unit), std::move(description),
                                     std::move(domain));
   metrics_.push_back(result);
@@ -341,10 +350,12 @@ inline CounterHandle Scope::counter(std::string name, std::string unit, std::str
 
 inline SampledValueHandle Scope::sampled_value(std::string name, std::string unit,
                                                std::string description, std::string domain) {
-  if (!selected(name))
+  if (!selected(name)) {
     return {};
-  if (domain.empty())
+  }
+  if (domain.empty()) {
     domain = config_->value.default_domain;
+  }
   std::lock_guard lock(mutex_);
   if (const MetricHandle *existing = find(name)) {
     const auto *typed = std::get_if<SampledValueHandle>(existing);
@@ -354,8 +365,9 @@ inline SampledValueHandle Scope::sampled_value(std::string name, std::string uni
     }
     return *typed;
   }
-  if (!can_register(name, false))
+  if (!can_register(name, false)) {
     return {};
+  }
   auto result = SampledValueHandle::make(std::move(name), std::move(unit), std::move(description),
                                          std::move(domain));
   metrics_.push_back(result);
@@ -364,10 +376,12 @@ inline SampledValueHandle Scope::sampled_value(std::string name, std::string uni
 
 inline HistogramHandle Scope::histogram(std::string name, std::string unit, std::string description,
                                         std::span<const double> bounds, std::string domain) {
-  if (!selected(name))
+  if (!selected(name)) {
     return {};
-  if (domain.empty())
+  }
+  if (domain.empty()) {
     domain = config_->value.default_domain;
+  }
   std::lock_guard lock(mutex_);
   if (const MetricHandle *existing = find(name)) {
     const auto *histogram = std::get_if<HistogramHandle>(existing);
@@ -378,8 +392,9 @@ inline HistogramHandle Scope::histogram(std::string name, std::string unit, std:
     }
     return *histogram;
   }
-  if (!can_register(name, true))
+  if (!can_register(name, true)) {
     return {};
+  }
   util::StringDiagnostic diagnostic;
   util::FailureOr<Histogram> histogram = Histogram::create(bounds, diagnostic.emitter());
   if (histogram.failed()) {
@@ -397,19 +412,22 @@ inline void Scope::write_descriptors(std::ostream &output) const {
   std::lock_guard lock(mutex_);
   output << std::format("{{\"record\":\"scope\",\"scope_id\":{},\"name\":{}", json_string(id_),
                         json_string(name_));
-  if (metadata_)
+  if (metadata_) {
     metadata_(output);
+  }
   output << ",\"attributes\":{";
   bool first = true;
   for (const auto &[key, value] : attributes_) {
-    if (!first)
+    if (!first) {
       output << ',';
+    }
     first = false;
     output << json_string(key) << ':' << json_string(value);
   }
   output << "}}\n";
-  for (const MetricHandle &metric : metrics_)
+  for (const MetricHandle &metric : metrics_) {
     std::visit([&](const auto &handle) { handle->value.write_descriptor(output, id_); }, metric);
+  }
 }
 
 inline void Scope::set_attribute(std::string key, std::string value) {
@@ -419,10 +437,12 @@ inline void Scope::set_attribute(std::string key, std::string value) {
 
 inline SampleSummaryHandle Scope::sample_summary(std::string name, std::string unit,
                                                  std::string description, std::string domain) {
-  if (!selected(name))
+  if (!selected(name)) {
     return {};
-  if (domain.empty())
+  }
+  if (domain.empty()) {
     domain = config_->value.default_domain;
+  }
   std::lock_guard lock(mutex_);
   if (const MetricHandle *existing = find(name)) {
     const auto *typed = std::get_if<SampleSummaryHandle>(existing);
@@ -432,8 +452,9 @@ inline SampleSummaryHandle Scope::sample_summary(std::string name, std::string u
     }
     return *typed;
   }
-  if (!can_register(name, true))
+  if (!can_register(name, true)) {
     return {};
+  }
   auto result = SampleSummaryHandle::make(std::move(name), std::move(unit), std::move(description),
                                           std::move(domain));
   metrics_.push_back(result);
@@ -442,8 +463,9 @@ inline SampleSummaryHandle Scope::sample_summary(std::string name, std::string u
 
 inline void Scope::write_samples(std::ostream &output) const {
   std::lock_guard lock(mutex_);
-  for (const MetricHandle &metric : metrics_)
+  for (const MetricHandle &metric : metrics_) {
     std::visit([&](const auto &handle) { handle->value.write_sample(output, id_); }, metric);
+  }
 }
 
 inline Session::Session(ConstructionKey, const Config &config)
@@ -451,20 +473,24 @@ inline Session::Session(ConstructionKey, const Config &config)
 
 inline util::FailureOr<SessionHandle> Session::create(const Config &config,
                                                       util::DiagnosticEmitter emit_error) {
-  if (!config.enabled)
+  if (!config.enabled) {
     return SessionHandle{};
-  if (config.format != "jsonl" || config.directory.empty() || config.schema.empty())
+  }
+  if (config.format != "jsonl" || config.directory.empty() || config.schema.empty()) {
     return emit_error.emit()
            << "statistics requires jsonl output and a nonempty directory and schema";
+  }
   for (const std::string &pattern : config.include) {
     const size_t wildcard = pattern.find('*');
-    if (pattern.empty() || (wildcard != std::string::npos && wildcard != pattern.size() - 1))
+    if (pattern.empty() || (wildcard != std::string::npos && wildcard != pattern.size() - 1)) {
       return emit_error.emit() << "statistics.include accepts metric names or trailing-* prefixes";
+    }
   }
   std::error_code error;
   std::filesystem::create_directories(config.directory, error);
-  if (error)
+  if (error) {
     return emit_error.emit() << "cannot create statistics directory: " << error.message();
+  }
   auto session = SessionHandle::make(ConstructionKey{}, config);
   static std::atomic<uint64_t> sequence{0};
   const auto timestamp = std::chrono::system_clock::now().time_since_epoch().count();
@@ -473,25 +499,30 @@ inline util::FailureOr<SessionHandle> Session::create(const Config &config,
     session->value.output_path_ =
         (std::filesystem::path(config.directory) / (session->value.run_id_ + ".jsonl")).string();
     session->value.output_ = std::fopen(session->value.output_path_.c_str(), "wx");
-    if (session->value.output_)
+    if (session->value.output_) {
       return session;
-    if (errno != EEXIST)
+    }
+    if (errno != EEXIST) {
       break;
+    }
   }
   return emit_error.emit() << "cannot open statistics output: " << std::strerror(errno);
 }
 
 inline Session::~Session() {
-  if (output_)
+  if (output_) {
     std::fclose(output_);
+  }
 }
 
 inline ScopeHandle Session::scope(std::string key, std::string name, MetadataWriter metadata) {
   std::lock_guard lock(mutex_);
-  if (finished_)
+  if (finished_) {
     return {};
-  if (const auto existing = scopes_.find(key); existing != scopes_.end())
+  }
+  if (const auto existing = scopes_.find(key); existing != scopes_.end()) {
     return existing->second;
+  }
   auto result = ScopeHandle::make(std::to_string(scopes_.size()), std::move(name), config_,
                                   std::move(metadata));
   scopes_.emplace(std::move(key), result);
@@ -500,8 +531,9 @@ inline ScopeHandle Session::scope(std::string key, std::string name, MetadataWri
 
 inline ScopeHandle Session::find_scope(std::string_view key) {
   std::lock_guard lock(mutex_);
-  if (finished_)
+  if (finished_) {
     return {};
+  }
   const auto scope = scopes_.find(key);
   return scope == scopes_.end() ? nullptr : scope->second;
 }
@@ -509,38 +541,46 @@ inline ScopeHandle Session::find_scope(std::string_view key) {
 inline void Session::finish(bool complete, MetadataWriter run_metadata,
                             MetadataWriter footer_metadata) {
   std::lock_guard lock(mutex_);
-  if (finished_)
+  if (finished_) {
     return;
+  }
   finished_ = true;
-  for (const auto &[key, scope] : scopes_)
-    if (scope->value.registration_failed())
+  for (const auto &[key, scope] : scopes_) {
+    if (scope->value.registration_failed()) {
       complete = false;
+    }
+  }
   const double elapsed =
       std::chrono::duration<double>(std::chrono::steady_clock::now() - begin_).count();
   std::ostringstream output;
   output << std::format("{{\"schema\":{},\"record\":\"run\",\"run_id\":{},"
                         "\"host_seconds\":{:.17g}",
                         json_string(config_->value.schema), json_string(run_id_), elapsed);
-  if (run_metadata)
+  if (run_metadata) {
     run_metadata(output);
+  }
   output << "}\n";
-  for (const auto &[key, scope] : scopes_)
+  for (const auto &[key, scope] : scopes_) {
     scope->value.write_descriptors(output);
+  }
   output << std::format(
       "{{\"record\":\"snapshot_begin\",\"snapshot_id\":\"1\",\"epoch\":\"0\",\"complete\":{}}}\n",
       complete);
-  for (const auto &[key, scope] : scopes_)
+  for (const auto &[key, scope] : scopes_) {
     scope->value.write_samples(output);
+  }
   output << "{\"record\":\"snapshot_end\",\"snapshot_id\":\"1\",\"epoch\":\"0\"}\n";
   output << std::format("{{\"record\":\"session_end\",\"complete\":{}", complete);
-  if (footer_metadata)
+  if (footer_metadata) {
     footer_metadata(output);
+  }
   output << "}\n";
   const std::string contents = std::move(output).str();
   if (std::fwrite(contents.data(), 1, contents.size(), output_) != contents.size() ||
-      std::fflush(output_) != 0)
+      std::fflush(output_) != 0) {
     util::Logger::warn("cannot write statistics output '", output_path_,
                        "': ", std::strerror(errno));
+  }
 }
 
 } // namespace stats

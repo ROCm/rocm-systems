@@ -122,8 +122,9 @@ TEST_P(FaultAtomicWrongAddress, DeltaPreservesAtomicAccessAlignment) {
       {.opcode = rdna4::kFlatAtomicPkAddF16Vflat, .alignment = 4},
       {.opcode = rdna4::kFlatAtomicAddU64Vflat, .alignment = 8},
       {.opcode = rdna4::kFlatAtomicCmpswapB64Vflat, .alignment = 8}};
-  if (fixture.arch == IsaFamily::Cdna5)
+  if (fixture.arch == IsaFamily::Cdna5) {
     cases.push_back({.opcode = cdna5::kFlatAtomicAddF64Vflat, .alignment = 8});
+  }
   for (const AlignmentCase &sample : cases) {
     SCOPED_TRACE(sample.opcode);
     for (bool global : {false, true}) {

@@ -387,7 +387,14 @@ public:
         }
     }
 
-    void BuildThreadTraceEventFinish(CmdBuffer* cmdBuf) override {}
+    void BuildThreadTraceEventFinish(CmdBuffer* cmdBuf) override
+    {
+        const uint32_t packet[] = {
+            MakePacket3Header(PACKET3_EVENT_WRITE, 2 * sizeof(uint32_t)),
+            PACKET3_EVENT_WRITE__EVENT_TYPE(THREAD_TRACE_FINISH) |
+                PACKET3_EVENT_WRITE__EVENT_INDEX(PACKET3_EVENT_WRITE__EVENT_INDEX__OTHER)};
+        APPEND_COMMAND_WRAPPER(cmdBuf, packet);
+    }
 
     void BuildIndirectBufferCmd(CmdBuffer*  cmdbuf,
                                 const void* cmd_addr,

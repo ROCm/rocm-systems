@@ -956,8 +956,9 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
   });
 
   if (launch == Launch::Immediate) {
-    if (wave_reservation_handler_)
+    if (wave_reservation_handler_) {
       wave_reservation_handler_(*wf);
+    }
     schedule_work();
   }
   return wf;
@@ -965,9 +966,10 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
 
 util::Result ComputeUnitCore::bind_issue_driver(std::function<void()> wake,
                                                 util::DiagnosticEmitter emit_error) {
-  if (!wake || driver_ != Driver::Local || engine() || has_active_wfs() || wfs_.size() > 64)
+  if (!wake || driver_ != Driver::Local || engine() || has_active_wfs() || wfs_.size() > 64) {
     return emit_error.emit() << name() << ": issue driver requires an idle detached CU, "
                              << "at most 64 slots and a wakeup";
+  }
   driver_ = Driver::External;
   on_pool_ready_ = std::move(wake);
   return util::Result::success();
@@ -989,10 +991,12 @@ void ComputeUnitCore::commit_workgroup(const PlacedWorkgroup &group, Launch laun
     const bool held = holds_placed_waves();
     for (Wavefront *wave : group.waves) {
       assert(&wave->raw_cu() == this && wave->state() == WfState::PRE_LAUNCH);
-      if (!held)
+      if (!held) {
         wave->set_state(WfState::RUNNING);
-      if (wave_reservation_handler_)
+      }
+      if (wave_reservation_handler_) {
         wave_reservation_handler_(*wave);
+      }
     }
   }
   workgroup_placed(group);
@@ -1102,11 +1106,13 @@ void ComputeUnitCore::flush_execution_notifications() {
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
     if (queue_fault_sink_) {
-      for (const auto &failure : execution_failures)
+      for (const auto &failure : execution_failures) {
         queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
-      for (const auto &failure : failures)
+      }
+      for (const auto &failure : failures) {
         queue_fault_sink_->dispatch_failure(failure.queue_id, failure.process_id,
                                             failure.dispatch_id, failure.vm_outcome);
+      }
     }
     for (const auto &exception : exceptions) {
       const bool delivered =
@@ -1141,18 +1147,21 @@ void ComputeUnitCore::flush_execution_notifications() {
         }
       }
     }
-    for (const auto &workgroup : withdrawn)
+    for (const auto &workgroup : withdrawn) {
       workgroup_withdrawn(workgroup.workgroup.dispatch_id, workgroup.workgroup.workgroup_id);
+    }
     std::vector<RetiredWorkgroup> ready;
     ready.reserve(completions.size());
     for (const auto &completion : completions) {
       workgroup_completed(completion.workgroup.dispatch_id, completion.workgroup.workgroup_id);
       ready.push_back(completion.workgroup);
     }
-    if (!ready.empty() && retire_)
+    if (!ready.empty() && retire_) {
       retire_(ready);
-    if (capacity_changed && capacity_event_ && engine())
+    }
+    if (capacity_changed && capacity_event_ && engine()) {
       engine()->schedule_event_now(capacity_event_);
+    }
   }
 }
 
@@ -1721,12 +1730,15 @@ void ComputeUnitCore::finish_barrier_round(BarrierCounter &barrier, uint32_t dis
 }
 
 void ComputeUnitCore::notify_barrier_released(std::span<Wavefront *> woken) {
-  if (woken.empty())
+  if (woken.empty()) {
     return;
-  if (externally_driven())
+  }
+  if (externally_driven()) {
     barrier_resolved(woken);
-  if (on_barrier_resolved_)
+  }
+  if (on_barrier_resolved_) {
     on_barrier_resolved_(woken);
+  }
 }
 
 uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id) const {
@@ -2006,8 +2018,9 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
                                            uint32_t scratch_wave_limit_per_se,
                                            uint32_t vgprs_per_wf,
                                            uint32_t engine_pending_wfs) const {
-  if (vgprs_per_wf > vgpr_allocation_block_size())
+  if (vgprs_per_wf > vgpr_allocation_block_size()) {
     return false;
+  }
   // Reject exhausted register allocations before scanning the wave slots.
   // Check SGPR register blocks.
   uint32_t free_sgpr = sgpr_file_.free_block_count();
@@ -2137,8 +2150,9 @@ void ComputeUnitCore::qualify_gfx11_memory(Instruction &inst, const Wavefront &w
       const uint32_t size = wf.m0() & 0xffff;
       const uint32_t bytes = d.elem_size * d.num_elems;
       auto address = [&](uint64_t captured) -> uint64_t {
-        // DS address preparation includes LDS_BASE and append/consume includes M0.
-        const uint64_t offset = captured - wf.lds_base() - (broadcast ? wf.m0() : 0);
+        // GFX11 DS addresses include LDS_BASE. For GDS, M0 supplies the
+        // window base and size, including for APPEND and CONSUME.
+        const uint64_t offset = captured - wf.lds_base();
         const uint64_t absolute = base + offset;
         if (d.atomic_op != AtomicOp::NONE && (absolute % d.elem_size) != 0) {
           d.ds_memviol = true;
@@ -2296,10 +2310,8 @@ uint8_t ComputeUnitCore::resolve_memory_route(
   uint64_t flat_dds_lane_mask = 0;
   std::array<uint64_t, 64> pre_routing_address_storage;
   std::span<const uint64_t> pre_routing_addresses;
-  const uint64_t shared_base =
-      wf.use_wave_apertures() ? wf.shared_aperture_base() : shared_aperture_base_;
-  const uint64_t shared_limit =
-      wf.use_wave_apertures() ? wf.shared_aperture_limit() : shared_aperture_limit_;
+  const uint64_t shared_base = shared_aperture_base(wf);
+  const uint64_t shared_limit = shared_aperture_limit(wf);
   if (inst.data()->tag() == GLOBAL_MEM &&
       inst.amdgpu_memory_addressing() == MemoryAddressing::Flat && shared_base != 0) {
     auto &d = *inst.data_as<VectorMemState>();
@@ -2310,7 +2322,7 @@ uint8_t ComputeUnitCore::resolve_memory_route(
     const uint64_t scratch_lanes = d.scratch_swizzle ? d.scratch_lane_mask : 0;
     for (uint32_t lane = 0; lane < wf_size; ++lane) {
       const uint64_t lane_bit = uint64_t{1} << lane;
-      if ((d.lane_mask & ~scratch_lanes & lane_bit) != 0) {
+      if ((d.lane_mask & ~(scratch_lanes | d.flat_global_lane_mask) & lane_bit) != 0) {
         const uint64_t address = d.per_lane_addr[lane];
         const uint64_t aperture_pointer =
             address - (flat_selects_segment_before_offset(arch()) ? d.flat_aperture_offset : 0);
@@ -2414,9 +2426,10 @@ uint8_t ComputeUnitCore::resolve_memory_route(
       };
       if (flat_issues_both_counter_domains(arch(), wf.exec())) {
         d.routed_issue_info = *issue;
-        if (record)
+        if (record) {
           record->routed_responses =
               MemoryPipeline::WaitCounterTokens::from_issue(response_domains());
+        }
       } else {
         d.routed_issue_info = response_domains();
       }
@@ -2485,14 +2498,16 @@ ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Instruction> &inst, 
     route_tag = resolve_memory_route(*inst, wf, deferred_gds_sources, subscriptions,
                                      Record ? record : nullptr);
   }
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
+  }
 
   const auto issue = [&](auto &pipeline) {
-    if constexpr (Record)
+    if constexpr (Record) {
       return pipeline.issue_routed(inst, wf, observe_routed_access, record->charges);
-    else
+    } else {
       return pipeline.issue_routed(inst, wf, observe_routed_access);
+    }
   };
   switch (route_tag) {
   case SCALAR_MEM:
@@ -2842,12 +2857,9 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   const bool plan_routes =
       flat && (!issue_both || track_xcnt || classified.front().kind != WaitEventKind::FlatStore);
   const auto planned_flat =
-      plan_routes
-          ? MemoryWaitScoreboard::flat_lanes(
-                inst, wf,
-                wf.use_wave_apertures() ? wf.shared_aperture_base() : shared_aperture_base_,
-                wf.use_wave_apertures() ? wf.shared_aperture_limit() : shared_aperture_limit_)
-          : MemoryWaitScoreboard::FlatLanes{};
+      plan_routes ? MemoryWaitScoreboard::flat_lanes(inst, wf, shared_aperture_base(wf),
+                                                     shared_aperture_limit(wf))
+                  : MemoryWaitScoreboard::FlatLanes{};
   const uint64_t flat_shared_lanes = planned_flat.shared;
   const uint64_t flat_requests = planned_flat.requests;
   const auto flat_counter_lanes = [&](WaitCounterKind counter) {
@@ -2920,7 +2932,13 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   const auto defs =
       std::ranges::find(classified, TrackedRegisterSource::Defs, &ClassifiedEvent::registers);
   if (defs != classified.end()) {
-    if (scalar_result) {
+    if (texel && texel->bvh && texel->bvh->pair) {
+      texel->bvh->pair->visit_destinations(
+          texel->dst_reg_base - wf.vgpr_alloc().base, texel->exec_mask,
+          [&](uint16_t reg, uint8_t width, uint64_t lanes) {
+            append({RegClass::VGPR, reg, width}, lanes, MemoryWaitScoreboard::kFullDwordByteMask);
+          });
+    } else if (scalar_result) {
       append(*scalar_result, ~uint64_t{0}, MemoryWaitScoreboard::kFullDwordByteMask);
     } else {
       std::array<RegisterRef, kBlockDwordCount> registers{};
@@ -3276,6 +3294,7 @@ void ComputeUnitCore::report_routed_traffic(
     uint8_t decoded_route_tag, std::span<const uint64_t> pre_routing_addresses,
     ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions) {
   std::vector<ImageSampleFootprint> image_footprints;
+  std::vector<std::array<uint64_t, 64>> box_upper_addresses;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
   access.mnemonic = inst.mnemonic();
@@ -3401,9 +3420,30 @@ void ComputeUnitCore::report_routed_traffic(
     access.non_temporal = state.non_temporal;
     access.force_l1_bypass = state.request_force_l1_bypass;
     access.lds_destination = state.lds_dst;
-    if (visit_image_sample_taps(state, [&](const auto &tap) {
-          image_footprints.push_back({std::span(tap.addresses).first(wf_size), tap.lane_mask});
-        })) {
+    if (state.bvh && state.bvh->pair && access.request_lane_mask) {
+      // Footprints share a byte count. Split 128-byte boxes into two
+      // 64-byte reads and keep the upper addresses alive through the callbacks.
+      access.elements_per_lane = 1;
+      for (unsigned slot = 0; slot < 2; ++slot) {
+        const auto fetch = bvh_node_fetch(state, slot, access.request_lane_mask);
+        if (fetch.masks[0]) {
+          image_footprints.push_back({fetch.addresses, fetch.masks[0]});
+        }
+        if (fetch.masks[1]) {
+          box_upper_addresses.resize(2);
+          auto &upper = box_upper_addresses[slot];
+          for (uint64_t lanes = fetch.masks[1]; lanes; lanes &= lanes - 1) {
+            const unsigned lane = std::countr_zero(lanes);
+            upper[lane] = fetch.addresses[lane] + 64;
+          }
+          image_footprints.push_back({std::span(upper).first(wf_size), fetch.masks[1]});
+        }
+      }
+      access.image_sample_footprints = image_footprints;
+    } else if (visit_image_sample_taps(state, [&](const auto &tap) {
+                 image_footprints.push_back(
+                     {std::span(tap.addresses).first(wf_size), tap.lane_mask});
+               })) {
       access.image_sample_footprints = image_footprints;
     } else {
       access.addresses = std::span<const uint64_t>(state.per_lane_addr.data(), wf_size);
@@ -4183,8 +4223,13 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
   const bool deferred_texel_feedback =
       wait_checks_enabled && (inst->flags() & CONDITIONAL_LAST_VGPR_DEF);
+  // A GFX12 instance updates the ray groups instead of six VDATA
+  // words. Only the captured nodes and rays determine which lanes do so.
+  const bool deferred_ray =
+      wait_checks_enabled && (operation == Operation::IMAGE_BVH_DUAL_INTERSECT_RAY ||
+                              operation == Operation::IMAGE_BVH8_INTERSECT_RAY);
   const bool check_prepared_memory =
-      deferred_texel_feedback ||
+      deferred_texel_feedback || deferred_ray ||
       (inst->is_memory_wait_producer() && !(inst->flags() & SIMPLE_MEMORY_RESULT) && wait_state &&
        !wait_state->empty() &&
        MemoryWaitScoreboard::needs_prepared_payload_lanes(*inst, config_.arch));
@@ -4518,8 +4563,9 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     const VmAccessOutcome tensor_outcome = tensor_dma_outcome(*inst);
     if constexpr (Record) {
       if (tensor_outcome == VmAccessOutcome::Complete ||
-          tensor_outcome == VmAccessOutcome::Unavailable)
+          tensor_outcome == VmAccessOutcome::Unavailable) {
         record->charges.types[record->charges.size++] = WaitCounterType::TENSORCNT;
+      }
     }
     if (tensor_outcome == VmAccessOutcome::Unavailable) {
       tensor_dma_pipeline_.defer_unavailable(decoded.value().release(), *active);
@@ -4580,10 +4626,8 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   bool dbg_is_write = false;
   bool dbg_is_atomic = false;
   if (debug_probe) [[unlikely]] {
-    const uint64_t shared_base =
-        active->use_wave_apertures() ? active->shared_aperture_base() : shared_aperture_base_;
-    const uint64_t shared_limit =
-        active->use_wave_apertures() ? active->shared_aperture_limit() : shared_aperture_limit_;
+    const uint64_t shared_base = shared_aperture_base(*active);
+    const uint64_t shared_limit = shared_aperture_limit(*active);
     const auto add_range = [&](MemoryByteRange range,
                                std::optional<bool> flat_shared = std::nullopt) {
       debug_ranges.push_back({range, flat_shared.value_or(flat_in_shared_aperture(
@@ -4657,8 +4701,9 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
             const uint64_t pointer =
                 d.per_lane_addr[lane] -
                 (flat_selects_segment_before_offset(arch()) ? d.flat_aperture_offset : 0);
-            flat_shared = !(d.scratch_lane_mask & (uint64_t{1} << lane)) &&
-                          flat_in_shared_aperture(pointer, shared_base, shared_limit);
+            flat_shared =
+                !((d.scratch_lane_mask | d.flat_global_lane_mask) & (uint64_t{1} << lane)) &&
+                flat_in_shared_aperture(pointer, shared_base, shared_limit);
             if (*flat_shared) {
               const uint64_t offset = d.per_lane_addr[lane] - shared_base;
               if (flat_offset_is_dds(arch(), offset) ||
@@ -4681,14 +4726,20 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
       };
       const uint64_t lanes =
           transpose_request_lane_mask(d, active->wf_size()) & active->lane_mask();
-      if (!visit_image_sample_taps(d, [&](auto &tap) {
-            const uint64_t resident = tap.lane_mask & lanes & ~image_tap_misses(tap);
-            if constexpr (requires { tap.translated; }) {
-              record(resident, tap.addresses, &tap.translated);
-            } else {
-              record(resident, tap.addresses, nullptr);
-            }
-          })) {
+      if (d.bvh && d.bvh->pair) {
+        for (unsigned slot = 0; slot < 2; ++slot) {
+          bvh_node_fetch(d, slot, lanes).visit_ranges([&](unsigned, MemoryByteRange range) {
+            add_range(range, false);
+          });
+        }
+      } else if (!visit_image_sample_taps(d, [&](auto &tap) {
+                   const uint64_t resident = tap.lane_mask & lanes & ~image_tap_misses(tap);
+                   if constexpr (requires { tap.translated; }) {
+                     record(resident, tap.addresses, &tap.translated);
+                   } else {
+                     record(resident, tap.addresses, nullptr);
+                   }
+                 })) {
         record(d.image_status ? lanes & ~d.image_status->misses : lanes, d.per_lane_addr,
                &d.translated);
       }
@@ -4947,13 +4998,13 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
     if (statistics_.observes_waves() && !wf->is_halted()) [[unlikely]] {
       statistics_.active_wave();
       using Reason = ComputeStatistics::BlockedReason;
-      if (wf->debug_stopped())
+      if (wf->debug_stopped()) {
         statistics_.blocked_wave(Reason::DebugPaused);
-      else if (wf->runtime_suspended())
+      } else if (wf->runtime_suspended()) {
         statistics_.blocked_wave(Reason::RuntimePaused);
-      else if (wf->debug_paused())
+      } else if (wf->debug_paused()) {
         statistics_.blocked_wave(Reason::StatusHalted);
-      else {
+      } else {
         switch (wf->state()) {
         case WfState::WAITCNT:
           statistics_.blocked_wave(Reason::Waitcnt);
@@ -4984,10 +5035,11 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
           break;
         case WfState::RUNNING:
           if (!wf->debug_single_step()) {
-            if (wf->nop_ready_cycle_ > cycle_counter_)
+            if (wf->nop_ready_cycle_ > cycle_counter_) {
               statistics_.blocked_wave(Reason::NotReady);
-            else if (wf->sleep_cycles() != 0)
+            } else if (wf->sleep_cycles() != 0) {
               statistics_.blocked_wave(Reason::Sleep);
+            }
           }
           break;
         case WfState::HALTED:
@@ -5035,8 +5087,9 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
           static_assert(DecodedInstructionCache::kNumWords <= Wavefront::kMaxIssuedEncodingWords);
           wf->begin_issue_record();
           wf->record_issued_encoding(record.pc, record.encoding());
-          for (uint8_t i = 0; i < record.charges.size; ++i)
+          for (uint8_t i = 0; i < record.charges.size; ++i) {
             wf->record_issue_charge(record.charges.types[i]);
+          }
           wf->end_issue_record();
         }
       } else if constexpr (!EnableAsync) {
@@ -5157,8 +5210,9 @@ uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots, std::span<Iss
   const bool valid = wfs_.size() <= 64 && (!engine() || pool_driven()) && !dispatch_worker_owned_ &&
                      (records.empty() || records.size() >= wfs_.size());
   assert(valid && "issue cycle requires exclusive execution and storage for every slot");
-  if (!valid)
+  if (!valid) {
     return 0;
+  }
   const InstructionFetchScope fetch_scope(*this);
   uint64_t issued = 0;
   (void)step_impl<false, true>(nullptr, 0, false, selected_slots, &issued,
@@ -5203,8 +5257,9 @@ void ComputeUnitCore::skip_idle_issue_cycles(uint64_t cycles) {
   assert(issue_cycle_idle() && "skipping issue cycles that would change the CU");
   // The skipped cycles are cycle_counter_ + 1 through last, each numbered by
   // cycle_counter_ after that cycle's increment.
-  if (cycles == 0)
+  if (cycles == 0) {
     return;
+  }
   const uint64_t last = cycle_counter_ + cycles;
   assert(last > cycle_counter_);
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
