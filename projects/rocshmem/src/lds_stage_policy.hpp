@@ -139,8 +139,9 @@ template <MemcpyKind Kind = MemcpyKind::Put>
     const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
     const size_t tiles   = (covered + tile_bytes - 1) / tile_bytes;
     const size_t wave_id = get_flat_block_id() / WF_SIZE;
-    const size_t begin   = min(covered, tiles * wave_id / drivers * tile_bytes);
-    const size_t end     = min(covered, tiles * (wave_id + 1) / drivers * tile_bytes);
+    // Round up so leftover tiles land on the lowest waves (wave 0 first).
+    const size_t begin = min(covered, (tiles * wave_id + drivers - 1) / drivers * tile_bytes);
+    const size_t end   = min(covered, (tiles * (wave_id + 1) + drivers - 1) / drivers * tile_bytes);
     if (begin < end && is_thread_zero_in_wave()) {
       lds_stage::tdm::copy_pipelined_shallow<LoadPolicy, StorePolicy>(
           static_cast<char*>(dst) + begin, static_cast<char*>(src) + begin, end - begin, wave_lds,
