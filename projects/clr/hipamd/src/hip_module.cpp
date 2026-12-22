@@ -1098,6 +1098,27 @@ hipError_t hipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams* 
     CHECK_STREAM_DETACHED_API(launchParamsList[i].hStream);
   }
 
+  // Multi-device cooperative launch is not supported during stream capture.
+  // Check all participating streams before any synchronization or dispatch so
+  // an earlier device cannot execute when a later stream is capturing.
+  bool captureUnsupported = false;
+  for (uint32_t i = 0; i < numDevices; ++i) {
+    hipStream_t stream = launchParamsList[i].hStream;
+    if (stream != nullptr && stream != hipStreamLegacy) {
+      auto* hip_stream = reinterpret_cast<hip::Stream*>(stream);
+      const auto captureStatus = hip_stream->GetCaptureStatus();
+      if (captureStatus == hipStreamCaptureStatusActive) {
+        hip_stream->InvalidateCapture();
+        captureUnsupported = true;
+      } else if (captureStatus == hipStreamCaptureStatusInvalidated) {
+        captureUnsupported = true;
+      }
+    }
+  }
+  if (captureUnsupported) {
+    HIP_RETURN(hipErrorStreamCaptureUnsupported);
+  }
+
   HIP_RETURN(ihipModuleLaunchCooperativeKernelMultiDevice(
       launchParamsList, numDevices, flags,
       (amd::NDRangeKernelCommand::CooperativeGroups |
