@@ -8,11 +8,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Changed
 
-- The timemory PAPI components (`papi_array`, `papi_vector`) and the per-thread PAPI
-  hardware-counter tracks built on them were removed. The `ROCPROFSYS_PAPI_FAIL_ON_ERROR`,
-  `ROCPROFSYS_PAPI_OVERFLOW`, `ROCPROFSYS_PAPI_QUIET` and `ROCPROFSYS_PAPI_THREADING`
-  settings are deprecated: they have no effect and log a warning when set.
-  `ROCPROFSYS_PAPI_EVENTS` and `ROCPROFSYS_PAPI_MULTIPLEXING` remain.
+- The timemory PAPI components (`papi_array`, `papi_vector`) were removed. The
+  `ROCPROFSYS_PAPI_FAIL_ON_ERROR`, `ROCPROFSYS_PAPI_OVERFLOW`, `ROCPROFSYS_PAPI_QUIET` and
+  `ROCPROFSYS_PAPI_THREADING` settings are deprecated: they have no effect and log a
+  warning when set. The events in `ROCPROFSYS_PAPI_EVENTS` are now collected by process
+  sampling (`ROCPROFSYS_USE_PROCESS_SAMPLING`), at `ROCPROFSYS_PROCESS_SAMPLING_FREQ`: one
+  track per thread and event, and one per process-wide event. A counter is written as its
+  change since the previous sample. `ROCPROFSYS_PAPI_MULTIPLEXING` remains.
   `rocprof-sys-avail -H -c CPU` now lists only the events that can be counted on the machine.
   `appio` and `infiniband` PAPI events are no longer counted.
 - Every sampling run now writes the per-thread CPU time, page fault, context switch and
