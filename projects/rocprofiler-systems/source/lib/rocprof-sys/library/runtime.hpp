@@ -63,6 +63,9 @@ using cpu_hw_counter_service_t =
 // to initialize.
 std::shared_ptr<cpu_hw_counter_service_t>&
 get_cpu_hw_counter_service();
+#else
+// Never defined: there is no service without PAPI, only null pointers to it.
+struct cpu_hw_counter_service_t;
 #endif
 
 std::unique_ptr<main_bundle_t>&

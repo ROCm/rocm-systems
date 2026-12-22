@@ -174,7 +174,11 @@ setup_cpu_hw_counters()
         // Stored before subscribe(): the registry points at the service from there on,
         // even if the call throws.
         get_cpu_hw_counter_service() = service;
-        services::threads::get_thread_registry().subscribe(*service);
+        // register_thread() throws when no event is counted per thread
+        if(!service->events().empty())
+        {
+            services::threads::get_thread_registry().subscribe(*service);
+        }
     } catch(const std::exception& e)
     {
         LOG_ERROR("CPU HW counters are disabled: {}", e.what());
@@ -849,6 +853,9 @@ rocprofsys_init_tooling_hidden(void)
         });
 #endif
 
+        // Before the sampler takes the service and the main thread is registered
+        setup_cpu_hw_counters();
+
         if(get_use_process_sampling())
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
@@ -971,9 +978,6 @@ rocprofsys_init_tooling_hidden(void)
         {
             rocprofiler_sdk::setup();
         }
-
-        // Before the main thread is registered, so the service is told about it.
-        setup_cpu_hw_counters();
 
         services::threads::get_thread_registry().register_main_thread();
 
