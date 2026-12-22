@@ -43,10 +43,13 @@
  *
  */
 
-// Hardware-free tests for amd::smi::IOLink.
+// Hardware-free tests for amd::smi::IOLink and link discovery.
 
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <map>
+#include <memory>
 #include <new>
 
 #include "gtest/gtest.h"
@@ -76,6 +79,16 @@ TEST(RsmiIoLink, FailedInitializeLeavesFieldsZero) {
   EXPECT_EQ(link->max_bandwidth(), 0u);
 
   link->~IOLink();
+}
+
+// A node without the link directory (KFD creates p2p_links only since Linux 6.0)
+// gives opendir()'s error instead of a crash.
+TEST(RsmiIoLink, MissingLinkDirectoryIsAnError) {
+  std::map<uint32_t, std::shared_ptr<amd::smi::IOLink>> links;
+  EXPECT_EQ(amd::smi::DiscoverIOLinksPerNode(kMissingNode, &links), ENOENT);
+  EXPECT_TRUE(links.empty());
+  EXPECT_EQ(amd::smi::DiscoverP2PLinksPerNode(kMissingNode, &links), ENOENT);
+  EXPECT_TRUE(links.empty());
 }
 
 }  // namespace

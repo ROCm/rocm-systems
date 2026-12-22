@@ -4,6 +4,13 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 
 ***All information listed below is for reference and subject to change.***
 
+## rocm_smi_lib for ROCm 10.4.0
+
+### Resolved issues
+
+- **Fixed `rocm-smi --showtopoaccess` crashing with the in-kernel amdgpu driver of Linux kernels before 6.0**.
+  - It now reports an error for each pair of different GPUs instead.
+
 ## rocm_smi_lib for ROCm 10.3.0
 
 ### Added
