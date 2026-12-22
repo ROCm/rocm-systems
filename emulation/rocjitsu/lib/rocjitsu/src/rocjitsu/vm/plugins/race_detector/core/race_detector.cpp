@@ -472,8 +472,13 @@ void RaceDetector::barrierCellArrived(WaveId wave, uint32_t address, BarrierCell
     std::ranges::fill(cell.open, 0);
   }
   if (kind == BarrierCellArrival::Ds) {
+    // A returning arrival observes the phase, but issuing it does not wait
+    // for the wave's own DS operations. Keep their previous ordering.
     refreshStaleCoverage();
+    uint32_t &ownDs = ownHandoffAcquired(wave, kind);
+    const uint32_t previous = ownDs;
     acquire(wave, cell.done);
+    ownDs = previous;
   }
 }
 

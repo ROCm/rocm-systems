@@ -2511,6 +2511,14 @@ TEST_F(LdsBarrierCellRaceTest, RtnArriveHandsOffAPendingDsWrite) {
   EXPECT_FALSE(ds_read(1, kTile));
 }
 
+// The arrival returns a value on DSCNT. Issuing it cannot by itself make
+// an earlier DS read safe from an overwrite by a tensor load.
+TEST_F(LdsBarrierCellRaceTest, RtnArriveDoesNotDrainTheIssuersDsRead) {
+  EXPECT_FALSE(ds_read(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::DsAtomic));
+  EXPECT_TRUE(tensor_load(0, {{.address = kTile, .bytes = 4}}));
+}
+
 // The returning arrive reads the cell, so the wave whose arrival completes the
 // phase acquires it without a separate load.
 TEST_F(LdsBarrierCellRaceTest, RtnArriveThatCompletesThePhaseAcquiresIt) {

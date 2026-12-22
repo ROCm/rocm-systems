@@ -3237,6 +3237,16 @@ TEST(RaceDetector, BarrierCell_RtnArriveHandsOffPendingDsWrite) {
   EXPECT_EQ(b.raceCount(), 0);
 }
 
+// Issuing a returning DS arrival does not wait for its result. A tensor
+// store by the same wave can still read the LDS bytes before the DS write.
+TEST(RaceDetector, BarrierCell_RtnArriveDoesNotWaitForItsOwnDsWrite) {
+  RaceTestBuilder b = cellBuilder();
+  dsWrite(b, 0);
+  b.cellArrive(0, kCell, Arrival::Ds, /*completes=*/true);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4, MemoryOrderClass::TENSOR);
+  expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
+}
+
 // Tensor instructions "are unordered with respect to other types of memory
 // instructions" (CDNA5 ISA 10.11.1), so a DS arrival does not follow a pending
 // tensor load.
