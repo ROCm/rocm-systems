@@ -6,7 +6,7 @@
 #include "core/agent.hpp"
 #include "core/collection/source_interface.hpp"
 #include "core/collection/source_options.hpp"
-#include "library/runtime.hpp"
+#include "services/papi_counter/service_interface.hpp"
 
 #include <memory>
 #include <vector>
@@ -21,11 +21,12 @@ namespace rocprofsys
  * pollers are left out.
  * @param options given to every source
  * @param cpu_hw_counters the CPU HW counter service; null when there is none (no
- *        events configured, PAPI failed, or built without PAPI)
+ *        events configured or PAPI failed)
  */
 [[nodiscard]] std::vector<std::unique_ptr<collection::source_interface>>
-make_default_sources(const collection::source_options&                options,
-                     const std::shared_ptr<cpu_hw_counter_service_t>& cpu_hw_counters);
+make_default_sources(
+    const collection::source_options&                                 options,
+    const std::shared_ptr<services::papi_counter::service_interface>& cpu_hw_counters);
 
 /**
  * The GPU hardware counter source. SDK counter contexts can only be created while the

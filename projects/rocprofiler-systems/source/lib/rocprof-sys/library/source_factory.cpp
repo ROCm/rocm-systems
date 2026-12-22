@@ -20,8 +20,8 @@
 #include "library/pmc/pollers/gpu_smi.hpp"
 #include "library/pmc/readers/common/settings.hpp"
 #include "library/pmc/readers/gpu/device.hpp"
-#include "library/runtime.hpp"
 #include "logger/debug.hpp"
+#include "services/papi_counter/service_interface.hpp"
 
 #include <rocprofiler-sdk/version.h>
 
@@ -120,8 +120,9 @@ add_hipfile_source(sources_t& result, const collection::source_options& options)
 
 std::vector<std::unique_ptr<collection::source_interface>>
 make_default_sources(
-    const collection::source_options&                                 options,
-    [[maybe_unused]] const std::shared_ptr<cpu_hw_counter_service_t>& cpu_hw_counters)
+    const collection::source_options& options,
+    [[maybe_unused]] const std::shared_ptr<services::papi_counter::service_interface>&
+        cpu_hw_counters)
 {
     sources_t result;
     if(auto provider =
@@ -143,8 +144,7 @@ make_default_sources(
     if(cpu_hw_counters)
     {
         result.push_back(
-            std::make_unique<pmc::pollers::cpu_hw_counter<cpu_hw_counter_service_t>>(
-                cpu_hw_counters, options));
+            std::make_unique<pmc::pollers::cpu_hw_counter>(cpu_hw_counters, options));
     }
     return result;
 }
