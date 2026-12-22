@@ -482,8 +482,11 @@ TEST_F(MemoryBackingDeathTest, FullTmpfsSnapshotReportsNoSpace) {
 }
 
 void check_snapshot_with_inflight_descriptors(bool standard_slots_only, bool disk_full = false) {
-  // A death test redirects stderr to a file in /tmp, which can be on overlayfs.
-  // The isolated file table copies only descriptors on known local filesystems.
+  // The isolated file table refuses descriptors it cannot classify as safe to
+  // copy, including every regular file on kernels without statmount by
+  // descriptor. Close inherited files such as the CTest log, and replace the
+  // death test's stderr capture file.
+  ASSERT_EQ(syscall(SYS_close_range, 3U, ~0U, 2U /* CLOSE_RANGE_UNSHARE */), 0);
   const int null_output = open("/dev/null", O_WRONLY | O_CLOEXEC);
   ASSERT_GE(null_output, 0);
   ASSERT_EQ(dup2(null_output, STDERR_FILENO), STDERR_FILENO);
