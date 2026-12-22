@@ -34,25 +34,30 @@ class FaultOrdinaryAcquire : public ::testing::TestWithParam<test::OrdinaryTarge
 // qualifier. An inventory offset/mnemonic must identify a real instruction.
 bool source_instruction_matches(const FaultMutationContext &context, uint64_t offset,
                                 std::span<const uint32_t> expected, std::string_view form) {
-  if (context.source().text_sections().size() != 1)
+  if (context.source().text_sections().size() != 1) {
     return false;
+  }
   const Section &text = *context.source().text_sections().front();
-  if (offset > text.size() || expected.size_bytes() > text.size() - offset)
+  if (offset > text.size() || expected.size_bytes() > text.size() - offset) {
     return false;
+  }
   std::vector<uint32_t> actual(expected.size());
   std::memcpy(actual.data(), reinterpret_cast<const uint8_t *>(text.data()) + offset,
               expected.size_bytes());
-  if (!std::ranges::equal(actual, expected))
+  if (!std::ranges::equal(actual, expected)) {
     return false;
+  }
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), context.source().target_id());
-  if (!decoder)
+  if (!decoder) {
     return false;
+  }
   const DecodeResult decoded = decoder->decode_window(actual, offset);
   if (decoded.failed() || decoded.value()->mnemonic() != form ||
-      decoded.value()->size() != static_cast<int>(expected.size_bytes()))
+      decoded.value()->size() != static_cast<int>(expected.size_bytes())) {
     return false;
-  if (form == "global_load_b32")
+  }
+  if (form == "global_load_b32") {
     return decoded.value()->src_operand(0) && decoded.value()->dst_operand(0) &&
            decoded.value()->src_operand(0)->decoded_vgpr() &&
            decoded.value()->dst_operand(0)->decoded_vgpr() &&
@@ -60,6 +65,7 @@ bool source_instruction_matches(const FaultMutationContext &context, uint64_t of
                static_cast<int>(expected[2] & 0xffu) &&
            decoded.value()->dst_operand(0)->encoding_value() ==
                static_cast<int>(expected[1] & 0xffu);
+  }
   return true;
 }
 
@@ -625,13 +631,15 @@ TEST_P(FaultOrdinaryAcquire, InvalidateCompletionCanFollowAnExactFallthrough) {
   std::vector<uint32_t> words{test::ordinary_vccz_branch(7, fixture.arch)};
   const std::vector<uint32_t> acquire = test::ordinary_acquire_words(fixture.arch);
   words.insert(words.end(), acquire.begin(), acquire.end());
-  if (!cdna5)
+  if (!cdna5) {
     words.push_back(test::kOrdinaryWaitLoadZero);
+  }
   words.push_back(build_s_endpgm(fixture.arch).value());
   ASSERT_EQ(words.size() * sizeof(uint32_t), 40u);
   for (bool split_completion : {false, true}) {
-    if (split_completion && !cdna5)
+    if (split_completion && !cdna5) {
       continue;
+    }
     SCOPED_TRACE(split_completion);
     std::vector<uint8_t> image = test::make_amdgpu_kernel_elf(
         words, 0, 3, fixture.machine, 3, 0, false, false, false, false, fixture.wave == 32);
@@ -679,8 +687,9 @@ TEST_P(FaultOrdinaryAcquire, InvalidateCompletionCanFollowAnExactFallthrough) {
         discover_ordinary_acquires(context, "test_kernel", error);
     ASSERT_TRUE(found.succeeded()) << error.message;
     ASSERT_EQ(found.value().sites().size(), split_completion ? 0u : 1u);
-    if (split_completion)
+    if (split_completion) {
       continue;
+    }
     const OrdinaryAcquireSite &site = found.value().sites().front();
     EXPECT_EQ(site.offset, 4u);
     ASSERT_EQ(site.wait_members.size(), cdna5 ? 2u : 1u);
@@ -804,8 +813,9 @@ TEST_P(FaultOrdinaryAcquire, InterveningDecodedMemoryLoadDoesNotTakeFirstOrdinal
                                         build_s_nop(0, fixture.arch).value()};
   const uint64_t second_offset = cdna5 ? 44 : 40;
   for (uint64_t memory_offset : {16u, 28u}) {
-    if (!cdna5 && memory_offset == 28)
+    if (!cdna5 && memory_offset == 28) {
       continue;
+    }
     SCOPED_TRACE(memory_offset);
     const std::unique_ptr<Decoder> decoder =
         Decoder::create(default_isa_target_registry(), fixture.target);
@@ -1197,8 +1207,9 @@ TEST_P(FaultOrdinaryAcquire, ExactFallthroughCanCrossAFunctionBoundaryBeforeInva
     ASSERT_TRUE(selected.succeeded()) << error.message;
     const OrdinaryAcquireSite &site = selected.value().site();
     ASSERT_EQ(site.offset, layout.fallthrough ? 4u : later_load_offset);
-    if (!layout.fallthrough)
+    if (!layout.fallthrough) {
       continue;
+    }
     EXPECT_EQ(site.path, OrdinaryAcquirePath::ExactFallthroughJoin);
     EXPECT_EQ(site.container_entry, 0u);
     EXPECT_EQ(site.container_size, load_extent_size);

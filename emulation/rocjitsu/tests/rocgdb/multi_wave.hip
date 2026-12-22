@@ -15,15 +15,17 @@
 __global__ void multi_wave(int *data, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   int local = i * 7 + 3;
-  if (i < n)
+  if (i < n) {
     data[i] = local;
+  }
 }
 
 int main() {
   const int n = 128; // one workgroup: two wave64 or four wave32 wavefronts
   int *d = nullptr;
-  if (hipMalloc(&d, n * sizeof(int)) != hipSuccess)
+  if (hipMalloc(&d, n * sizeof(int)) != hipSuccess) {
     return 1;
+  }
   hipLaunchKernelGGL(multi_wave, dim3(1), dim3(128), 0, 0, d, n);
   hipDeviceSynchronize();
   int h[128];
