@@ -453,7 +453,10 @@ string(REPLACE ";" "," RCCL_DEVICE_BC_PUBLIC_API_CSV "${RCCL_DEVICE_BC_PUBLIC_AP
 ##### Per-architecture bitcode #####
 # BITCODE_LIB_ARCH keeps the historical paths (obj/llvm_ir/librccl_device.*,
 # lib/librccl_device.bc); every arch, BITCODE_LIB_ARCH included, also gets
-# lib/librccl_device.<arch>.bc, which the FlyDSL loader prefers.
+# lib/librccl_device.<arch>.bc, which the FlyDSL loader prefers. Each is built
+# in its own obj/llvm_ir/<arch>/, not copied from librccl_device.bc: the
+# ir-device suite's Makefile rewrites the historical paths for whatever ARCH it
+# runs, so a copy would carry that arch's code under this arch's name.
 # The loader would also prefer a per-arch file an earlier configure emitted for
 # an arch since dropped from the list, which nothing rebuilds, so remove those.
 # Only archs this build emitted are removed: the ir-device suite runs the
@@ -471,17 +474,7 @@ rccl_ir_add_bitcode(${BITCODE_LIB_ARCH} ${OBJDIR} ${FINAL_BC})
 set(FINAL_BC_PER_ARCH)
 foreach(_arch ${RCCL_IR_BITCODE_ARCHS})
   set(_arch_bc ${LIBDIR}/librccl_device.${_arch}.bc)
-  if(_arch STREQUAL BITCODE_LIB_ARCH)
-    add_custom_command(
-      OUTPUT ${_arch_bc}
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FINAL_BC} ${_arch_bc}
-      DEPENDS ${FINAL_BC}
-      COMMENT "Copying librccl_device.bc -> librccl_device.${_arch}.bc"
-      VERBATIM
-    )
-  else()
-    rccl_ir_add_bitcode(${_arch} ${OBJDIR}/${_arch} ${_arch_bc})
-  endif()
+  rccl_ir_add_bitcode(${_arch} ${OBJDIR}/${_arch} ${_arch_bc})
   list(APPEND FINAL_BC_PER_ARCH ${_arch_bc})
 endforeach()
 set(FINAL_BC_PER_ARCH ${FINAL_BC_PER_ARCH} PARENT_SCOPE)
