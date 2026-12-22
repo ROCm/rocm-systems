@@ -23,18 +23,21 @@ inline bool legacy_atomic_target(rj_code_target_id_t target) {
 inline std::optional<int32_t> read_legacy_atomic_byte_offset(rj_code_target_id_t target,
                                                              std::string_view mnemonic,
                                                              std::span<const uint32_t> source) {
-  if (!legacy_atomic_target(target) || source.size() != 2)
+  if (!legacy_atomic_target(target) || source.size() != 2) {
     return std::nullopt;
+  }
   const uint32_t prefix = source[0] & 0xfc000000u;
   if (prefix == 0xe0000000u) {
-    if (!mnemonic.starts_with("buffer_atomic"))
+    if (!mnemonic.starts_with("buffer_atomic")) {
       return std::nullopt;
+    }
   } else if (prefix == 0xdc000000u) {
     const uint32_t shift = target == ROCJITSU_CODE_TARGET_GFX1100 ? 16u : 14u;
     const uint32_t segment = (source[0] >> shift) & 3u;
     if (!((segment == 0 && mnemonic.starts_with("flat_atomic")) ||
-          (segment == 2 && mnemonic.starts_with("global_atomic"))))
+          (segment == 2 && mnemonic.starts_with("global_atomic")))) {
       return std::nullopt;
+    }
   } else {
     return std::nullopt;
   }
@@ -46,8 +49,9 @@ inline std::optional<int32_t> read_legacy_atomic_byte_offset(rj_code_target_id_t
 inline std::optional<std::array<uint32_t, 2>>
 replace_legacy_atomic_byte_offset(rj_code_target_id_t target, std::string_view mnemonic,
                                   std::span<const uint32_t> source, int64_t final_offset) {
-  if (!read_legacy_atomic_byte_offset(target, mnemonic, source))
+  if (!read_legacy_atomic_byte_offset(target, mnemonic, source)) {
     return std::nullopt;
+  }
   return amdgpu::replace_legacy_memory_byte_offset(target, source, final_offset);
 }
 

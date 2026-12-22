@@ -19,8 +19,9 @@ TEST(AmdGpuElfFixture, DbiNamesPreserveOffsetsAndBytesAcrossAppends) {
   for (bool reserve : {false, true}) {
     SCOPED_TRACE(reserve);
     std::vector<uint8_t> names = {0};
-    if (reserve)
+    if (reserve) {
       names.reserve(64);
+    }
     EXPECT_EQ(test::add_elf_name(names, "test_kernel0.kd"), 1u);
     EXPECT_EQ(test::add_elf_name(names, std::string_view{}), 17u);
     constexpr char embedded_null[] = {'x', '\0', 'y', 'z'};

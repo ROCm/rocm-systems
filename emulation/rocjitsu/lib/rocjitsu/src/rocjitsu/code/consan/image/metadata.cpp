@@ -159,8 +159,9 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                             rocjitsu::amdhsa::COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT) +
          1) *
         8;
-    if (!sgprs || *sgprs > allocated_sgprs)
+    if (!sgprs || *sgprs > allocated_sgprs) {
       return false;
+    }
   }
   if (is_cdna && policy == MetadataPolicy::Selected) {
     const uint32_t accumulator_base =

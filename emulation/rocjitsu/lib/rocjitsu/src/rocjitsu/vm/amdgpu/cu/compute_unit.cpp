@@ -956,8 +956,9 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
   });
 
   if (launch == Launch::Immediate) {
-    if (wave_reservation_handler_)
+    if (wave_reservation_handler_) {
       wave_reservation_handler_(*wf);
+    }
     schedule_work();
   }
   return wf;
@@ -965,9 +966,10 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
 
 util::Result ComputeUnitCore::bind_issue_driver(std::function<void()> wake,
                                                 util::DiagnosticEmitter emit_error) {
-  if (!wake || driver_ != Driver::Local || engine() || has_active_wfs() || wfs_.size() > 64)
+  if (!wake || driver_ != Driver::Local || engine() || has_active_wfs() || wfs_.size() > 64) {
     return emit_error.emit() << name() << ": issue driver requires an idle detached CU, "
                              << "at most 64 slots and a wakeup";
+  }
   driver_ = Driver::External;
   on_pool_ready_ = std::move(wake);
   return util::Result::success();
@@ -989,10 +991,12 @@ void ComputeUnitCore::commit_workgroup(const PlacedWorkgroup &group, Launch laun
     const bool held = holds_placed_waves();
     for (Wavefront *wave : group.waves) {
       assert(&wave->raw_cu() == this && wave->state() == WfState::PRE_LAUNCH);
-      if (!held)
+      if (!held) {
         wave->set_state(WfState::RUNNING);
-      if (wave_reservation_handler_)
+      }
+      if (wave_reservation_handler_) {
         wave_reservation_handler_(*wave);
+      }
     }
   }
   workgroup_placed(group);
@@ -1102,11 +1106,13 @@ void ComputeUnitCore::flush_execution_notifications() {
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
     if (queue_fault_sink_) {
-      for (const auto &failure : execution_failures)
+      for (const auto &failure : execution_failures) {
         queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
-      for (const auto &failure : failures)
+      }
+      for (const auto &failure : failures) {
         queue_fault_sink_->dispatch_failure(failure.queue_id, failure.process_id,
                                             failure.dispatch_id, failure.vm_outcome);
+      }
     }
     for (const auto &exception : exceptions) {
       const bool delivered =
@@ -1141,18 +1147,21 @@ void ComputeUnitCore::flush_execution_notifications() {
         }
       }
     }
-    for (const auto &workgroup : withdrawn)
+    for (const auto &workgroup : withdrawn) {
       workgroup_withdrawn(workgroup.workgroup.dispatch_id, workgroup.workgroup.workgroup_id);
+    }
     std::vector<RetiredWorkgroup> ready;
     ready.reserve(completions.size());
     for (const auto &completion : completions) {
       workgroup_completed(completion.workgroup.dispatch_id, completion.workgroup.workgroup_id);
       ready.push_back(completion.workgroup);
     }
-    if (!ready.empty() && retire_)
+    if (!ready.empty() && retire_) {
       retire_(ready);
-    if (capacity_changed && capacity_event_ && engine())
+    }
+    if (capacity_changed && capacity_event_ && engine()) {
       engine()->schedule_event_now(capacity_event_);
+    }
   }
 }
 
@@ -1721,12 +1730,15 @@ void ComputeUnitCore::finish_barrier_round(BarrierCounter &barrier, uint32_t dis
 }
 
 void ComputeUnitCore::notify_barrier_released(std::span<Wavefront *> woken) {
-  if (woken.empty())
+  if (woken.empty()) {
     return;
-  if (externally_driven())
+  }
+  if (externally_driven()) {
     barrier_resolved(woken);
-  if (on_barrier_resolved_)
+  }
+  if (on_barrier_resolved_) {
     on_barrier_resolved_(woken);
+  }
 }
 
 uint32_t ComputeUnitCore::barrier_state(const Wavefront &wf, int32_t barrier_id) const {
@@ -2006,8 +2018,9 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
                                            uint32_t scratch_wave_limit_per_se,
                                            uint32_t vgprs_per_wf,
                                            uint32_t engine_pending_wfs) const {
-  if (vgprs_per_wf > vgpr_allocation_block_size())
+  if (vgprs_per_wf > vgpr_allocation_block_size()) {
     return false;
+  }
   // Reject exhausted register allocations before scanning the wave slots.
   // Check SGPR register blocks.
   uint32_t free_sgpr = sgpr_file_.free_block_count();
@@ -2413,9 +2426,10 @@ uint8_t ComputeUnitCore::resolve_memory_route(
       };
       if (flat_issues_both_counter_domains(arch(), wf.exec())) {
         d.routed_issue_info = *issue;
-        if (record)
+        if (record) {
           record->routed_responses =
               MemoryPipeline::WaitCounterTokens::from_issue(response_domains());
+        }
       } else {
         d.routed_issue_info = response_domains();
       }
@@ -2484,14 +2498,16 @@ ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Instruction> &inst, 
     route_tag = resolve_memory_route(*inst, wf, deferred_gds_sources, subscriptions,
                                      Record ? record : nullptr);
   }
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     return VmAccessOutcome::Malformed;
+  }
 
   const auto issue = [&](auto &pipeline) {
-    if constexpr (Record)
+    if constexpr (Record) {
       return pipeline.issue_routed(inst, wf, observe_routed_access, record->charges);
-    else
+    } else {
       return pipeline.issue_routed(inst, wf, observe_routed_access);
+    }
   };
   switch (route_tag) {
   case SCALAR_MEM:
@@ -4547,8 +4563,9 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     const VmAccessOutcome tensor_outcome = tensor_dma_outcome(*inst);
     if constexpr (Record) {
       if (tensor_outcome == VmAccessOutcome::Complete ||
-          tensor_outcome == VmAccessOutcome::Unavailable)
+          tensor_outcome == VmAccessOutcome::Unavailable) {
         record->charges.types[record->charges.size++] = WaitCounterType::TENSORCNT;
+      }
     }
     if (tensor_outcome == VmAccessOutcome::Unavailable) {
       tensor_dma_pipeline_.defer_unavailable(decoded.value().release(), *active);
@@ -4981,13 +4998,13 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
     if (statistics_.observes_waves() && !wf->is_halted()) [[unlikely]] {
       statistics_.active_wave();
       using Reason = ComputeStatistics::BlockedReason;
-      if (wf->debug_stopped())
+      if (wf->debug_stopped()) {
         statistics_.blocked_wave(Reason::DebugPaused);
-      else if (wf->runtime_suspended())
+      } else if (wf->runtime_suspended()) {
         statistics_.blocked_wave(Reason::RuntimePaused);
-      else if (wf->debug_paused())
+      } else if (wf->debug_paused()) {
         statistics_.blocked_wave(Reason::StatusHalted);
-      else {
+      } else {
         switch (wf->state()) {
         case WfState::WAITCNT:
           statistics_.blocked_wave(Reason::Waitcnt);
@@ -5018,10 +5035,11 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
           break;
         case WfState::RUNNING:
           if (!wf->debug_single_step()) {
-            if (wf->nop_ready_cycle_ > cycle_counter_)
+            if (wf->nop_ready_cycle_ > cycle_counter_) {
               statistics_.blocked_wave(Reason::NotReady);
-            else if (wf->sleep_cycles() != 0)
+            } else if (wf->sleep_cycles() != 0) {
               statistics_.blocked_wave(Reason::Sleep);
+            }
           }
           break;
         case WfState::HALTED:
@@ -5069,8 +5087,9 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
           static_assert(DecodedInstructionCache::kNumWords <= Wavefront::kMaxIssuedEncodingWords);
           wf->begin_issue_record();
           wf->record_issued_encoding(record.pc, record.encoding());
-          for (uint8_t i = 0; i < record.charges.size; ++i)
+          for (uint8_t i = 0; i < record.charges.size; ++i) {
             wf->record_issue_charge(record.charges.types[i]);
+          }
           wf->end_issue_record();
         }
       } else if constexpr (!EnableAsync) {
@@ -5191,8 +5210,9 @@ uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots, std::span<Iss
   const bool valid = wfs_.size() <= 64 && (!engine() || pool_driven()) && !dispatch_worker_owned_ &&
                      (records.empty() || records.size() >= wfs_.size());
   assert(valid && "issue cycle requires exclusive execution and storage for every slot");
-  if (!valid)
+  if (!valid) {
     return 0;
+  }
   const InstructionFetchScope fetch_scope(*this);
   uint64_t issued = 0;
   (void)step_impl<false, true>(nullptr, 0, false, selected_slots, &issued,
@@ -5237,8 +5257,9 @@ void ComputeUnitCore::skip_idle_issue_cycles(uint64_t cycles) {
   assert(issue_cycle_idle() && "skipping issue cycles that would change the CU");
   // The skipped cycles are cycle_counter_ + 1 through last, each numbered by
   // cycle_counter_ after that cycle's increment.
-  if (cycles == 0)
+  if (cycles == 0) {
     return;
+  }
   const uint64_t last = cycle_counter_ + cycles;
   assert(last > cycle_counter_);
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {

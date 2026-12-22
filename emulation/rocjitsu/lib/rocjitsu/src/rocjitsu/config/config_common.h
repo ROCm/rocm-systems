@@ -110,8 +110,9 @@ inline std::optional<int32_t> parse_int32(std::string_view text) {
   int32_t value = 0;
   const std::from_chars_result result =
       std::from_chars(text.data(), text.data() + text.size(), value);
-  if (result.ec != std::errc{} || result.ptr != text.data() + text.size())
+  if (result.ec != std::errc{} || result.ptr != text.data() + text.size()) {
     return std::nullopt;
+  }
   return value;
 }
 
@@ -123,8 +124,9 @@ inline bool is_valid_async_helper_threads(int32_t value) {
 /// @brief Parse async_helper_threads and reject values outside the supported range.
 inline std::optional<int32_t> parse_async_helper_threads(std::string_view text) {
   std::optional<int32_t> value = parse_int32(text);
-  if (!value || !is_valid_async_helper_threads(*value))
+  if (!value || !is_valid_async_helper_threads(*value)) {
     return std::nullopt;
+  }
   return value;
 }
 
@@ -180,8 +182,9 @@ public:
     parser->opts.skip_unexpected_fields_in_json = skip_unexpected_fields;
     auto result = parse(*parser);
     // A failed JSON parse can leave partially parsed fields on the parser's stack.
-    if (scope && result.succeeded())
+    if (scope && result.succeeded()) {
       scope->parser_ = std::move(parser);
+    }
     return result;
   }
 
@@ -200,22 +203,26 @@ parse_simulation_config_json(const std::string &json, const std::string &schema_
         // Check the original token before FlatBuffers can coerce a string or boolean to 1.
         // The version applies to JSON inputs only, not to binary checkpoint restores.
         const auto version = json_top_level_field(json, "config_version", emit_error);
-        if (version.failed())
+        if (version.failed()) {
           return util::Result::failure();
-        if (!version.value().empty() && version.value() != kConfigVersion)
+        }
+        if (!version.value().empty() && version.value() != kConfigVersion) {
           return emit_error.emit()
                  << "unsupported config_version " << version.value() << " (only integer "
                  << kConfigVersion << " is supported). See " << kConfigVersionGuide;
+        }
         const bool parsed = parser.ParseJson(json.c_str());
         if (version.value().empty()) {
           auto diagnostic = emit_error.emit();
-          if (!parsed)
+          if (!parsed) {
             diagnostic << "Failed to parse JSON config: " << parser.error_ << ". ";
+          }
           return diagnostic << "missing required config_version (only integer " << kConfigVersion
                             << " is supported). See " << kConfigVersionGuide;
         }
-        if (!parsed)
+        if (!parsed) {
           return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
+        }
         // A callback may recursively parse another config with the same parser.
         return parser.builder_.Release();
       });
@@ -233,8 +240,9 @@ auto with_parsed_simulation_config_json(const std::string &json, const std::stri
                                         bool skip_unexpected_fields = true)
     -> std::invoke_result_t<Callback, const fb::SimulationConfig *> {
   auto buffer = parse_simulation_config_json(json, schema_text, emit_error, skip_unexpected_fields);
-  if (buffer.failed())
+  if (buffer.failed()) {
     return util::Result::failure();
+  }
   return std::forward<Callback>(callback)(
       flatbuffers::GetRoot<fb::SimulationConfig>(buffer.value().data()));
 }
@@ -244,16 +252,18 @@ inline Result validate_config_section_json(const std::string &json, const std::s
                                            util::DiagnosticEmitter emit_error,
                                            std::string_view field, const char *root_type) {
   auto section = json_top_level_field(json, field, emit_error);
-  if (section.failed())
+  if (section.failed()) {
     return Result::failure();
+  }
   return ConfigParseScope::with_parser(
       schema_text, emit_error, false, [&](flatbuffers::Parser &parser) -> Result {
         auto *root = parser.root_struct_def_;
         const bool parsed =
             parser.SetRootType(root_type) && parser.ParseJson(section.value().c_str());
         parser.root_struct_def_ = root;
-        if (!parsed)
+        if (!parsed) {
           return emit_error.emit() << "Invalid " << field << " config: " << parser.error_;
+        }
         return Result::success();
       });
 }

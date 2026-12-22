@@ -313,8 +313,9 @@ TEST_P(FaultCdna34OrdinaryAddress, QualifiedOrdinalsAndIndependentMutantsRemainS
   std::vector<uint32_t> words;
   for (size_t ordinal : {0u, 1u, 2u}) {
     std::vector<uint32_t> sequence = test::cdna34_ordinary_words(ordinal == 2 ? -4 : 4);
-    if (ordinal == 0)
+    if (ordinal == 0) {
       sequence[2] |= 1u;
+    }
     words.insert(words.end(), sequence.begin(), sequence.end());
   }
   const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), std::move(words)));
@@ -492,8 +493,9 @@ TEST_P(FaultCdna34OrdinaryAddress, CrossFunctionFallthroughPreservesExactIdentit
       ASSERT_TRUE(later_mutant.succeeded()) << error.message;
       EXPECT_TRUE(test::legacy_ordinary_output_matches(source, 32, 8, later_mutant.value().image,
                                                        "global_load_dword"));
-      if (explicit_branch)
+      if (explicit_branch) {
         continue;
+      }
       const FailureOr<OrdinaryAcquireSelection> first =
           select_ordinary_acquire(inventory.value(), {}, error);
       ASSERT_TRUE(first.succeeded()) << error.message;
