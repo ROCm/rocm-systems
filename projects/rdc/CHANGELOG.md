@@ -64,6 +64,12 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
 
+- **A GPU reset policy resets a GPU once per violation**.
+  - A policy with the GPU reset action (`rdci policy -A 1`) reset the GPU at every policy check, twice a second, while its condition was met, which could leave the GPUs wedged. RDC now resets the GPU again only after the condition clears or the policy is set again, and resets an XGMI hive once. The callback reports the reset once, and RDC waits 5 seconds after a reset before it checks the next GPU of any group, so GPUs that need a reset at the same time are reset 5 seconds apart.
+
+- **Deleting policies and destroying GPU groups frees their policy data**.
+  - `rdcd` and processes that embed RDC kept memory for each GPU group whose policies were deleted or that was destroyed. `rdc_policy_get()` now returns `RDC_ST_NOT_FOUND` for such a group.
+
 - **A partition instance index such as `g0.1` reports the name, IDs, UUID and compute unit count of the GPU index of the same partition**.
   - `rdc_device_get_attributes()` returned `RDC_ST_SMI_ERROR` for it, and these fields read as errors.
 
@@ -72,17 +78,27 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **`RDC_FI_GPU_MEMORY_TOTAL` of partition instance 0, such as `g0.0`, reports the total that AMD SMI reports for that partition**, as the GPU index of the same partition does. It was divided by the partition count.
 
+- **Updates read the throttle data of each GPU once for all its throttle health fields**.
+  - Each throttle health field read it on its own, about 100 ms per read. With the 12 throttle health fields watched on 4 MI300A GPUs, an update took about 4.9 s, so the other watched fields missed their update frequency; it now takes about 0.4 s.
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 
 - **`rdc_test_case_run()` returns `RDC_ST_BAD_PARAMETER` for a configuration above 1 MiB (`RDC_MAX_DIAG_CONFIG_SIZE`)**, in both modes.
   - Through `rdcd`, a configuration of 2 GiB or more crashed the calling program, and one above about 4 MiB failed with `RDC_ST_CLIENT_ERROR`.
 
+- **`rdc_group_gpu_add()` accepts partition instance 0 of a GPU with one partition**, such as `g0.0` of a GPU in SPX mode or of a GPU that cannot be partitioned. It returned `RDC_ST_BAD_PARAMETER`.
+
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
 
+- **`rdc_device_topology_get()` with a partition instance index, such as `g0.0`, reports the GPU's own entry as unknown**, as it does with a GPU index.
+  - It reported a link from the GPU to itself, with weight 0, 0 hops and peer-to-peer access.
+
 - **`rdc_start_embedded()` and `rdc_stop_embedded()` can be called from several threads at the same time.**
   - A program whose threads each started and stopped their own embedded handle crashed, often within a few hundred calls.
+
+- **`rdc_connect()` and `rdc_start_embedded()` no longer fail with `RDC_ST_FAIL_LOAD_MODULE` while another thread calls `rdc_shutdown()`**.
 
 - **C API calls check more of their arguments**. `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name instead of crashing. `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for an out-of-range socket or partition number, even if it is too large to convert. Such numbers could crash the process, as could a NULL output to `rdc_parse_partition_string()`, which now returns `false`.
   - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
@@ -312,6 +328,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
   - Through `rdcd`, these calls returned `RDC_ST_CLIENT_ERROR`, and embedded RDC accepted such a job ID. A job ID with a control character from U+0080 to U+009F is refused too, as such a name already was.
 
 - `rdci -v`, `rdcd -v` and the rdcd version that `rdci discovery -v` shows are the RDC version of the build. They were 1.3.0 for every RDC version.
+
+- **Job statistics list a job's processes in manual mode, and record the end of a process that ended shortly before the job stopped.**
+  - Manual mode listed no processes, and watches of notification events got no samples. Automatic mode could leave a process's stop time at 0 when the process ended up to about 2 seconds before the job stopped.
 
 - **`GPU_UTIL` of a compute partition listed as a GPU is that partition's own utilization.**
   - In a partition mode other than SPX, the first partition reported the whole GPU's utilization and the other partitions reported none. On MI450 GPUs this needs an AMD SMI that reports per-partition busy values; with an older one, these GPUs report no `GPU_UTIL`.

@@ -30,12 +30,15 @@ THE SOFTWARE.
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -147,7 +150,8 @@ class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
 };
 
 // The event fields are the VM fault and the process start and end. Records the listeners that
-// go, and listen() returns the queued events.
+// go, and listen() returns the queued events; after hold(), a listen() that took events returns
+// only at release().
 class RecordingEvents : public amd::rdc::RdcNotification {
  public:
   bool is_notification_event(rdc_field_t field) const override {
@@ -168,16 +172,45 @@ class RecordingEvents : public amd::rdc::RdcNotification {
   }
   rdc_status_t listen(amd::rdc::rdc_evnt_notification_t* events, uint32_t* num_events,
                       uint32_t) override {
+    std::unique_lock<std::mutex> lock(mutex_);
     const uint32_t count = std::min<uint32_t>(*num_events, queued.size());
     std::copy(queued.begin(), queued.begin() + count, events);
     queued.erase(queued.begin(), queued.begin() + count);
     *num_events = count;
+    if (count > 0 && held_) {
+      holding_ = true;
+      cv_.notify_all();
+      cv_.wait(lock, [this] { return !held_; });
+    }
     return RDC_ST_OK;
+  }
+
+  void hold() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    held_ = true;
+  }
+  void release() {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      held_ = false;
+    }
+    cv_.notify_all();
+  }
+  // Waits until a listen() holds the events it took.
+  bool wait_for_holding() {
+    std::unique_lock<std::mutex> lock(mutex_);
+    return cv_.wait_for(lock, std::chrono::seconds(30), [this] { return holding_; });
   }
 
   std::vector<RdcFieldKey> removed;
   std::vector<amd::rdc::rdc_evnt_notification_t> queued;
   std::function<void()> on_add;  // runs once, in the next add_event_listeners()
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool held_ = false;
+  bool holding_ = false;
 };
 
 // Every GPU index is a GPU with one partition.
@@ -547,6 +580,41 @@ TEST_F(WatchTable, EveryJobOnAGpuGetsItsProcessEvents) {
     ASSERT_EQ(info->num_processes, 1u) << job;
     EXPECT_EQ(info->processes[0].pid, 42u) << job;
   }
+}
+
+// A job stops after a read that finds no event waiting, as RdcEmbeddedHandler stops one: the
+// events that another read took before are applied by then, so a process that ended just
+// before the stop has its stop time.
+TEST_F(WatchTable, AReadComesAfterTheEventsThatAnotherReadTook) {
+  const rdc_gpu_group_t g = group("g", {0});
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(g, job, 1, gauges_), RDC_ST_OK);
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 42  task: p", now_ms());
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_END, "PID: 42  task: p", now_ms() + 1);
+  events_->hold();
+  std::thread first([this] { EXPECT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK); });
+  if (!events_->wait_for_holding()) {
+    events_->release();
+    first.join();
+    FAIL() << "the first read did not take the events";
+  }
+  std::atomic<bool> stopped{false};
+  std::thread stop([&] {
+    EXPECT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+    EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+    stopped = true;
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_FALSE(stopped) << "the job stopped while another read held its events";
+  events_->release();
+  first.join();
+  stop.join();
+
+  auto info = std::make_unique<rdc_job_info_t>();
+  ASSERT_EQ(cache_->rdc_job_get_stats(job, gauges_, info.get()), RDC_ST_OK);
+  ASSERT_EQ(info->num_processes, 1u);
+  EXPECT_EQ(info->processes[0].pid, 42u);
+  EXPECT_NE(info->processes[0].stop_time, 0u);
 }
 
 TEST_F(WatchTable, EveryHealthWatchOnAGpuGetsItsSamples) {

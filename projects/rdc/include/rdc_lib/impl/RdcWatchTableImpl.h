@@ -236,6 +236,11 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< progress. Taken before watch_mutex_.
   std::mutex health_mutex_;
 
+  //!< Event reads run one at a time, each with the application of its events, so a read
+  //!< that finds no event waiting comes after the application of every event read before
+  //!< it: a job stopped after such a read has them. Taken before watch_mutex_.
+  std::mutex listen_mutex_;
+
   //!< The start_order of the next job start. Guarded by job_mutex_.
   uint64_t next_start_order_ = 0;
 };

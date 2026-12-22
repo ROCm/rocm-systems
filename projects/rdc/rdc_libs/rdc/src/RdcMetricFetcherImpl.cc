@@ -28,6 +28,7 @@ THE SOFTWARE.
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -44,6 +45,42 @@ THE SOFTWARE.
 
 namespace amd {
 namespace rdc {
+
+namespace {
+struct ViolationRead {
+  amdsmi_status_t status;
+  amdsmi_violation_status_t value;
+};
+// The pass that the calling thread is in (RdcMetricFetcherImpl::begin_pass()): its fetcher, and
+// the violation status of each GPU (processor handle) that it read.
+struct Pass {
+  const RdcMetricFetcherImpl* fetcher;
+  std::map<amdsmi_processor_handle, ViolationRead> violations;
+};
+// Owned by the thread's pass; a raw pointer, so that a thread that never begins a pass needs no
+// thread-exit destructor.
+thread_local Pass* t_pass = nullptr;
+}  // namespace
+
+void RdcMetricFetcherImpl::begin_pass() {
+  Pass* old = t_pass;
+  t_pass = nullptr;
+  if (old != nullptr && old->fetcher != this) {
+    // The fetchers of two embedded RDC handles can share a thread.
+    RDC_LOG(RDC_DEBUG,
+            "Replacing another fetcher's pass on this thread: that fetcher reads each GPU's "
+            "violation status once per throttle health field until its next begin_pass().");
+  }
+  delete old;
+  t_pass = new Pass{this, {}};
+}
+
+void RdcMetricFetcherImpl::end_pass() {
+  if (t_pass != nullptr && t_pass->fetcher == this) {
+    delete t_pass;
+    t_pass = nullptr;
+  }
+}
 
 // Copies a string from AMD SMI into a field value: up to its first NUL, at most
 // RDC_MAX_STR_LENGTH - 1 bytes, then a NUL.
@@ -1511,7 +1548,20 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     case RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC:
     case RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT: {
       amdsmi_violation_status_t violation_status = {};
-      ret = amdsmi_get_violation_status(processor_handle, &violation_status);
+      if (t_pass != nullptr && t_pass->fetcher == this) {
+        auto read = t_pass->violations.find(processor_handle);
+        if (read == t_pass->violations.end()) {
+          ViolationRead first = {};
+          first.status = amdsmi_get_violation_status(processor_handle, &first.value);
+          // Kept also if it failed: the GPU's other throttle fields then fail in this pass, rather
+          // than each read again for about 100 ms.
+          read = t_pass->violations.emplace(processor_handle, first).first;
+        }
+        ret = read->second.status;
+        violation_status = read->second.value;
+      } else {
+        ret = amdsmi_get_violation_status(processor_handle, &violation_status);
+      }
       value->status = ret;
       value->type = INTEGER;
       if (value->status == AMDSMI_STATUS_SUCCESS) {

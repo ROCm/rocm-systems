@@ -1331,6 +1331,7 @@ rdc_status_t RdcWatchTableImpl::rdc_notif_update_cache(rdc_evnt_notification_t* 
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_field_listen_notif(uint32_t timeout_ms) {
+  std::lock_guard<std::mutex> guard(listen_mutex_);
   rdc_status_t ret;
   rdc_evnt_notification_t events[kMaxRSMIEvents];
   uint32_t num_events = kMaxRSMIEvents;
