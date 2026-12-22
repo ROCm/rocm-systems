@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -660,6 +661,62 @@ amdsmi_status_t populate_amd_ainic_device(const smi_nic_ctx_t& ctx, uint64_t bdf
   return AMDSMI_STATUS_SUCCESS;
 }
 
+// Call only from a catch handler: it rethrows the exception being handled to name it in the log.
+static amdsmi_status_t report_ainic_read_exception(const char* func, uint64_t bdf) {
+  std::ostringstream ss;
+  ss << func << ": BDF=0x" << std::hex << bdf << std::dec << " threw: ";
+  try {
+    throw;
+  } catch (const std::exception& e) {
+    ss << e.what();
+  } catch (...) {
+    ss << "unknown exception";
+  }
+  LOG_ERROR(ss);
+  return AMDSMI_STATUS_INTERNAL_EXCEPTION;
+}
+
+// A read made on every call must not let an exception from the NIC library escape through the
+// C API. Both reads cast to the mirrored structs checked by AMDSMI_NIC_MIRRORED_MEMBER above.
+amdsmi_status_t AMDSmiSystem::read_ainic_port_info(uint64_t bdf,
+                                                   amdsmi_nic_port_info_t* info) const {
+  try {
+    const smi_nic_status_t status =
+        g_nic_info_getters->port(ainic_ctx_, bdf, reinterpret_cast<smi_nic_port_info_t*>(info));
+    if (status == SMI_NIC_STATUS_NO_DATA) {
+      // A fwctl-only NIC has no port; discovery keeps it with an empty port info.
+      *info = {};
+      return AMDSMI_STATUS_SUCCESS;
+    }
+    if (status == SMI_NIC_STATUS_DRIVER_NOT_LOADED) {
+      // Every port lost its driver since discovery. The library still filled each port, keeping
+      // its identity and reading its state as N/A, as for one unbound port among bound ones.
+      return AMDSMI_STATUS_SUCCESS;
+    }
+    return ainic_to_amdsmi_status(status);
+  } catch (...) {
+    return report_ainic_read_exception(__func__, bdf);
+  }
+}
+
+amdsmi_status_t AMDSmiSystem::read_ainic_rdma_dev_info(uint64_t bdf,
+                                                       amdsmi_nic_rdma_devices_info_t* info) const {
+  try {
+    const smi_nic_status_t status = g_nic_info_getters->rdma(
+        ainic_ctx_, bdf, reinterpret_cast<smi_nic_rdma_devices_info_t*>(info));
+    if (status != SMI_NIC_STATUS_SUCCESS && !is_nic_rdma_failure_fatal(status)) {
+      // As at discovery and per amdsmi.h, no RDMA device or driver is AMDSMI_STATUS_SUCCESS
+      // with a zeroed struct. memset, not `*info = {}`: unoptimized Clang builds would put a
+      // 558 KiB temporary of the struct on the stack.
+      std::memset(info, 0, sizeof(*info));
+      return AMDSMI_STATUS_SUCCESS;
+    }
+    return ainic_to_amdsmi_status(status);
+  } catch (...) {
+    return report_ainic_read_exception(__func__, bdf);
+  }
+}
+
 std::tuple<uint64_t, amdsmi_bdf_t> bdf_to_int(const std::string& bdf) {
   std::regex pattern(
       "([0-9a-fA-F]{1,12}):([0-9a-fA-F]{1,2}):([0-9a-fA-F]{1,2})\\.([0-9a-fA-F]{1,2})");
@@ -719,10 +776,18 @@ amdsmi_status_t AMDSmiSystem::populate_amd_ainic_devices() {
     const char* bdf_str = discovery.devices[nic_idx].bdf;
     [[maybe_unused]] auto [bdfid, bdf_info] = bdf_to_int(bdf_str);
     AMDSmiAINICDevice::AINICInfo ai_nic_info = {};
-    amdsmi_status_t status = populate_amd_ainic_device(ainic_ctx_, bdfid, ai_nic_info);
+    amdsmi_status_t status = AMDSMI_STATUS_SUCCESS;
+    // Discovery runs inside amdsmi_init(), so an exception from the NIC library must not escape
+    // through the C API here either; the NIC is skipped like one whose getter fails.
+    try {
+      status = populate_amd_ainic_device(ainic_ctx_, bdfid, ai_nic_info);
+    } catch (...) {
+      status = report_ainic_read_exception(__func__, bdfid);
+    }
     if (status != AMDSMI_STATUS_SUCCESS) {
       // Skip a NIC that fails to populate so one bad device can't abort
-      // discovery for the rest. populate_amd_ainic_device() logs via CHK_AMDNIC_RET
+      // discovery for the rest. populate_amd_ainic_device() logs via CHK_AMDNIC_RET,
+      // and report_ainic_read_exception() logs an exception.
       std::ostringstream ss;
       ss << __func__ << ": Skipping AI-NIC discovery entry " << nic_idx
          << " BDF=" << (bdf_str ? bdf_str : "(null)") << " amdsmi_status=" << status;

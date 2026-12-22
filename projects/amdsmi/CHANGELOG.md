@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed AI NIC port and RDMA state never updating after initialization**.  
+  - Port and RDMA queries for an AI NIC returned the state read at initialization, so a long-running program never saw a link or RDMA port go down or come back. They now read the current state on every call.
+
 - **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
   - Documentation only; returned values and CLI output are unchanged.
 

@@ -39,6 +39,9 @@ constexpr size_t kGetterCount = 10;
 // everywhere, matching the single class definition that touches it.
 inline std::array<smi_nic_status_t, kGetterCount> g_status;
 
+// The MTU the RDMA getters report for a port whose MTU is unknown.
+constexpr uint16_t kUnknownMtu = UINT16_MAX;
+
 // A byte unique to each getter position, so a swapped reinterpret_cast
 // destination surfaces as the wrong byte instead of an indistinguishable zero.
 constexpr unsigned char FillByte(size_t index) { return static_cast<unsigned char>(0xA0 + index); }
