@@ -49,9 +49,10 @@ __device__ __forceinline__ uint32_t resolve_tile_bytes(size_t cap_bytes) {
 
 #if defined(ROCSHMEM_LDS_STAGE_BACKEND_TDM)
 
-// Smallest tile worth splitting a WG copy for; per-op TDM overhead dominates
-// below this.
-constexpr size_t WgMinTileBytes = 8192;
+// LDS per WG driver wave, used as one tile: a wave's TDM ops run back to
+// back, so double buffering would only halve the tile.
+constexpr size_t WgSlotBytes  = 16384;
+constexpr size_t MaxTileBytes = size_t{65535} << lds_stage::FlatCopyElementLog2;
 
 __device__ __forceinline__ int num_waves_in_block() {
   // Round up: a partial trailing wavefront is still a wave.
@@ -60,8 +61,8 @@ __device__ __forceinline__ int num_waves_in_block() {
 
 // This wave's slot when the registered buffer is split into num_slots fixed
 // slots, so slots stay disjoint without runtime coordination. Returns the
-// slot's tile size, or 0 if the slot can't hold a double-buffered tile.
-__device__ __forceinline__ uint32_t wave_lds_slot(size_t num_slots, void** slot) {
+// slot size, or 0 if the slot can't hold a double-buffered tile.
+__device__ __forceinline__ size_t wave_lds_slot(size_t num_slots, void** slot) {
   const lds_stage::LdsRegistration reg = lds_stage::get_lds();
   constexpr uint32_t element_bytes     = 1u << lds_stage::FlatCopyElementLog2;
   // Round down to a whole element -- reg.ptr is only 8-byte aligned.
@@ -71,7 +72,12 @@ __device__ __forceinline__ uint32_t wave_lds_slot(size_t num_slots, void** slot)
     return 0;
   *slot = static_cast<uint8_t*>(reg.ptr) +
           static_cast<size_t>(get_flat_block_id() / WF_SIZE) * slot_bytes;
-  return resolve_tile_bytes(slot_bytes);
+  return slot_bytes;
+}
+
+// The whole slot as one tile, within the configured two-tile LDS budget.
+__device__ __forceinline__ uint32_t single_tile_bytes(size_t slot_bytes) {
+  return min<size_t>(2 * resolve_tile_bytes(slot_bytes), MaxTileBytes);
 }
 
 // Up to one TDM driver (lane 0) per wave, each on its share of the tiles
@@ -97,10 +103,10 @@ template <MemcpyKind Kind = MemcpyKind::Put>
     return;
   }
   // Depends only on the buffer and block, so each wave's slot is fixed.
-  const size_t drivers = max<size_t>(
-      1, min<size_t>(num_waves_in_block(), lds_stage::get_lds().bytes / (2 * WgMinTileBytes)));
+  const size_t drivers =
+      max<size_t>(1, min<size_t>(num_waves_in_block(), lds_stage::get_lds().bytes / WgSlotBytes));
   void* wave_lds            = nullptr;
-  const uint32_t tile_bytes = wave_lds_slot(drivers, &wave_lds);
+  const uint32_t tile_bytes = single_tile_bytes(wave_lds_slot(drivers, &wave_lds));
   if (tile_bytes > 0) {
     // Whole tiles, split evenly across drivers (a sub-tile copy is one tile).
     const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
@@ -109,9 +115,9 @@ template <MemcpyKind Kind = MemcpyKind::Put>
     const size_t begin   = min(covered, tiles * wave_id / drivers * tile_bytes);
     const size_t end     = min(covered, tiles * (wave_id + 1) / drivers * tile_bytes);
     if (begin < end && is_thread_zero_in_wave()) {
-      lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(
+      lds_stage::tdm::copy_pipelined_shallow<LoadPolicy, StorePolicy>(
           static_cast<char*>(dst) + begin, static_cast<char*>(src) + begin, end - begin, wave_lds,
-          tile_bytes);
+          tile_bytes, /*double_buffered=*/false);
     }
     if (covered < size) {
       // Concurrent with the waves' TDM copies; Unroll=4 trims reg pressure.
@@ -146,7 +152,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
     return;
   }
   void* wave_lds            = nullptr;
-  const uint32_t tile_bytes = wave_lds_slot(num_waves_in_block(), &wave_lds);
+  const uint32_t tile_bytes = resolve_tile_bytes(wave_lds_slot(num_waves_in_block(), &wave_lds));
   if (tile_bytes > 0) {
     if (is_thread_zero_in_wave()) {
       if constexpr (is_put(Kind)) {
@@ -186,7 +192,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
                                               lds_stage::tdm::Scope::Wgp);
 
   void* wave_lds            = nullptr;
-  const uint32_t tile_bytes = wave_lds_slot(num_waves_in_block(), &wave_lds);
+  const uint32_t tile_bytes = resolve_tile_bytes(wave_lds_slot(num_waves_in_block(), &wave_lds));
   if (tile_bytes == 0 ||
       size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
     memcpy_lane<Kind>(dst, src, size);
