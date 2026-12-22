@@ -517,8 +517,9 @@ TEST(FaultLdsWrongAddress, PreloadFallbackRejectsMalformedSiblingAliasesAndReloc
     std::memcpy(&sibling, image.data() + descriptor1, sizeof(sibling));
     RJ_AMDHSA_BITS_SET(first.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
     sibling.kernel_code_entry_byte_offset -= 128;
-    if (defect == 1)
+    if (defect == 1) {
       sibling.kernel_code_entry_byte_offset = std::numeric_limits<int64_t>::max();
+    }
     std::memcpy(image.data() + descriptor0, &first, sizeof(first));
     std::memcpy(image.data() + descriptor1, &sibling, sizeof(sibling));
     Elf64_Ehdr header = {};
@@ -533,8 +534,9 @@ TEST(FaultLdsWrongAddress, PreloadFallbackRejectsMalformedSiblingAliasesAndReloc
                                 .p_filesz = 4,
                                 .p_memsz = 4,
                                 .p_align = 1};
-      if (defect == 3)
+      if (defect == 3) {
         image.resize(image.size() + 4);
+      }
       const size_t offset = header.e_phoff + header.e_phnum * header.e_phentsize;
       std::memcpy(image.data() + offset, &alias, sizeof(alias));
       ++header.e_phnum;

@@ -1661,8 +1661,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
   for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     cu.write_vgpr(register_base + 2, lane, kVectorOffset);
     cu.write_vgpr(register_base + 8, lane, 0x10203040u + lane);
-    for (uint32_t word = 0; word < kLaneBytes / 4; ++word)
+    for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       memory.write32(backing_address(lane, word), kCanary);
+    }
   }
 
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
@@ -1683,10 +1684,12 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
     const uint32_t payload = 0x10203040u + lane;
     for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       uint32_t expected = kCanary;
-      if (word == kByteOffset / 4)
+      if (word == kByteOffset / 4) {
         expected = (payload << 8) | 0xa5u;
-      if (word == kByteOffset / 4 + 1)
+      }
+      if (word == kByteOffset / 4 + 1) {
         expected = (kCanary & 0xffffff00u) | (payload >> 24);
+      }
       EXPECT_EQ(memory.read32(backing_address(lane, word)), expected) << lane << ':' << word;
     }
     // Seed an independent byte image so a shared load/store error cannot round trip.
@@ -1698,8 +1701,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
                                                              .sve = 1,
                                                              .vaddr = 2,
                                                              .ioffset = kImmediate})));
-  for (uint32_t lane = 0; lane < kLaneCount; ++lane)
+  for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     EXPECT_EQ(cu.read_vgpr(register_base + 16, lane), 0xfacebc80u + lane) << lane;
+  }
   wave->set_exec(0x5);
   constexpr uint32_t kAlignedOffset = 16;
   for (uint32_t count : {2u, 4u}) {
@@ -9289,10 +9293,11 @@ TEST(Gfx1250CvtFp8Test, E5M3ClampSelectsUnsignedFp8Format) {
       cu->write_vgpr(vb, 0, (0x12345678U & ~(0xffu << shift)) | (byte << shift));
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
       const auto got = std::bit_cast<float>(cu->read_vgpr(vb + 1, 0));
-      if (byte == 255)
+      if (byte == 255) {
         EXPECT_TRUE(std::isnan(got));
-      else
+      } else {
         EXPECT_EQ(got, util::fp8_e5m3_to_f32(static_cast<uint8_t>(byte)));
+      }
     }
   }
   constexpr uint32_t pack_codes[] = {0x00, 0x01, 0x07, 0x08, 0x40, 0x78, 0x80, 0xc0, 0xfe};
@@ -11472,7 +11477,7 @@ TEST(HwregHelperTest, Gfx1250WgpIdRequiresRepresentableShaderArrayWidth) {
 
   cu->set_shader_engine_location(1, 13);
   EXPECT_EQ(cu->shader_engine_id(), 1u);
-  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_slots_per_cu());
+  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_ids_per_cu());
   EXPECT_EQ(cu->cus_per_shader_array(), 0u);
   uint32_t value = 0xFFFFFFFFu;
   EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value), amdgpu::HwregAccessResult::Unsupported);

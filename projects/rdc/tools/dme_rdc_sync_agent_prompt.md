@@ -135,8 +135,8 @@ TEST(FieldValues, PowerUsageIsTheSocketPowerInMicrowatts) {
   without your change is rejected.
 - Change nothing an existing field reads: a gate reads every existing field on the fake GPUs
   before and after your change and rejects any difference.
-- Knobs are `{"KEY", "value"}` pairs of single string literals; never `RDC_FAKE_LOG` or
-  `RDC_FAKE_ARM`.
+- Knobs are `{"KEY", "value"}` pairs of single string literals; never `RDC_FAKE_LOG`,
+  `RDC_FAKE_ARM` or `RDC_FAKE_EVENT_HOLD`.
 - In the fake, change only `amdsmi_*` functions after `extern "C" {`. A new API gets a function that
   starts with `if (auto st = enter(__func__, processor_handle, &p, out)) return done(st);` like the
   others. Call only the helpers enter, enter_global, done, V, lookup_proc, lookup_socket, poison,
