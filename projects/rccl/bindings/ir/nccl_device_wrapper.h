@@ -434,9 +434,10 @@ NCCL_IR_EXPORT void* ncclGetResourceBufferLsaPointer_X(ncclDevComm const* comm, 
 NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(ncclDevComm const* comm, unsigned int handle, int teamNRanks,
                                                         int teamRank, int teamStride, int peer);
 
-/* GIN context: the caller allocates ncclGin_C_sizeof() bytes and an init
- * shim constructs the context in them. */
+/* GIN context: the caller allocates ncclGin_C_sizeof() bytes aligned to
+ * ncclGin_C_alignof(), and an init shim constructs the context in them. */
 NCCL_IR_EXPORT unsigned long long ncclGin_C_sizeof();
+NCCL_IR_EXPORT unsigned long long ncclGin_C_alignof();
 NCCL_IR_EXPORT void ncclGin_C_init_P(ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
                                      int contextIndex);
 NCCL_IR_EXPORT void ncclGin_C_initRSM_P(ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,

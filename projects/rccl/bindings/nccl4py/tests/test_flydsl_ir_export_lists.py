@@ -8,9 +8,10 @@
 ``librccl_device.bc`` exports exactly the names passed to
 ``opt -internalize-public-api-list``.  That list is hand-maintained twice
 (``bindings/ir/CMakeLists.txt`` and the standalone ``bindings/ir/Makefile``)
-and has to match the ``NCCL_IR_EXPORT`` definitions in
-``nccl_device_wrapper{,__impl}.h``.  A name missing from a list is silently
-internalized and dead-stripped.
+and has to match the ``NCCL_IR_EXPORT`` names in
+``nccl_device_wrapper{,__impl}.h`` that ``nccl_device_wrapper__impl.h``
+defines.  A name missing from a list is silently internalized and
+dead-stripped; a name declared but never defined is not exported at all.
 
 The upstream by-value barrier-session thunks stay public (develop's
 ``test_barrier_session_exports`` requires it).  FlyDSL cannot call them: its
@@ -85,13 +86,38 @@ def _make_public_api() -> list[str]:
     return res.stdout.strip().split(",")
 
 
-def _exported_definitions() -> set[str]:
+def _strip_c_comments(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def _strip_defines(text: str) -> str:
+    return re.sub(r"^\s*#\s*define[^\n]*(?:\\\n[^\n]*)*", "", text, flags=re.M)
+
+
+def _export_declarations() -> set[str]:
+    """Names marked ``NCCL_IR_EXPORT`` in either header, declared or defined."""
     text = ((_IR / "nccl_device_wrapper.h").read_text()
             + (_IR / "nccl_device_wrapper__impl.h").read_text())
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    text = re.sub(r"//[^\n]*", "", text)
-    text = re.sub(r"^\s*#\s*define[^\n]*(?:\\\n[^\n]*)*", "", text, flags=re.M)
+    text = _strip_defines(_strip_c_comments(text))
     return set(re.findall(r"\bNCCL_IR_EXPORT\b\s+(?:[\w:]+[\s*]+)*?\**(\w+)\s*\(", text))
+
+
+def _is_defined():
+    """Predicate: does ``nccl_device_wrapper__impl.h``, the bitcode's only
+    source, give the name a body?  Either directly, or through a
+    ``NCCL_IR_DEFINE_<op>(suffix, type)`` macro that pastes ``<op>_<suffix>``."""
+    text = _strip_c_comments((_IR / "nccl_device_wrapper__impl.h").read_text())
+    families = set(re.findall(r"\b(\w+)_##suffix\s*\(", text))
+    bodies = set(re.findall(r"\b(\w+)\s*\([^()]*\)\s*\{", _strip_defines(text)))
+    return lambda name: name in bodies or name.rsplit("_", 1)[0] in families
+
+
+def _exported_definitions() -> set[str]:
+    """``NCCL_IR_EXPORT`` names that the bitcode also defines.  A declaration
+    alone in nccl_device_wrapper.h exports nothing."""
+    defined = _is_defined()
+    return {n for n in _export_declarations() if defined(n)}
 
 
 def test_cmake_list_has_no_duplicates():
@@ -103,6 +129,12 @@ def test_cmake_list_has_no_duplicates():
 def test_cmake_and_makefile_lists_agree():
     cm, mk = set(_cmake_public_api()), set(_make_public_api())
     assert cm == mk, {"only_cmake": sorted(cm - mk), "only_makefile": sorted(mk - cm)}
+
+
+def test_every_export_declaration_is_defined():
+    defined = _is_defined()
+    undefined = sorted(n for n in _export_declarations() if not defined(n))
+    assert not undefined, f"NCCL_IR_EXPORT declared but never defined in nccl_device_wrapper__impl.h: {undefined}"
 
 
 def test_every_listed_name_is_an_export():
@@ -135,7 +167,7 @@ def test_multimem_pointer_shims_stay_out():
     # address, and core.h builds the resource-buffer ones on CUDA only.
     present = MULTIMEM_POINTER_SHIMS & (
         set(_cmake_public_api()) | set(_make_public_api())
-        | _exported_definitions())
+        | _export_declarations())
     assert not present, sorted(present)
 
 

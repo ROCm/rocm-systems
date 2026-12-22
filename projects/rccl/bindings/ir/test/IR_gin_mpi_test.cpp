@@ -5,7 +5,7 @@
  * GIN / composite barrier thunks exported by librccl_device.bc.
  *
  * Unlike IR_test.cpp (single process, structural + link coverage only), this
- * binary stands up a real 2-rank ncclComm with an established GIN connection
+ * binary stands up a real multi-rank ncclComm with an established GIN connection
  * and drives these bitcode thunks end-to-end on device:
  *
  *   ncclGinBarrierSessionInit / ncclGinBarrierSessionSync   (rail GIN barrier)
@@ -27,6 +27,10 @@
  *   NCCL_CUMEM_ENABLE=1 NCCL_GIN_TYPE=2 NCCL_GIN_ENABLE=1 \
  *   RCCL_ENABLE_INTRANET=1 \
  *   mpirun -np 2 ./IR_gin_mpi_test.exe
+ *
+ * Any rank count >= 2 works, one GPU per rank. C3 only exercises the case its
+ * fix is for (FULL GIN with more than one GPU per node) when some node runs
+ * two or more ranks, e.g. 2 nodes x 2 ranks.
  *
  * Every case GTEST_SKIPs (rather than fails) when a prerequisite is absent so
  * the suite is safe on machines without GIN-capable hardware.
@@ -122,14 +126,13 @@ std::string ginProxyTestSkipReason() {
   return "";
 }
 
-/* Node-local rank, used to bind each MPI rank to its own GPU. */
-int localRankOf(MPI_Comm world) {
+/* Node-local rank and rank count, used to bind each MPI rank to its own GPU. */
+void localRankOf(MPI_Comm world, int* localRank, int* localSize) {
   MPI_Comm nodeComm;
   MPI_Comm_split_type(world, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &nodeComm);
-  int localRank = 0;
-  MPI_Comm_rank(nodeComm, &localRank);
+  MPI_Comm_rank(nodeComm, localRank);
+  MPI_Comm_size(nodeComm, localSize);
   MPI_Comm_free(&nodeComm);
-  return localRank;
 }
 
 }  // namespace
@@ -146,7 +149,7 @@ int localRankOf(MPI_Comm world) {
 /* [C1] GIN-only rail barrier: Init once, then Sync `iters` times. Each Sync
  * bumps cell (base + myRank) on every peer and waits on its own (base + peer)
  * cell to reach the incremented shadow value, so completion after many rounds
- * proves both ranks stayed in lockstep (broken shadow bookkeeping would
+ * proves the ranks stayed in lockstep (broken shadow bookkeeping would
  * deadlock at iter 1). barrierIndex 0 < railGinBarrierCount. */
 __global__ void k_ir_gin_barrier(int iters, struct ncclDevComm devComm) {
   /* ncclGin_C / the *_C session structs have no default ctor: the net is
@@ -204,11 +207,17 @@ __global__ void k_ir_composite_barrier(int iters, struct ncclDevComm devComm) {
 }
 
 /* [C3] World hybrid barrier through the pointer-taking shims, with the
- * default Put|Get fence. The fixture's FULL connection on one node gives
- * ginContextStride 1 and two LSA ranks: there selectBarrierAlgo uses only the
- * dense GIN barrier, which the explicit-team Init_P never builds. present[]
- * records which of the session's barriers InitWorld_P built. */
-__global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int* present) {
+ * default Put|Get fence. With a FULL connection (ginContextStride 1) and more
+ * than one rank per node, selectBarrierAlgo picks the dense GIN barrier, or
+ * the rail one plus a producer flush on an auto-flush backend; the
+ * explicit-team Init_P builds no dense barrier and so picks nothing. present[]
+ * records which of the session's barriers InitWorld_P built.
+ *
+ * Completion alone cannot show that a sync waits, so slowRank stalls for
+ * delayTicks before each sync and every rank reports the wall-clock ticks its
+ * syncs took in *elapsed: a sync that waits holds the other ranks back too. */
+__global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int* present, bool slow,
+                                     long long delayTicks, long long* elapsed) {
   ncclGin_C net(devComm, NCCL_GIN_BACKEND_MASK_ALL, /*contextIndex=*/0,
                 NCCL_GIN_RESOURCE_SHARING_GPU);
 
@@ -228,14 +237,19 @@ __global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int*
   }
   const unsigned int fence =
       (unsigned int)(ncclGinFenceLevel::Put | ncclGinFenceLevel::Get);
+  const long long t0 = wall_clock64();
   for (int i = 0; i < iters; ++i) {
+    if (slow) {
+      for (long long s = wall_clock64(); wall_clock64() - s < delayTicks;) {}
+    }
     ncclBarrierSessionSync_P(session, &coop, /*acq_rel=*/4, fence);
   }
+  if (threadIdx.x == 0) *elapsed = wall_clock64() - t0;
   ncclBarrierSessionDestroy(session);
 }
 
 /* =====================================================================
- * Fixture — builds a 2-rank comm + GIN device comm once per test, with full
+ * Fixture — builds a world comm + GIN device comm once per test, with full
  * skip-gating. Each rank is bound to its own node-local GPU.
  * ==================================================================== */
 class IRGinBarrierMPITest : public ::testing::Test {
@@ -252,14 +266,15 @@ class IRGinBarrierMPITest : public ::testing::Test {
 
     if (auto reason = ginProxyTestSkipReason(); !reason.empty())
       GTEST_SKIP() << reason;
-    if (worldSize_ != 2)
-      GTEST_SKIP() << "Requires exactly 2 ranks (got " << worldSize_ << ")";
+    if (worldSize_ < 2)
+      GTEST_SKIP() << "Requires at least 2 ranks (got " << worldSize_ << ")";
 
     int nDev = 0;
     ASSERT_EQ(hipGetDeviceCount(&nDev), hipSuccess);
-    const int local = localRankOf(MPI_COMM_WORLD);
-    if (nDev < worldSize_)
-      GTEST_SKIP() << "Requires >=" << worldSize_ << " GPUs (got " << nDev << ")";
+    int local = 0, localSize = 0;
+    localRankOf(MPI_COMM_WORLD, &local, &localSize);
+    if (nDev < localSize)
+      GTEST_SKIP() << "Requires >=" << localSize << " GPUs on this node (got " << nDev << ")";
     ASSERT_EQ(hipSetDevice(local), hipSuccess);
 
     ncclUniqueId id{};
@@ -297,7 +312,7 @@ class IRGinBarrierMPITest : public ::testing::Test {
     if (devCommValid_) (void)ncclDevCommDestroy(comm_, &devComm_);
     if (stream_)       (void)hipStreamDestroy(stream_);
     if (comm_)         (void)ncclCommDestroy(comm_);
-    if (worldSize_ == 2) MPI_Barrier(MPI_COMM_WORLD);
+    if (worldSize_ >= 2) MPI_Barrier(MPI_COMM_WORLD);
   }
 };
 
@@ -321,7 +336,7 @@ TEST_F(IRGinBarrierMPITest, C1_GinBarrierSession_TwoRanks) {
 
   k_ir_gin_barrier<<<1, 32, 0, stream_>>>(kIters, devComm_);
   HIP_ASSERT(hipGetLastError());
-  /* Kernel completion IS the assertion: Init + kIters Syncs across both ranks
+  /* Kernel completion IS the assertion: Init + kIters Syncs across the ranks
    * over the GIN rail barrier all succeeded in lockstep. */
   HIP_ASSERT(hipStreamSynchronize(stream_));
   MPI_Barrier(MPI_COMM_WORLD);
@@ -356,21 +371,44 @@ TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
                     "support — working VMM and HIP >= 7.12 / ROCm "
                     "7.0.2.x. Not available on this host.";
 
+  /* The last rank stalls kDelayMs before each of kIters syncs, so a rank whose
+   * syncs wait spends about kIters * kDelayMs in them. Launch skew between the
+   * ranks only moves that by the skew, so half of it is the bound. */
+  constexpr long long kDelayMs = 10;
+  int dev = 0, wallClockKHz = 0;
+  HIP_ASSERT(hipGetDevice(&dev));
+  HIP_ASSERT(hipDeviceGetAttribute(&wallClockKHz, hipDeviceAttributeWallClockRate, dev));
+  ASSERT_GT(wallClockKHz, 0);
+  const long long delayTicks = kDelayMs * wallClockKHz;
+  const bool slow = worldRank_ == worldSize_ - 1;
+
   int* dPresent = nullptr;
+  long long* dElapsed = nullptr;
   HIP_ASSERT(hipMalloc(&dPresent, 3 * sizeof(int)));
+  HIP_ASSERT(hipMalloc(&dElapsed, sizeof(long long)));
   HIP_ASSERT(hipMemset(dPresent, 0xFF, 3 * sizeof(int)));
-  k_ir_world_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, dPresent);
+  HIP_ASSERT(hipMemset(dElapsed, 0, sizeof(long long)));
+  k_ir_world_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, dPresent, slow, delayTicks, dElapsed);
   HIP_ASSERT(hipGetLastError());
   HIP_ASSERT(hipStreamSynchronize(stream_));
   int present[3] = {};
+  long long elapsedTicks = 0;
   HIP_ASSERT(hipMemcpy(present, dPresent, sizeof present, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipMemcpy(&elapsedTicks, dElapsed, sizeof elapsedTicks, hipMemcpyDeviceToHost));
   HIP_ASSERT(hipFree(dPresent));
+  HIP_ASSERT(hipFree(dElapsed));
   MPI_Barrier(MPI_COMM_WORLD);
 
   EXPECT_EQ(present[0], 1) << "inner LSA barrier";
   EXPECT_EQ(present[1], 1) << "outer rail GIN barrier";
   EXPECT_EQ(present[2], 1) << "outer dense GIN barrier: InitWorld_P did not use the "
                               "ncclTeamTagWorld constructor";
+  if (!slow) {
+    const double elapsedMs = (double)elapsedTicks / wallClockKHz;
+    EXPECT_GE(elapsedMs, kIters * kDelayMs / 2.0)
+        << "rank " << worldRank_ << " finished " << kIters << " syncs in " << elapsedMs << " ms while rank "
+        << worldSize_ - 1 << " stalled " << kDelayMs << " ms before each: ncclBarrierSessionSync_P did not wait";
+  }
 }
 
 /* =====================================================================
