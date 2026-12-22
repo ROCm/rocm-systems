@@ -224,6 +224,15 @@ static_assert(offsetof(amdsmi_memory_partition_config_t, pending_action) == 788,
 static_assert(offsetof(amdsmi_memory_partition_config_t, reserved) == 792,
               "amdsmi_memory_partition_config_t: reserved[] offset mismatch");
 
+// config->pending_action is a straight cast from rsmi_memory_partition_pending_action_t, so the
+// values must match.
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE));
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD));
+static_assert(static_cast<int>(RSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT) ==
+              static_cast<int>(AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT));
+
 static void copy_rsmi_gpu_metrics_to_amdsmi(const rsmi_gpu_metrics_t& rsmi_metrics,
                                             amdsmi_gpu_metrics_t* amdsmi_metrics) {
   if (amdsmi_metrics == nullptr) return;
@@ -4339,8 +4348,6 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
     } else if (pending_mem_partition_str == "NPS8") {
       config->pending_mp_mode = AMDSMI_MEMORY_PARTITION_NPS8;
     }
-    // rsmi_memory_partition_pending_action_t and amdsmi_memory_partition_pending_action_t
-    // share the same numeric values (NONE=0, DRIVER_RELOAD=1, SYSTEM_REBOOT=2).
     config->pending_action = static_cast<uint32_t>(pending_action);
   } else if (status_pending != AMDSMI_STATUS_NOT_SUPPORTED) {
     // NOT_SUPPORTED just means this device/driver has no pending-state capability -
