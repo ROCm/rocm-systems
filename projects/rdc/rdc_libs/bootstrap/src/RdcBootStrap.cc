@@ -410,8 +410,15 @@ rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
                                size_t config_size, rdc_diag_test_result_t* result,
                                rdc_diag_callback_t* callback) {
   auto* h = handler_of(p_rdc_handle);
-  return h ? h->rdc_test_case_run(group_id, test_case, config, config_size, result, callback)
-           : RDC_ST_INVALID_HANDLER;
+  if (h == nullptr) {
+    return RDC_ST_INVALID_HANDLER;
+  }
+  // Checked before RDC copies the configuration: the limit keeps it within what a protobuf
+  // string and rdcd's default gRPC receive limit (4 MiB) take.
+  if (config_size > RDC_MAX_DIAG_CONFIG_SIZE) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  return h->rdc_test_case_run(group_id, test_case, config, config_size, result, callback);
 }
 
 rdc_status_t get_mixed_component_version(rdc_handle_t p_rdc_handle, mixed_component_t component,
