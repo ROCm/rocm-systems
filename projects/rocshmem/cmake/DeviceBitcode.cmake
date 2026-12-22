@@ -78,19 +78,12 @@ endif()
 set(BITCODE_GPU_ARCHS_FULL "${_BITCODE_FULL_LIST}" CACHE STRING
   "Full GPU arch strings with feature suffixes for device bitcode (e.g. gfx950:sramecc+:xnack-)")
 
-# -fvisibility=hidden matches what hipcc uses for librocshmem.a. It does not
-# hide anything a consumer needs:
-#   - __device__/__constant__ variables (ROCSHMEM_CTX_DEFAULT, constmem, ...)
-#     are emitted `protected` by clang, so hipModuleGetGlobal still finds them;
-#   - functions, including the extern "C" API wrappers in
-#     src/device/rocshmem_wrapper.cc, still resolve by name across
-#     llvm-link/ld.lld inputs: hidden only keeps them out of the final code
-#     object's dynamic symbol table, which device code cannot call through.
-# With default visibility every internal device function stayed exported in
-# the consumer's code object, so LTO could neither internalize nor drop it and
-# could not prove callees `norecurse` -- which is what made every kernel that
-# calls into rocSHMEM report uses_dynamic_stack=true (ROCM-35690). It also
-# bloated the consumer's code object with unused library functions.
+# -fvisibility=hidden matches librocshmem.a. Every consumer that links this
+# bitcode (the device_bitcode tests, RCCL's install.sh --rocshmem, ...) still
+# resolves the API functions by name, and hipModuleGetGlobal still finds the
+# __device__/__constant__ variables (clang emits them `protected`). With default
+# visibility the consumer's LTO could not internalize or drop library functions,
+# so every kernel calling rocSHMEM got uses_dynamic_stack=true (ROCM-35690).
 # -fgpu-rdc mirrors the flag used to build librocshmem.a in src/CMakeLists.txt.
 # -Xclang -disable-llvm-passes (added per-arch below) is what actually stops
 # per-TU DCE of these in-TU-uncalled __device__ functions.
