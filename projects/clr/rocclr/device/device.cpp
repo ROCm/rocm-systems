@@ -378,7 +378,7 @@ MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, Device* dev
   if (it != MemObjMap_.begin()) {
     --it;
     amd::Memory* mem = it->second;
-    const size_t mem_size = mem->getPointerLookupSize();
+    const size_t mem_size = Memory::getPointerLookupSize(mem->getMemFlags(), mem->getSize());
     if (key >= it->first && key < (it->first + mem_size)) {
       size_t valid_size = mem_size;
       if (next != MemObjMap_.end()) {
@@ -421,7 +421,7 @@ amd::Memory* MemObjMap::FindOverlap(const void* ptr, size_t size) {
   if (it != MemObjMap_.begin()) {
     --it;
     amd::Memory* mem = it->second;
-    const size_t mem_size = mem->getPointerLookupSize();
+    const size_t mem_size = Memory::getPointerLookupSize(mem->getMemFlags(), mem->getSize());
     if ((it->first + mem_size) > start) {
       return mem;
     }
@@ -440,7 +440,7 @@ amd::Memory* MemObjMap::FindAndRemoveMemObj(const void* k) {
   }
   --it;
   amd::Memory* mem = it->second;
-  const size_t mem_size = mem->getPointerLookupSize();
+  const size_t mem_size = Memory::getPointerLookupSize(mem->getMemFlags(), mem->getSize());
   if (key < it->first || key >= (it->first + mem_size)) {
     return nullptr;
   }
@@ -1700,7 +1700,7 @@ amd::Memory* Device::FindDevMemObj(const void* k, size_t* offset) const {
 
   --it;
   amd::Memory* mem = it->second;
-  const size_t mem_size = mem->getPointerLookupSize();
+  const size_t mem_size = Memory::getPointerLookupSize(mem->getMemFlags(), mem->getSize());
   if (key >= it->first && key < (it->first + mem_size)) {
     if (offset != nullptr) {
       *offset = key - it->first;
