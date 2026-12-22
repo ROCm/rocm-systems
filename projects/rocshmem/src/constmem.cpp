@@ -68,6 +68,7 @@ void init_constant_memory(void) {
 
   constmem_values.heap_base = reinterpret_cast<uintptr_t>(backend->heap.get_local_heap_base());
   constmem_values.heap_size = backend->heap.get_size();
+  constmem_values.ipc_bases = reinterpret_cast<uintptr_t>(backend->ipcImpl.ipc_bases);
   constmem_values.logd      = make_logd_constants(constmem_values.my_pe);
 
   constmem_values.lds_stage_tile_bytes    = envvar::lds_stage::tile_bytes;

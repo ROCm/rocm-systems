@@ -51,6 +51,7 @@ struct constmem_t {
   size_t ipc_sdma_threshold;       // SDMA_THRESHOLD_DISABLED = SDMA disabled
   uintptr_t heap_base;             // Local symmetric heap base
   size_t heap_size;                // Local symmetric heap size in bytes
+  uintptr_t ipc_bases;             // Device array[ipc_shm_size] of peer heap bases (IpcImpl)
   Backend* backend_proxy;
   logd_constants logd;
 } __attribute__((aligned(16)));

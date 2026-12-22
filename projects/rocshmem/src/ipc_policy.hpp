@@ -175,6 +175,20 @@ class IpcOnImpl {
   }
 
   /**
+   * @brief Heap base of local PE @p pe in this process's address space.
+   *
+   * Reads the init-time ipc_bases table through constmem and the constant
+   * address space instead of through the context object. The table is
+   * immutable after init, so a wave-uniform @p pe becomes two scalar loads
+   * with no dependence on the context pointer. Scalar loads also do not wait
+   * on this wave's outstanding vector stores (e.g. the previous put).
+   */
+  __device__ __forceinline__ static char* peerHeapBase(int pe) {
+    using const_table_t = char* const __attribute__((address_space(4)))*;
+    return reinterpret_cast<const_table_t>(constmem.ipc_bases)[pe];
+  }
+
+  /**
    * @brief Return the address of a symmetric object on a target PE.
    *
    * The common case is an address in the symmetric heap, which is translated
@@ -195,7 +209,7 @@ class IpcOnImpl {
      * compare also rejects addresses below the heap base (they wrap large).
      */
     if (addr - heap_base < constmem.heap_size) {
-      return ipc_bases[pe] + (addr - heap_base);
+      return peerHeapBase(pe) + (addr - heap_base);
     }
 
     /* Otherwise it may belong to a symmetrically-registered user buffer. */
