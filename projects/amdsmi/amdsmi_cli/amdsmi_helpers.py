@@ -2246,7 +2246,9 @@ class AMDSMIHelpers:
             completes -- trust that over a later `amd-smi partition --memory`
             or `amd-smi static --partition` query: on amdgpu drivers that
             don't yet report pending state, those will show NONE even while
-            this change is still pending.
+            this change is still pending. If you need to confirm either way,
+            check `dmesg` for a line like "NPS mode change requested, please
+            remove and reload the driver".
 
             This change is intended to allow users the ability to control when is
             the best time to apply it, as it may not be desired to do so

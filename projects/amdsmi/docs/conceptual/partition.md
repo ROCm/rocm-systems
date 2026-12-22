@@ -356,7 +356,8 @@ Changing partition settings has strict requirements:
   or a full system reboot. A driver reload reconfigures **all GPUs in the hive** at once. Don't
   rely on a later `amd-smi partition --memory` or `amd-smi static --partition` query instead --
   on amdgpu drivers that don't yet report pending state, those show `PENDING_ACTION: NONE` even
-  while this change is still pending.
+  while this change is still pending. If you need to confirm either way, check `dmesg` for a line
+  like `"NPS mode change requested, please remove and reload the driver"`.
 
 ```{warning}
 The memory partition set call alone does not apply the change. Until the driver reloads or the
