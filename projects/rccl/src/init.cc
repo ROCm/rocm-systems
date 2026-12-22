@@ -87,6 +87,7 @@
 #include "latency_profiler/CollTrace.h"
 #include "latency_profiler/CollTraceFunc.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
 #include "algorithms/dda/ipc/ipc_init.h"
 #include "algorithms/dda/fabric/fabric_init.h"
 #if defined(__x86_64__) || defined(_M_X64)
@@ -546,6 +547,7 @@ static ncclResult_t commFree(ncclComm_t comm) {
   /* commFree() should not involve any sync among ranks. */
   if (comm == NULL) return ncclSuccess;
 
+  NCCLCHECK(rcclDirectA2aAllReduceCommFini(comm));
   NCCLCHECK(ncclCeFinalize(comm));
   NCCLCHECK(ncclRmaCeFinalize(comm));
 
@@ -564,6 +566,9 @@ static ncclResult_t commFree(ncclComm_t comm) {
     NCCLCHECK(ncclCudaFree(comm->tempBuff, comm->memManager));
     comm->tempBuff = nullptr;
   }
+
+  // [RCCL] fp8 widened ReduceScatter scratch (see rcclFp8RsWidenScratch).
+  NCCLCHECK(rcclFp8RsWidenReleaseScratch(comm));
 
   // Free hierarchical AG/RS resources
   if (comm->hierarchicalTempBuffer) {
@@ -860,12 +865,21 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
   comm->ddaScratchIsVmm = false;
   comm->ddaPeerPtrsDev = nullptr;
   comm->ddaPeerPtrsHost = nullptr;
+  comm->ddaRegionLL = {};
+  comm->ddaRegionLL128 = {};
+  comm->ddaFabricScratchBase = nullptr;
+  comm->ddaFabricScratchTotalBytes = 0;
   comm->ddaIpcBarrierState = nullptr;
   comm->ddaFabricBarrierState = nullptr;
   comm->ddaFabricMemHandler = nullptr;
   comm->ddaFabricMaxBlocks = 0;
   comm->ddaLLEpochDev = nullptr;
   comm->ddaLLEpochLen = 0;
+  comm->directA2aScratch = nullptr;
+  comm->directA2aScratchBytes = 0;
+  comm->directA2aMaxBytes = 0;
+  comm->directA2aOneShotBytes = 0;
+  comm->directA2aGraph = false;
 
   comm->rank = rank;
   comm->nRanks = ndev;
@@ -2138,6 +2152,11 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     int ceReducePerChunk;
     int ceReduceNumStagingSlots;
     bool blocking;
+    // [RCCL] fp8 ReduceScatter widening limits, agreed across ranks below (rcclAgreeFp8RsWiden), and whether this
+    // opted-in rank failed to allocate its scratch.
+    int64_t fp8RsWidenMinRanks;
+    int64_t fp8RsWidenScratchMb;
+    bool fp8RsWidenScratchFailed;
     bool pivotA2AEnabled;
     bool ll128Enabled;
     char hostname[128];
@@ -2757,6 +2776,24 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
         ceRsEnabled, (int)rcclParamCeReducePerChunk(), rcclParamCeReducePerChunkSlots());
   }
   allGather3Data[rank].blocking = comm->config.blocking;
+  // [RCCL] fp8 ReduceScatter widening limits. An opted-in rank allocates its scratch here, before the exchange, and
+  // reports a failure in it: every rank then turns the path off together, where a failed allocation inside a call
+  // would leave its peers waiting in the exchange. The rank keeps its own size, at least the agreed (smallest) one.
+  {
+    int64_t fp8MinRanks = 0;
+    size_t fp8ScratchBytes = 0;
+    (void)rcclAgreeFp8RsWiden(
+      1, [](int) { return rcclParamFp8RsWidenMinRanks(); }, [](int) { return rcclParamFp8RsWidenScratchMb(); },
+      &fp8MinRanks, &fp8ScratchBytes);
+    allGather3Data[rank].fp8RsWidenScratchFailed = false;
+    if (fp8MinRanks > 0 && nranks >= fp8MinRanks && rcclFp8RsWidenAllocScratch(comm, fp8ScratchBytes) != ncclSuccess) {
+      WARN("fp8 ReduceScatter widening: cannot allocate its %zu MiB scratch on rank %d", fp8ScratchBytes >> 20, rank);
+      allGather3Data[rank].fp8RsWidenScratchFailed = true;
+      (void)cudaGetLastError(); // the failed allocation must not surface in a later, unrelated error check
+    }
+    allGather3Data[rank].fp8RsWidenMinRanks = rcclParamFp8RsWidenMinRanks();
+    allGather3Data[rank].fp8RsWidenScratchMb = rcclParamFp8RsWidenScratchMb();
+  }
   (void)getHostName(allGather3Data[rank].hostname, sizeof(allGather3Data[rank].hostname), '\0');
   allGather3Data[rank].p2pnChannelsPerPeer = comm->p2pnChannelsPerPeer;
   allGather3Data[rank].p2pMaxPeers = comm->p2pMaxPeers;
@@ -2806,6 +2843,37 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
       ret = ncclInvalidUsage;
       goto fail;
     }
+  }
+  // [RCCL] Every rank must make the same fp8 ReduceScatter widen and chunking decisions. A rank that failed to
+  // allocate its scratch turns the path off everywhere.
+  {
+    int fp8FailedRank = -1;
+    for (int r = 0; r < nranks && fp8FailedRank < 0; r++) {
+      if (allGather3Data[r].fp8RsWidenScratchFailed) fp8FailedRank = r;
+    }
+    const bool fp8Agree = rcclAgreeFp8RsWiden(
+      nranks, [&](int r) { return allGather3Data[r].fp8RsWidenMinRanks; },
+      [&](int r) { return allGather3Data[r].fp8RsWidenScratchMb; }, &comm->fp8RsWidenMinRanks,
+      &comm->fp8RsWidenScratchMax);
+    if (!fp8Agree) {
+      WARN("RCCL_FP8_RS_WIDEN_MIN_RANKS / RCCL_FP8_RS_WIDEN_SCRATCH_MB differ between ranks; every rank uses min "
+           "ranks %" PRId64 " and scratch %zu MiB. Set them the same on every rank.",
+           comm->fp8RsWidenMinRanks, comm->fp8RsWidenScratchMax >> 20);
+    }
+    if (fp8FailedRank >= 0 && comm->fp8RsWidenMinRanks > 0) {
+      WARN("fp8 ReduceScatter widening: off, rank %d could not allocate its scratch", fp8FailedRank);
+      comm->fp8RsWidenMinRanks = 0;
+    }
+  }
+  // The scratch allocated before the exchange is only needed where the path is on.
+  if (comm->fp8RsWidenMinRanks == 0 || nranks < comm->fp8RsWidenMinRanks) {
+    NCCLCHECKGOTO(rcclFp8RsWidenReleaseScratch(comm), ret, fail);
+  }
+  // Off by default, so only an opted-in comm logs.
+  if (comm->fp8RsWidenMinRanks > 0) {
+    INFO(NCCL_INIT, "fp8 ReduceScatter widening: from %" PRId64 " ranks (this comm has %d, so %s), scratch %zu MiB",
+         comm->fp8RsWidenMinRanks, nranks, nranks >= comm->fp8RsWidenMinRanks ? "on for eligible calls" : "off",
+         comm->fp8RsWidenScratchMax >> 20);
   }
 
   // The hierarchical kernels pair blocks across ranks by index and chunk, so ranks that size their grid,
@@ -2979,6 +3047,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   comm->localRankToRank = comm->nodeRanks[comm->node].localRankToRank;
   comm->localRank = comm->rankToLocalRank[rank];
   comm->localRanks = comm->nodeRanks[comm->node].localRanks;
+  // [RCCL] Which path the fp8 ReduceScatter summed in float takes; it needs the node layout above.
+  comm->fp8RsWidenTwoLevel = rcclFp8RsWidenTwoLevelAllowed(
+    comm->nRanks, comm->minLocalRanks, comm->maxLocalRanks, [&](int r) { return comm->peerInfo[r].hostHash; },
+    [&](int r) { return comm->peerInfo[r].pidHash; });
 
   NCCLCHECKGOTO(initNvlDomainInfo(comm), ret, fail);
 
@@ -3739,6 +3811,7 @@ static ncclResult_t ncclCommInitRankFunc(struct ncclAsyncJob* job_) {
 
   NCCLCHECKGOTO(latency_profiler::collTraceInit(comm), res, fail);
   if (!job->parent && !job->isGrow) {
+    NCCLCHECKGOTO(rcclDirectA2aAllReduceCommInit(comm), res, fail);
     if (ncclDdaUseFabricPath(comm)) {
       NCCLCHECKGOTO(ncclDdaFabricCommInit(comm), res, fail);
     } else if (comm->nNodes == 1 && comm->nRanks == 8) {
@@ -3851,6 +3924,33 @@ ncclResult_t rcclReserveHierarchicalTempBuffer(struct ncclComm* comm) {
   const size_t size = rcclHierarchicalTempBufferSize(comm->nNodes, rcclParamHierarchicalAllGather() == 1,
                                                      rcclParamHierarchicalReduceScatter() == 1);
   return ncclCudaMalloc(&comm->hierarchicalTempBuffer, size, comm->memManager);
+}
+
+// [RCCL] The fp8 widened ReduceScatter's persistent float scratch (see rccl_common.h).
+ncclResult_t rcclFp8RsWidenAllocScratch(struct ncclComm* comm, size_t bytes) {
+  char* buf = nullptr;
+  NCCLCHECK(ncclCudaMalloc(&buf, bytes, comm->memManager));
+  comm->fp8RsWidenScratch = buf;
+  comm->fp8RsWidenScratchBytes = bytes;
+  return ncclSuccess;
+}
+
+ncclResult_t rcclFp8RsWidenScratch(struct ncclComm* comm, size_t bytes, float** scratch) {
+  if (comm->fp8RsWidenScratch == nullptr || bytes > comm->fp8RsWidenScratchMax ||
+      bytes > comm->fp8RsWidenScratchBytes) {
+    WARN("fp8 widened ReduceScatter: needs %zu bytes of scratch, has %zu (agreed %zu)", bytes,
+         comm->fp8RsWidenScratchBytes, comm->fp8RsWidenScratchMax);
+    return ncclInternalError;
+  }
+  *scratch = static_cast<float*>(comm->fp8RsWidenScratch);
+  return ncclSuccess;
+}
+
+ncclResult_t rcclFp8RsWidenReleaseScratch(struct ncclComm* comm) {
+  if (comm->fp8RsWidenScratch != nullptr) NCCLCHECK(ncclCudaFree(comm->fp8RsWidenScratch, comm->memManager));
+  comm->fp8RsWidenScratch = nullptr;
+  comm->fp8RsWidenScratchBytes = 0;
+  return ncclSuccess;
 }
 
 ncclResult_t rcclEnsureHierarchicalComms(struct ncclComm* comm) {
@@ -4636,7 +4736,7 @@ ncclResult_t ncclCommInitAll_impl(ncclComm_t* comms, int ndev, const int* devlis
 
   CUDACHECK(cudaGetDevice(&oldDev));
   NCCLCHECKGOTO(PtrCheck(comms, "CommInitAll", "comms"), ret, fail);
-  if (ndev < 0) {
+  if (ndev <= 0) {
     WARN("Invalid device count requested : %d", ndev);
     ret = ncclInvalidArgument;
     goto fail;
@@ -4663,6 +4763,11 @@ ncclResult_t ncclCommInitAll_impl(ncclComm_t* comms, int ndev, const int* devlis
     }
     free(gpuFlags);
     gpuFlags = nullptr;
+  } else if (ndev > totalnDev) {
+    /* [RCCL] without a devlist, rank i uses device i. */
+    WARN("Invalid device count requested : %d (totalnDev=%d)", ndev, totalnDev);
+    ret = ncclInvalidArgument;
+    goto fail;
   }
 
   ncclUniqueId uniqueId;
@@ -4671,8 +4776,15 @@ ncclResult_t ncclCommInitAll_impl(ncclComm_t* comms, int ndev, const int* devlis
   for (int i = 0; i < ndev; i++) {
     // Ignore return codes .. we need to call ncclGroupEnd to clean up anyway
     int dev = devlist ? devlist[i] : i;
-    CUDACHECKGOTO(cudaSetDevice(dev), ret, fail);
+    CUDACHECKGOTO(cudaSetDevice(dev), ret, endGroup);
     ncclCommInitRankDev(comms + i, ndev, 1, &uniqueId, i, dev, &config, __func__);
+  }
+endGroup:
+  if (ret != ncclSuccess) {
+    // [RCCL] Record the error so the group end drops the queued init jobs and the thread's group is closed.
+    ncclGroupErrCheck(ret);
+    (void)ncclGroupEndInternal();
+    goto fail;
   }
   NCCLCHECKGOTO(ncclGroupEndInternal(), ret, fail);
 
@@ -4802,6 +4914,21 @@ static ncclResult_t commDestroySync(struct ncclAsyncJob* job_) {
       cudaError_t syncErr = hipDeviceSynchronize();
       if (syncErr != cudaSuccess) {
         INFO(NCCL_DESTROY, "commDestroySync: comm 0x%" PRIx64 " rank %d device sync error %s", comm->commHash,
+             comm->rank, cudaGetErrorString(syncErr));
+        if (ret == ncclSuccess) ret = ncclUnhandledCudaError;
+      }
+    }
+    // [RCCL] The fp8 ReduceScatter summed in float reads its scratch on the user's stream, which the syncs above do
+    // not cover. Its launches always record doneEvent last (ForceDoneEventOrdering), so wait for it before commFree
+    // releases the scratch. DIRECT_A2A's sum kernel and two-shot copies read directA2aScratch on the user's stream
+    // the same way, and record (or fuse) doneEvent last whenever addon ordering is on; with ordering off the device
+    // sync just above covers them. Not on abort: doneEvent also follows whatever the user queued before, which may
+    // never finish, and an abort must not wait on the user's stream.
+    if ((comm->fp8RsWidenScratch != nullptr || comm->directA2aScratch != nullptr) && comm->doneEvent != nullptr &&
+        !COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) {
+      cudaError_t syncErr = cudaEventSynchronize(comm->doneEvent);
+      if (syncErr != cudaSuccess) {
+        INFO(NCCL_DESTROY, "commDestroySync: comm 0x%" PRIx64 " rank %d doneEvent sync error %s", comm->commHash,
              comm->rank, cudaGetErrorString(syncErr));
         if (ret == ncclSuccess) ret = ncclUnhandledCudaError;
       }

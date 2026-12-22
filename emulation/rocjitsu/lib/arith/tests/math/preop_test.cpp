@@ -62,7 +62,7 @@ uint64_t reference(int exponent, unsigned selector, unsigned mode, unsigned gues
   if ((guest & 2) && std::fpclassify(value) == FP_SUBNORMAL) {
     value = 0;
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     value = std::min(value, 1.0);
   }
   return std::bit_cast<uint64_t>(value);
@@ -90,13 +90,14 @@ void check_preop_inputs(Call call, bool high_banks) {
         for (int d : {0, 1, 2, 3}) {
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
-          uint64_t mode =
-              (scenario & 1 ? RJ_ARITH_ALU_ABS_A : 0) | (scenario & 2 ? RJ_ARITH_ALU_NEG_A : 0) |
-              (uint64_t((scenario >> 2) & 3) << 6) | (scenario & 16 ? RJ_ARITH_ALU_CLAMP : 0);
+          uint64_t mode = (scenario & 1 ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                          (scenario & 2 ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0) |
+                          (uint64_t((scenario >> 2) & 3) << 6) |
+                          (scenario & 16 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
           uint32_t status = 0x80000000U;
           ASSERT_EQ(
-              call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, actual.v + 2, &status),
-              RJ_ARITH_SUCCESS);
+              call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, actual.v[2], &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x80000000U);
           // Source signs and fractions are irrelevant. The inherited table
           // oracle accounts for architecture-specific precision and OMOD.
@@ -119,12 +120,13 @@ void check_preop_inputs(Call call, bool high_banks) {
       [&](auto f, auto m) {
         uint32_t status = 123;
         int error = call(f, WaveMask<Lanes>(~WaveMask<Lanes>(0)), m, actual.v + 3, actual.v,
-                         actual.v + 2, &status);
+                         actual.v[2], &status);
         actual.expect_preserved(input, 0, 0);
         EXPECT_EQ(status, 123U);
         return error;
       },
-      RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP);
+      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_HALF |
+          RJ_INTERNAL_ARITH_ALU_CLAMP);
 }
 
 // Keep the all-selector sweep and a nonzero high-bank pass: shared-bank bugs
@@ -138,38 +140,39 @@ template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases.
 TEST(MathTrigPreopF64W32Gfx11, Arithmetic) {
-  check_preop<32, false>(rj_arith_v_trig_preop_f64_w32);
+  check_preop<32, false>(rj_internal_arith_v_trig_preop_f64_w32);
 }
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases.
 TEST(MathTrigPreopF64W32Gfx12, Arithmetic) {
-  check_preop<32, true>(rj_arith_v_trig_preop_f64_w32_gfx12);
+  check_preop<32, true>(rj_internal_arith_v_trig_preop_f64_w32_gfx12);
 }
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases.
 TEST(MathTrigPreopF64W64Gfx11, Arithmetic) {
-  check_preop<64, false>(rj_arith_v_trig_preop_f64_w64);
+  check_preop<64, false>(rj_internal_arith_v_trig_preop_f64_w64);
 }
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases.
 TEST(MathTrigPreopF64W64Gfx12, Arithmetic) {
-  check_preop<64, true>(rj_arith_v_trig_preop_f64_w64_gfx12);
+  check_preop<64, true>(rj_internal_arith_v_trig_preop_f64_w64_gfx12);
 }
 
 // The selector aliases the low destination, and EXEC enables only the uppermost lane.
 // A silent instruction accepts a null status pointer even under explicit reporting.
 TEST(TrigPreop, ReportingWithoutStatusAliasesSelectorInUpperHalf) {
   for (auto cpu : supported_cpu_levels()) {
-    const uint64_t policy = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-    for (auto call : {rj_arith_v_trig_preop_f64_w64, rj_arith_v_trig_preop_f64_w64_gfx12}) {
+    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (auto call :
+         {rj_internal_arith_v_trig_preop_f64_w64, rj_internal_arith_v_trig_preop_f64_w64_gfx12}) {
       uint32_t high[64]{}, selector[64]{};
       high[63] = 1023U << 20;
       selector[63] = 0xffffffe0U;
       selector[31] = 0xdeadbeefU;
       uint32_t *dest[] = {selector, high};
       const uint32_t *exponent[] = {nullptr, high}, *select[] = {selector};
-      ASSERT_EQ(call(cpu | policy, UINT64_C(1) << 63, 0, dest, exponent, select, nullptr),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | policy, UINT64_C(1) << 63, 0, dest, exponent, select[0], nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ((uint64_t(high[63]) << 32) | selector[63], 0x3fe45f306dc9c882ULL);
       EXPECT_EQ(selector[31], 0xdeadbeefU);
     }
@@ -178,25 +181,30 @@ TEST(TrigPreop, ReportingWithoutStatusAliasesSelectorInUpperHalf) {
 // gfx1100/gfx1201 captures pin the table tail and output flushing without OMOD.
 TEST(TrigPreop, TableTailAndOutputFlushing) {
   for (auto cpu : supported_cpu_levels()) {
-    for (auto call : {rj_arith_v_trig_preop_f64_w32, rj_arith_v_trig_preop_f64_w32_gfx12}) {
+    for (auto call :
+         {rj_internal_arith_v_trig_preop_f64_w32, rj_internal_arith_v_trig_preop_f64_w32_gfx12}) {
       uint32_t lo[32]{}, hi[32]{}, selector[32]{}, dlo[32]{}, dhi[32]{};
       const uint32_t *a[] = {lo, hi}, *b[] = {selector};
       uint32_t *d[] = {dlo, dhi};
       uint32_t status = 0;
       hi[0] = 0x7b012345;
       selector[0] = 5;
-      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-      ASSERT_EQ(call(flags, 1, 0, d, a, b, &status), 0);
+      const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+      ASSERT_EQ(call(flags, 1, 0, d, a, b[0], &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x0000180cc1180000ULL);
       hi[0] = 0x00012345;
       selector[0] = 0x14;
-      ASSERT_EQ(call(flags, 1, 0, d, a, b, &status), 0);
+      ASSERT_EQ(call(flags, 1, 0, d, a, b[0], &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x294aULL);
-      ASSERT_EQ(call(flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, 0, d, a, b, &status), 0);
+      ASSERT_EQ(
+          call(flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, 0, d, a, b[0], &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0ULL);
       // OMOD also flushes this captured table-tail value, independently of MODE.
-      for (auto mode : {RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4, RJ_ARITH_ALU_OMOD_HALF}) {
-        ASSERT_EQ(call(flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, mode, d, a, b, &status), 0);
+      for (auto mode : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                        RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
+        ASSERT_EQ(
+            call(flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, mode, d, a, b[0], &status),
+            0);
         EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0ULL);
       }
     }
@@ -210,12 +218,12 @@ TEST(TrigPreop, OmodFlushesSubnormalTableValueBeforeScaling) {
     uint64_t a;
     uint32_t selector;
     uint64_t omod;
-  } cases[] = {{0x68b6bd57cfd4edafULL, 0x2c808, RJ_ARITH_ALU_OMOD_2},
-               {0xdb611d249dc9626bULL, 0x864c654c, RJ_ARITH_ALU_OMOD_2},
-               {0x4790569f07e532c1ULL, 0xdc49732, RJ_ARITH_ALU_OMOD_4},
-               {0x5ec2448f9d586cc9ULL, 0x1e648b, RJ_ARITH_ALU_OMOD_4}};
+  } cases[] = {{0x68b6bd57cfd4edafULL, 0x2c808, RJ_INTERNAL_ARITH_ALU_OMOD_2},
+               {0xdb611d249dc9626bULL, 0x864c654c, RJ_INTERNAL_ARITH_ALU_OMOD_2},
+               {0x4790569f07e532c1ULL, 0xdc49732, RJ_INTERNAL_ARITH_ALU_OMOD_4},
+               {0x5ec2448f9d586cc9ULL, 0x1e648b, RJ_INTERNAL_ARITH_ALU_OMOD_4}};
   for (auto cpu : supported_cpu_levels()) {
-    for (uint64_t input_flush : {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS}) {
+    for (uint64_t input_flush : {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS}) {
       for (const auto &sample : cases) {
         Registers<3, 64> r;
         for (int lane = 0; lane < 64; ++lane) {
@@ -223,20 +231,21 @@ TEST(TrigPreop, OmodFlushesSubnormalTableValueBeforeScaling) {
           r.v[1][lane] = uint32_t(sample.a >> 32);
           r.v[2][lane] = sample.selector;
         }
-        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                               RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | input_flush;
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                               RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | input_flush;
         for (int call = 0; call < 3; ++call) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << input_flush << '/' << call << '/' << std::hex << sample.a);
           uint32_t lo[64], hi[64];
           uint32_t *d[] = {lo, hi};
           const uint32_t *a[] = {r.v[0], r.v[1]}, *b[] = {r.v[2]};
-          ASSERT_EQ(
-              call == 0 ? rj_arith_v_trig_preop_f64_w32(flags, ~0U, sample.omod, d, a, b, nullptr)
-              : call == 1
-                  ? rj_arith_v_trig_preop_f64_w64(flags, ~0ULL, sample.omod, d, a, b, nullptr)
-                  : rj_arith_v_trig_preop_f64_w32_gfx12(flags, ~0U, sample.omod, d, a, b, nullptr),
-              RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call == 0   ? rj_internal_arith_v_trig_preop_f64_w32(flags, ~0U, sample.omod, d,
+                                                                         a, b[0], nullptr)
+                    : call == 1 ? rj_internal_arith_v_trig_preop_f64_w64(flags, ~0ULL, sample.omod,
+                                                                         d, a, b[0], nullptr)
+                                : rj_internal_arith_v_trig_preop_f64_w32_gfx12(
+                                      flags, ~0U, sample.omod, d, a, b[0], nullptr),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < (call == 1 ? 64 : 32); ++lane) {
             EXPECT_EQ((uint64_t(hi[lane]) << 32) | lo[lane], 0ULL) << lane;
           }

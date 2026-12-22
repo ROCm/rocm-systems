@@ -20,8 +20,8 @@ inline uint32_t integer_mad_reference(Mad operation, uint32_t a, uint32_t b, uin
   int op = int(operation);
   const int bits = op < 2 ? 16 : 24;
   const int64_t range = 1LL << bits;
-  int64_t x = (op < 2 && (mode & RJ_ARITH_ALU_HIGH_A) ? a >> 16 : a) % range;
-  int64_t y = (op < 2 && (mode & RJ_ARITH_ALU_HIGH_B) ? b >> 16 : b) % range;
+  int64_t x = (op < 2 && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? a >> 16 : a) % range;
+  int64_t y = (op < 2 && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B) ? b >> 16 : b) % range;
   int64_t z = c;
   if (op & 1) {
     if (x >= range / 2) {
@@ -35,7 +35,7 @@ inline uint32_t integer_mad_reference(Mad operation, uint32_t a, uint32_t b, uin
     }
   }
   int64_t result = x * y + z;
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     int64_t low = op & 1 ? INT32_MIN : 0, high = op & 1 ? INT32_MAX : int64_t(UINT32_MAX);
     if (result < low) {
       result = low;

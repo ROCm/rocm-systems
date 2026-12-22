@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -19,12 +20,15 @@
 #include <sstream>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_system.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
+#include "amd_smi/impl/amd_smi_utils.h"
 #include "rocm_smi/rocm_smi_device.h"
+#include "rocm_smi/rocm_smi_kfd.h"
 #include "rocm_smi/rocm_smi_main.h"
 
 namespace fs = std::filesystem;
@@ -264,6 +268,30 @@ ScopedRocmSmiDevice::~ScopedRocmSmiDevice() {
   if (index_ < devices.size()) devices.resize(index_);
 }
 
+ScopedKfdNode::ScopedKfdNode(uint64_t gpu_id, uint32_t dev_index) : gpu_id_(gpu_id) {
+  auto& nodes = amd::smi::RocmSMI::getInstance().kfd_node_map();
+  if (const auto it = nodes.find(gpu_id_); it != nodes.end()) {
+    previous_ = it->second;
+  }
+  auto node = std::make_shared<amd::smi::KFDNode>(0);
+  node->set_amdgpu_dev_index(dev_index);
+  nodes[gpu_id_] = std::move(node);
+}
+
+ScopedKfdNode::~ScopedKfdNode() {
+  auto& nodes = amd::smi::RocmSMI::getInstance().kfd_node_map();
+  if (previous_) {
+    nodes[gpu_id_] = previous_;
+  } else {
+    nodes.erase(gpu_id_);
+  }
+}
+
+void WaitOutProcessListCache() {
+  const int ms = read_env_ms("AMDSMI_PROCESS_INFO_CACHE_MS", 1);  // As the library reads it
+  std::this_thread::sleep_for(std::chrono::milliseconds(ms + 1));
+}
+
 ScopedAmdsmiInit::ScopedAmdsmiInit() {
   EXPECT_EQ(amdsmi_init(kNoHardwareDiscoveryInitFlags), AMDSMI_STATUS_SUCCESS);
 }
@@ -287,13 +315,15 @@ void WriteGpuId(FakeSysfsTree& tree, uint32_t node_idx, uint64_t gpu_id) {
 
 // The DRM entries pair the node with its card: renderD<minor> holds the card and render node it
 // belongs to.
-void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id) {
+void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id,
+                  uint64_t hive_id) {
   const std::string render_minor = std::to_string(kFirstRenderMinor + card_idx);
   const std::string drm_dir = "renderD" + render_minor + "/device/drm/";
   WriteGpuId(tree, node_idx, gpu_id);
   tree.WriteFile(std::to_string(node_idx) + "/properties",
-                 "hive_id 0\nsimd_arrays_per_engine 1\narray_count 1\ncu_per_simd_array 1\n"
-                 "location_id " +
+                 "hive_id " + std::to_string(hive_id) +
+                     "\nsimd_arrays_per_engine 1\narray_count 1\ncu_per_simd_array 1\n"
+                     "location_id " +
                      std::to_string((node_idx + 1) << kBusShift) + "\ndomain 0\ndrm_render_minor " +
                      render_minor + "\n");
   tree.WriteFile(std::to_string(node_idx) + "/io_links/.keep", "");

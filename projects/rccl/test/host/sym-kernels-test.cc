@@ -81,10 +81,17 @@ hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const vo
 const char* hipGetErrorString(hipError_t) { return "hipError"; }
 }
 
-double ncclTuningGetLsaBw(struct ncclComm*) { return 100.0; }
-double ncclTuningGetGinBw(struct ncclComm*) { return 50.0; }
-double ncclTuningGetGinLat(struct ncclComm*) { return 5.0; }
-double ncclTuningGetSmLatReduceScatterRailA2A(struct ncclComm*, bool) { return 1.0; }
+static struct {
+  double lsaBw = 100.0;
+  double ginBw = 50.0;
+  double ginLat = 5.0;
+  double smLat = 1.0;
+} g_symKernelTuning;
+
+double ncclTuningGetLsaBw(struct ncclComm*) { return g_symKernelTuning.lsaBw; }
+double ncclTuningGetGinBw(struct ncclComm*) { return g_symKernelTuning.ginBw; }
+double ncclTuningGetGinLat(struct ncclComm*) { return g_symKernelTuning.ginLat; }
+double ncclTuningGetSmLatReduceScatterRailA2A(struct ncclComm*, bool) { return g_symKernelTuning.smLat; }
 void ncclTuningGetBusMulReduceScatterRailA2A(struct ncclComm*, bool, double* a, double* b, double* c) {
   *a = 1.0;
   *b = 1.0;
@@ -113,6 +120,7 @@ class SymKernelMicrotest : public ::testing::Test {
   }
   void TearDown() override {
     g_devrCommCreateInternal = nullptr;
+    g_symKernelTuning = {};
     ResetDevcommFakes();
     ResetNcclFakes();
   }
@@ -1100,3 +1108,50 @@ TEST_F(SymKernelMicrotest, SymkInitOnce_HierBuffersCoverEveryRow) {
 }
 
 }  // namespace
+
+namespace {
+
+class SymGinBuffMaxSizeTest : public SymKernelMicrotest {
+ protected:
+  void SetUp() override {
+    SymKernelMicrotest::SetUp();
+    g_symKernelTuning = {1.e12, 1.e11, 90.e-6, 10.e-6};
+  }
+
+  size_t BufSize(int64_t cap) {
+    comm_->rank = 0;
+    g_loadParam = ParamOverride({{"SYM_GINBUFF_MAX_SIZE", cap}});
+    int blocks = 0;
+    size_t bytes = 0;
+    getRequirements_gin(comm_.get(), &blocks, &bytes);
+    EXPECT_EQ(blocks, 4);
+    return bytes;
+  }
+};
+
+TEST_F(SymGinBuffMaxSizeTest, Unset_EstimateUncapped) { EXPECT_GT(BufSize(0), size_t(9) << 20); }
+
+TEST_F(SymGinBuffMaxSizeTest, CapBelowEstimate_Honored) {
+  int warnings = 0;
+  g_ncclDebugLog = [&warnings](ncclDebugLogLevel level, unsigned long, const char*, int, const char* message) {
+    if (level == NCCL_LOG_ATTN && std::strstr(message, "NCCL_SYM_GINBUFF_MAX_SIZE")) ++warnings;
+  };
+  EXPECT_EQ(BufSize(int64_t(4) << 20), size_t(4) << 20);
+  EXPECT_EQ(warnings, 0);
+  EXPECT_EQ(BufSize(int64_t(3) << 20), size_t(3) << 20);
+  EXPECT_EQ(warnings, 2);
+}
+
+TEST_F(SymGinBuffMaxSizeTest, TinyCap_ClampedToTwoChunks) {
+  EXPECT_EQ(BufSize(1), 2 * ncclSymkRsGinChunkBytes());
+  EXPECT_EQ(2 * ncclSymkRsGinChunkBytes(), size_t(256) << 10);
+}
+
+TEST_F(SymGinBuffMaxSizeTest, CapAboveEstimate_DoesNotIncreaseBuffer) {
+  const size_t uncapped = BufSize(0);
+  const int64_t cap = int64_t(16) << 20;
+  ASSERT_LT(uncapped, static_cast<size_t>(cap));
+  EXPECT_EQ(BufSize(cap), uncapped);
+}
+
+}

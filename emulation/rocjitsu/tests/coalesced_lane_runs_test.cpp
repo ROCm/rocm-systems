@@ -21,12 +21,13 @@ namespace {
 int stride_calls;
 uint64_t stride_cpu_flags;
 } // namespace
-extern "C" int __real_rj_array_strided_prefix_u64(uint64_t, const uint64_t *, int, uint32_t);
-extern "C" int __wrap_rj_array_strided_prefix_u64(uint64_t cpu, const uint64_t *p, int n,
-                                                  uint32_t stride) {
+extern "C" int __real_rj_internal_array_strided_prefix_u64(uint64_t, const uint64_t *, int,
+                                                           uint32_t);
+extern "C" int __wrap_rj_internal_array_strided_prefix_u64(uint64_t cpu, const uint64_t *p, int n,
+                                                           uint32_t stride) {
   ++stride_calls;
   stride_cpu_flags = cpu;
-  return __real_rj_array_strided_prefix_u64(cpu, p, n, stride);
+  return __real_rj_internal_array_strided_prefix_u64(cpu, p, n, stride);
 }
 
 TEST(CoalescedLaneRunsTest, ForwardsSelectedHostCpuFlags) {
@@ -34,7 +35,7 @@ TEST(CoalescedLaneRunsTest, ForwardsSelectedHostCpuFlags) {
   for (int i = 0; i < 32; ++i) {
     values[i] = 0x12340000ULL + i * 4;
   }
-  for (uint64_t cpu : {uint64_t{RJ_CPU_BASELINE}, rj_cpu_init_flags(nullptr)}) {
+  for (uint64_t cpu : {uint64_t{RJ_INTERNAL_CPU_BASELINE}, rj_internal_cpu_init_flags(nullptr)}) {
     stride_calls = 0;
     EXPECT_TRUE(rocjitsu::amdgpu::for_each_coalesced_lane_run(cpu, values, UINT32_MAX, 32, 4, {},
                                                               [](const auto &) { return true; }));

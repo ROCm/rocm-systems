@@ -42,17 +42,17 @@ __m256 narrow_product_f32(__m512d p, unsigned instruction_flags) {
 bool mul_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                          uint32_t *d, const uint32_t *a, const uint32_t *b, uint32_t *state,
                          bool dx9_zero) {
-  if (instruction_flags & RJ_ARITH_ALU_OMOD_HALF) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
     return false;
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   const bool report = reports_fp_status(flags);
   if (report && rounding) {
     return false;
   }
   // Guest input flushing makes denormal sources DX9 zeros.
   const auto zero_limit =
-      _mm256_set1_epi32(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS ? 0x00800000 : 1);
+      _mm256_set1_epi32(flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS ? 0x00800000 : 1);
 
   // Zero and product exponents [-126, 126] cannot underflow or overflow.
   __m256i out[4];
@@ -75,16 +75,16 @@ bool mul_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instructio
         ~zero) {
       return false;
     }
-    if (instruction_flags & RJ_ARITH_ALU_ABS_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       aa = ma;
     }
-    if (instruction_flags & RJ_ARITH_ALU_ABS_B) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_B) {
       bb = mb;
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_A) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       aa = _mm256_xor_si256(aa, _mm256_set1_epi32(0x80000000U));
     }
-    if (instruction_flags & RJ_ARITH_ALU_NEG_B) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_B) {
       bb = _mm256_xor_si256(bb, _mm256_set1_epi32(0x80000000U));
     }
     auto p = _mm512_mul_round_pd(_mm512_cvtps_pd(_mm256_castsi256_ps(aa)),
@@ -102,9 +102,9 @@ bool mul_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instructio
     auto u = _mm256_mask_mov_epi32(_mm256_castps_si256(rounded), zero, _mm256_setzero_si256());
     if (report &&
         (_mm512_cmp_pd_mask(p, _mm512_cvtps_pd(rounded), _CMP_NEQ_OQ) & ((exec_mask >> i) & 255))) {
-      causes |= RJ_ARITH_EXCEPTION_INEXACT;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       u = _mm256_min_epu32(
           _mm256_mask_mov_epi32(u, _mm256_movepi32_mask(u), _mm256_setzero_si256()),
           _mm256_set1_epi32(0x3f800000));
@@ -150,7 +150,7 @@ void fma_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instructio
   for (int k = 0; k < 2; ++k) {
     __mmask16 bad = 0;
     __m512 aa, bb, cc;
-    if (instruction_flags == 0 && !dx9_zero && !(flags & RJ_ARITH_FP_ROUND_MASK)) {
+    if (instruction_flags == 0 && !dx9_zero && !(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK)) {
       aa = _mm512_castsi512_ps(_mm512_loadu_si512(a + 16 * k));
       bb = _mm512_castsi512_ps(_mm512_loadu_si512(b + 16 * k));
       cc = _mm512_castsi512_ps(_mm512_loadu_si512(c + 16 * k));
@@ -217,15 +217,16 @@ bool div_fmas_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t *d, c
   uint32_t result[32];
   fma_exact_x86_64_v4(flags, ~0U, mode, result, a, b, c, /*dx9_zero=*/false, /*rdna3=*/false);
   uint32_t causes = 0;
-  if (reports_fp_status(flags) && !(mode & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_HALF))) {
+  if (reports_fp_status(flags) &&
+      !(mode & (RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_HALF))) {
     for (int lane = 0; lane < 32; lane += 8) {
       // Apply source modifiers to FP32 inputs, then widen to FP64.
       auto widen = [mode](const uint32_t *p, int operand) {
         auto bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p));
-        if (mode & (RJ_ARITH_ALU_ABS_A << operand)) {
+        if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
           bits = _mm256_and_si256(bits, _mm256_set1_epi32(0x7fffffff));
         }
-        if (mode & (RJ_ARITH_ALU_NEG_A << operand)) {
+        if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand)) {
           bits = _mm256_xor_si256(bits, _mm256_set1_epi32(INT32_MIN));
         }
         return _mm512_cvtps_pd(_mm256_castsi256_ps(bits));
@@ -248,7 +249,7 @@ bool div_fmas_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t *d, c
                                         _CMP_NEQ_OQ) |
                      _mm512_cmp_pd_mask(residual, _mm512_setzero_pd(), _CMP_NEQ_OQ);
       if (inexact & __mmask8(exec_mask >> lane)) {
-        causes |= RJ_ARITH_EXCEPTION_INEXACT;
+        causes |= RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
       }
     }
   }
