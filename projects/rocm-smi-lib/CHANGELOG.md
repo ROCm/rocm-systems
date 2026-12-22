@@ -4,6 +4,13 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 
 ***All information listed below is for reference and subject to change.***
 
+## rocm_smi_lib for ROCm 10.4.0
+
+### Resolved issues
+
+- **Fixed NUMA and link APIs returning success with invalid values for a GPU without a CPU link**.
+  - Such a GPU's NUMA node, and the link type and weight between it and other GPUs, are now reported as not supported.
+
 ## rocm_smi_lib for ROCm 10.3.0
 
 ### Added

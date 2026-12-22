@@ -4012,6 +4012,8 @@ rsmi_status_t rsmi_dev_xgmi_hive_id_get(uint32_t dv_ind, uint64_t* hive_id);
  *
  *  @retval ::RSMI_STATUS_SUCCESS call was successful
  *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED the KFD topology has no link from the
+ *  device to a CPU
  *
  */
 rsmi_status_t rsmi_topo_get_numa_node_number(uint32_t dv_ind, uint32_t* numa_node);
@@ -4034,6 +4036,8 @@ rsmi_status_t rsmi_topo_get_numa_node_number(uint32_t dv_ind, uint32_t* numa_nod
  *
  *  @retval ::RSMI_STATUS_SUCCESS call was successful
  *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED the weight could not be determined,
+ *  for example because the KFD topology has no link from a device to a CPU
  *
  */
 rsmi_status_t rsmi_topo_get_link_weight(uint32_t dv_ind_src, uint32_t dv_ind_dst, uint64_t* weight);
@@ -4093,6 +4097,8 @@ rsmi_status_t rsmi_minmax_bandwidth_get(uint32_t dv_ind_src, uint32_t dv_ind_dst
  *
  *  @retval ::RSMI_STATUS_SUCCESS call was successful
  *  @retval ::RSMI_STATUS_INVALID_ARGS the provided arguments are not valid
+ *  @retval ::RSMI_STATUS_NOT_SUPPORTED the link type could not be determined,
+ *  for example because the KFD topology has no link from a device to a CPU
  *
  */
 rsmi_status_t rsmi_topo_get_link_type(uint32_t dv_ind_src, uint32_t dv_ind_dst, uint64_t* hops,
