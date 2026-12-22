@@ -4,6 +4,7 @@
 #pragma once
 
 #include "api.hpp"
+#include "backends/papi/wrapper.hpp"
 #include "common/defines.h"
 #include "core/common.hpp"
 #include "core/state.hpp"
@@ -17,11 +18,8 @@
 #include "library/components/pthread_gotcha.hpp"
 #include "library/components/vaapi_gotcha.hpp"
 #include "library/thread_data.hpp"
+#include "services/papi_counter/papi_service.hpp"
 #include <cstdint>
-#if defined(ROCPROFSYS_USE_PAPI)
-#    include "backends/papi/wrapper.hpp"
-#    include "services/papi_counter/papi_service.hpp"
-#endif
 
 #include <timemory/backends/threading.hpp>
 
@@ -55,7 +53,6 @@ using thread_bundle_t = tim::lightweight_tuple<comp::wall_clock, comp::thread_cp
                                                comp::thread_cpu_util>;
 #endif
 
-#if defined(ROCPROFSYS_USE_PAPI)
 using cpu_hw_counter_service_t =
     services::papi_counter::papi_service<backends::papi::wrapper>;
 
@@ -63,10 +60,6 @@ using cpu_hw_counter_service_t =
 // to initialize.
 std::shared_ptr<cpu_hw_counter_service_t>&
 get_cpu_hw_counter_service();
-#else
-// Never defined: there is no service without PAPI, only null pointers to it.
-struct cpu_hw_counter_service_t;
-#endif
 
 std::unique_ptr<main_bundle_t>&
 get_main_bundle();

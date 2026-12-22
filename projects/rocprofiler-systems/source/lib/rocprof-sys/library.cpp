@@ -123,7 +123,6 @@ void
 setup() ROCPROFSYS_INTERNAL_API;
 }
 
-#if defined(ROCPROFSYS_USE_PAPI)
 namespace rocprofsys
 {
 // Never destroyed: the thread registry points at the service for its whole life.
@@ -135,7 +134,6 @@ get_cpu_hw_counter_service()
     return *s_service;
 }
 }  // namespace rocprofsys
-#endif
 
 namespace
 {
@@ -152,7 +150,6 @@ get_control_session()
     return s_instance;
 }
 
-#if defined(ROCPROFSYS_USE_PAPI)
 // Creates the CPU HW counter service when the user listed PAPI events and subscribes it
 // to the thread registry. A failure is logged and leaves the app running without
 // counters.
@@ -184,17 +181,6 @@ setup_cpu_hw_counters()
         LOG_ERROR("CPU HW counters are disabled: {}", e.what());
     }
 }
-#else
-void
-setup_cpu_hw_counters()
-{
-    if(!config::get_papi_events().empty())
-    {
-        LOG_WARNING("{} is set but this build has no PAPI support",
-                    env_vars::PAPI_EVENTS);
-    }
-}
-#endif
 
 void
 set_metadata_process_start_timestamp(std::uint64_t timestamp)
