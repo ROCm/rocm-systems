@@ -21,6 +21,7 @@ from ml_api_tracing.analyze.definitions import CallTreeForest, MlApiTracePair
 from ml_api_tracing.analyze.errors import (
     MlApiTraceError,
     UnaccountedKernelError,
+    analysis_message,
 )
 from ml_api_tracing.analyze.operator_patterns import (
     bind_operator_patterns,
@@ -67,7 +68,7 @@ def process_ml_api_trace_output(
             return
         _build_ml_api_call_trees(workload, pairs)
     except MlApiTraceError as error:
-        console_error("analysis", str(error))
+        console_error("analysis", analysis_message(error))
 
 
 def _build_ml_api_call_trees(
@@ -102,7 +103,9 @@ def _warn_unmatched_kernels(joined_passes: List[pd.DataFrame]) -> None:
         return
     rows = pd.concat(unmatched, ignore_index=True)
     names = list(dict.fromkeys(str(name) for name in rows["Kernel_Name"]))
-    console_warning("analysis", str(UnaccountedKernelError(len(rows), names)))
+    console_warning(
+        "analysis", analysis_message(UnaccountedKernelError(len(rows), names))
+    )
 
 
 def _warn_about(
@@ -113,7 +116,7 @@ def _warn_about(
     issues: List[MlApiTraceError] = []
     collect_issues(forest, issues)
     for issue in issues:
-        console_warning("analysis", str(issue))
+        console_warning("analysis", analysis_message(issue))
 
 
 def validate_operator_trace_options(

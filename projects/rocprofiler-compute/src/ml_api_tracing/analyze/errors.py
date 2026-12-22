@@ -213,3 +213,8 @@ class MarkerNotNestedError(FatalMlApiTraceError):
             f"Operator_Name={operator_name} Thread_Id={thread_id} "
             f"Start_Timestamp={start_timestamp}"
         )
+
+
+def analysis_message(error: MlApiTraceError) -> str:
+    """Return the user-facing analysis text for an ML API trace error."""
+    return str(error)
