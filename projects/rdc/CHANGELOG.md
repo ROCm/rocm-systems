@@ -61,8 +61,6 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
-- **`rdc_group_gpu_add()` accepts partition instance 0 of a GPU with one partition**, such as `g0.0` of a GPU in SPX mode or of a GPU that cannot be partitioned. It returned `RDC_ST_BAD_PARAMETER`.
-
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
 
@@ -76,6 +74,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **`rdc_test_case_run()` returns `RDC_ST_BAD_PARAMETER` for a configuration above 1 MiB (`RDC_MAX_DIAG_CONFIG_SIZE`)**, in both modes.
   - Through `rdcd`, a configuration of 2 GiB or more crashed the calling program, and one above about 4 MiB failed with `RDC_ST_CLIENT_ERROR`.
+
+- **`rdc_group_gpu_add()` accepts partition instance 0 of a GPU with one partition**, such as `g0.0` of a GPU in SPX mode or of a GPU that cannot be partitioned. It returned `RDC_ST_BAD_PARAMETER`.
 
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
