@@ -91,6 +91,11 @@ def test_cmake_one_rule_and_file_per_arch(configure):
     # BITCODE_LIB_ARCH keeps the historical intermediate paths.
     assert "obj/llvm_ir/librccl_device.bc.unoptimized" in rules
     assert "obj/llvm_ir/gfx942/librccl_device.bc.unoptimized" in rules
+    # Its per-arch file is built in its own objdir, not copied from
+    # lib/librccl_device.bc, which the ir-device suite's Makefile rewrites for
+    # whatever ARCH it runs against the same build tree.
+    assert "obj/llvm_ir/gfx950/librccl_device.bc.unoptimized" in rules
+    assert not re.search(r"copy\S* \S*/lib/librccl_device\.bc\s", rules)
 
 
 def _lib_after_gfx1100_build(libdir):
