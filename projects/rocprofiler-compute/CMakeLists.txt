@@ -433,6 +433,13 @@ add_test(
         ${COV_OPTION} tests/integration/test_profile_membw.py ${WORKING_DIR_OPTION}
 )
 
+add_test(
+    NAME test_native_tool_counters
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_native_tool_counters.xml
+        ${COV_OPTION} tests/integration/test_native_tool_counters.py ${WORKING_DIR_OPTION}
+)
+
 set_tests_properties(
     test_profile_kernel_execution
     test_profile_dispatch
@@ -454,6 +461,7 @@ set_tests_properties(
     test_profile_ml_api_trace
     test_torch_trace_coverage
     test_profile_membw
+    test_native_tool_counters
     PROPERTIES LABELS "profile" RESOURCE_GROUPS gpus:1 TIMEOUT 1800
 )
 
@@ -1402,6 +1410,7 @@ if(${ENABLE_COVERAGE})
         test_profile_section
         test_profile_sets_func
         test_profile_membw
+        test_native_tool_counters
         test_pc_sampling
         test_analyze_commands
         test_analyze_workloads

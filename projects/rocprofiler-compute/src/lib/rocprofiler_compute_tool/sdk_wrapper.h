@@ -36,6 +36,10 @@ public:
                                     rocprofiler_counter_info_version_id_t version,
                                     void*                                 info) = 0;
 
+    virtual void query_counter_instance_count(rocprofiler_agent_id_t   agent_id,
+                                              rocprofiler_counter_id_t counter_id,
+                                              size_t*                  instance_count) = 0;
+
     virtual void create_counter_config(rocprofiler_agent_id_t           agent_id,
                                        rocprofiler_counter_id_t*        counters_list,
                                        size_t                           counters_count,
@@ -104,6 +108,9 @@ public:
     void query_counter_info(rocprofiler_counter_id_t              counter_id,
                             rocprofiler_counter_info_version_id_t version,
                             void*                                 info) override;
+    void query_counter_instance_count(rocprofiler_agent_id_t   agent_id,
+                                      rocprofiler_counter_id_t counter_id,
+                                      size_t*                  instance_count) override;
     void create_counter_config(rocprofiler_agent_id_t           agent_id,
                                rocprofiler_counter_id_t*        counters_list,
                                size_t                           counters_count,

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -582,6 +583,54 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_AgentQueryFails_StillSta
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
 
     EXPECT_TRUE(get_tool_data(cfg)->agents.empty());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 2u);
+}
+
+TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_QueriesACounterOnEachGpuBeforeStartingTheContext)
+{
+    m_sdk_wrapper->set_available_counters({"SQ_WAVES"});
+    m_sdk_wrapper->set_available_agents({make_agent(4000, ROCPROFILER_AGENT_TYPE_CPU, 0),
+                                         make_agent(4002, ROCPROFILER_AGENT_TYPE_GPU, 2),
+                                         make_agent(4003, ROCPROFILER_AGENT_TYPE_GPU, 3)});
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    EXPECT_TRUE(m_sdk_wrapper->get_instance_count_query_info().empty());
+    const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
+    reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
+
+    std::set<uint64_t> queried_agents;
+    for (const auto& query : m_sdk_wrapper->get_instance_count_query_info())
+    {
+        queried_agents.insert(query.agent);
+        EXPECT_EQ(query.contexts_started, 1u);
+    }
+    EXPECT_EQ(queried_agents, (std::set<uint64_t>{4002, 4003}));
+}
+
+TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_WithoutRequestedCounters_QueriesNoCounter)
+{
+    m_sdk_wrapper->set_available_counters({"SQ_WAVES"});
+    m_sdk_wrapper->set_available_agents({make_agent(4002, ROCPROFILER_AGENT_TYPE_GPU, 2)});
+    m_input_parameters->set_requested_counters("");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
+    reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
+
+    EXPECT_TRUE(m_sdk_wrapper->get_instance_count_query_info().empty());
+}
+
+TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_CounterQueryFails_StillStartsContext)
+{
+    m_sdk_wrapper->set_available_counters({"SQ_WAVES"});
+    m_sdk_wrapper->set_available_agents({make_agent(4002, ROCPROFILER_AGENT_TYPE_GPU, 2)});
+    m_sdk_wrapper->set_query_counter_instance_count_fails(true);
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
+    reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
+
+    EXPECT_EQ(m_sdk_wrapper->get_instance_count_query_info().size(), 1u);
     EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 2u);
 }
 

@@ -79,6 +79,14 @@ void SdkWrapperImpl::query_counter_info(rocprofiler_counter_id_t              co
     ROCPROFILER_CALL(rocprofiler_query_counter_info(counter_id, version, info), "query counter info");
 }
 
+void SdkWrapperImpl::query_counter_instance_count(rocprofiler_agent_id_t   agent_id,
+                                                  rocprofiler_counter_id_t counter_id,
+                                                  size_t*                  instance_count)
+{
+    ROCPROFILER_CALL(rocprofiler_query_counter_instance_count(agent_id, counter_id, instance_count),
+                     "query counter instance count");
+}
+
 void SdkWrapperImpl::create_counter_config(rocprofiler_agent_id_t           agent_id,
                                            rocprofiler_counter_id_t*        counters_list,
                                            size_t                           counters_count,

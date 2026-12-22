@@ -136,6 +136,10 @@ public:
     void query_counter_info(rocprofiler_counter_id_t              counter_id,
                             rocprofiler_counter_info_version_id_t version,
                             void*                                 info) override;
+    /// Throws when set_query_counter_instance_count_fails(true) was called.
+    void query_counter_instance_count(rocprofiler_agent_id_t   agent_id,
+                                      rocprofiler_counter_id_t counter_id,
+                                      size_t*                  instance_count) override;
     void create_counter_config(rocprofiler_agent_id_t           agent_id,
                                rocprofiler_counter_id_t*        counters_list,
                                size_t                           counters_count,
@@ -176,6 +180,12 @@ public:
     std::string_view pc_sampling_not_issued_reason_name(
         rocprofiler_pc_sampling_instruction_not_issued_reason_t reason) override;
 
+    struct instance_count_query_info
+    {
+        uint64_t agent            = 0;
+        size_t   contexts_started = 0;
+    };
+
     struct hsa_intercept_registration_info
     {
         rocprofiler_intercept_library_cb_t callback  = nullptr;
@@ -186,6 +196,7 @@ public:
     void set_available_counters(const std::vector<std::string>& counter_names);
     void set_available_agents(const std::vector<rocprofiler_agent_t>& agents);
     void set_query_available_agents_fails(bool fails);
+    void set_query_counter_instance_count_fails(bool fails);
     void set_pc_sampling_refusal(uint64_t agent_handle, rocprofiler_status_t status);
     void set_records_delivered_on_flush(std::vector<rocprofiler_record_header_t*> headers);
     void set_instruction_type_name(rocprofiler_pc_sampling_instruction_type_t type, std::string name);
@@ -198,6 +209,7 @@ public:
     const std::vector<create_counter_config_info>&      get_create_counter_config_info() const;
     const std::vector<query_counter_record_info>&       get_query_counter_record_info() const;
     const std::vector<hsa_intercept_registration_info>& get_hsa_intercept_registration_info() const;
+    const std::vector<instance_count_query_info>&       get_instance_count_query_info() const;
     const std::vector<create_buffer_info>&              get_create_buffer_info() const;
     const std::vector<uint64_t>&                        get_flushed_buffers() const;
     const std::vector<pc_sampling_service_info>&        get_pc_sampling_service_info() const;
@@ -214,8 +226,10 @@ private:
     std::vector<std::string>                     m_counter_names;
     std::vector<hsa_intercept_registration_info> m_hsa_intercept_registration_info;
     std::vector<rocprofiler_agent_t>             m_available_agents;
-    bool                                         m_query_available_agents_fails = false;
-    rocprofiler_timestamp_t                      m_last_timestamp               = 0;
+    bool                                         m_query_available_agents_fails       = false;
+    bool                                         m_query_counter_instance_count_fails = false;
+    std::vector<instance_count_query_info>       m_instance_count_query_info;
+    rocprofiler_timestamp_t                      m_last_timestamp = 0;
     std::vector<create_buffer_info>              m_create_buffer_info;
     std::vector<uint64_t>                        m_flushed_buffers;
     std::vector<pc_sampling_service_info>        m_pc_sampling_service_info;

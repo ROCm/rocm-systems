@@ -200,6 +200,26 @@ void MockSdkWrapper::query_counter_info(rocprofiler_counter_id_t              co
     counter_info->name      = m_counter_names[counter_id.handle].c_str();
 }
 
+void MockSdkWrapper::query_counter_instance_count(rocprofiler_agent_id_t agent_id,
+                                                  rocprofiler_counter_id_t /*counter_id*/,
+                                                  size_t* instance_count)
+{
+    m_instance_count_query_info.push_back({agent_id.handle, m_started_contexts.size()});
+    if (m_query_counter_instance_count_fails)
+        throw std::runtime_error("query counter instance count failure");
+    *instance_count = 1;
+}
+
+void MockSdkWrapper::set_query_counter_instance_count_fails(bool fails)
+{
+    m_query_counter_instance_count_fails = fails;
+}
+
+const std::vector<MockSdkWrapper::instance_count_query_info>& MockSdkWrapper::get_instance_count_query_info() const
+{
+    return m_instance_count_query_info;
+}
+
 void MockSdkWrapper::create_counter_config(rocprofiler_agent_id_t           agent_id,
                                            rocprofiler_counter_id_t*        counters_list,
                                            size_t                           counters_count,

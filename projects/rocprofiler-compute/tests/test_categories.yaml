@@ -133,6 +133,7 @@ test_categories:
     test_patterns:
       - test_profile_kernel_execution
       - test_profile_membw
+      - test_native_tool_counters
       - test_pc_sampling
       - test_profile_roofline_bench
       - test_profile_sets_func
@@ -287,6 +288,7 @@ test_categories:
       - test_profile_misc
       - test_profile_path
       - test_profile_membw
+      - test_native_tool_counters
       - test_pc_sampling
       - test_profile_roofline_dir
       - test_profile_roofline_extra_options
@@ -447,6 +449,7 @@ test_categories:
       - test_profile_misc
       - test_profile_path
       - test_profile_membw
+      - test_native_tool_counters
       - test_pc_sampling
       - test_profile_roofline_dir
       - test_profile_roofline_extra_options

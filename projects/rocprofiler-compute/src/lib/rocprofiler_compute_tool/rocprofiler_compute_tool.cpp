@@ -21,6 +21,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #include <string_view>
 
@@ -194,6 +195,46 @@ void record_gpu_agents(tool_data_t* tool_data)
     tool_data->agents = std::move(gpu_agents);
 }
 
+rocprofiler_status_t copy_first_counter(rocprofiler_agent_id_t /*agent_id*/,
+                                        rocprofiler_counter_id_t* counters,
+                                        size_t                    num_counters,
+                                        void*                     user_data)
+{
+    if (num_counters > 0)
+        *static_cast<std::optional<rocprofiler_counter_id_t>*>(user_data) = counters[0];
+    return ROCPROFILER_STATUS_SUCCESS;
+}
+
+/// Makes rocprofiler-sdk set up counter reads with the GPU's map of active WGPs.
+///
+/// The SDK keeps the first WGP layout built for a GPU. Creating a queue builds
+/// one without the map, which reads the wrong WGPs on GPUs with disabled WGPs,
+/// such as gfx1151. Querying any counter first builds it with the map, so this
+/// must run before the application creates a queue.
+/// Not needed once every supported SDK keeps a separate layout per WGP map.
+void load_active_wgp_layout(const tool_data_t& tool_data)
+{
+    for (const auto& [agent_handle, agent] : tool_data.agents)
+    {
+        try
+        {
+            const rocprofiler_agent_id_t            agent_id{agent_handle};
+            std::optional<rocprofiler_counter_id_t> counter;
+            g_sdk_wrapper->iterate_agent_supported_counters(agent_id, copy_first_counter, &counter);
+            if (!counter)
+                continue;
+
+            size_t instance_count = 0;
+            g_sdk_wrapper->query_counter_instance_count(agent_id, *counter, &instance_count);
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "[rocprofiler-compute] WARNING: Counters may be inaccurate on GPU node "
+                      << agent.node_id << ": " << error.what() << '\n';
+        }
+    }
+}
+
 void on_hsa_runtime_loaded(rocprofiler_intercept_table_t /*type*/,
                            uint64_t /*lib_version*/,
                            uint64_t /*lib_instance*/,
@@ -209,7 +250,10 @@ void on_hsa_runtime_loaded(rocprofiler_intercept_table_t /*type*/,
     if (g_hsa_intercept_done.exchange(true, std::memory_order_acq_rel))
         return;
 
-    record_gpu_agents(static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get());
+    auto* tool_data = static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get();
+    record_gpu_agents(tool_data);
+    if (!tool_data->requested_counters.empty())
+        load_active_wgp_layout(*tool_data);
     g_sdk_wrapper->start_context(get_post_hsa_ctx());
 }
 
