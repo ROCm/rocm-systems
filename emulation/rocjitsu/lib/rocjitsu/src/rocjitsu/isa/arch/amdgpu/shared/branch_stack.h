@@ -6,8 +6,8 @@
 /// @file branch_stack.h
 /// @brief CDNA1-4 conditional branch stack for S_CBRANCH_{G,I}_FORK and S_CBRANCH_JOIN.
 
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <bit>
 #include <cstdint>

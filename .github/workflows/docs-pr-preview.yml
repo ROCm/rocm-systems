@@ -99,8 +99,10 @@ jobs:
           RTD_TOKEN: ${{ secrets.RTD_TOKEN }}
         run: |
           branch_name="${{ steps.pr.outputs.branch }}"
-          # Generate slug like 'user-me-my_test_branch' from 'user/me/my_test_branch'
+          # Generate slug like 'user-me-my_test_branch' from 'user/Me/My_Test_Branch'
+          # Read the Docs lowercases version slugs, so the slug must be lowercase too
           version_slug="${branch_name//\//-}"
+          version_slug="${version_slug,,}"
           project_slug="advanced-micro-devices-${{ steps.extract.outputs.project_name }}"
 
           echo "version_slug=$version_slug" >> $GITHUB_OUTPUT

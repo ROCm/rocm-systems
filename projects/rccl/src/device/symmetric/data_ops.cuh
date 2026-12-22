@@ -11,6 +11,7 @@ struct GMemTag {}; // Streaming global memory
 struct GMemTemporalTag {}; // Cached global memory with expected temporal reuse
 struct GenMemTag {}; // Generic memory (either global or shared)
 struct GMemApertureTag {}; // Cached global memory, accessed through the global aperture
+struct GMemApertureNtTag {}; // Like GMemApertureTag, but loads are non-temporal
 
 // Qualifies the pointee of a GMemApertureTag access. A generic pointer compiles to flat instructions, which
 // may reach LDS, so each wait on them also waits for the LDS counter. Limited to gfx1250, the only target
@@ -107,6 +108,41 @@ static __device__ __forceinline__ T loadMem(GMemApertureTag, T* p) {
   return x;
 #else
   return *p;
+#endif
+}
+
+template <typename T>
+static __device__ __forceinline__ T loadMem(GMemApertureNtTag, T* p) {
+#if defined(__HIP_PLATFORM_AMD__)
+  union {
+    T x;
+    uint8_t u8[sizeof(T)];
+    uint16_t u16[(sizeof(T) + 2 - 1) / 2];
+    uint32_t u32[(sizeof(T) + 4 - 1) / 4];
+    uint64_t u64[(sizeof(T) + 8 - 1) / 8];
+  };
+  if constexpr (alignof(T) == 1) {
+    for (int i = 0; i < sizeof(T) / 1; i++) {
+      u8[i] = __builtin_nontemporal_load((NCCL_SYMK_GMEM_APERTURE uint8_t*)p + i);
+    }
+  } else if constexpr (alignof(T) == 2) {
+    for (int i = 0; i < sizeof(T) / 2; i++) {
+      u16[i] = __builtin_nontemporal_load((NCCL_SYMK_GMEM_APERTURE uint16_t*)p + i);
+    }
+  } else if constexpr (alignof(T) == 4) {
+    for (int i = 0; i < sizeof(T) / 4; i++) {
+      u32[i] = __builtin_nontemporal_load((NCCL_SYMK_GMEM_APERTURE uint32_t*)p + i);
+    }
+  } else if constexpr (alignof(T) == 8 || alignof(T) == 16) {
+    for (int i = 0; i < sizeof(T) / 8; i++) {
+      u64[i] = __builtin_nontemporal_load((NCCL_SYMK_GMEM_APERTURE uint64_t*)p + i);
+    }
+  } else {
+    __builtin_unreachable();
+  }
+  return x;
+#else
+  return loadMem(GMemTag(), p);
 #endif
 }
 

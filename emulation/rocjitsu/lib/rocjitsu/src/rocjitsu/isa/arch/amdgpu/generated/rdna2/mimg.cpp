@@ -10568,9 +10568,43 @@ ImageBvhIntersectRayMimg::ImageBvhIntersectRayMimg(const MachineInst *inst)
   num_src_ = 2;
   num_dst_ = 1;
   capture_nsa_words(inst, &vaddr);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
+}
+
+void ImageBvhIntersectRayMimg::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr || !inst_.nsa) {
+    Mimg::append_src_operand(out, operand_index);
+    return;
+  }
+  const auto registers =
+      amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding());
+  const uint32_t count = amdgpu::bvh_address_words(false, inst_.a16);
+  out += "[";
+  for (uint32_t index = 0; index < count; ++index) {
+    if (index != 0) {
+      out += ", ";
+    }
+    out += "v" + std::to_string(registers[index]);
+  }
+  out += "]";
+}
+
+void ImageBvhIntersectRayMimg::implicit_uses(RegisterSet &uses) const {
+  Mimg::implicit_uses(uses);
+  const auto registers =
+      amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding());
+  const uint32_t count = amdgpu::bvh_address_words(false, inst_.a16);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageBvhIntersectRayMimg::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -10600,9 +10634,43 @@ ImageBvh64IntersectRayMimg::ImageBvh64IntersectRayMimg(const MachineInst *inst)
   num_src_ = 2;
   num_dst_ = 1;
   capture_nsa_words(inst, &vaddr);
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_BVH64_INTERSECT_RAY);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Bvh);
+}
+
+void ImageBvh64IntersectRayMimg::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr || !inst_.nsa) {
+    Mimg::append_src_operand(out, operand_index);
+    return;
+  }
+  const auto registers =
+      amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding());
+  const uint32_t count = amdgpu::bvh_address_words(true, inst_.a16);
+  out += "[";
+  for (uint32_t index = 0; index < count; ++index) {
+    if (index != 0) {
+      out += ", ";
+    }
+    out += "v" + std::to_string(registers[index]);
+  }
+  out += "]";
+}
+
+void ImageBvh64IntersectRayMimg::implicit_uses(RegisterSet &uses) const {
+  Mimg::implicit_uses(uses);
+  const auto registers =
+      amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding());
+  const uint32_t count = amdgpu::bvh_address_words(true, inst_.a16);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageBvh64IntersectRayMimg::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {

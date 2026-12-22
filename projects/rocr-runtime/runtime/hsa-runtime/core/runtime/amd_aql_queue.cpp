@@ -42,7 +42,7 @@
 
 #include "core/inc/amd_aql_queue.h"
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -72,6 +72,9 @@
 #include "core/inc/amd_gpu_pm4.h"
 #include "core/inc/hsa_amd_tool_int.hpp"
 #include "core/inc/amd_core_dump.hpp"
+#include <cinttypes>
+
+#include "core/util/logging.h"
 
 namespace rocr {
 namespace AMD {
@@ -359,18 +362,36 @@ AqlQueue::AqlQueue(core::SharedQueue* shared_queue, GpuAgent* agent, size_t req_
   QueueGuard.Dismiss();
   EventGuard.Dismiss();
   SignalGuard.Dismiss();
+
+  LogInfo(rocr::LOG_QUEUE,
+          "AqlQueue created: id=%llu node=%u size=%u ring=%p doorbell=%p scratch_limit=%zu",
+          (unsigned long long)queue_id_, node_id, queue_size_pkts, ring_buf_,
+          (void*)signal_.hardware_doorbell_ptr,
+              queue_scratch_.use_once_limit);
+
+  LogVerbose(rocr::LOG_QUEUE, "EXIT AqlQueue() -> queue_id=%llu", (unsigned long long)queue_id_);
 }
 
 AqlQueue::~AqlQueue() {
+  LogVerbose(rocr::LOG_QUEUE, "ENTER ~AqlQueue() queue_id=%llu", (unsigned long long)queue_id_);
   agent_->UnregisterAqlQueue(this);
 
   // Remove error handler synchronously.
   // Sequences error handler callbacks with queue destroy.
+  // Notifies the async events thread and retries every 10 ms until the handler is removed.
+  // Waits without a timeout once the runtime is closed. Honors HSA_SIGNAL_WAIT_ABORT_TIMEOUT.
+  const uint64_t retry_ticks =
+      std::max<uint64_t>(core::Runtime::runtime_singleton_->sys_clock_freq() / 100, 1);  // 10 ms
+  const uint64_t wait_ticks = core::Runtime::IsOpen() ? retry_ticks : UINT64_MAX;
+  const timer::fast_clock::time_point start_time = timer::fast_clock::now();
   dynamicScratchState |= ERROR_HANDLER_TERMINATE;
   while ((dynamicScratchState & ERROR_HANDLER_DONE) != ERROR_HANDLER_DONE) {
-    HSA::hsa_signal_store_screlease(amd_queue_.queue_inactive_signal, 0x8000000000000000ull);
+    timer::CheckAbortTimeout(start_time,
+                             core::Runtime::runtime_singleton_->flag().signal_abort_timeout());
+    core::Signal::Convert(amd_queue_.queue_inactive_signal)
+        ->StoreReleaseAndNotify(0x8000000000000000ull);
     HSA::hsa_signal_wait_relaxed(amd_queue_.queue_inactive_signal, HSA_SIGNAL_CONDITION_NE,
-                                 0x8000000000000000ull, -1ull, HSA_WAIT_STATE_BLOCKED);
+                                 0x8000000000000000ull, wait_ticks, HSA_WAIT_STATE_BLOCKED);
   }
 
   // Remove kfd exception handler
@@ -416,14 +437,20 @@ AqlQueue::~AqlQueue() {
     }
   }
   agent_->system_deallocator()(pm4_ib_buf_);
+
+  LogInfo(rocr::LOG_QUEUE, "AqlQueue destroyed: id=%llu", (unsigned long long)queue_id_);
 }
 
 void AqlQueue::Destroy() {
+  ROCR_TRACE_ENTER(rocr::LOG_QUEUE, "queue_id=%llu", (unsigned long long)queue_id_);
+
   if (amd_queue_.hsa_queue.type == HSA_QUEUE_TYPE_COOPERATIVE) {
     agent_->GWSRelease();
+    LogVerbose(rocr::LOG_QUEUE, "EXIT Destroy() -> cooperative release");
     return;
   }
   delete this;
+  // Note: can't log EXIT after delete this
 }
 
 uint64_t AqlQueue::LoadReadIndexAcquire() {
@@ -720,48 +747,6 @@ void AqlQueue::FreeQueueMemory() {
 
   ring_buf_metadata_ = nullptr;
   ring_buf_metadata_alloc_bytes_ = 0;
-}
-
-void AqlQueue::CloseRingBufferFD(const char* ring_buf_shm_path, int fd) const {
-#ifdef __linux__
-#if !defined(HAVE_MEMFD_CREATE)
-  shm_unlink(ring_buf_shm_path);
-#endif
-  close(fd);
-#else
-  assert(false && "Function only needed on Linux.");
-#endif
-}
-
-int AqlQueue::CreateRingBufferFD(const char* ring_buf_shm_path,
-                                 uint32_t ring_buf_phys_size_bytes) const {
-#if defined(__linux__) || defined(__FreeBSD__)
-  int fd;
-
-  fd = memfd_create(ring_buf_shm_path, 0);
-
-  if (fd != -1) {
-    if (ftruncate(fd, ring_buf_phys_size_bytes) == 0) {
-      return fd;
-    }
-    close(fd);
-    return -1;
-  }
-
-  fd = shm_open(ring_buf_shm_path, O_CREAT | O_RDWR | O_EXCL, S_IRUSR | S_IWUSR);
-
-  if (fd == -1) return -1;
-
-  if (posix_fallocate(fd, 0, ring_buf_phys_size_bytes) != 0) {
-    CloseRingBufferFD(ring_buf_shm_path, fd);
-    return -1;
-  }
-
-  return fd;
-#else
-  assert(false && "Function only needed on Linux and FreeBSD.");
-  return -1;
-#endif
 }
 
 void AqlQueue::Suspend() {
@@ -1165,12 +1150,14 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
         ((symmetricGroups + engines - 1) / engines) + (asymmetryPerRound ? rounds : 0);
 
     // On gfx13+, SPI accounts scratch slot pressure at CU granularity.
-    // Using the older per-engine model can overestimate slot pressure for small
-    // dispatches because it spreads groups across shader banks instead of the
-    // actual per-CU slot accounting.
+    // Use physical CU count (matching calc_device_slots) and enforce a minimum
+    // of phys_cu_count groups so there is at least one scratch slot per
+    // physical CU per SE.
     if (agent_->supported_isas()[0]->GetMajorVersion() >= 13) {
-      uint64_t maxGroupsPerCU = (groups + cu_count - 1) / cu_count;
-      return maxGroupsPerCU * cu_count;
+      const uint64_t base_count = use_physical_cus ? phys_cu_count : cu_count;
+      uint64_t maxGroupsPerCU = (groups + base_count - 1) / base_count;
+      uint64_t result = maxGroupsPerCU * base_count;
+      return std::max(result, (uint64_t)phys_cu_count);
     }
 
     // For gfx10+ devices we must attempt to assign the smaller of 256 lanes or 16 groups to each
@@ -1203,6 +1190,11 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
   pkt = get_dispatch_pkt(); // Sets dispatch_id
   assert((pkt && dispatch_id != UINT64_MAX) &&
          "Could not find dispatch packet with private_segment_size > 0");
+
+  LogDebug(rocr::LOG_SCRATCH,
+           "HandleInsufficientScratch: queue=%llu dispatch_id=%llu private_seg=%u",
+           (unsigned long long)queue_id_, (unsigned long long)dispatch_id,
+           pkt ? pkt->dispatch.private_segment_size : 0u);
 
   tool::notify_event_scratch_alloc_start(
       public_handle(), HSA_AMD_EVENT_SCRATCH_ALLOC_FLAG_NONE, dispatch_id);
@@ -1295,6 +1287,9 @@ void AqlQueue::HandleInsufficientScratch(hsa_signal_value_t& error_code,
     dynamicScratchState |= ERROR_HANDLER_SCRATCH_RETRY;
     changeWait = true;
     waitVal = error_code;
+    LogDebug(rocr::LOG_SCRATCH,
+             "HandleInsufficientScratch: queue=%llu retry needed, requested=%zu",
+             (unsigned long long)queue_id_, scratch.main_size);
   } else if (scratch.main_queue_base == nullptr) {
     // We could not allocate memory to fit even 1 wave
     tool::notify_event_scratch_alloc_end(public_handle(), HSA_AMD_EVENT_SCRATCH_ALLOC_FLAG_USE_ONCE,
@@ -1448,11 +1443,12 @@ bool AqlQueue::DynamicQueueEventsHandler(hsa_signal_value_t error_code, void* ar
     }
   }
   // Copy here is to protect against queue being released between setting the scratch state and
-  // updating the signal value.  The signal itself is safe to use because it is ref counted rather
-  // than being released with the queue.
-  hsa_signal_t signal = queue->amd_queue_.queue_inactive_signal;
+  // updating the signal value.  Use the signal object, not its handle: the async handler
+  // registration keeps the object alive, but the destructor may release the handle once it sees
+  // ERROR_HANDLER_DONE.
+  core::Signal* signal = core::Signal::Convert(queue->amd_queue_.queue_inactive_signal);
   queue->dynamicScratchState = ERROR_HANDLER_DONE;
-  HSA::hsa_signal_store_screlease(signal, -1ull);
+  signal->StoreRelease(-1ull);
   return false;
 }
 
@@ -1521,6 +1517,68 @@ bool AqlQueue::ExceptionHandler(hsa_signal_value_t error_code, void* arg) {
     }
   }
 
+  // Capture full queue state snapshot for debugging. Both indices are volatile
+  // and read_dispatch_id is written by CP, so these are two separate loads, not
+  // a snapshot - active_packets is an estimate. The subtraction is clamped
+  // rather than relying on the read being sampled first, so that a reordering
+  // here cannot turn the depth into a near-2^64 value and trip STALL_RISK on
+  // every exception.
+  uint64_t read_idx = queue->amd_queue_.read_dispatch_id;
+  uint64_t write_idx = queue->amd_queue_.write_dispatch_id;
+  uint64_t active_packets = (write_idx >= read_idx) ? (write_idx - read_idx) : 0;
+
+  LogError(rocr::LOG_EXCEPT,
+           "EXCEPTION_SNAPSHOT: queue=%llu error=0x%llx read_idx=%llu write_idx=%llu "
+           "active_packets=%llu scratch_base=%p scratch_size=%zu status=%d",
+           (unsigned long long)queue->queue_id_, (unsigned long long)error_code,
+           (unsigned long long)read_idx,
+               (unsigned long long)write_idx, (unsigned long long)active_packets,
+               queue->queue_scratch_.main_queue_base, queue->queue_scratch_.main_size, errorCode);
+
+  // Dump scratch state for debugging (at DEBUG level)
+  // The gate must carry the same mask the line is emitted with, or selecting
+  // only one of the two categories silences a site that declares both.
+  if (LOG_ENABLED(rocr::LOG_DEBUG, rocr::LOG_EXCEPT | rocr::LOG_SCRATCH)) {
+    LogDebug(rocr::LOG_EXCEPT | rocr::LOG_SCRATCH,
+                 "Scratch state: main_base=%p main_size=%zu alt_base=%p alt_size=%zu "
+                 "dispatch_size=%zu lanes_per_wave=%u async_reclaim=%d",
+                 queue->queue_scratch_.main_queue_base, queue->queue_scratch_.main_size,
+                 queue->queue_scratch_.alt_queue_base, queue->queue_scratch_.alt_size,
+                 queue->queue_scratch_.dispatch_size, queue->queue_scratch_.main_lanes_per_wave,
+                 queue->queue_scratch_.async_reclaim ? 1 : 0);
+  }
+
+  // Check queue saturation at time of exception
+  uint32_t queue_size = queue->public_handle()->size;
+  float utilization = (queue_size > 0) ? (float)active_packets / queue_size * 100.0f : 0.0f;
+  if (utilization > 75.0f) {
+    LogWarning(
+        rocr::LOG_QUEUE | rocr::LOG_INFO_CAT,
+        "Queue near saturation at exception: id=%llu depth=%llu/%u (%.1f%%) STALL_RISK=HIGH",
+        (unsigned long long)queue->queue_id_, (unsigned long long)active_packets, queue_size,
+        (double)utilization);
+  }
+
+  // Dump last few packets for forensics (only at VERBOSE level)
+  if (LOG_ENABLED(rocr::LOG_VERBOSE, rocr::LOG_EXCEPT) && active_packets > 0) {
+    uint64_t queue_mask = queue->public_handle()->size - 1;
+    // Walk back up to three packets from the read index without going below
+    // index zero. read_idx is unsigned, so the start is clamped rather than
+    // formed by adding a negative offset.
+    constexpr uint64_t kPacketHistory = 3;
+    uint64_t first_idx = (read_idx > kPacketHistory) ? (read_idx - kPacketHistory) : 0;
+    for (uint64_t idx = first_idx; idx <= read_idx && idx < write_idx; idx++) {
+      auto* pkt = reinterpret_cast<const hsa_kernel_dispatch_packet_t*>(
+                      queue->public_handle()->base_address) +
+          (idx & queue_mask);
+      LogVerbose(rocr::LOG_EXCEPT,
+                 "Recent packet[%" PRId64 "]: idx=%" PRIu64
+                 " header=0x%x type=%u setup=0x%x grid=[%u,%u,%u]",
+                 (int64_t)(idx - read_idx), idx, pkt->header, pkt->header & 0xFF, pkt->setup,
+                 pkt->grid_size_x, pkt->grid_size_y, pkt->grid_size_z);
+    }
+  }
+
   // Undefined or unexpected code
   assert((errorCode != HSA_STATUS_ERROR) && "Undefined or unexpected queue error code");
 
@@ -1530,6 +1588,12 @@ bool AqlQueue::ExceptionHandler(hsa_signal_value_t error_code, void* arg) {
     queue->MarkVMFaulted();
     core::Runtime::runtime_singleton_->SignalVMFault();
     log_warning_n(1,"Queue error - HSA_STATUS_ERROR_MEMORY_FAULT\n");
+    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
+      // DXG delivers no HSA_EVENTTYPE_MEMORY, so VMFaultHandler never runs.
+      if (queue->errors_callback_ != nullptr) {
+        queue->errors_callback_(errorCode, queue->public_handle(), queue->errors_data_);
+      }
+    }
     return exceptionHandlerDone();
   }
 
@@ -1686,6 +1750,18 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   // pm4_ib_buf_ is a shared resource, so mutually exclude here.
   std::lock_guard<std::mutex> lock(pm4_ib_mutex_);
 
+  // Create the completion signal before reserving a slot, so a failure here
+  // cannot leave a reserved slot that is never published.
+  hsa_signal_t local_signal = {0};
+  hsa_status_t err = HSA_STATUS_SUCCESS;
+  if (!in_signal) {
+    err = hsa_signal_create(1, 0, NULL, &local_signal);
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "hsa_signal_create failed in ExecutePM4");
+      throw AMD::hsa_exception(err, "Failed to create signal for PM4 execution.");
+    }
+  }
+
   // Obtain reference to any container queue.
   core::Queue* queue = core::Queue::Convert(public_handle());
 
@@ -1718,8 +1794,6 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   // To respect multi-producer semantics, first buffer commands for the queue slot.
   constexpr uint32_t slot_size_dw = uint32_t(slot_size_b / sizeof(uint32_t));
   uint32_t slot_data[slot_size_dw];
-  hsa_signal_t local_signal = {0};
-  hsa_status_t err = HSA_STATUS_SUCCESS;
 
   // Construct an AQL packet to jump to the PM4 IB.
   struct amd_aql_pm4_ib {
@@ -1730,11 +1804,6 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
     uint32_t reserved[8];
     hsa_signal_t completion_signal;
   };
-
-  if (!in_signal) {
-    err = hsa_signal_create(1, 0, NULL, &local_signal);
-    assert(err == HSA_STATUS_SUCCESS);
-  }
 
   constexpr uint32_t AMD_AQL_FORMAT_PM4_IB = 0x1;
 
@@ -1769,12 +1838,18 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
 
   // Wait for the packet to be consumed.
   if (!in_signal) {
-    hsa_signal_value_t ret;
-    ret = hsa_signal_wait_scacquire(local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1,
-                                    HSA_WAIT_STATE_ACTIVE);
+    // hsa_signal_wait_scacquire may return spuriously, so loop until the value
+    // actually satisfies the wait condition: LT with compare value 1.
+    do {
+      hsa_signal_value_t ret = hsa_signal_wait_scacquire(
+          local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1, HSA_WAIT_STATE_ACTIVE);
+      if (ret < 1) break;
+    } while (true);
     err = hsa_signal_destroy(local_signal);
-    assert(ret == 0 && err == HSA_STATUS_SUCCESS);
-    (void)ret;
+    if (err != HSA_STATUS_SUCCESS) {
+      assert(false && "hsa_signal_destroy failed");
+      log_warning_n(1, "AqlQueue::ExecutePM4: hsa_signal_destroy failed, status %d.\n", err);
+    }
   }
   (void)err;
 }

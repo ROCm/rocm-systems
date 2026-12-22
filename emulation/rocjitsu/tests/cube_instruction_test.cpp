@@ -6,12 +6,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd.h"
-#include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
@@ -21,14 +19,6 @@
 
 namespace {
 using namespace rocjitsu;
-
-struct ForceScalarGuard {
-  explicit ForceScalarGuard(bool force_scalar) : old_force_scalar(util::force_scalar()) {
-    util::set_force_scalar_for_testing(force_scalar);
-  }
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(old_force_scalar); }
-  bool old_force_scalar;
-};
 
 struct CubeCase {
   std::array<uint32_t, 3> input;
@@ -201,61 +191,57 @@ INSTANTIATE_TEST_SUITE_P(AllArchitectures, CubeInstructionTest,
 
 TEST_P(CubeInstructionTest, FaceCoordinatesAndModeMatchPhysicalWitnesses) {
   const auto arch = GetParam();
-  for (bool scalar : {false, true}) {
-    ForceScalarGuard guard(scalar);
-    amdgpu::GpuMemory memory("cube_memory");
-    amdgpu::L2Cache l2("cube_l2");
-    const auto cfg = config();
-    std::unique_ptr<amdgpu::ComputeUnitCore> cu;
-    ASSERT_NO_FATAL_FAILURE(
-        rocjitsu::test::initialize_compute_unit(cu, "cube_cu", cfg, &memory, &l2));
-    auto decoder = Decoder::create(arch);
-    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
-    ASSERT_NE(wf, nullptr);
-    const uint32_t vb = wf->vgpr_alloc().base;
-    for (uint32_t op = 0; op < 4; ++op) {
-      const uint32_t words[] = {(gfx9() ? 0xd0000003u : 0xd4000003u) |
-                                    ((first_opcode() + op) << 16),
-                                256u | (257u << 9) | (258u << 18)};
-      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
-      ASSERT_NE(inst, nullptr);
-      for (uint32_t mode = 0; mode < 32; ++mode) {
-        const uint32_t round = mode & 3u;
-        const bool ieee = mode & 16u;
-        wf->set_mode_raw(round | (((mode >> 2) & 3u) << 4) | (ieee ? 512u : 0u));
-        for (uint64_t exec : {wf->wf_size() == 64 ? ~0ull : 0xffffffffull, 0x55555555ull}) {
-          wf->set_exec(exec);
-          for (uint32_t start = 0; start < std::size(kCases); start += wf->wf_size()) {
-            for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-              const auto &c = kCases[(start + lane) % std::size(kCases)];
-              for (uint32_t source = 0; source < 3; ++source) {
-                cu->write_vgpr(vb + source, lane, c.input[source]);
-              }
-              cu->write_vgpr(vb + 3, lane, 0xdeadbeefu);
+  amdgpu::GpuMemory memory("cube_memory");
+  amdgpu::L2Cache l2("cube_l2");
+  const auto cfg = config();
+  std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(
+      rocjitsu::test::initialize_compute_unit(cu, "cube_cu", cfg, &memory, &l2));
+  auto decoder = Decoder::create(arch);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  for (uint32_t op = 0; op < 4; ++op) {
+    const uint32_t words[] = {(gfx9() ? 0xd0000003u : 0xd4000003u) | ((first_opcode() + op) << 16),
+                              256u | (257u << 9) | (258u << 18)};
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+    ASSERT_NE(inst, nullptr);
+    for (uint32_t mode = 0; mode < 32; ++mode) {
+      const uint32_t round = mode & 3u;
+      const bool ieee = mode & 16u;
+      wf->set_mode_raw(round | (((mode >> 2) & 3u) << 4) | (ieee ? 512u : 0u));
+      for (uint64_t exec : {wf->wf_size() == 64 ? ~0ull : 0xffffffffull, 0x55555555ull}) {
+        wf->set_exec(exec);
+        for (uint32_t start = 0; start < std::size(kCases); start += wf->wf_size()) {
+          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+            const auto &c = kCases[(start + lane) % std::size(kCases)];
+            for (uint32_t source = 0; source < 3; ++source) {
+              cu->write_vgpr(vb + source, lane, c.input[source]);
             }
-            ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-            for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-              const auto &c = kCases[(start + lane) % std::size(kCases)];
-              uint32_t expected = op == 3 && round ? c.directed_major[round - 1] : c.output[op];
-              // RDNA4/CDNA5 always quiet sNaNs; earlier targets honor IEEE.
-              if ((ieee || arch == rocjitsu::IsaFamily::Rdna4 ||
-                   arch == rocjitsu::IsaFamily::Cdna5) &&
-                  (expected & 0x7fffffffu) > 0x7f800000u) {
-                expected |= 0x00400000u;
-              }
-              if (!(exec & (1ull << lane))) {
-                expected = 0xdeadbeefu;
-              }
-              EXPECT_EQ(cu->read_vgpr(vb + 3, lane), expected)
-                  << "case=" << (start + lane) % std::size(kCases) << " op=" << op
-                  << " mode=" << mode << " scalar=" << scalar << " exec=" << exec;
+            cu->write_vgpr(vb + 3, lane, 0xdeadbeefu);
+          }
+          ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+            const auto &c = kCases[(start + lane) % std::size(kCases)];
+            uint32_t expected = op == 3 && round ? c.directed_major[round - 1] : c.output[op];
+            // RDNA4/CDNA5 always quiet sNaNs; earlier targets honor IEEE.
+            if ((ieee || arch == rocjitsu::IsaFamily::Rdna4 ||
+                 arch == rocjitsu::IsaFamily::Cdna5) &&
+                (expected & 0x7fffffffu) > 0x7f800000u) {
+              expected |= 0x00400000u;
             }
+            if (!(exec & (1ull << lane))) {
+              expected = 0xdeadbeefu;
+            }
+            EXPECT_EQ(cu->read_vgpr(vb + 3, lane), expected)
+                << "case=" << (start + lane) % std::size(kCases) << " op=" << op << " mode=" << mode
+                << " exec=" << exec;
           }
         }
       }
     }
-    wf->halt();
   }
+  wf->halt();
 }
 
 struct CubeModifierCase {
@@ -509,48 +495,45 @@ constexpr CubeModifierCase kModifierCases[] = {
 TEST_P(CubeInstructionTest, SourceAndOutputModifiersMatchPhysicalWitnesses) {
   const auto arch = GetParam();
   const bool modern = arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
-  for (bool scalar : {false, true}) {
-    ForceScalarGuard guard(scalar);
-    amdgpu::GpuMemory memory("cube_modifier_memory");
-    amdgpu::L2Cache l2("cube_modifier_l2");
-    const auto cfg = config();
-    std::unique_ptr<amdgpu::ComputeUnitCore> cu;
-    ASSERT_NO_FATAL_FAILURE(
-        rocjitsu::test::initialize_compute_unit(cu, "cube_modifier_cu", cfg, &memory, &l2));
-    auto decoder = Decoder::create(arch);
-    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
-    ASSERT_NE(wf, nullptr);
-    const uint32_t vb = wf->vgpr_alloc().base;
-    for (uint32_t index = 0; index < std::size(kModifierCases); ++index) {
-      const auto &c = kModifierCases[index];
-      wf->set_mode_raw(c.mode);
-      for (uint32_t op = 0; op < 4; ++op) {
-        const uint32_t words[] = {
-            (gfx9() ? 0xd0000003u : 0xd4000003u) | ((first_opcode() + op) << 16) |
-                (c.absolute << 8) | (c.clamp << 15),
-            256u | (257u << 9) | (258u << 18) | (c.omod << 27) | (c.negate << 29)};
-        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
-        ASSERT_NE(inst, nullptr);
-        for (uint64_t exec : {wf->wf_size() == 64 ? ~0ull : 0xffffffffull, 0x55555555ull}) {
-          wf->set_exec(exec);
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            for (uint32_t source = 0; source < 3; ++source) {
-              cu->write_vgpr(vb + source, lane, c.input[source]);
-            }
-            cu->write_vgpr(vb + 3, lane, 0xdeadbeefu);
+  amdgpu::GpuMemory memory("cube_modifier_memory");
+  amdgpu::L2Cache l2("cube_modifier_l2");
+  const auto cfg = config();
+  std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(
+      rocjitsu::test::initialize_compute_unit(cu, "cube_modifier_cu", cfg, &memory, &l2));
+  auto decoder = Decoder::create(arch);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  const uint32_t vb = wf->vgpr_alloc().base;
+  for (uint32_t index = 0; index < std::size(kModifierCases); ++index) {
+    const auto &c = kModifierCases[index];
+    wf->set_mode_raw(c.mode);
+    for (uint32_t op = 0; op < 4; ++op) {
+      const uint32_t words[] = {
+          (gfx9() ? 0xd0000003u : 0xd4000003u) | ((first_opcode() + op) << 16) | (c.absolute << 8) |
+              (c.clamp << 15),
+          256u | (257u << 9) | (258u << 18) | (c.omod << 27) | (c.negate << 29)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      ASSERT_NE(inst, nullptr);
+      for (uint64_t exec : {wf->wf_size() == 64 ? ~0ull : 0xffffffffull, 0x55555555ull}) {
+        wf->set_exec(exec);
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          for (uint32_t source = 0; source < 3; ++source) {
+            cu->write_vgpr(vb + source, lane, c.input[source]);
           }
-          ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-          for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-            const uint32_t expected = exec & (1ull << lane)
-                                          ? (modern ? c.modern_output : c.legacy_output)[op]
-                                          : 0xdeadbeefu;
-            EXPECT_EQ(cu->read_vgpr(vb + 3, lane), expected)
-                << "case=" << index << " op=" << op << " scalar=" << scalar << " exec=" << exec;
-          }
+          cu->write_vgpr(vb + 3, lane, 0xdeadbeefu);
+        }
+        ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+        for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
+          const uint32_t expected = exec & (1ull << lane)
+                                        ? (modern ? c.modern_output : c.legacy_output)[op]
+                                        : 0xdeadbeefu;
+          EXPECT_EQ(cu->read_vgpr(vb + 3, lane), expected)
+              << "case=" << index << " op=" << op << " exec=" << exec;
         }
       }
     }
-    wf->halt();
   }
+  wf->halt();
 }
 } // namespace

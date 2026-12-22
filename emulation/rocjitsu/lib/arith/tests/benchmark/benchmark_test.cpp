@@ -7,6 +7,7 @@
 #include "benchmark/ordering.h"
 #include "benchmark/sampling.h"
 #include "benchmark/workloads.h"
+#include "common/registers.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_cpu/rj_cpu.h"
 
@@ -238,7 +239,8 @@ TEST(BenchmarkSampling, CalibratesOnlyOnce) {
   auto call = [&](Operands &, uint64_t) {
     ++calls;
     // A recalibration regression fails promptly rather than burning 1,000 seconds.
-    return iterations && calls > iterations ? RJ_ARITH_ERROR_INVALID_FLAGS : RJ_ARITH_SUCCESS;
+    return iterations && calls > iterations ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS
+                                            : RJ_INTERNAL_ARITH_SUCCESS;
   };
   ASSERT_TRUE(measure(call, operands, 0, 0, iterations).succeeded());
   ASSERT_GT(iterations, 0U);
@@ -251,24 +253,32 @@ TEST(BenchmarkSampling, CalibratesOnlyOnce) {
 TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
   using namespace rocjitsu::arith::test;
   std::vector<Benchmark> registered;
-  uint64_t observed_flags = ~0ULL;
-  add(registered, "fp", "v_fma_f16_w32_gfx12", [&](Operands &r, uint64_t flags) {
+  // Exercise both sampling wrappers. A captureless lambda needs static storage
+  // to report which flags the timed call actually received.
+  static uint64_t observed_flags;
+  auto call = [](Operands &r, uint64_t flags) {
     observed_flags = flags;
-    return rj_arith_v_fma_f16_w32_gfx12(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
+    return rj_internal_arith_v_fma_f16_w32_gfx12(flags, UINT32_MAX, 0, r.d[0], r.a[0], r.b[0],
+                                                 r.c[0], &r.status);
+  };
+  add(registered, "fp", "v_fma_f16_w32_gfx12", call);
   ASSERT_EQ(registered.size(), 6 * cpu_levels().size());
+  add(registered, "fp", "v_fma_f16_w32_gfx12",
+      [call](Operands &r, uint64_t flags) { return call(r, flags); });
+  ASSERT_EQ(registered.size(), 12 * cpu_levels().size());
   for (const auto &row : registered) {
     ASSERT_TRUE(bool(row.sample)) << row.cpu << '/' << row.semantics;
+    observed_flags = ~0ULL;
     ASSERT_TRUE(row.sample(0).succeeded());
-    EXPECT_EQ(row.cpu, rj_cpu_name(observed_flags & RJ_CPU_LEVEL_MASK));
-    const auto semantics = observed_flags & RJ_ARITH_SEMANTICS_MASK;
+    EXPECT_EQ(row.cpu, rj_internal_cpu_name(observed_flags & RJ_INTERNAL_CPU_LEVEL_MASK));
+    const auto semantics = observed_flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
     if (row.semantics == "loose") {
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_LOOSE);
+      EXPECT_EQ(semantics, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
     } else if (row.semantics == "bit_exact_strict_with_fp_status") {
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+      EXPECT_EQ(semantics, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
     } else {
       ASSERT_EQ(row.semantics, "bit_exact_strict");
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+      EXPECT_EQ(semantics, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT);
     }
   }
   std::vector<Benchmark> rows;
@@ -313,15 +323,20 @@ TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
 
 // Division scaling inputs must select the slow branch, not merely bear a variant label.
 TEST(BenchmarkOperands, DivisionScalingSetsCondition) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 = int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>, uint32_t *,
+                             RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>,
+                             RegisterOperand<const uint32_t>);
   using namespace rocjitsu::arith::test;
   for (bool wide : {false, true}) {
     Operands r(wide ? "v_div_scale_f64_w32_gfx12" : "v_div_scale_f32_w32_gfx12", false,
                OperandLayout::DivisionScaling);
-    const auto call =
-        wide ? rj_arith_v_div_scale_f64_w32_gfx12 : rj_arith_v_div_scale_f32_w32_gfx12;
-    ASSERT_EQ(
-        call(RJ_ARITH_SEMANTICS_COMPATIBILITY, UINT32_MAX, 0, r.d, &r.condition32, r.a, r.a, r.c),
-        RJ_ARITH_SUCCESS);
+    const auto call = wide ? register_case<CaseCall32, rj_internal_arith_v_div_scale_f64_w32_gfx12>
+                           : register_case<CaseCall32, rj_internal_arith_v_div_scale_f32_w32_gfx12>;
+    ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, r.d,
+                   &r.condition32, r.a, r.a, r.c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.condition32, UINT32_MAX);
     EXPECT_NE(r.d[wide ? 1 : 0][0], r.a[wide ? 1 : 0][0]);
   }

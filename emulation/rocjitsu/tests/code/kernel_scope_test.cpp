@@ -399,10 +399,10 @@ TEST(KernelOwnershipTest, FreshPcBuilderAfterIndirectCallProvesActualOwners) {
 
 TEST(KernelOwnershipTest, SignedTemplateRequiresClosedArithmeticArmEntries) {
   for (bool padded : {false, true}) {
-    for (size_t scenario = 0; scenario < 6; ++scenario) {
+    for (size_t scenario = 0; scenario < 7; ++scenario) {
       SCOPED_TRACE(padded);
       SCOPED_TRACE(scenario);
-      const bool alternate_entry = scenario == 1;
+      const bool alternate_entry = scenario == 1 || scenario == 6;
       const uint16_t temporary = scenario == 4 ? 8 : scenario == 5 ? 9 : 12;
       const uint32_t target = padded ? 64 : 52;
       const uint32_t add_arm = padded ? 40 : 36;
@@ -433,8 +433,10 @@ TEST(KernelOwnershipTest, SignedTemplateRequiresClosedArithmeticArmEntries) {
       if (alternate_entry) {
         write_pc_builder(words, 256, 8, other_target);
         words[68] = build_s_mov_b32(12, 128, kArch).value();
+        // Also test entry directly at the SETPC leader created by recovery.
+        const uint32_t entry = scenario == 6 ? add_arm + 8 : add_arm;
         words[69] =
-            build_s_branch(static_cast<int16_t>((static_cast<int32_t>(add_arm) - 280) / 4), kArch)
+            build_s_branch(static_cast<int16_t>((static_cast<int32_t>(entry) - 280) / 4), kArch)
                 .value();
       } else {
         words[64] = build_s_endpgm(kArch).value();

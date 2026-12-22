@@ -6,25 +6,28 @@
 Setting up an NFSoRDMA share for use with hipFile
 ***************************************************
 
-The following prerequisites are required to use an RDMA-capable NFS server over RDMA or RoCE with hipFile:
+The following prerequisites are required to use an RDMA-capable NFS server over
+RDMA or RoCE with hipFile:
 
-* ``amdgpu-dkms`` version 31.40 or later.
+* ``amdgpu-dkms`` version 31.70.0 or later.
 * An RDMA or RoCE fabric connecting the NFS server and client.
 * ``nfs-kernel-server`` installed on the server, with the ``svcrdma`` kernel
   module available.
-- ``nfs-common`` installed on the client, with the ``xprtrdma`` kernel module
+* ``nfs-common`` installed on the client, with the ``xprtrdma`` kernel module
   available.
 
 Configure the NFS server
 ==========================
 
-Configure a static IP address on the RDMA or RoCE interface. 
+Configure a static IP address on the RDMA or RoCE interface.
 
 .. note::
 
    The example commands use ``netplan``. Use the appropriate distribution network configuration tools.
 
-Create ``/etc/netplan/config.yaml``, replacing ``<rdma_interface>`` and ``<server_ip>/<prefix>`` with values that match the fabric, then run ``netplan apply``:
+Create ``/etc/netplan/config.yaml``, replacing ``<rdma_interface>`` and
+``<server_ip>/<prefix>`` with values that match the fabric, then run
+``netplan apply``:
 
 .. code-block:: yaml
 
@@ -49,9 +52,10 @@ Load the RDMA-capable NFS server module:
 
    sudo modprobe svcrdma
 
-Add the directories to export to ``/etc/exports``, where ``EXPORT_PATH`` is the path to each directory to export:
+Add the directories to export to ``/etc/exports``, where ``EXPORT_PATH`` is the
+path to each directory to export:
 
-.. code-block:: none
+.. code-block:: text
 
    EXPORT_PATH *(rw,async,insecure,no_root_squash)
 
@@ -69,7 +73,7 @@ Add an RDMA port for NFS to listen on:
 
 Confirm that the RDMA port is active:
 
-.. code-block:: none
+.. code-block:: text
 
    $ cat /proc/fs/nfsd/portlist
    rdma 20049
@@ -91,9 +95,7 @@ Create a mount point and mount the share using RDMA:
    sudo mkdir /mnt/nfs
    sudo mount -o rdma,port=20049 <server_ip>:<export_path> /mnt/nfs
 
-Set ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS=true`` before running hipFile I/O. 
-
-Verify that hipFile has access to the mounted share by copying a file using 
+Verify that hipFile has access to the mounted share by copying a file using
 `aiscp.cpp <https://github.com/ROCm/rocm-systems/blob/develop/projects/hipfile/examples/aiscp/aiscp.cpp>`_:
 
 .. code:: shell
@@ -103,10 +105,11 @@ Verify that hipFile has access to the mounted share by copying a file using
    # Create a random input file
    dd if=/dev/urandom of=/mnt/nfs/"${USER}"/source bs=4K count=16
    # Copy file
-   HIPFILE_ALLOW_COMPAT_MODE=false HIPFILE_UNSUPPORTED_FILE_SYSTEMS=true ./aiscp /mnt/nfs/"${USER}"/source /mnt/nfs/"${USER}"/dest
+   HIPFILE_ALLOW_COMPAT_MODE=false ./aiscp /mnt/nfs/"${USER}"/source /mnt/nfs/"${USER}"/dest
    md5sum /mnt/nfs/"${USER}"/source /mnt/nfs/"${USER}"/dest
 
-Use the Linux ``umount`` command to unmount the share when it's no longer needed:
+Use the Linux ``umount`` command to unmount the share when it's no longer
+needed:
 
 .. code:: shell
 

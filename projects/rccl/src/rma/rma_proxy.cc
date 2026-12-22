@@ -338,11 +338,14 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
   if (!rmaProxyCtx) return ncclSuccess;
   struct ncclRmaProxyCtx* ctx = (struct ncclRmaProxyCtx*)rmaProxyCtx;
 
-  NCCLCHECK(rmaComm->destroyContext(ctx->rmaCtx));
+  // rmaCtx is NULL when rmaComm->createContext failed and this runs as its cleanup.
+  if (ctx->rmaCtx) NCCLCHECK(rmaComm->destroyContext(ctx->rmaCtx));
 
-  // Free descriptors remaining in circular buffers
+  // Free descriptors remaining in circular buffers. circularBuffers, pis and cis are separate allocations
+  // (ncclRmaProxyCtxAlloc), so a failure between them leaves some set and others NULL: walk the pending
+  // descriptors only when both indices exist, and still release the buffer array.
   if (ctx->circularBuffers) {
-    for (int i = 0; i < ctx->comm->nRanks; i++) {
+    for (int i = 0; ctx->pis && ctx->cis && i < ctx->comm->nRanks; i++) {
       uint32_t ci = COMPILER_ATOMIC_LOAD_32(&ctx->cis[i], std::memory_order_relaxed);
       uint32_t pi = COMPILER_ATOMIC_LOAD_32(&ctx->pis[i], std::memory_order_relaxed);
       // Free any remaining pending descriptors
@@ -536,8 +539,26 @@ void* ncclRmaProxyProgressThread(struct ncclRmaProxyState* rmaProxyState_) {
 // ncclRmaProxyEnabled holds (symMemoryRegisterRma). Re-deriving the terms here
 // let NCCL_RMA_DISABLE=1 clear one side and not the other, so the comm admitted
 // the hierarchical path and then dereferenced a NULL rmaProxyCtxs at launch.
+// The symmetric and LSA terms mirror ncclHierCeAvailable's own topology gates.
+// Each internal context is a full-rail QP mesh, so provisioning them for a comm
+// that can never take the hierarchical path (e.g. unequal ranks per node, where
+// the gcd-based LSA team is smaller than the largest node) only exhausts NIC
+// QP/CQ resources.
+//
+// Every rank must answer alike: ncclRmaProxyCreateContext is collective, so a
+// rank that builds the contexts while another does not leaves the first waiting
+// on a peer that never joins. The symmetric term comes first because only a
+// symmetric comm keeps computeLsaTeamSize at the comm-wide gcd. A non-symmetric
+// comm has its lsaTeamSize overwritten with this rank's own node size once
+// ncclDevrInitOnce has run, so the LSA comparison below would differ between
+// the largest node and the others. ncclHierCeAvailable refuses such comms for
+// the same reason (!symmetricSupport), so nothing would use the contexts anyway.
 bool ncclRmaWantInternalCtx(struct ncclComm* comm) {
-  return (comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) && comm->nNodes > 1 && ncclRmaProxyEnabled(comm);
+  if (!(comm->config.CTAPolicy & NCCL_CTA_POLICY_ZERO) || comm->nNodes <= 1 || !comm->symmetricSupport ||
+      !ncclRmaProxyEnabled(comm)) {
+    return false;
+  }
+  return !ncclDevrIsOneLsaTeam(comm) && computeLsaTeamSize(comm) >= comm->maxLocalRanks;
 }
 
 ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
@@ -574,8 +595,11 @@ ncclResult_t ncclRmaProxyConnectOnce(struct ncclComm* comm) {
   NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &rmaCommCount), ret, fail);
 
   if (rmaCommCount == 0) {
-    WARN("Rma connect : min local net count is zero");
-    ret = ncclSystemError;
+    // [RCCL] All ranks see 0 after the count allgather when any rank's NIC is cross-domain on gfx1250;
+    // disable RMA proxy globally so internal init paths (e.g. ncclSymkInitOnce) can fall back cleanly.
+    WARN("RMA connect: a rank selected a NIC outside its GPU's PCI domain");
+    comm->globalRmaProxySupport = false;
+    ret = ncclInvalidUsage;
     goto fail;
   }
   rmaProxyState->rmaCommCount = rmaCommCount;

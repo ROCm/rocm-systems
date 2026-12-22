@@ -66,6 +66,9 @@ class FileHandle:
             Filesystem path to open.
         flags : int
             Flags passed to ``os.open`` (e.g. ``os.O_RDONLY | os.O_DIRECT``).
+            Must not include ``os.O_APPEND``, which hipFile rejects. Don't
+            set ``O_APPEND`` on the file descriptor while it's open, either;
+            hipFile doesn't detect that.
         mode : int, optional
             Permission bits used when creating a file.  Defaults to
             ``0o644``.

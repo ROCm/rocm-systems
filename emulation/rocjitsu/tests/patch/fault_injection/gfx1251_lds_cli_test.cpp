@@ -53,29 +53,34 @@ protected:
   int run(std::vector<std::string> args, std::optional<rlim_t> file_limit = std::nullopt) const {
     args.insert(args.begin(), executable_);
     std::vector<char *> argv;
-    for (std::string &arg : args)
+    for (std::string &arg : args) {
       argv.push_back(arg.data());
+    }
     argv.push_back(nullptr);
     const int log_fd = open(log_.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (log_fd < 0)
+    if (log_fd < 0) {
       return -1;
+    }
     const pid_t pid = fork();
     if (pid == 0) {
-      if (dup2(log_fd, STDOUT_FILENO) < 0 || dup2(log_fd, STDERR_FILENO) < 0)
+      if (dup2(log_fd, STDOUT_FILENO) < 0 || dup2(log_fd, STDERR_FILENO) < 0) {
         _exit(126);
+      }
       close(log_fd);
       if (file_limit) {
         const rlimit core = {.rlim_cur = 0, .rlim_max = 0};
         const rlimit limit = {.rlim_cur = *file_limit, .rlim_max = *file_limit};
-        if (setrlimit(RLIMIT_CORE, &core) != 0 || setrlimit(RLIMIT_FSIZE, &limit) != 0)
+        if (setrlimit(RLIMIT_CORE, &core) != 0 || setrlimit(RLIMIT_FSIZE, &limit) != 0) {
           _exit(126);
+        }
       }
       execv(argv[0], argv.data());
       _exit(127);
     }
     close(log_fd);
-    if (pid < 0)
+    if (pid < 0) {
       return -1;
+    }
     int status = 0;
     pid_t waited = 0;
     do {
@@ -155,12 +160,13 @@ TEST_P(Gfx1251LdsCli, ListExactOrdinalAndWholeObjectAgreeWithLibraryForEachBank)
       for (bool exact : {false, true}) {
         SCOPED_TRACE(exact);
         command = mutation_args();
-        if (exact)
+        if (exact) {
           command.insert(command.end(), {"--exact", std::to_string(selected.value().site().offset),
                                          "--ordinal", "999"});
-        else
+        } else {
           command.insert(command.end(),
                          {"--target", "gfx1251", "--ordinal", std::to_string(ordinal)});
+        }
         ASSERT_EQ(run(command), 0) << read_log();
         const std::vector<uint8_t> output = read(output_);
         EXPECT_EQ(output, mutant.value().image);
@@ -237,10 +243,11 @@ TEST_F(Gfx1251LdsCliBase, DynamicVgprOwnersCannotListOrPublishMutants) {
     for (bool exact : {false, true}) {
       command = common;
       command.insert(command.end(), {"--output", output_.string(), "--address-vgpr", "40"});
-      if (exact)
+      if (exact) {
         command.insert(command.end(), {"--exact", shared ? "512" : "12", "--ordinal", "0"});
-      else
+      } else {
         command.insert(command.end(), {"--ordinal", "0"});
+      }
       EXPECT_GT(run(command), 0) << read_log();
       EXPECT_EQ(read_log().find("logical_mutations="), std::string::npos);
       EXPECT_FALSE(std::filesystem::exists(output_));

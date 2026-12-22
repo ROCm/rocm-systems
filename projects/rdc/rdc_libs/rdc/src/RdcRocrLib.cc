@@ -36,15 +36,18 @@ RdcRocrLib::RdcRocrLib()
       diag_test_cases_query_(nullptr),
       diag_init_(nullptr),
       diag_destroy_(nullptr) {
-  rdc_status_t status = lib_loader_.load("librdc_rocr.so");
+  // RTLD_NOW: a symbol the module needs that is missing must fail the load, not a
+  // call in a check, and the mapping it calls must bind to this library's copy, which
+  // is the one whose GPU table RDC fills, rather than to a later module's.
+  rdc_status_t status = lib_loader_.load("librdc_rocr.so", RTLD_NOW);
   if (status != RDC_ST_OK) {
     RDC_LOG(RDC_ERROR, "Rocr related function will not work.");
     return;
   }
 
-  status = lib_loader_.load_symbol(&diag_init_, "rdc_diag_init");
-  if (status != RDC_ST_OK) {
-    diag_init_ = nullptr;
+  // A symbol that does not load stays nullptr, and the calls that need it return
+  // RDC_ST_FAIL_LOAD_MODULE; load_symbol() logs why.
+  if (lib_loader_.load_symbol(&diag_init_, "rdc_diag_init") != RDC_ST_OK) {
     return;
   }
 
@@ -55,19 +58,9 @@ RdcRocrLib::RdcRocrLib()
     return;
   }
 
-  status = lib_loader_.load_symbol(&diag_destroy_, "rdc_diag_destroy");
-  if (status != RDC_ST_OK) {
-    diag_destroy_ = nullptr;
-  }
-
-  status = lib_loader_.load_symbol(&test_case_run_, "rdc_diag_test_case_run");
-  if (status != RDC_ST_OK) {
-    test_case_run_ = nullptr;
-  }
-  status = lib_loader_.load_symbol(&diag_test_cases_query_, "rdc_diag_test_cases_query");
-  if (status != RDC_ST_OK) {
-    diag_test_cases_query_ = nullptr;
-  }
+  lib_loader_.load_symbol(&diag_destroy_, "rdc_diag_destroy");
+  lib_loader_.load_symbol(&test_case_run_, "rdc_diag_test_case_run");
+  lib_loader_.load_symbol(&diag_test_cases_query_, "rdc_diag_test_cases_query");
 }
 
 RdcRocrLib::~RdcRocrLib() {

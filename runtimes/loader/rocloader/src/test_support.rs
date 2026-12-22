@@ -111,3 +111,22 @@ pub(crate) fn gfx1201_code_object() -> Vec<u8> {
     write_u16(&mut bytes, TEXT_OFFSET + 56, 1 << 11);
     bytes
 }
+
+/// Adds two `PT_LOAD` entries with a gap and a small zero-initialized tail.
+/// The resulting logical image occupies [0x1000, 0x2010).
+pub(crate) fn loadable_gfx1201_code_object() -> Vec<u8> {
+    let mut bytes = gfx1201_code_object();
+    let headers = bytes.len();
+    write_u64(&mut bytes, 32, headers as u64);
+    write_u16(&mut bytes, 56, 2);
+    for (offset, address, file_size, memory_size) in [(544, 0x1000, 64, 64), (608, 0x2000, 8, 16)] {
+        let entry = bytes.len();
+        bytes.resize(entry + 56, 0);
+        write_u32(&mut bytes, entry, PROGRAM_LOAD);
+        write_u64(&mut bytes, entry + 8, offset);
+        write_u64(&mut bytes, entry + 16, address);
+        write_u64(&mut bytes, entry + 32, file_size);
+        write_u64(&mut bytes, entry + 40, memory_size);
+    }
+    bytes
+}

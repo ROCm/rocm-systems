@@ -20,7 +20,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include <gtest/gtest.h>
@@ -43,17 +43,29 @@ template <typename Fields> Fields query_fields() {
   return f;
 }
 
-TEST(ImageResourceDecodeTest, Rdna1UsesSixteenBitDepthAndBaseArray) {
-  std::array<uint32_t, 8> descriptor{};
-  util::insert_bits_into_words(descriptor.data(), 124, 4, amdgpu::kImage3d);
-  util::insert_bits_into_words(descriptor.data(), 128, 16, 0x8000u);
-  util::insert_bits_into_words(descriptor.data(), 144, 16, 0x8000u);
-  const amdgpu::ImageResource resource =
-      amdgpu::decode_image_resource(descriptor, rocjitsu::IsaFamily::Rdna1);
-  EXPECT_EQ(resource.depth, 0x8001u);
-  EXPECT_EQ(resource.base_array, 0x8000u);
-  EXPECT_EQ(amdgpu::image_resource_info(descriptor, rocjitsu::IsaFamily::Rdna1, 0),
-            (std::array<uint32_t, 4>{1, 1, 0x8001u, 1}));
+TEST(ImageResourceDecodeTest, Gfx10MasksDimensionsAndArrayEndpoints) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    std::array<uint32_t, 8> descriptor{};
+    util::insert_bits_into_words(descriptor.data(), 124, 4, amdgpu::kImage2dArray);
+    util::insert_bits_into_words(descriptor.data(), 62, 16, 0xc03fu);
+    util::insert_bits_into_words(descriptor.data(), 78, 16, 0xc01fu);
+    util::insert_bits_into_words(descriptor.data(), 128, 16, 0xa006u);
+    util::insert_bits_into_words(descriptor.data(), 144, 16, 0xe003u);
+    const auto resource = amdgpu::decode_image_resource(descriptor, arch);
+    EXPECT_EQ(resource.depth, 7u);
+    EXPECT_EQ(resource.base_array, 3u);
+    EXPECT_EQ(amdgpu::image_resource_info(descriptor, arch, 0),
+              (std::array<uint32_t, 4>{64, 32, 4, 1}));
+
+    descriptor[4] = (3u << 16) | 0x2006u;
+    EXPECT_EQ(amdgpu::image_resource_info(descriptor, arch, 0)[2],
+              arch == rocjitsu::IsaFamily::Rdna1 ? 1u : 4u);
+    descriptor[4] = (8u << 16) | 6u;
+    EXPECT_EQ(amdgpu::image_resource_info(descriptor, arch, 0)[2], 1u);
+    util::insert_bits_into_words(descriptor.data(), 124, 4, amdgpu::kImageCube);
+    descriptor[4] = 0; // A four-word descriptor carries no array fields.
+    EXPECT_EQ(amdgpu::image_resource_info(descriptor, arch, 0)[2], 6u);
+  }
 }
 
 TEST(ImageResourceDecodeTest, Gfx12ArrayViewsIgnoreBitThirteenOfBothEndpoints) {
@@ -136,9 +148,8 @@ protected:
     set(128, 13, 17);
     set(gfx9 ? 160 : 144, 13, view ? 3 : 0);
     if (gfx12) {
-      // RDNA4 ISA Table 60 defines BASE_ARRAY as bits 156:144. An isolated
-      // gfx1201 RESINFO probe also ignores bit 157: base values 1 and 8193
-      // both report 8191 layers from a descriptor with depth 8192.
+      // gfx1201 ignores bit 157 in array views, but includes it in a
+      // 3D UAV view. Here slice 8195 exceeds the last slice of 17.
       set(157, 1, 1);
     }
     if (uav) {
@@ -200,8 +211,9 @@ TEST_P(ImageResourceTest, DimensionsLayersMipViewsAndOutOfRangeLod) {
   }
   EXPECT_EQ(amdgpu::image_resource_info({}, GetParam(), 0), (std::array<uint32_t, 4>{}));
   if (!arch_is_cdna_4_or_lower(GetParam())) {
-    EXPECT_EQ(amdgpu::image_resource_info(descriptor(amdgpu::kImage3d, true, true), GetParam(), 1),
-              (std::array<uint32_t, 4>{16, 8, 15, 3}));
+    EXPECT_EQ(
+        amdgpu::image_resource_info(descriptor(amdgpu::kImage3d, true, true), GetParam(), 1),
+        (std::array<uint32_t, 4>{16, 8, GetParam() == rocjitsu::IsaFamily::Rdna4 ? 1u : 15u, 3}));
   }
 }
 

@@ -508,12 +508,15 @@ TEST(SdmaRingConsumerTest, ClosedIngressBlocksRingFetchAndCursorPublicationWitho
   EXPECT_EQ(consumer.service(4), SdmaRingStatus::Blocked);
   EXPECT_EQ(fixture.memory->read_attempts(RingConsumerFixture::kRing), 0u);
   EXPECT_EQ(consumer.cursor(), 0u);
+  EXPECT_TRUE(consumer.can_destroy());
   ring_open = true;
   EXPECT_EQ(consumer.service(4), SdmaRingStatus::Blocked);
   EXPECT_EQ(fixture.memory->read_attempts(RingConsumerFixture::kRing), 1u);
   EXPECT_EQ(fixture.memory->load<uint64_t>(RingConsumerFixture::kReadPointer), 0u);
+  EXPECT_FALSE(consumer.can_destroy());
   cursor_write_open = true;
   EXPECT_EQ(consumer.service(4), SdmaRingStatus::Idle);
+  EXPECT_TRUE(consumer.can_destroy());
   EXPECT_EQ(fixture.memory->read_attempts(RingConsumerFixture::kRing), 1u);
   EXPECT_EQ(fixture.memory->load<uint64_t>(RingConsumerFixture::kReadPointer), 4u);
 }
@@ -734,6 +737,7 @@ TEST(SdmaRingConsumerTest, CacheMaintenanceFailureIsTerminalAndRetiresOnlyCommit
     if (committed_prefix) {
       ASSERT_EQ(consumer.service(sizeof(copy)), SdmaRingStatus::Blocked);
       EXPECT_TRUE(consumer.in_flight());
+      EXPECT_FALSE(consumer.can_destroy());
       EXPECT_EQ(consumer.cursor(), 0u);
       EXPECT_EQ(fixture.memory->load<uint64_t>(RingConsumerFixture::kReadPointer), 0u);
     }
@@ -765,15 +769,21 @@ TEST(SdmaRingConsumerTest, PublishesRetiredPacketBeforeLatchingTerminalOutcome) 
                                            VmAccessOutcome::Unavailable);
   SdmaRingConsumer consumer = fixture.make_consumer(0);
 
+  testing::internal::CaptureStderr();
   EXPECT_EQ(consumer.service(sizeof(copy)), SdmaRingStatus::Blocked);
   EXPECT_EQ(consumer.cursor(), sizeof(copy));
   EXPECT_FALSE(consumer.terminal());
-  EXPECT_EQ(consumer.service(sizeof(copy)), SdmaRingStatus::Faulted);
+  const SdmaRingStatus first = consumer.service(sizeof(copy));
+  const SdmaRingStatus second = consumer.service(sizeof(copy));
+  const std::string log = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(first, SdmaRingStatus::Faulted);
+  EXPECT_EQ(second, SdmaRingStatus::Faulted);
+  EXPECT_NE(log.find("faulted SDMA ring: ring=0x100 cursor=0x1c"), std::string::npos);
+  EXPECT_EQ(std::ranges::count(log, '\n'), 1);
   ASSERT_TRUE(consumer.terminal());
   EXPECT_EQ(*consumer.terminal(), SdmaRingStatus::Faulted);
   EXPECT_EQ(fixture.memory->load<uint64_t>(RingConsumerFixture::kReadPointer), sizeof(copy));
   EXPECT_FALSE(consumer.in_flight());
-  EXPECT_EQ(consumer.service(sizeof(copy)), SdmaRingStatus::Faulted);
 }
 
 TEST(SdmaRingConsumerTest, DistinguishesMalformedConfigurationBoundsAndExecutionFromVmFaults) {

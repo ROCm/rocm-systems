@@ -15,7 +15,7 @@ to make its type unsigned.
 ## Language and API conventions
 
 Implementation code uses Rocjitsu's C++ standard; public headers support C23 and C++17.
-The C API uses `rj_arith_` function names, `RJ_ARITH_` constants, integer status
+The C API uses `rj_internal_arith_` function names, `RJ_INTERNAL_ARITH_` constants, integer status
 returns, C headers such as `<stdint.h>`, and traditional include guards.
 Public integer constants use typed `constexpr` declarations.
 Internal C++ code lives in `rocjitsu::arith`, not a top-level `arith` namespace.
@@ -34,12 +34,6 @@ external interface. Dedicated umbrella-header tests still include the umbrella.
 
 Short arithmetic names such as `a`, `b`, `c`, and `d` are appropriate when they
 match instruction operands or a nearby mathematical expression.
-
-## Control flow
-
-Always use braces around control-flow bodies, including single-statement
-`if`, `else`, `for`, `while`, and `do` bodies. The local `.clang-format`
-inherits Rocjitsu’s formatting and enables brace insertion.
 
 ## Comments
 
