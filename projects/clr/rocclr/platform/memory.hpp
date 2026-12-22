@@ -372,6 +372,13 @@ class Memory : public amd::RuntimeObject {
   Flags getMemFlags() const { return flags_; }
   Type getType() const { return type_; }
 
+  //! Returns the range length in bytes for pointer lookups in MemObjMap and SvmBuffer.
+  static constexpr size_t getPointerLookupSize(Flags flags, size_t size) {
+    // For ROCCLR_MEM_PHYMEM, the key is a single handle, not the start of the allocated bytes.
+    // For virtual memory, the key is the base address, so any pointer into the buffer must match.
+    return (flags & ROCCLR_MEM_PHYMEM) ? sizeof(UserData::hsa_handle) : size;
+  }
+
   const Device* getLastWriter() { return lastWriter_; }
   const HostMemoryReference* getHostMemRef() const { return &hostMemRef_; }
   void* getHostMem() const { return hostMemRef_.hostMem(); }
