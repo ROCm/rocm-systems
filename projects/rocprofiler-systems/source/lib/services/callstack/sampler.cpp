@@ -3,18 +3,16 @@
 
 // Out-of-line implementations of rocprofsys::services::callstack::sampler. The
 // header keeps the class declaration + trivial accessors; this TU owns
-// the heavy bodies and builds the signal trigger at construction.
+// the heavy bodies.
 
 #include "services/callstack/sampler.hpp"
 #include "logger/debug.hpp"
-#include "services/callstack/signal_capture.hpp"
 
 #include <fmt/format.h>
 
 #include <cstddef>
 #include <cstdint>
 #include <exception>
-#include <memory>
 #include <mutex>
 #include <new>
 #include <stdexcept>
@@ -42,23 +40,22 @@ namespace internal = ::cpu_snap::sampling::internal;
 // rocprof-sys's timeline clock, for the timestamps of the stream's module records.
 constexpr clock_kind k_clock = clock_kind::boottime;
 
-void
-validate_config(const sampler::config& cfg)
+[[nodiscard]] sampler::config
+validated(sampler::config cfg)
 {
     if(cfg.sample_freq_hz == 0)
     {
         throw std::invalid_argument("sample_freq_hz must be > 0");
     }
+    return cfg;
 }
 
 }  // namespace
 
 sampler::sampler(config cfg)
-: m_cfg{ std::move(cfg) }
-{
-    validate_config(m_cfg);
-    m_backend = std::make_unique<signal_capture>(m_cfg.sample_freq_hz);
-}
+: m_cfg{ validated(std::move(cfg)) }
+, m_capture{ m_cfg.sample_freq_hz }
+{}
 
 sampler::~sampler()
 {
@@ -83,7 +80,7 @@ sampler::on_child_fork() noexcept
     // Worker thread does not exist in the child (fork copies only
     // the calling thread). Detach to avoid std::terminate at dtor.
     if(m_worker.joinable()) m_worker.detach();
-    m_backend->close_all();
+    m_capture.close_all();
     if(m_streaming) m_streaming->abandon();
     m_streaming.reset();
     // The worker may have held the mutex at fork time; it can never unlock it here.
@@ -133,7 +130,7 @@ sampler::rollback_start() noexcept
     if(m_worker.joinable()) m_worker.join();
 
     const std::lock_guard<std::mutex> lk(m_state_mutex);
-    m_backend->close_all();
+    m_capture.close_all();
     if(m_streaming)
     {
         m_streaming->abandon();
@@ -147,7 +144,7 @@ sampler::pause() noexcept
     if(!m_running.load(std::memory_order_acquire)) return;
     if(m_paused.exchange(true, std::memory_order_acq_rel)) return;
     const std::lock_guard<std::mutex> lk(m_state_mutex);
-    m_backend->disable_all();
+    m_capture.disable_all();
 }
 
 void
@@ -156,7 +153,7 @@ sampler::resume() noexcept
     if(!m_running.load(std::memory_order_acquire)) return;
     if(!m_paused.exchange(false, std::memory_order_acq_rel)) return;
     const std::lock_guard<std::mutex> lk(m_state_mutex);
-    m_backend->enable_all();
+    m_capture.enable_all();
 }
 
 void
@@ -177,12 +174,12 @@ sampler::stop()
         // A failed worker may have left a sink error behind: the stream ends where the
         // worker stopped, and nothing more is written to it.
         const bool worker_failed = m_worker_failed.load(std::memory_order_acquire);
-        m_backend->disable_all();
+        m_capture.disable_all();
         if(!worker_failed)
         {
             drain_once();
         }
-        m_backend->close_all();
+        m_capture.close_all();
         if(m_streaming)
         {
             if(worker_failed)
@@ -202,7 +199,7 @@ sampler::stop()
 void
 sampler::drain_once()
 {
-    m_backend->drain_into(*m_streaming, m_unwinder);
+    m_capture.drain_into(*m_streaming, m_unwinder);
 }
 
 internal::streaming_pipeline::config
@@ -234,7 +231,7 @@ sampler::push_request(pid_t tid, request_kind kind)
     }
     // Without it the worker applies the request only after its wait times out (10 ms):
     // the start of every thread, and threads shorter than that, would go unsampled.
-    m_backend->wake();
+    m_capture.wake();
 }
 
 void
@@ -298,7 +295,7 @@ sampler::apply_thread_requests()
             case request_kind::attach: attach_thread(request.tid); break;
             case request_kind::detach:
                 m_streaming->on_tid_exit(request.tid);
-                m_backend->detach_tid(request.tid);
+                m_capture.detach_tid(request.tid);
                 break;
             default:
                 throw std::logic_error(fmt::format("request_kind {} not handled",
@@ -313,9 +310,9 @@ sampler::attach_thread(pid_t tid)
     // A failed attach costs only this thread's samples: it runs unsampled.
     try
     {
-        m_backend->attach_tid(tid);
+        m_capture.attach_tid(tid);
         // attach_tid() returns without a timer for a thread that has already ended.
-        if(m_backend->is_tracked(tid))
+        if(m_capture.is_tracked(tid))
         {
             m_attached_threads.fetch_add(1, std::memory_order_relaxed);
         }
@@ -356,13 +353,13 @@ sampler::worker_loop() noexcept
     };
     try
     {
-        // Level-triggered wait is owned by the backend. The timeout bounds the latency
+        // Level-triggered wait is owned by m_capture. The timeout bounds the latency
         // of shutdown and of thread attaches and detaches when no ring has data.
         constexpr int k_wait_timeout_ms = 10;
 
         while(!m_shutdown.load(std::memory_order_acquire))
         {
-            (void) m_backend->wait(k_wait_timeout_ms);
+            (void) m_capture.wait(k_wait_timeout_ms);
             drain_once();
             apply_thread_requests();
         }

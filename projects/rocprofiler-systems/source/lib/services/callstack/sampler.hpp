@@ -26,32 +26,29 @@
  *     synchronises-with subsequent reads.
  *   * Stats counters use std::atomic with relaxed ordering.
  *
- * The sampler owns the signal trigger (triggers::i_trigger, via unique_ptr),
- * the DWARF unwinder the trigger drains against, and the streaming_pipeline
- * (the per-sample sink).
+ * The sampler owns the signal_capture, the DWARF unwinder it drains against, and
+ * the streaming_pipeline (the per-sample sink).
  */
 
 #include "common/spin_mutex.hpp"
 #include "services/callstack/display_name.hpp"
+#include "services/callstack/signal_capture.hpp"
 #include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/types.hpp"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
-#include <variant>
 #include <vector>
 
 #include <sys/types.h>
 
 #include <cpu_snap/core/types.hpp>
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
-#include <cpu_snap/sampling/triggers/i_trigger.hpp>
-#include <cpu_snap/sampling/unwind/unwinder.hpp>
+#include <cpu_snap/sampling/unwind/dwarf_unwinder.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -79,8 +76,7 @@ public:
     {
         /**
          * Target per-thread sample rate in Hertz; timer period = 1 / freq. Each
-         * thread's timer measures wall time (see signal/backend.hpp for why not
-         * per-thread CPU time).
+         * thread's timer measures wall time.
          */
         std::uint32_t sample_freq_hz = 0;
 
@@ -117,7 +113,7 @@ public:
     /**
      * @brief Tear down child-side state after fork().
      *
-     * The host calls it in the forked child, after the signal backend's own
+     * The host calls it in the forked child, after signal_capture's own
      * pthread_atfork(child) handler, whether the recorder runs or not.
      *
      * @note Closes inherited fds, unmaps inherited rings, detaches the
@@ -129,14 +125,10 @@ public:
     /**
      * @brief Start the recorder.
      *
-     * Arms one signal timer per existing thread, spawns
-     * the internal worker thread, and arms the rescan loop. Idempotent
-     * (re-entry is a no-op).
+     * Spawns the internal worker thread. From then on the thread registry's
+     * callbacks attach and detach threads. Idempotent (re-entry is a no-op).
      *
-     * @throws std::system_error On a timer, signal or eventfd failure.
-     * @throws std::runtime_error When /proc/self/task cannot be enumerated, or
-     *         a backend capacity is exhausted (e.g. the signal backend's tid
-     *         table is full). On either, the
+     * @throws std::system_error When the worker thread cannot be created. The
      *         recorder is rolled back to its pre-start state first: every
      *         attached thread is released and nothing more is written to
      *         the sink.
@@ -312,10 +304,10 @@ public:
 
 private:
     /**
-     * Drain the backend once into m_streaming.
+     * Drain m_capture once into m_streaming.
      *
      * The stat counters are bumped inside streaming_pipeline (a concrete
-     * sink), and the backend's per-sample loop calls it directly, so
+     * sink), and signal_capture's per-sample loop calls it directly, so
      * per-sample dispatch stays inlinable - no std::function thunk on the
      * hot path.
      */
@@ -328,9 +320,7 @@ private:
     // The unwinder's count since construction; it cannot be reset.
     [[nodiscard]] std::uint64_t unwinder_live_stack_total() const noexcept
     {
-        const auto* dwarf =
-            std::get_if<::cpu_snap::sampling::unwind::dwarf_unwinder>(&m_unwinder);
-        return dwarf != nullptr ? dwarf->live_stack_read_samples() : 0;
+        return m_unwinder.live_stack_read_samples();
     }
 
     enum class request_kind
@@ -358,8 +348,8 @@ private:
     void worker_loop() noexcept;
 
     config                                                            m_cfg;
-    ::cpu_snap::sampling::unwind::unwinder                            m_unwinder{};
-    std::unique_ptr<::cpu_snap::sampling::triggers::i_trigger>        m_backend;
+    ::cpu_snap::sampling::unwind::dwarf_unwinder                      m_unwinder{};
+    signal_capture                                                    m_capture;
     std::optional<::cpu_snap::sampling::internal::streaming_pipeline> m_streaming;
     ::cpu_snap::sampling::internal::streaming_pipeline::stats m_final_stream_stats{};
     std::thread                                               m_worker;
@@ -375,7 +365,7 @@ private:
     std::atomic<std::uint64_t> m_live_stack_samples_at_start{ 0 };
     // Worker only: the first failed attach is logged, the others are only counted.
     bool m_attach_failure_logged = false;
-    // Guards m_backend topology and m_streaming lifetime between the worker's
+    // Guards m_capture topology and m_streaming lifetime between the worker's
     // attaches and detaches and caller-thread pause/resume/stats/stop.
     mutable std::mutex m_state_mutex;
     // Guards m_requests and the m_running check of the registry's callbacks.

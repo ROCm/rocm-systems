@@ -42,9 +42,8 @@
 #include <time.h>
 
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
-#include <cpu_snap/sampling/triggers/i_trigger.hpp>
 #include <cpu_snap/sampling/triggers/signal/snapshot.hpp>
-#include <cpu_snap/sampling/unwind/unwinder.hpp>
+#include <cpu_snap/sampling/unwind/dwarf_unwinder.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -57,10 +56,9 @@ namespace rocprofsys::services::callstack
  * on first construction.
  *
  * @note Not movable/copyable: it owns the per-tid ring registry the handler
- *       reads by raw pointer, and kernel timer handles. The sampler owns it
- *       through a std::unique_ptr<i_trigger> and never moves the object.
+ *       reads by raw pointer, and kernel timer handles.
  */
-class signal_capture : public ::cpu_snap::sampling::triggers::i_trigger
+class signal_capture
 {
 public:
     /**
@@ -79,7 +77,7 @@ public:
      */
     explicit signal_capture(std::uint32_t freq_hz);
 
-    ~signal_capture() override;
+    ~signal_capture();
 
     signal_capture(const signal_capture&)            = delete;
     signal_capture& operator=(const signal_capture&) = delete;
@@ -100,13 +98,13 @@ public:
      * @throws std::runtime_error when the handler-readable tid table has no room
      *         for @p tid. Nothing is armed or tracked in either case.
      */
-    void attach_tid(pid_t tid) override;
+    void attach_tid(pid_t tid);
 
     /**
      * @brief Disarm and delete the timer for @p tid and retire its ring.
      * @param tid Linux thread id to detach.
      */
-    void detach_tid(pid_t tid) noexcept override;
+    void detach_tid(pid_t tid) noexcept;
 
     /**
      * @brief Block up to @p timeout_ms for the handler to post a wake.
@@ -120,32 +118,31 @@ public:
      * @param timeout_ms Max time to block, ms. 0 polls, -1 blocks forever.
      * @return 1 if woken (data likely pending), 0 on timeout / EINTR, -1 on error.
      */
-    [[nodiscard]] int wait(int timeout_ms) noexcept override;
+    [[nodiscard]] int wait(int timeout_ms) noexcept;
 
     /** @brief Writes 1 to the wake eventfd that wait() polls. */
-    void wake() noexcept override;
+    void wake() noexcept;
 
     /**
      * @brief Drain every per-thread ring once into @p pipeline.
      *
-     * std::visits @p unw exactly once, then for each snapshot runs the
-     * off-handler unwind over the retained GPRs + stack copy and emits the
-     * full innermost-first frame chain. When the unwind yields zero frames (for
-     * example a truncated stack copy), falls back to a single leaf-IP frame so no
+     * For each snapshot runs the off-handler unwind over the retained GPRs + stack copy
+     * and emits the full innermost-first frame chain. When the unwind yields zero frames
+     * (for example a truncated stack copy), falls back to a single leaf-IP frame so no
      * sample is dropped. Per-ring lost (overflow) deltas are forwarded via
      * pipeline.on_lost.
      *
      * @param pipeline  Concrete per-sample sink owned by the driver.
-     * @param unw       Sampler-owned unwinder.
+     * @param unwinder  Sampler-owned unwinder.
      */
     void drain_into(::cpu_snap::sampling::internal::streaming_pipeline& pipeline,
-                    ::cpu_snap::sampling::unwind::unwinder&             unw) override;
+                    ::cpu_snap::sampling::unwind::dwarf_unwinder&       unwinder);
 
     /** @brief Disarm every per-thread timer (best-effort); rings stay allocated. */
-    void disable_all() noexcept override;
+    void disable_all() noexcept;
 
     /** @brief Re-arm every per-thread timer at the configured frequency. */
-    void enable_all() noexcept override;
+    void enable_all() noexcept;
 
     /**
      * @brief Disarm + delete every timer, retire every ring, drop the registry.
@@ -158,7 +155,7 @@ public:
      * just drops it, and the process-wide registry is reset so a new one can be
      * constructed there.
      */
-    void close_all() noexcept override;
+    void close_all() noexcept;
 
     /**
      * @brief Whether @p tid is currently attached.
@@ -167,7 +164,7 @@ public:
      * @note Reads m_timers directly; call only from the sampler worker thread
      *       (the map's sole mutator), never concurrently with it.
      */
-    [[nodiscard]] bool is_tracked(pid_t tid) const noexcept override
+    [[nodiscard]] bool is_tracked(pid_t tid) const noexcept
     {
         return m_timers.contains(tid);
     }
