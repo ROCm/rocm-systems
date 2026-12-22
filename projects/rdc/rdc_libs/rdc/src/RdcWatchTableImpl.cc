@@ -30,7 +30,6 @@ THE SOFTWARE.
 #include <map>
 #include <set>
 #include <sstream>
-#include <tuple>
 #include <unordered_map>
 
 #include "amd_smi/amdsmi.h"
@@ -1423,12 +1422,21 @@ void RdcWatchTableImpl::process_event(const std::string& job_id, uint32_t gpu_in
                      ProcessAction::kList;
     }
     if (processes.size() >= kMaxJobProcesses) {
-      // A listed process would lose its end: the oldest that the job does not list goes first.
-      auto oldest =
-          std::min_element(processes.begin(), processes.end(), [](const auto& a, const auto& b) {
-            return std::tie(a.second.listed, a.second.serial) <
-                   std::tie(b.second.listed, b.second.serial);
-          });
+      // The oldest process that the job does not list goes. A listed one stays, so that its end
+      // still comes: when the job lists them all, it does not follow the new one, which its stats
+      // could not hold anyway (they hold RDC_MAX_NUM_PROCESSES_STATUS processes).
+      auto oldest = processes.end();
+      for (auto it = processes.begin(); it != processes.end(); ++it) {
+        if (!it->second.listed &&
+            (oldest == processes.end() || it->second.serial < oldest->second.serial)) {
+          oldest = it;
+        }
+      }
+      if (oldest == processes.end()) {
+        RDC_LOG(RDC_DEBUG, "Job " << job_id << " lists " << kMaxJobProcesses
+                                  << " processes; it does not follow process " << pid);
+        return;
+      }
       RDC_LOG(RDC_DEBUG, "Job " << job_id << " follows " << kMaxJobProcesses
                                 << " processes; it no longer follows process " << oldest->first);
       processes.erase(oldest);

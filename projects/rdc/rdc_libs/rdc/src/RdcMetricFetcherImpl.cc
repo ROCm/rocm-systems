@@ -2335,6 +2335,10 @@ rdc_status_t RdcMetricFetcherImpl::process_uses_gpus(uint32_t pid,
       *uses = true;
     }
   }
+  // A full list can leave out the GPUs asked about: one that names none of them cannot tell.
+  if (status == AMDSMI_STATUS_INSUFFICIENT_SIZE && !*uses) {
+    return RDC_ST_NOT_SUPPORTED;
+  }
   return RDC_ST_OK;
 }
 

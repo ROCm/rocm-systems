@@ -623,6 +623,30 @@ TEST_F(WatchTable, AJobFollowsABoundedNumberOfProcesses) {
   EXPECT_EQ(listed[1].pid, 1001u);
 }
 
+// A job that lists all the processes it follows does not follow a new one, which its stats could
+// not hold: the processes it lists keep their ends.
+TEST_F(WatchTable, AJobThatListsAllItFollowsFollowsNoMore) {
+  const rdc_gpu_group_t a = group("a", {0});
+  char job_a[64] = "job-a";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(a, job_a, 1, gauges_), RDC_ST_OK);
+  fetcher_->others = {RDC_ST_OK, {0}};
+  const uint64_t start = now_ms() - 100;
+  for (uint32_t pid = 1000; pid <= 1000 + amd::rdc::RdcWatchTableImpl::kMaxJobProcesses; pid++) {
+    deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: " + std::to_string(pid) + "  task: p", start);
+  }
+  while (!events_->queued.empty()) {
+    ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  }
+  EXPECT_EQ(watch_table_.job_process_count(), amd::rdc::RdcWatchTableImpl::kMaxJobProcesses);
+
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_END, "PID: 1000  task: p", start + 50);
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  const auto listed = processes(job_a);
+  ASSERT_EQ(listed.size(), static_cast<size_t>(RDC_MAX_NUM_PROCESSES_STATUS));
+  EXPECT_EQ(listed[0].pid, 1000u);
+  EXPECT_EQ(listed[0].stop_time, (start + 50) * 1000);
+}
+
 // An answer is for the GPUs it was asked about: a job that stops and starts again with the same
 // ID on other GPUs while AMD SMI is asked does not use it, and asks later.
 TEST_F(WatchTable, AJobThatStartsAgainDuringAQuestionAsksLater) {

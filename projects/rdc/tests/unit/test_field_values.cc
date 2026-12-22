@@ -1793,6 +1793,21 @@ TEST(FieldStatus, AProcessUsesTheGpusThatAmdSmiPlacesItOn) {
               EXPECT_EQ(fetcher.process_uses_gpus(1001, {1}, &uses), RDC_ST_NOT_SUPPORTED);
               unlink(link.c_str());
             });
+  // A list without room for every GPU of the process cannot tell for GPUs that it does not name.
+  // Here the fake fails the call without writing the list, whose zeros name GPU 0.
+  with_fake({{"RDC_FAKE_GPUS", "4"},
+             {"RDC_FAKE_PROCS", "4"},
+             {"RDC_FAKE_FAIL", "amdsmi_get_gpu_compute_process_gpus=" +
+                                   std::to_string(AMDSMI_STATUS_INSUFFICIENT_SIZE)}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              const std::string link = pid_namespace_link("host");
+              fetcher.set_pid_namespace_link(link);
+              bool uses = false;
+              EXPECT_EQ(fetcher.process_uses_gpus(1001, {0}, &uses), RDC_ST_OK);
+              EXPECT_TRUE(uses);
+              EXPECT_EQ(fetcher.process_uses_gpus(1001, {1}, &uses), RDC_ST_NOT_SUPPORTED);
+              unlink(link.c_str());
+            });
 }
 
 // The process events name a process by its ID in the host's PID namespace, which AMD SMI does not

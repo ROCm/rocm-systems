@@ -100,8 +100,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< The processes of the running jobs that the table follows, listed or not. For tests.
   size_t job_process_count();
 
-  //!< The processes a job follows at most, listed or not: past it, the one it began to follow
-  //!< first goes, unlisted ones first. A process is forgotten with its end event, or when AMD SMI
+  //!< The processes a job follows at most, listed or not: past it, the unlisted one it began to
+  //!< follow first goes, and a job that lists them all follows no new one. A process is forgotten
+  //!< with its end event, or when AMD SMI
   //!< no longer finds a process it found before. AMD SMI places a process that ended on no GPU,
   //!< so one whose end event is lost stays until its job stops or this bound drops it.
   static constexpr size_t kMaxJobProcesses = 4 * RDC_MAX_NUM_PROCESSES_STATUS;
