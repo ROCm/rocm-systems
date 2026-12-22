@@ -1555,6 +1555,14 @@ class MemObjMap : public AllStatic {
   //!< Remove an entry of mem object from the container
   static void RemoveMemObj(const void* k);
 
+  //!< Erase the MemObjMap_ entry at the exact base-address key k only if it still
+  //!< maps to object m. Returns true if an entry was erased. A retained pointer
+  //!< attribute query can drop the last reference, so ~Memory may run on the query
+  //!< thread after the free path returned and the key may already have been
+  //!< re-reserved by a different object; unconditional removal would then erase
+  //!< the new object's entry (#18131).
+  static bool RemoveMemObjIf(const void* k, const amd::Memory* m);
+
   //!< RAII handle for a retained mem object lookup result. The object is retained
   //!< while AllocatedLock_ is held, so a concurrent removal + release cannot destroy
   //!< it underneath the caller; the reference is dropped when the handle is reset or
@@ -1642,6 +1650,10 @@ class MemObjMap : public AllStatic {
 
   //!< Same as RemoveMemObj but for virtual addressing
   static void RemoveVirtualMemObj(const void* k);
+  //!< Same as RemoveMemObjIf but for VirtualMemObjMap_: erase the entry at the
+  //!< exact base-address key k only if it still maps to object m. Same
+  //!< query-thread-drops-last-ref ABA protection as RemoveMemObjIf (#18131).
+  static bool RemoveVirtualMemObjIf(const void* k, const amd::Memory* m);
   //!< Same as FindMemObj but for virtual addressing
   static amd::Memory* FindVirtualMemObj(const void* k);
   //!< Retained variant of FindVirtualMemObj: the returned handle keeps the

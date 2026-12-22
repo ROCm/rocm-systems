@@ -4670,8 +4670,16 @@ hipError_t ihipPointerSetAttribute(const void* value, hipPointer_attribute attri
     return hipErrorInvalidValue;
   }
 
+  // Retain the object across the lookup: the pointer may be freed concurrently
+  // (hipFree/hipFreeAsync/pool trim from another thread), and this function writes
+  // sync_mem_ops_ through the object, so an unretained lookup can write into
+  // destroyed storage (#18131). getMemoryObjectRetained preserves getMemoryObject's
+  // device-filter and arena fallback semantics; the handle drops the reference on
+  // return, including on every error path below.
   size_t offset = 0;
-  amd::Memory* memObj = getMemoryObject(hip::getCurrentDevice(), ptr, offset);
+  amd::MemObjMap::FindMemObjRef memRef;
+  getMemoryObjectRetained(hip::getCurrentDevice(), ptr, offset, memRef, 0);
+  amd::Memory* memObj = memRef.get();
   if (memObj == nullptr) {
     return hipErrorInvalidDevicePointer;
   }

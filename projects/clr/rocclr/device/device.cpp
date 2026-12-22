@@ -366,6 +366,22 @@ void MemObjMap::RemoveMemObj(const void* k) {
   guarantee(rval == 1, "Memobj map does not have ptr: 0x%x", reinterpret_cast<uintptr_t>(k));
 }
 
+bool MemObjMap::RemoveMemObjIf(const void* k, const amd::Memory* m) {
+  // Erase the entry at the exact base-address key only if it still maps to m.
+  // A pointer attribute query (FindMemObjRetained) can drop the last reference
+  // to m, so ~Memory may run on the query thread long after the free path
+  // returned; by then the key may have been re-reserved by a new object.
+  // Erasing unconditionally would then destroy the new reservation's entry (#18131).
+  std::unique_lock lock(AllocatedLock_);
+  uintptr_t key = reinterpret_cast<uintptr_t>(k);
+  auto it = MemObjMap_.find(key);
+  if (it == MemObjMap_.end() || it->second != m) {
+    return false;
+  }
+  MemObjMap_.erase(it);
+  return true;
+}
+
 MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, Device* dev) {
   uintptr_t key = reinterpret_cast<uintptr_t>(ptr);
 
@@ -690,6 +706,23 @@ void MemObjMap::RemoveVirtualMemObj(const void* k) {
   auto rval = VirtualMemObjMap_.erase(reinterpret_cast<uintptr_t>(k));
   guarantee(rval == 1, "Virtual Memobj map does not have ptr: 0x%x",
             reinterpret_cast<uintptr_t>(k));
+}
+
+bool MemObjMap::RemoveVirtualMemObjIf(const void* k, const amd::Memory* m) {
+  // Erase the entry at the exact base-address key only if it still maps to m.
+  // A pointer attribute query (FindVirtualMemObjRetained) can drop the last
+  // reference to m, so ~Memory may run on the query thread after
+  // hipMemAddressFree has returned; by then the VA range may already be
+  // reserved again and hold a different object. Erasing unconditionally would
+  // then destroy the new reservation's entry (#18131).
+  std::unique_lock lock(AllocatedLock_);
+  uintptr_t key = reinterpret_cast<uintptr_t>(k);
+  auto it = VirtualMemObjMap_.find(key);
+  if (it == VirtualMemObjMap_.end() || it->second != m) {
+    return false;
+  }
+  VirtualMemObjMap_.erase(it);
+  return true;
 }
 
 amd::Memory* MemObjMap::FindVirtualMemObj(const void* k) {
