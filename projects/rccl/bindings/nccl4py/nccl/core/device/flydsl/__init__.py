@@ -30,12 +30,13 @@ shims in ``bindings/ir``.  The ReduceCopy family is not bound; see
     that step is mandatory rather than an optimization.  See
     ``_bitcode.slim_bitcode``.
 
-GIN backends are chosen per communicator at run time, but the device code
+GIN backends are chosen per device communicator at run time, but the device code
 only dispatches over those compiled into the bitcode: proxy always, Anvil
 SDMA when RCCL is built with ``-DENABLE_ROCSHMEM_GIN=ON``.  Call
-:func:`check_gin_backend` with the communicator before launching a GIN
-kernel; a backend missing from the bitcode is undefined behavior on the
-device, not an error.
+:func:`check_gin_backend` with the communicator and the requirements its
+device communicator was created with before launching a GIN kernel; a
+backend missing from the bitcode is undefined behavior on the device, not an
+error.
 """
 
 try:
