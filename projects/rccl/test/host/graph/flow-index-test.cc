@@ -161,7 +161,7 @@ TEST_F(FlowTreeIndexMicrotest, ConnectTrees_BothEndsOfEveryInterNodeEdgeAgreeOnT
         NodeRoles(nNodes, comm_->nChannels);
         Trees trees = EveryRank(nTrees, [&] {
           return rail ? connectRailOptimizedTrees(comm_.get(), parent_.data(), child0_.data(), child1_.data())
-                      : connectTrees(comm_.get(), parent_.data(), child0_.data(), child1_.data(), nullptr);
+                      : connectTrees(comm_.get(), parent_.data(), child0_.data(), child1_.data(), nullptr, /*useMnnvl=*/false);
         });
         EXPECT_EQ(nTrees * (nNodes - 1), ExpectReciprocal(trees, {ncclFlowTreeIndexChild0, ncclFlowTreeIndexChild1}))
             << "rail " << rail << " nNodes " << nNodes << " compact " << compact;

@@ -18,6 +18,8 @@
 #endif
 #include "rccl_graph_gen.h"
 
+#include <array>
+#include <map>
 #include <stdio.h>      // For NULL and
 #include <stdlib.h>     // For malloc(), calloc(), and free()
 #include <stdint.h>     // For uint8_t and other fixed-width types
@@ -538,15 +540,37 @@ static ncclResult_t setTreeDown(struct ncclTree* tree, int* indexes, int d, int 
   return ncclSuccess;
 }
 
+NCCL_PARAM(MaxNchannels, "MAX_NCHANNELS", -2);
+
+// MNNVL can be active locally while every inter-node transfer uses NET. Check all ranks,
+// since looking only at our own clique could give different channel counts on different ranks.
+static bool useMnnvlChannelLimits(const struct ncclComm* comm) {
+  if (!comm->MNNVL) return false;
+  if (comm->nNodes == 1) return true;
+
+  using FabricId = std::array<unsigned char, NVML_GPU_FABRIC_UUID_LEN>;
+  std::map<std::pair<FabricId, unsigned int>, int> firstNode;
+  for (int r = 0; r < comm->nRanks; ++r) {
+    const auto& fabric = comm->peerInfo[r].fabricInfo;
+    FabricId uuid;
+    memcpy(uuid.data(), fabric.clusterUuid, uuid.size());
+    if (uuid == FabricId{}) continue;
+    const auto key = std::make_pair(uuid, comm->p2pCrossClique ? 0u : fabric.cliqueId);
+    const int node = comm->rankToNode[r];
+    if (firstNode.emplace(key, node).first->second != node) return true;
+  }
+  return false;
+}
+
 // Number of search channels above which connectTrees splits them between the two trees (the first half carries the
 // first tree, the second half the second one) instead of using channel c and c + nChannels for the two trees.
 // It must match whether ncclTopoPostset doubles the channel count afterwards: channels added by the doubling get no
 // link to the other node, and Tree AllReduce is silently wrong.
-static int getTreeChannelLimit(const struct ncclComm* comm) {
+static int getTreeChannelLimit(const struct ncclComm* comm, bool useMnnvl) {
   const char* gcn = comm->topo->nodes[GPU].nodes[0].gpu.gcn;
 
-  // gfx1250 over MNNVL cliques skips the 64-channel cap, so Postset doubles up to maxChannels / 2. Keep in sync.
-  if (IsArchMatch(gcn, "gfx1250") && comm->MNNVL && comm->nNodes > 1) {
+  // Keep tree splitting in sync with the 64-channel cap in Postset, including an explicit opt-in.
+  if (IsArchMatch(gcn, "gfx1250") && comm->nNodes > 1 && (useMnnvl || ncclParamMaxNchannels() > 64)) {
     return std::min(comm->topo->nodes[GPU].nodes[0].gpu.cu, MAXCHANNELS) / 2;
   }
 
@@ -558,8 +582,8 @@ static int getTreeChannelLimit(const struct ncclComm* comm) {
 }
 
 static ncclResult_t connectTrees(struct ncclComm* comm, int* treeToParent, int* treeToChild0, int* treeToChild1,
-                                 int* treePatterns) {
-  const int nChannels = (comm->nChannels > getTreeChannelLimit(comm)) ? comm->nChannels / 2 : comm->nChannels;
+                                 int* treePatterns, bool useMnnvl) {
+  const int nChannels = (comm->nChannels > getTreeChannelLimit(comm, useMnnvl)) ? comm->nChannels / 2 : comm->nChannels;
   const int nNodes = comm->nNodes, node = comm->node;
   // Compute tree depth. Not an exact value but a good approximation in most
   // cases
@@ -815,7 +839,6 @@ NCCL_PARAM(MinNrings, "MIN_NRINGS", -2);
 NCCL_PARAM(MaxNrings, "MAX_NRINGS", -2);
 // New naming
 NCCL_PARAM(MinNchannels, "MIN_NCHANNELS", -2);
-NCCL_PARAM(MaxNchannels, "MAX_NCHANNELS", -2);
 
 int ncclMinNchannels() {
   int minNchannels = 2;
@@ -1093,6 +1116,7 @@ ncclResult_t ncclTopoPostset(struct ncclComm* comm, int* firstRanks, int* treePa
   int nranks = comm->nRanks;
   int nNodes = comm->nNodes;
   int nChannels = comm->nChannels;
+  const bool useMnnvl = useMnnvlChannelLimits(comm);
   int symkNRingChannels = nChannels;
   int symkNTreeChannels;
   int symkNTreeSearchChannels;
@@ -1205,7 +1229,7 @@ ncclResult_t ncclTopoPostset(struct ncclComm* comm, int* firstRanks, int* treePa
   if (comm->topo->useRailOptimizedTrees) {
     NCCLCHECKGOTO(connectRailOptimizedTrees(comm, treeToParent, treeToChild0, treeToChild1), ret, fail);
   } else {
-    NCCLCHECKGOTO(connectTrees(comm, treeToParent, treeToChild0, treeToChild1, treePatterns), ret, fail);
+    NCCLCHECKGOTO(connectTrees(comm, treeToParent, treeToChild0, treeToChild1, treePatterns, useMnnvl), ret, fail);
   }
 
   // Dump graphviz-friendly trees
@@ -1259,7 +1283,7 @@ ncclResult_t ncclTopoPostset(struct ncclComm* comm, int* firstRanks, int* treePa
   {
     int userMax = (int)ncclParamMaxNchannels();
     bool userOptedHigher = (userMax != -2 && userMax > 64);
-    if (!userOptedHigher && !comm->MNNVL && !(isGfx1250 && comm->nNodes == 1) &&
+    if (!userOptedHigher && !useMnnvl && !(isGfx1250 && comm->nNodes == 1) &&
         (graphs[NCCL_ALGO_RING]->nIntraChannels > 0 || comm->nNodes > 1)) {
       maxChannels = std::min(64, maxChannels);
     }
@@ -1358,14 +1382,14 @@ ncclResult_t ncclTopoPostset(struct ncclComm* comm, int* firstRanks, int* treePa
   }
 
   minNchannels = ncclMinNchannels();
-  if (comm->nNodes > 1 && !comm->MNNVL) {
+  if (comm->nNodes > 1 && !useMnnvl) {
     // Was hard-capped at 64; lift to MAXCHANNELS so multi-node runs can opt
     // into the extended channel range via NCCL_MIN_NCHANNELS.
     minNchannels = std::min((int)MAXCHANNELS, minNchannels);
   }
   // gfx1250 can support high channel counts with fewer than 8 GPUs;
   // skip the nRanks < 8 clamp so NCCL_MIN_NCHANNELS is respected.
-  if (comm->nRanks < 8 && 64 < minNchannels && !comm->MNNVL && !isGfx1250) {
+  if (comm->nRanks < 8 && 64 < minNchannels && !useMnnvl && !isGfx1250) {
     minNchannels = 2;
     WARN("NCCL_MIN_NCHANNELS set by environment is ignored due to less than 8 GPUs.");
   }
