@@ -421,34 +421,67 @@ __global__ void kernelFindWindowLanes(ncclDevComm comm, uint64_t lmask, const vo
   out[lane] = reinterpret_cast<uintptr_t>(ncclFindWindow(ncclCoopLanes(lmask), comm, ptr));
 }
 
-TEST_F(NcclUtilityDeviceTest, FindWindowCoopLanesUpperHalfHit) {
-  const int warpSize = deviceWarpSize();
-  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
-  // Lanes 0-15 and 48-63 (only 0-15 on wave32). On wave64 rank 20 is lane 52, which owns entry 20 of the
-  // first table. The second table matches the same address at entry 3 (lane 3) with a different window,
-  // so a lookup that loses lane 52's hit returns that window instead of faulting at the end of the list.
-  const uint64_t lmask = (0x000000000000FFFFull | 0xFFFF000000000000ull) & (~uint64_t{0} >> (64 - warpSize));
-  const uintptr_t base = 0x10000, size = 0x1000;
-  const uintptr_t hitWindow = 0xA000, decoyWindow = 0xB000;
-  DeviceBuffer<ncclDevCommWindowTable> d_tables(2);
-  std::vector<ncclDevCommWindowTable> tables(2);
-  std::memset(tables.data(), 0, sizeof(ncclDevCommWindowTable) * tables.size());
-  tables[0].entries[20] = {base, size, reinterpret_cast<ncclWindow_t>(hitWindow)};
-  tables[0].next = d_tables.ptr + 1;
-  tables[1].entries[3] = {base, size, reinterpret_cast<ncclWindow_t>(decoyWindow)};
+constexpr uintptr_t kFindBase = 0x10000;
+constexpr uintptr_t kFindSize = 0x1000;
+
+// Window table entry covering [kFindBase, kFindBase + kFindSize) with a fake window handle.
+void setFindEntry(ncclDevCommWindowTable& table, int index, uintptr_t window) {
+  table.entries[index] = {kFindBase, kFindSize, reinterpret_cast<ncclWindow_t>(window)};
+}
+
+// Chains `tables` in order on the device, runs ncclFindWindow for an address inside kFindBase on the lanes
+// of `lmask`, and checks every one of them gets `expected`.
+void checkFindWindowLanes(int warpSize, std::vector<ncclDevCommWindowTable> tables, uint64_t lmask,
+                          uintptr_t expected) {
+  DeviceBuffer<ncclDevCommWindowTable> d_tables(tables.size());
+  for (size_t i = 0; i < tables.size(); ++i) {
+    tables[i].next = i + 1 < tables.size() ? d_tables.ptr + i + 1 : nullptr;
+  }
   ASSERT_NO_FATAL_FAILURE(d_tables.copyFrom(tables));
   ncclDevComm comm{};
   comm.windowTable = d_tables.ptr;
   DeviceBuffer<uintptr_t> d_out(warpSize);
   ASSERT_NO_FATAL_FAILURE(d_out.zero());
-  kernelFindWindowLanes<<<1, warpSize>>>(comm, lmask, reinterpret_cast<const void*>(base + 0x10), d_out.ptr);
-  ASSERT_NO_FATAL_FAILURE(syncAndCheck());
+  kernelFindWindowLanes<<<1, warpSize>>>(comm, lmask, reinterpret_cast<const void*>(kFindBase + 0x10), d_out.ptr);
+  ASSERT_EQ(hipGetLastError(), hipSuccess);
+  ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
   const std::vector<uintptr_t> out = d_out.copyTo();
   for (int lane = 0; lane < warpSize; ++lane) {
     if ((lmask >> lane) & 1) {
-      EXPECT_EQ(out[lane], hitWindow) << "lane=" << lane;
+      EXPECT_EQ(out[lane], expected) << "lane=" << lane;
     }
   }
+}
+
+// Lanes 0-15 and 48-63; only 0-15 exist on wave32.
+uint64_t findWindowLaneMask(int warpSize) {
+  return (0x000000000000FFFFull | 0xFFFF000000000000ull) & (~uint64_t{0} >> (64 - warpSize));
+}
+
+TEST_F(NcclUtilityDeviceTest, FindWindowCoopLanesUpperHalfHit) {
+  const int warpSize = deviceWarpSize();
+  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
+  // On wave64 rank 20 is lane 52, which owns entry 20 of the first table. The second table matches the
+  // same address at entry 3 (lane 3) with a different window, so a lookup that loses lane 52's hit returns
+  // that window instead of faulting at the end of the list.
+  std::vector<ncclDevCommWindowTable> tables(2);
+  std::memset(tables.data(), 0, sizeof(ncclDevCommWindowTable) * tables.size());
+  setFindEntry(tables[0], 20, 0xA000);
+  setFindEntry(tables[1], 3, 0xB000);
+  checkFindWindowLanes(warpSize, tables, findWindowLaneMask(warpSize), 0xA000);
+}
+
+TEST_F(NcclUtilityDeviceTest, FindWindowCoopLanesLowestHitWins) {
+  const int warpSize = deviceWarpSize();
+  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
+  // Entries 3 and 20 both match: lane 3 and, on wave64, lane 52 (on wave32, lane 4) hit together. The
+  // lowest hit lane's entry wins. __popc(mask - 1) gives lane 4 instead, whose index is 36 on wave64
+  // (no entry) and 20 on wave32. The empty second table keeps that out-of-range read in allocated memory.
+  std::vector<ncclDevCommWindowTable> tables(2);
+  std::memset(tables.data(), 0, sizeof(ncclDevCommWindowTable) * tables.size());
+  setFindEntry(tables[0], 3, 0xA000);
+  setFindEntry(tables[0], 20, 0xC000);
+  checkFindWindowLanes(warpSize, tables, findWindowLaneMask(warpSize), 0xA000);
 }
 
 // ---------------------------------------------------------------------------
