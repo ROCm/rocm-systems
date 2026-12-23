@@ -12,8 +12,9 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
   if (validate_image_facts(capture.header.image, diagnostic).failed()) {
     return Result::failure();
   }
-  if (selected_scope(capture.header.image) == ScopeKind::ExecutionTrace)
+  if (selected_scope(capture.header.image) == ScopeKind::ExecutionTrace) {
     return diagnostic.emit() << "LDS analysis requires LDS scope";
+  }
   // Native names are also rendered as image dispositions, without detector facts.
   for (const ImageEntryFacts &entry : capture.header.image.entries) {
     if (!util::is_valid_utf8(entry.binding.name)) {
@@ -51,8 +52,9 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
       row.cell_selection = entry.selected->cell_selection;
       row.address_groups_per_site = entry.selected->address_groups_per_site;
       row.site_selection = entry.selected->site_selection;
-      for (const ExcludedAccessSite &site : entry.selected->excluded_sites)
+      for (const ExcludedAccessSite &site : entry.selected->excluded_sites) {
         row.excluded_offsets.push_back(site.original_offset);
+      }
       row.flat_exclusions = entry.selected->flat_exclusions;
       for (const SiteFacts &site : entry.selected->sites) {
         row.selected_offsets.push_back(site.original_offset);
@@ -60,8 +62,9 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
           row.flat_sites.push_back(site);
           result.has_group_flat = true;
         }
-        if (site.uniform_store_proof == UniformStoreProof::BlockLocalBroadcast)
+        if (site.uniform_store_proof == UniformStoreProof::BlockLocalBroadcast) {
           row.uniform_store_sites.push_back(site);
+        }
         result.has_dual_ranges |= is_dual(site.lds_ranges.shape);
         result.has_transpose |= is_transpose(site.lds_ranges.shape);
       }
@@ -109,8 +112,9 @@ FailureOr<LdsRaceResult> analyze_capture(const Capture &capture, const AnalysisO
   result.provided_entry_coverage_complete =
       result.coverage_complete &&
       std::ranges::all_of(capture.header.image.entries, [&](const ImageEntryFacts &entry) {
-        if (entry.disposition == EntryDisposition::Native)
+        if (entry.disposition == EntryDisposition::Native) {
           return entry.no_probes_needed.has_value();
+        }
         return std::ranges::any_of(capture.executions, [&](const CapturedExecution &execution) {
           return execution.entry_key == entry.key;
         });

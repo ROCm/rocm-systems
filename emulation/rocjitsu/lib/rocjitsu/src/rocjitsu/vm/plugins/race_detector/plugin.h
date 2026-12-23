@@ -10,12 +10,14 @@
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/kernel_dispatch_info.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
+#include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/register_hazard_observation.h"
 #include "rocjitsu/vm/plugins/workgroup_trace.h"
 
+#include <atomic>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -85,23 +87,31 @@ inline constexpr size_t kOtherWaveTraceContext = 16;
 /// instructions before consecutive identical unmarked s_nops are compacted.
 /// Disassemble only printed rows. Returns failure when `disassemble` fails.
 /// The callback must not throw.
+/// A nonzero `code_base` prints each PC relative to the code object's load
+/// address, matching the addresses llvm-objdump shows for that code object.
 /// @pre A same-wave conflict must not follow the current access in the trace.
 /// @pre context_instructions is between 2 and kTraceHistorySize, inclusive.
 util::FailureOr<std::string> formatTrace(
     const RingBuffer<InstructionSnapshot, kTraceHistorySize> &trace,
     const std::function<util::FailureOr<std::string>(const InstructionSnapshot &)> &disassemble,
     std::optional<MarkedInstruction> conflict, MarkedInstruction access,
-    size_t context_instructions = kDefaultTraceContext);
+    size_t context_instructions = kDefaultTraceContext, uint64_t code_base = 0);
+
+/// @brief Format `pc`, followed by its code object address when `code_base` is
+/// known, for example "0x7f00000a3cc (code object 0xa3cc)".
+std::string formatCodePc(uint64_t pc, uint64_t code_base);
 
 /// @brief Describe a violation: the hazard direction, the current access at
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
+/// PCs include their code object address when `code_base` is nonzero.
 /// Returns failure with a diagnostic for unavailable or retired events, unknown
 /// memory operations, or an architecture without a wait-counter model.
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &violation,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
-                                                   util::DiagnosticEmitter diagnostic = {});
+                                                   util::DiagnosticEmitter diagnostic = {},
+                                                   uint64_t code_base = 0);
 
 struct RaceWavefrontState : WavefrontState {
   /// The wave's most recently issued instructions, oldest first. Each entry owns
@@ -129,6 +139,8 @@ struct RaceWavefrontState : WavefrontState {
       int bytes;
       uint8_t atomic_bytes;
     };
+    /// The FLAT instruction whose LDS lanes are pending.
+    const Instruction *instruction = nullptr;
     EventId event;
     MemoryOrderClass order;
     bool reads;
@@ -138,24 +150,38 @@ struct RaceWavefrontState : WavefrontState {
     bool acquires_barrier_cells = false;
     std::vector<Lane> lanes;
     IntervalSet intervals;
+    /// For the LDS flush check: the pending store or atomic, the first flush
+    /// its wave issued after that access, and the flush's instruction, which
+    /// identifies the flush if its issue is cancelled.
+    std::optional<InstructionSnapshot> flush_writer;
+    EventId flush_after;
+    const Instruction *flush_after_instruction = nullptr;
   };
   std::optional<MixedLdsAccess> mixed_lds;
 
   // An inline image query takes a counter position only after execution succeeds.
   std::optional<amdgpu::WaitCounterType> image_query_counter;
+
+  /// Register hazards of the instruction the wave is executing, one report per
+  /// access direction. Reads and writes can alternate, as in v_swaprel_b32,
+  /// and an image instruction's data or feedback is checked after it executes.
+  std::vector<amdgpu::RegisterHazardObservation> register_reads;
+  std::vector<amdgpu::RegisterHazardObservation> register_writes;
 };
 
 class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuTrapEntryObserver,
                            public AmdgpuImplicitMemoryWaitObserver,
                            public AmdgpuRegisterHazardObserver,
+                           public AmdgpuImageFeedbackObserver,
                            public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
                            public AmdgpuMemoryCancellationObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
-  ///        [2, kTraceHistorySize] and boolean lds_waw (default false).
+  ///        [2, kTraceHistorySize] and booleans lds_waw and lds_flush (both default
+  ///        to false). Checking for missing flushes on loads into LDS requires both.
   ///        trace selects a dispatch and workgroup, with optional event filters.
   ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
@@ -186,6 +212,7 @@ public:
 
   void onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &hazard,
                               const amdgpu::Wavefront &wf) override;
+  void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access, const Instruction &inst,
@@ -239,14 +266,10 @@ private:
   void writeLdsTrace(const amdgpu::Wavefront &wf, WaveId wave, const Instruction &inst,
                      std::string_view access, const IntervalSet &intervals);
 
+  /// A register report is made once per instruction and access direction.
   struct RegisterSite {
-    uint64_t producer_pc;
     uint64_t consumer_pc;
-    RegClass reg_class;
-    uint16_t register_index;
     bool write;
-    amdgpu::WaitCounterKind counter;
-    amdgpu::RegisterHazardObservation::Dependency dependency;
 
     auto operator<=>(const RegisterSite &) const = default;
   };
@@ -256,6 +279,10 @@ private:
     std::string kernel_symbol{kUnknownKernelIdentity};
     std::set<uint64_t> lds_pcs;
     std::set<RegisterSite> register_sites;
+    /// (copy PC, writer PC) of reported MISSING_FLUSH blocks.
+    std::set<std::pair<uint64_t, uint64_t>> missing_flush_sites;
+    /// The kernel's entry address, or 0 when unknown.
+    uint64_t entry_pc = 0;
   };
 
   RaceWavefrontState *get_state(const amdgpu::Wavefront &wf) {
@@ -270,15 +297,27 @@ private:
     return wf.has_plugin_state(slot_index()) ? get_state(wf)->race_state.get() : nullptr;
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
+  /// Report and clear the register hazards collected in `pending`.
+  void flushRegisterHazards(const amdgpu::Wavefront &wf,
+                            std::vector<amdgpu::RegisterHazardObservation> &pending);
 
   // The caller holds report_mutex_ while emitting a record and updating the totals.
   void writeReport(uint32_t dispatch, const DispatchReports &reports, std::string_view space,
                    bool write, int index, int wave, int lane, Dim3d workgroup,
-                   std::string_view fields, std::string_view details);
+                   std::string_view conflict, std::string_view fields, std::string_view details);
   mutable std::mutex report_mutex_;
   std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
   uint64_t reports_emitted_ = 0;
   uint64_t observations_suppressed_ = 0;
+
+  /// Check gfx1250 copies for a missing LDS flush; set by the "lds_flush" option.
+  bool lds_flush_ = false;
+  /// Set once a workgroup enables the check; only CDNA 5 workgroups do.
+  std::atomic<bool> lds_flush_checked_ = false;
+  uint64_t missing_flush_reports_ = 0;
+  /// Report the earlier writes that need a flush before `instruction`, a copy of `bytes`.
+  void check_lds_flush(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
+                       const IntervalSet &bytes);
 };
 
 } // namespace rocjitsu::plugins::race_detector

@@ -14,6 +14,7 @@
 #include "common/string_utility.hpp"
 #include "core/agent.hpp"
 #include "core/agent_manager.hpp"
+#include "core/collection/source_interface.hpp"
 #include "core/common.hpp"
 #include "core/config.hpp"
 #include "core/control/session.hpp"
@@ -28,7 +29,6 @@
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_type.hpp"
-#include "library/pmc/sampler.hpp"
 #include "library/process_sampler.hpp"
 #include "library/rocprofiler-sdk/counters.hpp"
 #include "library/rocprofiler-sdk/domain_selection.hpp"
@@ -36,6 +36,7 @@
 #include "library/rocprofiler-sdk/fwd.hpp"
 #include "library/rocprofiler-sdk/types.hpp"
 #include "library/runtime.hpp"
+#include "library/source_factory.hpp"
 #include "library/tracing.hpp"
 #include "rocprofiler-sdk.hpp"
 
@@ -891,19 +892,23 @@ should_defer_main_contexts()
     return !g_session->is_active(control::scope::global);
 }
 
-// Creates the GPU perf-counter collector of this session when counters are requested.
-void
-register_gpu_perf_counters()
+// Creates the GPU perf-counter source of this session when counters are requested.
+std::unique_ptr<collection::source_interface>
+make_session_gpu_perf_counter_source()
 {
 #if ROCPROFILER_VERSION >= 600
-    if(get_gpu_perf_counters().empty() ||
+    // Nothing polls the source without process sampling.
+    if(!config::get_use_process_sampling() || get_gpu_perf_counters().empty() ||
        get_agent_manager_instance().get_gpu_agents_count() == 0)
     {
-        return;
+        return nullptr;
     }
 
-    pmc::register_gpu_perf_counter_source(
-        get_agent_manager_instance().get_agents_by_type(agent_type::gpu));
+    return make_gpu_perf_counter_source(
+        get_agent_manager_instance().get_agents_by_type(agent_type::gpu),
+        process_sampler::make_source_options());
+#else
+    return nullptr;
 #endif
 }
 
@@ -1025,15 +1030,10 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* user_data)
             counter_record_callback, data));
     }
 
-    register_gpu_perf_counters();
+    // Its counter contexts can only be created while the SDK is configured.
+    auto gpu_perf_counter_source = make_session_gpu_perf_counter_source();
 
     gpu::add_device_metadata();
-
-    if(config::get_use_process_sampling())
-    {
-        LOG_DEBUG("Setting PMC sampler state to active...");
-        pmc::set_state(state::process::Active);
-    }
 
     assert(g_session);
     create_roctx_trigger();
@@ -1045,6 +1045,12 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* user_data)
     {
         g_domain_service->start();
         start();
+    }
+
+    // Polled only once the device metadata and the contexts are set up
+    if(gpu_perf_counter_source)
+    {
+        process_sampler::add_source(std::move(gpu_perf_counter_source));
     }
     // no errors
     return 0;
@@ -1265,7 +1271,10 @@ tool_attach_init([[maybe_unused]] rocprofiler_client_detach_t detach_func,
         trace_cache::get_buffer_storage().start(getpid());
 
         // The previous session's collector is gone; its provider and contexts are not.
-        register_gpu_perf_counters();
+        if(auto source = make_session_gpu_perf_counter_source())
+        {
+            process_sampler::add_source(std::move(source));
+        }
 
         // Restart process sampler (AMD SMI, CPU freq polling thread)
         if(config::get_use_process_sampling())
@@ -1275,6 +1284,7 @@ tool_attach_init([[maybe_unused]] rocprofiler_client_detach_t detach_func,
         }
 
         ::rocprofsys::state::process::set(::rocprofsys::state::process::Active);
+        ::rocprofsys::process_sampler::start();
     }
 
     // Start all contexts provided by the SDK

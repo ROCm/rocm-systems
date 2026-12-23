@@ -31,6 +31,7 @@ THE SOFTWARE.
 
 #include "amd_smi/amdsmi.h"
 #include "rdc_lib/RdcMetricFetcher.h"
+#include "rdc_lib/impl/SmiUtils.h"
 #include "rdc_lib/rdc_common.h"
 
 namespace amd {
@@ -85,6 +86,11 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   rdc_status_t acquire_smi_handle(RdcFieldKey fk) override;
   rdc_status_t delete_smi_handle(RdcFieldKey fk) override;
 
+  //!< In a pass, the throttle health fields read a GPU's violation status, which takes AMD SMI
+  //!< about 100 ms, once.
+  void begin_pass() override;
+  void end_pass() override;
+
  private:
   std::shared_ptr<FieldSMIData> get_smi_data(RdcFieldKey key);
 
@@ -103,6 +109,7 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
                                 amdsmi_processor_handle& processor_handle);
   rdc_status_t fetch_gpu_partition_field_(uint32_t gpu_index, rdc_field_t field_id,
                                           rdc_field_value* value);
+  bool is_partition_of_split_gpu_(uint32_t gpu_index);
 #ifdef ENABLE_ESMI_LIB
   rdc_status_t fetch_cpu_field_(uint32_t gpu_index, rdc_field_t field_id, rdc_field_value* value);
 #endif
@@ -125,6 +132,12 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   //!< current memory bandwidth (guarded by mem_activity_mutex_).
   std::map<uint32_t, MemActivitySample> mem_activity_cache_;
   std::mutex mem_activity_mutex_;
+
+  //!< is_partition_of_split_gpu_()'s answers per GPU index, kept for the GPU table
+  //!< split_gpu_table_ (guarded by split_gpu_mutex_).
+  std::shared_ptr<const GpuHandleTable> split_gpu_table_;
+  std::map<uint32_t, bool> split_gpu_answers_;
+  std::mutex split_gpu_mutex_;
 };
 
 }  // namespace rdc
