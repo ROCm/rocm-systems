@@ -48,11 +48,6 @@ streaming_pipeline::streaming_pipeline(config cfg)
     {
         throw std::invalid_argument("streaming_pipeline: sink_fn must not be null");
     }
-    if(m_cfg.module_iterator_for_tests)
-    {
-        m_maps.set_iterator_for_tests(m_cfg.module_iterator_for_tests);
-    }
-
     m_framer.start();
 
     try
@@ -103,9 +98,6 @@ streaming_pipeline::on_lost(std::uint64_t lost_count) noexcept
 {
     if(m_cfg.lost_counter)
         m_cfg.lost_counter->fetch_add(lost_count, std::memory_order_relaxed);
-    if(m_finalized) return;
-
-    m_lost_total += lost_count;
 }
 
 void
@@ -127,12 +119,6 @@ void
 streaming_pipeline::abandon() noexcept
 {
     m_finalized = true;
-}
-
-std::uint64_t
-streaming_pipeline::lost_total() const noexcept
-{
-    return m_lost_total.load(std::memory_order_relaxed);
 }
 
 std::uint64_t

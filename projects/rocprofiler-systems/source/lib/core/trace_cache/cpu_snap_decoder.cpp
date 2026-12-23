@@ -87,10 +87,9 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     {
         unwinder.set_time(snapshot.timestamp_ns);
         auto const count = unwinder.unwind(
-            services::callstack::machine_snapshot{ .ready_frames = {},
-                                                   .regs         = snapshot.regs.data(),
-                                                   .stack_addr   = snapshot.stack_addr,
-                                                   .stack        = snapshot.stack },
+            services::callstack::machine_snapshot{ .regs       = snapshot.regs.data(),
+                                                   .stack_addr = snapshot.stack_addr,
+                                                   .stack      = snapshot.stack },
             frame_buffer);
         auto frames = std::vector<std::uint64_t>(frame_buffer.begin(),
                                                  frame_buffer.begin() +

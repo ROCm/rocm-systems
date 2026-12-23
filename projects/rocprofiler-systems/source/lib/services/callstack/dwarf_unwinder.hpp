@@ -134,14 +134,8 @@ public:
     std::uint32_t unwind(const dwarf_snapshot& snap, std::uint64_t* out,
                          std::uint32_t max_frames) noexcept;
 
-    /** @brief capture_kind this unwinder needs from its trigger. */
-    [[nodiscard]] static constexpr capture_kind required_capture() noexcept
-    {
-        return capture_kind::regs_and_stack;
-    }
-
     /**
-     * @brief Unwinder-concept-shaped entry point; adapts @p snap to
+     * @brief Entry point for a machine_snapshot; adapts @p snap to
      *        @ref dwarf_snapshot and forwards to the overload above.
      * @param snap Machine snapshot (regs / stack_addr / stack populated).
      * @param out  Destination buffer.
@@ -161,7 +155,5 @@ private:
     class impl;
     std::unique_ptr<impl> m_impl;
 };
-
-static_assert(Unwinder<dwarf_unwinder>);
 
 }  // namespace rocprofsys::services::callstack

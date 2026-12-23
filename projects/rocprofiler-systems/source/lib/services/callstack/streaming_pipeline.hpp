@@ -61,8 +61,6 @@ public:
         sink_fn sink;
         /** Soft flush threshold in bytes forwarded to chunk_framer. */
         std::uint32_t chunk_bytes = k_default_chunk_bytes;
-        /** Replaces the dl_iterate_phdr module walk; tests only. */
-        dl_module_watcher::iterator_fn module_iterator_for_tests;
         /** Optional cumulative received-sample counter (relaxed); must outlive the
          * pipeline. */
         std::atomic<std::size_t>* total_counter = nullptr;
@@ -136,9 +134,6 @@ public:
      */
     void abandon() noexcept;
 
-    /** @brief Aggregate kernel-reported lost-sample count seen so far. */
-    [[nodiscard]] std::uint64_t lost_total() const noexcept;
-
     /** @brief Failures the pipeline absorbs: a failed first module snapshot. */
     [[nodiscard]] std::uint64_t internal_errors() const noexcept;
 
@@ -163,7 +158,6 @@ private:
     snapshot_encoder  m_encoder;
 
     // written by the drain thread, readable from any thread
-    std::atomic<std::uint64_t> m_lost_total{ 0 };
     std::atomic<std::uint64_t> m_internal_errors{ 0 };
     std::atomic<std::uint64_t> m_full_snapshots{ 0 };
     std::atomic<std::uint64_t> m_delta_snapshots{ 0 };

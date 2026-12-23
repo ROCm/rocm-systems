@@ -5,14 +5,11 @@
 
 /**
  * @file types.hpp
- * @brief Public function-alias types for the v1 wire pipeline.
+ * @brief Public function-alias type and default chunk size of the v1 wire pipeline.
  *
- * Used by sampling: host-supplied byte sink (output side) and
- * event callback (reader side). Both are type-erased via std::function
- * so the public ABI does not bind callers to a specific concrete callable.
+ * The host-supplied byte sink is type-erased via std::function so the public ABI does
+ * not bind callers to a specific concrete callable.
  */
-
-#include "services/callstack/records.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -43,14 +40,5 @@ inline constexpr std::uint32_t k_default_chunk_bytes = 1U << 20;
  *       longer.
  */
 using sink_fn = std::function<void(std::span<const std::byte>)>;
-
-/**
- * Host-supplied event callback invoked by the reader as it parses
- * records from a fed byte stream.
- *
- * @note The record_variant reference is valid only inside the call;
- *       copy out if the host needs to retain it.
- */
-using event_fn = std::function<void(const record_variant&)>;
 
 }  // namespace rocprofsys::services::callstack

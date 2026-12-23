@@ -20,11 +20,8 @@
 #include "services/callstack/clock_kind.hpp"
 #include "services/callstack/records.hpp"
 
-#include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -45,28 +42,6 @@ namespace rocprofsys::services::callstack
 class dl_module_watcher
 {
 public:
-    /**
-     * @brief One injected module entry, used only by set_iterator_for_tests().
-     *
-     * Production code obtains equivalent data from dl_iterate_phdr.
-     */
-    struct injected_module
-    {
-        std::uint64_t base_va     = 0;
-        std::uint64_t size        = 0;
-        std::uint64_t file_offset = 0;
-        std::string   path;
-    };
-
-    /**
-     * @brief Test-only walk function.
-     *
-     * The callback is invoked once per "loaded" module with an
-     * injected_module describing it. Build-id is left empty for
-     * injected modules.
-     */
-    using iterator_fn = std::function<void(std::function<void(const injected_module&)>)>;
-
     /** @param clock Clock all record timestamps are read from (sampler::config::clock).
      */
     explicit dl_module_watcher(clock_kind clock = clock_kind::monotonic) noexcept;
@@ -119,28 +94,6 @@ public:
         return m_last_observed_ns;
     }
 
-    /**
-     * @brief Number of modules currently in the known-set.
-     * @return Tracked module count.
-     */
-    [[nodiscard]] std::size_t known_module_count() const noexcept;
-
-    /**
-     * @brief Number of full module walks performed so far (snapshot() and
-     *        every poll() that did not take the unchanged-generation shortcut).
-     */
-    [[nodiscard]] std::uint64_t full_walk_count() const noexcept;
-
-    /**
-     * @brief Replace the loaded-module enumerator with @p fn.
-     *
-     * Used by tests to drive deterministic add/remove scenarios
-     * without touching the real dynamic linker.
-     * @param fn Replacement enumerator, or an empty fn to restore the
-     *           dl_iterate_phdr-backed walker.
-     */
-    void set_iterator_for_tests(iterator_fn fn);
-
 private:
     [[nodiscard]] std::vector<module_info> collect_current_modules() const;
     [[nodiscard]] std::uint64_t            now_wall_ns() const noexcept;
@@ -150,11 +103,9 @@ private:
     using generation_stamp = std::pair<unsigned long long, unsigned long long>;
 
     clock_kind                      m_clock;
-    iterator_fn                     m_iterator;
     std::vector<module_info>        m_known;
     std::optional<generation_stamp> m_generation;
     std::uint64_t                   m_last_observed_ns = 0;
-    std::uint64_t                   m_full_walks       = 0;
 };
 
 }  // namespace rocprofsys::services::callstack

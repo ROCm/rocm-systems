@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -148,29 +149,10 @@ dl_module_watcher::now_wall_ns() const noexcept
     return clock_now_ns(m_clock);
 }
 
-void
-dl_module_watcher::set_iterator_for_tests(iterator_fn fn)
-{
-    m_iterator = std::move(fn);
-}
-
 std::vector<module_info>
 dl_module_watcher::collect_current_modules() const
 {
     std::vector<module_info> out;
-
-    if(m_iterator)
-    {
-        m_iterator([&out](const injected_module& im) {
-            module_info mod{};
-            mod.base_va     = im.base_va;
-            mod.size        = im.size;
-            mod.file_offset = im.file_offset;
-            mod.path        = im.path;
-            out.push_back(std::move(mod));
-        });
-        return out;
-    }
 
     const std::string main_exe = self_exe_path();
     phdr_collect_ctx  ctx{ &out, &main_exe, false };
@@ -181,12 +163,8 @@ dl_module_watcher::collect_current_modules() const
 maps_init_record
 dl_module_watcher::snapshot()
 {
-    m_last_observed_ns = now_wall_ns();
-    if(!m_iterator)
-    {
-        m_generation = read_generation();
-    }
-    ++m_full_walks;
+    m_last_observed_ns       = now_wall_ns();
+    m_generation             = read_generation();
     auto             current = collect_current_modules();
     maps_init_record rec;
     rec.wall_ns = m_last_observed_ns;
@@ -201,17 +179,13 @@ dl_module_watcher::poll()
     const std::uint64_t previous_observed_ns = m_last_observed_ns;
     m_last_observed_ns                       = now_wall_ns();
 
-    if(!m_iterator)
+    const auto generation_now = read_generation();
+    if(generation_now && m_generation && *generation_now == *m_generation)
     {
-        const auto generation_now = read_generation();
-        if(generation_now && m_generation && *generation_now == *m_generation)
-        {
-            return {};
-        }
-        m_generation = generation_now;
+        return {};
     }
+    m_generation = generation_now;
 
-    ++m_full_walks;
     auto current = collect_current_modules();
 
     // Identity is (base_va, path); fold both into one hash key so the
@@ -285,18 +259,6 @@ dl_module_watcher::poll()
 
     m_known = std::move(current);
     return deltas;
-}
-
-std::uint64_t
-dl_module_watcher::full_walk_count() const noexcept
-{
-    return m_full_walks;
-}
-
-std::size_t
-dl_module_watcher::known_module_count() const noexcept
-{
-    return m_known.size();
 }
 
 }  // namespace rocprofsys::services::callstack

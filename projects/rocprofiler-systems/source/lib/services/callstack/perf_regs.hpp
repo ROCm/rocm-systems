@@ -43,12 +43,10 @@ perf_slot_of(unsigned reg) noexcept
         std::popcount(k_perf_dwarf_regs_mask_x86_64 & ((1ULL << reg) - 1)));
 }
 
-inline constexpr std::uint32_t k_perf_slot_rbp = perf_slot_of(PERF_REG_X86_BP);
 inline constexpr std::uint32_t k_perf_slot_rip = perf_slot_of(PERF_REG_X86_IP);
 inline constexpr std::uint32_t k_perf_slot_rsp = perf_slot_of(PERF_REG_X86_SP);
 // NOLINTEND(readability-identifier-naming)
 
-static_assert(k_perf_slot_rbp == 6, "kernel perf register ABI changed");
 static_assert(k_perf_slot_rip == 8, "kernel perf register ABI changed");
 static_assert(k_perf_dwarf_n_regs_x86_64 == 18, "kernel perf register ABI changed");
 
