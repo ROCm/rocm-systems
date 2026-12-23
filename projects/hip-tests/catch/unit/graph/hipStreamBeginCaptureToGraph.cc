@@ -1548,3 +1548,152 @@ HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_DestroyCaptureGraphOwner) {
   cleanup();
   HIP_CHECK(hipStreamDestroy(stream));
 }
+
+static __global__ void CaptureTeardownKernel() {}
+
+// Moves `graph` into a new child graph node of `parent` and returns the node.
+static hipGraphNode_t MoveIntoParent(hipGraph_t parent, hipGraph_t graph) {
+  hipGraphNodeParams move_params{};
+  move_params.type = hipGraphNodeTypeGraph;
+  move_params.graph.graph = graph;
+  move_params.graph.ownership = hipGraphChildGraphOwnershipMove;
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphAddNode(&node, parent, nullptr, 0, &move_params));
+  return node;
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - A stream that is still capturing into a moved child graph is destroyed without going
+ * through hipStreamDestroy: a per-thread stream at thread exit, or a stream destroyed by
+ * hipDeviceReset. The capture ends invalidated, the child graph node keeps a live graph, and
+ * the capture is no longer tracked, so the parent can be instantiated and destroyed.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipStreamBeginCaptureToGraph.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_NodeOwnedCaptureGraphStreamTeardown) {
+  enum class Teardown { kPerThreadStreamExit, kDeviceReset };
+  const Teardown teardown = GENERATE(Teardown::kPerThreadStreamExit, Teardown::kDeviceReset);
+  hipGraph_t parent, graph;
+  HIP_CHECK(hipGraphCreate(&parent, 0));
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipGraphNode_t empty_node;
+  HIP_CHECK(hipGraphAddEmptyNode(&empty_node, graph, nullptr, 0));
+  const hipGraphNode_t child_node = MoveIntoParent(parent, graph);
+
+  if (teardown == Teardown::kPerThreadStreamExit) {
+    // The worker exits mid-capture, and its per-thread stream is destroyed at thread exit.
+    std::thread worker([graph] {
+      HIP_CHECK_THREAD(hipStreamBeginCaptureToGraph(hipStreamPerThread, graph, nullptr, nullptr,
+                                                    0, hipStreamCaptureModeRelaxed));
+      CaptureTeardownKernel<<<1, 1, 0, hipStreamPerThread>>>();
+      HIP_CHECK_THREAD(hipGetLastError());
+    });
+    worker.join();
+    HIP_CHECK_THREAD_FINALIZE();
+  } else {
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    HIP_CHECK(hipStreamBeginCaptureToGraph(stream, graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeRelaxed));
+    CaptureTeardownKernel<<<1, 1, 0, stream>>>();
+    HIP_CHECK(hipGetLastError());
+    // Destroys `stream` mid-capture.
+    HIP_CHECK(hipDeviceReset());
+  }
+
+  // The node still holds a live graph: cloning validates the handle and fails on a destroyed one.
+  hipGraph_t embedded = nullptr;
+  HIP_CHECK(hipGraphChildGraphNodeGetGraph(child_node, &embedded));
+  REQUIRE(embedded == graph);
+  hipGraph_t clone = nullptr;
+  HIP_CHECK(hipGraphClone(&clone, graph));
+  HIP_CHECK(hipGraphDestroy(clone));
+
+  // The capture is no longer tracked: a parent of a graph an active capture records into could
+  // not be destroyed.
+  hipGraphExec_t graph_exec;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, parent, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, nullptr));
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(parent));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Two captures run at once with the nested capture's graph moved into the outer capture's
+ * graph. The outer stream is destroyed, which invalidates its capture and destroys its graph,
+ * while another thread ends the nested capture normally or destroys its stream. Whichever
+ * teardown runs first, the nested graph is never used after it is freed and never freed twice:
+ * an outer teardown that runs first releases it to the nested capture, and one that runs after
+ * the nested capture has ended destroys it with the outer graph.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipStreamBeginCaptureToGraph.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipStreamBeginCaptureToGraph_NestedCaptureTeardownRace) {
+  const bool invalidate_nested = GENERATE(false, true);
+  constexpr int kIterations = 200;
+  for (int iteration = 0; iteration < kIterations; ++iteration) {
+    hipStream_t outer_stream, nested_stream;
+    HIP_CHECK(hipStreamCreateWithFlags(&outer_stream, hipStreamNonBlocking));
+    HIP_CHECK(hipStreamCreateWithFlags(&nested_stream, hipStreamNonBlocking));
+    hipGraph_t outer_graph, nested_graph;
+    HIP_CHECK(hipGraphCreate(&outer_graph, 0));
+    HIP_CHECK(hipGraphCreate(&nested_graph, 0));
+    (void)MoveIntoParent(outer_graph, nested_graph);
+
+    HIP_CHECK(hipStreamBeginCaptureToGraph(outer_stream, outer_graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeRelaxed));
+    CaptureTeardownKernel<<<1, 1, 0, outer_stream>>>();
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipStreamBeginCaptureToGraph(nested_stream, nested_graph, nullptr, nullptr, 0,
+                                           hipStreamCaptureModeRelaxed));
+    CaptureTeardownKernel<<<1, 1, 0, nested_stream>>>();
+    HIP_CHECK(hipGetLastError());
+
+    std::atomic<int> ready{0};
+    auto start_together = [&ready] {
+      ready.fetch_add(1);
+      while (ready.load() < 2) {
+        std::this_thread::yield();
+      }
+    };
+    hipGraph_t ended = nullptr;
+    std::thread outer([&] {
+      start_together();
+      HIP_CHECK_THREAD(hipStreamDestroy(outer_stream));
+    });
+    std::thread nested([&] {
+      start_together();
+      if (invalidate_nested) {
+        HIP_CHECK_THREAD(hipStreamDestroy(nested_stream));
+      } else {
+        HIP_CHECK_THREAD(hipStreamEndCapture(nested_stream, &ended));
+      }
+    });
+    outer.join();
+    nested.join();
+    HIP_CHECK_THREAD_FINALIZE();
+
+    if (!invalidate_nested) {
+      REQUIRE(ended == nested_graph);
+      // Released to the nested capture, the graph is the caller's to destroy. Destroyed with
+      // the outer graph, its handle is no longer valid.
+      const hipError_t status = hipGraphDestroy(ended);
+      REQUIRE((status == hipSuccess || status == hipErrorInvalidValue));
+      (void)hipGetLastError();
+      HIP_CHECK(hipStreamDestroy(nested_stream));
+    }
+  }
+}
