@@ -123,8 +123,12 @@ class AllocationTest(TempWork):
         popen.return_value.stdin.close.assert_called_once()
 
     def run_with_waits(self, cluster: dict, outcomes: list[tuple[float, bool]],
-                       timeout_minutes: int = 330) -> mock.MagicMock:
-        """Run with one (seconds waited, nodes granted) per expected salloc."""
+                       timeout_minutes: int = 330,
+                       scancel: list[int] | None = None) -> mock.MagicMock:
+        """Run with one (seconds waited, nodes granted) per expected salloc.
+
+        *scancel* is the exit code of each scancel; without it all succeed.
+        """
         clock = [1000.0]
         calls = iter(outcomes)
 
@@ -135,12 +139,22 @@ class AllocationTest(TempWork):
                 (self.work / "allocation.txt").write_text("42\nn[1-2]\n")
             return 0
 
+        codes = iter(scancel) if scancel is not None else None
+
+        def run(cmd, **kwargs):
+            code = next(codes) if codes is not None and cmd[0] == "scancel" else 0
+            if code and kwargs.get("check"):
+                raise subprocess.CalledProcessError(code, cmd)
+            return subprocess.CompletedProcess(cmd, code)
+
         popen = mock.MagicMock()
         popen.return_value.wait.side_effect = wait
         with mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}), \
                 mock.patch.object(tm.time, "monotonic", lambda: clock[0]), \
                 mock.patch.object(tm.subprocess, "Popen", popen), \
-                mock.patch.object(tm.subprocess, "run") as self.subprocess_run:
+                mock.patch.object(tm.time, "sleep"), \
+                mock.patch.object(tm.os, "killpg"), \
+                mock.patch.object(tm.subprocess, "run", side_effect=run) as self.subprocess_run:
             self.result = tm.run_ab_in_one_allocation(
                 [(tm.BASELINE, self.work / "ab" / tm.BASELINE)], self.work, 2,
                 WORKLOAD, CONFIG, cluster, timeout_minutes=timeout_minutes)
@@ -151,9 +165,20 @@ class AllocationTest(TempWork):
         self.assertEqual(popen.call_count, 3)
         self.assertEqual(popen.return_value.stdin.write.call_count, 3)
         # Each request it gave up on is cancelled before the next.
-        self.assertEqual([c.args[0][0] for c in self.subprocess_run.call_args_list
-                          if c.args[0][0] == "scancel"], ["scancel"] * 2)
+        self.assertEqual(self.scancels(), 2)
         self.assertEqual(self.result["job_id"], "42")
+
+    def scancels(self) -> int:
+        return sum(c.args[0][0] == "scancel" for c in self.subprocess_run.call_args_list)
+
+    def test_spur_salloc_not_asked_again_while_the_old_request_is_left(self):
+        popen = self.run_with_waits(CRUSOE, [(301, False)], scancel=[1, 1, 1])
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(self.scancels(), 3)
+
+    def test_spur_salloc_asked_again_once_a_later_cancel_succeeds(self):
+        popen = self.run_with_waits(CRUSOE, [(301, False), (6000, True)], scancel=[1, 0])
+        self.assertEqual(popen.call_count, 2)
 
     def test_spur_salloc_not_asked_again_when_refused(self):
         self.assertEqual(self.run_with_waits(CRUSOE, [(2, False)]).call_count, 1)
@@ -166,6 +191,7 @@ class AllocationTest(TempWork):
         self.assertEqual(CONFIG["time_limit"], "04:00:00")
         popen = self.run_with_waits(CRUSOE, [(301, False)] * 30)
         self.assertEqual(popen.call_count, 18)
+        self.assertEqual(self.scancels(), 18)  # the last request too
 
     def test_slurm_salloc_never_asked_again(self):
         self.assertEqual(self.run_with_waits(RUBY, [(301, False)]).call_count, 1)

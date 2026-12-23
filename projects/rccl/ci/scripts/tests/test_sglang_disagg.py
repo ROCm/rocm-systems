@@ -327,6 +327,7 @@ class AllocationScriptTest(TempWork):
         phases = [(tm.BASELINE, self.work / "ab" / tm.BASELINE)]
         with mock.patch.dict(os.environ, env), \
                 mock.patch.object(tm.subprocess, "Popen", popen), \
+                mock.patch.object(tm.os, "killpg"), \
                 mock.patch.object(tm.subprocess, "run"):
             tm.run_ab_in_one_allocation(
                 phases, self.work, 4, workload, tm.WORKLOAD_CONFIGS[workload],
@@ -380,6 +381,7 @@ class AllocationScriptTest(TempWork):
         for _, run_dir in phases:
             (run_dir / "slurm_output" / "run_logs").mkdir(parents=True)
         with mock.patch.object(tm.subprocess, "Popen") as popen, \
+                mock.patch.object(tm.os, "killpg"), \
                 mock.patch.object(tm.subprocess, "run"), \
                 mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}):
             popen.return_value.wait.return_value = 0
@@ -417,6 +419,20 @@ class AllocationScriptTest(TempWork):
         self.assertIn("skipped: KV transfer failed", out)
         self.assertIn("===== cleanup", out)
 
+    def test_a_log_this_run_did_not_write_stops_nothing(self):
+        job_dir = self.work / "slurm_output" / "run_logs" / "77"
+        job_dir.mkdir(parents=True)
+        planted = self.work / "planted.log"
+        planted.write_text("NIXL_ERR_BACKEND\n")
+        (job_dir / "decode_NODE1.log").symlink_to(planted)
+        os.mkfifo(job_dir / "decode_NODE2.log")
+        self.assertIsNone(tm.kv_transfer_failure(self.work, "77"))
+        log_file = job_dir / "decode_NODE3.log"
+        log_file.write_text("NIXL_ERR_BACKEND\n")
+        self.assertEqual(tm.kv_transfer_failure(self.work, "77"), log_file.name)
+        with mock.patch.object(tm, "server_log_owners", return_value={os.getuid() + 1}):
+            self.assertIsNone(tm.kv_transfer_failure(self.work, "77"))
+
     def test_healthy_phases_both_run_to_the_end(self):
         out, codes = self.run_script("Decode batch, #running-req: 1")
         self.assertEqual(self.cancelled, [])
@@ -425,10 +441,10 @@ class AllocationScriptTest(TempWork):
 
     def test_kv_transfer_watched_for_sglang_only(self):
         _, script = self.run_allocation(WORKLOAD, {})
-        self.assertIn("watch_kv_transfer.sh", script)
+        self.assertIn("watch_kv_transfer", script)
         self.assertIn(f"export SLURM_WAIT={tm.SGLANG_SRUN_WAIT_SECONDS}", script)
         _, script = self.run_allocation("llama-3.1-405b-maxtext", {})
-        self.assertNotIn("watch_kv_transfer.sh", script)
+        self.assertNotIn("watch_kv_transfer", script)
         self.assertNotIn("SLURM_WAIT", script)
 
     def test_exclude_from_environment(self):

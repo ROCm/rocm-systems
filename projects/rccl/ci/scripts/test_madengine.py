@@ -52,7 +52,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NoReturn
+from typing import BinaryIO, NoReturn
 
 import fetch_rccl_build
 from rccl_ci_utils import (
@@ -901,50 +901,119 @@ def ignored_mad_knobs(work_dir: Path) -> list[str]:
 SERVER_LOGS = "server_logs"
 
 
-def snapshot_server_logs(run_dir: Path, slurm_job_id: str) -> list[Path]:
-    """Copy *slurm_job_id*'s sglang server logs out of run_logs; returns the copies.
-
-    run_logs is world-writable so the container's root, squashed to nobody on
-    NFS, can write there, and MAD's job directory inside it is too. Anything
-    later read or uploaded from there could have been planted, or swapped for
-    a symlink to a file of the runner's. So each log is opened without
-    following links, must be a regular file owned by the runner, root or
-    nobody, and is copied into slurm_output/server_logs, which only the runner
-    can write; nothing reads run_logs after this.
-    """
-    log_dir = run_dir / "slurm_output"
-    job_dir = log_dir / "run_logs" / slurm_job_id
-    if not slurm_job_id or not job_dir.is_dir():
-        return []
+def server_log_owners() -> set[int]:
+    """The users a server log of this run can belong to."""
     owners = {os.getuid(), 0}
     try:
         owners.add(pwd.getpwnam("nobody").pw_uid)
     except KeyError:
         pass
+    return owners
+
+
+def server_log_dir(run_dir: Path, slurm_job_id: str) -> Path | None:
+    """*slurm_job_id*'s directory in run_logs, or None if this run did not create one."""
+    job_dir = run_dir / "slurm_output" / "run_logs" / slurm_job_id
+    if not slurm_job_id or not job_dir.is_dir():
+        return None
     job_stat = job_dir.lstat()
-    if not stat.S_ISDIR(job_stat.st_mode) or job_stat.st_uid not in owners:
+    if not stat.S_ISDIR(job_stat.st_mode) or job_stat.st_uid not in server_log_owners():
         log.warning("Ignoring %s: not a directory this run created", job_dir)
+        return None
+    return job_dir
+
+
+def open_server_log(path: Path) -> BinaryIO | None:
+    """Open one server log of run_logs, or None if this run did not write it.
+
+    run_logs is world-writable so the container's root, squashed to nobody on
+    NFS, can write there, and MAD's job directory inside it is too. Anything
+    read from there could have been planted, or swapped for a symlink to a file
+    of the runner's. So a log is opened without following links and must be a
+    regular file owned by the runner, root or nobody.
+    """
+    try:
+        src = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    except OSError as exc:
+        log.warning("Ignoring %s: %s", path, exc)
+        return None
+    src_stat = os.fstat(src.fileno())
+    if not stat.S_ISREG(src_stat.st_mode) or src_stat.st_uid not in server_log_owners():
+        log.warning("Ignoring %s: not a file this run wrote", path)
+        src.close()
+        return None
+    return src
+
+
+def snapshot_server_logs(run_dir: Path, slurm_job_id: str) -> list[Path]:
+    """Copy *slurm_job_id*'s sglang server logs out of run_logs; returns the copies.
+
+    The copies go into slurm_output/server_logs, which only the runner can
+    write (see open_server_log); nothing reads run_logs after this.
+    """
+    job_dir = server_log_dir(run_dir, slurm_job_id)
+    if job_dir is None:
         return []
-    dest_dir = log_dir / SERVER_LOGS
+    dest_dir = run_dir / "slurm_output" / SERVER_LOGS
     dest_dir.mkdir(mode=0o755, exist_ok=True)
     copies = []
     for path in sorted(job_dir.glob("*.log")):
-        try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except OSError as exc:
-            log.warning("Ignoring %s: %s", path, exc)
+        src = open_server_log(path)
+        if src is None:
             continue
-        with os.fdopen(fd, "rb") as src:
-            src_stat = os.fstat(src.fileno())
-            if not stat.S_ISREG(src_stat.st_mode) or src_stat.st_uid not in owners:
-                log.warning("Ignoring %s: not a file this run wrote", path)
-                continue
+        with src:
             dest = dest_dir / path.name
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
             with os.fdopen(os.open(dest, flags, 0o600), "wb") as dst:
                 shutil.copyfileobj(src, dst)
         copies.append(dest)
     return copies
+
+
+KV_FAILURE = b"NIXL_ERR_BACKEND"
+
+
+def kv_transfer_failure(run_dir: Path, slurm_job_id: str) -> str | None:
+    """The name of a server log that says a KV transfer failed, if one does."""
+    job_dir = server_log_dir(run_dir, slurm_job_id)
+    if job_dir is None:
+        return None
+    for path in sorted([*job_dir.glob("prefill_NODE*.log"), *job_dir.glob("decode_NODE*.log")]):
+        src = open_server_log(path)
+        if src is None:
+            continue
+        with src:
+            if any(KV_FAILURE in line for line in src):
+                return path.name
+    return None
+
+
+def watch_kv_transfer(run_dir: Path, failed: Path, interval: float) -> None:
+    """Stop the phase in *run_dir* once a KV transfer fails, and create *failed*.
+
+    A decode/prefill pair whose nixl connection fails to load never transfers a
+    KV cache again: each request routed to it waits out its timeout, and the
+    sweep runs into the allocation's limit with the servers still up. The
+    passing phases checked do not log the error. Cancelling the step, not
+    madengine, lets the launcher see srun fail and return as it does for any
+    failed step. run_phases.sh starts this in the background and kills it.
+    """
+    job_id = os.environ["SLURM_JOB_ID"]
+    while True:
+        time.sleep(interval)
+        name = kv_transfer_failure(run_dir, job_id)
+        if name is None:
+            continue
+        print(f"::error::KV transfer failed ({KV_FAILURE.decode()} in {name}): "
+              "stopping the phase", flush=True)
+        failed.touch()
+        steps = subprocess.run(
+            ["squeue", "--steps", "--noheader", "--jobs", job_id, "--format", "%i"],
+            stdout=subprocess.PIPE, text=True).stdout.split()
+        steps = [step for step in steps if re.fullmatch(r"\d+\.\d+", step)]
+        if steps:
+            subprocess.run(["scancel", *steps])
+        return
 
 
 def rccl_banner_logs(work_dir: Path) -> list[Path]:
@@ -1700,6 +1769,8 @@ def drop_docker_run_options(opts: str, denied: list[str]) -> str:
 # to wait longer (crates/spur-cli/src/salloc.rs). A little under it, to tell that
 # from a request refused outright.
 SPUR_SALLOC_WAIT_SECONDS = 290
+CANCEL_ATTEMPTS = 3
+CANCEL_RETRY_SECONDS = 10
 
 
 def salloc_cluster_args(cluster_config: dict, workload_config: dict) -> list[str]:
@@ -2299,25 +2370,13 @@ fi
 exit 0
 """
 
-# A decode/prefill pair whose nixl connection fails to load never transfers a KV
-# cache again: each request routed to it waits out its timeout, and the sweep
-# runs into the allocation's limit with the servers still up. The passing phases
-# checked do not log the error. $1 is the phase's server log directory, $2 the file that tells
-# the caller the phase was stopped. Cancelling the step, not madengine, lets the
-# launcher see srun fail and return as it does for any failed step.
-WATCH_KV_TRANSFER = """\
-#!/bin/bash
-while sleep "${KV_WATCH_INTERVAL:-60}"; do
-    hit=$(find "$1" -maxdepth 1 -type f \\( -name 'prefill_NODE*.log' -o -name 'decode_NODE*.log' \\) \\
-        -exec grep -lF -m1 NIXL_ERR_BACKEND {} + 2>/dev/null | head -n1)
-    [ -n "$hit" ] || continue
-    echo "::error::KV transfer failed (NIXL_ERR_BACKEND in $(basename "$hit")): stopping the phase"
-    echo "$hit" > "$2"
-    squeue --steps --noheader --jobs "${SLURM_JOB_ID}" --format %i \\
-        | grep -E '^[0-9]+\\.[0-9]+$' | xargs -r scancel
-    exit 0
-done
-"""
+# $1 is this directory, $2 the phase's, $3 the file that tells the script the phase
+# was stopped.
+WATCH_KV_TRANSFER = (
+    "import os, sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+    "import test_madengine as t; t.watch_kv_transfer(Path(sys.argv[2]), Path(sys.argv[3]), "
+    'float(os.environ.get("KV_WATCH_INTERVAL", "60")))'
+)
 
 # How long srun lets the other nodes run once one sglang task has exited. They
 # end together when the sweep completes; when one dies the rest wait for it.
@@ -2440,8 +2499,6 @@ def run_ab_in_one_allocation(
         ]
         release_memory = work_dir / "ab" / "release_host_memory.sh"
         release_memory.write_text(RELEASE_HOST_MEMORY)
-        kv_watch = work_dir / "ab" / "watch_kv_transfer.sh"
-        kv_watch.write_text(WATCH_KV_TRANSFER)
         kv_failed = work_dir / "ab" / "kv_transfer_failed"
         kv_failed.unlink(missing_ok=True)
         script_lines.append(f"export SLURM_WAIT={SGLANG_SRUN_WAIT_SECONDS}")
@@ -2453,7 +2510,6 @@ def run_ab_in_one_allocation(
             "echo $? > " + shlex.quote(str(run_dir / "exit_code")),
         ]
         if workload_config.get("family") == "sglang-disagg":
-            server_logs = run_dir / "slurm_output" / "run_logs"
             # With one phase stopped there is nothing to compare the other to.
             script_lines += [
                 f"if [ -e {shlex.quote(str(kv_failed))} ]; then",
@@ -2461,12 +2517,12 @@ def run_ab_in_one_allocation(
                 "else",
                 'srun --ntasks="${SLURM_JOB_NUM_NODES}" --ntasks-per-node=1 '
                 f"--overlap bash {shlex.quote(str(release_memory))}",
-                f"bash {shlex.quote(str(kv_watch))} "
-                f'{shlex.quote(str(server_logs))}/"${{SLURM_JOB_ID}}" '
-                f"{shlex.quote(str(kv_failed))} &",
+                shlex.join([sys.executable, "-c", WATCH_KV_TRANSFER,
+                            str(Path(__file__).resolve().parent), str(run_dir),
+                            str(kv_failed)]) + " &",
                 "watch_pid=$!",
                 *run_phase,
-                'kill "$watch_pid" 2>/dev/null',
+                'kill -KILL "$watch_pid" 2>/dev/null',
                 "fi",
             ]
         else:
@@ -2564,15 +2620,20 @@ def run_ab_in_one_allocation(
     proc = start_salloc()
     setup_report.tests_started()
 
-    def cancel_request() -> None:
+    def cancel_request() -> bool:
+        """Cancel the request; whether nothing of it is left to be granted."""
         # By name, not by the id in allocation.txt: the name also reaches
         # a request that is still queued, which has no id there yet.
         # --user rather than --me, which SPUR's scancel lacks.
         user = pwd.getpwuid(os.getuid()).pw_name
+        # It succeeds when no such job is left, too.
         try:
-            subprocess.run(["scancel", "--user", user, "--name", job_name], timeout=60)
+            subprocess.run(["scancel", "--user", user, "--name", job_name],
+                           timeout=60, check=True)
         except (OSError, subprocess.SubprocessError) as exc:
             log.warning("scancel --name %s failed: %s", job_name, exc)
+            return False
+        return True
 
     def release_allocation(reason: str) -> None:
         """Give the nodes back: cancel the job, then kill the whole group.
@@ -2613,14 +2674,22 @@ def run_ab_in_one_allocation(
             if (not spur or alloc_info.exists()
                     or now - requested < SPUR_SALLOC_WAIT_SECONDS):
                 break
+            # salloc ignores a failed withdrawal, and that request would later
+            # hold the nodes with nothing attached.
+            for attempt in range(CANCEL_ATTEMPTS):
+                if attempt:
+                    time.sleep(CANCEL_RETRY_SECONDS)
+                if cancel_request():
+                    break
+            else:
+                log.error("Could not cancel %s: it may still be granted nodes. "
+                          "Not asking again", job_name)
+                break
             if now >= last_start:
                 log.error("No nodes in time for both phases; not asking again")
                 break
             log.warning("salloc gave up waiting for nodes; asking again "
                         "(%d minutes left to get them)", (last_start - now) // 60)
-            # salloc ignores a failed withdrawal, and that request would hold
-            # the nodes with nothing attached.
-            cancel_request()
             proc = start_salloc()
     except subprocess.TimeoutExpired:
         release_allocation(f"timed out after {timeout_minutes} minutes")
