@@ -7,6 +7,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/decoder.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rdna_isa_base.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "util/bitfield.h"
@@ -76,6 +77,9 @@ public:
 /// All other constants inherit from `amdgpu::RdnaIsaBase`.
 struct Isa : amdgpu::RdnaIsaBase {
   static constexpr uint8_t WAITCNT_LGKMCNT_MASK = 0x3F; ///< lgkmcnt mask in S_WAITCNT [13:8].
+
+  // Reading NULL as a VALU source varies across identical gfx1010 launches.
+  static constexpr uint32_t NONDETERMINISTIC_VALU_SELECTOR = amdgpu::kGfx10NullSelector;
 
   using Decoder = rdna1::Decoder;
   using MachineInst = rdna1::MachineInst;

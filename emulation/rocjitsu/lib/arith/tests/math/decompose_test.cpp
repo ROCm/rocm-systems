@@ -159,8 +159,7 @@ TEST(MathFractF32W64Gfx942, Arithmetic) {
 }
 
 namespace {
-using UnaryFn = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                        uint32_t *);
+using UnaryFn = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
 
 // gfx1201 captures with IEEE set: guest rounding applies to the subtraction, a tiny negative
 // input caps below one unless input flushing zeroes it, and NaNs are quieted with their payload.
@@ -200,7 +199,7 @@ TEST(MathFractGfx12, ExactMatchesHardware) {
         r.v[0][0] = half ? 0xa5a50000U | test.input : test.input;
         r.v[1][0] = 0xa5a5a5a5U;
         ASSERT_EQ(test.call(cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE | test.flags, 1, 0,
-                            r.v + 1, r.v, nullptr),
+                            r.v[1], r.v[0], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][0], half ? 0xa5a50000U | test.expected : test.expected);
       }
@@ -331,7 +330,9 @@ template <int Width, int Lanes, typename Call> void check_legacy_mantissa(Call c
                        << ':' << aliasing_offset);
           auto actual = input;
           uint32_t status = 0x100;
-          ASSERT_EQ(call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &status),
+          ASSERT_EQ(call(flags, exec_mask, mode,
+                         actual.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                         actual.template operand < Width == 64 ? 2 : 1 > (0), &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x100U);
           actual.expect_preserved(input, aliasing_offset, Width / 32);
@@ -424,7 +425,7 @@ TEST(MathMantissaF32Legacy, SdwaOutput) {
                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
         ASSERT_EQ(rj_internal_arith_v_frexp_mant_f32_w64_gfx908(
                       flags, ~0ULL, RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
-                      regs.v + 1, regs.v, nullptr),
+                      regs.v[1], regs.v[0], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           uint32_t expected = golden[lane % 4];
@@ -627,7 +628,9 @@ template <int Width, int Lanes, typename Call> void check_legacy_fract(Call call
                        << ':' << aliasing_offset);
           auto actual = input;
           uint32_t status = 0x100;
-          ASSERT_EQ(call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &status),
+          ASSERT_EQ(call(flags, exec_mask, mode,
+                         actual.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                         actual.template operand < Width == 64 ? 2 : 1 > (0), &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status, 0x100U);
           actual.expect_preserved(input, aliasing_offset, Width / 32);
@@ -707,7 +710,7 @@ TEST(MathFractF32Legacy, SdwaOutput) {
                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
         ASSERT_EQ(rj_internal_arith_v_fract_f32_w64_gfx908(
                       flags, ~0ULL, RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
-                      regs.v + 1, regs.v, nullptr),
+                      regs.v[1], regs.v[0], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           uint32_t expected = golden[lane % 4];
@@ -743,7 +746,7 @@ TEST(RdnaFraction, NegativeSubnormalAndOutputScalingAtLane63) {
           const uint64_t flags =
               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
               (legacy ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
-          ASSERT_EQ(op(flags, 1ULL << 63, omod, &d, &a, &status), RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(op(flags, 1ULL << 63, omod, d, a, &status), RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(values[0], 0x7f800123u);
           const uint32_t result = half ? (omod && !legacy ? 0x5a5a3fffu : 0x5a5a3bffu)
                                        : (omod && !legacy ? 0x3fffffffu : 0x3f7fffffu);
@@ -769,12 +772,12 @@ TEST(RdnaFraction, RoutedLastLaneReportsAfterSourceSelectionAndGuestRounding) {
       uint32_t status = 0x40;
       const uint64_t route = dpp16_mode(0x111, false, false, 15, 15);
       ASSERT_EQ(
-          rj_internal_arith_v_fract_f32_w64_gfx11(flags, uint64_t{1} << 63, route, &d, &a, &status),
+          rj_internal_arith_v_fract_f32_w64_gfx11(flags, uint64_t{1} << 63, route, d, a, &status),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(values[63], 0x7f800001u);
       EXPECT_EQ(status, 0x40u);
       ASSERT_EQ(rj_internal_arith_v_fract_f32_w64_gfx11(
-                    flags, uint64_t{1} << 63, route | RJ_INTERNAL_ARITH_DPP_FI, &d, &a, &status),
+                    flags, uint64_t{1} << 63, route | RJ_INTERNAL_ARITH_DPP_FI, d, a, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(values[63], 0x3f5fffffu);
       EXPECT_EQ(values[62], 0xbe000001u);
@@ -797,16 +800,16 @@ TEST(RdnaFraction, Gfx10SdwaUsesSelectedHalfAndRejectsMixedRoutesBeforeStores) {
          {uint64_t{RJ_INTERNAL_ARITH_ALU_HIGH_A}, uint64_t{RJ_INTERNAL_ARITH_ALU_HIGH_D},
           uint64_t{RJ_INTERNAL_ARITH_DPP8}}) {
       EXPECT_EQ(rj_internal_arith_v_fract_f16_w32_gfx10(
-                    flags, 1U << 31, RJ_INTERNAL_ARITH_ALU_SDWA | illegal, &d, &a, &status),
+                    flags, 1U << 31, RJ_INTERNAL_ARITH_ALU_SDWA | illegal, d, a, &status),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(values[31], 0x7e147c01u);
       EXPECT_EQ(status, 0x40u);
     }
     EXPECT_EQ(rj_internal_arith_v_fract_f16_w32_gfx11(flags, 1U << 31, RJ_INTERNAL_ARITH_ALU_SDWA,
-                                                      &d, &a, &status),
+                                                      d, a, &status),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     ASSERT_EQ(rj_internal_arith_v_fract_f16_w32_gfx10(flags, 1U << 31, RJ_INTERNAL_ARITH_ALU_SDWA,
-                                                      &d, &a, &status),
+                                                      d, a, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(values[31], 0x7e147e01u);
     EXPECT_EQ(status, 0x41u);

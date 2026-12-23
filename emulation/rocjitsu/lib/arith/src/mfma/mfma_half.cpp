@@ -307,52 +307,47 @@ int rj_internal_arith_v_mfma_f32_16x16x16_bf16_w64_gfx950(
 
 // Evaluate 2 32x32x2 BF16 matrix block(s) with the inherited gfx908 policy.
 int rj_internal_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c) {
-  return mfma<32, 2, 2, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<32, 2, 2, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 4 16x16x2 BF16 matrix block(s) with the inherited gfx908 policy.
 int rj_internal_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c) {
-  return mfma<16, 2, 4, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<16, 2, 4, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 16 4x4x2 BF16 matrix block(s) with the inherited gfx908 policy.
 int rj_internal_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
-  return mfma<4, 2, 16, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<4, 2, 16, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 1 32x32x4 BF16 matrix block(s) with the inherited gfx908 policy.
 int rj_internal_arith_v_mfma_f32_32x32x4_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c) {
-  return mfma<32, 4, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<32, 4, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 1 16x16x8 BF16 matrix block(s) with the inherited gfx908 policy.
 int rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c) {
-  return mfma<16, 8, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<16, 8, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx908>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 2 32x32x4 F16 matrix block(s) with the inherited gfx90a policy.
@@ -407,52 +402,47 @@ int rj_internal_arith_v_mfma_f32_16x16x16_f16_w64_gfx90a(uint64_t flags, uint64_
 
 // Evaluate 2 32x32x2 BF16 matrix block(s) with the inherited gfx90a policy.
 int rj_internal_arith_v_mfma_f32_32x32x2_2b_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c) {
-  return mfma<32, 2, 2, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<32, 2, 2, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 4 16x16x2 BF16 matrix block(s) with the inherited gfx90a policy.
 int rj_internal_arith_v_mfma_f32_16x16x2_4b_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                            uint32_t *const *d,
-                                                            const uint32_t *const *a,
-                                                            const uint32_t *const *b,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
                                                             const uint32_t *const *c) {
-  return mfma<16, 2, 4, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<16, 2, 4, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 16 4x4x2 BF16 matrix block(s) with the inherited gfx90a policy.
 int rj_internal_arith_v_mfma_f32_4x4x2_16b_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                           uint32_t *const *d,
-                                                           const uint32_t *const *a,
-                                                           const uint32_t *const *b,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b,
                                                            const uint32_t *const *c) {
-  return mfma<4, 2, 16, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<4, 2, 16, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 1 32x32x4 BF16 matrix block(s) with the inherited gfx90a policy.
 int rj_internal_arith_v_mfma_f32_32x32x4_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c) {
-  return mfma<32, 4, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<32, 4, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 1 16x16x8 BF16 matrix block(s) with the inherited gfx90a policy.
 int rj_internal_arith_v_mfma_f32_16x16x8_bf16_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c) {
-  return mfma<16, 8, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, a,
-                                                                            b, c);
+  return mfma<16, 8, 1, true, false, rocjitsu::arith::MfmaF32Model::Gfx90a>(flags, controls, d, &a,
+                                                                            &b, c);
 }
 
 // Evaluate 2 32x32x4 BF16 matrix block(s) with the inherited gfx90a policy.

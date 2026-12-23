@@ -81,7 +81,7 @@
 #include "amd_trap_handler_v2.h"
 #include "amd_blit_shaders_v2.h"
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 // libdrm headers
 #include <xf86drm.h>
 #include <amdgpu.h>
@@ -288,7 +288,7 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
                              : HSA_AMD_COHERENCY_TYPE_NONCOHERENT);
 
   max_queues_ = core::Runtime::runtime_singleton_->flag().max_queues();
-#if !defined(HSA_LARGE_MODEL) || !defined(__linux__)
+#if !defined(HSA_LARGE_MODEL) || !(defined(__linux__) || defined(__FreeBSD__))
   if (max_queues_ == 0) {
     max_queues_ = 10;
   }
@@ -743,7 +743,7 @@ void GpuAgent::InitScratchPool() {
   queue_scratch_len_ = AlignUp(32 * 64 * num_cu * scratch_per_thread_, 65536);
   size_t max_scratch_len = queue_scratch_len_ * max_queues_;
 
-#if defined(HSA_LARGE_MODEL) && defined(__linux__)
+#if defined(HSA_LARGE_MODEL) && (defined(__linux__) || defined(__FreeBSD__))
   // For 64-bit linux use max queues unless otherwise specified
   if ((max_scratch_len == 0) || (max_scratch_len > MaxScratchDevice())) {
     max_scratch_len = MaxScratchDevice();  // 4GB per XCC aperture max
@@ -1858,8 +1858,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   BlitSdmaBase* const coordinator = coord.blit;
   const uint32_t coord_idx = coord.idx;
 
-  if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP &&
-      !coordinator->SwapSupported() && !coordinator->IsGfx125Plus())
+  if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP && !coordinator->SwapSupported())
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
   // Swap ops alignment validation
@@ -2023,11 +2022,53 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     prologue_signal.release();
   });
 
+  // Drives a fused prologue to 0 once the caller's dependencies reach 0. On
+  // profiled gfx125+ it is the only gate in front of the bodies, so it must
+  // be neither released early nor left at 1.
+  auto release_prologue_after_deps = [&]() noexcept {
+    if (!fused || !prologue_signal) return;
+    struct DepRelease {
+      std::atomic<size_t> remaining;
+      core::Signal* prologue;
+    };
+    try {
+      std::vector<core::Signal*> pending_deps;
+      for (core::Signal* s : dep_signals)
+        if (s->LoadRelaxed() != 0) pending_deps.push_back(s);
+      if (pending_deps.empty()) {
+        prologue_signal->StoreRelease(0);
+        return;
+      }
+      auto* rel = new DepRelease{{pending_deps.size()}, prologue_signal.get()};
+      for (core::Signal* s : pending_deps) {
+        core::Runtime::runtime_singleton_->SetAsyncSignalHandler(
+            core::Signal::Convert(s), HSA_SIGNAL_CONDITION_EQ, 0,
+            [](hsa_signal_value_t, void* arg) -> bool {
+              auto* r = reinterpret_cast<DepRelease*>(arg);
+              if (r->remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+                r->prologue->StoreRelease(0);
+                delete r;
+              }
+              return false;
+            },
+            reinterpret_cast<void*>(rel));
+      }
+    } catch (...) {
+      // No memory for the deferred release: wait for the deps on this thread.
+      for (core::Signal* s : dep_signals)
+        s->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, -1, HSA_WAIT_STATE_BLOCKED);
+      prologue_signal->StoreRelease(0);
+    }
+  };
+
   // A later submission failure must not stall engines that already queued
-  // bodies waiting on the prologue signal; release it so they drain instead.
+  // bodies waiting on the prologue signal. The lost prologue also polled the
+  // caller's dependencies, so releasing it immediately would let queued
+  // bodies run before those deps are satisfied; release_prologue_after_deps
+  // defers that release until the deps actually reach 0.
   auto fail = [&](hsa_status_t err) {
     if (!packets_live) return err;
-    if (fused && prologue_signal) prologue_signal->StoreRelease(0);
+    release_prologue_after_deps();
     LogPrint(HSA_AMD_LOG_FLAG_SDMA,
              "SDMA FanOut: error %d after the first submission, leaking %zu signal(s)",
              static_cast<int>(err), rendezvous_signal_ptrs.size() + (prologue_signal ? 1 : 0));
@@ -3075,6 +3116,40 @@ void GpuAgent::GetInfoMemoryProperties(uint8_t value[8]) const {
       setFlag(HSA_AMD_MEMORY_PROPERTY_AGENT_IS_APU);
 }
 
+void GpuAgent::GetInfoMemoryCopyProperties(uint8_t value[8]) const {
+  auto setFlag = [&](uint32_t bit) {
+    assert(bit < 8 * 8 && "Flag value exceeds input parameter size");
+
+    uint index = bit / 8;
+    uint subBit = bit % 8;
+    ((uint8_t*)value)[index] |= 1 << subBit;
+  };
+
+  // None of these operation types has a shader-blit equivalent, so all need SDMA.
+  if (!PrefersSdmaBlit()) return;
+
+  const int32_t major = supported_isas()[0]->GetMajorVersion();
+  const int32_t minor = supported_isas()[0]->GetMinorVersion();
+
+  // DmaCopyRect rejects ISAs older than gfx9.
+  if (major >= 9) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_RECT);
+
+  // A broadcast is served by the SDMA multicast/broadcast packet or by per-destination
+  // fan-out, so every agent that copies with SDMA accepts it.
+  if (MaxBroadcastDestinations() > 0) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_BROADCAST);
+
+  // gfx125+ fan-out refuses copies without 64-bit platform atomics (DmaCopyFanOutOp).
+  // Read the link to the nearest CPU, as the SDMA blit does, so the query agrees.
+  const bool gfx125plus = BlitSdmaBase::IsaSupportsIndirectCopy(major, minor);
+  const core::Runtime::LinkInfo link = core::Runtime::runtime_singleton_->GetLinkInfo(
+      node_id(), GetNearestCpuAgent()->node_id());
+  const bool fanout_atomics = !gfx125plus || link.info.atomic_support_64bit;
+
+  if (BlitSdmaBase::IsaSupportsSwap(major, minor) && fanout_atomics)
+    setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_SWAP);
+  if (gfx125plus && fanout_atomics) setFlag(HSA_AMD_MEMORY_COPY_PROPERTY_INDIRECT);
+}
+
 void GpuAgent::GetAqlInfoProperties(uint8_t value[8]) const {
   auto setFlag = [&](uint32_t bit) {
     assert(bit < 8 * 8 && "Flag value exceeds input parameter size");
@@ -3439,6 +3514,10 @@ hsa_status_t GpuAgent::GetInfo(hsa_agent_info_t attribute, void* value) const {
     case HSA_AMD_AGENT_INFO_MEMORY_PROPERTIES:
       memset(value, 0, sizeof(uint8_t) * 8);
       GetInfoMemoryProperties((uint8_t*)value);
+      break;
+    case HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES:
+      memset(value, 0, sizeof(uint8_t) * 8);
+      GetInfoMemoryCopyProperties((uint8_t*)value);
       break;
     case HSA_AMD_AGENT_INFO_AQL_EXTENSIONS:
       memset(value, 0, sizeof(uint8_t) * 8);

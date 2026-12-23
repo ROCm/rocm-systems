@@ -4,11 +4,29 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ## HIP 7.19.0 for ROCm 10.4.0
 
+### Breaking changes
+
+* `hipMemsetD2D16`, `hipMemsetD2D32` and their asynchronous variants now interpret width as an element count, including in existing binaries. Divide byte widths by 2 or 4 before upgrading. Passing a byte width can overwrite neighboring data within the pitch or return `hipErrorInvalidValue` if the row exceeds the pitch. Pitch remains in bytes. Multi-row fills require an aligned destination and pitch. Stream capture preserves the typed pattern.
+* HIP record and replay (HRR) archives use format v19 to distinguish typed fill widths. Record older archives again before replay.
+
+### Changed
+
+* `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
+  Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
+  allocations stay on the shader. The default behavior is unchanged.
+* The `ROC_P2P_SDMA_SIZE` environment variable has been removed and a set value is now ignored.
+  The P2P/IPC shader cutoff is 1 MB, raised by a larger `GPU_FORCE_BLIT_COPY_SIZE`. Setting only
+  `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
+  `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
+  stay on the shader by default; larger copies already use SDMA by default.
+
 ### Resolved issues
 
+* Fixed `hipMemset3D` and `hipMemset3DAsync` overwriting intervening rows in cropped full-width subvolumes. Direct, asynchronous and captured fills honor the allocation slice height, and reject invalid slice heights or out-of-allocation strided spans.
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* Fixed `hipFree`, `hipHostFree`, `hipDeviceSynchronize`, `hipStreamSynchronize(0)` (blocking streams) and the other calls that synchronize the streams of a device waiting for the streams one after another, which also made them wait for work that other threads submitted to the later streams during the call. They now take the pending work of all streams first and then wait for it, so while other threads keep their streams busy such a call waits about as long as the busiest stream instead of the sum of the streams' busy times.
 * Fixed `hipStreamWaitEvent` with `hipEventWaitExternal` during stream capture crashing or returning `hipErrorOutOfMemory` when the waiting stream had captured work. The wait is now captured as an event wait node that follows the work captured before it.
 
 ## HIP 7.18.0 for ROCm 10.3.0

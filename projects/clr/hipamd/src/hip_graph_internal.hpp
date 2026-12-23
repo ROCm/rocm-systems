@@ -1474,9 +1474,15 @@ class GraphExecSegmented : public GraphExecBase {
     // Restore flat_packet pointers in patch_list back to flatPacketData when
     // all nodes are re-enabled (disabledNodeCount == 0).
     void restorePatchListPointers(std::vector<amd::Device::HwEventPatch>& patch_list);
+    // Point |patch| at slot |idx| of a flat packet buffer and of its index-aligned metadata
+    // buffer, which ApplyHwEventPatches patches at launch.
+    static void pointPatchAtSlot(amd::Device::HwEventPatch& patch,
+                                 amd::AlignedVector64<uint8_t>& flatData,
+                                 std::vector<uint8_t>& flatMetadata, size_t idx);
     // Append one 64-byte AQL packet to a flat buffer: copies the body, saves the
     // full_header dword, and invalidates the header. Zeroes completion_signal
-    // (ApplyHwEventPatches re-patches it directly via flat_packet pointers at launch).
+    // (ApplyHwEventPatches re-patches it directly via flat_packet pointers at launch, and the
+    // metadata event_id via flat_metadata).
     // Also appends the matching kMetadataPktSize metadata packet to flatMetadata,
     // keeping it index-aligned with flatData. |metadata_raw| may be nullptr, in
     // which case an invalid metadata slot is appended.
@@ -2901,11 +2907,6 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
 
   // Predicts whether this 1D memcpy will bypass the SDMA engine so the
   // caller can skip SDMA-specific cross-engine sync setup.
-  //
-  // The H2D/D2H size threshold deliberately mirrors GPU_FORCE_BLIT_COPY_SIZE
-  // used by KernelBlitManager::{read,write}Buffer. That flag is a process-wide
-  // runtime constant, so sharing it keeps both decisions in sync without
-  // introducing a separate source of truth.
   virtual bool WillBypassSdmaEngine() const override {
     size_t sOffset = 0, dOffset = 0;
     amd::Memory* srcMemory = getMemoryObjectForCurrentDevice(src_, sOffset);
@@ -2930,10 +2931,12 @@ class GraphMemcpyNode1D : public GraphMemcpyNode {
         // shader staging-blit path.
         return true;
       case hipWriteBuffer:
-      case hipReadBuffer:
-        // H2D/D2H fall through to the shader path when the transfer is at
-        // or below sdmaCopyThreshold_ (GPU_FORCE_BLIT_COPY_SIZE * Ki).
-        return count_ <= GPU_FORCE_BLIT_COPY_SIZE * Ki;
+      case hipReadBuffer: {
+        // H2D/D2H take the shader path at or below the device's SDMA copy cutoff, the rule
+        // KernelBlitManager::{read,write}Buffer applies.
+        hip::Device* dev = hip::getCurrentDevice();
+        return dev != nullptr && dev->devices()[0]->settings().useShaderHostCopy(count_);
+      }
       case hipCopyBufferSDMA:
       case hipCopyBufferP2P:
       case hipHostToHost:

@@ -29,30 +29,29 @@ THE SOFTWARE.
 #include <thread>
 #include <unordered_map>
 
-#include "rdc_lib/RdcConfigSettings.h"
+#include "rdc/rdc.h"
 #include "rdc_lib/RdcGroupSettings.h"
 
 namespace amd {
 namespace rdc {
 
-class RdcConfigSettingsImpl : public RdcConfigSettings {
+class RdcConfigSettingsImpl {
  public:
   // Re-applies the settings every monitor_period instead of once a minute.
   RdcConfigSettingsImpl(const RdcGroupSettingsPtr& group_settings,
                         std::chrono::milliseconds monitor_period);
 
   // Set one configure
-  rdc_status_t rdc_config_set(rdc_gpu_group_t group_id, rdc_config_setting_t setting) override;
+  rdc_status_t rdc_config_set(rdc_gpu_group_t group_id, rdc_config_setting_t setting);
 
   // Get the setting
-  rdc_status_t rdc_config_get(rdc_gpu_group_t group_id,
-                              rdc_config_setting_list_t* settings) override;
+  rdc_status_t rdc_config_get(rdc_gpu_group_t group_id, rdc_config_setting_list_t* settings);
 
   // clear the setting
-  rdc_status_t rdc_config_clear(rdc_gpu_group_t group_id) override;
+  rdc_status_t rdc_config_clear(rdc_gpu_group_t group_id);
 
   explicit RdcConfigSettingsImpl(const RdcGroupSettingsPtr& group_settings);
-  ~RdcConfigSettingsImpl() override;
+  ~RdcConfigSettingsImpl();
 
  private:
   RdcGroupSettingsPtr group_settings_;
