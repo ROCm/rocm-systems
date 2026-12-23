@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #pragma once
+#include "rocjitsu/isa/arch/amdgpu/shared/wait_counter.h"
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -19,6 +21,24 @@
 #include <vector>
 
 namespace rocjitsu::plugins::race_detector {
+
+namespace detail {
+inline constexpr size_t kWaitCounterTypes =
+    static_cast<size_t>(amdgpu::WaitCounterType::BVHCNT) + 1;
+/// For each obligation counter, one bit per wait counter that covers it.
+inline constexpr std::array<uint16_t, kWaitCounterTypes> kCoveringWaits = [] {
+  std::array<uint16_t, kWaitCounterTypes> table{};
+  for (size_t obligation = 0; obligation < kWaitCounterTypes; ++obligation) {
+    for (size_t wait = 0; wait < kWaitCounterTypes; ++wait) {
+      if (amdgpu::wait_counter_covers(static_cast<amdgpu::WaitCounterType>(wait),
+                                      static_cast<amdgpu::WaitCounterType>(obligation))) {
+        table[obligation] |= static_cast<uint16_t>(1u << wait);
+      }
+    }
+  }
+  return table;
+}();
+} // namespace detail
 
 /// Append-only event store with amortized prefix trimming.
 ///
@@ -178,6 +198,23 @@ public:
       }
     }
     return false;
+  }
+  /// Bit for `waitType` in a pendingWaitMask() result.
+  static constexpr uint16_t waitMaskBit(amdgpu::WaitCounterType waitType) {
+    return static_cast<uint16_t>(1u << static_cast<unsigned>(waitType));
+  }
+  /// The wait counters, as waitMaskBit() bits, for which
+  /// hasPendingWaitCounter() is true.
+  uint16_t pendingWaitMask(EventId id) const {
+    const auto &event = get(id);
+    uint16_t mask = 0;
+    for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
+      if ((event.satisfiedCounterMask & (uint8_t{1} << i)) == 0) {
+        mask |= detail::kCoveringWaits[static_cast<size_t>(
+            event.counterObligations[i].wait_counter_type())];
+      }
+    }
+    return mask;
   }
   std::optional<MemoryOrderClass> pendingCompletionClass(EventId id,
                                                          amdgpu::WaitCounterType waitType) const {
