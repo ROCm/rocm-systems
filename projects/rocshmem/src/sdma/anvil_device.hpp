@@ -253,8 +253,8 @@ struct SdmaQueueDeviceHandle {
     base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
 
     // Unrolled even where the build disables unrolling (below -O2 clang marks loops
-    // llvm.loop.unroll.disable). Rolled, the packet lives in scratch, and on gfx9 each reload's wait
-    // also drains the previous ring store, so every dword costs a memory round trip.
+    // llvm.loop.unroll.disable). Rolled, the packet lives in scratch, and on gfx9 each reload's
+    // wait also drains the previous ring store, so every dword costs a memory round trip.
 #pragma unroll
     for (uint32_t i = 0; i < numDwords; i++) {
       __scoped_atomic_store_n(ring + base_index_in_dwords + i, packetPtr[i], __ATOMIC_RELAXED,
