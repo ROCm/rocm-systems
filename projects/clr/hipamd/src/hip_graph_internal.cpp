@@ -2038,10 +2038,12 @@ bool GraphExecBase::TopologicalOrder() {
       // changes to the graph. Stale entries (e.g., after trimming) are safely skipped by
       // the IsBusyMemory guard in FreeNodeAllocations.
       //
-      // Alloc+free pairs are excluded intentionally: the matching free node unmaps the VA
-      // on the same stream, so stream serialization guarantees the unmap completes before
-      // the next launch re-maps that VA. AutoFreeOnLaunch must not touch these; doing so
-      // would cause a double-free or free memory now owned by another exec.
+      // Alloc+free pairs are excluded intentionally to preserve the remap-skip
+      // optimization: VirtualMemFreeNode::submit() keeps the MemObjMap entry alive so
+      // the next launch's VirtualMemAllocNode::submit() can reuse the same VA→physical
+      // mapping without remapping. AutoFreeOnLaunch must not call ReleaseCachedMapping
+      // on these nodes; doing so would destroy the cached mapping and force a full remap
+      // on every relaunch.
       if (graph == nullptr || graph->IsUnmatchedAlloc(allocNode->GetDptr())) {
         memAllocNodes_.push_back(allocNode);
       }
