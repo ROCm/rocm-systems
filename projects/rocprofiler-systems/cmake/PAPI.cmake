@@ -54,8 +54,11 @@ if(NOT EXISTS "${ROCPROFSYS_PAPI_INSTALL_DIR}")
     )
 endif()
 
-# Set ROCPROFSYS_PAPI_CONFIGURE_JOBS for commands that need to be run nonparallel
-set(ROCPROFSYS_PAPI_CONFIGURE_JOBS 1)
+include(ProcessorCount)
+ProcessorCount(_papi_jobs)
+if(_papi_jobs EQUAL 0)
+    set(_papi_jobs 1)
+endif()
 
 rocprofiler_systems_add_option(ROCPROFSYS_PAPI_AUTO_COMPONENTS
                                "Automatically enable components" OFF
@@ -232,6 +235,8 @@ set(PAPI_C_COMPILER ${_PAPI_C_COMPILER} CACHE FILEPATH "C compiler used to compi
 # under __GLIBC_USE (ISOC23), and GCC >= 15 enables those by defaulting to -std=gnu23,
 # so this fails under libpfm4's own -Werror. Pin the dialect. See ROCm/TheRock#3515.
 
+rocprofiler_systems_launcher_command(_papi_cc_command C "${PAPI_C_COMPILER}")
+
 include(ExternalProject)
 ExternalProject_Add(
     rocprofiler-systems-papi-build
@@ -239,7 +244,7 @@ ExternalProject_Add(
     SOURCE_DIR ${ROCPROFSYS_PAPI_SOURCE_DIR}/src
     BUILD_IN_SOURCE 1
     PATCH_COMMAND
-        ${CMAKE_COMMAND} -E env CC=${PAPI_C_COMPILER}
+        ${CMAKE_COMMAND} -E env CC=${_papi_cc_command}
         CFLAGS=-fPIC\ -O3\ -std=gnu17\ -Wno-stringop-truncation\ -Wno-use-after-free
         LIBS=-lrt LDFLAGS=-lrt ${ROCPROFSYS_PAPI_EXTRA_ENV} <SOURCE_DIR>/configure --quiet
         --prefix=${ROCPROFSYS_PAPI_INSTALL_DIR} --with-static-lib=yes --with-shared-lib=no
@@ -247,12 +252,15 @@ ExternalProject_Add(
         --with-components=${_ROCPROFSYS_PAPI_COMPONENTS}
         --libdir=${ROCPROFSYS_PAPI_INSTALL_DIR}/lib
     CONFIGURE_COMMAND
-        ${CMAKE_COMMAND} -E env CC=${PAPI_C_COMPILER}
+        ${CMAKE_COMMAND} -E env CC=${_papi_cc_command}
         CFLAGS=-fPIC\ -O3\ -std=gnu17\ -Wno-stringop-truncation\ -Wno-use-after-free
-        ${ROCPROFSYS_PAPI_EXTRA_ENV} ${MAKE_EXECUTABLE} static install -s -j
-        ${ROCPROFSYS_PAPI_CONFIGURE_JOBS}
+        ${ROCPROFSYS_PAPI_EXTRA_ENV} ${MAKE_EXECUTABLE} static -s -j ${_papi_jobs}
+    COMMAND
+        ${CMAKE_COMMAND} -E env CC=${_papi_cc_command}
+        CFLAGS=-fPIC\ -O3\ -std=gnu17\ -Wno-stringop-truncation\ -Wno-use-after-free
+        ${ROCPROFSYS_PAPI_EXTRA_ENV} ${MAKE_EXECUTABLE} install -s
     BUILD_COMMAND
-        ${CMAKE_COMMAND} -E env CC=${PAPI_C_COMPILER}
+        ${CMAKE_COMMAND} -E env CC=${_papi_cc_command}
         CFLAGS=-fPIC\ -O3\ -std=gnu17\ -Wno-stringop-truncation\ -Wno-use-after-free
         ${ROCPROFSYS_PAPI_EXTRA_ENV} ${MAKE_EXECUTABLE} utils install-utils -s
     INSTALL_COMMAND ""

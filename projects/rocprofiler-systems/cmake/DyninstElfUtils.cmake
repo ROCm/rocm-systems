@@ -113,6 +113,14 @@ if(ROCPROFSYS_BUILD_ELFUTILS)
         "Building elfutils(${ELFUTILS_DOWNLOAD_VERSION}) from source"
     )
 
+    rocprofiler_systems_launcher_command(_eu_cc_command C "${_eu_cc}")
+    rocprofiler_systems_launcher_command(_eu_cxx_command CXX "${_eu_cxx}")
+    include(ProcessorCount)
+    ProcessorCount(_eu_jobs)
+    if(_eu_jobs EQUAL 0)
+        set(_eu_jobs 1)
+    endif()
+
     set(_eu_root ${TPL_STAGING_PREFIX}/elfutils)
     set(_eu_libdw "${_eu_root}/lib/libdw${CMAKE_SHARED_LIBRARY_SUFFIX}")
     set(_eu_libelf "${_eu_root}/lib/libelf${CMAKE_SHARED_LIBRARY_SUFFIX}")
@@ -151,14 +159,14 @@ if(ROCPROFSYS_BUILD_ELFUTILS)
         BUILD_IN_SOURCE 1
         ${_eu_patch_args}
         CONFIGURE_COMMAND
-            ${CMAKE_COMMAND} -E env CC=${_eu_cc}
-            CFLAGS=-fPIC\ -O3\ -Wno-error=maybe-uninitialized CXX=${_eu_cxx}
+            ${CMAKE_COMMAND} -E env CC=${_eu_cc_command}
+            CFLAGS=-fPIC\ -O3\ -Wno-error=maybe-uninitialized CXX=${_eu_cxx_command}
             CXXFLAGS=-fPIC\ -O3\ -Wno-error=maybe-uninitialized
             [=[LDFLAGS=-Wl,-rpath='$$ORIGIN' -pthread]=] <SOURCE_DIR>/configure
             --enable-install-elfh --prefix=${_eu_root} --disable-libdebuginfod
             --disable-debuginfod --enable-thread-safety --disable-nls
             ${ElfUtils_CONFIG_OPTIONS} --libdir=${_eu_root}/lib
-        BUILD_COMMAND make install
+        BUILD_COMMAND make -j${_eu_jobs} install
         BUILD_BYPRODUCTS ${_eu_libdw} ${_eu_libelf}
         INSTALL_COMMAND ""
     )
