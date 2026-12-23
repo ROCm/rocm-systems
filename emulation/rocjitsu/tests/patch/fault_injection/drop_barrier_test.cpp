@@ -199,8 +199,10 @@ TEST(FaultDropBarrier, GroupPreservesInterveningBarrierAndReportsCompanionScope)
       cdna5::build_vds(cdna5::kDsStoreB32Vds, {.addr = 2, .data0 = 3});
   std::vector<uint32_t> words(34, kMov);
   words.front() = kSignal;
+  words.insert(words.end(), {kWait, store[0], store[1], kSignal, kWait});
+  // Each signal/wait pair must stay in one block, but the group can span blocks.
   words.insert(words.end(),
-               {kWait, store[0], store[1], kSignal, kWait, 0xbe804ec3u, 0xbf94fffdu, kEnd});
+               {checked_encoding(build_s_branch(0, kArch)), 0xbe804ec3u, 0xbf94fffdu, kEnd});
   const FaultMutationContext context(make_gfx1250_barrier_elf(words));
   FaultMutationError error;
   const FailureOr<FaultBarrierInventory> inventory =
@@ -210,6 +212,8 @@ TEST(FaultDropBarrier, GroupPreservesInterveningBarrierAndReportsCompanionScope)
       select_drop_barrier_group(select_barrier_for_test(inventory.value()),
                                 select_barrier_for_test(inventory.value(), 2), error);
   ASSERT_TRUE(group.succeeded()) << error.message;
+  ASSERT_TRUE(group.value().companion().has_value());
+  EXPECT_NE(group.value().barrier().block_offset, group.value().companion()->block_offset);
   const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, group.value(), error);
   ASSERT_TRUE(result.succeeded()) << error.message;
   EXPECT_TRUE(std::ranges::any_of(result.value().assumptions, [](const std::string &message) {
