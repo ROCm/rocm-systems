@@ -729,9 +729,9 @@ class Graph {
   }
 
   //! Returns true when this alloc VA has no matching explicit free node in the graph.
-  //! GraphExecBase::TopologicalOrder includes only these in memAllocNodes_ so that
-  //! AutoFreeOnLaunch does not touch alloc+free pairs (the free node handles cleanup;
-  //! including them causes a double-free or a free of memory now owned by another exec).
+  //! GraphExecBase::TopologicalOrder includes only these in memAllocNodes_; alloc+free
+  //! pairs are excluded so AutoFreeOnLaunch does not destroy the MemObjMap entry that
+  //! VirtualMemFreeNode::submit() keeps alive for the remap-skip optimization.
   bool IsUnmatchedAlloc(void* dptr) const {
     amd::ScopedLock lock(graphSetLock_);
     return memAllocNodePtrs_.count(dptr) > 0;
