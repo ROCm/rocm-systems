@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -115,11 +116,18 @@ read_hip_api_calls(const read_request&                      request,
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE;
     }
 
+    // Calls of other providers (rocm_hsa) are not converted yet: counted, and reported once.
+    auto other_calls = std::map<std::string, uint64_t>{};
+
     auto t_metadata  = clock_type::now();
     auto build_time  = clock_type::duration{};
     auto caller_time = clock_type::duration{};
     auto on_call     = [&](const api_call& call) {
-        if(call.provider != hip_provider) return;
+        if(call.provider != hip_provider)
+        {
+            ++other_calls[call.provider];
+            return;
+        }
         auto t_call = clock_type::now();
         auto enter  = schema.events.find(call.name + "_enter");
         auto exit   = schema.events.find(call.name + "_exit");
@@ -170,6 +178,9 @@ read_hip_api_calls(const read_request&                      request,
         return ROCPROFILER_COLLECTOR_STATUS_ERROR_TRACE;
     }
     auto t_end = clock_type::now();
+    for(const auto& [provider, count] : other_calls)
+        ROCP_WARNING << "[rocprofiler-sdk-collector] " << count << " calls of provider " << provider
+                     << " were recorded but not converted: only HIP API records are produced";
     ROCP_INFO << "[rocprofiler-sdk-collector] read " << joined.read.events << " events in "
               << elapsed_ms(t_begin, t_end) << " ms: schema " << elapsed_ms(t_begin, t_schema)
               << " ms, trace metadata " << elapsed_ms(t_schema, t_metadata)
