@@ -3454,9 +3454,6 @@ hipError_t hipDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPrio
  *
  * Destroys the specified stream.
  *
- * A stream that belongs to a recapture cannot be destroyed from that recapture's callback; the
- * call returns #hipErrorIllegalState.
- *
  * If commands are still executing on the specified stream, some may complete execution before the
  * queue is deleted.
  *
@@ -9293,6 +9290,7 @@ typedef enum hipGraphRecaptureStatus {
   hipGraphRecaptureError = 2,  ///< The node cannot be recaptured; recapture ends.
 } hipGraphRecaptureStatus;
 
+/// Recapture callbacks must not call HIP APIs.
 typedef hipError_t (*hipGraphRecaptureCallback_t)(
     void* data, hipGraphNode_t node, const hipGraphNodeParams* originalParams,
     const hipGraphNodeParams* recaptureParams, hipGraphRecaptureStatus status);
@@ -9356,11 +9354,8 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
  * and ::hipGraphDestroy return #hipErrorIllegalState and leave the node or graph in place.
  *
  * The callback runs on the thread of the captured operation, before that operation returns. The
- * parameter pointers it receives are valid only during the call. HIP calls on the recapturing
- * stream from the callback are not supported. ::hipStreamEndCapture and ::hipStreamDestroy called
- * from the callback return #hipErrorIllegalState and the recapture continues. A graph edit that
- * fails in the callback leaves its error as the thread's last error; the captured operation that
- * ran the callback still succeeds.
+ * parameter pointers it receives are valid only during the call. The callback must not call
+ * any HIP API or wait for work that requires a HIP API call to complete.
  *
  * @param [in] stream - Stream to initiate recapture.
  * @param [in] mode - Controls the interaction of this capture sequence with other API calls that

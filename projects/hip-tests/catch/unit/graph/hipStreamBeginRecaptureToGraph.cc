@@ -77,18 +77,6 @@ hipError_t LaunchWrite(hipStream_t stream, int* output, int value, dim3 grid = d
                         stream);
 }
 
-// Like LaunchWrite, but also returns the last error the thread holds after the launch. A call made
-// from the recapture callback during the launch leaves its error there.
-hipError_t LaunchWriteWithLastError(hipStream_t stream, int* output, int value,
-                                    hipError_t* lastError) {
-  (void)hipGetLastError();
-  void* args[] = {&output, &value};
-  const hipError_t result = hipLaunchKernel(reinterpret_cast<const void*>(WriteValue), dim3(1),
-                                            dim3(1), args, 0, stream);
-  *lastError = hipGetLastError();
-  return result;
-}
-
 hipError_t LaunchAdd(hipStream_t stream, int* output, int value) {
   void* args[] = {&output, &value};
   return LaunchAndClear(reinterpret_cast<const void*>(AddValue), dim3(1), dim3(1), args, 0, stream);
@@ -229,12 +217,6 @@ struct RecaptureLog {
   std::vector<hipGraphRecaptureStatus> statuses;
   std::vector<int> originalValues;
   std::vector<int> recaptureValues;
-  hipError_t editResult = hipSuccess;
-  hipGraph_t graph = nullptr;
-  hipGraphNode_t node = nullptr;
-  int* paramOutput = nullptr;
-  hipStream_t stream = nullptr;
-  hipGraph_t endedGraph = nullptr;
 };
 
 int KernelValue(const hipGraphNodeParams* params) {
@@ -287,99 +269,6 @@ hipError_t RejectSecondRecapture(void* data, hipGraphNode_t node, const hipGraph
   return log->calls == 2 ? hipErrorInvalidValue : hipSuccess;
 }
 
-hipError_t AddEmptyDuringRecapture(void* data, hipGraphNode_t node,
-                                   const hipGraphNodeParams* original,
-                                   const hipGraphNodeParams* recaptured,
-                                   hipGraphRecaptureStatus status) {
-  auto* log = static_cast<RecaptureLog*>(data);
-  NoteRecapture(log, node, original, recaptured, status);
-  if (log->calls == 1) {
-    hipGraphNode_t empty = nullptr;
-    log->editResult = hipGraphAddEmptyNode(&empty, log->graph, nullptr, 0);
-  }
-  return hipSuccess;
-}
-
-hipError_t DestroyNodeDuringRecapture(void* data, hipGraphNode_t node,
-                                      const hipGraphNodeParams* original,
-                                      const hipGraphNodeParams* recaptured,
-                                      hipGraphRecaptureStatus status) {
-  auto* log = static_cast<RecaptureLog*>(data);
-  NoteRecapture(log, node, original, recaptured, status);
-  if (log->calls == 1) {
-    log->editResult = hipGraphDestroyNode(log->node);
-  }
-  return hipSuccess;
-}
-
-hipError_t EndDuringRecapture(void* data, hipGraphNode_t node, const hipGraphNodeParams* original,
-                              const hipGraphNodeParams* recaptured,
-                              hipGraphRecaptureStatus status) {
-  auto* log = static_cast<RecaptureLog*>(data);
-  NoteRecapture(log, node, original, recaptured, status);
-  if (log->calls == 1) {
-    log->editResult = hipStreamEndCapture(log->stream, &log->endedGraph);
-  }
-  return hipSuccess;
-}
-
-hipError_t SyncThenEndDuringRecapture(void* data, hipGraphNode_t node,
-                                      const hipGraphNodeParams* original,
-                                      const hipGraphNodeParams* recaptured,
-                                      hipGraphRecaptureStatus status) {
-  auto* log = static_cast<RecaptureLog*>(data);
-  NoteRecapture(log, node, original, recaptured, status);
-  if (log->calls == 1) {
-    (void)hipStreamSynchronize(log->stream);
-    log->editResult = hipStreamEndCapture(log->stream, &log->endedGraph);
-  }
-  return hipSuccess;
-}
-
-hipError_t DestroyStreamDuringRecapture(void* data, hipGraphNode_t node,
-                                        const hipGraphNodeParams* original,
-                                        const hipGraphNodeParams* recaptured,
-                                        hipGraphRecaptureStatus status) {
-  auto* log = static_cast<RecaptureLog*>(data);
-  NoteRecapture(log, node, original, recaptured, status);
-  if (log->calls == 1) {
-    log->editResult = hipStreamDestroy(log->stream);
-  }
-  return hipSuccess;
-}
-
-hipError_t DestroyGraphDuringRecapture(void* data, hipGraphNode_t node,
-                                       const hipGraphNodeParams* original,
-                                       const hipGraphNodeParams* recaptured,
-                                       hipGraphRecaptureStatus status) {
-  auto* log = static_cast<RecaptureLog*>(data);
-  NoteRecapture(log, node, original, recaptured, status);
-  if (log->calls == 1) {
-    log->editResult = hipGraphDestroy(log->graph);
-  }
-  return hipSuccess;
-}
-
-hipError_t SetParamsDuringRecapture(void* data, hipGraphNode_t node,
-                                    const hipGraphNodeParams* original,
-                                    const hipGraphNodeParams* recaptured,
-                                    hipGraphRecaptureStatus status) {
-  auto* log = static_cast<RecaptureLog*>(data);
-  NoteRecapture(log, node, original, recaptured, status);
-  if (log->calls == 1) {
-    int value = 9;
-    int* target = log->paramOutput;
-    void* args[] = {&target, &value};
-    hipKernelNodeParams params{};
-    params.func = reinterpret_cast<void*>(WriteValue);
-    params.gridDim = dim3(1);
-    params.blockDim = dim3(1);
-    params.kernelParams = args;
-    log->editResult = hipGraphKernelNodeSetParams(log->node, &params);
-  }
-  return hipSuccess;
-}
-
 // The original graph has one node. Recapture already ended successfully. Status 0 must be
 // applicable with hipGraphExecUpdate. Status 1 is applied to the graph, but an exec instantiated
 // before the recapture rejects it with ParametersChanged.
@@ -416,12 +305,6 @@ void RequireRecaptureStatus(hipStream_t stream, int* output, hipGraph_t graph, h
  *    keeps its old parameters and end succeeds; rejecting the first of two nodes terminates
  *    the recapture so both calls fail and end fails with a null graph; rejecting the last of
  *    two keeps the first update and end succeeds.
- *  - End capture, sync then end, and destroying the recapturing stream or the recaptured graph
- *    from the callback return hipErrorIllegalState; the recapture continues.
- *  - Graph edits from the callback, matching CUDA 13.3: a direct add returns 918 and a destroy
- *    returns hipErrorIllegalState; the capturing call succeeds, its update is applied, the edit's
- *    error stays as the thread's last error and the recapture continues. A parameter edit
- *    succeeds and the next node is compared against it.
  * Test source
  * ------------------------
  *  - unit/graph/hipStreamBeginRecaptureToGraph.cc
@@ -535,165 +418,6 @@ HIP_TEST_CASE(Unit_hipStreamBeginRecaptureToGraph_Callback) {
     REQUIRE(returned == graph);
     REQUIRE(log.calls == 2);
     RequireGraphLaunch(graph, s, out, {11, 2});
-    HIP_CHECK(hipGraphDestroy(graph));
-  }
-
-  SECTION("Node added from the callback is rejected and the recapture continues") {
-    hipGraph_t graph = nullptr;
-    HIP_CHECK(hipStreamBeginCapture(s, kMode));
-    HIP_CHECK(EnqueueChain(s, out, 1, 2));
-    HIP_CHECK(hipStreamEndCapture(s, &graph));
-
-    RecaptureLog log;
-    log.graph = graph;
-    hipGraphRecaptureCallbackData callback{AddEmptyDuringRecapture, &log};
-    HIP_CHECK(hipStreamBeginRecaptureToGraph(s, kMode, graph, &callback));
-    hipError_t lastError = hipSuccess;
-    HIP_CHECK(LaunchWriteWithLastError(s, out, 3, &lastError));
-    REQUIRE(lastError == hipErrorGraphRecaptureFailure);
-    HIP_CHECK(LaunchWrite(s, out + 1, 2));
-    hipGraph_t returned = nullptr;
-    HIP_CHECK(EndRecapture(s, &returned));
-    REQUIRE(returned == graph);
-    REQUIRE(log.editResult == hipErrorGraphRecaptureFailure);
-    REQUIRE(log.calls == 1);
-    REQUIRE(GetNodes(graph).size() == 2);
-    RequireGraphLaunch(graph, s, out, {3, 2});
-    HIP_CHECK(hipGraphDestroy(graph));
-  }
-
-  SECTION("Node destroyed from the callback is rejected and the recapture continues") {
-    hipGraph_t graph = nullptr;
-    HIP_CHECK(hipStreamBeginCapture(s, kMode));
-    HIP_CHECK(EnqueueChain(s, out, 1, 2));
-    HIP_CHECK(hipStreamEndCapture(s, &graph));
-    const std::vector<hipGraphNode_t> nodes = GetNodes(graph);
-    REQUIRE(nodes.size() == 2);
-
-    RecaptureLog log;
-    log.node = nodes[1];
-    hipGraphRecaptureCallbackData callback{DestroyNodeDuringRecapture, &log};
-    HIP_CHECK(hipStreamBeginRecaptureToGraph(s, kMode, graph, &callback));
-    hipError_t lastError = hipSuccess;
-    HIP_CHECK(LaunchWriteWithLastError(s, out, 3, &lastError));
-    REQUIRE(lastError == hipErrorIllegalState);
-    HIP_CHECK(LaunchWrite(s, out + 1, 2));
-    hipGraph_t returned = nullptr;
-    HIP_CHECK(EndRecapture(s, &returned));
-    REQUIRE(returned == graph);
-    REQUIRE(log.editResult == hipErrorIllegalState);
-    REQUIRE(log.calls == 1);
-    REQUIRE(GetNodes(graph) == nodes);
-    RequireGraphLaunch(graph, s, out, {3, 2});
-    HIP_CHECK(hipGraphDestroy(graph));
-  }
-
-  SECTION("Parameter edit from the callback is what the next node is compared with") {
-    hipGraph_t graph = nullptr;
-    HIP_CHECK(hipStreamBeginCapture(s, kMode));
-    HIP_CHECK(EnqueueChain(s, out, 1, 2));
-    HIP_CHECK(hipStreamEndCapture(s, &graph));
-    const std::vector<hipGraphNode_t> nodes = GetNodes(graph);
-    REQUIRE(nodes.size() == 2);
-
-    RecaptureLog log;
-    log.node = nodes[1];
-    log.paramOutput = out + 1;
-    hipGraphRecaptureCallbackData callback{SetParamsDuringRecapture, &log};
-    HIP_CHECK(hipStreamBeginRecaptureToGraph(s, kMode, graph, &callback));
-    HIP_CHECK(LaunchWrite(s, out, 3));
-    HIP_CHECK(LaunchWrite(s, out + 1, 2));
-    hipGraph_t returned = nullptr;
-    HIP_CHECK(EndRecapture(s, &returned));
-    REQUIRE(returned == graph);
-    HIP_CHECK(log.editResult);
-    REQUIRE(log.calls == 2);
-    REQUIRE(log.originalValues == std::vector<int>{1, 9});
-    REQUIRE(log.recaptureValues == std::vector<int>{3, 2});
-    RequireGraphLaunch(graph, s, out, {3, 2});
-    HIP_CHECK(hipGraphDestroy(graph));
-  }
-
-  SECTION("End capture from the callback is rejected and the recapture continues") {
-    hipGraph_t graph = nullptr;
-    HIP_CHECK(hipStreamBeginCapture(s, kMode));
-    HIP_CHECK(EnqueueChain(s, out, 1, 2));
-    HIP_CHECK(hipStreamEndCapture(s, &graph));
-
-    RecaptureLog log;
-    log.stream = s;
-    hipGraphRecaptureCallbackData callback{EndDuringRecapture, &log};
-    HIP_CHECK(hipStreamBeginRecaptureToGraph(s, kMode, graph, &callback));
-    HIP_CHECK(LaunchWrite(s, out, 3));
-    REQUIRE(log.editResult == hipErrorIllegalState);
-    REQUIRE(log.endedGraph == nullptr);
-    HIP_CHECK(LaunchWrite(s, out + 1, 2));
-    hipGraph_t returned = nullptr;
-    HIP_CHECK(EndRecapture(s, &returned));
-    REQUIRE(returned == graph);
-    REQUIRE(log.calls == 1);
-    RequireGraphLaunch(graph, s, out, {3, 2});
-    HIP_CHECK(hipGraphDestroy(graph));
-  }
-
-  SECTION("End capture from the callback after an invalidating call is rejected") {
-    hipGraph_t graph = nullptr;
-    HIP_CHECK(hipStreamBeginCapture(s, kMode));
-    HIP_CHECK(EnqueueChain(s, out, 1, 2));
-    HIP_CHECK(hipStreamEndCapture(s, &graph));
-
-    RecaptureLog log;
-    log.stream = s;
-    hipGraphRecaptureCallbackData callback{SyncThenEndDuringRecapture, &log};
-    HIP_CHECK(hipStreamBeginRecaptureToGraph(s, kMode, graph, &callback));
-    (void)LaunchWrite(s, out, 3);
-    REQUIRE(log.editResult == hipErrorIllegalState);
-    REQUIRE(log.endedGraph == nullptr);
-    hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
-    HIP_CHECK(hipStreamIsCapturing(s, &status));
-    REQUIRE(status == hipStreamCaptureStatusInvalidated);
-    hipGraph_t returned = nullptr;
-    HIP_CHECK_ERROR(EndRecapture(s, &returned), hipErrorStreamCaptureInvalidated);
-    REQUIRE(returned == nullptr);
-  }
-
-  SECTION("Destroying the recaptured graph from the callback is rejected") {
-    hipGraph_t graph = nullptr;
-    HIP_CHECK(hipStreamBeginCapture(s, kMode));
-    HIP_CHECK(EnqueueChain(s, out, 1, 2));
-    HIP_CHECK(hipStreamEndCapture(s, &graph));
-
-    RecaptureLog log;
-    log.graph = graph;
-    hipGraphRecaptureCallbackData callback{DestroyGraphDuringRecapture, &log};
-    HIP_CHECK(hipStreamBeginRecaptureToGraph(s, kMode, graph, &callback));
-    HIP_CHECK(LaunchWrite(s, out, 3));
-    REQUIRE(log.editResult == hipErrorIllegalState);
-    HIP_CHECK(LaunchWrite(s, out + 1, 2));
-    hipGraph_t returned = nullptr;
-    HIP_CHECK(EndRecapture(s, &returned));
-    REQUIRE(returned == graph);
-    RequireGraphLaunch(graph, s, out, {3, 2});
-    HIP_CHECK(hipGraphDestroy(graph));
-  }
-
-  SECTION("Destroying the recapturing stream from the callback is rejected") {
-    hipGraph_t graph = nullptr;
-    HIP_CHECK(hipStreamBeginCapture(s, kMode));
-    HIP_CHECK(EnqueueChain(s, out, 1, 2));
-    HIP_CHECK(hipStreamEndCapture(s, &graph));
-
-    RecaptureLog log;
-    log.stream = s;
-    hipGraphRecaptureCallbackData callback{DestroyStreamDuringRecapture, &log};
-    HIP_CHECK(hipStreamBeginRecaptureToGraph(s, kMode, graph, &callback));
-    HIP_CHECK(LaunchWrite(s, out, 3));
-    REQUIRE(log.editResult == hipErrorIllegalState);
-    HIP_CHECK(LaunchWrite(s, out + 1, 2));
-    hipGraph_t returned = nullptr;
-    HIP_CHECK(EndRecapture(s, &returned));
-    REQUIRE(returned == graph);
-    RequireGraphLaunch(graph, s, out, {3, 2});
     HIP_CHECK(hipGraphDestroy(graph));
   }
 }

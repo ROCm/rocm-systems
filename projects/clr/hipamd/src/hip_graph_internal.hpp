@@ -13,7 +13,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <shared_mutex>
-#include <thread>
 #include <vector>
 
 #include "hip/hip_runtime.h"
@@ -49,10 +48,7 @@ struct GraphRecapture {
   size_t next = 0;                    //!< First unmatched original.
   hipGraphRecaptureCallbackData callback{};
   bool terminated = false;
-  std::thread::id callbackThread;  //!< Thread running the callback, empty otherwise. Capture from
-                                   //!< it fails; other threads wait.
-
-  bool CallbackRunning() const { return callbackThread != std::thread::id(); }
+  bool inCallback = false;  //!< Guard against recursive matching or teardown under the recursive lock.
 };
 enum class GraphMemcpyNodeKind {
   None,
