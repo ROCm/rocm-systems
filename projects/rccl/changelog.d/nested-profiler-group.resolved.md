@@ -1,1 +1,1 @@
-* Fixed premature profiler group completion when a nested group starts after the first collective.
+* Fixed the profiler GroupApi event ending early when an explicit or internal group starts after the first collective in an outer group.

@@ -178,7 +178,7 @@ ncclResult_t ncclGroupStart_impl() {
 
 ncclResult_t ncclGroupStartInternal() {
   ncclGroupDepth++;
-  // The first profiled collective snapshots ncclGroupDepth, including its implicit group.
+  // [RCCL] The first profiled collective snapshots ncclGroupDepth, including its implicit group.
   // After that, count both implicit and explicit starts here. Counting only in enqueue
   // misses nested ncclGroupStart calls, but every ncclGroupEndInternal decrements the depth.
   if (ncclProfilerApiState.profilerGroupDepth > 0) {

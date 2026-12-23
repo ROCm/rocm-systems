@@ -164,6 +164,7 @@ inline ncclResult_t rcclAddonLaunch(struct ncclInfo& info, LaunchFn&& launch) {
   assert(info.coll != ncclFuncPutSignal && info.coll != ncclFuncSignal && info.coll != ncclFuncWaitSignal);
 
   if constexpr (ProfilerEvents) {
+    // [RCCL] ncclGroupStartInternal counts profilerGroupDepth here and in ncclEnqueueCheck.
     NCCLCHECK(ncclGroupStartInternal());
   }
 

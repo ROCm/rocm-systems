@@ -1365,7 +1365,8 @@ TEST_F(GroupApiWrapperTest, ExplicitNestingBetweenCollectivesKeepsOneProfilerEve
   ASSERT_EQ(ncclSuccess, ncclGroupEndInternal());
   EXPECT_EQ(1, ncclProfilerApiState.profilerGroupDepth);
 
-  // This explicit pair never passes through enqueue. Its end must leave the event open.
+  // This explicit pair uses the same internal start/end as comm split and suspend.
+  // All bypass enqueue and must leave the event open.
   ASSERT_EQ(ncclSuccess, ncclGroupStart_impl());
   ASSERT_EQ(ncclSuccess, ncclGroupEnd_impl());
   EXPECT_EQ(1, ncclProfilerApiState.profilerGroupDepth);

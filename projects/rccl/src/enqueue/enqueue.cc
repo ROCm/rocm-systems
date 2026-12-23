@@ -5671,6 +5671,7 @@ ncclResult_t ncclEnqueueCheck(struct ncclInfo* info) {
   if (ret != ncclSuccess) {
     return ret;
   }
+  // [RCCL] ncclGroupStartInternal counts profilerGroupDepth for both explicit and implicit groups.
   NCCLCHECK(ncclGroupStartInternal());
   ret = ncclSuccess;
   int devOld = -1;
