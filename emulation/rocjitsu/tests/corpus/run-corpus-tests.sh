@@ -383,6 +383,10 @@ if [[ "${race_tests}" == true ]]; then
     "gfx1151 ${ROCJITSU_SOURCE_DIR}/configs/gfx1151_8060s.json"
     "gfx1250 ${ROCJITSU_SOURCE_DIR}/configs/gfx1250_mi455x.json"
   )
+  # Older corpus pins predate the gfx908 SRC2 tests.
+  if [[ -f "${corpus_work_dir}/corpus/race/integration/configs/gfx908.json" ]]; then
+    race_targets+=("gfx908 ${ROCJITSU_SOURCE_DIR}/tests/race-detector/race_test_gfx908_config.json")
+  fi
   export ROCJITSU_RACE_BUILD_ROOT="${corpus_work_dir}/.pytest-artifacts/race-build"
 
   for target in "${race_targets[@]}"; do

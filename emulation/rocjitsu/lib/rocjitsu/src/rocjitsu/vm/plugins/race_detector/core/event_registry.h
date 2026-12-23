@@ -148,6 +148,7 @@ public:
   // -- Typed accessors (all inline) --
 
   MemoryEventType type(EventId id) const { return get(id).type; }
+  const LdsAccess &ldsAccess(EventId id) const { return get(id).ldsAccess; }
   /// Completion obligations recorded at issue, including those already satisfied.
   std::span<const amdgpu::MemoryCounterObligation> counterObligations(EventId id) const {
     const auto &event = get(id);

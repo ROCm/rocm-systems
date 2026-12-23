@@ -150,6 +150,8 @@ struct RaceWavefrontState : WavefrontState {
     bool acquires_barrier_cells = false;
     std::vector<Lane> lanes;
     IntervalSet intervals;
+    /// The bytes a store writes, captured at routing.
+    std::shared_ptr<const LdsStoredBytes> stored_bytes;
     /// For the LDS flush check: the pending store or atomic, the first flush
     /// its wave issued after that access, and the flush's instruction, which
     /// identifies the flush if its issue is cancelled.
@@ -158,6 +160,13 @@ struct RaceWavefrontState : WavefrontState {
     const Instruction *flush_after_instruction = nullptr;
   };
   std::optional<MixedLdsAccess> mixed_lds;
+
+  /// Issued instructions whose stored bytes become known when they write LDS.
+  struct LdsWriteInFlight {
+    EventId event;
+    std::shared_ptr<LdsStoredBytes> stored_bytes;
+  };
+  std::unordered_map<const Instruction *, LdsWriteInFlight> lds_writes_in_flight;
 
   // An inline image query takes a counter position only after execution succeeds.
   std::optional<amdgpu::WaitCounterType> image_query_counter;
@@ -176,7 +185,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
                            public AmdgpuImageFeedbackObserver,
                            public AmdgpuRoutedMemoryIssueObserver,
                            public AmdgpuMixedFlatLdsObserver,
-                           public AmdgpuMemoryCancellationObserver {
+                           public AmdgpuMemoryCancellationObserver,
+                           public AmdgpuLdsDestinationWriteObserver {
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
@@ -217,6 +227,7 @@ public:
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) override;
   void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access, const Instruction &inst,
                                  amdgpu::Wavefront &wf) override;
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override;
 
   bool observes_lds_direct_reads() const override { return true; }
   void onAmdgpuLdsDirectRead(const amdgpu::Wavefront &wf, uint32_t address, uint32_t bytes,
