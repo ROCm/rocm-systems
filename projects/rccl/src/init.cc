@@ -5658,7 +5658,7 @@ ncclResult_t ncclCommShrink_impl(ncclComm_t comm, int* excludeRanksList, int exc
   NVTX3_RANGE(NcclNvtxParamsCommShrink)
   ncclResult_t res = ncclSuccess;
 
-  // Only NCCL_SHRINK_DEFAULT (0) and NCCL_SHRINK_ABORT (1) are defined. Reject unknown bits here,
+  // Only NCCL_SHRINK_DEFAULT (0) and NCCL_SHRINK_ABORT (1) are defined.
   // Reject unknown bits before the abort below touches the parent.
   if (shrinkFlags & ~(NCCL_SHRINK_DEFAULT | NCCL_SHRINK_ABORT)) {
     WARN("shrinkFlags is invalid: %d must be NCCL_SHRINK_DEFAULT or NCCL_SHRINK_ABORT", shrinkFlags);
