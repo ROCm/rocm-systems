@@ -32,6 +32,7 @@ vhsakmt_device_handle vhsakmt_dev(void) { return dev_list; }
 static HSAKMT_STATUS vhsakmt_openKFD_cmd(vhsakmt_device_handle dev) {
   void* vm_start = vhsakmt_vm_start();
   if (!vm_start) return -HSAKMT_STATUS_NO_MEMORY;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
@@ -47,7 +48,7 @@ static HSAKMT_STATUS vhsakmt_openKFD_cmd(vhsakmt_device_handle dev) {
     return -HSAKMT_STATUS_ERROR;
   }
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
   if (!rsp) return -HSAKMT_STATUS_NO_MEMORY;
 
   HSAKMT_STATUS ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);

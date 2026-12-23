@@ -213,7 +213,11 @@ int vhsakmt_require_wire_pointers(vhsakmt_device_handle dev);
 int vhsakmt_execbuf_cpu(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req, const char* from);
 int vhsakmt_execbuf_rsp(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req,
                        const struct vhsakmt_ccmd_rsp* rsp, uint32_t size, const char* from);
-void* vhsakmt_alloc_rsp(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req, uint32_t sz);
+/* Reserve through the caller's last read, including all early return paths. */
+#define VHSAKMT_RSP_SLOT(name) \
+  struct virtio_gpu_rsp_slot name __attribute__((cleanup(virtio_gpu_release_rsp))) = {0}
+void* vhsakmt_alloc_rsp(struct virtio_gpu_rsp_slot* slot, vhsakmt_device_handle dev,
+                       struct vhsakmt_ccmd_req* req, uint32_t sz);
 int vhsakmt_handle_to_resid(vhsakmt_device_handle dev, uint32_t handle, uint32_t* res_id, uint32_t* bo_handle);
 
 /*hsakmt_virtio_event.c*/

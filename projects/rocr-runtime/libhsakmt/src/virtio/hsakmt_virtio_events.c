@@ -55,6 +55,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateEvent(HsaEventDescriptor* EventDesc, _Bool 
   if (!EventDesc || !Event) return HSAKMT_STATUS_INVALID_PARAMETER;
   *Event = NULL;
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_event_rsp* rsp;
   vhsakmt_bo_handle event_bo;
   vHsaEvent* e;
@@ -70,7 +71,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateEvent(HsaEventDescriptor* EventDesc, _Bool 
       .blob_id = vhsakmt_atomic_inc_return(&dev->next_blob_id),
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
   r = vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -122,6 +123,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetEvent(HsaEvent* Event) {
   if (!Event) return HSAKMT_STATUS_INVALID_PARAMETER;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_event_rsp* rsp;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
@@ -129,7 +131,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetEvent(HsaEvent* Event) {
       .res_id = vhsakmt_event_res_id(Event),
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
   return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -140,6 +142,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtResetEvent(HsaEvent* Event) {
   if (!Event) return HSAKMT_STATUS_INVALID_PARAMETER;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_event_rsp* rsp;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
@@ -147,7 +150,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtResetEvent(HsaEvent* Event) {
       .res_id = vhsakmt_event_res_id(Event),
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
   return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -158,6 +161,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtQueryEventState(HsaEvent* Event) {
   if (!Event) return HSAKMT_STATUS_INVALID_PARAMETER;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_event_rsp* rsp;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
@@ -165,7 +169,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtQueryEventState(HsaEvent* Event) {
       .res_id = vhsakmt_event_res_id(Event),
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
   return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
