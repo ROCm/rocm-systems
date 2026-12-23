@@ -20,6 +20,7 @@ Following scenarios are verified for hipPointerGetAttributes API
 #endif
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <thread>
 #include <vector>
 #include <iostream>
@@ -574,31 +575,31 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
     vmmSize = granularity * 2;
   }
 
-  constexpr int kAllocIterations = 200;
-  // Total VMM reserve/free cycles per writer thread, spread across the whole
-  // run (paced by kVmmStride below).
-  constexpr int kVmmIterations = 400;
-  // VMM churn is paced across the whole test: a writer performs a reserve/free
-  // cycle only on every kVmmStride-th mode-2 iteration. A tight inner loop of
-  // back-to-back reserve/free calls starves the other allocation modes and
-  // drives both writers into a pre-existing cross-thread hipMemAddressFree /
-  // hipMemAddressReserve bookkeeping race (HSA may hand the just-freed VA to a
-  // concurrent reserve before the freeing thread removed its VirtualMemObjMap_
-  // entry, whose AddVirtualMemObj insert then silently no-ops and a later
-  // RemoveVirtualMemObj guarantee fires). That race is independent of the
-  // pointer-query changes and out of scope here; pacing keeps the churn volume
-  // high while preserving the interleaving with the heap/mempool modes and the
-  // readers' live/freed observation window. Each writer has kAllocIterations /
-  // kNumModes = 50 mode-2 iterations, so a stride of 4 yields 12 VMM cycles
-  // spread across the run - never back-to-back within one writer, and still
-  // racing the readers' RANGE_SIZE/RANGE_START queries against VA
-  // re-reservation.
-  constexpr int kVmmStride = 4;
+  // 800 iterations x 2 writers = 1600 total allocations; the mode-2 slot
+  // yields 200 real VMM reserve/free cycles per writer (400 total across
+  // both writers, within the 200-400 design target) while each run still
+  // completes in a couple of seconds for CI and under ASan.
+  constexpr int kAllocIterations = 800;
+  // VMM churn volume. The reserve/free cycles run inside a writer-only mutex
+  // (vmmChurnLock below): back-to-back hipMemAddressFree/hipMemAddressReserve
+  // from two writer threads triggers a pre-existing cross-thread bookkeeping
+  // race (tracked separately as ROCm/rocm-systems#18976 - vmem_address_free
+  // runs before RemoveVirtualMemObj, so HSA can hand the just-freed VA to a
+  // concurrent reserve whose AddVirtualMemObj insert then silently no-ops,
+  // and a later RemoveVirtualMemObj guarantee fires). Serializing only the
+  // writer-side VMM calls keeps real churn volume high while readers stay
+  // completely unserialized: they keep racing Reserve, Free, and ~Memory()'s
+  // map removal from the query threads, which is what this test targets.
+  // Every mode-2 iteration runs a real cycle; vmmCycleCount is asserted > 0
+  // at the end so this branch can never silently become dead code again.
   constexpr int kNumModes = 4;
   constexpr int kVmmModeSlot = 2;  // i % kNumModes == kVmmModeSlot selects VMM path
   constexpr size_t kAllocSize = 4096;
   constexpr int kNumWriters = 2;
   constexpr int kNumReaders = 4;
+  // Serializes ONLY writer-side hipMemAddressReserve/hipMemAddressFree calls
+  // (see ROCm/rocm-systems#18976). Readers never take this lock.
+  std::mutex vmmChurnLock;
   // Readers spin on the same slot value this long after each free, so queries
   // issued during the window observe the pointer in its freed state.
   constexpr int kSpinAfterFree = 20000;
@@ -631,6 +632,8 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
   // hipPointerSetAttribute (SYNC_MEMOPS) coverage against freeing writers.
   std::atomic<int> setAttrCount{0};
   std::atomic<int> setAttrUnexpectedCount{0};
+  // Completed VMM reserve/free cycles (writer-side, under vmmChurnLock).
+  std::atomic<int> vmmCycleCount{0};
 
   // Query both pointer-attribute entry points; either may legally fail with
   // hipErrorInvalidValue if the pointer was freed before or during the query.
@@ -802,7 +805,17 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
   std::vector<std::thread> writers;
   for (int t = 0; t < kNumWriters; ++t) {
     writers.emplace_back([&, t] {
-      int vmmCycle{0};
+      // Clear the published slot on every exit path (including the early
+      // hasErrorOccured() return and HIP_CHECK_THREAD throws) so readers
+      // never spin on a stale pointer after this writer is gone.
+      struct SlotCleanup {
+        std::atomic<void*>& publishedSlot;
+        std::atomic<void*>& freedSlot;
+        ~SlotCleanup() {
+          publishedSlot.store(nullptr);
+          freedSlot.store(nullptr);
+        }
+      } slotCleanup{published[t], slots[t]};
       for (int i = 0; i < kAllocIterations; ++i) {
         if (TestContext::get().hasErrorOccured()) return;
         void* ptr{nullptr};
@@ -832,23 +845,21 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
           }
         } else if (mode == kVmmModeSlot) {
           // VMM churns beyond the heap paths so VA re-reservation genuinely races
-          // the query threads. Cycles are paced across the run (one on every
-          // kVmmStride-th mode-2 iteration): a tight inner loop of back-to-back
-          // reserve/free calls starves the other writer/mempool modes and
-          // drives the writer threads into the pre-existing cross-thread
-          // hipMemAddressFree/Reserve bookkeeping race (guarantee at
-          // device.cpp "Virtual Memobj map does not have ptr"), which is out of
-          // scope for this test.
+          // the query threads. Writer-side reserve/free are serialized by
+          // vmmChurnLock to stay out of the pre-existing cross-thread
+          // hipMemAddressFree/Reserve bookkeeping race (#18976); readers never
+          // take the lock and keep racing Reserve, Free and the ~Memory map
+          // removal from the query threads.
           if (!haveVmm) continue;
-          if (i % kVmmStride != 0) continue;
-          if (vmmCycle < kVmmIterations) {
+          {
+            std::lock_guard<std::mutex> churnLock(vmmChurnLock);
             void* vmmPtr{nullptr};
             HIP_CHECK_THREAD(hipMemAddressReserve(&vmmPtr, vmmSize, 0, nullptr, 0));
             publish(vmmPtr);
             HIP_CHECK_THREAD(hipMemAddressFree(vmmPtr, vmmSize));
-            ++vmmCycle;
-            for (int s = 0; s < kSpinAfterFree; ++s) {
-            }
+            vmmCycleCount.fetch_add(1);
+          }
+          for (int s = 0; s < kSpinAfterFree; ++s) {
           }
         } else {
           HIP_CHECK_THREAD(hipMalloc(&ptr, kAllocSize));
@@ -861,8 +872,6 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
           }
         }
       }
-      published[t].store(nullptr);
-      slots[t].store(nullptr);
     });
   }
 
@@ -889,6 +898,7 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
        << ", bad attribute results: " << badAttributeCount.load());
   INFO("RANGE_* queries succeeded: " << rangeSizeCount.load()
        << ", inconsistent range results: " << rangeBadCount.load());
+  INFO("VMM reserve/free cycles completed: " << vmmCycleCount.load());
   INFO("hipPointerSetAttribute calls succeeded/invalid: " << setAttrCount.load()
        << ", unexpected setter errors: " << setAttrUnexpectedCount.load());
   INFO("post-free observations: hipErrorInvalidValue: " << postFreeInvalidCount.load()
@@ -907,13 +917,18 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
   REQUIRE(postFreeOtherError.load() == 0);
   REQUIRE(unexpectedErrorCount.load() == 0);
   REQUIRE(badAttributeCount.load() == 0);
-  // RANGE_* and setter coverage: the VMM churn must have produced at least some
-  // successful RANGE queries on live objects, and every observed RANGE result
-  // and setter result must have been legal.
+  // RANGE_* coverage: the VMM churn must have produced at least some successful
+  // RANGE queries on live objects, and every observed RANGE result must have
+  // been legal. The VMM branch must actually have run - guard against the
+  // branch silently becoming dead code.
   if (haveVmm) {
     REQUIRE(rangeSizeCount.load() > 0);
-    REQUIRE(setAttrUnexpectedCount.load() == 0);
+    REQUIRE(vmmCycleCount.load() > 0);
   }
+  // The setter runs across ALL allocation modes (readers call it on every
+  // queried pointer), not just VMM, so its check is not VMM-gated; every
+  // observed setter result must have been legal.
+  REQUIRE(setAttrUnexpectedCount.load() == 0);
   REQUIRE(rangeBadCount.load() == 0);
 }
 
