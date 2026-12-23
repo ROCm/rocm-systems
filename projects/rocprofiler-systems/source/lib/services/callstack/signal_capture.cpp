@@ -411,8 +411,10 @@ signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
 
     reclaim_retired();
 
-    // Reserve the map node first: nothing that can throw may run after the ring
-    // is published or the timer is armed, or the handler would outlive its ring.
+    // Reserve the map node first, as that can throw: a ring must not be destroyed while
+    // the handler can reach it. So what throws after publish_ring() has published the
+    // ring retires it first, as create_timer() does. The ring is published before the
+    // timer is armed, so that the first tick already has a ring to fill.
     const auto    entry  = m_timers.try_emplace(tid).first;
     thread_state& thread = entry->second;
     try
@@ -438,8 +440,7 @@ signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
 void
 signal_capture::publish_ring(thread_state& thread, std::uint64_t stack_end)
 {
-    // Allocate the per-thread ring OFF the signal path, then publish it before
-    // arming the timer so the first tick already has a ring to fill.
+    // Allocate the per-thread ring here, off the signal path: the handler must not.
     thread.ring = std::make_unique<snapshot_ring>(k_ring_capacity, k_slot_stack_bytes);
     const auto ticket = g_ring_table.publish(*thread.ring, stack_end);
     if(!ticket.has_value())
