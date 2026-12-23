@@ -414,7 +414,7 @@ constexpr bool WideBitfieldIsSet(
     uint32  bit)
 {
     const uint32 index = (bit / (sizeof(T) << 3));
-    const T      mask  = (static_cast<T>(1) << (bit & ((sizeof(T) << 3) - 1)));
+    const T      mask  = static_cast<T>(static_cast<T>(1) << (bit & ((sizeof(T) << 3) - 1)));
 
     return (0 != (bitfield[index] & mask));
 }
@@ -449,7 +449,7 @@ void WideBitfieldSetBit(
     uint32 bit)
 {
     const uint32 index = (bit / (sizeof(T) << 3));
-    const T      mask  = (static_cast<T>(1) << (bit & ((sizeof(T) << 3) - 1)));
+    const T      mask  = static_cast<T>(static_cast<T>(1) << (bit & ((sizeof(T) << 3) - 1)));
 
     bitfield[index] |= mask;
 }
@@ -465,7 +465,7 @@ void WideBitfieldClearBit(
     uint32 bit)
 {
     const uint32 index = (bit / (sizeof(T) << 3));
-    const T      mask  = (static_cast<T>(1) << (bit & ((sizeof(T) << 3) - 1)));
+    const T      mask  = static_cast<T>(static_cast<T>(1) << (bit & ((sizeof(T) << 3) - 1)));
 
     bitfield[index] &= ~mask;
 }

@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/decode_result.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "util/arena_alloc.h"
 
 #include <cstddef>
@@ -103,10 +104,10 @@ public:
   /// Instruction::operator new/delete route through the active pool for O(1)
   /// alloc/free. Pooled instructions must be deleted on the bound thread while
   /// this pool is active, before the decoder is destroyed.
-  /// @throws std::bad_alloc if the initial pool allocation fails.
   void enable_pool() {
-    if (!pool_)
+    if (!pool_) {
       pool_ = std::make_unique<Pool>();
+    }
     activate_pool([](void *p, size_t s) -> void * { return static_cast<Pool *>(p)->allocate(s); },
                   [](void *p, void *ptr) { static_cast<Pool *>(p)->deallocate(ptr); }, pool_.get());
   }
@@ -121,6 +122,7 @@ protected:
   using DeallocFn = void (*)(void *, void *);
 
   static void activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool);
+  static void mark_nondeterministic_valu_source(Instruction &inst, uint32_t selector);
   static Result validate_instruction_operands(const Instruction &inst,
                                               const DecodeErrorEmitter &emit_error);
 
@@ -131,7 +133,10 @@ private:
 };
 
 /// @brief ISA-parameterized decoder.
-template <typename Isa> class IsaDecoder final : public Decoder {
+/// @tparam Family Set only by a built-in target provider supplying the matching
+/// full execution backend. A custom backend may resolve register inputs differently.
+template <typename Isa, IsaFamily Family = IsaFamily::Invalid>
+class IsaDecoder final : public Decoder {
 public:
   using Decoder::decode;
 
@@ -143,14 +148,28 @@ public:
                       const DecodeErrorEmitter &emit_error) override {
     ScopedIsaExecutionBackend scope(execution_backend_);
     DecodeResult result = Isa::Decoder::decode(inst, emit_error);
-    if (result.failed()) [[unlikely]]
+    if (result.failed()) [[unlikely]] {
       return Result::failure();
+    }
     const uint64_t missing_features = result.value()->required_isa_features() & ~isa_features_;
-    if (missing_features != 0) [[unlikely]]
+    if (missing_features != 0) [[unlikely]] {
       return emit_error.emit() << "instruction requires unavailable target ISA features (mask "
                                << missing_features << ")";
-    if (validate_instruction_operands(*result.value(), emit_error).failed()) [[unlikely]]
+    }
+    if (validate_instruction_operands(*result.value(), emit_error).failed()) [[unlikely]] {
       return Result::failure();
+    }
+    if constexpr (requires { Isa::NONDETERMINISTIC_VALU_SELECTOR; }) {
+      mark_nondeterministic_valu_source(*result.value(), Isa::NONDETERMINISTIC_VALU_SELECTOR);
+    }
+    // Mark only validated decodes. A custom subclass of a generated
+    // instruction can expose a different set of explicit operands.
+    if constexpr (Family != IsaFamily::Invalid) {
+      static_assert(std::same_as<Isa, typename IsaTrait<Family>::type>);
+      if (execution_backend_ && execution_backend_->operand_backend) {
+        result.value()->builtin_operand_family_ = static_cast<uint8_t>(Family);
+      }
+    }
     return result;
   }
 

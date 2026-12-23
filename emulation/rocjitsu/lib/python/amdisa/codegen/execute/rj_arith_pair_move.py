@@ -6,11 +6,12 @@
 from . import ExecuteContext
 
 PAIR_MOVE_NAMES = {'V_MOV_B64', 'V_PK_MOV_B32'}
+PAIR_MOVE_ARCHITECTURES = ('cdna2', 'cdna3', 'cdna4', 'cdna5')
 
 
 def gen_pair_move(ctx: ExecuteContext) -> str | None:
     if (
-        ctx.arch_name not in ('cdna3', 'cdna4', 'cdna5')
+        ctx.arch_name not in PAIR_MOVE_ARCHITECTURES
         or ctx.inst.name not in PAIR_MOVE_NAMES
     ):
         return None
@@ -20,8 +21,8 @@ def gen_pair_move(ctx: ExecuteContext) -> str | None:
     if packed:
         low, _ = ctx.opsel_exprs
         modifiers = (
-            f'(({low} & 1) ? RJ_ARITH_PK_LO_A_HIGH : 0u) | '
-            f'(({low} & 2) ? RJ_ARITH_PK_LO_B_HIGH : 0u)'
+            f'(({low} & 1) ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0u) | '
+            f'(({low} & 2) ? RJ_INTERNAL_ARITH_PK_LO_B_HIGH : 0u)'
         )
     else:
         modifiers = '0'

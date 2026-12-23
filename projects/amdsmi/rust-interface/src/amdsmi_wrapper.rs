@@ -339,7 +339,7 @@ impl AmdsmiTemperatureTypeT {
 }
 impl AmdsmiTemperatureTypeT {
     pub const AmdsmiTemperatureTypeGpuboardLast: AmdsmiTemperatureTypeT =
-        AmdsmiTemperatureTypeT::AmdsmiTemperatureTypeGpuboardVddan075;
+        AmdsmiTemperatureTypeT::AmdsmiTemperatureTypeGpuboardVddcrHbmD;
 }
 impl AmdsmiTemperatureTypeT {
     pub const AmdsmiTemperatureTypeBaseboardUbbFpga: AmdsmiTemperatureTypeT =
@@ -366,6 +366,28 @@ pub enum AmdsmiTemperatureTypeT {
     AmdsmiTemperatureTypeGpuboardNodeOamXVdd18Vr = 103,
     AmdsmiTemperatureTypeGpuboardNodeOamX04HbmBVr = 104,
     AmdsmiTemperatureTypeGpuboardNodeOamX04HbmDVr = 105,
+    AmdsmiTemperatureTypeGpuboardNodeIbc1 = 106,
+    AmdsmiTemperatureTypeGpuboardNodeIbc2 = 107,
+    AmdsmiTemperatureTypeGpuboardNodeIbc3 = 108,
+    AmdsmiTemperatureTypeGpuboardNodeVdd18Pol = 109,
+    AmdsmiTemperatureTypeGpuboardNodeVdd18HbmBPol = 110,
+    AmdsmiTemperatureTypeGpuboardNodeVdd18HbmDPol = 111,
+    AmdsmiTemperatureTypeGpuboardNode54vFuse = 112,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor0 = 113,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor1 = 114,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor2 = 115,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor3 = 116,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor4 = 117,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor5 = 118,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor6 = 119,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor7 = 120,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor8 = 121,
+    AmdsmiTemperatureTypeGpuboardNodePcbTempSensor9 = 122,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor0 = 123,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor1 = 124,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor2 = 125,
+    AmdsmiTemperatureTypeGpuboardNodeGpuThermalSensor3 = 126,
+    AmdsmiTemperatureTypeGpuboardNodeFpga = 127,
     AmdsmiTemperatureTypeGpuboardNodeLast = 149,
     AmdsmiTemperatureTypeGpuboardVrFirst = 150,
     AmdsmiTemperatureTypeGpuboardVddcrVdd1 = 151,
@@ -393,6 +415,12 @@ pub enum AmdsmiTemperatureTypeT {
     AmdsmiTemperatureTypeGpuboardVddio065UcieamA = 173,
     AmdsmiTemperatureTypeGpuboardVddio065UcieamC = 174,
     AmdsmiTemperatureTypeGpuboardVddan075 = 175,
+    AmdsmiTemperatureTypeGpuboardVddcrX0 = 176,
+    AmdsmiTemperatureTypeGpuboardVddcrX1 = 177,
+    AmdsmiTemperatureTypeGpuboardVddioHbmB = 178,
+    AmdsmiTemperatureTypeGpuboardVddioHbmD = 179,
+    AmdsmiTemperatureTypeGpuboardVddcrHbmB = 180,
+    AmdsmiTemperatureTypeGpuboardVddcrHbmD = 181,
     AmdsmiTemperatureTypeGpuboardVrLast = 199,
     AmdsmiTemperatureTypeBaseboardFirst = 200,
     AmdsmiTemperatureTypeBaseboardUbbFront = 201,
@@ -417,6 +445,11 @@ pub enum AmdsmiTemperatureTypeT {
     AmdsmiTemperatureTypeBaseboardOam45673v3Vr = 220,
     AmdsmiTemperatureTypeBaseboardIbcHsc = 221,
     AmdsmiTemperatureTypeBaseboardIbc = 222,
+    AmdsmiTemperatureTypeBaseboardAmcThermalFpgaDx = 223,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor1 = 224,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor2 = 225,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor3 = 226,
+    AmdsmiTemperatureTypeBaseboardAmcThermalSensor4 = 227,
     AmdsmiTemperatureTypeBaseboardLast = 249,
 }
 impl AmdsmiFwBlockT {
@@ -969,6 +1002,7 @@ pub enum AmdsmiCardFormFactorT {
     AmdsmiCardFormFactorOam = 1,
     AmdsmiCardFormFactorCem = 2,
     AmdsmiCardFormFactorUnknown = 3,
+    AmdsmiCardFormFactorEam = 4,
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -1677,6 +1711,24 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct AmdsmiCpuLinkT {
+    pub package_id: u32,
+    pub link_type: AmdsmiLinkTypeT,
+    pub reserved: [u64; 4usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of AmdsmiCpuLinkT"][::std::mem::size_of::<AmdsmiCpuLinkT>() - 40usize];
+    ["Alignment of AmdsmiCpuLinkT"][::std::mem::align_of::<AmdsmiCpuLinkT>() - 8usize];
+    ["Offset of field: AmdsmiCpuLinkT::package_id"]
+        [::std::mem::offset_of!(AmdsmiCpuLinkT, package_id) - 0usize];
+    ["Offset of field: AmdsmiCpuLinkT::link_type"]
+        [::std::mem::offset_of!(AmdsmiCpuLinkT, link_type) - 4usize];
+    ["Offset of field: AmdsmiCpuLinkT::reserved"]
+        [::std::mem::offset_of!(AmdsmiCpuLinkT, reserved) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct AmdsmiVramInfoT {
     pub vram_type: AmdsmiVramTypeT,
     pub vram_vendor: [::std::os::raw::c_char; 256usize],
@@ -1719,6 +1771,49 @@ const _: () = {
         [::std::mem::offset_of!(AmdsmiDriverInfoT, driver_date) - 256usize];
     ["Offset of field: AmdsmiDriverInfoT::driver_name"]
         [::std::mem::offset_of!(AmdsmiDriverInfoT, driver_name) - 512usize];
+};
+#[repr(u32)]
+#[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]
+pub enum AmdsmiDriverPackageT {
+    AmdsmiDriverPackageNone = 0,
+    AmdsmiDriverPackageDkms = 1,
+    AmdsmiDriverPackageKmod = 2,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct AmdsmiDriverInfoV2T {
+    pub driver_version: [::std::os::raw::c_char; 256usize],
+    pub driver_date: [::std::os::raw::c_char; 256usize],
+    pub driver_name: [::std::os::raw::c_char; 256usize],
+    pub driver_kernel_version: [::std::os::raw::c_char; 256usize],
+    pub amdgpu_driver_version: [::std::os::raw::c_char; 256usize],
+    pub driver_build_version: [::std::os::raw::c_char; 256usize],
+    pub driver_full_version: [::std::os::raw::c_char; 256usize],
+    pub driver_package: AmdsmiDriverPackageT,
+    pub reserved: [u32; 575usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of AmdsmiDriverInfoV2T"][::std::mem::size_of::<AmdsmiDriverInfoV2T>() - 4096usize];
+    ["Alignment of AmdsmiDriverInfoV2T"][::std::mem::align_of::<AmdsmiDriverInfoV2T>() - 4usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::driver_version"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, driver_version) - 0usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::driver_date"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, driver_date) - 256usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::driver_name"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, driver_name) - 512usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::driver_kernel_version"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, driver_kernel_version) - 768usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::amdgpu_driver_version"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, amdgpu_driver_version) - 1024usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::driver_build_version"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, driver_build_version) - 1280usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::driver_full_version"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, driver_full_version) - 1536usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::driver_package"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, driver_package) - 1792usize];
+    ["Offset of field: AmdsmiDriverInfoV2T::reserved"]
+        [::std::mem::offset_of!(AmdsmiDriverInfoV2T, reserved) - 1796usize];
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -5256,6 +5351,13 @@ extern "C" {
     ) -> AmdsmiStatusT;
 }
 extern "C" {
+    pub fn amdsmi_get_gpu_cpu_links(
+        processor_handle: AmdsmiProcessorHandle,
+        num_cpu_links: *mut u32,
+        cpu_links: *mut AmdsmiCpuLinkT,
+    ) -> AmdsmiStatusT;
+}
+extern "C" {
     pub fn amdsmi_get_link_topology(
         processor_handle_src: AmdsmiProcessorHandle,
         processor_handle_dst: AmdsmiProcessorHandle,
@@ -5392,6 +5494,12 @@ extern "C" {
     pub fn amdsmi_get_gpu_driver_info(
         processor_handle: AmdsmiProcessorHandle,
         info: *mut AmdsmiDriverInfoT,
+    ) -> AmdsmiStatusT;
+}
+extern "C" {
+    pub fn amdsmi_get_gpu_driver_info_v2(
+        processor_handle: AmdsmiProcessorHandle,
+        info: *mut AmdsmiDriverInfoV2T,
     ) -> AmdsmiStatusT;
 }
 extern "C" {
@@ -5836,6 +5944,10 @@ extern "C" {
 }
 extern "C" {
     pub fn amdsmi_reset_ttm_pages_limit() -> AmdsmiStatusT;
+}
+impl AmdsmiHawkInsertionPriorityT {
+    pub const AmdsmiHawkInsertionPriorityLast: AmdsmiHawkInsertionPriorityT =
+        AmdsmiHawkInsertionPriorityT::AmdsmiHawkInsertionPriorityDynamic;
 }
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]

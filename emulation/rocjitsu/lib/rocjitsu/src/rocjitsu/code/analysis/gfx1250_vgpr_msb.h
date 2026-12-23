@@ -8,7 +8,7 @@
 
 #include "rocjitsu/code/analysis/liveness.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/vgpr_msb.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_msb.h"
 
 #include <cstdint>
 #include <memory>

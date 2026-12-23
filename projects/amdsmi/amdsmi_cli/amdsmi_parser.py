@@ -1482,9 +1482,11 @@ class AMDSMIParser(argparse.ArgumentParser):
                     key, _, raw_value = token.partition("=")
                     key = key.strip()
                     raw_value = raw_value.strip()
-                    # Shares its name/value checks with the @<file> JSON
-                    # restore path (set_value.py) via AMDSMIHelpers so the
-                    # two can't drift apart.
+                    # A display-name KEY (from `static --ampp`'s FIELDS block)
+                    # resolves back to its raw driver name here.
+                    key = AMDSMIHelpers.resolve_ampp_field_key(key)
+                    # Shares its checks with the @<file> restore path (set_value.py)
+                    # via AMDSMIHelpers so the two can't drift apart.
                     if not AMDSMIHelpers.is_valid_ampp_field_name(key):
                         raise amdsmi_cli_exceptions.AmdSmiInvalidParameterValueException(
                             sys.argv[1],
@@ -1591,7 +1593,7 @@ class AMDSMIParser(argparse.ArgumentParser):
     ):
         # Device arguments help text
         gpu_help = (
-            f"Select a GPU ID, BDF, or UUID from the possible choices:\n{self.gpu_choices_str}"
+            f"Select a GPU ID, BDF, UUID or CUID from the possible choices:\n{self.gpu_choices_str}"
         )
         vf_help = "Gets general information about the specified VF (timeslice, fb info, …).\
                     \nAvailable only on virtualization OSs"
@@ -1714,7 +1716,7 @@ class AMDSMIParser(argparse.ArgumentParser):
         self._add_command_modifiers(version_parser)
 
         # help info
-        gpu_version_help = "Display the current amdgpu driver version"
+        gpu_version_help = "Display the current amdgpu driver version and package"
         cpu_version_help = "Display the current amd_hsmp or hsmp_acpi driver version"
         nic_version_help = "Display the current nic driver version"
 
@@ -1753,7 +1755,7 @@ class AMDSMIParser(argparse.ArgumentParser):
         list_help = "List GPU information"
         list_optionals_title = "List Arguments"
         list_subcommand_help = f"{self.description}\n\nLists all detected devices on the system.\
-                            \nLists the BDF, UUID, KFD_ID, NODE_ID, and Partition ID for each GPU and/or CPUs.\
+                            \nLists the BDF, UUID, KFD_ID, NODE_ID, Partition ID and CUID for each GPU and/or CPUs.\
                             \nIn virtualization environments, it can also list VFs associated to each\
                             \nGPU with some basic information for each VF."
         enumeration_help = "Enumeration mapping to other features.\
@@ -1786,7 +1788,7 @@ class AMDSMIParser(argparse.ArgumentParser):
         bus_help = "All bus information"
         vbios_help = "All video bios/IFWI information (if available)"
         limit_help = "All limit metric values (i.e. power and thermal limits)"
-        driver_help = "Displays driver version"
+        driver_help = "Displays driver version and package"
         vram_help = "All vram information"
         cache_help = "All cache information"
         board_help = "All board information"
@@ -1794,16 +1796,9 @@ class AMDSMIParser(argparse.ArgumentParser):
         xgmi_plpd_help = "The available XGMI per-link power down policy"
         process_isolation_help = "The process isolation status"
         cuid_help = (
-            "Component Unified ID: the derived CUID, its component type, whether it is a\n"
-            "temporary (auxiliary) identifier, and which layer answered.\n"
-            "Not part of the default `amd-smi static` output; ask for it.\n"
-            "The primary CUID is not shown by default either: its payload embeds the raw\n"
-            "serial number. Add --cuid-primary, as root, to include it."
-        )
-        cuid_primary_help = (
-            "Include the primary CUID in the CUID output, implying --cuid. Requires\n"
-            "privilege, and prints a value that embeds the device serial number. Do not\n"
-            "paste it into a bug report."
+            "Component Unified ID: the CUID, its component type, which layer answered,\n"
+            "and whether it is temporary.\n"
+            "Not part of the default `amd-smi static` output; ask for it."
         )
         profile_help = "Display current and available power profiles"
         clk_options = self.helpers.get_clock_types()[0]
@@ -1887,9 +1882,6 @@ class AMDSMIParser(argparse.ArgumentParser):
             )
             static_parser.add_argument(
                 "-Y", "--cuid", action="store_true", required=False, help=cuid_help
-            )
-            static_parser.add_argument(
-                "-y", "--cuid-primary", action="store_true", required=False, help=cuid_primary_help
             )
             static_parser.add_argument(
                 "-C",
@@ -3068,7 +3060,11 @@ class AMDSMIParser(argparse.ArgumentParser):
                 set_ampp_configure_help = (
                     "Configure an AMPP (amdsmi power profile) custom slot by staging one or "
                     "more KEY=VALUE fields, then committing them."
-                    "\n\tUse `amd-smi static --ampp` to see writable profiles and field names."
+                    "\n\tUse `amd-smi static --ampp` to see writable profiles."
+                    "\n\tKEY is matched case-insensitively; it may be the driver's raw "
+                    "field name or, for the few fields relabeled by `amd-smi static "
+                    "--ampp`, the name shown in that command's human-readable output "
+                    "(`--ampp --json` always shows the raw name)."
                     "\n\tExample: --ampp-configure profile_2 PPT0_Limit=300"
                     "\n\tAlternatively, pass @<path> to restore every writable profile found "
                     "in a JSON file (as produced by `amd-smi static --ampp --json`)."
@@ -3121,6 +3117,8 @@ class AMDSMIParser(argparse.ArgumentParser):
                     " insertion_priority accepts a name (OPPORTUNISTIC, GUARANTEED,"
                     " DYNAMIC) or its integer value; the rest, including"
                     " ramp_max_ramp_up_rate/ramp_max_ramp_down_rate, are integers."
+                    " ramp_max_ramp_up_rate/ramp_max_ramp_down_rate are in tenths of"
+                    " %%PL/sec (1000 disables ramp management)."
                     "\n\tExample: enable=on power_floor=70 insertion_priority=GUARANTEED"
                     " ramp_max_ramp_up_rate=5"
                     "\n\tEach key is applied in order; processing stops at the first failure."
@@ -3386,7 +3384,10 @@ class AMDSMIParser(argparse.ArgumentParser):
         reset_optionals_title = "Reset Arguments"
 
         # Help text for Arguments only on Guest and BM platforms
-        gpureset_help = "Reset the specified GPU"
+        gpureset_help = (
+            "Reset the specified GPU. If it is in an XGMI hive with other GPUs, the whole"
+            " hive is reset, so you are asked to confirm before any GPU is reset."
+        )
         reset_clocks_help = "Reset clocks and overdrive to default"
         reset_fans_help = "Reset fans to automatic (driver) control"
         reset_profile_help = "Reset power profile back to default"
@@ -3721,7 +3722,7 @@ class AMDSMIParser(argparse.ArgumentParser):
 
         # Subparser help text
         node_help = "Gets power and baseboard information for the node"
-        node_subcommand_help = f"{self.description}\n\nReturns information for node 0 (OAM_ID 0) on the system.\
+        node_subcommand_help = f"{self.description}\n\nReturns information for node 0 on the system.\
                                 \nIf no node argument is provided, all node information except CUIDs will be displayed."
         node_optionals_title = "Node arguments"
 
@@ -3733,9 +3734,6 @@ class AMDSMIParser(argparse.ArgumentParser):
         node_cuid_help = (
             "Lists the CUID of every component on the node: the platform, CPU\n"
             "packages, GPUs, NPUs and NICs. Every CUID is temporary."
-        )
-        node_cuid_primary_help = (
-            "Include each component's primary CUID, implying --cuid. Requires root."
         )
 
         node_parser = subparsers.add_parser(
@@ -3766,9 +3764,6 @@ class AMDSMIParser(argparse.ArgumentParser):
         )
         node_parser.add_argument(
             "-Y", "--cuid", action="store_true", required=False, help=node_cuid_help
-        )
-        node_parser.add_argument(
-            "-y", "--cuid-primary", action="store_true", required=False, help=node_cuid_primary_help
         )
 
         # Add Universal Arguments

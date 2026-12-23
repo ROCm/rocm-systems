@@ -18,11 +18,14 @@ _UNAME = namedtuple("uname_result", "sysname nodename release version machine")
 @pytest.fixture
 def stub_checks(monkeypatch, ais_check):
     """
-    Stub the four component checks plus os.uname so main() runs hermetically.
-    Returns a setter that fixes each component's support and the HIP library map.
+    Stub the four component checks, the SR-IOV VF probe, and os.uname so main()
+    runs hermetically. Returns a setter that fixes each component's support, the
+    HIP library map, and the VF GPUs reported.
     """
 
-    def configure(*, p2pdma=True, amdgpu=True, hip_libraries=None, volumes=True):
+    def configure(
+        *, p2pdma=True, amdgpu=True, hip_libraries=None, volumes=True, vf_gpus=()
+    ):
         if hip_libraries is None:
             hip_libraries = {"/opt/rocm/lib/libamdhip64.so": True}
         # capable_volumes() touches /proc/self/mountinfo and probes O_DIRECT, so
@@ -44,6 +47,8 @@ def stub_checks(monkeypatch, ais_check):
             ais_check, "hip_runtime_supports_ais", lambda: dict(hip_libraries)
         )
         monkeypatch.setattr(ais_check, "capable_volumes", lambda: (rows, volumes))
+        # sriov_vf_gpus() runs amd-smi.
+        monkeypatch.setattr(ais_check, "sriov_vf_gpus", lambda: list(vf_gpus))
         monkeypatch.setattr(
             ais_check.os,
             "uname",
@@ -107,6 +112,52 @@ def test_default_output_lists_components(monkeypatch, capsys, stub_checks, ais_c
     assert "Linux host 6.6.0" in out
 
 
+@pytest.mark.parametrize(
+    "local_capable_proto",
+    [
+        (capable, proto)
+        for capable in (False, True)
+        for proto in ("rdma", "rdma6", "tcp")
+    ],
+)
+def test_exit_status_with_nfs_mount(
+    monkeypatch, capsys, stub_checks, ais_check, local_capable_proto
+):
+    local_capable, proto = local_capable_proto
+    scan_volumes = ais_check.capable_volumes
+    stub_checks()
+    monkeypatch.setattr(ais_check, "capable_volumes", scan_volumes)
+    mounts = [
+        ais_check.Mount(
+            "0:42", "/mnt/nfs", "nfs4", "server:/export", f"rw,proto={proto}"
+        )
+    ]
+    if local_capable:
+        mounts.append(ais_check.Mount("259:0", "/data", "xfs", "/dev/nvme0n1", "rw"))
+
+    def backing_storage(devno):
+        assert devno == "259:0"
+        return "nvme", "nvme0n1"
+
+    def probe_odirect(mountpoint):
+        assert mountpoint == "/data" or (
+            mountpoint == "/mnt/nfs" and proto in ("rdma", "rdma6")
+        )
+        return True
+
+    monkeypatch.setattr(ais_check, "parse_mountinfo", lambda: mounts)
+    monkeypatch.setattr(ais_check, "backing_storage", backing_storage)
+    monkeypatch.setattr(ais_check, "probe_odirect", probe_odirect)
+
+    assert _run(monkeypatch, ais_check, []) == int(
+        not (local_capable or proto in ("rdma", "rdma6"))
+    )
+    out = capsys.readouterr().out
+    assert "server:/export" in out
+    assert "No block-backed" not in out
+    assert ("nvme0n1" in out) is local_capable
+
+
 def test_quiet_suppresses_output(monkeypatch, capsys, stub_checks, ais_check):
     stub_checks()
     rc = _run(monkeypatch, ais_check, ["-q"])
@@ -121,6 +172,18 @@ def test_quiet_still_returns_failure_code(monkeypatch, capsys, stub_checks, ais_
 
     assert rc != 0
     assert capsys.readouterr().out == ""
+
+
+def test_quiet_still_warns_about_vf_without_failing(
+    monkeypatch, capsys, stub_checks, ais_check
+):
+    stub_checks(vf_gpus=[("0000:05:00.0", "AMD Instinct MI300X VF")])
+    rc = _run(monkeypatch, ais_check, ["-q"])
+
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "0000:05:00.0" in captured.err
 
 
 def test_verbose_lists_libraries(monkeypatch, capsys, stub_checks, ais_check):

@@ -227,6 +227,10 @@ struct formatter<hipGraphNodeType> : rocprofiler::hip::details::base_formatter
 #if HIP_RUNTIME_API_TABLE_STEP_VERSION >= 7
             ROCP_SDK_HIP_FORMAT_CASE_STMT(hipGraphNodeType, BatchMemOp);
 #endif
+#if HIP_RUNTIME_API_TABLE_STEP_VERSION >= 46
+            ROCP_SDK_HIP_FORMAT_CASE_STMT(hipGraphNodeType, MemcpyBatch);
+            ROCP_SDK_HIP_FORMAT_CASE_STMT(hipGraphNodeType, ExtMemcpyBatch);
+#endif
             ROCP_SDK_HIP_FORMAT_DFLT_CASE(hipGraphNodeType);
         }
         return fmt::format_to(ctx.out(), "Unknown");
@@ -381,6 +385,10 @@ struct formatter<hipGraphNodeParams> : rocprofiler::hip::details::base_formatter
             case hipGraphNodeTypeEmpty:
 #if HIP_RUNTIME_API_TABLE_STEP_VERSION >= 8
             case hipGraphNodeTypeBatchMemOp:
+#endif
+#if HIP_RUNTIME_API_TABLE_STEP_VERSION >= 46
+            case hipGraphNodeTypeMemcpyBatch:
+            case hipGraphNodeTypeExtMemcpyBatch:
 #endif
             case hipGraphNodeTypeCount:
             {

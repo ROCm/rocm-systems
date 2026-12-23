@@ -17,10 +17,11 @@ namespace rdna4 {
 
 void Vsample::append_src_operand(std::string &out, uint8_t index) const {
   // LLVM spells the full resource tuple even when R128 reads four SGPRs.
-  if (index == 1 && inst_.r128)
+  if (index == 1 && inst_.r128) {
     out += Operand(256, OperandType::OPR_SREG, inst_.rsrc).name();
-  else
+  } else {
     Instruction::append_src_operand(out, index);
+  }
 }
 
 namespace {
@@ -29,20 +30,24 @@ bool mimg_has_status(const MimgMachineInst *inst, bool sampler) {
   // A dropped fetch with DMASK=0 cannot produce TFE status. LWE
   // can still return status for samplers. Both share one DWORD.
   bool status = false;
-  if constexpr (requires { inst->tfe; })
+  if constexpr (requires { inst->tfe; }) {
     status = inst->tfe && inst->dmask;
-  if constexpr (requires { inst->lwe; })
+  }
+  if constexpr (requires { inst->lwe; }) {
     status = status || (sampler && inst->lwe);
+  }
   return status;
 }
 template <typename MimgMachineInst>
 uint32_t mimg_vdata_bits(const MimgMachineInst *inst, bool gather4, bool d16_allowed,
                          bool status_allowed, bool sampler) {
   uint32_t words = gather4 ? 4u : std::max(1, std::popcount(uint32_t{inst->dmask}));
-  if (d16_allowed && inst->d16)
+  if (d16_allowed && inst->d16) {
     words = (words + 1) / 2;
-  if (status_allowed && mimg_has_status(inst, sampler))
+  }
+  if (status_allowed && mimg_has_status(inst, sampler)) {
     ++words;
+  }
   return words * 32;
 }
 } // namespace
@@ -61,6 +66,11 @@ ImageMsaaLoadVsample::ImageMsaaLoadVsample(const MachineInst *inst)
   num_src_ = 2;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, false)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_MSAA_LOAD);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Load);
@@ -71,8 +81,9 @@ DecodeResult decodeImageMsaaLoadVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_msaa_load", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageMsaaLoadVsample>(opcode);
 }
 } // namespace detail
@@ -93,10 +104,11 @@ ImageSampleVsample::ImageSampleVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, true))
+  if (mimg_has_status(&inst_, true)) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  else if (inst_.tfe)
+  } else if (inst_.tfe) {
     flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -113,42 +125,35 @@ void ImageSampleVsample::append_src_operand(std::string &out, uint8_t operand_in
     Vsample::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0)
-      out += ", ";
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageSampleVsample::implicit_uses(RegisterSet &uses) const {
   Vsample::implicit_uses(uses);
   const auto registers = amdgpu::gfx12_image_address_registers(inst_);
   const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  for (uint32_t index = 0; index < count; ++index)
+  for (uint32_t index = 0; index < count; ++index) {
     uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
   implicit_preservation_uses(uses);
 }
 
 bool ImageSampleVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
   const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
-  if (inst_.d16 && (components & 1u))
+  if (inst_.d16 && (components & 1u)) {
     if (auto r = vdata.to_register_ref()) {
       const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
       const auto registers = amdgpu::gfx12_image_address_registers(inst_);
       const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-      for (uint32_t index = 0; index < count; ++index)
-        if (registers[index] == preserved.index)
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
           return true;
+        }
+      }
       preservation_uses.expand(preserved);
     }
+  }
   return true;
 }
 
@@ -161,8 +166,9 @@ DecodeResult decodeImageSampleVsample(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleVsample>(opcode);
 }
 } // namespace detail
@@ -183,10 +189,11 @@ ImageSampleDVsample::ImageSampleDVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, true))
+  if (mimg_has_status(&inst_, true)) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  else if (inst_.tfe)
+  } else if (inst_.tfe) {
     flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -203,21 +210,11 @@ void ImageSampleDVsample::append_src_operand(std::string &out, uint8_t operand_i
     Vsample::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (2 * amdgpu::image_derivative_component_count(inst_.dim) +
-                          (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 0u + 1) / 2
-                                     : amdgpu::image_coordinate_count(inst_.dim) + 0u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0)
-      out += ", ";
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (2 * amdgpu::image_derivative_component_count(inst_.dim) +
+       (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 0u + 1) / 2
+                  : amdgpu::image_coordinate_count(inst_.dim) + 0u)));
 }
 
 void ImageSampleDVsample::implicit_uses(RegisterSet &uses) const {
@@ -226,25 +223,29 @@ void ImageSampleDVsample::implicit_uses(RegisterSet &uses) const {
   const uint32_t count = (2 * amdgpu::image_derivative_component_count(inst_.dim) +
                           (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 0u + 1) / 2
                                      : amdgpu::image_coordinate_count(inst_.dim) + 0u));
-  for (uint32_t index = 0; index < count; ++index)
+  for (uint32_t index = 0; index < count; ++index) {
     uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
   implicit_preservation_uses(uses);
 }
 
 bool ImageSampleDVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
   const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
-  if (inst_.d16 && (components & 1u))
+  if (inst_.d16 && (components & 1u)) {
     if (auto r = vdata.to_register_ref()) {
       const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
       const auto registers = amdgpu::gfx12_image_address_registers(inst_);
       const uint32_t count = (2 * amdgpu::image_derivative_component_count(inst_.dim) +
                               (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 0u + 1) / 2
                                          : amdgpu::image_coordinate_count(inst_.dim) + 0u));
-      for (uint32_t index = 0; index < count; ++index)
-        if (registers[index] == preserved.index)
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
           return true;
+        }
+      }
       preservation_uses.expand(preserved);
     }
+  }
   return true;
 }
 
@@ -257,8 +258,9 @@ DecodeResult decodeImageSampleDVsample(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDVsample>(opcode);
 }
 } // namespace detail
@@ -279,10 +281,11 @@ ImageSampleLVsample::ImageSampleLVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, true))
+  if (mimg_has_status(&inst_, true)) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  else if (inst_.tfe)
+  } else if (inst_.tfe) {
     flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -299,20 +302,10 @@ void ImageSampleLVsample::append_src_operand(std::string &out, uint8_t operand_i
     Vsample::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0)
-      out += ", ";
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageSampleLVsample::implicit_uses(RegisterSet &uses) const {
@@ -320,25 +313,29 @@ void ImageSampleLVsample::implicit_uses(RegisterSet &uses) const {
   const auto registers = amdgpu::gfx12_image_address_registers(inst_);
   const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
                                           : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  for (uint32_t index = 0; index < count; ++index)
+  for (uint32_t index = 0; index < count; ++index) {
     uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
   implicit_preservation_uses(uses);
 }
 
 bool ImageSampleLVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
   const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
-  if (inst_.d16 && (components & 1u))
+  if (inst_.d16 && (components & 1u)) {
     if (auto r = vdata.to_register_ref()) {
       const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
       const auto registers = amdgpu::gfx12_image_address_registers(inst_);
       const uint32_t count =
           (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
                            : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-      for (uint32_t index = 0; index < count; ++index)
-        if (registers[index] == preserved.index)
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
           return true;
+        }
+      }
       preservation_uses.expand(preserved);
     }
+  }
   return true;
 }
 
@@ -351,15 +348,16 @@ DecodeResult decodeImageSampleLVsample(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_l", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleLVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleBVsample::ImageSampleBVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_b", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleBVsample)),
+    : Vsample("image_sample_b", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleBVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -373,9 +371,65 @@ ImageSampleBVsample::ImageSampleBVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_B);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleBVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleBVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, false, false, false,
+                                                                        false));
+}
+
+void ImageSampleBVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                            false, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleBVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                                false, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleBVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -383,8 +437,9 @@ DecodeResult decodeImageSampleBVsample(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_b", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleBVsample>(opcode);
 }
 } // namespace detail
@@ -405,10 +460,11 @@ ImageSampleLzVsample::ImageSampleLzVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, true))
+  if (mimg_has_status(&inst_, true)) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  else if (inst_.tfe)
+  } else if (inst_.tfe) {
     flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -425,42 +481,35 @@ void ImageSampleLzVsample::append_src_operand(std::string &out, uint8_t operand_
     Vsample::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0)
-      out += ", ";
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageSampleLzVsample::implicit_uses(RegisterSet &uses) const {
   Vsample::implicit_uses(uses);
   const auto registers = amdgpu::gfx12_image_address_registers(inst_);
   const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  for (uint32_t index = 0; index < count; ++index)
+  for (uint32_t index = 0; index < count; ++index) {
     uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
   implicit_preservation_uses(uses);
 }
 
 bool ImageSampleLzVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
   const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
-  if (inst_.d16 && (components & 1u))
+  if (inst_.d16 && (components & 1u)) {
     if (auto r = vdata.to_register_ref()) {
       const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
       const auto registers = amdgpu::gfx12_image_address_registers(inst_);
       const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-      for (uint32_t index = 0; index < count; ++index)
-        if (registers[index] == preserved.index)
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
           return true;
+        }
+      }
       preservation_uses.expand(preserved);
     }
+  }
   return true;
 }
 
@@ -473,15 +522,16 @@ DecodeResult decodeImageSampleLzVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_lz", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleLzVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCVsample::ImageSampleCVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCVsample)),
+    : Vsample("image_sample_c", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -495,9 +545,65 @@ ImageSampleCVsample::ImageSampleCVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        false));
+}
+
+void ImageSampleCVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -505,15 +611,16 @@ DecodeResult decodeImageSampleCVsample(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDVsample::ImageSampleCDVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDVsample)),
+    : Vsample("image_sample_c_d", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(320, OperandType::OPR_VGPR, 0),
@@ -527,9 +634,65 @@ ImageSampleCDVsample::ImageSampleCDVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, true, false,
+                                                                        false));
+}
+
+void ImageSampleCDVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, true, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, true, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -537,15 +700,16 @@ DecodeResult decodeImageSampleCDVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_d", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCLVsample::ImageSampleCLVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_l", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCLVsample)),
+    : Vsample("image_sample_c_l", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCLVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -559,9 +723,65 @@ ImageSampleCLVsample::ImageSampleCLVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_L);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCLVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCLVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        true));
+}
+
+void ImageSampleCLVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCLVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCLVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -569,15 +789,16 @@ DecodeResult decodeImageSampleCLVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_l", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCLVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCBVsample::ImageSampleCBVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_b", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCBVsample)),
+    : Vsample("image_sample_c_b", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCBVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -591,9 +812,65 @@ ImageSampleCBVsample::ImageSampleCBVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_B);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCBVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCBVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, true, false, false,
+                                                                        false));
+}
+
+void ImageSampleCBVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true, true,
+                                                            false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCBVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                                true, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCBVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -601,15 +878,16 @@ DecodeResult decodeImageSampleCBVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_b", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCBVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCLzVsample::ImageSampleCLzVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_lz", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCLzVsample)),
+    : Vsample("image_sample_c_lz", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCLzVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -623,9 +901,65 @@ ImageSampleCLzVsample::ImageSampleCLzVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_LZ);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCLzVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCLzVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        false));
+}
+
+void ImageSampleCLzVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCLzVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCLzVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -633,15 +967,16 @@ DecodeResult decodeImageSampleCLzVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_lz", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCLzVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleOVsample::ImageSampleOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleOVsample)),
+    : Vsample("image_sample_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -655,9 +990,65 @@ ImageSampleOVsample::ImageSampleOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, false, false,
+                                                                        false));
+}
+
+void ImageSampleOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -665,15 +1056,16 @@ DecodeResult decodeImageSampleOVsample(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleDOVsample::ImageSampleDOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_d_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleDOVsample)),
+    : Vsample("image_sample_d_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleDOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(320, OperandType::OPR_VGPR, 0),
@@ -687,9 +1079,65 @@ ImageSampleDOVsample::ImageSampleDOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_D_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleDOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleDOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, true, false,
+                                                                        false));
+}
+
+void ImageSampleDOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, true, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleDOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, true, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleDOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -697,15 +1145,16 @@ DecodeResult decodeImageSampleDOVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleLOVsample::ImageSampleLOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_l_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleLOVsample)),
+    : Vsample("image_sample_l_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleLOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -719,9 +1168,65 @@ ImageSampleLOVsample::ImageSampleLOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_L_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleLOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleLOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, false, false,
+                                                                        true));
+}
+
+void ImageSampleLOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleLOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleLOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -729,15 +1234,16 @@ DecodeResult decodeImageSampleLOVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_l_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleLOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleBOVsample::ImageSampleBOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_b_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleBOVsample)),
+    : Vsample("image_sample_b_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleBOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -751,9 +1257,65 @@ ImageSampleBOVsample::ImageSampleBOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_B_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleBOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleBOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        true, false, false, false,
+                                                                        false));
+}
+
+void ImageSampleBOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true, false,
+                                                            false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleBOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true,
+                                                                false, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleBOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -761,15 +1323,16 @@ DecodeResult decodeImageSampleBOVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_b_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleBOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleLzOVsample::ImageSampleLzOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_lz_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleLzOVsample)),
+    : Vsample("image_sample_lz_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleLzOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -783,9 +1346,65 @@ ImageSampleLzOVsample::ImageSampleLzOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_LZ_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleLzOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleLzOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, false, false,
+                                                                        false));
+}
+
+void ImageSampleLzOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleLzOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleLzOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -793,15 +1412,16 @@ DecodeResult decodeImageSampleLzOVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_lz_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleLzOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCOVsample::ImageSampleCOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCOVsample)),
+    : Vsample("image_sample_c_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -815,9 +1435,65 @@ ImageSampleCOVsample::ImageSampleCOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, false, false,
+                                                                        false));
+}
+
+void ImageSampleCOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -825,15 +1501,16 @@ DecodeResult decodeImageSampleCOVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDOVsample::ImageSampleCDOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDOVsample)),
+    : Vsample("image_sample_c_d_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(352, OperandType::OPR_VGPR, 0),
@@ -847,9 +1524,65 @@ ImageSampleCDOVsample::ImageSampleCDOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, true, false,
+                                                                        false));
+}
+
+void ImageSampleCDOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            true, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, true, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -857,15 +1590,16 @@ DecodeResult decodeImageSampleCDOVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_d_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCLOVsample::ImageSampleCLOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_l_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCLOVsample)),
+    : Vsample("image_sample_c_l_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCLOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(192, OperandType::OPR_VGPR, 0),
@@ -879,9 +1613,65 @@ ImageSampleCLOVsample::ImageSampleCLOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_L_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCLOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCLOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, false, false,
+                                                                        true));
+}
+
+void ImageSampleCLOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCLOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCLOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -889,15 +1679,16 @@ DecodeResult decodeImageSampleCLOVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_l_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCLOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCBOVsample::ImageSampleCBOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_b_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCBOVsample)),
+    : Vsample("image_sample_c_b_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCBOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(192, OperandType::OPR_VGPR, 0),
@@ -911,9 +1702,65 @@ ImageSampleCBOVsample::ImageSampleCBOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_B_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCBOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCBOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        true, true, false, false,
+                                                                        false));
+}
+
+void ImageSampleCBOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true, true,
+                                                            false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCBOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true,
+                                                                true, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCBOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -921,15 +1768,16 @@ DecodeResult decodeImageSampleCBOVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_b_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCBOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCLzOVsample::ImageSampleCLzOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_lz_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCLzOVsample)),
+    : Vsample("image_sample_c_lz_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCLzOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -943,9 +1791,65 @@ ImageSampleCLzOVsample::ImageSampleCLzOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_LZ_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCLzOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCLzOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, false, false,
+                                                                        false));
+}
+
+void ImageSampleCLzOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCLzOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, false, false, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCLzOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -953,8 +1857,9 @@ DecodeResult decodeImageSampleCLzOVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_lz_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCLzOVsample>(opcode);
 }
 } // namespace detail
@@ -975,10 +1880,11 @@ ImageGather4Vsample::ImageGather4Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, true))
+  if (mimg_has_status(&inst_, true)) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  else if (inst_.tfe)
+  } else if (inst_.tfe) {
     flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -995,27 +1901,17 @@ void ImageGather4Vsample::append_src_operand(std::string &out, uint8_t operand_i
     Vsample::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0)
-      out += ", ";
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageGather4Vsample::implicit_uses(RegisterSet &uses) const {
   Vsample::implicit_uses(uses);
   const auto registers = amdgpu::gfx12_image_address_registers(inst_);
   const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  for (uint32_t index = 0; index < count; ++index)
+  for (uint32_t index = 0; index < count; ++index) {
     uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
 }
 
 bool ImageGather4Vsample::tracks_explicit_source(uint8_t operand_index) const {
@@ -1027,8 +1923,9 @@ DecodeResult decodeImageGather4Vsample(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4Vsample>(opcode);
 }
 } // namespace detail
@@ -1049,10 +1946,11 @@ ImageGather4LVsample::ImageGather4LVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, true))
+  if (mimg_has_status(&inst_, true)) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  else if (inst_.tfe)
+  } else if (inst_.tfe) {
     flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -1069,20 +1967,10 @@ void ImageGather4LVsample::append_src_operand(std::string &out, uint8_t operand_
     Vsample::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
-                                          : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0)
-      out += ", ";
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_,
+      (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
+                       : amdgpu::image_coordinate_count(inst_.dim) + 1u)));
 }
 
 void ImageGather4LVsample::implicit_uses(RegisterSet &uses) const {
@@ -1090,8 +1978,9 @@ void ImageGather4LVsample::implicit_uses(RegisterSet &uses) const {
   const auto registers = amdgpu::gfx12_image_address_registers(inst_);
   const uint32_t count = (0u + (inst_.a16 ? (amdgpu::image_coordinate_count(inst_.dim) + 1u + 1) / 2
                                           : amdgpu::image_coordinate_count(inst_.dim) + 1u));
-  for (uint32_t index = 0; index < count; ++index)
+  for (uint32_t index = 0; index < count; ++index) {
     uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
 }
 
 bool ImageGather4LVsample::tracks_explicit_source(uint8_t operand_index) const {
@@ -1103,15 +1992,16 @@ DecodeResult decodeImageGather4LVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_l", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4LVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4BVsample::ImageGather4BVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_b", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4BVsample)),
+    : Vsample("image_gather4_b", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4BVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -1125,9 +2015,45 @@ ImageGather4BVsample::ImageGather4BVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_B);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4BVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4BVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, false, false, false,
+                                                                        false));
+}
+
+void ImageGather4BVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                            false, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4BVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1135,8 +2061,9 @@ DecodeResult decodeImageGather4BVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_b", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4BVsample>(opcode);
 }
 } // namespace detail
@@ -1157,10 +2084,11 @@ ImageGather4LzVsample::ImageGather4LzVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
-  if (mimg_has_status(&inst_, true))
+  if (mimg_has_status(&inst_, true)) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  else if (inst_.tfe)
+  } else if (inst_.tfe) {
     flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -1177,27 +2105,17 @@ void ImageGather4LzVsample::append_src_operand(std::string &out, uint8_t operand
     Vsample::append_src_operand(out, operand_index);
     return;
   }
-  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
-  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  if (count == 1) {
-    out += "v" + std::to_string(registers[0]);
-    return;
-  }
-  out += "[";
-  for (uint32_t index = 0; index < count; ++index) {
-    if (index != 0)
-      out += ", ";
-    out += "v" + std::to_string(registers[index]);
-  }
-  out += "]";
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
 }
 
 void ImageGather4LzVsample::implicit_uses(RegisterSet &uses) const {
   Vsample::implicit_uses(uses);
   const auto registers = amdgpu::gfx12_image_address_registers(inst_);
   const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
-  for (uint32_t index = 0; index < count; ++index)
+  for (uint32_t index = 0; index < count; ++index) {
     uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
 }
 
 bool ImageGather4LzVsample::tracks_explicit_source(uint8_t operand_index) const {
@@ -1209,15 +2127,16 @@ DecodeResult decodeImageGather4LzVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_lz", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4LzVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4CVsample::ImageGather4CVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_c", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4CVsample)),
+    : Vsample("image_gather4_c", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4CVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -1231,9 +2150,45 @@ ImageGather4CVsample::ImageGather4CVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4CVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4CVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        false));
+}
+
+void ImageGather4CVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4CVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1241,15 +2196,16 @@ DecodeResult decodeImageGather4CVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_c", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4CVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4CLzVsample::ImageGather4CLzVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_c_lz", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4CLzVsample)),
+    : Vsample("image_gather4_c_lz", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4CLzVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -1263,9 +2219,45 @@ ImageGather4CLzVsample::ImageGather4CLzVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_LZ);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4CLzVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4CLzVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        false));
+}
+
+void ImageGather4CLzVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4CLzVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1273,15 +2265,16 @@ DecodeResult decodeImageGather4CLzVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_c_lz", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4CLzVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4OVsample::ImageGather4OVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4OVsample)),
+    : Vsample("image_gather4_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4OVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -1295,9 +2288,45 @@ ImageGather4OVsample::ImageGather4OVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4OVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4OVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, false, false,
+                                                                        false));
+}
+
+void ImageGather4OVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4OVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1305,15 +2334,16 @@ DecodeResult decodeImageGather4OVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4OVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4LzOVsample::ImageGather4LzOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_lz_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4LzOVsample)),
+    : Vsample("image_gather4_lz_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4LzOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -1327,9 +2357,45 @@ ImageGather4LzOVsample::ImageGather4LzOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_LZ_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4LzOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4LzOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, false, false,
+                                                                        false));
+}
+
+void ImageGather4LzOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4LzOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1337,15 +2403,16 @@ DecodeResult decodeImageGather4LzOVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_lz_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4LzOVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4CLzOVsample::ImageGather4CLzOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_c_lz_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4CLzOVsample)),
+    : Vsample("image_gather4_c_lz_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4CLzOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -1359,9 +2426,45 @@ ImageGather4CLzOVsample::ImageGather4CLzOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_LZ_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4CLzOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4CLzOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, false, false,
+                                                                        false));
+}
+
+void ImageGather4CLzOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4CLzOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1369,15 +2472,16 @@ DecodeResult decodeImageGather4CLzOVsample(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_c_lz_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4CLzOVsample>(opcode);
 }
 } // namespace detail
 
 ImageGetLodVsample::ImageGetLodVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_get_lod", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGetLodVsample)),
+    : Vsample("image_get_lod", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGetLodVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, false, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(96, OperandType::OPR_VGPR, 0),
@@ -1391,9 +2495,42 @@ ImageGetLodVsample::ImageGetLodVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= INCLUDES_UNWRITTEN_LAST_VGPR;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GET_LOD);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Other);
+}
+
+bool ImageGetLodVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGetLodVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
+}
+
+void ImageGetLodVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = (inst_.dmask || inst_.lwe)
+                             ? (amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)))
+                             : 0u;
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGetLodVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(!(inst_.dmask || inst_.lwe) || src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1401,15 +2538,16 @@ DecodeResult decodeImageGetLodVsample(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_get_lod", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGetLodVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleDG16Vsample::ImageSampleDG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_d_g16", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleDG16Vsample)),
+    : Vsample("image_sample_d_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleDG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(224, OperandType::OPR_VGPR, 0),
@@ -1423,9 +2561,65 @@ ImageSampleDG16Vsample::ImageSampleDG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_D_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleDG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleDG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, false, true, true,
+                                                                        false));
+}
+
+void ImageSampleDG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            false, true, true, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleDG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                false, true, true, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleDG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1433,15 +2627,16 @@ DecodeResult decodeImageSampleDG16Vsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d_g16", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDG16Vsample::ImageSampleCDG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d_g16", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDG16Vsample)),
+    : Vsample("image_sample_c_d_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(256, OperandType::OPR_VGPR, 0),
@@ -1455,9 +2650,65 @@ ImageSampleCDG16Vsample::ImageSampleCDG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, true, true,
+                                                                        false));
+}
+
+void ImageSampleCDG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, true, true, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, true, true, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1465,15 +2716,16 @@ DecodeResult decodeImageSampleCDG16Vsample(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_d_g16", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleDOG16Vsample::ImageSampleDOG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_d_o_g16", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleDOG16Vsample)),
+    : Vsample("image_sample_d_o_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleDOG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(256, OperandType::OPR_VGPR, 0),
@@ -1487,9 +2739,65 @@ ImageSampleDOG16Vsample::ImageSampleDOG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_D_O_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleDOG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleDOG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, true, true,
+                                                                        false));
+}
+
+void ImageSampleDOG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, true, true, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleDOG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, true, true, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleDOG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1497,15 +2805,16 @@ DecodeResult decodeImageSampleDOG16Vsample(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d_o_g16", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDOG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDOG16Vsample::ImageSampleCDOG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d_o_g16", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDOG16Vsample)),
+    : Vsample("image_sample_c_d_o_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDOG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(288, OperandType::OPR_VGPR, 0),
@@ -1519,9 +2828,65 @@ ImageSampleCDOG16Vsample::ImageSampleCDOG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D_O_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDOG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDOG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, true, true,
+                                                                        false));
+}
+
+void ImageSampleCDOG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            true, true, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDOG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, true, true, false);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDOG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1529,15 +2894,16 @@ DecodeResult decodeImageSampleCDOG16Vsample(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_d_o_g16", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDOG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleClVsample::ImageSampleClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleClVsample)),
+    : Vsample("image_sample_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -1551,9 +2917,65 @@ ImageSampleClVsample::ImageSampleClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, false, false, false,
+                                                                        true));
+}
+
+void ImageSampleClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            false, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleClVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                false, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1561,15 +2983,16 @@ DecodeResult decodeImageSampleClVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleClVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleDClVsample::ImageSampleDClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_d_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleDClVsample)),
+    : Vsample("image_sample_d_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleDClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(320, OperandType::OPR_VGPR, 0),
@@ -1583,9 +3006,65 @@ ImageSampleDClVsample::ImageSampleDClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_D_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleDClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleDClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, false, true, false,
+                                                                        true));
+}
+
+void ImageSampleDClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            false, true, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleDClVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                false, true, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleDClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1593,15 +3072,16 @@ DecodeResult decodeImageSampleDClVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDClVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleBClVsample::ImageSampleBClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_b_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleBClVsample)),
+    : Vsample("image_sample_b_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleBClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -1615,9 +3095,65 @@ ImageSampleBClVsample::ImageSampleBClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_B_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleBClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleBClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, false, false, false,
+                                                                        true));
+}
+
+void ImageSampleBClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                            false, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleBClVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                                false, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleBClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1625,15 +3161,16 @@ DecodeResult decodeImageSampleBClVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_b_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleBClVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCClVsample::ImageSampleCClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCClVsample)),
+    : Vsample("image_sample_c_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -1647,9 +3184,65 @@ ImageSampleCClVsample::ImageSampleCClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        true));
+}
+
+void ImageSampleCClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCClVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1657,15 +3250,16 @@ DecodeResult decodeImageSampleCClVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCClVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDClVsample::ImageSampleCDClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDClVsample)),
+    : Vsample("image_sample_c_d_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(352, OperandType::OPR_VGPR, 0),
@@ -1679,9 +3273,65 @@ ImageSampleCDClVsample::ImageSampleCDClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, true, false,
+                                                                        true));
+}
+
+void ImageSampleCDClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, true, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDClVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, true, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1689,15 +3339,16 @@ DecodeResult decodeImageSampleCDClVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_d_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDClVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCBClVsample::ImageSampleCBClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_b_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCBClVsample)),
+    : Vsample("image_sample_c_b_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCBClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(192, OperandType::OPR_VGPR, 0),
@@ -1711,9 +3362,65 @@ ImageSampleCBClVsample::ImageSampleCBClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_B_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCBClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCBClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, true, false, false,
+                                                                        true));
+}
+
+void ImageSampleCBClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true, true,
+                                                            false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCBClVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                                true, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCBClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1721,15 +3428,16 @@ DecodeResult decodeImageSampleCBClVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_b_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCBClVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleClOVsample::ImageSampleClOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleClOVsample)),
+    : Vsample("image_sample_cl_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleClOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -1743,9 +3451,65 @@ ImageSampleClOVsample::ImageSampleClOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleClOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleClOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, false, false,
+                                                                        true));
+}
+
+void ImageSampleClOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleClOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleClOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1753,15 +3517,16 @@ DecodeResult decodeImageSampleClOVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_cl_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleClOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleDClOVsample::ImageSampleDClOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_d_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleDClOVsample)),
+    : Vsample("image_sample_d_cl_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleDClOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(352, OperandType::OPR_VGPR, 0),
@@ -1775,9 +3540,65 @@ ImageSampleDClOVsample::ImageSampleDClOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_D_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleDClOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleDClOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, true, false,
+                                                                        true));
+}
+
+void ImageSampleDClOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, true, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleDClOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, true, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleDClOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1785,15 +3606,16 @@ DecodeResult decodeImageSampleDClOVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d_cl_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDClOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleBClOVsample::ImageSampleBClOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_b_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleBClOVsample)),
+    : Vsample("image_sample_b_cl_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleBClOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(192, OperandType::OPR_VGPR, 0),
@@ -1807,9 +3629,65 @@ ImageSampleBClOVsample::ImageSampleBClOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_B_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleBClOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleBClOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        true, false, false, false,
+                                                                        true));
+}
+
+void ImageSampleBClOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true, false,
+                                                            false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleBClOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true,
+                                                                false, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleBClOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1817,15 +3695,16 @@ DecodeResult decodeImageSampleBClOVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_b_cl_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleBClOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCClOVsample::ImageSampleCClOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCClOVsample)),
+    : Vsample("image_sample_c_cl_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCClOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(192, OperandType::OPR_VGPR, 0),
@@ -1839,9 +3718,65 @@ ImageSampleCClOVsample::ImageSampleCClOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCClOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCClOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, false, false,
+                                                                        true));
+}
+
+void ImageSampleCClOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCClOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCClOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1849,15 +3784,16 @@ DecodeResult decodeImageSampleCClOVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_cl_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCClOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDClOVsample::ImageSampleCDClOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDClOVsample)),
+    : Vsample("image_sample_c_d_cl_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDClOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(384, OperandType::OPR_VGPR, 0),
@@ -1871,9 +3807,65 @@ ImageSampleCDClOVsample::ImageSampleCDClOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDClOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDClOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, true, false,
+                                                                        true));
+}
+
+void ImageSampleCDClOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true,
+                                                            true, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDClOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, true, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDClOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1881,15 +3873,16 @@ DecodeResult decodeImageSampleCDClOVsample(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_d_cl_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDClOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCBClOVsample::ImageSampleCBClOVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_b_cl_o", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCBClOVsample)),
+    : Vsample("image_sample_c_b_cl_o", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCBClOVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(224, OperandType::OPR_VGPR, 0),
@@ -1903,9 +3896,65 @@ ImageSampleCBClOVsample::ImageSampleCBClOVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_B_CL_O);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCBClOVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCBClOVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        true, true, false, false,
+                                                                        true));
+}
+
+void ImageSampleCBClOVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true, true,
+                                                            false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCBClOVsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, true,
+                                                                true, false, false, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCBClOVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1913,15 +3962,16 @@ DecodeResult decodeImageSampleCBClOVsample(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_b_cl_o", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCBClOVsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDClG16Vsample::ImageSampleCDClG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d_cl_g16", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDClG16Vsample)),
+    : Vsample("image_sample_c_d_cl_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDClG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(288, OperandType::OPR_VGPR, 0),
@@ -1935,9 +3985,65 @@ ImageSampleCDClG16Vsample::ImageSampleCDClG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D_CL_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDClG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDClG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, true, true,
+                                                                        true));
+}
+
+void ImageSampleCDClG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, true, true, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDClG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                true, true, true, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDClG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1945,15 +4051,16 @@ DecodeResult decodeImageSampleCDClG16Vsample(const MachineInst *opcode,
                                              const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_c_d_cl_g16", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDClG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleDClOG16Vsample::ImageSampleDClOG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_d_cl_o_g16", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleDClOG16Vsample)),
+    : Vsample("image_sample_d_cl_o_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleDClOG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(288, OperandType::OPR_VGPR, 0),
@@ -1967,9 +4074,65 @@ ImageSampleDClOG16Vsample::ImageSampleDClOG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_D_CL_O_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleDClOG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleDClOG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, false, true, true,
+                                                                        true));
+}
+
+void ImageSampleDClOG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                            false, true, true, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleDClOG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                false, true, true, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleDClOG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -1977,16 +4140,16 @@ DecodeResult decodeImageSampleDClOG16Vsample(const MachineInst *opcode,
                                              const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d_cl_o_g16", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDClOG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleCDClOG16Vsample::ImageSampleCDClOG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_c_d_cl_o_g16",
-                              reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleCDClOG16Vsample)),
+    : Vsample("image_sample_c_d_cl_o_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleCDClOG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(320, OperandType::OPR_VGPR, 0),
@@ -2000,9 +4163,65 @@ ImageSampleCDClOG16Vsample::ImageSampleCDClOG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_C_D_CL_O_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleCDClOG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleCDClOG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true,
+                                                                        false, true, true, true,
+                                                                        true));
+}
+
+void ImageSampleCDClOG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count =
+      amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false, true, true, true, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleCDClOG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, true, false,
+                                                                true, true, true, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleCDClOG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2011,15 +4230,16 @@ DecodeResult decodeImageSampleCDClOG16Vsample(const MachineInst *opcode,
   Result validation =
       Vsample::validate_encoding("image_sample_c_d_cl_o_g16",
                                  reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleCDClOG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageSampleDClG16Vsample::ImageSampleDClG16Vsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_sample_d_cl_g16", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageSampleDClG16Vsample)),
+    : Vsample("image_sample_d_cl_g16", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageSampleDClG16Vsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(256, OperandType::OPR_VGPR, 0),
@@ -2033,9 +4253,65 @@ ImageSampleDClG16Vsample::ImageSampleDClG16Vsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_SAMPLE_D_CL_G16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageSampleDClG16Vsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageSampleDClG16Vsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, false, true, true,
+                                                                        true));
+}
+
+void ImageSampleDClG16Vsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            false, true, true, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+  implicit_preservation_uses(uses);
+}
+
+bool ImageSampleDClG16Vsample::implicit_preservation_uses(RegisterSet &preservation_uses) const {
+  const uint32_t components = amdgpu::image_result_components(inst_.dmask, true);
+  if (inst_.d16 && (components & 1u)) {
+    if (auto r = vdata.to_register_ref()) {
+      const RegisterRef preserved{r->cls, static_cast<uint16_t>(r->index + components / 2), 1};
+      const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+      const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                                false, true, true, true);
+      for (uint32_t index = 0; index < count; ++index) {
+        if (registers[index] == preserved.index) {
+          return true;
+        }
+      }
+      preservation_uses.expand(preserved);
+    }
+  }
+  return true;
+}
+
+bool ImageSampleDClG16Vsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2043,15 +4319,16 @@ DecodeResult decodeImageSampleDClG16Vsample(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_sample_d_cl_g16", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageSampleDClG16Vsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4ClVsample::ImageGather4ClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4ClVsample)),
+    : Vsample("image_gather4_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4ClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(128, OperandType::OPR_VGPR, 0),
@@ -2065,9 +4342,45 @@ ImageGather4ClVsample::ImageGather4ClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4ClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4ClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, false, false, false,
+                                                                        true));
+}
+
+void ImageGather4ClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            false, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4ClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2075,15 +4388,16 @@ DecodeResult decodeImageGather4ClVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4ClVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4BClVsample::ImageGather4BClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_b_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4BClVsample)),
+    : Vsample("image_gather4_b_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4BClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -2097,9 +4411,45 @@ ImageGather4BClVsample::ImageGather4BClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_B_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4BClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4BClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, false, false, false,
+                                                                        true));
+}
+
+void ImageGather4BClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true,
+                                                            false, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4BClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2107,15 +4457,16 @@ DecodeResult decodeImageGather4BClVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_b_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4BClVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4CClVsample::ImageGather4CClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_c_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4CClVsample)),
+    : Vsample("image_gather4_c_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4CClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -2129,9 +4480,45 @@ ImageGather4CClVsample::ImageGather4CClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4CClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4CClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        true));
+}
+
+void ImageGather4CClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4CClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2139,15 +4526,16 @@ DecodeResult decodeImageGather4CClVsample(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_c_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4CClVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4CLVsample::ImageGather4CLVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_c_l", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4CLVsample)),
+    : Vsample("image_gather4_c_l", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4CLVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -2161,9 +4549,45 @@ ImageGather4CLVsample::ImageGather4CLVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_L);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4CLVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4CLVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        false, true, false, false,
+                                                                        true));
+}
+
+void ImageGather4CLVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, false,
+                                                            true, false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4CLVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2171,15 +4595,16 @@ DecodeResult decodeImageGather4CLVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_c_l", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4CLVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4CBVsample::ImageGather4CBVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_c_b", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4CBVsample)),
+    : Vsample("image_gather4_c_b", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4CBVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(160, OperandType::OPR_VGPR, 0),
@@ -2193,9 +4618,45 @@ ImageGather4CBVsample::ImageGather4CBVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_B);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4CBVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4CBVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, true, false, false,
+                                                                        false));
+}
+
+void ImageGather4CBVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true, true,
+                                                            false, false, false);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4CBVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2203,15 +4664,16 @@ DecodeResult decodeImageGather4CBVsample(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_c_b", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4CBVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4CBClVsample::ImageGather4CBClVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4_c_b_cl", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4CBClVsample)),
+    : Vsample("image_gather4_c_b_cl", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4CBClVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(192, OperandType::OPR_VGPR, 0),
@@ -2225,9 +4687,45 @@ ImageGather4CBClVsample::ImageGather4CBClVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4_C_B_CL);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4CBClVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4CBClVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(out, inst_,
+                                     amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false,
+                                                                        true, true, false, false,
+                                                                        true));
+}
+
+void ImageGather4CBClVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::gfx10_sample_address_words(inst_.dim, inst_.a16, false, true, true,
+                                                            false, false, true);
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4CBClVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2235,15 +4733,16 @@ DecodeResult decodeImageGather4CBClVsample(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4_c_b_cl", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4CBClVsample>(opcode);
 }
 } // namespace detail
 
 ImageGather4hVsample::ImageGather4hVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_gather4h", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGather4hVsample)),
+    : Vsample("image_gather4h", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGather4hVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), true, true, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(96, OperandType::OPR_VGPR, 0),
@@ -2257,9 +4756,42 @@ ImageGather4hVsample::ImageGather4hVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
+  set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::SAMPLECNT,
+                                                         amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GATHER4H);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Sample);
+}
+
+bool ImageGather4hVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGather4hVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  amdgpu::append_gfx12_image_address(
+      out, inst_, amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)));
+}
+
+void ImageGather4hVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGather4hVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {
@@ -2267,8 +4799,9 @@ DecodeResult decodeImageGather4hVsample(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Vsample::validate_encoding(
       "image_gather4h", reinterpret_cast<const Vsample::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<ImageGather4hVsample>(opcode);
 }
 } // namespace detail

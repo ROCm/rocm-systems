@@ -8,11 +8,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <memory>
 
 #include "algorithms/gin/gin_alltoall.h"
 #include "comm.h"
 #include "dev_runtime.h"
 #include "dev_runtime_internal.h"
+#include "graph/topo.h"
 #include "gtest/gtest.h"
 
 namespace RcclUnitTesting
@@ -129,6 +131,19 @@ TEST_F(GinAlltoAllEligibilityTest, MultiNode)
 {
     mockComm_.comm.nNodes = 2;
     EXPECT_FALSE(eligible(kCount));
+}
+
+// MNNVL folds a fabric pod to one node, so the host count has to reject it.
+TEST_F(GinAlltoAllEligibilityTest, PodAcrossHosts)
+{
+    if (paramRejectsAll()) GTEST_SKIP() << "a pinned param rejects every size";
+    auto topo                = std::make_unique<ncclTopoSystem>();
+    mockComm_.comm.topo      = topo.get();
+    topo->nHosts             = 1;
+    EXPECT_TRUE(eligible(kCount));
+    topo->nHosts = 2;
+    EXPECT_FALSE(eligible(kCount));
+    mockComm_.comm.topo = nullptr;
 }
 
 // markSdmaDirty packs (peer, channel) into a 64-bit mask, which caps the path at

@@ -40,6 +40,7 @@
 #include "amd_smi/impl/amd_smi_cper.h"
 #include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_gpu_mutex.h"
+#include "amd_smi/impl/amd_smi_kfd_process_list.h"
 #include "amd_smi/impl/amd_smi_nic_stats.h"
 #include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_rdma_port.h"
@@ -270,10 +271,14 @@ amdsmi_status_t amdsmi_shut_down() {
   return amd::smi::AMDSmiSystem::getInstance().cleanup();
 }
 
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
 amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char** status_string) {
   if (status_string == nullptr) {
     return AMDSMI_STATUS_INVAL;
   }
+  *status_string = nullptr;
+  // Add a case for every new amdsmi_status_t; a missing case fails the build (-Wswitch).
   switch (status) {
     case AMDSMI_STATUS_SUCCESS:
       *status_string = "AMDSMI_STATUS_SUCCESS: Call succeeded.";
@@ -298,6 +303,9 @@ amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char*
       break;
     case AMDSMI_STATUS_API_FAILED:
       *status_string = "AMDSMI_STATUS_API_FAILED: API call failed.";
+      break;
+    case AMDSMI_STATUS_TIMEOUT:
+      *status_string = "AMDSMI_STATUS_TIMEOUT: Timeout in API call.";
       break;
     case AMDSMI_STATUS_RETRY:
       *status_string = "AMDSMI_STATUS_RETRY: Retry operation.";
@@ -362,6 +370,11 @@ amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char*
       break;
     case AMDSMI_STATUS_DRIVER_NOT_LOADED:
       *status_string = "AMDSMI_STATUS_DRIVER_NOT_LOADED: Processor driver not loaded.";
+      break;
+    case AMDSMI_STATUS_MORE_DATA:
+      *status_string =
+          "AMDSMI_STATUS_MORE_DATA: There is more data than the buffer"
+          " size the user passed.";
       break;
     case AMDSMI_STATUS_NO_DATA:
       *status_string = "AMDSMI_STATUS_NO_DATA: No data was found for a given input.";
@@ -428,22 +441,15 @@ amdsmi_status_t amdsmi_status_code_to_string(amdsmi_status_t status, const char*
     case AMDSMI_STATUS_UNKNOWN_ERROR:
       *status_string = "AMDSMI_STATUS_UNKNOWN_ERROR: An unknown error occurred.";
       break;
-    default:
-      // The case above didn't have a match, so look up the amdsmi status in the rsmi
-      // status map
-      // If found, get the rsmi status string.  If not, return unknown error string
-      for (auto& iter : amd::smi::rsmi_status_map) {
-        if (iter.second == status) {
-          rsmi_status_string(iter.first, status_string);
-          return AMDSMI_STATUS_SUCCESS;
-        }
-      }
-      // Not found
-      *status_string = "An unknown error occurred";
-      return AMDSMI_STATUS_UNKNOWN_ERROR;
+  }
+  // A value outside the enum matches no case.
+  if (*status_string == nullptr) {
+    *status_string = "An unknown error occurred";
+    return AMDSMI_STATUS_UNKNOWN_ERROR;
   }
   return AMDSMI_STATUS_SUCCESS;
 }
+#pragma GCC diagnostic pop
 
 amdsmi_status_t amdsmi_get_socket_handles(uint32_t* socket_count,
                                           amdsmi_socket_handle* socket_handles) {
@@ -610,6 +616,37 @@ bool is_registered_node_handle(amdsmi_node_handle node_handle) {
   std::lock_guard<std::mutex> lk(g_node_mu);
   return g_node_registered_pointers.find(node_handle) != g_node_registered_pointers.end();
 }
+
+// amdgpu pm_dev_attr capability bit: this device is the node power manager
+// (enum amdgpu_pm_dev_attr, AMDGPU_PM_DEV_ATTR_NODE_MANAGER). Keep the bit
+// numbering in sync with PM_DEV_ATTR_SYS_METRICS_MANAGER in
+// amdsmi_cli/amdsmi_helpers.py.
+constexpr uint64_t kPmDevAttrNodeManager = 1ULL << 0;
+
+// Outcome of reading a device's pm_dev_attr capability bitmask from sysfs.
+// kAbsent means the file does not exist (older ASICs). kError means the file
+// exists but could not be read or parsed -- a driver problem, not an older
+// ASIC, so callers must not fall back to the legacy OAM-0 heuristic.
+enum class PmDevAttrRead { kAbsent, kOk, kError };
+
+PmDevAttrRead read_pm_dev_attr(const std::filesystem::path& device_dir, uint64_t* attr) {
+  const std::filesystem::path attr_path = device_dir / "pm_dev_attr";
+  std::error_code ec;
+  if (!std::filesystem::exists(attr_path, ec)) {
+    return PmDevAttrRead::kAbsent;
+  }
+  std::ifstream file(attr_path);
+  std::string line;
+  if (!file.is_open() || !std::getline(file, line)) {
+    return PmDevAttrRead::kError;
+  }
+  try {
+    *attr = std::stoull(line, nullptr, 0);
+  } catch (...) {
+    return PmDevAttrRead::kError;
+  }
+  return PmDevAttrRead::kOk;
+}
 }  // namespace
 
 amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
@@ -620,20 +657,9 @@ amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
     return AMDSMI_STATUS_INVAL;
   }
 
-  // Check if OAM ID is 0
-  amdsmi_asic_info_t asic_info;
-  amdsmi_status_t r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
-  if (r != AMDSMI_STATUS_SUCCESS) {
-    return r;
-  }
-
-  if (asic_info.oam_id != 0) {
-    return AMDSMI_STATUS_NOT_SUPPORTED;
-  }
-
   // Get renderPath
   amdsmi_enumeration_info_t enumeration_info;
-  r = amdsmi_get_gpu_enumeration_info(processor_handle, &enumeration_info);
+  amdsmi_status_t r = amdsmi_get_gpu_enumeration_info(processor_handle, &enumeration_info);
   if (r != AMDSMI_STATUS_SUCCESS) {
     return r;
   }
@@ -643,6 +669,32 @@ amdsmi_status_t amdsmi_get_node_handle(amdsmi_processor_handle processor_handle,
   // Construct the path from /sys/class/drm/renderD* device
   fs::path drm_device_path = fs::path(amd::smi::test_hooks::SysfsDrmRoot()) /
                              ("renderD" + std::to_string(enumeration_info.drm_render)) / "device";
+
+  // Newer ASICs mark the node power manager via pm_dev_attr; on older ASICs
+  // the file is absent and the OAM-0 device is the node manager.
+  uint64_t pm_dev_attr = 0;
+  switch (read_pm_dev_attr(drm_device_path, &pm_dev_attr)) {
+    case PmDevAttrRead::kOk:
+      if (!(pm_dev_attr & kPmDevAttrNodeManager)) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
+    case PmDevAttrRead::kError:
+      return AMDSMI_STATUS_FILE_ERROR;
+    case PmDevAttrRead::kAbsent: {
+      amdsmi_asic_info_t asic_info;
+      r = amdsmi_get_gpu_asic_info(processor_handle, &asic_info);
+      if (r != AMDSMI_STATUS_SUCCESS) {
+        return r;
+      }
+
+      if (asic_info.oam_id != 0) {
+        return AMDSMI_STATUS_NOT_SUPPORTED;
+      }
+      break;
+    }
+  }
+
   fs::path found_board;
 
   try {
@@ -1518,9 +1570,9 @@ amdsmi_status_t fill_cuid_info(const amdcuid_id_t& handle, amdsmi_cuid_info_t* i
   // The handle is the derived CUID.
   copy_cuid_string(handle, info->derived, sizeof(info->derived));
 
-  // The primary is CAP_SYS_ADMIN-gated at the source because its payload embeds
-  // the raw serial number. An unprivileged caller gets an empty string and a
-  // successful call: the derived CUID is what it is supposed to be reading.
+  // A temporary CUID has no primary, for any caller; a permanent one is
+  // root-only because its payload embeds the raw serial number. If a primary
+  // is available, copy it; otherwise leave the primary field empty.
   amdcuid_id_t primary = {};
   uint32_t length = sizeof(primary);
   const amdcuid_status_t primary_status =
@@ -1540,7 +1592,7 @@ amdsmi_status_t fill_cuid_info(const amdcuid_id_t& handle, amdsmi_cuid_info_t* i
   }
 
   // The auxiliary flag has no "unknown" encoding, so keeping the zero on a
-  // failed query would present an unestablished value as canonical. Fail with
+  // failed query would present an unestablished value as permanent. Fail with
   // the reason instead: an absent primary can say so with an empty string,
   // this cannot.
   bool temporary = false;
@@ -1552,7 +1604,7 @@ amdsmi_status_t fill_cuid_info(const amdcuid_id_t& handle, amdsmi_cuid_info_t* i
     return cuid_status_to_amdsmi(auxiliary_status);
   }
 
-  // A canonical CUID was keyed from its primary or published beside it, so a
+  // A permanent CUID was keyed from its primary or published beside it, so a
   // caller allowed to read the primary and not getting it has hit a fault. A
   // temporary CUID may have no primary behind it at all.
   if (primary_status != AMDCUID_STATUS_SUCCESS &&
@@ -1825,6 +1877,9 @@ amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle processo
     SMIGPUDEVICE_MUTEX(gpu_device->get_mutex())
     get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
   }
+
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
 
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -3199,6 +3254,9 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
 
   get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
 
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
+
   auto tmp_num_of_compute_units = uint32_t(0);
   status = rsmi_wrapper(amd::smi::rsmi_dev_number_of_computes_get, processor_handle, 0,
                         &(tmp_num_of_compute_units));
@@ -3741,6 +3799,12 @@ amdsmi_status_t amdsmi_topo_get_link_weight(amdsmi_processor_handle processor_ha
   if (r != AMDSMI_STATUS_SUCCESS) return r;
   r = get_gpu_device_from_handle(processor_handle_dst, &dst_device);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
+  if (weight == nullptr) return AMDSMI_STATUS_INVAL;
+  // A device to itself has no link cost; rocm_smi would report it as a PCIe peer.
+  if (src_device->get_gpu_id() == dst_device->get_gpu_id()) {
+    *weight = 0;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   auto rstatus =
       rsmi_topo_get_link_weight(src_device->get_gpu_id(), dst_device->get_gpu_id(), weight);
   return amd::smi::rsmi_to_amdsmi_status(rstatus);
@@ -3920,6 +3984,12 @@ amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle processor_hand
     return AMDSMI_STATUS_SUCCESS;
   }
 #endif
+  // A device to itself is internal; rocm_smi would report it as a 2-hop PCIe peer.
+  if (src_device->get_gpu_id() == dst_device->get_gpu_id()) {
+    *hops_out = 0;
+    *type = AMDSMI_LINK_TYPE_INTERNAL;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   auto rstatus = rsmi_topo_get_link_type(src_device->get_gpu_id(), dst_device->get_gpu_id(),
                                          hops_out, reinterpret_cast<RSMI_IO_LINK_TYPE*>(type));
   return amd::smi::rsmi_to_amdsmi_status(rstatus);
@@ -5009,6 +5079,8 @@ amdsmi_status_t amdsmi_get_xgmi_info(amdsmi_processor_handle processor_handle,
   AMDSMI_CHECK_INIT();
 
   if (info == nullptr) return AMDSMI_STATUS_INVAL;
+  // Only xgmi_hive_id is populated; zero every byte so no field returns the caller's buffer.
+  std::memset(info, 0, sizeof(*info));
   return rsmi_wrapper(rsmi_dev_xgmi_hive_id_get, processor_handle, 0, &(info->xgmi_hive_id));
 }
 
@@ -5050,7 +5122,9 @@ amdsmi_status_t amdsmi_get_gpu_compute_process_gpus(uint32_t pid, uint32_t* dv_i
                                                     uint32_t* num_devices) {
   AMDSMI_CHECK_INIT();
 
-  if (dv_indices == nullptr || num_devices == nullptr) return AMDSMI_STATUS_INVAL;
+  if (num_devices == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
 #ifdef ENABLE_WSL_BACKEND
   if (amd::smi::WSLGPUBackend::IsActive()) return AMDSMI_STATUS_NOT_SUPPORTED;
 #endif
@@ -5544,17 +5618,71 @@ amdsmi_status_t amdsmi_get_gpu_pci_throughput(amdsmi_processor_handle processor_
   return rsmi_wrapper(rsmi_dev_pci_throughput_get, processor_handle, 0, sent, received, max_pkt_sz);
 }
 
+// rocm_smi's ranges have no reserved words, so its overdrive structs are smaller than the
+// public ones and are copied a field at a time.
+static_assert(AMDSMI_NUM_VOLTAGE_CURVE_POINTS == RSMI_NUM_VOLTAGE_CURVE_POINTS,
+              "the voltage curves must have the same number of points");
+
+static amdsmi_range_t to_amdsmi_range(const rsmi_range_t& range) {
+  amdsmi_range_t out{};
+  out.lower_bound = range.lower_bound;
+  out.upper_bound = range.upper_bound;
+  return out;
+}
+
 amdsmi_status_t amdsmi_get_gpu_od_volt_info(amdsmi_processor_handle processor_handle,
                                             amdsmi_od_volt_freq_data_t* odv) {
-  return rsmi_wrapper(rsmi_dev_od_volt_info_get, processor_handle, 0,
-                      reinterpret_cast<rsmi_od_volt_freq_data_t*>(odv));
+  if (odv == nullptr) {
+    // A null pointer still reaches rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
+    // AMDSMI_STATUS_INVAL, depending on the GPU.
+    return rsmi_wrapper(rsmi_dev_od_volt_info_get, processor_handle, 0,
+                        static_cast<rsmi_od_volt_freq_data_t*>(nullptr));
+  }
+  rsmi_od_volt_freq_data_t rsmi_odv{};
+  amdsmi_status_t status = rsmi_wrapper(rsmi_dev_od_volt_info_get, processor_handle, 0, &rsmi_odv);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  odv->curr_sclk_range = to_amdsmi_range(rsmi_odv.curr_sclk_range);
+  odv->curr_mclk_range = to_amdsmi_range(rsmi_odv.curr_mclk_range);
+  odv->curr_fclk_range = to_amdsmi_range(rsmi_odv.curr_fclk_range);
+  odv->sclk_freq_limits = to_amdsmi_range(rsmi_odv.sclk_freq_limits);
+  odv->mclk_freq_limits = to_amdsmi_range(rsmi_odv.mclk_freq_limits);
+  odv->fclk_freq_limits = to_amdsmi_range(rsmi_odv.fclk_freq_limits);
+  for (uint32_t i = 0; i < AMDSMI_NUM_VOLTAGE_CURVE_POINTS; ++i) {
+    odv->curve.vc_points[i].frequency = rsmi_odv.curve.vc_points[i].frequency;
+    odv->curve.vc_points[i].voltage = rsmi_odv.curve.vc_points[i].voltage;
+  }
+  odv->num_regions = rsmi_odv.num_regions;
+  return status;
 }
 
 amdsmi_status_t amdsmi_get_gpu_od_volt_curve_regions(amdsmi_processor_handle processor_handle,
                                                      uint32_t* num_regions,
                                                      amdsmi_freq_volt_region_t* buffer) {
-  return rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, num_regions,
-                      reinterpret_cast<rsmi_freq_volt_region_t*>(buffer));
+  if (num_regions == nullptr || buffer == nullptr) {
+    // Null pointers still reach rocm_smi, so the caller gets AMDSMI_STATUS_NOT_SUPPORTED or
+    // AMDSMI_STATUS_INVAL for them.
+    return rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, num_regions,
+                        static_cast<rsmi_freq_volt_region_t*>(nullptr));
+  }
+  // A region is the range of one voltage curve point, so there are never more than the points.
+  rsmi_freq_volt_region_t regions[RSMI_NUM_VOLTAGE_CURVE_POINTS]{};
+  const uint32_t capacity = std::min<uint32_t>(*num_regions, RSMI_NUM_VOLTAGE_CURVE_POINTS);
+  uint32_t count = capacity;
+  amdsmi_status_t status =
+      rsmi_wrapper(rsmi_dev_od_volt_curve_regions_get, processor_handle, 0, &count, regions);
+  // Pass the count back on success or if rocm_smi changed it, never more than the buffer holds.
+  if (status == AMDSMI_STATUS_SUCCESS || count != capacity) {
+    *num_regions = std::min(count, capacity);
+  }
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    for (uint32_t i = 0; i < *num_regions; ++i) {
+      buffer[i].freq_range = to_amdsmi_range(regions[i].freq_range);
+      buffer[i].volt_range = to_amdsmi_range(regions[i].volt_range);
+    }
+  }
+  return status;
 }
 
 amdsmi_status_t amdsmi_get_gpu_volt_metric(amdsmi_processor_handle processor_handle,
@@ -6094,7 +6222,7 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
   // The loop below only adds to *ec; without this it returns garbage for any
   // caller whose struct wasn't already zeroed (or is being reused).
   *ec = {};
-
+  amdsmi_status_t first_failure = AMDSMI_STATUS_SUCCESS;
   // Iterate through the ecc blocks
   for (auto block = AMDSMI_GPU_BLOCK_FIRST; block <= AMDSMI_GPU_BLOCK_LAST;
        block = (amdsmi_gpu_block_t)(block * 2)) {
@@ -6110,11 +6238,9 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
       ec->uncorrectable_count += block_ec.uncorrectable_count;
       ec->deferred_count += block_ec.deferred_count;
     } else {
-      // Not propagated to the overall return status: AMDSMI_STATUS_NOT_SUPPORTED
-      // here is ambiguous (covers both "block genuinely unsupported" and "GPU
-      // mid-reset," both benign) and any other status would mean *ec below is a
-      // real undercount with no caller-visible signal -- tracked as a follow-up
-      // to properly distinguish and propagate the latter case.
+      // AMDSMI_STATUS_NOT_SUPPORTED is skipped: it covers both "block genuinely
+      // unsupported" and "GPU mid-reset," both benign. Any other status means
+      // *ec is an undercount, so the first such status is returned.
       std::ostringstream ss;
       ss << __PRETTY_FUNCTION__ << " | block 0x" << std::hex << block << std::dec << " ("
          << get_gpu_block_name(block) << ")"
@@ -6125,11 +6251,13 @@ amdsmi_status_t amdsmi_get_gpu_total_ecc_count(amdsmi_processor_handle processor
         LOG_DEBUG(ss);
       } else {
         LOG_ERROR(ss);
+        if (first_failure == AMDSMI_STATUS_SUCCESS) {
+          first_failure = status;
+        }
       }
     }
   }
-
-  return AMDSMI_STATUS_SUCCESS;
+  return first_failure;
 }
 
 amdsmi_status_t amdsmi_get_gpu_cper_entries(amdsmi_processor_handle processor_handle,
@@ -6251,7 +6379,11 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
 #endif
 
   // Get the list of compute processes running on the GPU
-  auto compute_process_list = gpu_device->amdgpu_get_compute_process_list();
+  amd::smi::GPUComputeProcessList_t compute_process_list;
+  status_code = gpu_device->amdgpu_get_compute_process_list(compute_process_list);
+  if (status_code != AMDSMI_STATUS_SUCCESS) {
+    return status_code;
+  }
 
   // If max_processes is 0, return the number of processes currently running
   // If compute_process_list is empty, return success with max_processes set to 0
@@ -6291,10 +6423,14 @@ amdsmi_status_t amdsmi_get_gpu_process_list(amdsmi_processor_handle processor_ha
 static void merge_proc_into_pid_map(std::map<uint32_t, amdsmi_proc_info_by_pid_t>& pid_map,
                                     uint32_t gpu_index, const amdsmi_proc_info_t& proc_info) {
   auto& entry = pid_map[proc_info.pid];
-  if (entry.num_gpus == 0) {
-    entry.pid = proc_info.pid;
+  entry.pid = proc_info.pid;
+  // A GPU whose KFD files and fdinfo do not show the process lists it without
+  // a name, so the names come from the first GPU that has them, in any order.
+  if (entry.name[0] == '\0') {
     std::strncpy(entry.name, proc_info.name, AMDSMI_MAX_STRING_LENGTH - 1);
     entry.name[AMDSMI_MAX_STRING_LENGTH - 1] = '\0';
+  }
+  if (entry.container_name[0] == '\0') {
     std::strncpy(entry.container_name, proc_info.container_name, AMDSMI_MAX_STRING_LENGTH - 1);
     entry.container_name[AMDSMI_MAX_STRING_LENGTH - 1] = '\0';
   }
@@ -6322,18 +6458,41 @@ amdsmi_status_t amdsmi_get_gpu_process_list_by_pid(amdsmi_processor_handle* proc
     return AMDSMI_STATUS_INVAL;
   }
 
-  // Collect processes from all GPUs, grouped by PID
-  std::map<uint32_t, amdsmi_proc_info_by_pid_t> pid_map;
+  // The GPUs' lists share one listing of the KFD processes.
+  SmiKfdListingScope listing_scope;
 
+  // Collect processes from all GPUs, grouped by PID. Handles that are not GPUs
+  // are skipped. A GPU whose list cannot be read, such as one that processes kept
+  // starting on (AMDSMI_STATUS_RETRY), is left out rather than hiding the other
+  // GPUs' processes. The first such error is returned only if no GPU's list is
+  // read.
+  std::map<uint32_t, amdsmi_proc_info_by_pid_t> pid_map;
+  auto first_error = AMDSMI_STATUS_SUCCESS;
+  bool was_any_read = false;
   for (uint32_t i = 0; i < num_processors; i++) {
     amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
-    amdsmi_status_t r = get_gpu_device_from_handle(processor_handles[i], &gpu_device);
-    if (r != AMDSMI_STATUS_SUCCESS) continue;
-
-    uint32_t gpu_index = gpu_device->get_gpu_id();
-    auto compute_process_list = gpu_device->amdgpu_get_compute_process_list();
-    for (auto& [pid, proc_info] : compute_process_list)
-      merge_proc_into_pid_map(pid_map, gpu_index, proc_info);
+    if (get_gpu_device_from_handle(processor_handles[i], &gpu_device) != AMDSMI_STATUS_SUCCESS) {
+      continue;
+    }
+    amd::smi::GPUComputeProcessList_t compute_process_list;
+    const amdsmi_status_t r = gpu_device->amdgpu_get_compute_process_list(compute_process_list);
+    if (r != AMDSMI_STATUS_SUCCESS) {
+      std::ostringstream ss;
+      ss << __PRETTY_FUNCTION__ << " | Leaving out GPU " << gpu_device->get_gpu_id() << ": "
+         << smi_amdgpu_get_status_string(r, false);
+      LOG_WARN(ss);
+      if (first_error == AMDSMI_STATUS_SUCCESS) {
+        first_error = r;
+      }
+      continue;
+    }
+    was_any_read = true;
+    for (const auto& [pid, proc_info] : compute_process_list) {
+      merge_proc_into_pid_map(pid_map, gpu_device->get_gpu_id(), proc_info);
+    }
+  }
+  if (!was_any_read && first_error != AMDSMI_STATUS_SUCCESS) {
+    return first_error;
   }
 
   uint32_t num_pids = static_cast<uint32_t>(pid_map.size());
@@ -6540,6 +6699,66 @@ amdsmi_status_t amdsmi_get_gpu_driver_info(amdsmi_processor_handle processor_han
   return status;
 }
 
+// rpm is slow to start, so the amdgpu-kmod versions of the running kernel are kept. A failed
+// lookup is asked again after kKmodRetryInterval.
+static KmodVersionCache g_kmod_version_cache{kRpmPath};
+
+static std::vector<std::string> amdgpu_kmod_versions(std::string_view release) {
+  return g_kmod_version_cache.versions(release);
+}
+
+amdsmi_status_t amdsmi_get_gpu_driver_info_v2(amdsmi_processor_handle processor_handle,
+                                              amdsmi_driver_info_v2_t* info) {
+  AMDSMI_CHECK_INIT();
+
+  amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
+  amdsmi_status_t status = get_gpu_device_from_handle(processor_handle, &gpu_device);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+#ifdef ENABLE_WSL_BACKEND
+  // Check feature support before nullptr so NOT_SUPPORTED takes priority over INVAL.
+  if (auto* b = gpu_device->backend()) return b->GetDriverInfoV2(info);
+#endif
+
+  if (info == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
+  std::memset(info, 0, sizeof(*info));
+
+  amdsmi_driver_info_t base{};
+  status = amdsmi_get_gpu_driver_info(processor_handle, &base);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  std::memcpy(info->driver_version, base.driver_version, sizeof(info->driver_version));
+  std::memcpy(info->driver_date, base.driver_date, sizeof(info->driver_date));
+  std::memcpy(info->driver_name, base.driver_name, sizeof(info->driver_name));
+
+  // The package lookup is best effort: when it fails, the package fields stay empty.
+  utsname uts{};
+  if (uname(&uts) != 0) {
+    uts = utsname{};
+  }
+  status = smi_amdgpu_get_driver_versions(base.driver_version, kAmdgpuDkmsRoot, uts,
+                                          amdgpu_kmod_versions, info);
+
+  const char* package_name = "none";
+  if (info->driver_package == AMDSMI_DRIVER_PACKAGE_DKMS) {
+    package_name = "amdgpu-dkms";
+  } else if (info->driver_package == AMDSMI_DRIVER_PACKAGE_KMOD) {
+    package_name = "amdgpu-kmod";
+  }
+  std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << " | Driver version: " << info->driver_version << "\n"
+     << " | Driver kernel version: " << info->driver_kernel_version << "\n"
+     << " | amdgpu driver version: " << info->amdgpu_driver_version << "\n"
+     << " | Driver build version: " << info->driver_build_version << "\n"
+     << " | Driver full version: " << info->driver_full_version << "\n"
+     << " | Driver package: " << package_name << "\n"
+     << " | Returning: " << smi_amdgpu_get_status_string(status, false);
+  LOG_INFO(ss);
+  return status;
+}
+
 amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
                                      amdsmi_pcie_info_t* info) {
   AMDSMI_CHECK_INIT();
@@ -6650,6 +6869,9 @@ amdsmi_status_t amdsmi_get_pcie_info(amdsmi_processor_handle processor_handle,
         break;
       case RSMI_PCIE_SLOT_CEM:
         info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_CEM;
+        break;
+      case RSMI_PCIE_SLOT_EAM:
+        info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_EAM;
         break;
       default:
         info->pcie_static.slot_type = AMDSMI_CARD_FORM_FACTOR_UNKNOWN;
@@ -6815,6 +7037,14 @@ amdsmi_status_t amdsmi_get_link_topology_nearest(amdsmi_processor_handle process
   //
 
   AMDSMI_CHECK_INIT();
+  // The loop below skips every device it cannot query, so a bad handle would look like "no
+  // nearest GPU" unless it is rejected here.
+  amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
+  if (auto api_status = get_gpu_device_from_handle(processor_handle, &gpu_device);
+      (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {
+    return api_status;
+  }
+
   auto socket_counter = uint32_t(0);
   if (auto api_status = amdsmi_get_socket_handles(&socket_counter, nullptr);
       (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {
@@ -8340,6 +8570,9 @@ amdsmi_status_t amdsmi_get_cpu_model_name(amdsmi_processor_handle processor_hand
   std::string model_name;
 
   if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (cpu_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *cpu_info = {};
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -8359,6 +8592,10 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
   (void)(sock_count);
   amdsmi_status_t status;
   uint32_t core_num;
+  if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *sock_info = {};
+
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_cpu_cores_per_socket(&core_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 
@@ -8370,6 +8607,7 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
 amdsmi_status_t amdsmi_get_cpu_socket_count(uint32_t* sock_count) {
   amdsmi_status_t status;
   uint32_t sock_num;
+  if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&sock_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 

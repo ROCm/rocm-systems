@@ -113,8 +113,9 @@ size_t alignUp(size_t elems)
 // f32 shards that are whole 16 B LL packet pairs, from one pair to just under the slot / LL ceiling.
 std::vector<size_t> llShapes(const ncclComm* comm, int nRanks)
 {
-    const size_t capBytes = std::min(dda::common::kDdaLLRsMaxBytes,
-                                     rcclDdaLLThreshold(comm, ncclFuncReduceScatter) / nRanks);
+    const size_t slotBytes =
+        dda::common::ddaLLPeerSlotPkts(dda::common::ddaBankSize(comm->ddaRegionLL.bytes), nRanks) * 8;
+    const size_t capBytes = std::min(slotBytes, rcclDdaLLThreshold(comm, ncclFuncReduceScatter) / nRanks);
     const size_t maxCount = capBytes / 16 * 4;
     std::vector<size_t> shapes;
     // 4: one 16 B pair. 2052: 1026 packets, five 256-thread blocks with a partial last one.
@@ -147,7 +148,7 @@ std::vector<size_t> ll128Shapes(const ncclComm* comm, int nRanks)
     }
 
     const size_t sliceBytes = static_cast<size_t>(dda::common::kDdaLL128DataBytesPerSlice);
-    const size_t slotWords  = dda::common::ddaLL128RsSlotWords(dda::common::ddaBankSize(comm->ddaScratchBytes), nRanks);
+    const size_t slotWords  = dda::common::ddaLL128RsSlotWords(dda::common::ddaBankSize(comm->ddaRegionLL128.bytes), nRanks);
     const size_t slotSlices = slotWords / static_cast<size_t>(dda::common::kDdaLL128WireWordsPerSlice);
     size_t       maxBytes   = (ll128Cap / static_cast<size_t>(nRanks)) & ~size_t{15};
     const size_t slotBytes  = slotSlices * sliceBytes;
@@ -275,12 +276,11 @@ protected:
         ncclComm_t comm = getActiveCommunicator();
         // These switch every DDA LL tier off for the process, so there is no LL path to assert.
         const bool ddaOff = rcclNcclAlgoEnvIsSet() || rcclParamDdaEnable() == 0 || rcclParamDdaLL() == 0
-                            || comm->config.launchOrderImplicit == 1
                             || rcclDdaLLThreshold(comm, ncclFuncReduceScatter) == 0
                             || (needsLL128 && rcclDdaLL128Threshold(comm, ncclFuncReduceScatter) == 0);
         const std::string ddaOffSkip = mpiCoordinatedSkipReason(
             ddaOff,
-            "DDA ReduceScatter LL tier off (NCCL_ALGO, RCCL_DDA_ENABLE/LL/LL128, thresholds, implicit launch order)");
+            "DDA ReduceScatter LL tier off (NCCL_ALGO, RCCL_DDA_ENABLE/LL/LL128, thresholds)");
         if(!ddaOffSkip.empty())
         {
             GTEST_SKIP() << ddaOffSkip;

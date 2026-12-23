@@ -77,24 +77,17 @@ hipcc -o /tmp/race_example race_example.hip --offload-arch=gfx950
 
 ## Run under the race detector
 
-From `emulation/rocjitsu`, copy `configs/gfx950_mi350x.json` to
-`my_config.json` and add these top-level settings to activate the race detector:
-
-``` json
-{ "require_all_plugins": true, "plugins": { "race": {} } }
-```
-
-`require_all_plugins` makes initialization fail if the race detector cannot
-load, including when its configuration is invalid. The example checks HIP
-errors and exits with a failure status, so a skipped detector cannot be
-mistaken for a successful race check.
-
-Launch the binary with that configuration, where `BUILD_DIR` is your
+Launch the binary with the race detector enabled, where `BUILD_DIR` is your
 rocjitsu build directory:
 
 ``` bash
-$BUILD_DIR/tools/rocjitsu/rocjitsu --config my_config.json -- /tmp/race_example
+$BUILD_DIR/tools/rocjitsu/rocjitsu --wait-checking=on --plugin race -- /tmp/race_example
 ```
+
+`--wait-checking=on` enables ordinary register wait checking with XCNT replay
+checking disabled, as required by the race detector. `--plugin race` requires
+the detector to load for this launch. The example exits with a failure status
+if HIP reports an error.
 
 ## Interpret the race report
 
@@ -102,18 +95,19 @@ The following report was captured from the gfx950 example above. PCs,
 register assignments, and dispatch IDs can vary between builds and runs.
 
 ``` text
-RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown
+RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=RAW producer_wave=1 producer_pc=0x71ba64c7d71c consumer_pc=0x71ba64c7d728 code_base=0x71ba64c7c000
 Race on LDS byte 508 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).
-  Current access: read at PC 0x73aee4951728.
-  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.
+  Current access: read at PC 0x71ba64c7d728 (code object 0x1728).
+  Conflict: transfer from VGPRs into LDS at PC 0x71ba64c7d71c (code object 0x171c), wave 1.
   Completion for wave 1 is not guaranteed; pending counters: lgkmcnt.
   The detector observed no synchronization between waves 1 and 0 for this access.
-       PC              Instruction
-  ==>  0x73aee495171c  ds_write_b32 v0, v1  ; <-- wave 1
+       Code object addresses; the code object is loaded at 0x71ba64c7c000.
+       PC      Instruction
+  ==>  0x171c  ds_write_b32 v0, v1  ; <-- wave 1
        Execution trace below is for wave 0.
-       0x73aee495171c  ds_write_b32 v0, v1
-       0x73aee4951724  v_sub_u32_e32 v1, 0, v0
-  ==>  0x73aee4951728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
+       0x171c  ds_write_b32 v0, v1
+       0x1724  v_sub_u32_e32 v1, 0, v0
+  ==>  0x1728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
 END_RACE
 ```
 
@@ -125,6 +119,10 @@ Each field tells you something specific:
 -   **wave=0, lane=0** --- the wave and lane that performed the
     conflicting read.
 -   **wg=0,0,0** --- the workgroup coordinates.
+-   **conflict=RAW** --- a read after another wave's write. `producer_wave`
+    and `producer_pc` identify that write, and `consumer_pc` this read.
+-   **code_base** --- where the kernel's code object is loaded. The trace
+    shows addresses within the code object, matching `llvm-objdump`.
 -   **Marked ds_write_b32** --- the store instruction from wave 1 that
     wrote to LDS byte 508. The unmarked row is wave 0's own execution of
     that store, at the beginning of its trace.
@@ -162,7 +160,7 @@ Recompile and rerun:
 
 ``` bash
 hipcc -o /tmp/race_example race_example.hip --offload-arch=gfx950
-$BUILD_DIR/tools/rocjitsu/rocjitsu --config my_config.json -- /tmp/race_example
+$BUILD_DIR/tools/rocjitsu/rocjitsu --wait-checking=on --plugin race -- /tmp/race_example
 ```
 
 The run should exit successfully with `done` and no `RACE` reports. A HIP
@@ -171,13 +169,18 @@ error or a failed process exit does not establish that the kernel is race-free.
 ## Save reports to a file
 
 For CI pipelines or scripted workflows, create the output directory with
-`mkdir -p /tmp/output` and add a `sinks` section to `my_config.json`:
+`mkdir -p /tmp/output`, copy `configs/gfx950_mi350x.json` to `my_config.json`,
+and add plugin sink settings:
 
 ``` json
-{ "sinks": { "types": ["file"], "dir": "/tmp/output" } }
+{ "plugins": { "race": {} }, "sinks": { "types": ["file"], "dir": "/tmp/output" } }
 ```
 
-Rerun with the same command. Reports are written to `/tmp/output/race.log`.
+Rerun with the config file. Reports are written to `/tmp/output/race.log`:
+
+``` bash
+$BUILD_DIR/tools/rocjitsu/rocjitsu --config my_config.json -- /tmp/race_example
+```
 
 The plugin writes its summary of emitted reports and suppressed observations
 at VM teardown. A successful application can emit complete `RACE` blocks

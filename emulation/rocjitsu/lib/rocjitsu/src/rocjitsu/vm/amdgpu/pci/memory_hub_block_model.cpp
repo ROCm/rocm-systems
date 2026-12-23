@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/pci/memory_hub_block_model.h"
+#include "rocjitsu/vm/amdgpu/pci/register_layouts.h"
 
+#include "rocjitsu/vm/amdgpu/pci/at_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/physical_memory_access.h"
 #include "rocjitsu/vm/soc.h"
 
 #include "util/log.h"
 
 #include <array>
+#include <bit>
 #include <format>
 #include <utility>
 
@@ -17,14 +20,6 @@ namespace {
 
 /// @brief The segment every offset below is measured from, its `_BASE_IDX`.
 constexpr uint32_t kHubSegment = 0;
-
-/// @brief Invalidation-engine register slots answered by this model.
-///
-/// @details The driver picks one by index and reaches it by stride, so the
-/// device answers all of them rather than guessing which. Engine 17 is the one
-/// the GART flush uses, but that is a driver convention rather than a property
-/// of the hardware.
-constexpr uint32_t kInvalidationEngines = 18;
 
 /// @brief Registers between one invalidation engine and the next.
 constexpr uint32_t kInvalidationEngineStride = 1;
@@ -42,47 +37,9 @@ constexpr uint32_t kInvalidationSemaphoreHeld = 0x1;
 /// @brief VMID bits carried in an invalidation request and acknowledgement.
 ///
 /// @details VMID-0 is completed only after its pending translator has been
-/// published. Other VMIDs have no hub-local cached state in this model and are
-/// acknowledged synchronously.
+/// published. The direct AT hub mapping also fences process translation updates
+/// for the selected nonzero VMIDs before acknowledging them.
 constexpr uint32_t kVmidRequestMask = 0xffff;
-
-/// @details GC from `regGCVM_INVALIDATE_ENG0_{SEM,REQ,ACK}` of
-/// `gc_12_1_0_offset.h`, MMHUB from `regMMVM_INVALIDATE_ENG0_{SEM,REQ,ACK}` of
-/// `mmhub_4_1_0_offset.h`; all `_BASE_IDX 0`, so all relative to the block's
-/// first register segment.
-///
-/// One row per layout that has been read out of a header and checked. A block
-/// whose version matches no row is refused rather than guessed at: there is no
-/// safe default, because a wrong offset is indistinguishable from hardware that
-/// never completes a flush.
-constexpr HubInvalidationLayout kHubInvalidationLayouts[] = {
-    {.id = IpHardwareId::Gc,
-     .major = 12,
-     .minor = 1,
-     .revision = 0,
-     .semaphore = 0x1645,
-     .request = 0x1657,
-     .acknowledge = 0x1669,
-     .page_table_base_low = 0x169f,
-     .page_table_base_high = 0x16a0,
-     .page_table_start_low = 0x16bf,
-     .page_table_start_high = 0x16c0,
-     .page_table_end_low = 0x16df,
-     .page_table_end_high = 0x16e0},
-    {.id = IpHardwareId::MmHub,
-     .major = 4,
-     .minor = 1,
-     .revision = 0,
-     .semaphore = 0x0575,
-     .request = 0x0587,
-     .acknowledge = 0x0599,
-     .page_table_base_low = 0x05cf,
-     .page_table_base_high = 0x05d0,
-     .page_table_start_low = 0x05ef,
-     .page_table_start_high = 0x05f0,
-     .page_table_end_low = 0x060f,
-     .page_table_end_high = 0x0610},
-};
 
 /// @brief One of the three register blocks an engine's handshake spans.
 struct EngineBlock {
@@ -107,18 +64,16 @@ MemoryHubBlockModel::MemoryHubBlockModel(std::string what, IpRegisterWindow regi
                                          const HubInvalidationLayout &layout)
     : IpBlockModel(std::move(what), std::move(registers)), layout_(&layout) {}
 
-std::unique_ptr<MemoryHubBlockModel> MemoryHubBlockModel::create(const IpBlock &block,
-                                                                 IpRegisterWindow registers) {
-  for (const HubInvalidationLayout &candidate : kHubInvalidationLayouts) {
-    if (candidate.id == block.hardware_id && candidate.major == block.major &&
-        candidate.minor == block.minor && candidate.revision == block.revision) {
-      // Named by hardware id rather than by a friendly word, because the two
-      // hubs are the same model and a diagnostic naming one of them has to say
-      // which record it came from.
-      return std::unique_ptr<MemoryHubBlockModel>(new MemoryHubBlockModel(
-          std::format("the memory hub of hardware id {}", static_cast<uint16_t>(block.hardware_id)),
-          std::move(registers), candidate));
-    }
+std::unique_ptr<MemoryHubBlockModel>
+MemoryHubBlockModel::create(const IpBlock &block, const HubInvalidationLayout &layout,
+                            IpRegisterWindow registers) {
+  if (layout.version.matches(block)) {
+    // Named by hardware id rather than by a friendly word, because the two
+    // hubs are the same model and a diagnostic naming one of them has to say
+    // which record it came from.
+    return std::unique_ptr<MemoryHubBlockModel>(new MemoryHubBlockModel(
+        std::format("the memory hub of hardware id {}", static_cast<uint16_t>(block.hardware_id)),
+        std::move(registers), layout));
   }
   util::Logger::warn(std::format(
       "{}: no invalidation-register layout is known for hardware id {} version {}.{}.{}, and "
@@ -140,6 +95,15 @@ std::vector<RegisterClaim> MemoryHubBlockModel::claims() const {
                                 layout_->page_table_start_low, layout_->page_table_start_high,
                                 layout_->page_table_end_low, layout_->page_table_end_high}) {
     claimed.push_back({.segment_index = kHubSegment, .first_dword = config, .count = 1});
+  }
+  if (layout_->contexts > 1) {
+    claimed.push_back({kHubSegment, layout_->page_table_base_low + 2, (layout_->contexts - 1) * 2});
+  }
+  if (layout_->context_control != 0) {
+    claimed.push_back({kHubSegment, layout_->context_control, 1});
+  }
+  if (layout_->framebuffer_top) {
+    claimed.push_back({kHubSegment, layout_->framebuffer_top, 1});
   }
   return claimed;
 }
@@ -189,66 +153,194 @@ bool MemoryHubBlockModel::reset() {
       }
     }
   }
-  bool defined = true;
+  bool defined =
+      layout_->context_control == 0 || registers_.define(kHubSegment, layout_->context_control, 0);
   for (const uint32_t config : {layout_->page_table_base_low, layout_->page_table_base_high,
                                 layout_->page_table_start_low, layout_->page_table_start_high,
                                 layout_->page_table_end_low, layout_->page_table_end_high}) {
     defined = registers_.define(kHubSegment, config, 0) && defined;
   }
+  if (layout_->contexts > 1) {
+    for (uint32_t index = 2; index < layout_->contexts * 2; ++index) {
+      defined = registers_.define(kHubSegment, layout_->page_table_base_low + index, 0) && defined;
+    }
+  }
+  if (layout_->framebuffer_top) {
+    // MMHUB reports the inclusive last 16 MiB block of local VRAM.
+    defined = vram_megabytes_ != 0 &&
+              registers_.define_read_only(kHubSegment, layout_->framebuffer_top,
+                                          (vram_megabytes_ - 1) >> 4) &&
+              defined;
+  }
+  // Reset runs after all register completions drain and GpuVm clears the GART.
+  disabled_generation_ = control_generation_;
+  last_flushed_gart_.reset();
   return defined;
 }
 
-void MemoryHubBlockModel::observe_register_write(uint64_t byte_offset, PciMemoryAccess &memory) {
+bool MemoryHubBlockModel::is_invalidation_request(uint64_t byte_offset) const {
+  const auto first = registers_.resolve(kHubSegment, layout_->request);
+  return first && byte_offset >= *first && byte_offset - *first < kInvalidationEngines * 4;
+}
+
+bool MemoryHubBlockModel::is_invalidation_acknowledgement(uint64_t byte_offset) const {
+  const auto first = registers_.resolve(kHubSegment, layout_->acknowledge);
+  return first && byte_offset >= *first && byte_offset - *first < kInvalidationEngines * 4;
+}
+
+amdgpu::GartConfig MemoryHubBlockModel::gart_config() const {
+  return {
+      .page_table_base = join(registers_.read(kHubSegment, layout_->page_table_base_low),
+                              registers_.read(kHubSegment, layout_->page_table_base_high)),
+      .aperture_start = join(registers_.read(kHubSegment, layout_->page_table_start_low),
+                             registers_.read(kHubSegment, layout_->page_table_start_high))
+                        << 12,
+      .aperture_end = (join(registers_.read(kHubSegment, layout_->page_table_end_low),
+                            registers_.read(kHubSegment, layout_->page_table_end_high))
+                       << 12) |
+                      0xfff,
+  };
+}
+
+bool MemoryHubBlockModel::publish_gart(PciMemoryAccess &memory, const amdgpu::GartConfig &config) {
+  if (!soc_) {
+    return false;
+  }
+  auto physical = std::make_shared<PciPhysicalMemoryAccess>(memory);
+  if (soc_->gpu_vm().publish_gart(config, std::move(physical))) {
+    util::Logger::vm([&](auto &os) {
+      os << std::format("{}: published VMID-0 root={:#x} aperture=[{:#x}, {:#x}]",
+                        registers_.owner(), config.page_table_base, config.aperture_start,
+                        config.aperture_end);
+    });
+    return true;
+  }
+  util::Logger::warn(std::format("{}: could not publish VMID-0 root={:#x} aperture=[{:#x}, {:#x}]",
+                                 registers_.owner(), config.page_table_base, config.aperture_start,
+                                 config.aperture_end));
+  return false;
+}
+
+bool MemoryHubBlockModel::apply_gart(PciMemoryAccess &memory, const amdgpu::GartConfig &config,
+                                     uint64_t sequence, uint64_t generation, bool enabled) {
+  std::lock_guard publish_lock(gart_mutex_);
+  {
+    std::lock_guard admission_lock(ack_mutex_);
+    if (generation != control_generation_) {
+      return false;
+    }
+  }
+  if (sequence < last_gart_operation_) {
+    if (!enabled) {
+      return disabled_generation_ == generation;
+    }
+    return last_flushed_gart_ && last_flushed_gart_->page_table_base == config.page_table_base &&
+           last_flushed_gart_->aperture_start == config.aperture_start &&
+           last_flushed_gart_->aperture_end == config.aperture_end;
+  }
+  last_gart_operation_ = sequence;
+  if (enabled) {
+    const bool completed = publish_gart(memory, config);
+    last_flushed_gart_ = completed ? std::optional(config) : std::nullopt;
+    return completed;
+  }
+  last_flushed_gart_.reset();
+  // A flush completing ahead of the disabling register's own callback must
+  // revoke the active translator before exposing ACK. At reset it is already off.
+  if (disabled_generation_ != generation) {
+    if (!soc_ || !soc_->gpu_vm().disable_gart_translation()) {
+      return false;
+    }
+    disabled_generation_ = generation;
+  }
+  return true;
+}
+
+std::function<void()> MemoryHubBlockModel::begin_register_write(uint64_t byte_offset, uint32_t,
+                                                                PciMemoryAccess &memory) {
+  if (at_hub_ && layout_->version.id == IpHardwareId::Gc) {
+    const auto base = registers_.resolve(kHubSegment, layout_->page_table_base_low);
+    if (base && byte_offset >= *base + 8 && byte_offset - *base < layout_->contexts * 8) {
+      const uint32_t vmid = static_cast<uint32_t>((byte_offset - *base) / 8);
+      const uint64_t root =
+          join(registers_.read(kHubSegment, layout_->page_table_base_low + 2 * vmid),
+               registers_.read(kHubSegment, layout_->page_table_base_high + 2 * vmid));
+      at_hub_->stage_root(vmid, root);
+      return {};
+    }
+  }
+  // gmc_v9_0 flushes an empty GFXHUB before programming VMID 0. An
+  // invalidation then has no stale entries. The later ENABLE_CONTEXT
+  // write is the point at which this generation starts walking the table.
+  const bool enabled = layout_->context_control == 0 ||
+                       (registers_.read(kHubSegment, layout_->context_control) & 1u) != 0;
+  if (layout_->context_control != 0 &&
+      registers_.resolve(kHubSegment, layout_->context_control) == byte_offset) {
+    const std::lock_guard lock(ack_mutex_);
+    return [this, &memory, enabled, config = gart_config(), sequence = ++next_sequence_,
+            generation = ++control_generation_] {
+      (void)apply_gart(memory, config, sequence, generation, enabled);
+    };
+  }
+
   for (uint32_t engine = 0; engine < kInvalidationEngines; ++engine) {
     const uint32_t request_dword = layout_->request + engine * kInvalidationEngineStride;
     const std::optional<uint64_t> request = registers_.resolve(kHubSegment, request_dword);
-    if (!request || *request != byte_offset)
+    if (!request || *request != byte_offset) {
       continue;
+    }
 
     const uint32_t requested = registers_.read(kHubSegment, request_dword) & kVmidRequestMask;
     const uint32_t acknowledge_dword = layout_->acknowledge + engine * kInvalidationEngineStride;
-    uint32_t completed = requested;
-    // VMID 0's GART registers belong to GFXHUB. MMHUB still participates in
-    // the driver's flush protocol, but has no independent translator to
-    // publish from its zero-valued configuration registers.
-    if ((requested & 1u) != 0 && layout_->id == IpHardwareId::Gc) {
-      completed &= ~1u;
-      if (soc_ != nullptr) {
-        const amdgpu::GartConfig config{
-            .page_table_base = join(registers_.read(kHubSegment, layout_->page_table_base_low),
-                                    registers_.read(kHubSegment, layout_->page_table_base_high)),
-            .aperture_start = join(registers_.read(kHubSegment, layout_->page_table_start_low),
-                                   registers_.read(kHubSegment, layout_->page_table_start_high))
-                              << 12,
-            .aperture_end = (join(registers_.read(kHubSegment, layout_->page_table_end_low),
-                                  registers_.read(kHubSegment, layout_->page_table_end_high))
-                             << 12) |
-                            0xfff,
-        };
-        auto physical = std::make_shared<PciPhysicalMemoryAccess>(memory);
-        if (soc_->gpu_vm().publish_gart(config, std::move(physical))) {
-          completed |= 1u;
-          util::Logger::vm([&](auto &os) {
-            os << std::format("{}: published VMID-0 root={:#x} aperture=[{:#x}, {:#x}]",
-                              registers_.owner(), config.page_table_base, config.aperture_start,
-                              config.aperture_end);
-          });
-        } else {
-          util::Logger::warn(std::format(
-              "{}: could not publish VMID-0 root={:#x} aperture=[{:#x}, {:#x}]", registers_.owner(),
-              config.page_table_base, config.aperture_start, config.aperture_end));
+    // Clear any prior completion before returning a deferred operation.
+    // No register or transport lock can be held through VM revocation.
+    uint64_t sequence;
+    uint64_t generation;
+    {
+      std::lock_guard lock(ack_mutex_);
+      sequence = ++next_sequence_;
+      generation = control_generation_;
+      for (uint32_t mask = requested; mask; mask &= mask - 1) {
+        ack_sequences_[engine][std::countr_zero(mask)] = sequence;
+      }
+      const uint32_t prior = registers_.read(kHubSegment, acknowledge_dword);
+      (void)registers_.write(kHubSegment, acknowledge_dword, prior & ~requested);
+    }
+    auto selected = at_hub_ && layout_->version.id == IpHardwareId::Gc && (requested & ~1u)
+                        ? at_hub_->capture_flush(requested)
+                        : std::vector<AtHubBlockModel::Flush>{};
+    return [this, &memory, engine, requested, acknowledge_dword, enabled, sequence, generation,
+            selected = std::move(selected), config = gart_config()] {
+      uint32_t completed = requested;
+      // VMID 0's GART registers belong to GFXHUB. MMHUB still participates in
+      // the driver's flush protocol, but has no independent translator to
+      // publish from its zero-valued configuration registers.
+      if ((requested & 1u) != 0 && layout_->version.id == IpHardwareId::Gc) {
+        if (!apply_gart(memory, config, sequence, generation, enabled)) {
+          completed &= ~1u;
         }
       }
-    }
 
-    // Publication above is synchronous and protected by GpuVm's registry
-    // lock. Only expose completion after the new immutable translator and its
-    // epoch are visible to every MES/SDMA reader.
-    const uint32_t prior = registers_.read(kHubSegment, acknowledge_dword);
-    const uint32_t acknowledge = (prior & ~requested) | completed;
-    (void)registers_.write(kHubSegment, acknowledge_dword, acknowledge);
-    return;
+      for (const auto &flush : selected) {
+        if (!at_hub_->invalidate(flush)) {
+          completed &= ~(1u << flush.vmid);
+        }
+      }
+      // Publication above is synchronous and protected by GpuVm's registry
+      // lock. Only expose completion after the new immutable translator and its
+      // epoch are visible to every MES/SDMA reader.
+      std::lock_guard lock(ack_mutex_);
+      for (uint32_t mask = completed; mask; mask &= mask - 1) {
+        const unsigned vmid = std::countr_zero(mask);
+        if (ack_sequences_[engine][vmid] != sequence) {
+          completed &= ~(1u << vmid);
+        }
+      }
+      const uint32_t prior = registers_.read(kHubSegment, acknowledge_dword);
+      (void)registers_.write(kHubSegment, acknowledge_dword, prior | completed);
+    };
   }
+  return {};
 }
 
 } // namespace rocjitsu

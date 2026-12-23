@@ -42,7 +42,7 @@
 
 #include <libelf.h>
 #include <limits.h>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <link.h>
 #include <unistd.h>
 #else
@@ -100,7 +100,7 @@ static __forceinline link_map*& r_debug_tail() {
 namespace rocr {
   // Having a side effect prevents call site optimization that allows removal of a noinline function call
   // with no side effect.
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   __attribute__((noinline))
 #else
   __declspec(noinline)
@@ -1952,8 +1952,8 @@ hsa_status_t ExecutableImpl::LoadAieCodeObject(hsa_agent_t agent, const void* da
 
         // The NPU reaches the variable at its agent address, so all of it must lie in one
         // allocation the driver knows. The extent is measured from the allocation base
-        // FindDriverMemoryHandle returns: for a VMM mapping, PtrInfo reports the queried pointer
-        // as the base but the whole mapping as the size.
+        // FindDriverMemoryHandle returns. PtrInfo reports that mapping base, and the
+        // variable's agent address is agentBaseAddress + (va - hostBaseAddress).
         auto* runtime = core::Runtime::runtime_singleton_;
         hsa_amd_pointer_info_t info = {};
         info.size = sizeof(info);

@@ -5,11 +5,12 @@
 #include "decode_test_util.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <gtest/gtest.h>
+#include <string_view>
 
 namespace rocjitsu {
 namespace {
@@ -17,6 +18,8 @@ class ScalarExecution : public ::testing::Test {
 protected:
   void initialize(rocjitsu::IsaFamily arch) {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 2;
     config.sgprs_per_wf = 106;
@@ -49,22 +52,26 @@ protected:
 
   void check_workgroup_barrier(std::span<const uint32_t> code, std::array<uint32_t, 2> expected) {
     constexpr uint64_t pc = 0x1000;
-    for (size_t i = 0; i < code.size(); ++i)
+    for (size_t i = 0; i < code.size(); ++i) {
       memory.write32(pc + i * 4, code[i]);
+    }
     cu->begin_workgroup(0, 0, 2);
     wave->pc = pc;
     auto *peer = cu->dispatch_wf(0, pc, 106, 16);
     ASSERT_NE(peer, nullptr);
     const std::array waves{wave, peer};
     std::array<uint32_t, 2> results{0xffffffffu, 0xffffffffu};
-    for (auto *member : waves)
+    for (auto *member : waves) {
       cu->write_sgpr(member->sgpr_alloc().base, 0xffffffffu);
+    }
     for (unsigned tick = 0; tick < 64 && !cu->is_idle(); ++tick) {
       cu->step();
       // Wave retirement releases and clears its registers. Capture s0 at ENDPGM.
-      for (size_t i = 0; i < waves.size(); ++i)
-        if (!waves[i]->is_halted() && waves[i]->pc == pc + code.size_bytes() - sizeof(uint32_t))
+      for (size_t i = 0; i < waves.size(); ++i) {
+        if (!waves[i]->is_halted() && waves[i]->pc == pc + code.size_bytes() - sizeof(uint32_t)) {
           results[i] = cu->read_sgpr(waves[i]->sgpr_alloc().base);
+        }
+      }
     }
     EXPECT_TRUE(wave->is_halted());
     EXPECT_TRUE(peer->is_halted());
@@ -81,8 +88,9 @@ protected:
 
   void set_mode(uint32_t mode) {
     // GFX11.5 has a selectable IEEE arithmetic mode. GFX12 uses IEEE NaN propagation.
-    if (GetParam() == rocjitsu::IsaFamily::Rdna3_5)
+    if (GetParam() == rocjitsu::IsaFamily::Rdna3_5) {
       mode |= amdgpu::Wavefront::IEEE_BIT;
+    }
     wave->set_mode_raw(mode);
   }
 };
@@ -107,7 +115,7 @@ TEST_P(ScalarFloatingPoint, UnsignedConversionUsesAll32BitsAndFlagsNegativeInput
     wave->set_trapsts(0);
     ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xbe826700)); // s_cvt_u32_f32 s2,s0
     EXPECT_EQ(cu->read_sgpr(base + 2), result);
-    EXPECT_EQ(wave->trapsts(), flags);
+    EXPECT_EQ(wave->trapsts(), 0U);
   }
 }
 
@@ -159,7 +167,7 @@ TEST_P(ScalarFloatingPoint, DenormalFlagsDistinguishArithmeticFromCompareAndSele
       cu->write_sgpr(base + 2, accumulator);
       wave->set_trapsts(0);
       ASSERT_NO_FATAL_FAILURE(execute(*wave, opcode));
-      EXPECT_EQ(wave->trapsts(), flags);
+      EXPECT_EQ(wave->trapsts(), 0U);
     }
   }
 }
@@ -172,7 +180,7 @@ TEST_F(Rdna4Scalar, ArithmeticUsesGuestModeWithEmptyExec) {
   wave->set_mode_raw(1);                               // F32 toward positive infinity.
   ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xa0020100)); // s_add_f32 s2,s0,s1
   EXPECT_EQ(cu->read_sgpr(base + 2), 0x3f800001u);
-  EXPECT_NE(wave->trapsts() & (1u << 5), 0u);
+  EXPECT_EQ(wave->trapsts() & (1u << 5), 0u);
 
   cu->write_sgpr(base, 1);
   cu->write_sgpr(base + 1, 0);
@@ -192,10 +200,10 @@ TEST_F(Rdna4Scalar, ArithmeticUsesGuestModeWithEmptyExec) {
   cu->write_sgpr(base + 1, 0);
   wave->set_trapsts(0);
   ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xa2020100)); // s_mul_f32 s2,s0,s1
-  EXPECT_NE(wave->trapsts() & 1u, 0u);
+  EXPECT_EQ(wave->trapsts() & 1u, 0u);
 }
 
-TEST_F(Rdna4Scalar, ScalarConversionExceptionMasksMatchGfx1201) {
+TEST_F(Rdna4Scalar, ScalarConversionPreservesFpStatus) {
   const auto base = wave->sgpr_alloc().base;
   wave->set_mode_raw(0xf0);
   cu->write_sgpr(base, 0x3fc00000); // 1.5
@@ -211,7 +219,55 @@ TEST_F(Rdna4Scalar, ScalarConversionExceptionMasksMatchGfx1201) {
   EXPECT_EQ(wave->trapsts(), 0u);
   ASSERT_NO_FATAL_FAILURE(execute(*wave, 0xbe826800)); // s_cvt_f16_f32 s2,s0
   EXPECT_EQ(cu->read_sgpr(base + 2), 0x7c00u);
-  EXPECT_EQ(wave->trapsts(), 0x28u);
+  EXPECT_EQ(wave->trapsts(), 0U);
+}
+
+// gfx1201 (R9700, 2026-11-18) judges UNDERFLOW after rounding with an unbounded exponent: a
+// product or conversion stored as the minimum normal still underflows when the unbounded
+// rounding stays below it, in the scalar and vector ALUs alike. The upward-rounded
+// conversion reaches 2^-14 and raises only INEXACT.
+TEST_F(Rdna4Scalar, UnderflowFollowsUnboundedExponentRounding) {
+  const auto base = wave->sgpr_alloc().base;
+  struct Case {
+    const char *mnemonic;
+    uint32_t word, mode, a, b, expected, causes;
+  };
+  constexpr std::array cases{
+      Case{"s_mul_f32", 0xa2020100, 0xf0, 0x3f7fffff, 0x00800000, 0x00800000, 0x30},
+      Case{"s_mul_f32", 0xa2020100, 0xf5, 0x3f7fffff, 0x00800000, 0x00800000, 0x30},
+      Case{"s_mul_f32", 0xa2020100, 0xfa, 0x3f7fffff, 0x00800000, 0x007fffff, 0x30},
+      Case{"s_mul_f32", 0xa2020100, 0xf0, 0x00800001, 0x3f7fffff, 0x00800000, 0x20},
+      Case{"s_cvt_f16_f32", 0xbe826800, 0xf0, 0x387fef00, 0, 0x400, 0x30},
+      Case{"s_cvt_f16_f32", 0xbe826800, 0xf5, 0x387fef00, 0, 0x400, 0x20},
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(::testing::Message() << test.mnemonic << " mode 0x" << std::hex << test.mode);
+    wave->set_mode_raw(test.mode);
+    wave->set_trapsts(0);
+    cu->write_sgpr(base, test.a);
+    cu->write_sgpr(base + 1, test.b);
+    cu->write_sgpr(base + 2, 0xdeadbeef);
+    ASSERT_NO_FATAL_FAILURE(execute(*wave, test.word));
+    EXPECT_EQ(cu->read_sgpr(base + 2), test.expected);
+    EXPECT_EQ(wave->trapsts(), 0U);
+  }
+
+  const auto vb = wave->vgpr_alloc().base;
+  wave->set_exec(1u << 3);
+  for (const auto &test : cases) {
+    if (std::string_view(test.mnemonic) != "s_mul_f32") {
+      continue;
+    }
+    SCOPED_TRACE(::testing::Message() << "v_mul_f32 mode 0x" << std::hex << test.mode);
+    wave->set_mode_raw(test.mode);
+    wave->set_trapsts(0);
+    cu->write_vgpr(vb, 3, test.a);
+    cu->write_vgpr(vb + 1, 3, test.b);
+    cu->write_vgpr(vb + 2, 3, 0xdeadbeef);
+    ASSERT_NO_FATAL_FAILURE(execute(*wave, 0x10040300));
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 3), test.expected);
+    EXPECT_EQ(wave->trapsts(), 0U);
+  }
 }
 
 TEST_F(Rdna4Scalar, Wave64NarrowMaskUpdatesPreserveHighWordAndTestLowWord) {

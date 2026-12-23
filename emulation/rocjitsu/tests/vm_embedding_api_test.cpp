@@ -23,15 +23,20 @@ RJ_DIAGNOSTIC_POP
 #include <atomic>
 #include <barrier>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <fstream>
 #include <memory>
+#include <poll.h>
 #include <string>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <thread>
 #include <unistd.h>
@@ -48,9 +53,10 @@ template <typename Function> Function load_function(void *library, const char *n
 void expect_same_action(const struct sigaction &actual, const struct sigaction &expected) {
   EXPECT_EQ(actual.sa_sigaction, expected.sa_sigaction);
   EXPECT_EQ(actual.sa_flags, expected.sa_flags);
-  for (int signal_number = 1; signal_number < NSIG; ++signal_number)
+  for (int signal_number = 1; signal_number < NSIG; ++signal_number) {
     EXPECT_EQ(sigismember(&actual.sa_mask, signal_number),
               sigismember(&expected.sa_mask, signal_number));
+  }
 }
 
 size_t keeper_lease_count() {
@@ -62,14 +68,16 @@ size_t keeper_lease_count() {
     // named memfd with an unnamed /dev/shm inode; GPU backing remains accessible.
     if (line.find(" ---s ") != std::string::npos &&
         (line.find("/memfd:rocjitsu-owner (deleted)") != std::string::npos ||
-         (line.find("/dev/shm/#") != std::string::npos && line.ends_with(" (deleted)"))))
+         (line.find("/dev/shm/#") != std::string::npos && line.ends_with(" (deleted)")))) {
       ++count;
+    }
   }
   EXPECT_TRUE(mappings.eof());
   return count;
 }
 
 constexpr const char *kConfig = R"({
+  "config_version": 1,
   "num_threads":1,"cpu_dispatch_threads":1,
   "vm":{"arch":"cdna5","gpu":{"device":{
     "gpu_id":1250,"gfx_target_version":120500,"unique_id":1250,
@@ -103,8 +111,9 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
   const size_t initial_leases = keeper_lease_count();
   constexpr std::array signals{SIGSEGV, SIGBUS, SIGINT, SIGTERM};
   std::array<struct sigaction, signals.size()> actions{};
-  for (size_t index = 0; index < signals.size(); ++index)
+  for (size_t index = 0; index < signals.size(); ++index) {
     ASSERT_EQ(sigaction(signals[index], nullptr, &actions[index]), 0);
+  }
   ASSERT_EQ(dlsym(RTLD_DEFAULT, "rj_vm_create_from_string"), nullptr);
   for (unsigned cycle = 0; cycle < 2; ++cycle) {
     SCOPED_TRACE(cycle);
@@ -171,8 +180,9 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
     auto &ring = storage.ring;
     auto &completion = storage.completion;
     auto &kernel = storage.kernel;
-    for (auto &packet : ring)
+    for (auto &packet : ring) {
       packet.header = HSA_PACKET_TYPE_INVALID << HSA_PACKET_HEADER_TYPE;
+    }
     descriptor.hsa_queue.base_address = ring.data();
     descriptor.hsa_queue.size = ring.size();
     descriptor.hsa_queue.type = HSA_QUEUE_TYPE_MULTI;
@@ -300,14 +310,17 @@ void exercise_lifecycle(Lifecycle lifecycle, Teardown teardown = Teardown::Comma
           reinterpret_cast<uint64_t *>(doorbell.mapped_addr + (queue.doorbell_offset & 4095));
       std::atomic_ref<uint64_t>(*doorbell_word).store(0, std::memory_order_release);
       if (lifecycle == Lifecycle::StepBarrier || lifecycle == Lifecycle::StepKernel) {
-        while (!completed())
+        while (!completed()) {
           ASSERT_EQ(step(vm.get(), nullptr), ROCJITSU_STATUS_SUCCESS);
+        }
       } else {
         std::jthread stopper([&](std::stop_token stop) {
-          while (!stop.stop_requested() && !completed())
+          while (!stop.stop_requested() && !completed()) {
             std::this_thread::yield();
-          if (completed())
+          }
+          if (completed()) {
             request_exit(vm.get(), "embedding packet completed");
+          }
         });
         EXPECT_EQ(run(vm.get(), nullptr), ROCJITSU_STATUS_SUCCESS);
         stopper.request_stop();
@@ -377,18 +390,226 @@ TEST(VmEmbeddingApiDeathTest, UnloadsAfterStoresWithoutMemfd) {
   ASSERT_EXIT(
       {
         rocjitsu::test::set_syscall_error(SYS_memfd_create, ENOSYS);
-        if (::testing::Test::HasFatalFailure())
+        if (::testing::Test::HasFatalFailure()) {
           _exit(1);
+        }
         exercise_lifecycle(Lifecycle::StepKernel);
-        if (!::testing::Test::HasFailure())
+        if (!::testing::Test::HasFailure()) {
           exercise_lifecycle(Lifecycle::RunKernel);
+        }
         const auto *result = ::testing::UnitTest::GetInstance()->current_test_info()->result();
-        for (int index = 0; index < result->total_part_count(); ++index)
-          if (const auto &failure = result->GetTestPartResult(index); failure.failed())
+        for (int index = 0; index < result->total_part_count(); ++index) {
+          if (const auto &failure = result->GetTestPartResult(index); failure.failed()) {
             std::fprintf(stderr, "%s\n", failure.message());
+          }
+        }
         _exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");
+}
+
+// Without interposition the VM cannot see native descriptor replacements.
+// Neither the bootstrap process nor an explicit device open needs an eventfd.
+TEST(VmEmbeddingApi, NativeReplacementSurvivesDeviceAndVmClose) {
+  std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
+                                                 dlclose);
+  ASSERT_NE(library, nullptr) << dlerror();
+  const auto create =
+      load_function<decltype(&rj_vm_create_from_string)>(library.get(), "rj_vm_create_from_string");
+  const auto open_device =
+      load_function<decltype(&rj_vm_device_open)>(library.get(), "rj_vm_device_open");
+  const auto close_device =
+      load_function<decltype(&rj_vm_device_close)>(library.get(), "rj_vm_device_close");
+  const auto destroy =
+      load_function<decltype(&rj_vm_destroy_checked)>(library.get(), "rj_vm_destroy_checked");
+  ASSERT_TRUE(create && open_device && close_device && destroy);
+
+  int pipe_fds[2];
+  ASSERT_EQ(pipe2(pipe_fds, O_CLOEXEC | O_NONBLOCK), 0);
+  const int target = dup(pipe_fds[0]);
+  ASSERT_GE(target, 0);
+  ASSERT_EQ(close(target), 0);
+  rj_vm_t *vm = nullptr;
+  ASSERT_EQ(create(kConfig, RJ_VM_MODE_LOCAL, &vm), ROCJITSU_STATUS_SUCCESS);
+  uint32_t process = 0;
+  ASSERT_EQ(open_device(vm, 0, &process), ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(fcntl(target, F_GETFD), -1);
+  EXPECT_EQ(errno, EBADF);
+  ASSERT_EQ(dup2(pipe_fds[1], target), target);
+  EXPECT_EQ(close_device(vm, process), ROCJITSU_STATUS_SUCCESS);
+  ASSERT_EQ(destroy(vm), ROCJITSU_STATUS_SUCCESS);
+  ASSERT_EQ(write(target, "x", 1), 1);
+  char byte;
+  ASSERT_EQ(read(pipe_fds[0], &byte, 1), 1);
+  EXPECT_EQ(byte, 'x');
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(pipe_fds[0]), 0);
+  EXPECT_EQ(close(pipe_fds[1]), 0);
+}
+
+// Vacant slots must stay vacant after acquisition. Redirect an occupied
+// slot on both sides of keeper receipt, including before alias capture.
+TEST(VmEmbeddingApi, NativeReplacementDuringBackingReceipt) {
+#ifdef SECCOMP_USER_NOTIF_FLAG_CONTINUE
+  std::unique_ptr<void, int (*)(void *)> library(dlopen(RJ_VM_API_LIBRARY, RTLD_NOW | RTLD_LOCAL),
+                                                 dlclose);
+  ASSERT_NE(library, nullptr) << dlerror();
+  const auto create =
+      load_function<decltype(&rj_vm_create_from_string)>(library.get(), "rj_vm_create_from_string");
+  const auto open_device =
+      load_function<decltype(&rj_vm_device_open)>(library.get(), "rj_vm_device_open");
+  const auto execute =
+      load_function<decltype(&rj_vm_execute_as)>(library.get(), "rj_vm_execute_as");
+  const auto destroy =
+      load_function<decltype(&rj_vm_destroy_checked)>(library.get(), "rj_vm_destroy_checked");
+  ASSERT_TRUE(create && open_device && execute && destroy);
+  rj_vm_t *vm = nullptr;
+  ASSERT_EQ(create(kConfig, RJ_VM_MODE_LOCAL, &vm), ROCJITSU_STATUS_SUCCESS);
+  uint32_t process = 0;
+  ASSERT_EQ(open_device(vm, 0, &process), ROCJITSU_STATUS_SUCCESS);
+  int pipefd[2];
+  ASSERT_EQ(pipe2(pipefd, O_CLOEXEC | O_NONBLOCK), 0);
+  const int saved = dup(STDOUT_FILENO);
+  ASSERT_GE(saved, 0);
+  char directory[] = "/tmp/rj-embed-XXXXXX";
+  ASSERT_NE(mkdtemp(directory), nullptr);
+  const std::string path = std::string(directory) + "/pipe";
+  ASSERT_EQ(mkfifo(path.c_str(), 0600), 0);
+  std::ifstream waiting;
+  std::barrier fifo_start(2);
+  int fifo = -1;
+  std::jthread reader([&] {
+    waiting.open("/proc/thread-self/syscall");
+    fifo_start.arrive_and_wait();
+    fifo_start.arrive_and_wait();
+    fifo = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  });
+  fifo_start.arrive_and_wait();
+  int listener = -1;
+  std::atomic<bool> done{false};
+  std::barrier start(2);
+  kfd_ioctl_alloc_memory_of_gpu_args alloc{};
+  alloc.va_addr = 0x200000;
+  alloc.size = 4096;
+  alloc.gpu_id = 1250;
+  alloc.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  rj_vm_cmd_t command{};
+  command.cmd = AMDKFD_IOC_ALLOC_MEMORY_OF_GPU;
+  command.buf = &alloc;
+  command.buf_size = sizeof(alloc);
+  command.shared_handle = command.in_handle = command.in_mem_handle = command.in_proc_handle = -1;
+  std::jthread worker([&] {
+    sock_filter filter[] = {BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+                            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_recvmsg, 3, 0),
+                            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fcntl, 0, 3),
+                            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, args[1])),
+                            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, F_DUPFD_CLOEXEC, 0, 1),
+                            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF),
+                            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)};
+    sock_fprog program{static_cast<unsigned short>(std::size(filter)), filter};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0) {
+      listener = static_cast<int>(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
+                                          SECCOMP_FILTER_FLAG_NEW_LISTENER, &program));
+    }
+    start.arrive_and_wait();
+    start.arrive_and_wait();
+    if (listener >= 0) {
+      EXPECT_EQ(execute(vm, process, &command), ROCJITSU_STATUS_SUCCESS);
+    }
+    done.store(true);
+  });
+  start.arrive_and_wait();
+  FILE *pending = fdopen(STDOUT_FILENO, "w");
+  EXPECT_NE(pending, nullptr);
+  if (pending) {
+    EXPECT_EQ(setvbuf(pending, nullptr, _IOFBF, 4096), 0);
+    EXPECT_GE(fputs("APP DATA", pending), 0);
+  }
+  EXPECT_EQ(close(STDOUT_FILENO), 0);
+  EXPECT_EQ(execute(vm, process, &command), ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(command.result, 0);
+  EXPECT_NE(alloc.handle, 0u);
+  EXPECT_EQ(fcntl(STDOUT_FILENO, F_GETFD), -1);
+  EXPECT_EQ(errno, EBADF);
+  alloc.handle = 0;
+  alloc.va_addr += 4096;
+  if (pending) {
+    EXPECT_EQ(fclose(pending), EOF);
+    EXPECT_EQ(errno, EBADF);
+  }
+  fifo_start.arrive_and_wait();
+  bool blocked = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  do {
+    waiting.clear();
+    waiting.seekg(0);
+    long number = -1;
+    if ((waiting >> number) && number == SYS_openat) {
+      blocked = true;
+      break;
+    }
+    std::this_thread::yield();
+  } while (std::chrono::steady_clock::now() < deadline);
+  EXPECT_TRUE(blocked);
+  EXPECT_EQ(execute(vm, process, &command), ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(command.result, 0);
+  EXPECT_NE(alloc.handle, 0u);
+  alloc.handle = 0;
+  alloc.va_addr += 4096;
+  const int peer = open(path.c_str(), O_RDWR | O_NONBLOCK);
+  reader.join();
+  EXPECT_EQ(fifo, STDOUT_FILENO);
+  EXPECT_EQ(close(fifo), 0);
+  EXPECT_EQ(close(peer), 0);
+  EXPECT_EQ(unlink(path.c_str()), 0);
+  EXPECT_EQ(rmdir(directory), 0);
+  EXPECT_EQ(dup2(saved, STDOUT_FILENO), STDOUT_FILENO);
+  start.arrive_and_wait();
+  bool redirected = false;
+  bool received = false;
+  while (listener >= 0 && !done.load()) {
+    pollfd ready{listener, POLLIN, 0};
+    if (poll(&ready, 1, 20) <= 0 || !(ready.revents & POLLIN)) {
+      continue;
+    }
+    seccomp_notif request{};
+    if (ioctl(listener, SECCOMP_IOCTL_NOTIF_RECV, &request) != 0) {
+      continue;
+    }
+    if (request.data.nr == SYS_recvmsg) {
+      EXPECT_EQ(dup2(saved, STDOUT_FILENO), STDOUT_FILENO);
+      received = true;
+    } else if (received && request.data.args[2] >= 4096) {
+      EXPECT_GT(request.data.args[0], static_cast<unsigned>(STDERR_FILENO));
+      EXPECT_EQ(dup2(pipefd[1], STDOUT_FILENO), STDOUT_FILENO);
+      redirected = true;
+    }
+    seccomp_notif_resp response{};
+    response.id = request.id;
+    response.flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE;
+    EXPECT_EQ(ioctl(listener, SECCOMP_IOCTL_NOTIF_SEND, &response), 0);
+  }
+  worker.join();
+  EXPECT_EQ(destroy(vm), ROCJITSU_STATUS_SUCCESS);
+  if (listener >= 0) {
+    EXPECT_EQ(close(listener), 0);
+    EXPECT_EQ(command.result, 0);
+    EXPECT_TRUE(redirected);
+    EXPECT_EQ(write(STDOUT_FILENO, "r", 1), 1);
+    char byte = 0;
+    EXPECT_EQ(read(pipefd[0], &byte, 1), 1);
+    EXPECT_EQ(byte, 'r');
+  }
+  EXPECT_EQ(dup2(saved, STDOUT_FILENO), STDOUT_FILENO);
+  EXPECT_EQ(close(saved), 0);
+  EXPECT_EQ(close(pipefd[0]), 0);
+  EXPECT_EQ(close(pipefd[1]), 0);
+  if (listener < 0) {
+    GTEST_SKIP() << "seccomp notifications unavailable";
+  }
+#else
+  GTEST_SKIP() << "seccomp notifications unavailable";
+#endif
 }
 
 TEST(VmEmbeddingApi, ConcurrentLocalCreationAndSharedMappingInitializeLibc) {
@@ -436,8 +657,9 @@ TEST(VmEmbeddingApi, ConcurrentLocalCreationAndSharedMappingInitializeLibc) {
         created.fetch_add(1, std::memory_order_release);
       });
     }
-    for (auto &creator : creators)
+    for (auto &creator : creators) {
       creator.join();
+    }
     mapper.join();
     uint32_t stored = 0;
     EXPECT_EQ(pread(fileno(backing.get()), &stored, sizeof(stored), 0), sizeof(stored));

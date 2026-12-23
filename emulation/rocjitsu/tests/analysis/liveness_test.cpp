@@ -3,6 +3,7 @@
 
 #include "../checked_instruction_test_util.h"
 #include "decode_test_util.h"
+#include "rj_array/rj_array.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
 #include "rocjitsu/code/analysis/indirect_branch_discovery.h"
@@ -142,16 +143,19 @@ public:
   std::optional<int64_t> branch_offset_bytes() const override { return branch_delta_; }
 
   void implicit_uses(RegisterSet &uses) const override {
-    for (RegisterRef ref : implicit_uses_)
+    for (RegisterRef ref : implicit_uses_) {
       uses.expand(ref);
+    }
     // Mirror the codegen: a sub-dword (< 32-bit) destination writes only part
     // of its register lane, so the old value survives and the register is also
     // read. Generated instructions surface these partial defs via implicit_uses.
     for (int i = 0; i < num_dst_; ++i) {
       const Operand *op = dst_operands_[i];
-      if (op != nullptr && op->size_bits() > 0 && op->size_bits() < REGISTER_GRANULARITY)
-        if (auto ref = op->to_register_ref())
+      if (op != nullptr && op->size_bits() > 0 && op->size_bits() < REGISTER_GRANULARITY) {
+        if (auto ref = op->to_register_ref()) {
           uses.expand(*ref);
+        }
+      }
     }
   }
 
@@ -318,8 +322,9 @@ std::vector<std::unique_ptr<BasicBlock>>
 build_test_blocks(std::vector<TestOpcode> ops, std::span<const uint64_t> extra_leaders = {}) {
   std::vector<uint32_t> words;
   words.reserve(ops.size());
-  for (TestOpcode op : ops)
+  for (TestOpcode op : ops) {
     words.push_back(static_cast<uint32_t>(op));
+  }
 
   TestCodeObject co(std::move(words));
   TestDecoder decoder;
@@ -347,8 +352,9 @@ BasicBlock *block_starting_at(const std::vector<std::unique_ptr<BasicBlock>> &bl
 std::vector<BasicBlock *> block_scope(const std::vector<std::unique_ptr<BasicBlock>> &blocks) {
   std::vector<BasicBlock *> scope;
   scope.reserve(blocks.size());
-  for (const auto &block : blocks)
+  for (const auto &block : blocks) {
     scope.push_back(block.get());
+  }
   return scope;
 }
 
@@ -366,8 +372,12 @@ constexpr uint8_t kScopeWaveSize = 64;
 LivenessAnalysis analyze_scope(const std::vector<std::unique_ptr<BasicBlock>> &blocks) {
   auto scope = block_scope(blocks);
   const ExecMaskAnalysis exec(KernelBlockScope(scope), kScopeWaveSize);
+  // These fixtures model one kernel entered at the first decoded block.
+  const std::array<const BasicBlock *, 1> entries = {scope.empty() ? nullptr : scope.front()};
+  LivenessAnalysisOptions options = {.additional_entry_blocks = {},
+                                     .vskip_clear_entry_blocks = entries};
   return LivenessAnalysis(KernelBlockScope(scope), kScopeWaveSize,
-                          std::make_unique<ExecMaskAnalysis>(exec));
+                          std::make_unique<ExecMaskAnalysis>(exec), options);
 }
 
 // Wire the same scoped call/return edges into BOTH analyses, as BinaryTranslator
@@ -408,18 +418,32 @@ uint32_t build_s_call_b64(uint16_t sdst, int16_t simm16) {
                                                   .sdst = static_cast<uint8_t>(sdst)})[0];
 }
 
-// Exercise the scalar fallback even when the production type uses AVX2.
-template <typename Set> class RegisterSetTyped : public testing::Test {};
-#if RJ_HOST_HAS_AVX2
-using RegisterSetTypes = testing::Types<RegisterSetT<RegisterSetWordType::StandardUint64>,
-                                        RegisterSetT<RegisterSetWordType::Avx2M256>>;
-#else
-using RegisterSetTypes = testing::Types<RegisterSetT<RegisterSetWordType::StandardUint64>>;
-#endif
-TYPED_TEST_SUITE(RegisterSetTyped, RegisterSetTypes);
+TEST(RegisterSetTest, FlatStoragePreservesAllRegisterClassesInLivenessUpdate) {
+  RegisterSet source, kill, gen;
+  source.expand({RegClass::SGPR, 100, 1});
+  source.expand({RegClass::VGPR, 1023, 1});
+  source.expand({RegClass::ACC_VGPR, 1023, 1});
+  source.expand({RegClass::PC, 0, 1});
+  kill.expand({RegClass::VGPR, 1023, 1});
+  kill.expand({RegClass::PC, 0, 1});
+  gen.expand({RegClass::SGPR, 0, 1});
+  gen.expand({RegClass::VCC, 0, 1});
+  const RegisterSet expected = (source - kill) | gen;
+  const uint64_t *sources[] = {source.bit_words().data()};
+  for (uint64_t cpu : {RJ_INTERNAL_CPU_BASELINE, resolve_host_cpu_flags()}) {
+    RegisterSet in, out;
+    EXPECT_TRUE(rj_internal_array_update_liveness_u64(
+        cpu, in.bit_words().data(), out.bit_words().data(), kill.bit_words().data(),
+        gen.bit_words().data(), sources, 1, static_cast<int>(in.bit_words().size())));
+    EXPECT_EQ(out, source);
+    EXPECT_EQ(in, expected);
+    EXPECT_FALSE(rj_internal_array_update_liveness_u64(
+        cpu, in.bit_words().data(), out.bit_words().data(), kill.bit_words().data(),
+        gen.bit_words().data(), sources, 1, static_cast<int>(in.bit_words().size())));
+  }
+}
 
-TYPED_TEST(RegisterSetTyped, WordIterationRangeOperationsMatchModelAtBoundaries) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationRangeOperationsMatchModelAtBoundaries) {
   constexpr std::array classes{RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR};
   constexpr std::array capacities{REGISTER_SET_MAX_SGPRS, REGISTER_SET_MAX_VGPRS,
                                   REGISTER_SET_MAX_ACC_VGPRS};
@@ -476,9 +500,9 @@ TYPED_TEST(RegisterSetTyped, WordIterationRangeOperationsMatchModelAtBoundaries)
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationSingleBitHelpersPreserveOtherBits) {
-  using Word = typename TypeParam::WordType;
-  using Ops = register_set_detail::WordArrayOps<TypeParam::kWordType>;
+TEST(RegisterSetTest, WordIterationSingleBitHelpersPreserveOtherBits) {
+  using Word = uint64_t;
+  using Ops = register_set_detail::WordArrayOps;
   const Word fullWord = Ops::word_all_bits();
   for (unsigned bitIndex = 0; bitIndex < Ops::kWordBits; ++bitIndex) {
     SCOPED_TRACE(bitIndex);
@@ -499,8 +523,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationSingleBitHelpersPreserveOtherBits) {
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationCoversEveryBytePattern) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationCoversEveryBytePattern) {
   for (uint16_t base : {0, 8, 56, 64, 120, 128, 240, 248, 256, 504, 1016}) {
     for (unsigned pattern = 0; pattern < 256; ++pattern) {
       SCOPED_TRACE(base);
@@ -520,21 +543,22 @@ TYPED_TEST(RegisterSetTyped, WordIterationCoversEveryBytePattern) {
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationObservesEditsWithinAndBetweenBatches) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationObservesEditsWithinAndBetweenBatches) {
   RegisterSet set;
   const auto add = [&](uint16_t index) { set.expand({RegClass::VGPR, index, 1}); };
   const auto remove = [&](uint16_t index) { set.erase({RegClass::VGPR, index, 1}); };
-  for (uint16_t index : {0, 8, 31, 255, 256})
+  for (uint16_t index : {0, 8, 31, 255, 256}) {
     add(index);
+  }
   std::vector<uint16_t> visited;
   set.for_each([&](RegisterRef ref) {
     visited.push_back(ref.index);
     switch (ref.index) {
     case 0:
       remove(8);
-      for (uint16_t index : {2, 7, 9, 32})
+      for (uint16_t index : {2, 7, 9, 32}) {
         add(index);
+      }
       break;
     case 2:
       remove(7);
@@ -579,24 +603,26 @@ TYPED_TEST(RegisterSetTyped, WordIterationObservesEditsWithinAndBetweenBatches) 
   EXPECT_EQ(visited, (std::vector<uint16_t>{0, 2, 6, 7, 10, 17, 30, 63, 64, 254, 255, 257}));
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullBatches) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationHandlesEditsAtEveryPositionInFullBatches) {
   for (unsigned trigger = 0; trigger < 8; ++trigger) {
     SCOPED_TRACE(trigger);
     RegisterSet set;
     set.expand({RegClass::VGPR, 248, 16});
     std::vector<uint16_t> visited, expected;
-    for (unsigned index = 248; index <= 248 + trigger; ++index)
+    for (unsigned index = 248; index <= 248 + trigger; ++index) {
       expected.push_back(index);
-    for (unsigned index = 257; index <= 264; ++index)
+    }
+    for (unsigned index = 257; index <= 264; ++index) {
       expected.push_back(index);
+    }
     set.for_each([&](RegisterRef ref) {
       visited.push_back(ref.index);
       if (ref.index == 248 + trigger) {
         set.erase({RegClass::VGPR, 248, 1});
-        if (trigger < 7)
+        if (trigger < 7) {
           set.erase({RegClass::VGPR, static_cast<uint16_t>(249 + trigger),
                      static_cast<uint8_t>(7 - trigger)});
+        }
         set.erase({RegClass::VGPR, 256, 1});
         set.expand({RegClass::VGPR, 264, 1});
       }
@@ -605,24 +631,26 @@ TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullBatch
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullLanes) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationHandlesEditsAtEveryPositionInFullLanes) {
   for (unsigned trigger = 0; trigger < 64; ++trigger) {
     SCOPED_TRACE(trigger);
     RegisterSet set;
     set.expand({RegClass::VGPR, 192, 128});
     std::vector<uint16_t> visited, expected;
-    for (unsigned index = 192; index <= 192 + trigger; ++index)
+    for (unsigned index = 192; index <= 192 + trigger; ++index) {
       expected.push_back(index);
-    for (unsigned index = 257; index <= 320; ++index)
+    }
+    for (unsigned index = 257; index <= 320; ++index) {
       expected.push_back(index);
+    }
     set.for_each([&](RegisterRef ref) {
       visited.push_back(ref.index);
       if (ref.index == 192 + trigger) {
         set.erase({RegClass::VGPR, 192, 1});
-        if (trigger < 63)
+        if (trigger < 63) {
           set.erase({RegClass::VGPR, static_cast<uint16_t>(193 + trigger),
                      static_cast<uint8_t>(63 - trigger)});
+        }
         set.erase({RegClass::VGPR, 256, 1});
         set.expand({RegClass::VGPR, 320, 1});
       }
@@ -631,18 +659,20 @@ TYPED_TEST(RegisterSetTyped, WordIterationHandlesEditsAtEveryPositionInFullLanes
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationMatchesBitsetModelAcrossMutationsAndAlgebra) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationMatchesBitsetModelAcrossMutationsAndAlgebra) {
   constexpr std::array classes{RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR};
   constexpr std::array capacities{REGISTER_SET_MAX_SGPRS, REGISTER_SET_MAX_VGPRS,
                                   REGISTER_SET_MAX_ACC_VGPRS};
   using Model = std::array<std::bitset<REGISTER_SET_MAX_VGPRS>, 3>;
   const auto check = [&](const RegisterSet &actual, const Model &model) {
     std::vector<RegisterRef> expected, visited;
-    for (size_t cls = 0; cls < classes.size(); ++cls)
-      for (size_t index = 0; index < model[cls].size(); ++index)
-        if (model[cls].test(index))
+    for (size_t cls = 0; cls < classes.size(); ++cls) {
+      for (size_t index = 0; index < model[cls].size(); ++index) {
+        if (model[cls].test(index)) {
           expected.push_back({classes[cls], static_cast<uint16_t>(index), 1});
+        }
+      }
+    }
     actual.for_each_ordinary([&](RegisterRef ref) { visited.push_back(ref); });
     EXPECT_EQ(visited, expected);
     EXPECT_EQ(actual.ordinary_size(), expected.size());
@@ -672,12 +702,14 @@ TYPED_TEST(RegisterSetTyped, WordIterationMatchesBitsetModelAcrossMutationsAndAl
       models[which][cls].reset();
     } else {
       const bool insert = operation < 7;
-      if (insert)
+      if (insert) {
         sets[which].expand(ref);
-      else
+      } else {
         sets[which].erase(ref);
-      for (size_t index = base; index < std::min(end, capacities[cls]); ++index)
+      }
+      for (size_t index = base; index < std::min(end, capacities[cls]); ++index) {
         models[which][cls].set(index, insert);
+      }
     }
     bool contains = true, intersects = false;
     for (size_t index = base; index < end; ++index) {
@@ -704,25 +736,28 @@ TYPED_TEST(RegisterSetTyped, WordIterationMatchesBitsetModelAcrossMutationsAndAl
   }
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationHandlesFullWordsAndPartialClassTails) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationHandlesFullWordsAndPartialClassTails) {
   constexpr std::array classes{RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR};
   constexpr std::array capacities{REGISTER_SET_MAX_SGPRS, REGISTER_SET_MAX_VGPRS,
                                   REGISTER_SET_MAX_ACC_VGPRS};
   RegisterSet set;
   std::vector<RegisterRef> expected, visited;
   for (size_t cls = 0; cls < classes.size(); ++cls) {
-    for (size_t base = 0; base < capacities[cls]; base += 64)
+    for (size_t base = 0; base < capacities[cls]; base += 64) {
       set.expand({classes[cls], static_cast<uint16_t>(base), 64});
-    for (size_t index = 0; index < capacities[cls]; ++index)
-      if (index != 63 && index != 64)
+    }
+    for (size_t index = 0; index < capacities[cls]; ++index) {
+      if (index != 63 && index != 64) {
         expected.push_back({classes[cls], static_cast<uint16_t>(index), 1});
+      }
+    }
   }
   set.expand({RegClass::EXEC, 0, 1});
   set.for_each_ordinary([&](RegisterRef ref) {
     visited.push_back(ref);
-    if (ref.index == 0)
+    if (ref.index == 0) {
       set.erase({ref.cls, 63, 2});
+    }
   });
   EXPECT_EQ(visited, expected);
   EXPECT_EQ(set.ordinary_size(), expected.size());
@@ -730,11 +765,11 @@ TYPED_TEST(RegisterSetTyped, WordIterationHandlesFullWordsAndPartialClassTails) 
   EXPECT_TRUE(set.contains({RegClass::EXEC, 0, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationPreservesForwardCallbackEdits) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationPreservesForwardCallbackEdits) {
   RegisterSet set;
-  for (uint16_t index : {0, 1, 63, 64, 1023})
+  for (uint16_t index : {0, 1, 63, 64, 1023}) {
     set.expand({RegClass::VGPR, index, 1});
+  }
   std::vector<uint16_t> visited;
   set.for_each_ordinary([&](RegisterRef ref) {
     visited.push_back(ref.index);
@@ -749,8 +784,7 @@ TYPED_TEST(RegisterSetTyped, WordIterationPreservesForwardCallbackEdits) {
   EXPECT_EQ(visited, (std::vector<uint16_t>{0, 2, 63, 65, 1023}));
 }
 
-TYPED_TEST(RegisterSetTyped, WordIterationAlternatesUnchangedAndEditedMembership) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, WordIterationAlternatesUnchangedAndEditedMembership) {
   // Compare against the original forward scan, including edits to the current
   // and earlier bits, new members in gaps, and changes at word boundaries.
   for (auto cls : {RegClass::SGPR, RegClass::VGPR, RegClass::ACC_VGPR}) {
@@ -767,18 +801,21 @@ TYPED_TEST(RegisterSetTyped, WordIterationAlternatesUnchangedAndEditedMembership
       auto edit = [&](size_t index, auto &&add, auto &&erase) {
         if ((index + seed) % 4 == 0) {
           erase(index);
-          if (index != 0)
+          if (index != 0) {
             add(index - 1); // Never revisit members behind the cursor.
-          if (index + 2 < capacity)
+          }
+          if (index + 2 < capacity) {
             add(index + 2);
+          }
         } else if ((index + seed) % 4 == 1 && index + 1 < capacity) {
           erase(index + 1);
         }
       };
       std::vector<uint16_t> expected, visited;
       for (size_t i = 0; i < capacity; ++i) {
-        if (!model.test(i))
+        if (!model.test(i)) {
           continue;
+        }
         expected.push_back(static_cast<uint16_t>(i));
         edit(i, [&](size_t index) { model.set(index); }, [&](size_t index) { model.reset(index); });
       }
@@ -790,14 +827,14 @@ TYPED_TEST(RegisterSetTyped, WordIterationAlternatesUnchangedAndEditedMembership
             [&](size_t index) { set.erase({cls, static_cast<uint16_t>(index), 1}); });
       });
       EXPECT_EQ(visited, expected) << "seed=" << seed;
-      for (size_t i = 0; i < capacity; ++i)
+      for (size_t i = 0; i < capacity; ++i) {
         EXPECT_EQ(set.contains({cls, static_cast<uint16_t>(i), 1}), model.test(i));
+      }
     }
   }
 }
 
-TYPED_TEST(RegisterSetTyped, KeepsRegisterClassesSeparate) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, KeepsRegisterClassesSeparate) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 4, 1});
 
@@ -806,8 +843,7 @@ TYPED_TEST(RegisterSetTyped, KeepsRegisterClassesSeparate) {
   EXPECT_FALSE(set.contains({RegClass::ACC_VGPR, 4, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsIsTheAnyOfCounterpartToContains) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsIsTheAnyOfCounterpartToContains) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 4, 1});
 
@@ -824,8 +860,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsIsTheAnyOfCounterpartToContains) {
   EXPECT_FALSE(set.intersects({RegClass::SGPR, 5, 4}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsKeepsRegisterClassesSeparate) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsKeepsRegisterClassesSeparate) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 0, 1});
 
@@ -834,8 +869,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsKeepsRegisterClassesSeparate) {
   EXPECT_FALSE(set.intersects({RegClass::ACC_VGPR, 0, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsAnswersFalseForUntrackedClasses) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsAnswersFalseForUntrackedClasses) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 0, 1});
 
@@ -845,8 +879,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsAnswersFalseForUntrackedClasses) {
   EXPECT_FALSE(set.intersects({RegClass::VCC, 0, 1}));
 }
 
-TYPED_TEST(RegisterSetTyped, IntersectsToleratesRunsPastTheTrackedRange) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, IntersectsToleratesRunsPastTheTrackedRange) {
   RegisterSet set;
   set.expand({RegClass::SGPR, 0, 1});
 
@@ -857,8 +890,7 @@ TYPED_TEST(RegisterSetTyped, IntersectsToleratesRunsPastTheTrackedRange) {
       {RegClass::SGPR, static_cast<uint16_t>(REGISTER_SET_ALLOCATABLE_SGPRS + 8), 4}));
 }
 
-TYPED_TEST(RegisterSetTyped, TracksGfx1250HighBankVectorRegisters) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, TracksGfx1250HighBankVectorRegisters) {
   RegisterSet set;
   set.expand({RegClass::VGPR, 768, 2});
 
@@ -1020,6 +1052,55 @@ TEST(GeneratedInstDefUse, Gfx1250K64SwmmacUsesCAndReportsTrueResultWidth) {
   }
 }
 
+TEST(GeneratedInstDefUse, Gfx1250ExplicitBanksPlaceExplicitAndPreserveReadOperands) {
+  // v_mov_b16 v1, v1 writes 16 bits of its destination, so it also
+  // preserve-reads the destination through implicit_use_operands() with the
+  // Dst role. Banks in S_SET_VGPR_MSB order: src0 bank 1, dst bank 2.
+  constexpr auto move = cdna5::build_vop1(cdna5::kVMovB16Vop1, {.src0 = 256 + 1, .vdst = 1});
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  auto inst = decoder->decode_window(std::span(move.data(), 1));
+  ASSERT_TRUE(inst.succeeded());
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x81);
+
+  const InstDefUse placed(*inst.value(), 64, banks);
+  EXPECT_TRUE(placed.defs.contains({RegClass::VGPR, 513, 1}));
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 257, 1})) << "explicit src0 in bank 1";
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 513, 1})) << "preserve-read in bank 2";
+  EXPECT_FALSE(placed.uses.contains({RegClass::VGPR, 1, 1}));
+  EXPECT_FALSE(placed.defs.contains({RegClass::VGPR, 1, 1}));
+
+  // With the destination bank unknown, the preserve-read may be any of the
+  // four tuples. The definition follows the unknown-definition policy.
+  amdgpu::VgprMsbBanks unknown_dst = banks;
+  unknown_dst[3].reset();
+  const InstDefUse omitted(*inst.value(), 64, unknown_dst);
+  const InstDefUse expanded(*inst.value(), 64, unknown_dst, UnknownVgprDefPolicy::ExpandAll);
+  for (uint16_t bank = 0; bank < 4; ++bank) {
+    const RegisterRef candidate{RegClass::VGPR, static_cast<uint16_t>(1 + bank * 256), 1};
+    EXPECT_TRUE(omitted.uses.contains(candidate)) << bank;
+    EXPECT_FALSE(omitted.defs.contains(candidate)) << bank;
+    EXPECT_TRUE(expanded.defs.contains(candidate)) << bank;
+  }
+}
+
+TEST(GeneratedInstDefUse, ExplicitBanksLeaveOperandsWithoutARoleInBankZero) {
+  // An operand with VgprMsbRole::None is outside VGPR_MSB addressing, so it
+  // stays in bank 0 whatever banks the roles select.
+  const TestInstruction inst("test_unbanked", {{RegClass::VGPR, 3, 1}}, {{RegClass::VGPR, 4, 1}});
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x55);
+  const InstDefUse def_use(inst, 64, banks, UnknownVgprDefPolicy::ExpandAll);
+  EXPECT_TRUE(def_use.defs.contains({RegClass::VGPR, 3, 1}));
+  EXPECT_TRUE(def_use.uses.contains({RegClass::VGPR, 4, 1}));
+  for (uint16_t bank = 1; bank < 4; ++bank) {
+    const auto offset = static_cast<uint16_t>(bank * 256);
+    EXPECT_FALSE(def_use.defs.contains({RegClass::VGPR, static_cast<uint16_t>(3 + offset), 1}))
+        << bank;
+    EXPECT_FALSE(def_use.uses.contains({RegClass::VGPR, static_cast<uint16_t>(4 + offset), 1}))
+        << bank;
+  }
+}
+
 TEST(GeneratedInstDefUse, MubufCmpswapReturnUsesElementWidthAndTargetGate) {
   cdna3::MubufMachineInst cdna_raw{};
   cdna_raw.vdata = 4;
@@ -1066,8 +1147,7 @@ TEST(GeneratedInstDefUse, SmemCmpswapReturnUsesElementWidth) {
   expect_smem_cmpswap_def_use<cdna3::SAtomicCmpswapX2Smem>(4, 2);
 }
 
-TYPED_TEST(RegisterSetTyped, SpecialClassesAreHeldButCarryNoOrdinaryLanes) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, SpecialClassesAreHeldButCarryNoOrdinaryLanes) {
   RegisterSet set;
   set.expand({RegClass::EXEC, 0, 2});
   set.expand({RegClass::SCC, 0, 1});
@@ -1157,8 +1237,7 @@ TEST(RegisterSetSpecial, ClassifiesSpecialVersusOrdinaryClasses) {
 // TTMP is a known register class that this set deliberately does not track:
 // no bitset, no special-mask bit. Adding one never makes the set non-empty and
 // never reports the register as present, and removal paths are safe no-ops.
-TYPED_TEST(RegisterSetTyped, TtmpIsUntracked) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, TtmpIsUntracked) {
   RegisterSet s;
   s.expand({RegClass::TTMP, 0, 1});
   EXPECT_FALSE(s.contains({RegClass::TTMP, 0, 1}));
@@ -1171,8 +1250,7 @@ TYPED_TEST(RegisterSetTyped, TtmpIsUntracked) {
   EXPECT_TRUE(s.none());
 }
 
-TYPED_TEST(RegisterSetTyped, OrdinaryAndSpecialInsertionCoexist) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, OrdinaryAndSpecialInsertionCoexist) {
   RegisterSet s;
   s.expand({RegClass::SGPR, 4, 2});
   s.expand({RegClass::EXEC, 0, 1});
@@ -1188,8 +1266,7 @@ TYPED_TEST(RegisterSetTyped, OrdinaryAndSpecialInsertionCoexist) {
   EXPECT_EQ(specials_in(s), special_regs({RegClass::EXEC, RegClass::VCC}));
 }
 
-TYPED_TEST(RegisterSetTyped, SpecialMembershipIgnoresIndexAndWidth) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, SpecialMembershipIgnoresIndexAndWidth) {
   // Special classes are singletons: any index/width refers to the same member.
   RegisterSet s;
   s.expand({RegClass::EXEC, 42, 8});
@@ -1202,8 +1279,7 @@ TYPED_TEST(RegisterSetTyped, SpecialMembershipIgnoresIndexAndWidth) {
   EXPECT_TRUE(s.none());
 }
 
-TYPED_TEST(RegisterSetTyped, FullIterationEmitsCanonicalSpecialRefs) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, FullIterationEmitsCanonicalSpecialRefs) {
   RegisterSet s;
   s.expand({RegClass::VGPR, 1, 1});
   s.expand({RegClass::PC, 5, 2});
@@ -1222,8 +1298,7 @@ TYPED_TEST(RegisterSetTyped, FullIterationEmitsCanonicalSpecialRefs) {
   EXPECT_EQ(ordinary, (std::vector<RegisterRef>{{RegClass::VGPR, 1, 1}}));
 }
 
-TYPED_TEST(RegisterSetTyped, OrdinaryOnlyDropsSpecialMembers) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, OrdinaryOnlyDropsSpecialMembers) {
   RegisterSet s;
   s.expand({RegClass::SGPR, 3, 1});
   s.expand({RegClass::SCC, 0, 1});
@@ -1235,8 +1310,7 @@ TYPED_TEST(RegisterSetTyped, OrdinaryOnlyDropsSpecialMembers) {
   EXPECT_TRUE(s.has_specials()); // source unchanged
 }
 
-TYPED_TEST(RegisterSetTyped, SetAlgebraSpansOrdinaryAndSpecial) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, SetAlgebraSpansOrdinaryAndSpecial) {
   RegisterSet a;
   a.expand({RegClass::SGPR, 0, 1});
   a.expand({RegClass::EXEC, 0, 1});
@@ -1265,8 +1339,7 @@ TYPED_TEST(RegisterSetTyped, SetAlgebraSpansOrdinaryAndSpecial) {
   EXPECT_EQ(cleared.ordinary_size(), 2u); // clear_class(special) leaves ordinary intact
 }
 
-TYPED_TEST(RegisterSetTyped, EqualityDistinguishesSpecialMembership) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, EqualityDistinguishesSpecialMembership) {
   RegisterSet a;
   a.expand({RegClass::SGPR, 0, 1});
   RegisterSet b = a;
@@ -1275,8 +1348,7 @@ TYPED_TEST(RegisterSetTyped, EqualityDistinguishesSpecialMembership) {
   EXPECT_NE(a, b); // the special mask participates in equality
 }
 
-TYPED_TEST(RegisterSetTyped, HighValuedSpecialMaskBitsRoundTrip) {
-  using RegisterSet = TypeParam;
+TEST(RegisterSetTest, HighValuedSpecialMaskBitsRoundTrip) {
   // FLAT_SCRATCH and PC are the highest RegClass values, where a mask-width bug
   // would first surface.
   RegisterSet s;
@@ -3177,8 +3249,9 @@ TEST(CfgAnalysis, KeepsDistinctBuildersReachingSameTarget) {
   // Both builders resolve to target 0x28 but from distinct getpc offsets (0x04,
   // 0x14); both fixups must survive.
   ASSERT_EQ(fixups.size(), 2u);
-  for (const auto &fixup : fixups)
+  for (const auto &fixup : fixups) {
     EXPECT_EQ(fixup.source_target_offset, 40u);
+  }
   std::vector<uint64_t> getpc_offsets{fixups[0].source_getpc_offset, fixups[1].source_getpc_offset};
   std::ranges::sort(getpc_offsets);
   EXPECT_EQ(getpc_offsets, (std::vector<uint64_t>{4u, 20u}));
@@ -3507,8 +3580,9 @@ TEST(CfgAnalysis, Gfx1250SignedDeltaRejectsMoveClobberingTemporary) {
   size_t resolved_to_target = 0;
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_target_offset == 76u)
+      if (fixup.source_target_offset == 76u) {
         ++resolved_to_target;
+      }
     }
   }
   EXPECT_EQ(resolved_to_target, 0u);
@@ -3588,8 +3662,9 @@ TEST(CfgAnalysis, Gfx1250WideVgprWriteInvalidatesStashedLane) {
   auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5);
 
   size_t total_fixups = 0;
-  for (const auto &block : blocks)
+  for (const auto &block : blocks) {
     total_fixups += block->static_indirect_call_fixups().size();
+  }
   EXPECT_EQ(total_fixups, 0u);
 }
 
@@ -3835,8 +3910,9 @@ TEST(CfgAnalysis, Gfx1250DirectCallKillsCarriedLaneStash) {
   auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5);
 
   size_t total_fixups = 0;
-  for (const auto &block : blocks)
+  for (const auto &block : blocks) {
     total_fixups += block->static_indirect_call_fixups().size();
+  }
   EXPECT_EQ(total_fixups, 0u);
 }
 
@@ -3884,8 +3960,9 @@ TEST(CfgAnalysis, Gfx1250ExactCalleeSummaryPreservesUnwrittenCallerSavedLaneStas
     const IndirectCallFixup *continuation_fixup = nullptr;
     for (const auto &block : blocks) {
       for (const auto &fixup : block->static_indirect_call_fixups()) {
-        if (fixup.source_call_offset == 52)
+        if (fixup.source_call_offset == 52) {
           continuation_fixup = &fixup;
+        }
       }
     }
     ASSERT_NE(continuation_fixup, nullptr);
@@ -3992,8 +4069,9 @@ TEST(CfgAnalysis, Gfx1250ModeBit27DoesNotInvalidateExactCalleeSummary) {
     const IndirectCallFixup *continuation_fixup = nullptr;
     for (const auto &block : blocks) {
       for (const auto &fixup : block->static_indirect_call_fixups()) {
-        if (fixup.source_call_offset == 52)
+        if (fixup.source_call_offset == 52) {
           continuation_fixup = &fixup;
+        }
       }
     }
     if (expect_recovery) {
@@ -4100,8 +4178,9 @@ TEST(CfgAnalysis, Gfx1250CalleeSavedLaneStashSurvivesDirectCall) {
   const IndirectCallFixup *continuation_fixup = nullptr;
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_call_offset == 52) // 0x34: the continuation swappc.
+      if (fixup.source_call_offset == 52) { // 0x34: the continuation swappc.
         continuation_fixup = &fixup;
+      }
     }
   }
   ASSERT_NE(continuation_fixup, nullptr);
@@ -4165,8 +4244,9 @@ TEST(CfgAnalysis, Gfx1250ExactCalleeSummaryPreservesBankedLaneStash) {
   const IndirectCallFixup *continuation_fixup = nullptr;
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_call_offset == 56)
+      if (fixup.source_call_offset == 56) {
         continuation_fixup = &fixup;
+      }
     }
   }
   ASSERT_NE(continuation_fixup, nullptr);
@@ -4284,8 +4364,9 @@ TEST(CfgAnalysis, Gfx1250IndirectCallKillsCarriedLaneStash) {
   for (const auto &block : blocks) {
     total_fixups += block->static_indirect_call_fixups().size();
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_call_offset == 48)
+      if (fixup.source_call_offset == 48) {
         call_fixup = &fixup;
+      }
     }
   }
   ASSERT_EQ(total_fixups, 1u);
@@ -4353,8 +4434,9 @@ TEST(CfgAnalysis, Gfx1250CalleeSavedLaneStashSurvivesIndirectCall) {
   const IndirectCallFixup *continuation_fixup = nullptr;
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_call_offset == 68) // 0x44: the continuation swappc.
+      if (fixup.source_call_offset == 68) { // 0x44: the continuation swappc.
         continuation_fixup = &fixup;
+      }
     }
   }
   ASSERT_NE(continuation_fixup, nullptr);
@@ -4446,8 +4528,9 @@ TEST(CfgAnalysis, Gfx1250ExplicitKernelEntryClearsIncomingLaneStash) {
   auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5, extra_leaders);
 
   size_t total_fixups = 0;
-  for (const auto &block : blocks)
+  for (const auto &block : blocks) {
     total_fixups += block->static_indirect_call_fixups().size();
+  }
   EXPECT_EQ(total_fixups, 0u);
 }
 
@@ -4615,8 +4698,9 @@ TEST(CfgAnalysis, Gfx1250RestoredSgprMutationPreservesSiblingBranch) {
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
       EXPECT_NE(fixup.source_call_offset, 0x38u);
-      if (fixup.source_call_offset == 0x40)
+      if (fixup.source_call_offset == 0x40) {
         sibling_call = &fixup;
+      }
     }
   }
   ASSERT_NE(sibling_call, nullptr);
@@ -4659,8 +4743,9 @@ TEST(CfgAnalysis, Gfx1250PcPairCopyReachesConsumer) {
   const IndirectCallFixup *copied_call = nullptr;
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_call_offset == 20)
+      if (fixup.source_call_offset == 20) {
         copied_call = &fixup;
+      }
     }
   }
   ASSERT_NE(copied_call, nullptr);
@@ -4741,8 +4826,9 @@ TEST(CfgAnalysis, Gfx1250SwapPcOverwritesPcBuilderInReturnPair) {
   const IndirectCallFixup *first_call = nullptr;
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_call_offset == 16)
+      if (fixup.source_call_offset == 16) {
         first_call = &fixup;
+      }
       EXPECT_NE(fixup.source_call_offset, 20u);
     }
   }
@@ -4860,8 +4946,9 @@ TEST(CfgAnalysis, Gfx1250ExactCalleeSummaryPreservesUnwrittenRestoredSgprs) {
     const IndirectCallFixup *fixup = nullptr;
     for (const auto &block : blocks) {
       for (const auto &candidate : block->static_indirect_call_fixups()) {
-        if (candidate.source_call_offset == 52)
+        if (candidate.source_call_offset == 52) {
           fixup = &candidate;
+        }
       }
     }
     ASSERT_NE(fixup, nullptr);
@@ -4999,8 +5086,9 @@ TEST(CfgAnalysis, Gfx1250ExactCalleeSummaryDropsWrittenRestoredSgprs) {
     const IndirectCallFixup *fixup = nullptr;
     for (const auto &block : blocks) {
       for (const auto &candidate : block->static_indirect_call_fixups()) {
-        if (candidate.source_call_offset == 52)
+        if (candidate.source_call_offset == 52) {
           fixup = &candidate;
+        }
       }
     }
     if (restored_pair == 20) {
@@ -5057,8 +5145,9 @@ TEST(CfgAnalysis, Gfx1250UnsupportedCalleeSummaryFallsBackToCallPreservedSgprs) 
     const IndirectCallFixup *fixup = nullptr;
     for (const auto &block : blocks) {
       for (const auto &candidate : block->static_indirect_call_fixups()) {
-        if (candidate.source_call_offset == 52)
+        if (candidate.source_call_offset == 52) {
           fixup = &candidate;
+        }
       }
     }
     if (restored_pair == 64) {
@@ -5068,6 +5157,293 @@ TEST(CfgAnalysis, Gfx1250UnsupportedCalleeSummaryFallsBackToCallPreservedSgprs) 
       EXPECT_EQ(fixup, nullptr);
     }
   }
+}
+
+TEST(CfgAnalysis, Gfx1250NestedCalleeReturnIdentityControls) {
+  enum class Variant {
+    Valid,
+    ClobberCallerStash,
+    ClobberTargetSgpr,
+    ClobberSavedStash,
+    ClobberReturnStash,
+    MissingReturnHalf,
+    DynamicNestedTarget,
+    RecursiveCall,
+    DepthLimit,
+    AlternateReturn,
+    ChangedBank,
+    DynamicStashLane,
+    DynamicReadLane,
+  };
+  constexpr auto set_mode_zero = cdna5::build_sopp(cdna5::kSSetVgprMsbSopp, {.simm16 = 0});
+  constexpr auto set_src_bank_one = cdna5::build_sopp(cdna5::kSSetVgprMsbSopp, {.simm16 = 1});
+  constexpr auto getpc_s0 = cdna5::build_sop1(cdna5::kSGetPcI64Sop1, {.sdst = 0});
+  constexpr auto getpc_s2 = cdna5::build_sop1(cdna5::kSGetPcI64Sop1, {.sdst = 2});
+  constexpr auto add_s0 =
+      cdna5::build_sop2(cdna5::kSAddNcU64Sop2, {.ssrc0 = 0, .ssrc1 = 254, .sdst = 0});
+  constexpr auto add_s2 =
+      cdna5::build_sop2(cdna5::kSAddNcU64Sop2, {.ssrc0 = 2, .ssrc1 = 254, .sdst = 2});
+  constexpr auto endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+  constexpr auto nop = build_s_nop(0, rocjitsu::IsaFamily::Cdna5);
+  constexpr auto caller_swappc = rocjitsu::build_s_swappc_b64(30, 0, rocjitsu::IsaFamily::Cdna5);
+  constexpr auto nested_swappc = rocjitsu::build_s_swappc_b64(30, 2, rocjitsu::IsaFamily::Cdna5);
+  constexpr auto dynamic_swappc = rocjitsu::build_s_swappc_b64(30, 4, rocjitsu::IsaFamily::Cdna5);
+  constexpr auto ret = rocjitsu::build_s_setpc_b64(30, rocjitsu::IsaFamily::Cdna5);
+  static_assert(endpgm.succeeded() && nop.succeeded() && caller_swappc.succeeded() &&
+                nested_swappc.succeeded() && dynamic_swappc.succeeded() && ret.succeeded());
+
+  for (Variant variant :
+       {Variant::Valid, Variant::ClobberCallerStash, Variant::ClobberTargetSgpr,
+        Variant::ClobberSavedStash, Variant::ClobberReturnStash, Variant::MissingReturnHalf,
+        Variant::DynamicNestedTarget, Variant::RecursiveCall, Variant::DepthLimit,
+        Variant::AlternateReturn, Variant::ChangedBank, Variant::DynamicStashLane,
+        Variant::DynamicReadLane}) {
+    SCOPED_TRACE(static_cast<int>(variant));
+    std::vector<uint32_t> words;
+    const auto put = [&](uint32_t word) { words.push_back(word); };
+    const auto offset = [&]() { return words.size() * sizeof(uint32_t); };
+    const uint16_t caller_stash = variant == Variant::ClobberSavedStash ? 122 : 0;
+    put(set_mode_zero[0]);
+    const uint64_t caller_getpc = offset();
+    put(getpc_s0[0]);
+    put(add_s0[0]);
+    const size_t caller_literal = words.size();
+    put(0);
+    put(0);
+    put(0xD7610000u | caller_stash);
+    put(0x02010000u); // v_writelane_b32, s0, 0.
+    put(0xD7610000u | caller_stash);
+    put(0x02010201u); // v_writelane_b32, s1, 1.
+    const size_t caller_call = words.size();
+    put(0); // Direct call into the nested helper.
+    put(variant == Variant::ClobberTargetSgpr ? nop.value() : 0xD7600000u);
+    put(variant == Variant::ClobberTargetSgpr ? nop.value()
+                                              : 0x02010100u | caller_stash); // readlane s0.
+    put(variant == Variant::ClobberTargetSgpr ? nop.value() : 0xD7600001u);
+    put(variant == Variant::ClobberTargetSgpr ? nop.value()
+                                              : 0x02010300u | caller_stash); // readlane s1.
+    const uint64_t caller_consumer = offset();
+    put(caller_swappc.value());
+    put(endpgm.value());
+    const uint64_t caller_target = offset();
+    put(endpgm.value());
+
+    const uint64_t helper_entry = offset();
+    put(0xD7610028u);
+    put(variant == Variant::DynamicStashLane ? 0x0200081Eu : 0x0201001Eu);
+    // v_writelane_b32 v40, s30, s4 or fixed lane 0.
+    put(0xD7610028u);
+    put(0x0201021Fu); // v_writelane_b32 v40, s31, 1.
+    const uint64_t helper_getpc = offset();
+    put(getpc_s2[0]);
+    put(add_s2[0]);
+    const size_t helper_literal = words.size();
+    put(0);
+    put(0);
+    put(variant == Variant::DynamicNestedTarget ? dynamic_swappc.value() : nested_swappc.value());
+    if (variant == Variant::AlternateReturn) {
+      put(cdna5::build_sopp(cdna5::kSCbranchScc0Sopp, {.simm16 = 4})[0]);
+    }
+    if (variant == Variant::ChangedBank) {
+      put(set_src_bank_one[0]);
+    }
+    put(0xD760001Eu);
+    put(variant == Variant::DynamicReadLane ? 0x02000928u : 0x02010128u);
+    // v_readlane_b32 s30, v40, s4 or fixed lane 0.
+    if (variant != Variant::MissingReturnHalf) {
+      put(0xD760001Fu);
+      put(0x02010328u); // v_readlane_b32 s31, v40, 1.
+    }
+    if (variant == Variant::ChangedBank) {
+      put(set_mode_zero[0]);
+    }
+    put(ret.value());
+    const uint64_t leaf_entry = offset();
+    if (variant == Variant::ClobberCallerStash) {
+      put(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 128, .vdst = 0})[0]);
+    } else if (variant == Variant::ClobberTargetSgpr) {
+      put(cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 128, .sdst = 0})[0]);
+    } else if (variant == Variant::ClobberSavedStash) {
+      put(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 128, .vdst = 122})[0]);
+    } else if (variant == Variant::ClobberReturnStash) {
+      put(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 128, .vdst = 40})[0]);
+    } else if (variant == Variant::RecursiveCall) {
+      const int64_t delta =
+          static_cast<int64_t>(helper_entry) - static_cast<int64_t>(offset() + sizeof(uint32_t));
+      ASSERT_EQ(delta % static_cast<int64_t>(sizeof(uint32_t)), 0);
+      const auto recursive_call = rocjitsu::build_s_call_b64(30, static_cast<int16_t>(delta / 4),
+                                                             rocjitsu::IsaFamily::Cdna5);
+      ASSERT_TRUE(recursive_call.succeeded());
+      put(recursive_call.value());
+    } else if (variant == Variant::DepthLimit) {
+      put(0); // Patched to a direct call below.
+    } else {
+      put(nop.value());
+    }
+    put(ret.value());
+
+    if (variant == Variant::DepthLimit) {
+      const auto patch_call = [&](size_t word_index, uint64_t target, uint16_t return_sgpr) {
+        const int64_t delta = static_cast<int64_t>(target) -
+                              static_cast<int64_t>((word_index + 1) * sizeof(uint32_t));
+        ASSERT_EQ(delta % static_cast<int64_t>(sizeof(uint32_t)), 0);
+        const auto call = rocjitsu::build_s_call_b64(return_sgpr, static_cast<int16_t>(delta / 4),
+                                                     rocjitsu::IsaFamily::Cdna5);
+        ASSERT_TRUE(call.succeeded());
+        words[word_index] = call.value();
+      };
+      size_t prior_call = static_cast<size_t>(leaf_entry / sizeof(uint32_t));
+      uint16_t call_return_sgpr = 2;
+      for (uint16_t level = 0; level < 3; ++level) {
+        const uint64_t child_entry = offset();
+        patch_call(prior_call, child_entry, call_return_sgpr);
+        prior_call = words.size();
+        if (level != 2) {
+          put(0); // Another direct call, patched at the next child.
+        } else {
+          put(nop.value());
+        }
+        const auto child_return =
+            rocjitsu::build_s_setpc_b64(call_return_sgpr, rocjitsu::IsaFamily::Cdna5);
+        ASSERT_TRUE(child_return.succeeded());
+        put(child_return.value());
+        call_return_sgpr = static_cast<uint16_t>(call_return_sgpr + 2);
+      }
+    }
+
+    words[caller_literal] = static_cast<uint32_t>(caller_target - caller_getpc - 4);
+    words[helper_literal] = static_cast<uint32_t>(leaf_entry - helper_getpc - 4);
+    const int64_t call_delta = static_cast<int64_t>(helper_entry) -
+                               static_cast<int64_t>((caller_call + 1) * sizeof(uint32_t));
+    ASSERT_EQ(call_delta % static_cast<int64_t>(sizeof(uint32_t)), 0);
+    const auto direct_call = rocjitsu::build_s_call_b64(30, static_cast<int16_t>(call_delta / 4),
+                                                        rocjitsu::IsaFamily::Cdna5);
+    ASSERT_TRUE(direct_call.succeeded());
+    words[caller_call] = direct_call.value();
+
+    TestCodeObject co(std::move(words));
+    auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+    ASSERT_NE(decoder, nullptr);
+    auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5);
+    const bool recovered = std::ranges::any_of(blocks, [&](const auto &block) {
+      return std::ranges::any_of(
+          block->static_indirect_call_fixups(), [&](const IndirectCallFixup &fixup) {
+            return fixup.source_call_offset == caller_consumer && !fixup.source_incomplete &&
+                   fixup.source_target_offset == caller_target;
+          });
+    });
+    EXPECT_EQ(recovered, variant == Variant::Valid);
+  }
+}
+
+TEST(CfgAnalysis, Gfx1250LocalCallInUnreachedHelperRemainsComplete) {
+  constexpr auto getpc = cdna5::build_sop1(cdna5::kSGetPcI64Sop1, {.sdst = 0});
+  constexpr auto add =
+      cdna5::build_sop2(cdna5::kSAddNcU64Sop2, {.ssrc0 = 0, .ssrc1 = 254, .sdst = 0});
+  constexpr auto call = rocjitsu::build_s_swappc_b64(30, 0, rocjitsu::IsaFamily::Cdna5);
+  constexpr auto endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+  static_assert(call.succeeded() && endpgm.succeeded());
+
+  // A full-section translation relocates the helper even though no path
+  // from the explicit root reaches it. No edge bypasses its PC calculation.
+  TestCodeObject co({
+      endpgm.value(), // +0x00: only root.
+      getpc[0], add[0], 20u, 0u,
+      call.value(),   // +0x14: calls +0x08 + 20.
+      endpgm.value(), // +0x18: continuation.
+      endpgm.value(), // +0x1c: callee.
+  });
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  const std::array<uint64_t, 1> roots{0};
+  auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5, roots,
+                                   ExternalEntryPolicy::ExplicitOnly);
+  auto *consumer = block_starting_at(blocks, 20);
+  ASSERT_NE(consumer, nullptr);
+  const auto &fixups = consumer->static_indirect_call_fixups();
+  ASSERT_EQ(fixups.size(), 1u);
+  EXPECT_EQ(fixups[0].source_target_offset, 28u);
+  EXPECT_FALSE(fixups[0].source_incomplete);
+}
+
+TEST(CfgAnalysis, Gfx1250NewPredecessorInvalidatesOlderCompleteCallTarget) {
+  constexpr auto getpc_s2 = cdna5::build_sop1(cdna5::kSGetPcI64Sop1, {.sdst = 2});
+  constexpr auto getpc_s0 = cdna5::build_sop1(cdna5::kSGetPcI64Sop1, {.sdst = 0});
+  constexpr auto add_s2 =
+      cdna5::build_sop2(cdna5::kSAddNcU64Sop2, {.ssrc0 = 2, .ssrc1 = 254, .sdst = 2});
+  constexpr auto add_s0 =
+      cdna5::build_sop2(cdna5::kSAddNcU64Sop2, {.ssrc0 = 0, .ssrc1 = 254, .sdst = 0});
+  constexpr auto first_call = rocjitsu::build_s_swappc_b64(30, 2, rocjitsu::IsaFamily::Cdna5);
+  constexpr auto second_call = rocjitsu::build_s_swappc_b64(30, 0, rocjitsu::IsaFamily::Cdna5);
+  constexpr auto endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+  constexpr auto branch_next = cdna5::build_sopp(cdna5::kSBranchSopp, {.simm16 = 0});
+  constexpr auto clobber_s0 = cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 128, .sdst = 0});
+  constexpr auto branch_back = cdna5::build_sopp(cdna5::kSBranchSopp, {.simm16 = 0xfffb});
+  static_assert(first_call.succeeded() && second_call.succeeded() && endpgm.succeeded());
+
+  TestCodeObject co({
+      getpc_s2[0], add_s2[0], 48u, 0u,
+      first_call.value(), // +0x10: initially recovered target +0x34.
+      getpc_s0[0], add_s0[0], 24u, 0u,
+      branch_next[0],      // +0x24: ordinary path enters second call.
+      second_call.value(), // +0x28: initially appears to target +0x30.
+      endpgm.value(),      // +0x2c: continuation.
+      endpgm.value(),      // +0x30: target of second call.
+      clobber_s0[0],       // +0x34: newly reached predecessor kills s0 builder.
+      branch_back[0],      // +0x38: bypass path rejoins the second call.
+  });
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  const std::array<uint64_t, 1> roots{0};
+  auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5, roots,
+                                   ExternalEntryPolicy::ExplicitOnly);
+  auto *first = block_starting_at(blocks, 16);
+  ASSERT_NE(first, nullptr);
+  ASSERT_TRUE(
+      std::ranges::any_of(first->static_indirect_call_fixups(), [](const IndirectCallFixup &fixup) {
+        return fixup.source_call_offset == 16 && fixup.source_target_offset == 52 &&
+               !fixup.source_incomplete;
+      }));
+  auto *second = block_starting_at(blocks, 40);
+  ASSERT_NE(second, nullptr);
+  const auto &fixups = second->static_indirect_call_fixups();
+  EXPECT_TRUE(std::ranges::none_of(fixups, [](const IndirectCallFixup &fixup) {
+    return fixup.source_call_offset == 40 && !fixup.source_incomplete;
+  }));
+}
+
+TEST(CfgAnalysis, MixedLocalAndOutsideTextTargetsRemainIncomplete) {
+  constexpr uint16_t kPcSreg = 8;
+  constexpr auto endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  constexpr auto swappc = rocjitsu::build_s_swappc_b64(30, kPcSreg, rocjitsu::IsaFamily::Cdna4);
+  static_assert(endpgm.succeeded() && swappc.succeeded());
+  TestCodeObject co({
+      pack_sopp(5, 5),                                    // +0x00: choose either builder.
+      pack_sop1(0x1c, kPcSreg, 0),                        // +0x04: local getpc.
+      pack_sop2(0, kPcSreg, kPcSreg, 255),                // +0x08: local add.
+      44u,                                                // +0x0c: -> +0x34.
+      pack_sop2(4, kPcSreg + 1, kPcSreg + 1, 128),        // +0x10: local carry.
+      pack_sopp(2, 5),                                    // +0x14: branch to consumer.
+      pack_sop1(0x1c, kPcSreg, 0),                        // +0x18: outside getpc.
+      pack_sop2(0, kPcSreg, kPcSreg, 255),                // +0x1c: outside add.
+      4096u,                                              // +0x20: outside text.
+      pack_sop2(4, kPcSreg + 1, kPcSreg + 1, 128),        // +0x24: outside carry.
+      build_s_nop(0, rocjitsu::IsaFamily::Cdna4).value(), // +0x28.
+      swappc.value(),                                     // +0x2c: joined consumer.
+      endpgm.value(),                                     // +0x30: continuation.
+      endpgm.value(),                                     // +0x34: local target.
+  });
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_NE(decoder, nullptr);
+  const std::array<uint64_t, 1> roots{0};
+  auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna4, roots,
+                                   ExternalEntryPolicy::ExplicitOnly);
+  auto *consumer = block_starting_at(blocks, 44);
+  ASSERT_NE(consumer, nullptr);
+  const auto &fixups = consumer->static_indirect_call_fixups();
+  ASSERT_EQ(fixups.size(), 1u);
+  EXPECT_EQ(fixups[0].source_target_offset, 52u);
+  EXPECT_TRUE(fixups[0].source_incomplete);
 }
 
 TEST(CfgAnalysis, CalleeSavedSgprsUseCallingConventionIntersection) {
@@ -5162,8 +5538,9 @@ TEST(CfgAnalysis, Gfx1250CalleeSavedPcBuilderCanBeStashedAfterCall) {
   const IndirectCallFixup *second_call = nullptr;
   for (const auto &block : blocks) {
     for (const auto &fixup : block->static_indirect_call_fixups()) {
-      if (fixup.source_call_offset == 52)
+      if (fixup.source_call_offset == 52) {
         second_call = &fixup;
+      }
     }
   }
   ASSERT_NE(second_call, nullptr);
@@ -5211,8 +5588,9 @@ TEST(CfgAnalysis, Gfx1250DoesNotRecoverLaneStashWithDifferingRoleBanks) {
   auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna5);
 
   size_t total_fixups = 0;
-  for (const auto &block : blocks)
+  for (const auto &block : blocks) {
     total_fixups += block->static_indirect_call_fixups().size();
+  }
   EXPECT_EQ(total_fixups, 0u);
 }
 
@@ -5326,8 +5704,9 @@ TEST(CfgAnalysis, Gfx1250DoesNotReuseStashFromSkippedFallthroughPredecessor) {
   }
   std::vector<const Instruction *> decoded_insts;
   decoded_insts.reserve(owned.size());
-  for (const auto &inst : owned)
+  for (const auto &inst : owned) {
     decoded_insts.push_back(inst.get());
+  }
   const auto text =
       std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(sec->data()), sec->size());
 
@@ -5353,8 +5732,9 @@ run_indirect_discovery_for_test(std::vector<uint32_t> words,
   TestCodeObject co(std::move(words));
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
   EXPECT_NE(decoder, nullptr);
-  if (decoder == nullptr)
+  if (decoder == nullptr) {
     return {};
+  }
 
   const auto *sec = co.text_sections().front();
   const auto *inst_data = reinterpret_cast<const uint32_t *>(sec->data());
@@ -5368,8 +5748,9 @@ run_indirect_discovery_for_test(std::vector<uint32_t> words,
     }
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, &inst_data[pc], byte_offset));
     EXPECT_NE(inst, nullptr);
-    if (inst == nullptr)
+    if (inst == nullptr) {
       return {};
+    }
     const uint32_t inst_words = static_cast<uint32_t>(inst->size()) / sizeof(uint32_t);
     byte_offset += inst->size();
     pc += inst_words;
@@ -5377,8 +5758,9 @@ run_indirect_discovery_for_test(std::vector<uint32_t> words,
   }
   std::vector<const Instruction *> decoded_insts;
   decoded_insts.reserve(owned.size());
-  for (const auto &inst : owned)
+  for (const auto &inst : owned) {
     decoded_insts.push_back(inst.get());
+  }
   const auto text =
       std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(sec->data()), sec->size());
 
@@ -5762,6 +6144,7 @@ TEST(LivenessAnalysis, UnavailableQueriesFailClosed) {
   EXPECT_TRUE(liveness.live_before(instruction).failed());
   EXPECT_TRUE(liveness.is_live_before(instruction, {RegClass::SGPR, 0, 1}).failed());
   EXPECT_TRUE(liveness.vgpr_msb_bank_before(instruction, amdgpu::VgprMsbRole::Src0).failed());
+  EXPECT_TRUE(liveness.vskip_clear_before(instruction).failed());
   EXPECT_TRUE(liveness.global_vgpr_usage_is_complete().failed());
   EXPECT_TRUE(liveness.find_globally_unused_vgpr_run(&instruction, 1).failed());
   EXPECT_TRUE(liveness.find_free_run(&instruction, 1).failed());
@@ -5811,11 +6194,12 @@ TEST(LivenessAnalysis, ExecMaskedVgprDefDoesNotKillInactiveLaneValue) {
 
 TEST(VgprMsbHwregSlice, MatchesTheBankFieldBitsForEveryEncoding) {
   for (uint32_t encoding = 0; encoding <= 0xffffu; ++encoding) {
-    const amdgpu::HwregSlice slice = amdgpu::decode_vgpr_msb_hwreg(encoding);
+    const amdgpu::HwregSlice slice = amdgpu::decode_hwreg_slice(encoding);
     bool overlaps = false;
-    for (uint32_t bit = 12; bit <= 19; ++bit)
+    for (uint32_t bit = 12; bit <= 19; ++bit) {
       overlaps |= slice.id == amdgpu::MODE_HWREG && bit >= slice.begin &&
                   bit < static_cast<uint32_t>(slice.begin) + slice.width;
+    }
     ASSERT_EQ(amdgpu::hwreg_slice_overlaps_vgpr_msb(encoding), overlaps) << encoding;
   }
 }
@@ -5980,6 +6364,29 @@ TEST(LivenessAnalysis, Gfx12D16SamplesUseThePreservedDestinationHalf) {
       }
     }
   }
+}
+
+TEST(LivenessAnalysis, Gfx12MsaaLoadRetainsLiveStatusAtFullExec) {
+  const auto target = rocjitsu::IsaFamily::Rdna4;
+  const auto full = rdna4::build_sop1(rdna4::kSMovB32Sop1, {.ssrc0 = 193, .sdst = 126});
+  const auto load = rdna4::build_vsample(
+      rdna4::kImageMsaaLoadVsample,
+      {.dim = 6, .tfe = 1, .unorm = 1, .dmask = 1, .vdata = 8, .vaddr1 = 1, .vaddr2 = 2});
+  const auto wait = rdna4::build_sopp(rdna4::kSWaitSamplecntSopp);
+  const auto read = rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = 256 + 12, .vdst = 20});
+  const auto end = rdna4::build_sopp(rdna4::kSEndpgmSopp);
+  TestCodeObject co({full[0], load[0], load[1], load[2], wait[0], read[0], end[0]});
+  auto decoder = Decoder::create(target);
+  auto blocks = build_valid_blocks(co, *decoder, target);
+  ASSERT_EQ(blocks.size(), 1u);
+  const auto &inst = *std::next(blocks.front()->instructions().begin());
+  auto scope = block_scope(blocks);
+  auto exec = std::make_unique<ExecMaskAnalysis>(KernelBlockScope(scope), 32);
+  ASSERT_EQ(exec->before(inst), ExecState::Full);
+  LivenessAnalysis liveness(KernelBlockScope(scope), 32, std::move(exec));
+  const auto live = liveness.live_before(inst);
+  ASSERT_TRUE(live.succeeded());
+  EXPECT_TRUE(live.value()->contains({RegClass::VGPR, 12, 1}));
 }
 
 TEST(LivenessAnalysis, ReturningImageAtomicTfeRetainsLiveStatusAtFullExec) {
@@ -6579,10 +6986,11 @@ TEST(LivenessAnalysis, Cdna4ImmediateGprIndexModeWriteUsesLiteralValue) {
     auto maybe_unused_run = liveness.find_globally_unused_vgpr_run(&*instruction, 1, 1, 1, 2);
     ASSERT_TRUE(maybe_unused_run.succeeded());
     const auto unused = maybe_unused_run.value();
-    if (literal == 0)
+    if (literal == 0) {
       EXPECT_EQ(unused, 1);
-    else
+    } else {
       EXPECT_EQ(unused, std::nullopt);
+    }
     EXPECT_FALSE(liveness.has_materialized_cfg_liveness());
   }
 }
@@ -7177,8 +7585,9 @@ TEST(LivenessAnalysis, Gfx1250VgprMsbJoinExcludesUnreachablePredecessor) {
   const Instruction *joined_move = nullptr;
   for (const auto &block : blocks) {
     for (const Instruction &inst : block->instructions()) {
-      if (inst.mnemonic() == "v_mov_b32_e32")
+      if (inst.mnemonic() == "v_mov_b32_e32") {
         joined_move = &inst;
+      }
     }
   }
   ASSERT_NE(joined_move, nullptr);
@@ -7193,8 +7602,9 @@ TEST(LivenessAnalysis, Gfx1250VgprMsbJoinExcludesUnreachablePredecessor) {
 // Collect a block's instructions in order for index-based assertions.
 std::vector<const Instruction *> insts_of(BasicBlock &block) {
   std::vector<const Instruction *> out;
-  for (const auto &inst : block.instructions())
+  for (const auto &inst : block.instructions()) {
     out.push_back(&inst);
+  }
   return out;
 }
 
@@ -7295,6 +7705,254 @@ TEST(ExecFlagsRealDecode, Cdna4WritelaneDestStaysLiveUnderFullExec) {
   auto maybe_is_live_writelane = liveness.is_live_before(writelane, {RegClass::VGPR, 5, 1});
   ASSERT_TRUE(maybe_is_live_writelane.succeeded());
   EXPECT_TRUE(maybe_is_live_writelane.value());
+}
+
+TEST(LivenessAnalysis, VskipSuppressedDefinitionsKeepAllOrdinaryResultsLive) {
+  const std::array<uint32_t, 2> acc =
+      cdna4::build_vop3p(cdna4::kVAccvgprWriteVop3p, {.vdst = 4, .src0 = 128});
+  const std::array<uint32_t, 2> mixed =
+      cdna4::build_vop3_sdst_enc(cdna4::kVDivScaleF32Vop3SdstEnc,
+                                 {.vdst = 6, .sdst = 8, .src0 = 256, .src1 = 257, .src2 = 258});
+  const std::array<uint32_t, 2> wide =
+      cdna4::build_flat(cdna4::kFlatLoadDwordx2Flat, {.seg = 2, .addr = 2, .saddr = 10, .vdst = 4});
+  struct Case {
+    std::string_view name;
+    std::vector<uint32_t> words;
+    std::vector<RegisterRef> results;
+    bool affected;
+  };
+  const std::array<Case, 6> cases = {{
+      {.name = "VGPR",
+       .words = {0x7e080281u},
+       .results = {{RegClass::VGPR, 4, 1}},
+       .affected = true},
+      {.name = "SGPR",
+       .words = {0x7e080500u},
+       .results = {{RegClass::SGPR, 4, 1}},
+       .affected = true},
+      {.name = "wide load",
+       .words = {wide[0], wide[1]},
+       .results = {{RegClass::VGPR, 4, 2}},
+       .affected = true},
+      {.name = "ACC",
+       .words = {acc[0], acc[1]},
+       .results = {{RegClass::ACC_VGPR, 4, 1}},
+       .affected = true},
+      {.name = "mixed",
+       .words = {mixed[0], mixed[1]},
+       .results = {{RegClass::VGPR, 6, 1}, {RegClass::SGPR, 8, 2}},
+       .affected = true},
+      {.name = "scalar control",
+       .words = {0xbe840087u},
+       .results = {{RegClass::SGPR, 4, 1}},
+       .affected = false},
+  }};
+  for (const Case &test_case : cases) {
+    for (const bool skip : {false, true}) {
+      SCOPED_TRACE(test_case.name);
+      SCOPED_TRACE(skip);
+      // Full EXEC is independent of whether the definition issues at all.
+      std::vector<uint32_t> words = {0xbefe01c1u, skip ? 0xbf108081u : 0xbf108080u};
+      words.insert(words.end(), test_case.words.begin(), test_case.words.end());
+      words.insert(words.end(), {0xbf108080u, 0xbf800000u, 0xbf810000u});
+      TestCodeObject co(std::move(words));
+      std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+      ASSERT_NE(decoder, nullptr);
+      const std::vector<std::unique_ptr<BasicBlock>> blocks =
+          build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna4);
+      ASSERT_EQ(blocks.size(), 1u);
+      const std::vector<const Instruction *> instructions = insts_of(*blocks.front());
+      ASSERT_EQ(instructions.size(), 6u);
+      const Instruction &definition = *instructions[2];
+      ASSERT_EQ(definition.is_vskip_affected(), test_case.affected);
+      const InstDefUse accesses(definition, kScopeWaveSize);
+      RegisterSet observed;
+      for (const RegisterRef result : test_case.results) {
+        ASSERT_TRUE(accesses.defs.contains(result));
+        ASSERT_FALSE(accesses.uses.intersects(result));
+        observed.expand(result);
+      }
+      const std::array<AdditionalRegisterUse, 1> uses = {
+          AdditionalRegisterUse{.instruction = instructions[4], .registers = observed}};
+      const std::vector<BasicBlock *> scope = block_scope(blocks);
+      const ExecMaskAnalysis exec(KernelBlockScope(scope), kScopeWaveSize);
+      LivenessAnalysisOptions options = {.arch = rocjitsu::IsaFamily::Cdna4,
+                                         .additional_entry_blocks = {},
+                                         .text = text_span(co),
+                                         .additional_uses = uses};
+      const LivenessAnalysis liveness(KernelBlockScope(scope), kScopeWaveSize,
+                                      std::make_unique<ExecMaskAnalysis>(exec), options);
+      const FailureOr<const RegisterSet *> before = liveness.live_before(definition);
+      const FailureOr<const BlockLiveness *> block = liveness.block_liveness(*blocks.front());
+      ASSERT_TRUE(before.succeeded());
+      ASSERT_TRUE(block.succeeded());
+      for (const RegisterRef result : test_case.results) {
+        if (skip && test_case.affected) {
+          EXPECT_TRUE(before.value()->contains(result));
+          EXPECT_TRUE(block.value()->live_in.contains(result));
+        } else {
+          EXPECT_FALSE(before.value()->intersects(result));
+          EXPECT_FALSE(block.value()->live_in.intersects(result));
+        }
+      }
+    }
+  }
+}
+
+TEST(LivenessAnalysis, VskipStateWritesControlWhetherDefinitionsKill) {
+  struct Case {
+    std::string_view name;
+    std::vector<uint32_t> prefix;
+    bool provide_text;
+    bool live;
+  };
+  const std::array<Case, 8> cases = {{
+      {.name = "unknown entry", .prefix = {}, .provide_text = true, .live = true},
+      {.name = "clear", .prefix = {0xbf108080u}, .provide_text = true, .live = false},
+      {.name = "dynamic source", .prefix = {0xbf108000u}, .provide_text = true, .live = true},
+      {.name = "zero source dynamic selector",
+       .prefix = {0xbf100180u},
+       .provide_text = true,
+       .live = false},
+      {.name = "immediate clear", .prefix = {0xba000701u, 0u}, .provide_text = true, .live = false},
+      {.name = "missing literal bytes",
+       .prefix = {0xba000701u, 0u},
+       .provide_text = false,
+       .live = true},
+      {.name = "dynamic MODE",
+       .prefix = {0xbf108080u, 0xb9070701u},
+       .provide_text = true,
+       .live = true},
+      {.name = "unrelated MODE slice",
+       .prefix = {0xbf108080u, 0xb90706c1u},
+       .provide_text = true,
+       .live = false},
+  }};
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    std::vector<uint32_t> words = test_case.prefix;
+    const uint64_t definition_offset = words.size() * sizeof(uint32_t);
+    // A vector encoding's SGPR result does not depend on proving EXEC full.
+    words.insert(words.end(), {0x7e080500u, 0xbe850004u, 0xbf810000u});
+    TestCodeObject co(std::move(words));
+    std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
+    ASSERT_NE(decoder, nullptr);
+    const std::vector<std::unique_ptr<BasicBlock>> blocks =
+        build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Cdna4);
+    ASSERT_EQ(blocks.size(), 1u);
+    const std::vector<const Instruction *> instructions = insts_of(*blocks.front());
+    const std::vector<const Instruction *>::const_iterator definition =
+        std::ranges::find(instructions, definition_offset, &Instruction::src_loc);
+    ASSERT_NE(definition, instructions.end());
+    const std::vector<BasicBlock *> scope = block_scope(blocks);
+    LivenessAnalysisOptions options = {.arch = rocjitsu::IsaFamily::Cdna4,
+                                       .entry_block = blocks.front().get(),
+                                       .additional_entry_blocks = {}};
+    if (test_case.provide_text) {
+      options.text = text_span(co);
+    }
+    const LivenessAnalysis liveness(KernelBlockScope(scope), kScopeWaveSize, nullptr, options);
+    const FailureOr<bool> before = liveness.is_live_before(**definition, {RegClass::SGPR, 4, 1});
+    ASSERT_TRUE(before.succeeded());
+    EXPECT_EQ(before.value(), test_case.live);
+  }
+}
+
+TEST(LivenessAnalysis, VskipJoinsAndEntryBackedgesMeetAllIncomingPaths) {
+  for (const bool loop : {false, true}) {
+    for (const bool skip : {false, true}) {
+      SCOPED_TRACE(loop);
+      SCOPED_TRACE(skip);
+      const uint32_t state_write = skip ? 0xbf108081u : 0xbf108080u;
+      // The loop enters with VSKIP clear, then may return with it set. An entry
+      // seed is another incoming state, not a reason to discard the backedge.
+      const std::vector<uint32_t> words =
+          loop ? std::vector<uint32_t>{0x7e080500u, 0xbe850004u, state_write, 0xbf85fffcu,
+                                       0xbf810000u}
+               : std::vector<uint32_t>{0xbf108080u, 0xbf850001u, state_write,
+                                       0x7e080500u, 0xbe850004u, 0xbf810000u};
+      const std::vector<std::unique_ptr<BasicBlock>> blocks = build_cdna4_blocks(words);
+      BasicBlock *definition_block = block_starting_at(blocks, loop ? 0 : 12);
+      ASSERT_NE(definition_block, nullptr);
+      const Instruction &definition = *definition_block->instructions().begin();
+      ASSERT_EQ(definition.mnemonic(), "v_readfirstlane_b32_e32");
+      const std::vector<BasicBlock *> scope = block_scope(blocks);
+      const std::array<const BasicBlock *, 1> entries = {scope.front()};
+      const LivenessAnalysisOptions options = {.arch = rocjitsu::IsaFamily::Cdna4,
+                                               .additional_entry_blocks = {},
+                                               .vskip_clear_entry_blocks = entries};
+      const LivenessAnalysis liveness(KernelBlockScope(scope), kScopeWaveSize, nullptr, options);
+      const FailureOr<bool> before = liveness.is_live_before(definition, {RegClass::SGPR, 4, 1});
+      const FailureOr<const BlockLiveness *> block = liveness.block_liveness(*definition_block);
+      ASSERT_TRUE(before.succeeded());
+      ASSERT_TRUE(block.succeeded());
+      EXPECT_EQ(before.value(), skip);
+      EXPECT_EQ(block.value()->live_in.contains({RegClass::SGPR, 4, 1}), skip);
+    }
+  }
+}
+
+TEST(LivenessAnalysis, VskipProofUsesScopedEdgesAndUnknownCallEffects) {
+  for (const bool call : {false, true}) {
+    // The callee block is connected only through a supplied scoped edge. A
+    // generic call does not promise to preserve VSKIP, even after an explicit
+    // clear; an ordinary end marker leaves that proven state unchanged.
+    const uint32_t terminator =
+        call ? cdna4::build_sop1(cdna4::kSSwapPcB64Sop1, {.ssrc0 = 10, .sdst = 30})[0]
+             : 0xbf810000u;
+    const std::vector<std::unique_ptr<BasicBlock>> blocks =
+        build_cdna4_blocks({0xbf108080u, terminator, 0x7e080500u, 0xbe850004u, 0xbf810000u});
+    BasicBlock *caller = block_starting_at(blocks, 0);
+    BasicBlock *callee = block_starting_at(blocks, 8);
+    ASSERT_NE(caller, nullptr);
+    ASSERT_NE(callee, nullptr);
+    const Instruction &definition = *callee->instructions().begin();
+    const std::vector<BasicBlock *> scope = block_scope(blocks);
+    const std::array<ScopedCfgEdge, 1> edges = {ScopedCfgEdge{.from = caller, .to = callee}};
+    for (const bool connect : {false, true}) {
+      SCOPED_TRACE(call);
+      SCOPED_TRACE(connect);
+      const std::span<const ScopedCfgEdge> scoped_edges =
+          connect ? std::span<const ScopedCfgEdge>(edges) : std::span<const ScopedCfgEdge>{};
+      const LivenessAnalysis liveness(KernelBlockScope(scope), kScopeWaveSize, nullptr, {},
+                                      scoped_edges);
+      const FailureOr<bool> before = liveness.is_live_before(definition, {RegClass::SGPR, 4, 1});
+      ASSERT_TRUE(before.succeeded());
+      EXPECT_EQ(before.value(), call || !connect);
+    }
+  }
+}
+
+TEST(LivenessAnalysis, VskipEntryProofDoesNotHideUnmodeledIncomingPaths) {
+  for (const bool disconnected_cycle : {false, true}) {
+    SCOPED_TRACE(disconnected_cycle);
+    const std::vector<std::unique_ptr<BasicBlock>> blocks = build_cdna4_blocks(
+        disconnected_cycle
+            ? std::vector<uint32_t>{0xbf810000u, 0x7e080500u, 0xbe850004u, 0xbf82fffdu}
+            : std::vector<uint32_t>{0x7e080500u, 0xbe850004u, 0xbf810000u});
+    BasicBlock *definition_block = block_starting_at(blocks, disconnected_cycle ? 4 : 0);
+    ASSERT_NE(definition_block, nullptr);
+    const Instruction &definition = *definition_block->instructions().begin();
+    const std::vector<BasicBlock *> scope = block_scope(blocks);
+    const std::array<const BasicBlock *, 1> entries = {scope.front()};
+    const LivenessAnalysisOptions options = {.arch = rocjitsu::IsaFamily::Cdna4,
+                                             .additional_entry_blocks = {},
+                                             .vskip_clear_entry_blocks = entries};
+    // Neither an unmodeled incoming edge nor a disconnected cycle inherits the
+    // dispatch root's clear state. The external edge also reaches the root
+    // itself, so its clear-entry seed must be met with that unknown input.
+    BasicBlock outside_scope(0x1000);
+    const std::array<ScopedCfgEdge, 1> edges = {
+        ScopedCfgEdge{.from = &outside_scope, .to = definition_block}};
+    const std::span<const ScopedCfgEdge> scoped_edges = disconnected_cycle
+                                                            ? std::span<const ScopedCfgEdge>{}
+                                                            : std::span<const ScopedCfgEdge>(edges);
+    const LivenessAnalysis liveness(KernelBlockScope(scope), kScopeWaveSize, nullptr, options,
+                                    scoped_edges);
+    const FailureOr<bool> before = liveness.is_live_before(definition, {RegClass::SGPR, 4, 1});
+    ASSERT_TRUE(before.succeeded());
+    EXPECT_TRUE(before.value());
+  }
 }
 
 TEST(ExecMaskAnalysis, EntryIsUnknownAllOnesIsFullNarrowingIsUnknown) {
@@ -7928,6 +8586,112 @@ TEST(LivenessAnalysis, PartialDefRegisterStaysLiveOutWhenUsedBySuccessor) {
   EXPECT_TRUE((*maybe_block.value()).live_out.contains({RegClass::SGPR, 4, 1}));
 }
 
+TEST(LivenessAnalysis, AdditionalUsesReadBeforeDefinitionsAndRespectKills) {
+  const std::vector<std::unique_ptr<BasicBlock>> blocks =
+      build_test_blocks({TestOpcode::Nop, TestOpcode::DefSgpr4, TestOpcode::WriteExecFull,
+                         TestOpcode::DefVgpr0, TestOpcode::Nop, TestOpcode::End});
+  ASSERT_EQ(blocks.size(), 1u);
+  const std::vector<BasicBlock *> scope = block_scope(blocks);
+  const std::vector<const Instruction *> instructions = insts_of(*blocks.front());
+  ASSERT_EQ(instructions.size(), 6u);
+  const ExecMaskAnalysis exec(KernelBlockScope(scope), kScopeWaveSize);
+  ASSERT_EQ(exec.before(*instructions[3]), ExecState::Full);
+  RegisterSet scalar_use;
+  scalar_use.expand({RegClass::SGPR, 4, 1});
+  RegisterSet vector_use;
+  vector_use.expand({RegClass::VGPR, 0, 1});
+  for (const bool use_at_definition : {false, true}) {
+    SCOPED_TRACE(use_at_definition);
+    const std::array<AdditionalRegisterUse, 2> additional_uses = {{
+        {.instruction = instructions[use_at_definition ? 1 : 4], .registers = scalar_use},
+        {.instruction = instructions[use_at_definition ? 3 : 4], .registers = vector_use},
+    }};
+    const LivenessAnalysis liveness(
+        KernelBlockScope(scope), kScopeWaveSize, std::make_unique<ExecMaskAnalysis>(exec),
+        LivenessAnalysisOptions{.additional_entry_blocks = {}, .additional_uses = additional_uses});
+    const FailureOr<const RegisterSet *> before = liveness.live_before(*instructions.front());
+    ASSERT_TRUE(before.succeeded());
+    // A later use is bounded by the intervening full definition. A use at that
+    // definition observes its input and therefore also reaches the earlier NOP.
+    EXPECT_EQ(before.value()->contains({RegClass::SGPR, 4, 1}), use_at_definition);
+    EXPECT_EQ(before.value()->contains({RegClass::VGPR, 0, 1}), use_at_definition);
+    const FailureOr<bool> scalar_at_definition =
+        liveness.is_live_before(*instructions[1], {RegClass::SGPR, 4, 1});
+    const FailureOr<bool> vector_at_definition =
+        liveness.is_live_before(*instructions[3], {RegClass::VGPR, 0, 1});
+    ASSERT_TRUE(scalar_at_definition.succeeded());
+    ASSERT_TRUE(vector_at_definition.succeeded());
+    EXPECT_EQ(scalar_at_definition.value(), use_at_definition);
+    EXPECT_EQ(vector_at_definition.value(), use_at_definition);
+    const FailureOr<const RegisterSet *> after = liveness.live_before(*instructions[4]);
+    ASSERT_TRUE(after.succeeded());
+    EXPECT_EQ(after.value()->contains({RegClass::SGPR, 4, 1}), !use_at_definition);
+    EXPECT_EQ(after.value()->contains({RegClass::VGPR, 0, 1}), !use_at_definition);
+  }
+}
+
+TEST(LivenessAnalysis, AdditionalUsesAreOwnedScopedAndIndependentOfSnapshotFilter) {
+  const std::array<uint64_t, 1> leaders = {4};
+  const std::vector<std::unique_ptr<BasicBlock>> blocks =
+      build_test_blocks({TestOpcode::Nop, TestOpcode::Nop, TestOpcode::End}, leaders);
+  ASSERT_EQ(blocks.size(), 2u);
+  const std::vector<BasicBlock *> scope = block_scope(blocks);
+  const Instruction &first = *blocks.front()->instructions().begin();
+  const Instruction &second = *blocks.back()->instructions().begin();
+  ASSERT_TRUE(has_predecessor(*blocks.back(), blocks.front().get()));
+  const TestInstruction outside_scope("outside_scope");
+  const LivenessAnalysis liveness = [&] {
+    RegisterSet scalar_use;
+    scalar_use.expand({RegClass::SGPR, 0, 2});
+    scalar_use.expand({RegClass::EXEC, 0, 2});
+    RegisterSet vector_use;
+    vector_use.expand({RegClass::VGPR, 0, 1});
+    RegisterSet outside_use;
+    outside_use.expand({RegClass::SGPR, 2, 2});
+    outside_use.expand({RegClass::VGPR, 1, 1});
+    std::vector<AdditionalRegisterUse> uses = {
+        {.instruction = &second, .registers = scalar_use},
+        {.instruction = &second, .registers = vector_use},
+        {.instruction = &outside_scope, .registers = outside_use},
+    };
+    const std::array<const Instruction *, 1> snapshots = {&first};
+    LivenessAnalysis analysis(KernelBlockScope(scope), kScopeWaveSize, nullptr,
+                              LivenessAnalysisOptions{.additional_entry_blocks = {},
+                                                      .restrict_live_before_to_instructions = true,
+                                                      .live_before_instructions = snapshots,
+                                                      .additional_uses = uses});
+    // Caller buffers can be reused and then destroyed before deferred dataflow.
+    for (AdditionalRegisterUse &use : uses) {
+      use.registers = {};
+    }
+    return analysis;
+  }();
+  EXPECT_FALSE(liveness.has_materialized_cfg_liveness());
+  const FailureOr<std::optional<uint16_t>> scalar_scratch =
+      liveness.find_globally_unused_sgpr_pair(&first);
+  const FailureOr<std::optional<uint16_t>> vector_scratch =
+      liveness.find_globally_unused_vgpr_run(&first, 1, 0, 1, 2);
+  ASSERT_TRUE(scalar_scratch.succeeded());
+  ASSERT_TRUE(vector_scratch.succeeded());
+  EXPECT_EQ(scalar_scratch.value(), 2);
+  EXPECT_EQ(vector_scratch.value(), 1);
+  EXPECT_FALSE(liveness.has_materialized_cfg_liveness());
+  const FailureOr<const RegisterSet *> before = liveness.live_before(first);
+  ASSERT_TRUE(before.succeeded());
+  EXPECT_TRUE(before.value()->contains({RegClass::SGPR, 0, 2}));
+  EXPECT_TRUE(before.value()->contains({RegClass::VGPR, 0, 1}));
+  EXPECT_FALSE(before.value()->contains({RegClass::SGPR, 2, 2}));
+  EXPECT_FALSE(before.value()->contains({RegClass::VGPR, 1, 1}));
+  EXPECT_FALSE(before.value()->has_specials());
+  const FailureOr<bool> second_snapshot = liveness.has_live_before(second);
+  ASSERT_TRUE(second_snapshot.succeeded());
+  EXPECT_FALSE(second_snapshot.value());
+  const FailureOr<const BlockLiveness *> predecessor = liveness.block_liveness(*blocks.front());
+  ASSERT_TRUE(predecessor.succeeded());
+  EXPECT_TRUE(predecessor.value()->live_out.contains({RegClass::SGPR, 0, 2}));
+  EXPECT_TRUE(predecessor.value()->live_out.contains({RegClass::VGPR, 0, 1}));
+}
+
 TEST(LivenessAnalysis, FullWidthDefKillsRegisterBeforeInstruction) {
   auto blocks = build_test_blocks({TestOpcode::DefSgpr4, TestOpcode::End});
   LivenessAnalysis liveness = analyze_scope(blocks);
@@ -8076,6 +8840,11 @@ TEST(InstDefUse, Predicated) {
 constexpr uint32_t kVop1MovWord0Dpp = (0x3Fu << 25) | (5u << 17) | (1u << 9) | 250u;
 constexpr uint32_t kVop1MovWord0Sdwa = (0x3Fu << 25) | (5u << 17) | (1u << 9) | 249u;
 
+std::unique_ptr<Instruction> decode_cdna3(const std::array<uint32_t, 2> &words) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
+  return std::unique_ptr<Instruction>(decoder ? decode_valid(*decoder, words.data()) : nullptr);
+}
+
 std::unique_ptr<Instruction> decode_cdna4(const std::array<uint32_t, 2> &words) {
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   return std::unique_ptr<Instruction>(decoder ? decode_valid(*decoder, words.data()) : nullptr);
@@ -8191,14 +8960,25 @@ TEST(GeneratedInstDefUse, DppPartialRowMaskReadsDestination) {
 }
 
 TEST(GeneratedInstDefUse, DppFullRowMaskDoesNotReadDestination) {
-  // DPP word1: row_mask=0xF, bank_mask=0xF (full), dpp_ctrl=0 (quad_perm, never
-  // OOB) -> every lane written, no vdst read even with bound_ctrl=0.
-  auto inst = decode_cdna4({kVop1MovWord0Dpp, (0xFu << 28) | (0xFu << 24) | 2u});
-  ASSERT_NE(inst, nullptr);
+  // On CDNA3 and CDNA4 (MI300A, MI350X), DPP16 bound_ctrl=0 suppresses writes
+  // from inactive EXEC lanes (reading vdst), whereas bound_ctrl=1 writes all lanes.
+  auto cdna3_bc0 = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | 2u});
+  ASSERT_NE(cdna3_bc0, nullptr);
+  InstDefUse cdna3_idu(*cdna3_bc0, 64);
+  EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
+  EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
 
-  InstDefUse idu(*inst, 64);
-  EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
-  EXPECT_FALSE(idu.uses.contains({RegClass::VGPR, 5, 1}));
+  auto cdna3_bc1 = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
+  ASSERT_NE(cdna3_bc1, nullptr);
+  EXPECT_FALSE(InstDefUse(*cdna3_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
+
+  auto cdna4_bc0 = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | 2u});
+  ASSERT_NE(cdna4_bc0, nullptr);
+  EXPECT_TRUE(InstDefUse(*cdna4_bc0, 64).uses.contains({RegClass::VGPR, 5, 1}));
+
+  auto cdna4_bc1 = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
+  ASSERT_NE(cdna4_bc1, nullptr);
+  EXPECT_FALSE(InstDefUse(*cdna4_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
 }
 
 TEST(GeneratedInstDefUse, SdwaPreserveReadsDestination) {
@@ -8243,25 +9023,32 @@ TEST(GeneratedInstDefUse, DppBoundCtrlOneEdgeCrossingDoesNotReadDestination) {
   EXPECT_FALSE(idu.uses.contains({RegClass::VGPR, 5, 1}));
 }
 
-TEST(GeneratedInstDefUse, DppBoundCtrlZeroRotateDoesNotReadDestination) {
-  // Full masks, bound_ctrl=0, row_ror:1 -> a rotate never goes OOB, so every
-  // lane is written and vdst is not read despite bound_ctrl=0.
-  auto inst = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | kDppCtrlRowRor1 | 2u});
-  ASSERT_NE(inst, nullptr);
+TEST(GeneratedInstDefUse, DppBoundCtrlZeroRotateReadsDestination) {
+  // row_ror:1 never goes OOB, but on CDNA3 and CDNA4 bound_ctrl=0 with dpp_fi=0
+  // preserves vdst when reading inactive EXEC source lanes.
+  auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | kDppCtrlRowRor1 | 2u});
+  ASSERT_NE(cdna3_inst, nullptr);
+  InstDefUse cdna3_idu(*cdna3_inst, 64);
+  EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
+  EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
 
-  InstDefUse idu(*inst, 64);
-  EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
-  EXPECT_FALSE(idu.uses.contains({RegClass::VGPR, 5, 1}));
+  auto cdna4_inst = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | kDppCtrlRowRor1 | 2u});
+  ASSERT_NE(cdna4_inst, nullptr);
+  EXPECT_TRUE(InstDefUse(*cdna4_inst, 64).uses.contains({RegClass::VGPR, 5, 1}));
 }
 
-TEST(GeneratedInstDefUse, DppBoundCtrlZeroBroadcastDoesNotReadDestination) {
+TEST(GeneratedInstDefUse, DppBoundCtrlZeroBroadcastReadsDestination) {
   for (uint32_t control : {0x142u, 0x143u}) {
     SCOPED_TRACE(control);
-    auto inst = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | (control << 8) | 2u});
-    ASSERT_NE(inst, nullptr);
-    InstDefUse idu(*inst, 64);
-    EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
-    EXPECT_FALSE(idu.uses.contains({RegClass::VGPR, 5, 1}));
+    auto cdna3_inst = decode_cdna3({kVop1MovWord0Dpp, kDppFullMasks | (control << 8) | 2u});
+    ASSERT_NE(cdna3_inst, nullptr);
+    InstDefUse cdna3_idu(*cdna3_inst, 64);
+    EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
+    EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
+
+    auto cdna4_inst = decode_cdna4({kVop1MovWord0Dpp, kDppFullMasks | (control << 8) | 2u});
+    ASSERT_NE(cdna4_inst, nullptr);
+    EXPECT_TRUE(InstDefUse(*cdna4_inst, 64).uses.contains({RegClass::VGPR, 5, 1}));
   }
 }
 
@@ -8296,6 +9083,13 @@ TEST(GeneratedInstDefUse, Vop1DppPartialMaskReadsFullWidthDestination) {
 constexpr uint32_t kVop2AddWord0Dpp = (0u << 31) | (1u << 25) | (5u << 17) | (3u << 9) | 250u;
 constexpr uint32_t kVop2AddWord0Sdwa = (0u << 31) | (1u << 25) | (5u << 17) | (3u << 9) | 249u;
 
+TEST(GeneratedInstDefUse, Cdna3AccumulatorDppPreservesDestination) {
+  auto inst = decode_cdna3({0x7e02a4fa, 0xff000002});
+  ASSERT_NE(inst, nullptr);
+  const InstDefUse use(*inst, 64);
+  EXPECT_TRUE(use.uses.contains({RegClass::ACC_VGPR, 1, 1}));
+}
+
 TEST(GeneratedInstDefUse, Vop2DppPartialRowMaskReadsDestination) {
   // DPP word1: row_mask[31:28]=0x7 (partial), bank_mask[27:24]=0xF, vsrc0[7:0]=2.
   auto inst = decode_cdna4({kVop2AddWord0Dpp, (0x7u << 28) | (0xFu << 24) | 2u});
@@ -8308,14 +9102,58 @@ TEST(GeneratedInstDefUse, Vop2DppPartialRowMaskReadsDestination) {
 }
 
 TEST(GeneratedInstDefUse, Vop2DppFullRowMaskDoesNotReadDestination) {
-  // DPP word1: row_mask=0xF, bank_mask=0xF (full), dpp_ctrl=0 (quad_perm, never
-  // OOB) -> every lane written, no vdst read even with bound_ctrl=0.
-  auto inst = decode_cdna4({kVop2AddWord0Dpp, (0xFu << 28) | (0xFu << 24) | 2u});
-  ASSERT_NE(inst, nullptr);
+  auto cdna3_bc0 = decode_cdna3({kVop2AddWord0Dpp, kDppFullMasks | 2u});
+  ASSERT_NE(cdna3_bc0, nullptr);
+  InstDefUse cdna3_idu(*cdna3_bc0, 64);
+  EXPECT_TRUE(cdna3_idu.defs.contains({RegClass::VGPR, 5, 1}));
+  EXPECT_TRUE(cdna3_idu.uses.contains({RegClass::VGPR, 5, 1}));
 
-  InstDefUse idu(*inst, 64);
-  EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
-  EXPECT_FALSE(idu.uses.contains({RegClass::VGPR, 5, 1}));
+  auto cdna3_bc1 = decode_cdna3({kVop2AddWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
+  ASSERT_NE(cdna3_bc1, nullptr);
+  EXPECT_FALSE(InstDefUse(*cdna3_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
+
+  auto cdna4_bc0 = decode_cdna4({kVop2AddWord0Dpp, kDppFullMasks | 2u});
+  ASSERT_NE(cdna4_bc0, nullptr);
+  EXPECT_TRUE(InstDefUse(*cdna4_bc0, 64).uses.contains({RegClass::VGPR, 5, 1}));
+
+  auto cdna4_bc1 = decode_cdna4({kVop2AddWord0Dpp, kDppFullMasks | kDppBoundCtrl | 2u});
+  ASSERT_NE(cdna4_bc1, nullptr);
+  EXPECT_FALSE(InstDefUse(*cdna4_bc1, 64).uses.contains({RegClass::VGPR, 5, 1}));
+}
+
+// RDNA1/2 DPP16 leaves a lane unwritten when FI=0, BC=0 and the in-range source lane is
+// inactive (gfx1010/gfx1036), so row_ror:1 can preserve vdst. This covers the native
+// arithmetic routes and the generic DPP path (V_MIN_F32 here) alike.
+TEST(GeneratedInstDefUse, Gfx10NativeDppInactiveSourceReadsDestination) {
+  constexpr uint32_t kFi = 1u << 18;
+  constexpr uint32_t kRotate = kDppFullMasks | kDppCtrlRowRor1 | 2u;
+  constexpr auto vop1 = [](uint32_t op) { return (0x3Fu << 25) | (5u << 17) | (op << 9) | 250u; };
+  constexpr auto vop2 = [](uint32_t op) { return (op << 25) | (5u << 17) | (3u << 9) | 250u; };
+  struct Case {
+    uint32_t word0;
+    uint32_t word1;
+    bool reads;
+  };
+  constexpr Case cases[] = {
+      {vop2(3), kRotate, true},                  // v_add_f32
+      {vop1(32), kRotate, true},                 // v_fract_f32
+      {vop2(3), kRotate | kFi, false},           // FI=1 reads the inactive lane.
+      {vop2(3), kRotate | kDppBoundCtrl, false}, // BC=1 writes zero.
+      {vop2(15), kRotate, true},                 // v_min_f32
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    for (const auto &test : cases) {
+      const std::array words{test.word0, test.word1};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      SCOPED_TRACE(std::string(inst->mnemonic()) + " " + std::to_string(test.word1));
+      InstDefUse idu(*inst, 32);
+      EXPECT_TRUE(idu.defs.contains({RegClass::VGPR, 5, 1}));
+      EXPECT_EQ(idu.uses.contains({RegClass::VGPR, 5, 1}), test.reads);
+    }
+  }
 }
 
 TEST(GeneratedInstDefUse, Vop2SdwaPreserveReadsDestination) {
@@ -8807,8 +9645,9 @@ TEST(GeneratedInstDefUse, Gfx1150ImageLivenessFollowsVaddrSelectors) {
           test.opcode,
           {.nsa = nsa, .dim = test.dim, .dmask = 1, .a16 = test.a16, .vaddr = 23, .vdata = 100});
       std::vector<uint32_t> words{image[0], image[1]};
-      if (nsa)
+      if (nsa) {
         words.push_back(29u | (30u << 8) | (11u << 16) | (41u << 24));
+      }
       words.push_back(rdna3_5::build_sopp(rdna3_5::kSEndpgmSopp)[0]);
       TestCodeObject co(std::move(words));
       auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Rdna3_5);
@@ -8856,8 +9695,9 @@ TEST(GeneratedInstDefUse, Gfx10GetLodTracksCubeFacesButSkipsArrayLayersAtIssue) 
       for (const bool a16 : {false, true}) {
         const unsigned words = a16 ? (dim.coordinates + 1) / 2 : dim.coordinates;
         for (const bool nsa : {false, true}) {
-          if (nsa && words == 1)
+          if (nsa && words == 1) {
             continue;
+          }
           SCOPED_TRACE(testing::Message() << "arch=" << arch << " dim=" << +dim.dim
                                           << " a16=" << a16 << " nsa=" << nsa);
           const auto op = rdna1::build_mimg(
@@ -8972,9 +9812,10 @@ TEST(GeneratedInstDefUse, Gfx1150ImageFeedbackIsConditionalAtFullExec) {
         std::vector<uint32_t> words{
             rdna3_5::build_sop1(rdna3_5::kSMovB32Sop1, {.ssrc0 = 193, .sdst = 126})[0], image[0],
             image[1], rdna3_5::build_sopp(rdna3_5::kSWaitcntSopp)[0]};
-        for (uint16_t reg = data; reg < status + read_status; ++reg)
+        for (uint16_t reg = data; reg < status + read_status; ++reg) {
           words.push_back(rdna3_5::build_vop1(
               rdna3_5::kVMovB32Vop1, {.src0 = static_cast<uint16_t>(256 + reg), .vdst = 50})[0]);
+        }
         words.push_back(rdna3_5::build_sopp(rdna3_5::kSEndpgmSopp)[0]);
         TestCodeObject co(std::move(words));
         auto blocks = build_valid_blocks(co, *decoder, rocjitsu::IsaFamily::Rdna3_5);
@@ -9115,8 +9956,9 @@ TEST(ExplicitOrdinarySgprBound, ReportsZeroForAScopeNamingNoScalars) {
   ASSERT_FALSE(blocks.empty());
 
   std::vector<BasicBlock *> scope;
-  for (const auto &b : blocks)
+  for (const auto &b : blocks) {
     scope.push_back(b.get());
+  }
   EXPECT_EQ(explicit_ordinary_sgpr_bound(KernelBlockScope(scope), kScopeWaveSize), 0u);
 }
 
@@ -9140,8 +9982,9 @@ TEST(ExplicitOrdinarySgprBound, CountsOperandWidthNotJustTheBase) {
   ASSERT_FALSE(blocks.empty());
 
   std::vector<BasicBlock *> scope;
-  for (const auto &b : blocks)
+  for (const auto &b : blocks) {
     scope.push_back(b.get());
+  }
   EXPECT_EQ(explicit_ordinary_sgpr_bound(KernelBlockScope(scope), kScopeWaveSize), 22u);
 }
 
@@ -9197,8 +10040,9 @@ TEST(ExplicitOrdinarySgprBound, IgnoresIndicesPastTheAllocatableMaximum) {
   ASSERT_FALSE(blocks.empty());
 
   std::vector<BasicBlock *> scope;
-  for (const auto &b : blocks)
+  for (const auto &b : blocks) {
     scope.push_back(b.get());
+  }
   EXPECT_EQ(explicit_ordinary_sgpr_bound(KernelBlockScope(scope), kScopeWaveSize), 13u);
 }
 
@@ -9220,8 +10064,9 @@ TEST(ExplicitOrdinarySgprBound, SpecialRegisterEffectsDoNotRaiseTheBound) {
   ASSERT_FALSE(blocks.empty());
 
   std::vector<BasicBlock *> scope;
-  for (const auto &b : blocks)
+  for (const auto &b : blocks) {
     scope.push_back(b.get());
+  }
   EXPECT_EQ(explicit_ordinary_sgpr_bound(KernelBlockScope(scope), kScopeWaveSize), 2u);
 }
 
@@ -9245,8 +10090,9 @@ TEST(ExplicitOrdinarySgprBound, SeesAnSgprThatIsAlsoAnImplicitUse) {
   ASSERT_FALSE(blocks.empty());
 
   std::vector<BasicBlock *> scope;
-  for (const auto &b : blocks)
+  for (const auto &b : blocks) {
     scope.push_back(b.get());
+  }
   EXPECT_EQ(explicit_ordinary_sgpr_bound(KernelBlockScope(scope), kScopeWaveSize), 12u);
 }
 
@@ -9310,4 +10156,66 @@ TEST(GeneratedInstDefUse, Gfx1150BufferFeedbackKeepsIncomingStatusLiveAtFullExec
 }
 
 } // namespace
+} // namespace rocjitsu
+
+namespace rocjitsu {
+// Reference the public iteration contract, including empty/prefix and special cases.
+TEST(RegisterSetTest, FusedScansOrderingAndProjectionMatchIteration) {
+  std::array<RegisterSet, 9> sets;
+  sets[1].expand({RegClass::SGPR, 1, 1});
+  sets[2] = sets[1];
+  sets[2].expand({RegClass::VGPR, 63, 3});
+  sets[3].expand({RegClass::SGPR, 2, 1});
+  sets[4].expand({RegClass::VGPR, 1023, 1});
+  sets[5].expand({RegClass::ACC_VGPR, 0, 1});
+  sets[6].expand({RegClass::EXEC, 0, 1});
+  sets[7].expand({RegClass::VCC, 0, 1});
+  for (auto &set : sets) {
+    sets[8] |= set;
+  }
+  const auto members = [](const RegisterSet &set) {
+    std::vector<RegisterRef> result;
+    set.for_each([&](RegisterRef ref) { result.push_back(ref); });
+    return result;
+  };
+  const auto less = [](RegisterRef a, RegisterRef b) {
+    return a.cls != b.cls ? a.cls < b.cls : a.index < b.index;
+  };
+  for (const auto &a : sets) {
+    RegisterSet vectors;
+    a.for_each([&](RegisterRef ref) {
+      if (ref.cls == RegClass::VGPR || ref.cls == RegClass::ACC_VGPR) {
+        vectors.expand(ref);
+      }
+    });
+    EXPECT_EQ(a.vector_only(), vectors);
+    const auto ma = members(a);
+    for (const auto &b : sets) {
+      const auto mb = members(b);
+      EXPECT_EQ(a.lexicographically_less(b),
+                std::lexicographical_compare(ma.begin(), ma.end(), mb.begin(), mb.end(), less));
+      for (const RegisterSet *excluded :
+           std::array<const RegisterSet *, 3>{nullptr, &sets[2], &sets[8]}) {
+        std::optional<RegisterRef> first;
+        a.for_each([&](RegisterRef ref) {
+          if (!first && b.contains(ref) && (!excluded || !excluded->contains(ref))) {
+            first = ref;
+          }
+        });
+        EXPECT_EQ(a.first_intersection(b, excluded), first);
+      }
+      RegisterSet transferred = sets[8];
+      const RegisterSet expected = (transferred - a.ordinary_only()) | b.ordinary_only();
+      transferred.apply_ordinary_transfer(a, b);
+      EXPECT_EQ(transferred, expected);
+      RegisterSet all, ordinary, vector;
+      all.add_difference(a, b);
+      ordinary.add_difference<RegisterSet::Portion::Ordinary>(a, b);
+      vector.add_difference<RegisterSet::Portion::Vector>(a, b);
+      EXPECT_EQ(all, a - b);
+      EXPECT_EQ(ordinary, (a - b).ordinary_only());
+      EXPECT_EQ(vector, (a - b).vector_only());
+    }
+  }
+}
 } // namespace rocjitsu

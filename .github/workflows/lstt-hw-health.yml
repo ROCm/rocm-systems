@@ -3,7 +3,9 @@
 # state) makes unrelated PRs fail. This check names the unhealthy host and
 # layer, so those failures are not blamed on the code. It checks that the amdgpu
 # module is loaded and that ROCm sees the expected GPU. The BIOS version is
-# reported. For hosts in the bmc job it also checks that the BMC responds.
+# reported. For hosts in the bmc job it also checks that the BMC responds, and
+# a health row with sockets and min_cpus also checks the CPU (sockets, offline
+# CPUs, OS frequency limits) in an extra step of the same job.
 # Nothing is stored or compared. Each row's runner labels pick its host, and no
 # host name or secret is used in this file. Each row has a unique id: its GPU
 # architecture and a number (gfx1151-01, gfx90a-01), never a host name. A second
@@ -30,6 +32,15 @@
 # on the host, and a passwordless sudo rule for the runner user, so that
 # `sudo -n ipmitool mc info` fails at once, with a clear message, without it.
 # Run the script by hand with --bmc on the host before enabling it.
+#
+# CPU check: a row of the health job that has sockets and min_cpus also runs --cpu-only
+# in an extra step, on the same runner, with no extra job. It fails on a missing socket,
+# offline CPUs, or an OS frequency limit (a cpufreq ceiling under half of the CPU's own
+# maximum). A limit set in firmware, such as an HSMP boost limit, is not visible there and
+# is not checked. Run the script by hand with --cpu-only on the host first. The step does
+# not pass --hsmp: /dev/hsmp is not given to the container, so HSMP needs a host-level
+# step or job. If the frequency line says "skipped" for a host, note it in that row: it has
+# no frequency coverage.
 name: LSTT hardware health
 
 on:
@@ -67,6 +78,35 @@ jobs:
           - id: gfx1100-01
             label: lstt-gfx1100
             gfx: gfx1100
+          # These two GPUs are on one machine whose single runner carries both
+          # labels, so their rows run one after the other on it.
+          - id: gfx908-01
+            label: lstt-gfx908
+            gfx: gfx908
+          - id: gfx1030-01
+            label: lstt-gfx1030
+            gfx: gfx1030
+          # Same again for this machine: its runner carries lstt-gfx1201 and
+          # lstt-gfx90a. The MI210 is the second machine with that GPU, so its
+          # row takes the next number and needs its own host label, gfx90a-02.
+          - id: gfx1201-01
+            label: lstt-gfx1201
+            gfx: gfx1201
+          - id: gfx90a-02
+            label: lstt-gfx90a
+            host_label: gfx90a-02
+            gfx: gfx90a
+          # The third machine with an MI210. All four of its runners carry
+          # lstt-gfx90a, so the host label gfx90a-03 goes on one of them only.
+          # Two sockets, 32 cores in all: min_cpus is the core count, so it holds with
+          # SMT off in the BIOS. SMT turned off in the OS fails the offline-CPU check.
+          # This host reports no cpufreq, so the frequency line is skipped: no coverage.
+          - id: gfx90a-03
+            label: lstt-gfx90a
+            host_label: gfx90a-03
+            gfx: gfx90a
+            sockets: 2
+            min_cpus: 32
     runs-on:
       - ${{ matrix.label }}
       - ${{ matrix.host_label || matrix.label }}
@@ -96,6 +136,26 @@ jobs:
           GFX: ${{ matrix.gfx }}
         run: python3 .github/scripts/lstt_hw_health.py --id "$ID" --gfx "$GFX"
 
+      # Only rows with sockets and min_cpus. It runs even when the GPU check failed, so one
+      # failure does not hide the other.
+      - name: CPU health
+        if: ${{ !cancelled() && matrix.sockets }}
+        shell: bash
+        env:
+          ID: ${{ matrix.id }}
+          SOCKETS: ${{ matrix.sockets }}
+          MIN_CPUS: ${{ matrix.min_cpus }}
+        run: >
+          python3 .github/scripts/lstt_hw_health.py --id "$ID" --cpu-only
+          --cpu-sockets "$SOCKETS" --min-cpus "$MIN_CPUS"
+
+      # The container runs as root, so give the shared workspace back to the
+      # runner user or the next job on this runner cannot clean it.
+      - name: Give the workspace back to the runner user
+        if: always()
+        shell: bash
+        run: chown -R "$(stat -c '%u:%g' "$RUNNER_TEMP")" "$GITHUB_WORKSPACE"
+
   # Host level, no container: ipmitool and /dev/ipmi0 are the host's.
   bmc:
     name: ${{ matrix.id }} BMC
@@ -112,14 +172,22 @@ jobs:
       - ${{ matrix.host_label }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          sparse-checkout: .github/scripts/lstt_hw_health.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
+      # No checkout: this job runs as the runner user in the workspace that other
+      # jobs on this runner share, and a root container job can leave files there
+      # that stop a checkout. The one script is fetched at this commit instead,
+      # into the runner's own temp folder.
+      - name: Fetch the check script
+        shell: bash
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          curl -fsSL --retry 3 \
+            "https://raw.githubusercontent.com/${REPO}/${SHA}/.github/scripts/lstt_hw_health.py" \
+            -o "$RUNNER_TEMP/lstt_hw_health.py"
 
       - name: BMC reachability
         shell: bash
         env:
           ID: ${{ matrix.id }}
-        run: python3 .github/scripts/lstt_hw_health.py --id "$ID" --gfx unused --bmc-only
+        run: python3 "$RUNNER_TEMP/lstt_hw_health.py" --id "$ID" --bmc-only

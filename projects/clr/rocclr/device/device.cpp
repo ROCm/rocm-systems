@@ -493,7 +493,8 @@ void MemObjMap::FindMemObjBatchPairs(const void* const* srcs, const void* const*
                                       std::vector<amd::Memory*>& src_memories,
                                       std::vector<amd::Memory*>& dst_memories,
                                       std::vector<size_t>& src_offsets,
-                                      std::vector<size_t>& dst_offsets, Device* dev) {
+                                      std::vector<size_t>& dst_offsets, Device* dev,
+                                      size_t* object_count) {
   if (src_memories.size() != count) {
     src_memories.resize(count);
   }
@@ -524,20 +525,34 @@ void MemObjMap::FindMemObjBatchPairs(const void* const* srcs, const void* const*
   int hits = 0;
   bool cache_active = !DEBUG_CLR_DISABLE_MEMOBJ_CACHE;
 
-  auto resolve = [&](const void* ptr) -> LookupResult {
+  // `last` is the slot that resolved the previous pointer of the same side, -1 for none. Slots
+  // are reused once the cache is full, so it is only a hint.
+  auto resolve = [&](const void* ptr, int& last) -> LookupResult {
     const uintptr_t key = reinterpret_cast<uintptr_t>(ptr);
     LookupResult result{nullptr, 0, 0};
     bool resolved = false;
+    const auto inside = [&](int c) {
+      return (key - range_cache[c].base) < (range_cache[c].end - range_cache[c].base);
+    };
 
     if (cache_active) {
       ++probes;
-      for (int c = 0; c < cache_count; ++c) {
-        if (key >= range_cache[c].base && key < range_cache[c].end) {
-          result = {range_cache[c].memory, key - range_cache[c].base, 0};
-          ++hits;
-          resolved = true;
-          break;
+      // Try the previous slot first. Otherwise test every cached range with no early exit: an
+      // exit at the matching range is data dependent, and how well it is predicted varies with
+      // the code layout. The ranges are disjoint, so at most one matches.
+      int found = -1;
+      if (last >= 0 && inside(last)) {
+        found = last;
+      } else {
+        for (int c = 0; c < cache_count; ++c) {
+          found = inside(c) ? c : found;
         }
+      }
+      if (found >= 0) {
+        result = {range_cache[found].memory, key - range_cache[found].base, 0};
+        ++hits;
+        resolved = true;
+        last = found;
       }
     }
 
@@ -549,6 +564,7 @@ void MemObjMap::FindMemObjBatchPairs(const void* const* srcs, const void* const*
       if (cache_active && result.size != 0) {
         const uintptr_t base = key - result.offset;
         range_cache[cache_next] = {base, base + result.size, result.memory};
+        last = cache_next;
         cache_next = (cache_next + 1) % kRangeCacheSize;
         if (cache_count < kRangeCacheSize) {
           ++cache_count;
@@ -564,14 +580,21 @@ void MemObjMap::FindMemObjBatchPairs(const void* const* srcs, const void* const*
   };
 
   size_t i = 0;
+  int last_src = -1;
+  int last_dst = -1;
   for (; i < count && cache_active; ++i) {
-    auto src_result = resolve(srcs[i]);
+    auto src_result = resolve(srcs[i], last_src);
     src_memories[i] = src_result.memory;
     src_offsets[i] = src_result.offset;
 
-    auto dst_result = resolve(dsts[i]);
+    auto dst_result = resolve(dsts[i], last_dst);
     dst_memories[i] = dst_result.memory;
     dst_offsets[i] = dst_result.offset;
+  }
+  if (object_count != nullptr) {
+    // Unknown (0) once the cache is full or gave up: the batch has at least that many objects.
+    *object_count =
+        (cache_active && cache_count < kRangeCacheSize) ? static_cast<size_t>(cache_count) : 0;
   }
   // Once the cache self-disables, finish on the plain path (no probe overhead).
   for (; i < count; ++i) {
@@ -1761,6 +1784,9 @@ Settings::Settings() : value_(0) {
       GPU_FORCE_BLIT_COPY_SIZE = 0;
     }
   }
+
+  // Host copies at or below this size run on a shader. The graph code reads it on every backend.
+  sdmaCopyThreshold_ = GPU_FORCE_BLIT_COPY_SIZE * Ki;
 
   gwsInitSupported_ = true;
   groupMemCarveout_ = false;

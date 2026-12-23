@@ -25,11 +25,11 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/memory_pipeline.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
@@ -91,8 +91,9 @@ struct SnapshotFixture {
     config.vgprs_per_wf = register_count;
     config.lds_size_kb = 64;
     rocjitsu::test::initialize_compute_unit(cu, "ds_snapshot_cu", config, &memory, &l2);
-    if (!cu)
+    if (!cu) {
       return;
+    }
     wf = cu->dispatch_wf(0, 0, 104, register_count, wave_size);
     group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
     auto plugin = std::make_unique<SnapshotObserver>(*cu);
@@ -103,9 +104,11 @@ struct SnapshotFixture {
     return (reg * 0x170109u) ^ (lane * 0x40203u);
   }
   void seed() {
-    for (uint32_t reg = 0; reg < register_count; ++reg)
-      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
+    for (uint32_t reg = 0; reg < register_count; ++reg) {
+      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
         cu->write_vgpr(wf->vgpr_alloc().base + reg, lane, word(reg, lane));
+      }
+    }
   }
   std::unique_ptr<Instruction> issue(uint16_t opcode, uint8_t data, uint8_t address, bool acc) {
     const auto words = cdna4::build_ds(opcode, {.offset0 = kOffset & 0xff,
@@ -115,7 +118,8 @@ struct SnapshotFixture {
                                                 .data0 = data});
     return issue_encoded(words);
   }
-  std::unique_ptr<Instruction> issue_encoded(const std::array<uint32_t, 2> &words) {
+  template <size_t N>
+  std::unique_ptr<Instruction> issue_encoded(const std::array<uint32_t, N> &words) {
     auto decoder = Decoder::create(arch);
     std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
     if (inst) {
@@ -163,6 +167,7 @@ struct StoreTarget {
   rocjitsu::IsaFamily arch;
   std::array<uint32_t, 2> wave_sizes;
   std::array<uint16_t, 4> opcodes;
+  std::array<uint16_t, 4> subword_opcodes;
   std::array<uint32_t, 2> (*encode)(uint16_t, uint8_t, uint8_t);
   std::optional<uint16_t> addtid_opcode;
 };
@@ -172,60 +177,80 @@ constexpr std::array kStoreTargets = {
         rocjitsu::IsaFamily::Cdna1,
         {64, 0},
         {cdna1::kDsWriteB32Ds, cdna1::kDsWriteB64Ds, cdna1::kDsWriteB96Ds, cdna1::kDsWriteB128Ds},
+        {cdna1::kDsWriteB8Ds, cdna1::kDsWriteB16Ds, cdna1::kDsWriteB8D16HiDs,
+         cdna1::kDsWriteB16D16HiDs},
         encode_store<cdna1::DsBuilderFields, cdna1::build_ds>,
         cdna1::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Cdna2,
         {64, 0},
         {cdna2::kDsWriteB32Ds, cdna2::kDsWriteB64Ds, cdna2::kDsWriteB96Ds, cdna2::kDsWriteB128Ds},
+        {cdna2::kDsWriteB8Ds, cdna2::kDsWriteB16Ds, cdna2::kDsWriteB8D16HiDs,
+         cdna2::kDsWriteB16D16HiDs},
         encode_store<cdna2::DsBuilderFields, cdna2::build_ds>,
         cdna2::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Cdna3,
         {64, 0},
         {cdna3::kDsWriteB32Ds, cdna3::kDsWriteB64Ds, cdna3::kDsWriteB96Ds, cdna3::kDsWriteB128Ds},
+        {cdna3::kDsWriteB8Ds, cdna3::kDsWriteB16Ds, cdna3::kDsWriteB8D16HiDs,
+         cdna3::kDsWriteB16D16HiDs},
         encode_store<cdna3::DsBuilderFields, cdna3::build_ds>,
         cdna3::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Cdna4,
         {64, 0},
         {cdna4::kDsWriteB32Ds, cdna4::kDsWriteB64Ds, cdna4::kDsWriteB96Ds, cdna4::kDsWriteB128Ds},
+        {cdna4::kDsWriteB8Ds, cdna4::kDsWriteB16Ds, cdna4::kDsWriteB8D16HiDs,
+         cdna4::kDsWriteB16D16HiDs},
         encode_store<cdna4::DsBuilderFields, cdna4::build_ds>,
         cdna4::kDsWriteAddtidB32Ds},
     StoreTarget{rocjitsu::IsaFamily::Cdna5,
                 {32, 0},
                 {cdna5::kDsStoreB32Vds, cdna5::kDsStoreB64Vds, cdna5::kDsStoreB96Vds,
                  cdna5::kDsStoreB128Vds},
+                {cdna5::kDsStoreB8Vds, cdna5::kDsStoreB16Vds, cdna5::kDsStoreB8D16HiVds,
+                 cdna5::kDsStoreB16D16HiVds},
                 encode_store<cdna5::VdsBuilderFields, cdna5::build_vds>,
                 std::nullopt},
     StoreTarget{
         rocjitsu::IsaFamily::Rdna1,
         {32, 64},
         {rdna1::kDsWriteB32Ds, rdna1::kDsWriteB64Ds, rdna1::kDsWriteB96Ds, rdna1::kDsWriteB128Ds},
+        {rdna1::kDsWriteB8Ds, rdna1::kDsWriteB16Ds, rdna1::kDsWriteB8D16HiDs,
+         rdna1::kDsWriteB16D16HiDs},
         encode_store<rdna1::DsBuilderFields, rdna1::build_ds>,
         rdna1::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Rdna2,
         {32, 64},
         {rdna2::kDsWriteB32Ds, rdna2::kDsWriteB64Ds, rdna2::kDsWriteB96Ds, rdna2::kDsWriteB128Ds},
+        {rdna2::kDsWriteB8Ds, rdna2::kDsWriteB16Ds, rdna2::kDsWriteB8D16HiDs,
+         rdna2::kDsWriteB16D16HiDs},
         encode_store<rdna2::DsBuilderFields, rdna2::build_ds>,
         rdna2::kDsWriteAddtidB32Ds},
     StoreTarget{
         rocjitsu::IsaFamily::Rdna3,
         {32, 64},
         {rdna3::kDsStoreB32Ds, rdna3::kDsStoreB64Ds, rdna3::kDsStoreB96Ds, rdna3::kDsStoreB128Ds},
+        {rdna3::kDsStoreB8Ds, rdna3::kDsStoreB16Ds, rdna3::kDsStoreB8D16HiDs,
+         rdna3::kDsStoreB16D16HiDs},
         encode_store<rdna3::DsBuilderFields, rdna3::build_ds>,
         rdna3::kDsStoreAddtidB32Ds},
     StoreTarget{rocjitsu::IsaFamily::Rdna3_5,
                 {32, 64},
                 {rdna3_5::kDsStoreB32Ds, rdna3_5::kDsStoreB64Ds, rdna3_5::kDsStoreB96Ds,
                  rdna3_5::kDsStoreB128Ds},
+                {rdna3_5::kDsStoreB8Ds, rdna3_5::kDsStoreB16Ds, rdna3_5::kDsStoreB8D16HiDs,
+                 rdna3_5::kDsStoreB16D16HiDs},
                 encode_store<rdna3_5::DsBuilderFields, rdna3_5::build_ds>,
                 rdna3_5::kDsStoreAddtidB32Ds},
     StoreTarget{rocjitsu::IsaFamily::Rdna4,
                 {32, 64},
                 {rdna4::kDsStoreB32Vds, rdna4::kDsStoreB64Vds, rdna4::kDsStoreB96Vds,
                  rdna4::kDsStoreB128Vds},
+                {rdna4::kDsStoreB8Vds, rdna4::kDsStoreB16Vds, rdna4::kDsStoreB8D16HiVds,
+                 rdna4::kDsStoreB16D16HiVds},
                 encode_store<rdna4::VdsBuilderFields, rdna4::build_vds>,
                 rdna4::kDsStoreAddtidB32Vds},
 };
@@ -343,10 +368,11 @@ TEST(DsMemorySnapshot, Cdna1Src2OutOfRangeReadContributesZeroToValidDestination)
       const uint16_t imm = static_cast<uint16_t>(displacement) & 0x7fff;
       fx.cu->write_vgpr(fx.wf->vgpr_alloc().base + 1, 0, first);
       fx.cu->write_vgpr(fx.wf->vgpr_alloc().base + 1, 1, second);
-      if (wide)
+      if (wide) {
         lds.write64(512 + first, 9);
-      else
+      } else {
         lds.write32(512 + first, 9);
+      }
       lds.write64(512 + second, 9);
       lds.write64(512 + second + displacement * 4, 5);
       auto inst = fx.issue_encoded(
@@ -523,6 +549,38 @@ TEST(DsMemorySnapshot, Cdna4DualOffsetsRespectAllocationAndCoincidentAddresses) 
   EXPECT_EQ(fx.cu->read_vgpr(base + 5, 0), 17u);
 }
 
+TEST(DsMemorySnapshot, Cdna5BankedAddressesWrapBeforeRelocation) {
+  SnapshotFixture fx(32, rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_lds_base(128);
+  fx.wf->set_vgpr_msb_mode(1); // SRC0 selects v256-v511.
+  const auto words = cdna5::build_vds(
+      cdna5::kDsLoadB32Vds, {.offset0 = kOffset & 0xff, .offset1 = kOffset >> 8, .addr = 1});
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    fx.cu->write_vgpr(fx.wf->vgpr_alloc().base + 257, lane, 4u * lane - 64u - kOffset);
+  }
+  for (bool observed : {false, true}) {
+    fx.cu->set_plugin_group(observed ? fx.group : nullptr);
+    for (uint32_t exec : {0u, 0x80010001u, UINT32_MAX}) {
+      fx.wf->set_exec(exec);
+      fx.observer->callbacks.clear();
+      auto inst = fx.issue_encoded(words);
+      ASSERT_NE(inst, nullptr);
+      const auto *state = inst->data_as<VectorMemState>();
+      ASSERT_NE(state, nullptr);
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        const uint64_t address = 128u + uint64_t{4u * lane - 64u};
+        EXPECT_EQ(state->per_lane_addr[lane], (exec & (1u << lane)) ? address : 0u);
+      }
+      std::vector<ReadCallback> expected;
+      if (observed && exec) {
+        expected.emplace_back(257, exec, ExecutionPlugin::kFullByteMask);
+      }
+      EXPECT_EQ(fx.observer->callbacks, expected);
+    }
+  }
+}
+
 TEST(DsMemorySnapshot, DsOffsetsWrapBeforeRelocation) {
   SnapshotFixture fx(64, rocjitsu::IsaFamily::Cdna4, 32);
   ASSERT_NE(fx.wf, nullptr);
@@ -668,6 +726,113 @@ TEST(DsMemorySnapshot, Cdna4BufferInvalidateScopesMatchL2Topology) {
   }
 }
 
+// Seed the vector L1, the L2 and backing with 41, 42 and 43, run one cache
+// invalidate, and reload: 41 means nothing was invalidated, 42 that only the
+// vector L1 was, 43 that the L2 was discarded too.
+template <typename Load, typename Invalidate>
+uint32_t reload_after_invalidate(rocjitsu::IsaFamily arch, bool multiple_l2, Load load_words,
+                                 Invalidate invalidate_words) {
+  SnapshotFixture fx(32, arch, 32);
+  EXPECT_NE(fx.wf, nullptr);
+  if (!fx.wf) {
+    return 0;
+  }
+  fx.wf->set_exec(1);
+  fx.l2.set_backing_memory(&fx.memory);
+  std::optional<L2Cache> peer;
+  if (multiple_l2) {
+    peer.emplace("peer_xcd_l2", fx.l2.coherence_domain());
+    peer->set_backing_memory(&fx.memory);
+  }
+  GlobalMemPipeline pipe(&fx.cu->l1_vector(), &fx.l2);
+  const auto base = fx.wf->vgpr_alloc().base;
+  constexpr uint32_t address = 0x4000;
+  fx.cu->write_vgpr(base, 0, address);
+  fx.cu->write_vgpr(base + 1, 0, 0u);
+  auto load = [&] {
+    auto inst = fx.issue_encoded(load_words);
+    EXPECT_NE(inst, nullptr);
+    if (inst) {
+      EXPECT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+    }
+    return fx.cu->read_vgpr(base + 2, 0);
+  };
+  fx.memory.write32(address, 41);
+  EXPECT_EQ(load(), 41u);
+  const uint32_t l2_value = 42;
+  EXPECT_EQ(fx.l2.write(address, reinterpret_cast<const uint8_t *>(&l2_value), sizeof(l2_value)),
+            VmAccessOutcome::Complete);
+  if (peer) {
+    // An ordinary store on another XCD publishes to backing without
+    // updating the reader's cached copy.
+    const uint32_t peer_value = 43;
+    EXPECT_EQ(
+        peer->write(address, reinterpret_cast<const uint8_t *>(&peer_value), sizeof(peer_value)),
+        VmAccessOutcome::Complete);
+  } else {
+    fx.memory.write32(address, 43);
+  }
+  if (const auto words = invalidate_words()) {
+    EXPECT_NE(fx.issue_encoded(*words), nullptr);
+  }
+  const uint32_t value = load();
+  if (value == 41u) {
+    // An L1 hit would hide an unintended L2 invalidation at CU scope.
+    uint32_t cached = 0;
+    EXPECT_EQ(fx.l2.read(address, reinterpret_cast<uint8_t *>(&cached), sizeof(cached), Mtype::RW),
+              VmAccessOutcome::Complete);
+    EXPECT_EQ(cached, l2_value);
+  }
+  return value;
+}
+
+TEST(DsMemorySnapshot, Rdna3CacheInvalidatesKeepL2) {
+  const auto load =
+      rdna3::build_flat(rdna3::kFlatLoadB32Flat, {.seg = 2, .addr = 0, .saddr = 124, .vdst = 2});
+  for (bool multiple_l2 : {false, true}) {
+    SCOPED_TRACE(multiple_l2);
+    EXPECT_EQ(reload_after_invalidate(rocjitsu::IsaFamily::Rdna3, multiple_l2, load,
+                                      [] { return std::optional<std::array<uint32_t, 2>>{}; }),
+              41u);
+    for (const auto invalidate :
+         {rdna3::build_mubuf(rdna3::kBufferGl0InvMubuf),
+          rdna3::build_mubuf(rdna3::kBufferGl1InvMubuf), rdna3::build_smem(rdna3::kSGl1InvSmem)}) {
+      SCOPED_TRACE(invalidate[0]);
+      EXPECT_EQ(reload_after_invalidate(rocjitsu::IsaFamily::Rdna3, multiple_l2, load,
+                                        [&] { return std::optional{invalidate}; }),
+                42u);
+    }
+  }
+}
+
+// RDNA4 Table 16 and CDNA5 Table 13 leave both caches alone at scope 0.
+// On either target, separate modeled L2s can retain stale peer data.
+TEST(DsMemorySnapshot, Gfx12GlobalInvalidateScopesMatchL2Topology) {
+  const auto check = [](rocjitsu::IsaFamily arch, auto load, auto invalidate) {
+    for (bool multiple_l2 : {false, true}) {
+      // Reloaded values in CU/WGP, SE, DEV, SYS order.
+      const std::array expected{41u, 42u, multiple_l2 ? 43u : 42u, 43u};
+      for (uint8_t scope = 0; scope < expected.size(); ++scope) {
+        SCOPED_TRACE(::testing::Message() << "arch=" << int(arch) << " multiple_l2=" << multiple_l2
+                                          << " scope=" << int(scope));
+        EXPECT_EQ(reload_after_invalidate(arch, multiple_l2, load,
+                                          [&] { return std::optional{invalidate(scope)}; }),
+                  expected[scope]);
+      }
+    }
+  };
+  check(rocjitsu::IsaFamily::Rdna4,
+        rdna4::build_vglobal(rdna4::kGlobalLoadB32Vglobal, {.saddr = 124, .vdst = 2, .vaddr = 0}),
+        [](uint8_t scope) {
+          return rdna4::build_vglobal(rdna4::kGlobalInvVglobal, {.scope = scope});
+        });
+  check(rocjitsu::IsaFamily::Cdna5,
+        cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal, {.saddr = 124, .vdst = 2, .vaddr = 0}),
+        [](uint8_t scope) {
+          return cdna5::build_vglobal(cdna5::kGlobalInvVglobal, {.scope = scope});
+        });
+}
+
 TEST(DsMemorySnapshot, RejectsUnimplementedGdsWithoutPreparingPayload) {
   SnapshotFixture fx(64, rocjitsu::IsaFamily::Cdna4, 16);
   ASSERT_NE(fx.wf, nullptr);
@@ -682,7 +847,7 @@ TEST(DsMemorySnapshot, RejectsUnimplementedGdsWithoutPreparingPayload) {
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
   ASSERT_NE(inst, nullptr);
   // The CU translates legacy throws into failures, so also check the callback directly.
-  ASSERT_NO_THROW(inst->execute(*inst, fx.wf));
+  inst->execute(*inst, fx.wf);
   EXPECT_TRUE(fx.cu->execute_instruction(inst.get(), *fx.wf).failed());
   EXPECT_EQ(fx.wf->instruction_execution_error(),
             InstructionExecutionError::UnimplementedInstruction);
@@ -705,10 +870,10 @@ TEST(DsMemorySnapshot, DwordStoresPreservePayloadAndObservedValues) {
   ASSERT_NE(fx.wf, nullptr);
   fx.seed();
   fx.cu->set_plugin_group(fx.group);
-  for (uint32_t width = 1; width <= opcodes.size(); ++width)
-    for (uint8_t data : {uint8_t{0}, uint8_t{254}, uint8_t{255}})
-      for (bool acc : {false, true})
-        for (bool alias : {false, true})
+  for (uint32_t width = 1; width <= opcodes.size(); ++width) {
+    for (uint8_t data : {uint8_t{0}, uint8_t{254}, uint8_t{255}}) {
+      for (bool acc : {false, true}) {
+        for (bool alias : {false, true}) {
           for (uint64_t exec : {uint64_t{0}, uint64_t{0xa55aa55aa55aa55a}, ~uint64_t{0}}) {
             SCOPED_TRACE(testing::Message()
                          << "wave=" << wave_size << " width=" << width << " data=" << unsigned(data)
@@ -728,9 +893,10 @@ TEST(DsMemorySnapshot, DwordStoresPreservePayloadAndObservedValues) {
             std::set<Read> expected_reads;
             for (uint32_t lane = 0; lane < wave_size; ++lane) {
               const bool active = (exec >> lane) & 1;
-              if (active)
+              if (active) {
                 expected_reads.emplace(address, lane, ExecutionPlugin::kFullByteMask,
                                        SnapshotFixture::word(address, lane));
+              }
               const uint32_t expected_address =
                   active ? SnapshotFixture::word(address, lane) + kOffset + fx.wf->lds_base() : 0u;
               EXPECT_EQ(state->per_lane_addr[lane], expected_address);
@@ -741,8 +907,9 @@ TEST(DsMemorySnapshot, DwordStoresPreservePayloadAndObservedValues) {
                 uint32_t actual;
                 std::memcpy(&actual, state->store_data.data() + (lane * width + element) * 4, 4);
                 EXPECT_EQ(actual, expected);
-                if (active && reg < 512)
+                if (active && reg < 512) {
                   expected_reads.emplace(reg, lane, ExecutionPlugin::kFullByteMask, expected);
+                }
               }
             }
             EXPECT_EQ(fx.observer->reads, expected_reads);
@@ -751,20 +918,29 @@ TEST(DsMemorySnapshot, DwordStoresPreservePayloadAndObservedValues) {
               expected_callbacks.emplace_back(address, exec, ExecutionPlugin::kFullByteMask);
               const uint32_t data_base = data + (acc ? 256u : 0u);
               if (data_base + width <= fx.register_count) {
-                for (uint32_t element = 0; element < width; ++element)
+                for (uint32_t element = 0; element < width; ++element) {
                   expected_callbacks.emplace_back(data_base + element, exec,
                                                   ExecutionPlugin::kFullByteMask);
+                }
               } else {
-                for (uint32_t lane = 0; lane < wave_size; ++lane)
-                  if ((exec >> lane) & 1)
-                    for (uint32_t element = 0; element < width; ++element)
-                      if (data_base + element < fx.register_count)
+                for (uint32_t lane = 0; lane < wave_size; ++lane) {
+                  if ((exec >> lane) & 1) {
+                    for (uint32_t element = 0; element < width; ++element) {
+                      if (data_base + element < fx.register_count) {
                         expected_callbacks.emplace_back(data_base + element, uint64_t{1} << lane,
                                                         ExecutionPlugin::kFullByteMask);
+                      }
+                    }
+                  }
+                }
               }
             }
             EXPECT_EQ(fx.observer->callbacks, expected_callbacks);
           }
+        }
+      }
+    }
+  }
 }
 
 TEST(DsMemorySnapshot, DualLoadsPreserveAddressesAndPerLaneObservations) {
@@ -782,8 +958,8 @@ TEST(DsMemorySnapshot, DualLoadsPreserveAddressesAndPerLaneObservations) {
     const uint64_t wave_mask = wave_size == 64 ? ~uint64_t{0} : 0xffffffffull;
     for (bool observed : {false, true}) {
       fx.cu->set_plugin_group(observed ? fx.group : nullptr);
-      for (uint32_t kind = 0; kind < opcodes.size(); ++kind)
-        for (uint8_t address : {uint8_t{3}, uint8_t{15}, uint8_t{16}})
+      for (uint32_t kind = 0; kind < opcodes.size(); ++kind) {
+        for (uint8_t address : {uint8_t{3}, uint8_t{15}, uint8_t{16}}) {
           for (uint64_t exec : {uint64_t{0}, uint64_t{0xa55aa55aa55aa55a} & wave_mask, wave_mask}) {
             SCOPED_TRACE(testing::Message()
                          << "arch=" << arch << " kind=" << kind << " address=" << unsigned(address)
@@ -791,12 +967,13 @@ TEST(DsMemorySnapshot, DualLoadsPreserveAddressesAndPerLaneObservations) {
             fx.wf->set_exec(exec);
             fx.observer->callbacks.clear();
             std::array<uint32_t, 2> words;
-            if (arch == rocjitsu::IsaFamily::Cdna4)
+            if (arch == rocjitsu::IsaFamily::Cdna4) {
               words = cdna4::build_ds(opcodes[kind],
                                       {.offset0 = 1, .offset1 = 3, .addr = address, .vdst = 4});
-            else
+            } else {
               words = cdna5::build_vds(opcodes[kind],
                                        {.offset0 = 1, .offset1 = 3, .addr = address, .vdst = 4});
+            }
             auto inst = fx.issue_encoded(words);
             ASSERT_NE(inst, nullptr);
             const auto *state = inst->data_as<VectorMemState>();
@@ -814,12 +991,88 @@ TEST(DsMemorySnapshot, DualLoadsPreserveAddressesAndPerLaneObservations) {
               // CDNA4 owns a full physical block including its accumulator
               // bank; v16 is an unseeded zero register there. CDNA5's block
               // ends at v15 in this fixture.
-              if (observed && active && (arch == rocjitsu::IsaFamily::Cdna4 || address < 16))
+              if (observed && active && (arch == rocjitsu::IsaFamily::Cdna4 || address < 16)) {
                 expected_callbacks.emplace_back(address, uint64_t{1} << lane,
                                                 ExecutionPlugin::kFullByteMask);
+              }
             }
             EXPECT_EQ(fx.observer->callbacks, expected_callbacks);
           }
+        }
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, DualB64LoadsWriteBothWordsOfEachActiveLane) {
+  for (const auto arch : {rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
+    const uint32_t size = arch == rocjitsu::IsaFamily::Cdna4 ? 64 : 32;
+    SnapshotFixture fx(size, arch, 16);
+    ASSERT_NE(fx.wf, nullptr);
+    fx.wf->set_lds_size(size * 16);
+    fx.wf->set_m0(UINT32_MAX);
+    const auto base = fx.wf->vgpr_alloc().base;
+    // Overwrite the address register with the first result. The second address
+    // must still come from the snapshot taken at issue.
+    const auto words =
+        arch == rocjitsu::IsaFamily::Cdna4
+            ? cdna4::build_ds(cdna4::kDsRead2B64Ds, {.offset1 = 1, .addr = 4, .vdst = 4})
+            : cdna5::build_vds(cdna5::kDsLoad2addrB64Vds, {.offset1 = 1, .addr = 4, .vdst = 4});
+    const uint64_t full = size == 64 ? UINT64_MAX : uint64_t{UINT32_MAX};
+    for (uint64_t exec : {full, full & uint64_t{0xa55aa55aa55aa55a}}) {
+      SCOPED_TRACE(testing::Message() << "arch=" << arch << " exec=" << exec);
+      fx.seed();
+      fx.wf->set_exec(exec);
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        fx.cu->write_vgpr(base + 4, lane, lane * 16);
+        for (uint32_t i = 0; i < 4; ++i) {
+          fx.wf->lds().write32(lane * 16 + i * 4, fx.word(i + 8, lane));
+        }
+      }
+      auto inst = fx.issue_encoded(words);
+      ASSERT_NE(inst, nullptr);
+      LocalMemPipeline pipe;
+      ASSERT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+      for (uint32_t lane = 0; lane < size; ++lane) {
+        for (uint32_t i = 0; i < 4; ++i) {
+          const uint32_t old = i == 0 ? lane * 16 : fx.word(i + 4, lane);
+          const uint32_t expected = (exec >> lane) & 1 ? fx.word(i + 8, lane) : old;
+          EXPECT_EQ(fx.cu->read_vgpr(base + 4 + i, lane), expected)
+              << "lane=" << lane << " word=" << i;
+        }
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, DualB64LoadsMirrorSharedVgprsInBothResults) {
+  SnapshotFixture fx(64, rocjitsu::IsaFamily::Rdna2, 32);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_shared_vgpr_count(16);
+  fx.wf->set_exec(UINT64_MAX);
+  fx.wf->set_lds_size(64 * 16);
+  fx.wf->set_m0(UINT32_MAX);
+  const auto base = fx.wf->vgpr_alloc().base;
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    fx.cu->write_vgpr(base + 4, lane, lane * 16);
+    for (uint32_t i = 0; i < 4; ++i) {
+      fx.wf->lds().write32(lane * 16 + i * 4, fx.word(i + 8, lane));
+    }
+  }
+
+  // v[15:16] straddles the private/shared boundary. v[17:18] is entirely shared.
+  auto inst = fx.issue_encoded(
+      rdna2::build_ds(rdna2::kDsRead2B64Ds, {.offset1 = 1, .addr = 4, .vdst = 15}));
+  ASSERT_NE(inst, nullptr);
+  LocalMemPipeline pipe;
+  ASSERT_EQ(pipe.issue(inst.release(), *fx.wf), VmAccessOutcome::Complete);
+
+  for (uint32_t lane = 0; lane < 64; ++lane) {
+    EXPECT_EQ(fx.cu->read_vgpr(base + 15, lane), fx.word(8, lane)) << "lane=" << lane;
+    // The upper lane writes last and its word must be visible in both halves.
+    for (uint32_t i = 1; i < 4; ++i) {
+      EXPECT_EQ(fx.cu->read_vgpr(base + 15 + i, lane), fx.word(i + 8, lane | 32u))
+          << "lane=" << lane << " word=" << i;
     }
   }
 }
@@ -827,8 +1080,9 @@ TEST(DsMemorySnapshot, DualLoadsPreserveAddressesAndPerLaneObservations) {
 TEST(DsMemorySnapshot, OutstandingLogicalZeroPayloadSurvivesLaterIssue) {
   for (const auto &target : kStoreTargets) {
     for (uint32_t wave_size : target.wave_sizes) {
-      if (wave_size == 0)
+      if (wave_size == 0) {
         continue;
+      }
       SCOPED_TRACE(testing::Message() << "arch=" << target.arch << " wave=" << wave_size);
       SnapshotFixture fx(wave_size, target.arch, 256);
       ASSERT_NE(fx.wf, nullptr);
@@ -840,12 +1094,104 @@ TEST(DsMemorySnapshot, OutstandingLogicalZeroPayloadSurvivesLaterIssue) {
       const auto addresses = first->data_as<VectorMemState>()->per_lane_addr;
       EXPECT_TRUE(std::ranges::all_of(payload, [](uint8_t byte) { return byte == 0; }));
       fx.seed();
-      auto second = fx.issue_encoded(words);
-      ASSERT_NE(second, nullptr);
-      EXPECT_NE(second->data_as<VectorMemState>()->store_data, payload);
+      const uint64_t full = fx.wf->exec();
+      fx.wf->set_lds_base(1024);
+      fx.cu->write_vgpr(fx.wf->vgpr_alloc().base, wave_size - 1, 0u - kOffset);
+      for (uint64_t mask : {full, full >> (wave_size / 2), full & uint64_t{0x8000000180000001}}) {
+        fx.wf->set_exec(mask);
+        auto second = fx.issue_encoded(words);
+        ASSERT_NE(second, nullptr);
+        const auto *state = second->data_as<VectorMemState>();
+        ASSERT_NE(state, nullptr);
+        EXPECT_NE(state->store_data, payload);
+        for (uint32_t lane = 0; lane < wave_size; ++lane) {
+          const uint32_t relative =
+              lane + 1 == wave_size ? 0u : SnapshotFixture::word(0, lane) + kOffset;
+          const uint64_t address = uint64_t{fx.wf->lds_base()} + relative;
+          EXPECT_EQ(state->per_lane_addr[lane], (mask & (uint64_t{1} << lane)) ? address : 0u);
+        }
+      }
       EXPECT_EQ(first->data_as<VectorMemState>()->store_data, payload);
       EXPECT_EQ(first->data_as<VectorMemState>()->per_lane_addr, addresses);
     }
+  }
+}
+
+TEST(DsMemorySnapshot, SubwordStoresPreservePayloadAndPerLaneObservations) {
+  constexpr uint8_t address = 3, data = 11;
+  constexpr uint8_t masks[] = {0x1, 0x3, 0x4, 0xc};
+  for (const auto &target : kStoreTargets) {
+    for (uint32_t width : target.wave_sizes) {
+      if (!width) {
+        continue;
+      }
+      SnapshotFixture fx(width, target.arch, 256);
+      ASSERT_NE(fx.wf, nullptr);
+      for (uint32_t lane = 0; lane < width; ++lane) {
+        fx.cu->write_vgpr(fx.wf->vgpr_alloc().base + data, lane, SnapshotFixture::word(data, lane));
+      }
+      for (bool observed : {false, true}) {
+        fx.cu->set_plugin_group(observed ? fx.group : nullptr);
+        for (size_t i = 0; i < target.subword_opcodes.size(); ++i) {
+          const auto words = target.encode(target.subword_opcodes[i], data, address);
+          const unsigned bytes = i % 2 + 1;
+          const unsigned shift = i < 2 ? 0 : 16;
+          for (uint64_t exec :
+               {uint64_t{0}, uint64_t{0x8001000180010001}, uint64_t{UINT32_MAX}, ~uint64_t{0}}) {
+            exec &= width == 32 ? UINT32_MAX : UINT64_MAX;
+            SCOPED_TRACE(testing::Message() << target.arch << " width=" << width << " exec=" << exec
+                                            << " observed=" << observed << " mask=" << +masks[i]);
+            fx.wf->set_exec(exec);
+            fx.observer->callbacks.clear();
+            auto inst = fx.issue_encoded(words);
+            ASSERT_NE(inst, nullptr);
+            const auto *state = inst->data_as<VectorMemState>();
+            ASSERT_NE(state, nullptr);
+            ASSERT_EQ(state->store_data.size(), width * bytes);
+            std::vector<ReadCallback> expected;
+            if (observed && exec) {
+              expected.emplace_back(address, exec, ExecutionPlugin::kFullByteMask);
+            }
+            for (uint32_t lane = 0; lane < width; ++lane) {
+              const auto bit = uint64_t{1} << lane;
+              const uint32_t word = exec & bit ? SnapshotFixture::word(data, lane) : 0;
+              uint32_t actual = 0;
+              std::memcpy(&actual, state->store_data.data() + lane * bytes, bytes);
+              EXPECT_EQ(actual, (word >> shift) & (bytes == 1 ? 0xffu : 0xffffu));
+              if (observed && (exec & bit)) {
+                expected.emplace_back(data, bit, masks[i]);
+              }
+            }
+            EXPECT_EQ(fx.observer->callbacks, expected);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(DsMemorySnapshot, BankedSubwordStoreCannotReadTheNextWave) {
+  SnapshotFixture fx(32, rocjitsu::IsaFamily::Cdna5, 256, 2);
+  ASSERT_NE(fx.wf, nullptr);
+  auto *neighbor = fx.cu->dispatch_wf(1, 0, 104, 256, 32);
+  ASSERT_NE(neighbor, nullptr);
+  ASSERT_EQ(neighbor->vgpr_alloc().base, fx.wf->vgpr_alloc().base + 256);
+  fx.cu->write_vgpr(neighbor->vgpr_alloc().base, 31, 0xaabbccdd);
+  fx.wf->set_vgpr_msb_mode(1u << 2); // SRC1 selects v256.
+  fx.wf->set_exec(UINT32_MAX);
+  for (bool observed : {false, true}) {
+    fx.cu->set_plugin_group(observed ? fx.group : nullptr);
+    fx.observer->callbacks.clear();
+    auto inst = fx.issue_encoded(cdna5::build_vds(cdna5::kDsStoreB16Vds, {.addr = 7, .data0 = 0}));
+    ASSERT_NE(inst, nullptr);
+    const auto *state = inst->data_as<VectorMemState>();
+    ASSERT_NE(state, nullptr);
+    EXPECT_EQ(state->store_data, std::vector<uint8_t>(32 * 2));
+    std::vector<ReadCallback> expected;
+    if (observed) {
+      expected.emplace_back(7, UINT32_MAX, ExecutionPlugin::kFullByteMask);
+    }
+    EXPECT_EQ(fx.observer->callbacks, expected);
   }
 }
 
@@ -853,8 +1199,9 @@ TEST(DsMemorySnapshot, DwordStoresCoverEveryGeneratedTarget) {
   constexpr uint8_t data = 11, address = 7;
   for (const auto &target : kStoreTargets) {
     for (uint32_t wave_size : target.wave_sizes) {
-      if (wave_size == 0)
+      if (wave_size == 0) {
         continue;
+      }
       SnapshotFixture fx(wave_size, target.arch, 256);
       ASSERT_NE(fx.wf, nullptr);
       fx.seed();
@@ -862,8 +1209,9 @@ TEST(DsMemorySnapshot, DwordStoresCoverEveryGeneratedTarget) {
       for (size_t store = 0; store <= target.opcodes.size(); ++store) {
         const bool addtid = store == target.opcodes.size();
         // CDNA5 ADDTID uses a separate generator unchanged by this optimization.
-        if (addtid && !target.addtid_opcode)
+        if (addtid && !target.addtid_opcode) {
           continue;
+        }
         const uint32_t width = addtid ? 1 : store + 1;
         const uint16_t opcode = addtid ? *target.addtid_opcode : target.opcodes[store];
         for (uint64_t exec : {uint64_t{0}, uint64_t{0xa55aa55aa55aa55a}, ~uint64_t{0}}) {
@@ -884,9 +1232,10 @@ TEST(DsMemorySnapshot, DwordStoresCoverEveryGeneratedTarget) {
           std::set<Read> expected_reads;
           for (uint32_t lane = 0; lane < wave_size; ++lane) {
             const bool active = (exec >> lane) & 1;
-            if (active && !addtid)
+            if (active && !addtid) {
               expected_reads.emplace(address, lane, ExecutionPlugin::kFullByteMask,
                                      SnapshotFixture::word(address, lane));
+            }
             if (!addtid) {
               EXPECT_EQ(state->per_lane_addr[lane],
                         active ? SnapshotFixture::word(address, lane) + kOffset + fx.wf->lds_base()
@@ -897,9 +1246,10 @@ TEST(DsMemorySnapshot, DwordStoresCoverEveryGeneratedTarget) {
               uint32_t actual;
               std::memcpy(&actual, state->store_data.data() + (lane * width + element) * 4, 4);
               EXPECT_EQ(actual, expected);
-              if (active)
+              if (active) {
                 expected_reads.emplace(data + element, lane, ExecutionPlugin::kFullByteMask,
                                        expected);
+              }
             }
           }
           if (addtid) {
@@ -914,10 +1264,12 @@ TEST(DsMemorySnapshot, DwordStoresCoverEveryGeneratedTarget) {
           EXPECT_EQ(fx.observer->reads, expected_reads);
           std::vector<ReadCallback> expected_callbacks;
           if (exec) {
-            if (!addtid)
+            if (!addtid) {
               expected_callbacks.emplace_back(address, exec, ExecutionPlugin::kFullByteMask);
-            for (uint32_t element = 0; element < width; ++element)
+            }
+            for (uint32_t element = 0; element < width; ++element) {
               expected_callbacks.emplace_back(data + element, exec, ExecutionPlugin::kFullByteMask);
+            }
           }
           EXPECT_EQ(fx.observer->callbacks, expected_callbacks);
         }
@@ -935,8 +1287,9 @@ TEST(DsMemorySnapshot, BoundaryFallbackDoesNotReadNeighborWave) {
     ASSERT_EQ(neighbor->vgpr_alloc().base, fx.wf->vgpr_alloc().base + 512);
     fx.wf->set_exec(1);
     fx.cu->write_vgpr(fx.wf->vgpr_alloc().base + 511, 0, 0x11223344);
-    for (uint32_t reg = 0; reg < 3; ++reg)
+    for (uint32_t reg = 0; reg < 3; ++reg) {
       fx.cu->write_vgpr(neighbor->vgpr_alloc().base + reg, 0, 0xaabbcc00 + reg);
+    }
     fx.cu->set_plugin_group(fx.group);
     auto inst = fx.issue(opcode, 255, 7, true);
     ASSERT_NE(inst, nullptr);
@@ -967,9 +1320,11 @@ TEST(DsMemorySnapshot, Rdna4Wave32BoundaryFallbackPreservesPayloadAndCallbacks) 
     ASSERT_NE(neighbor, nullptr);
     ASSERT_EQ(neighbor->vgpr_alloc().base, fx.wf->vgpr_alloc().base + 256);
     fx.seed();
-    for (uint32_t reg = 0; reg < 3; ++reg)
-      for (uint32_t lane = 0; lane < wave_size; ++lane)
+    for (uint32_t reg = 0; reg < 3; ++reg) {
+      for (uint32_t lane = 0; lane < wave_size; ++lane) {
         fx.cu->write_vgpr(neighbor->vgpr_alloc().base + reg, lane, 0xaabbcc00 + reg);
+      }
+    }
     fx.wf->set_exec(exec);
     fx.cu->set_plugin_group(fx.group);
     auto inst = fx.issue_encoded(

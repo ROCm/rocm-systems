@@ -385,6 +385,21 @@ TEST_F(GraphConnectMicrotest, Preset_Gfx11And12KeepOneRingOrderUnlessP2pIsOff) {
               std::vector<int>(graphs_[NCCL_ALGO_RING]->intra + 4, graphs_[NCCL_ALGO_RING]->intra + 8))
       << gcn;
     g_params.clear();
+
+    comm_->p2pBlocked = true;  // P2P off for some pairs only: no graph generation, the rings stay as computed
+    Intra(NCCL_ALGO_RING, {{0, 1, 2, 3}, {3, 3, 3, 3}});
+    Preset();
+    EXPECT_EQ(std::vector<int>({3, 3, 3, 3}),
+              std::vector<int>(graphs_[NCCL_ALGO_RING]->intra + 4, graphs_[NCCL_ALGO_RING]->intra + 8))
+      << gcn;
+
+    comm_->p2pAllBlocked = true;  // P2P off everywhere because of the IPC mode or peer access: the same graphs
+    Intra(NCCL_ALGO_RING, {{0, 1, 2, 3}, {3, 3, 3, 3}});
+    Preset();
+    EXPECT_EQ(std::vector<int>({1, 2, 3, 0}),
+              std::vector<int>(graphs_[NCCL_ALGO_RING]->intra + 4, graphs_[NCCL_ALGO_RING]->intra + 8))
+      << gcn;
+    comm_->p2pBlocked = comm_->p2pAllBlocked = false;
   }
 }
 
@@ -620,6 +635,29 @@ TEST_F(GraphConnectMicrotest, ConnectTrees_OverTheChannelLimitTheSecondHalfHasIt
   ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(), nullptr));
   EXPECT_EQ(2, comm_->channels[0].tree.down[0]);  // node 1 is node 2's first child
   EXPECT_EQ(-1, comm_->channels[CHANNEL_LIMIT].tree.up);
+}
+
+TEST_F(GraphConnectMicrotest, TreeChannelLimit_OnlyGfx1250AcrossMnnvlCliquesFollowsThePostsetMax) {
+  // gfx1250 reports 192 CUs; ncclTopoPostset then doubles up to maxChannels / 2 = 96 when the 64 cap is skipped.
+  Use(4, 2, 0, "gfx1250");
+  comm_->topo->nodes[GPU].nodes[0].gpu.cu = 192;
+  comm_->MNNVL = 1;
+  EXPECT_EQ(96, getTreeChannelLimit(comm_.get()));
+
+  comm_->MNNVL = 0;  // over NET the 64 cap gives 32
+  EXPECT_EQ(2 * CHANNEL_LIMIT, getTreeChannelLimit(comm_.get()));
+
+  Use(4, 1, 0, "gfx1250");  // a single clique has no inter-node tree links
+  comm_->topo->nodes[GPU].nodes[0].gpu.cu = 192;
+  comm_->MNNVL = 1;
+  EXPECT_EQ(2 * CHANNEL_LIMIT, getTreeChannelLimit(comm_.get()));
+
+  for (const char* gcn : {"gfx942", "gfx950"}) {
+    Use(4, 2, 0, gcn);
+    EXPECT_EQ(2 * CHANNEL_LIMIT, getTreeChannelLimit(comm_.get())) << gcn;
+  }
+  Use(4, 2, 0, "gfx90a");
+  EXPECT_EQ(CHANNEL_LIMIT, getTreeChannelLimit(comm_.get()));
 }
 
 TEST_F(GraphConnectMicrotest, SetTreeDown_AFourthChildIsAnError) {
@@ -942,6 +980,38 @@ class GraphConnectPostsetMicrotest : public GraphConnectMicrotest {
     GraphConnectMicrotest::Use(nGpus, nNodes, rank, gcn);
     ResetChannels();
   }
+
+  // Runs Postset on node 0 of a 2-node communicator (it holds every link to node 1); returns the final channel count
+  // and lists the channels without a link to the other node.
+  int CheckTreeReach(const char* gcn, bool mnnvl, int searched, std::vector<int>& unreached) {
+    constexpr int kGpus = 4;
+    int total = 0;
+    std::vector<bool> reaches;
+    for (int rank = 0; rank < kGpus; rank++) {
+      Use(kGpus, 2, rank, gcn);
+      comm_->nChannels = searched;
+      comm_->MNNVL = mnnvl ? 1 : 0;
+      std::vector<ncclTopoRanks> all = AllRanks(kGpus, 2, searched);
+      EXPECT_EQ(ncclSuccess, Postset(all, 1, rings_));
+      if (rank == 0) {
+        total = comm_->nChannels;
+        reaches.assign(total, false);
+      }
+      EXPECT_EQ(total, comm_->nChannels);
+      for (int c = 0; c < total; c++) {
+        const ncclTree& tree = comm_->channels[c].tree;
+        if (tree.up >= kGpus) reaches[c] = true;
+        for (int d = 0; d < NCCL_MAX_TREE_ARITY; d++) {
+          if (tree.down[d] >= kGpus) reaches[c] = true;
+        }
+      }
+    }
+    unreached.clear();
+    for (int c = 0; c < total; c++) {
+      if (!reaches[c]) unreached.push_back(c);
+    }
+    return total;
+  }
 };
 
 TEST_F(GraphConnectPostsetMicrotest, Postset_SingleNodeClosesTheRingsAndDoublesTheChannels) {
@@ -1117,8 +1187,13 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_CrossNicRingsSwapChannelPairsOnOddN
 }
 
 TEST_F(GraphConnectPostsetMicrotest, Postset_Gfx1151AndInterGraphGenUseLoadBalancedRings) {
-  for (bool interGen : {false, true}) {
-    Use(1, 3, 0, interGen ? "gfx942" : "gfx1151");
+  struct Case {
+    const char* gcn;
+    bool interGen;
+  };
+  for (Case k : {Case{"gfx1151", false}, Case{"gfx1170", false}, Case{"gfx1171", false}, Case{"gfx942", true}}) {
+    const bool interGen = k.interGen;
+    Use(1, 3, 0, k.gcn);
     comm_->nChannels = 2;
     if (interGen) g_params["RCCL_INTER_GRAPH_GEN"] = 1;
     g_generateRings = [](int n, uint32_t nChannels, int* order) {
@@ -1131,7 +1206,7 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_Gfx1151AndInterGraphGenUseLoadBalan
 
     ASSERT_EQ(ncclSuccess, Postset(all, 2, rings_));
 
-    EXPECT_EQ(std::vector<int>({0, 2, 1}), Ring(rings_, 1)) << interGen;
+    EXPECT_EQ(std::vector<int>({0, 2, 1}), Ring(rings_, 1)) << k.gcn;
     g_params.clear();
   }
 }
@@ -1304,6 +1379,35 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_The64CapSkipsGfx1250SingleNodeAndMn
   EXPECT_EQ(200, comm_->nChannels);
 }
 
+// gfx1250 over MNNVL doubles past 32, so every doubled tree channel must still reach the other clique.
+TEST_F(GraphConnectPostsetMicrotest, Postset_Gfx1250MnnvlEveryTreeChannelReachesTheOtherClique) {
+  // 130 is over half the max (128 with the fixture's 304 CUs): not doubled, split in two halves.
+  for (int searched : {16, 32, 33, 46, 96, 130}) {
+    SCOPED_TRACE("searched channels " + std::to_string(searched));
+    std::vector<int> unreached;
+    const int total = CheckTreeReach("gfx1250", /*mnnvl=*/true, searched, unreached);
+    EXPECT_EQ(searched <= 128 ? 2 * searched : searched, total);
+    EXPECT_TRUE(unreached.empty()) << "first channel without a link to the other clique: " << unreached.front();
+  }
+}
+
+// The split of other architectures and of gfx1250 over NET is unchanged: halve above the fixed limit.
+TEST_F(GraphConnectPostsetMicrotest, Postset_TreeSplitOfOtherSetupsIsUnchanged) {
+  for (const char* gcn : {"gfx942", "gfx950"}) {
+    SCOPED_TRACE(gcn);
+    std::vector<int> unreached;
+    // 34 is over 2 * CHANNEL_LIMIT: halved, and the 64-channel cap keeps Postset from doubling it.
+    EXPECT_EQ(34, CheckTreeReach(gcn, /*mnnvl=*/false, 34, unreached));
+    EXPECT_TRUE(unreached.empty());
+    // 16 is doubled.
+    EXPECT_EQ(32, CheckTreeReach(gcn, /*mnnvl=*/false, 16, unreached));
+    EXPECT_TRUE(unreached.empty());
+  }
+  std::vector<int> unreached;
+  EXPECT_EQ(34, CheckTreeReach("gfx1250", /*mnnvl=*/false, 34, unreached));  // NET keeps the 64 cap
+  EXPECT_TRUE(unreached.empty());
+}
+
 TEST_F(GraphConnectPostsetMicrotest, Postset_BrokenRingsAreReported) {
   Use(3, 1, 0);
   comm_->nChannels = 1;
@@ -1377,6 +1481,7 @@ class ConnectScene {
       ncclChannel& ch = comm_->channels[c];
       ch.ring.prev = ch.ring.next = kStale;
       ch.tree.up = ch.tree.down[0] = kStale;
+      ch.tree.upIndex = ch.tree.downIndices[0] = kStale;
       ch.collnetChain.up = ch.collnetChain.down[0] = kStale;
     }
     comm_->nChannels = nChannels;
@@ -1426,7 +1531,10 @@ class ConnectMicrotest : public ::testing::TestWithParam<int> {
       const int pos = (rank - row + kRanks) % kRanks;
       const ncclChannel& ch = comm->channels[c];
       EXPECT_EQ(pos == 0 ? -1 : prev, ch.tree.up) << "rank " << rank << " channel " << c;
+      EXPECT_EQ(pos == 0 ? -1 : ncclFlowTreeIndexIntra, ch.tree.upIndex) << "rank " << rank << " channel " << c;
       EXPECT_EQ(pos == kRanks - 1 ? -1 : next, ch.tree.down[0]) << "rank " << rank << " channel " << c;
+      EXPECT_EQ(pos == kRanks - 1 ? -1 : ncclFlowTreeIndexIntra, ch.tree.downIndices[0])
+          << "rank " << rank << " channel " << c;
       EXPECT_EQ(pos == 0 ? kRanks : prev, ch.collnetChain.up) << "rank " << rank << " channel " << c;
       EXPECT_EQ(pos == kRanks - 1 ? -1 : next, ch.collnetChain.down[0]) << "rank " << rank << " channel " << c;
     }

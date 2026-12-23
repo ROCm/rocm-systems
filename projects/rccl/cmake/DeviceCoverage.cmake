@@ -5,9 +5,11 @@ set(RCCL_DEVICE_COVERAGE_PROBE_FLAGS
 
 # Relative paths (under the compiler resource dir) where the amdgcn LLVM profile
 # runtime may live, in priority order. Hoisted here so the search set lives in
-# one place instead of inline string literals in the lookup loop.
+# one place instead of inline string literals in the lookup loop. Newer ROCm
+# compilers install the per-target runtime under the amdgpu-amd-amdhsa triple.
 set(RCCL_DEVICE_PROFILE_RUNTIME_RELPATHS
     "lib/amdgcn-amd-amdhsa/libclang_rt.profile.a"
+    "lib/amdgpu-amd-amdhsa/libclang_rt.profile.a"
     "lib/linux/libclang_rt.profile-amdgcn.a")
 
 # Host ROCm profile runtime archive names, in priority order: the per-target
@@ -156,4 +158,18 @@ function(rccl_resolve_full_coverage
 
   set(${output_resolved} "${_resolved}" PARENT_SCOPE)
   set(${output_blocker} "${_blocker}" PARENT_SCOPE)
+endfunction()
+
+
+# List library coverage objects relative to the build tree for publication.
+function(rccl_get_device_coverage_objects build_dir common_object output_objects)
+  set(coverage_objects "")
+  foreach(object IN LISTS ARGN)
+    # common.o contains the standalone device ELFs, which are already exported.
+    if(NOT object STREQUAL common_object)
+      file(RELATIVE_PATH relative "${build_dir}" "${object}")
+      list(APPEND coverage_objects "${relative}")
+    endif()
+  endforeach()
+  set(${output_objects} "${coverage_objects}" PARENT_SCOPE)
 endfunction()

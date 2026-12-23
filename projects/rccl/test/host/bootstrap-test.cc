@@ -706,6 +706,7 @@ TEST_F(BootstrapMicrotest, Init_FourRanks_AllGathersEveryRanksAddresses) {
   auto* p2p = static_cast<struct bootstrapState*>(State(0))->peerP2pAddresses;
   for (int r = 0; r < 4; r++) {
     EXPECT_EQ(0, std::memcmp(addrs.data(), g_proxyInits[Comm(r)].addrs.data(), 4 * sizeof(ncclSocketAddress)));
+    EXPECT_TRUE(Comm(r)->rasRegistered) << r;
     EXPECT_EQ(uds, g_proxyInits[Comm(r)].uds);
     EXPECT_EQ(0, std::memcmp(&addrs[r], &g_proxyInits[Comm(r)].own, sizeof(ncclSocketAddress))) << r;
     auto* state = static_cast<struct bootstrapState*>(State(r));
@@ -755,6 +756,19 @@ TEST_F(BootstrapMicrotest, Init_StaggeredRanksStillMeetAtTheRoot) {
   ASSERT_EQ(ncclSuccess, InitRanks(3));
   EXPECT_GE(Clock::now() - start, std::chrono::milliseconds(20));
   ExpectAllGather(2);
+}
+
+TEST_F(BootstrapMicrotest, Init_RecordsLocalRasRegistration) {
+  g_rasCommInitResult = ncclSystemError;
+  for (int failedRank : {0, 1}) {
+    SCOPED_TRACE(failedRank);
+    g_rasCommInitFailRank = failedRank;
+    ASSERT_EQ(ncclSuccess, InitRanks(2));
+    EXPECT_EQ(failedRank != 0, Comm(0)->rasRegistered);
+    EXPECT_EQ(failedRank != 1, Comm(1)->rasRegistered);
+    ASSERT_TRUE(AllOk(CloseRanks()));
+    ranks_.clear();
+  }
 }
 
 TEST_F(BootstrapMicrotest, Init_RasOffOrFailingIsSkippedWithoutFailingInit) {
@@ -1046,7 +1060,9 @@ TEST_F(BootstrapNetBidirMicrotest, Split_NetModeExchangesReverseHandlesOverTheFo
 TEST_F(BootstrapMicrotest, Split_RasInitFailureIsOnlyLogged) {
   ASSERT_EQ(ncclSuccess, InitRanks(2));
   g_rasCommInitResult = ncclSystemError;
+  g_rasCommInitFailRank = 0;
   EXPECT_TRUE(AllOk(Split({{1, 0}}, false)));
+  for (int r = 0; r < 2; ++r) EXPECT_EQ(Comm(r)->rank != 0, Comm(r)->rasRegistered);
   ExpectAllGather(1);
 }
 

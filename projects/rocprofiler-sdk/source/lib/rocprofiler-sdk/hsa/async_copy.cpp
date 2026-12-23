@@ -32,6 +32,8 @@
 #include "lib/rocprofiler-sdk/context/context.hpp"
 #include "lib/rocprofiler-sdk/hsa/hsa.hpp"
 #include "lib/rocprofiler-sdk/hsa/signal_pool.hpp"
+#include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
+#include "lib/rocprofiler-sdk/range_replay/replay_callbacks.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/tracing/fwd.hpp"
 #include "lib/rocprofiler-sdk/tracing/profiling_time.hpp"
@@ -325,11 +327,14 @@ struct active_signals
     active_signals& operator=(const active_signals&) = delete;
     active_signals& operator=(active_signals&&) noexcept = delete;
 
-    void create();          // create hsa signal
-    void destroy();         // destroy hsa signal
-    void sync();            // wait for outstanding signal completion callbacks
-    void fetch_add(int v);  // increment hsa signal value
-    void fetch_sub(int v);  // decrement hsa signal value
+    void create();   // create hsa signal
+    void destroy();  // destroy hsa signal
+    // Wait for outstanding signal completion callbacks. Returns number of in-flight records if
+    // timeout is hit
+    uint64_t sync(const uint64_t timeout_ns);
+    void     fetch_add(int v);    // increment hsa signal value
+    void     fetch_sub(int v);    // decrement hsa signal value
+    uint64_t peek_count() const;  // Peek hsa signal value
 
 private:
     hsa_signal_t         m_signal = {.handle = 0};
@@ -368,10 +373,10 @@ active_signals::destroy()
     }
 }
 
-void
-active_signals::sync()
+uint64_t
+active_signals::sync(const uint64_t timeout_ns)
 {
-    if(m_signal.handle == 0) return;
+    if(m_signal.handle == 0) return 0;
 
 #if defined(ROCPROFILER_CI_STRICT_TIMESTAMPS) && ROCPROFILER_CI_STRICT_TIMESTAMPS > 0
     constexpr auto timeout_sec = std::chrono::seconds{5};
@@ -379,9 +384,9 @@ active_signals::sync()
     // wait a maximum of thirty seconds
     constexpr auto timeout_sec = std::chrono::seconds{30};
 #endif
-
-    constexpr auto timeout =
-        std::chrono::duration_cast<std::chrono::nanoseconds>(timeout_sec).count();
+    const auto timeout =
+        timeout_ns == 0 ? std::chrono::duration_cast<std::chrono::nanoseconds>(timeout_sec).count()
+                        : std::chrono::nanoseconds{timeout_ns}.count();
 
     if(m_count.load() > 0)
     {
@@ -397,7 +402,10 @@ active_signals::sync()
                 << " completion callbacks from HSA for async memory copy tracing. " << _cnt_end
                 << " completion callbacks were not delivered";
         }
+        return _cnt_end > 0 ? static_cast<uint64_t>(_cnt_end) : 0;
     }
+
+    return 0;
 }
 
 void
@@ -421,6 +429,13 @@ active_signals::fetch_sub(int v)
 
     if(_cnt > 0) m_count.fetch_sub(1);
     get_core_table()->hsa_signal_subtract_screlease_fn(m_signal, v);
+}
+
+uint64_t
+active_signals::peek_count() const
+{
+    const auto _cnt = m_count.load(std::memory_order_relaxed);
+    return _cnt >= 0 ? static_cast<uint64_t>(_cnt) : 0;
 }
 
 active_signals*
@@ -620,6 +635,23 @@ get_copy_metadata(hsa_agent_t      _hsa_dst_agent,
     }
 
     return _copy_meta;
+}
+
+/**
+ * @brief Declines an open range replay range when this copy writes device memory.
+ *
+ * A copy that writes device memory while a range is open on that agent writes state the recorded
+ * dispatch sequence does not contain, so a replayed pass would run without it. Callers invoke
+ * this before deciding whether anything traces the copy, because the decline must happen whether
+ * or not anything is tracing memory copies.
+ */
+void
+note_range_replay_device_write(const copy_metadata& _copy_meta)
+{
+    if(range_replay::any_range_open() &&
+       (_copy_meta.direction == ROCPROFILER_MEMORY_COPY_HOST_TO_DEVICE ||
+        _copy_meta.direction == ROCPROFILER_MEMORY_COPY_DEVICE_TO_DEVICE))
+        range_replay::note_device_write(_copy_meta.dst_agent.handle);
 }
 
 /**
@@ -869,6 +901,10 @@ async_copy_handler(hsa_signal_value_t, void* arg)
     // Original intercepted signal completion
     if(_data->orig_signal.handle != 0)
     {
+        // Hold the signal-lifetime lock across hsa_signal_subtract_screlease so a waiting
+        // thread cannot destroy orig_signal (freeing its HsaEvent) before SetEvent() returns.
+        auto* _cache = get_copy_time_cache();
+        auto  _lock  = _cache ? _cache->lock_lifetime() : std::unique_lock<std::recursive_mutex>{};
         record_copy_time(_data->orig_signal, copy_time_status, copy_time);
 
         ROCP_TRACE << "Decrementing Signal: " << std::hex << _data->orig_signal.handle << std::dec;
@@ -1219,6 +1255,41 @@ populate_batch_traced_copy_data(traced_copy_data_vec_t&         _traced_copies,
 }
 
 /**
+ * @brief Declines open range replay ranges on every GPU agent a batch copy operation names.
+ *
+ * Unlike note_range_replay_device_write(), this does not rely on the per-copy classification that
+ * memory copy tracing uses. An indirect destination is resolved by the copy engine at execution
+ * time and the signal-after-copy is an arbitrary GPU-side write, so neither can be ruled out from
+ * the descriptor, and declining a range that would have replayed correctly costs one replay
+ * while missing a device write corrupts every replayed pass.
+ */
+void
+note_range_replay_batch_device_writes(const hsa_amd_memory_copy_op_t& _copy_op)
+{
+    if(!range_replay::any_range_open()) return;
+
+    const auto _note = [](hsa_agent_t _hsa_agent) {
+        const auto* _rocp_agent = agent::get_rocprofiler_agent(_hsa_agent);
+        if(_rocp_agent != nullptr && _rocp_agent->type == ROCPROFILER_AGENT_TYPE_GPU)
+            range_replay::note_device_write(_rocp_agent->id.handle);
+    };
+
+    _note(_copy_op.src_agent);
+
+    // BROADCAST always, and every other type in its multi-entry form, names its destinations
+    // through dst_agent_list rather than dst_agent; the two share storage.
+    const bool _multi_entry =
+        _copy_op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST || _copy_op.num_entries > 0;
+    if(!_multi_entry)
+        _note(_copy_op.dst_agent);
+    else if(_copy_op.dst_agent_list != nullptr)
+    {
+        for(uint32_t i = 0; i < _copy_op.num_entries; ++i)
+            _note(_copy_op.dst_agent_list[i]);
+    }
+}
+
+/**
  * @brief Intercepts batch copy submission and replaces traced op signals with rocprofiler signals.
  */
 template <size_t TableIdx, size_t OpIdx>
@@ -1249,6 +1320,8 @@ async_batch_copy_impl(const hsa_amd_memory_copy_op_t* copy_ops,
 
     for(uint32_t i = 0; i < num_copy_ops; ++i)
     {
+        note_range_replay_batch_device_writes(copy_ops[i]);
+
         auto _traced_copies = traced_copy_data_vec_t{};
         populate_batch_traced_copy_data(_traced_copies, copy_ops[i], meta_type::name);
 
@@ -1383,6 +1456,8 @@ async_copy_impl(Args... args)
                                             compute_address(std::get<src_addr_idx>(_tied_args)).ptr,
                                             OpIdx != async_copy_rect_id,
                                             meta_type::name);
+
+        note_range_replay_device_write(_copy_meta);
 
         if(!populate_traced_copy_data(_traced_copy,
                                       _copy_meta,
@@ -1659,15 +1734,24 @@ async_copy_init(hsa_api_table_t* _orig, uint64_t _tbl_instance)
                     _orig->core_, async_copy::signal_destroy_impl);
             }
         }
+        else if(range_replay::has_registered_range_replay_context())
+        {
+            // Range replay has to see every copy that writes device memory while a range is open,
+            // whether or not anything traces memory copies, so it needs the copy wrappers on its
+            // own. It neither reads copy times nor replaces completion signals, so it needs no
+            // profiling and none of the completion-signal wrappers above.
+            async_copy::async_copy_wrap<ROCPROFILER_HSA_TABLE_ID_AmdExt>(
+                _orig->amd_ext_, async_copy::async_copy_index_seq_t{});
+        }
     }
 }
 
-void
-async_copy_sync()
+uint64_t
+async_copy_sync(const uint64_t timeout_ns)
 {
-    if(!async_copy::get_active_signals()) return;
+    if(!async_copy::get_active_signals()) return 0;
 
-    async_copy::get_active_signals()->sync();
+    return async_copy::get_active_signals()->sync(timeout_ns);
 }
 
 void
@@ -1683,6 +1767,14 @@ async_copy_fini()
 
     async_copy_sync();
     async_copy::get_active_signals()->destroy();
+}
+
+uint64_t
+async_copy_peek_count()
+{
+    if(!async_copy::get_active_signals()) return 0;
+
+    return async_copy::get_active_signals()->peek_count();
 }
 }  // namespace hsa
 }  // namespace rocprofiler

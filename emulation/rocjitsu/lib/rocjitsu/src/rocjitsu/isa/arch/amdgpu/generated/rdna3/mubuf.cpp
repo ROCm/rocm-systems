@@ -15,10 +15,12 @@ namespace rdna3 {
 
 namespace {
 template <typename BufferMachineInst> uint32_t buffer_vaddr_bits(const BufferMachineInst *inst) {
-  if (inst->idxen && inst->offen)
+  if (inst->idxen && inst->offen) {
     return 64;
-  if (inst->idxen || inst->offen)
+  }
+  if (inst->idxen || inst->offen) {
     return 32;
+  }
   return 0;
 }
 } // namespace
@@ -42,8 +44,9 @@ BufferLoadFormatXMubuf::BufferLoadFormatXMubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -58,8 +61,9 @@ DecodeResult decodeBufferLoadFormatXMubuf(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_format_x", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadFormatXMubuf>(opcode);
 }
 } // namespace detail
@@ -83,8 +87,9 @@ BufferLoadFormatXyMubuf::BufferLoadFormatXyMubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -99,8 +104,9 @@ DecodeResult decodeBufferLoadFormatXyMubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_format_xy", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadFormatXyMubuf>(opcode);
 }
 } // namespace detail
@@ -124,8 +130,9 @@ BufferLoadFormatXyzMubuf::BufferLoadFormatXyzMubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -140,8 +147,9 @@ DecodeResult decodeBufferLoadFormatXyzMubuf(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_format_xyz", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadFormatXyzMubuf>(opcode);
 }
 } // namespace detail
@@ -165,8 +173,9 @@ BufferLoadFormatXyzwMubuf::BufferLoadFormatXyzwMubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -181,8 +190,9 @@ DecodeResult decodeBufferLoadFormatXyzwMubuf(const MachineInst *opcode,
                                              const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_format_xyzw", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadFormatXyzwMubuf>(opcode);
 }
 } // namespace detail
@@ -219,8 +229,9 @@ DecodeResult decodeBufferStoreFormatXMubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_format_x", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreFormatXMubuf>(opcode);
 }
 } // namespace detail
@@ -257,8 +268,9 @@ DecodeResult decodeBufferStoreFormatXyMubuf(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_format_xy", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreFormatXyMubuf>(opcode);
 }
 } // namespace detail
@@ -295,8 +307,9 @@ DecodeResult decodeBufferStoreFormatXyzMubuf(const MachineInst *opcode,
                                              const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_format_xyz", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreFormatXyzMubuf>(opcode);
 }
 } // namespace detail
@@ -333,8 +346,9 @@ DecodeResult decodeBufferStoreFormatXyzwMubuf(const MachineInst *opcode,
                                               const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_format_xyzw", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreFormatXyzwMubuf>(opcode);
 }
 } // namespace detail
@@ -358,8 +372,9 @@ BufferLoadD16FormatXMubuf::BufferLoadD16FormatXMubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -375,16 +390,18 @@ DecodeResult decodeBufferLoadD16FormatXMubuf(const MachineInst *opcode,
                                              const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_format_x", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16FormatXMubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16FormatXMubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferLoadD16FormatXyMubuf::BufferLoadD16FormatXyMubuf(const MachineInst *inst)
@@ -406,8 +423,9 @@ BufferLoadD16FormatXyMubuf::BufferLoadD16FormatXyMubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -423,8 +441,9 @@ DecodeResult decodeBufferLoadD16FormatXyMubuf(const MachineInst *opcode,
                                               const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_format_xy", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16FormatXyMubuf>(opcode);
 }
 } // namespace detail
@@ -448,8 +467,9 @@ BufferLoadD16FormatXyzMubuf::BufferLoadD16FormatXyzMubuf(const MachineInst *inst
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -466,16 +486,18 @@ DecodeResult decodeBufferLoadD16FormatXyzMubuf(const MachineInst *opcode,
   Result validation =
       Mubuf::validate_encoding("buffer_load_d16_format_xyz",
                                reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16FormatXyzMubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16FormatXyzMubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(RegisterRef{r->cls, static_cast<uint16_t>(r->index + 1), 1});
+  }
 }
 
 BufferLoadD16FormatXyzwMubuf::BufferLoadD16FormatXyzwMubuf(const MachineInst *inst)
@@ -497,8 +519,9 @@ BufferLoadD16FormatXyzwMubuf::BufferLoadD16FormatXyzwMubuf(const MachineInst *in
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -515,8 +538,9 @@ DecodeResult decodeBufferLoadD16FormatXyzwMubuf(const MachineInst *opcode,
   Result validation =
       Mubuf::validate_encoding("buffer_load_d16_format_xyzw",
                                reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16FormatXyzwMubuf>(opcode);
 }
 } // namespace detail
@@ -554,8 +578,9 @@ DecodeResult decodeBufferStoreD16FormatXMubuf(const MachineInst *opcode,
                                               const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_d16_format_x", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreD16FormatXMubuf>(opcode);
 }
 } // namespace detail
@@ -593,8 +618,9 @@ DecodeResult decodeBufferStoreD16FormatXyMubuf(const MachineInst *opcode,
   Result validation =
       Mubuf::validate_encoding("buffer_store_d16_format_xy",
                                reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreD16FormatXyMubuf>(opcode);
 }
 } // namespace detail
@@ -632,8 +658,9 @@ DecodeResult decodeBufferStoreD16FormatXyzMubuf(const MachineInst *opcode,
   Result validation =
       Mubuf::validate_encoding("buffer_store_d16_format_xyz",
                                reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreD16FormatXyzMubuf>(opcode);
 }
 } // namespace detail
@@ -671,8 +698,9 @@ DecodeResult decodeBufferStoreD16FormatXyzwMubuf(const MachineInst *opcode,
   Result validation =
       Mubuf::validate_encoding("buffer_store_d16_format_xyzw",
                                reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreD16FormatXyzwMubuf>(opcode);
 }
 } // namespace detail
@@ -696,12 +724,14 @@ BufferLoadU8Mubuf::BufferLoadU8Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -714,8 +744,9 @@ DecodeResult decodeBufferLoadU8Mubuf(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_u8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadU8Mubuf>(opcode);
 }
 } // namespace detail
@@ -739,12 +770,14 @@ BufferLoadI8Mubuf::BufferLoadI8Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -757,8 +790,9 @@ DecodeResult decodeBufferLoadI8Mubuf(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_i8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadI8Mubuf>(opcode);
 }
 } // namespace detail
@@ -782,12 +816,14 @@ BufferLoadU16Mubuf::BufferLoadU16Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -800,8 +836,9 @@ DecodeResult decodeBufferLoadU16Mubuf(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_u16", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadU16Mubuf>(opcode);
 }
 } // namespace detail
@@ -825,12 +862,14 @@ BufferLoadI16Mubuf::BufferLoadI16Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -843,8 +882,9 @@ DecodeResult decodeBufferLoadI16Mubuf(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_i16", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadI16Mubuf>(opcode);
 }
 } // namespace detail
@@ -868,12 +908,14 @@ BufferLoadB32Mubuf::BufferLoadB32Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -886,8 +928,9 @@ DecodeResult decodeBufferLoadB32Mubuf(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_b32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadB32Mubuf>(opcode);
 }
 } // namespace detail
@@ -911,12 +954,14 @@ BufferLoadB64Mubuf::BufferLoadB64Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -929,8 +974,9 @@ DecodeResult decodeBufferLoadB64Mubuf(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_b64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadB64Mubuf>(opcode);
 }
 } // namespace detail
@@ -954,12 +1000,14 @@ BufferLoadB96Mubuf::BufferLoadB96Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -972,8 +1020,9 @@ DecodeResult decodeBufferLoadB96Mubuf(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_b96", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadB96Mubuf>(opcode);
 }
 } // namespace detail
@@ -997,12 +1046,14 @@ BufferLoadB128Mubuf::BufferLoadB128Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
-  if (!inst_.tfe)
+  if (!inst_.tfe) {
     flags_ |= SIMPLE_MEMORY_RESULT;
+  }
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -1015,8 +1066,9 @@ DecodeResult decodeBufferLoadB128Mubuf(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_b128", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadB128Mubuf>(opcode);
 }
 } // namespace detail
@@ -1054,8 +1106,9 @@ DecodeResult decodeBufferStoreB8Mubuf(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_b8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreB8Mubuf>(opcode);
 }
 } // namespace detail
@@ -1093,8 +1146,9 @@ DecodeResult decodeBufferStoreB16Mubuf(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_b16", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreB16Mubuf>(opcode);
 }
 } // namespace detail
@@ -1131,8 +1185,9 @@ DecodeResult decodeBufferStoreB32Mubuf(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_b32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreB32Mubuf>(opcode);
 }
 } // namespace detail
@@ -1169,8 +1224,9 @@ DecodeResult decodeBufferStoreB64Mubuf(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_b64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreB64Mubuf>(opcode);
 }
 } // namespace detail
@@ -1207,8 +1263,9 @@ DecodeResult decodeBufferStoreB96Mubuf(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_b96", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreB96Mubuf>(opcode);
 }
 } // namespace detail
@@ -1245,8 +1302,9 @@ DecodeResult decodeBufferStoreB128Mubuf(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_b128", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreB128Mubuf>(opcode);
 }
 } // namespace detail
@@ -1270,8 +1328,9 @@ BufferLoadD16U8Mubuf::BufferLoadD16U8Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -1287,16 +1346,18 @@ DecodeResult decodeBufferLoadD16U8Mubuf(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_u8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16U8Mubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16U8Mubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferLoadD16I8Mubuf::BufferLoadD16I8Mubuf(const MachineInst *inst)
@@ -1318,8 +1379,9 @@ BufferLoadD16I8Mubuf::BufferLoadD16I8Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -1335,16 +1397,18 @@ DecodeResult decodeBufferLoadD16I8Mubuf(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_i8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16I8Mubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16I8Mubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferLoadD16B16Mubuf::BufferLoadD16B16Mubuf(const MachineInst *inst)
@@ -1366,8 +1430,9 @@ BufferLoadD16B16Mubuf::BufferLoadD16B16Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -1383,16 +1448,18 @@ DecodeResult decodeBufferLoadD16B16Mubuf(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_b16", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16B16Mubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16B16Mubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferLoadD16HiU8Mubuf::BufferLoadD16HiU8Mubuf(const MachineInst *inst)
@@ -1414,8 +1481,9 @@ BufferLoadD16HiU8Mubuf::BufferLoadD16HiU8Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -1431,16 +1499,18 @@ DecodeResult decodeBufferLoadD16HiU8Mubuf(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_hi_u8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16HiU8Mubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16HiU8Mubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferLoadD16HiI8Mubuf::BufferLoadD16HiI8Mubuf(const MachineInst *inst)
@@ -1462,8 +1532,9 @@ BufferLoadD16HiI8Mubuf::BufferLoadD16HiI8Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -1479,16 +1550,18 @@ DecodeResult decodeBufferLoadD16HiI8Mubuf(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_hi_i8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16HiI8Mubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16HiI8Mubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferLoadD16HiB16Mubuf::BufferLoadD16HiB16Mubuf(const MachineInst *inst)
@@ -1510,8 +1583,9 @@ BufferLoadD16HiB16Mubuf::BufferLoadD16HiB16Mubuf(const MachineInst *inst)
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -1527,16 +1601,18 @@ DecodeResult decodeBufferLoadD16HiB16Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_load_d16_hi_b16", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16HiB16Mubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16HiB16Mubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferStoreD16HiB8Mubuf::BufferStoreD16HiB8Mubuf(const MachineInst *inst)
@@ -1573,8 +1649,9 @@ DecodeResult decodeBufferStoreD16HiB8Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_d16_hi_b8", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreD16HiB8Mubuf>(opcode);
 }
 } // namespace detail
@@ -1613,8 +1690,9 @@ DecodeResult decodeBufferStoreD16HiB16Mubuf(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_store_d16_hi_b16", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreD16HiB16Mubuf>(opcode);
 }
 } // namespace detail
@@ -1638,8 +1716,9 @@ BufferLoadD16HiFormatXMubuf::BufferLoadD16HiFormatXMubuf(const MachineInst *inst
   num_src_ = 4;
   num_dst_ = 1;
   gpumem.apply_fieldless_caps(false, false, false);
-  if (inst_.tfe)
+  if (inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -1656,16 +1735,18 @@ DecodeResult decodeBufferLoadD16HiFormatXMubuf(const MachineInst *opcode,
   Result validation =
       Mubuf::validate_encoding("buffer_load_d16_hi_format_x",
                                reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferLoadD16HiFormatXMubuf>(opcode);
 }
 } // namespace detail
 
 void BufferLoadD16HiFormatXMubuf::implicit_uses(RegisterSet &uses) const {
   Mubuf::implicit_uses(uses);
-  if (auto r = vdata.to_register_ref())
+  if (auto r = vdata.to_register_ref()) {
     uses.expand(*r);
+  }
 }
 
 BufferStoreD16HiFormatXMubuf::BufferStoreD16HiFormatXMubuf(const MachineInst *inst)
@@ -1702,8 +1783,9 @@ DecodeResult decodeBufferStoreD16HiFormatXMubuf(const MachineInst *opcode,
   Result validation =
       Mubuf::validate_encoding("buffer_store_d16_hi_format_x",
                                reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferStoreD16HiFormatXMubuf>(opcode);
 }
 } // namespace detail
@@ -1723,8 +1805,9 @@ DecodeResult decodeBufferGl0InvMubuf(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_gl0_inv", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferGl0InvMubuf>(opcode);
 }
 } // namespace detail
@@ -1744,15 +1827,19 @@ DecodeResult decodeBufferGl1InvMubuf(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_gl1_inv", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferGl1InvMubuf>(opcode);
 }
 } // namespace detail
 
-BufferAtomicSwapB32Mubuf::BufferAtomicSwapB32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_swap_b32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSwapB32Mubuf)),
+MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands::
+    MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(std::in_place_index_t<0>,
+                                                                 std::string_view mnemonic,
+                                                                 const MachineInst *inst,
+                                                                 InstructionExecutionId id)
+    : Mubuf(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
                    reinterpret_cast<const OpEncoding *>(inst)->vdata),
@@ -1770,12 +1857,14 @@ BufferAtomicSwapB32Mubuf::BufferAtomicSwapB32Mubuf(const MachineInst *inst)
   src_operands_[4] = &gpumem_in;
   num_src_ = 5;
   num_dst_ = 1;
-  if ((inst_.glc != 0))
+  if ((inst_.glc != 0)) {
     dst_operands_[num_dst_++] = &vdata_return;
+  }
   gpumem.apply_fieldless_caps(false, false, false);
   gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
+  if (inst_.glc && inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -1783,6 +1872,12 @@ BufferAtomicSwapB32Mubuf::BufferAtomicSwapB32Mubuf(const MachineInst *inst)
       ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
                         : amdgpu::MemoryCompletionClass::UNORDERED)}});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+BufferAtomicSwapB32Mubuf::BufferAtomicSwapB32Mubuf(const MachineInst *inst)
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_swap_b32", inst,
+          InstructionExecutionId::BufferAtomicSwapB32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SWAP_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -1792,8 +1887,9 @@ DecodeResult decodeBufferAtomicSwapB32Mubuf(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_swap_b32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicSwapB32Mubuf>(opcode);
 }
 } // namespace detail
@@ -1818,12 +1914,14 @@ BufferAtomicCmpswapB32Mubuf::BufferAtomicCmpswapB32Mubuf(const MachineInst *inst
   src_operands_[4] = &gpumem_in;
   num_src_ = 5;
   num_dst_ = 1;
-  if ((inst_.glc != 0))
+  if ((inst_.glc != 0)) {
     dst_operands_[num_dst_++] = &vdata_return;
+  }
   gpumem.apply_fieldless_caps(false, false, false);
   gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
+  if (inst_.glc && inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -1840,45 +1938,17 @@ DecodeResult decodeBufferAtomicCmpswapB32Mubuf(const MachineInst *opcode,
                                                const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_cmpswap_b32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicCmpswapB32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicAddU32Mubuf::BufferAtomicAddU32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_add_u32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAddU32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_add_u32", inst,
+          InstructionExecutionId::BufferAtomicAddU32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_ADD_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -1888,45 +1958,17 @@ DecodeResult decodeBufferAtomicAddU32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_add_u32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicAddU32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicSubU32Mubuf::BufferAtomicSubU32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_sub_u32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSubU32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_sub_u32", inst,
+          InstructionExecutionId::BufferAtomicSubU32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SUB_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -1936,45 +1978,17 @@ DecodeResult decodeBufferAtomicSubU32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_sub_u32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicSubU32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicCsubU32Mubuf::BufferAtomicCsubU32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_csub_u32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicCsubU32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_csub_u32", inst,
+          InstructionExecutionId::BufferAtomicCsubU32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_CSUB_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -1984,45 +1998,17 @@ DecodeResult decodeBufferAtomicCsubU32Mubuf(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_csub_u32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicCsubU32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMinI32Mubuf::BufferAtomicMinI32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_min_i32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMinI32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_min_i32", inst,
+          InstructionExecutionId::BufferAtomicMinI32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MIN_I32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2032,45 +2018,17 @@ DecodeResult decodeBufferAtomicMinI32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_min_i32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMinI32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMinU32Mubuf::BufferAtomicMinU32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_min_u32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMinU32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_min_u32", inst,
+          InstructionExecutionId::BufferAtomicMinU32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MIN_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2080,45 +2038,17 @@ DecodeResult decodeBufferAtomicMinU32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_min_u32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMinU32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMaxI32Mubuf::BufferAtomicMaxI32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_max_i32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMaxI32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_max_i32", inst,
+          InstructionExecutionId::BufferAtomicMaxI32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MAX_I32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2128,45 +2058,17 @@ DecodeResult decodeBufferAtomicMaxI32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_max_i32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMaxI32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMaxU32Mubuf::BufferAtomicMaxU32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_max_u32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMaxU32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_max_u32", inst,
+          InstructionExecutionId::BufferAtomicMaxU32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MAX_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2176,45 +2078,17 @@ DecodeResult decodeBufferAtomicMaxU32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_max_u32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMaxU32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicAndB32Mubuf::BufferAtomicAndB32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_and_b32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAndB32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_and_b32", inst,
+          InstructionExecutionId::BufferAtomicAndB32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_AND_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2224,45 +2098,17 @@ DecodeResult decodeBufferAtomicAndB32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_and_b32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicAndB32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicOrB32Mubuf::BufferAtomicOrB32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_or_b32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicOrB32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_or_b32", inst,
+          InstructionExecutionId::BufferAtomicOrB32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_OR_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2272,45 +2118,17 @@ DecodeResult decodeBufferAtomicOrB32Mubuf(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_or_b32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicOrB32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicXorB32Mubuf::BufferAtomicXorB32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_xor_b32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicXorB32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_xor_b32", inst,
+          InstructionExecutionId::BufferAtomicXorB32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_XOR_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2320,45 +2138,17 @@ DecodeResult decodeBufferAtomicXorB32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_xor_b32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicXorB32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicIncU32Mubuf::BufferAtomicIncU32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_inc_u32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicIncU32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_inc_u32", inst,
+          InstructionExecutionId::BufferAtomicIncU32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_INC_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2368,45 +2158,17 @@ DecodeResult decodeBufferAtomicIncU32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_inc_u32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicIncU32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicDecU32Mubuf::BufferAtomicDecU32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_dec_u32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicDecU32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_dec_u32", inst,
+          InstructionExecutionId::BufferAtomicDecU32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_DEC_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2416,15 +2178,19 @@ DecodeResult decodeBufferAtomicDecU32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_dec_u32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicDecU32Mubuf>(opcode);
 }
 } // namespace detail
 
-BufferAtomicSwapB64Mubuf::BufferAtomicSwapB64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_swap_b64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSwapB64Mubuf)),
+MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands::
+    MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(std::in_place_index_t<1>,
+                                                                 std::string_view mnemonic,
+                                                                 const MachineInst *inst,
+                                                                 InstructionExecutionId id)
+    : Mubuf(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
                    reinterpret_cast<const OpEncoding *>(inst)->vdata),
@@ -2442,12 +2208,14 @@ BufferAtomicSwapB64Mubuf::BufferAtomicSwapB64Mubuf(const MachineInst *inst)
   src_operands_[4] = &gpumem_in;
   num_src_ = 5;
   num_dst_ = 1;
-  if ((inst_.glc != 0))
+  if ((inst_.glc != 0)) {
     dst_operands_[num_dst_++] = &vdata_return;
+  }
   gpumem.apply_fieldless_caps(false, false, false);
   gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
+  if (inst_.glc && inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -2455,6 +2223,12 @@ BufferAtomicSwapB64Mubuf::BufferAtomicSwapB64Mubuf(const MachineInst *inst)
       ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
                         : amdgpu::MemoryCompletionClass::UNORDERED)}});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+BufferAtomicSwapB64Mubuf::BufferAtomicSwapB64Mubuf(const MachineInst *inst)
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_swap_b64", inst,
+          InstructionExecutionId::BufferAtomicSwapB64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SWAP_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2464,8 +2238,9 @@ DecodeResult decodeBufferAtomicSwapB64Mubuf(const MachineInst *opcode,
                                             const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_swap_b64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicSwapB64Mubuf>(opcode);
 }
 } // namespace detail
@@ -2490,12 +2265,14 @@ BufferAtomicCmpswapB64Mubuf::BufferAtomicCmpswapB64Mubuf(const MachineInst *inst
   src_operands_[4] = &gpumem_in;
   num_src_ = 5;
   num_dst_ = 1;
-  if ((inst_.glc != 0))
+  if ((inst_.glc != 0)) {
     dst_operands_[num_dst_++] = &vdata_return;
+  }
   gpumem.apply_fieldless_caps(false, false, false);
   gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
+  if (inst_.glc && inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -2512,45 +2289,17 @@ DecodeResult decodeBufferAtomicCmpswapB64Mubuf(const MachineInst *opcode,
                                                const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_cmpswap_b64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicCmpswapB64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicAddU64Mubuf::BufferAtomicAddU64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_add_u64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAddU64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_add_u64", inst,
+          InstructionExecutionId::BufferAtomicAddU64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_ADD_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2560,45 +2309,17 @@ DecodeResult decodeBufferAtomicAddU64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_add_u64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicAddU64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicSubU64Mubuf::BufferAtomicSubU64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_sub_u64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicSubU64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_sub_u64", inst,
+          InstructionExecutionId::BufferAtomicSubU64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_SUB_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2608,45 +2329,17 @@ DecodeResult decodeBufferAtomicSubU64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_sub_u64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicSubU64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMinI64Mubuf::BufferAtomicMinI64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_min_i64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMinI64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_min_i64", inst,
+          InstructionExecutionId::BufferAtomicMinI64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MIN_I64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2656,45 +2349,17 @@ DecodeResult decodeBufferAtomicMinI64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_min_i64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMinI64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMinU64Mubuf::BufferAtomicMinU64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_min_u64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMinU64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_min_u64", inst,
+          InstructionExecutionId::BufferAtomicMinU64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MIN_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2704,45 +2369,17 @@ DecodeResult decodeBufferAtomicMinU64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_min_u64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMinU64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMaxI64Mubuf::BufferAtomicMaxI64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_max_i64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMaxI64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_max_i64", inst,
+          InstructionExecutionId::BufferAtomicMaxI64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MAX_I64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2752,45 +2389,17 @@ DecodeResult decodeBufferAtomicMaxI64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_max_i64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMaxI64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMaxU64Mubuf::BufferAtomicMaxU64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_max_u64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMaxU64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_max_u64", inst,
+          InstructionExecutionId::BufferAtomicMaxU64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MAX_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2800,45 +2409,17 @@ DecodeResult decodeBufferAtomicMaxU64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_max_u64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMaxU64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicAndB64Mubuf::BufferAtomicAndB64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_and_b64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAndB64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_and_b64", inst,
+          InstructionExecutionId::BufferAtomicAndB64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_AND_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2848,45 +2429,17 @@ DecodeResult decodeBufferAtomicAndB64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_and_b64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicAndB64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicOrB64Mubuf::BufferAtomicOrB64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_or_b64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicOrB64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_or_b64", inst,
+          InstructionExecutionId::BufferAtomicOrB64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_OR_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2896,45 +2449,17 @@ DecodeResult decodeBufferAtomicOrB64Mubuf(const MachineInst *opcode,
                                           const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_or_b64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicOrB64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicXorB64Mubuf::BufferAtomicXorB64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_xor_b64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicXorB64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_xor_b64", inst,
+          InstructionExecutionId::BufferAtomicXorB64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_XOR_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2944,45 +2469,17 @@ DecodeResult decodeBufferAtomicXorB64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_xor_b64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicXorB64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicIncU64Mubuf::BufferAtomicIncU64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_inc_u64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicIncU64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_inc_u64", inst,
+          InstructionExecutionId::BufferAtomicIncU64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_INC_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -2992,45 +2489,17 @@ DecodeResult decodeBufferAtomicIncU64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_inc_u64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicIncU64Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicDecU64Mubuf::BufferAtomicDecU64Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_dec_u64", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicDecU64Mubuf)),
-      vdata(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(64 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<1>, "buffer_atomic_dec_u64", inst,
+          InstructionExecutionId::BufferAtomicDecU64Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_DEC_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -3040,8 +2509,9 @@ DecodeResult decodeBufferAtomicDecU64Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_dec_u64", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicDecU64Mubuf>(opcode);
 }
 } // namespace detail
@@ -3066,12 +2536,14 @@ BufferAtomicCmpswapF32Mubuf::BufferAtomicCmpswapF32Mubuf(const MachineInst *inst
   src_operands_[4] = &gpumem_in;
   num_src_ = 5;
   num_dst_ = 1;
-  if ((inst_.glc != 0))
+  if ((inst_.glc != 0)) {
     dst_operands_[num_dst_++] = &vdata_return;
+  }
   gpumem.apply_fieldless_caps(false, false, false);
   gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
+  if (inst_.glc && inst_.tfe) {
     flags_ |= CONDITIONAL_LAST_VGPR_DEF;
+  }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= CONDITIONAL_MEMORY_LANES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -3088,45 +2560,17 @@ DecodeResult decodeBufferAtomicCmpswapF32Mubuf(const MachineInst *opcode,
                                                const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_cmpswap_f32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicCmpswapF32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMinF32Mubuf::BufferAtomicMinF32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_min_f32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMinF32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_min_f32", inst,
+          InstructionExecutionId::BufferAtomicMinF32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MIN_F32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -3136,45 +2580,17 @@ DecodeResult decodeBufferAtomicMinF32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_min_f32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMinF32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicMaxF32Mubuf::BufferAtomicMaxF32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_max_f32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicMaxF32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_max_f32", inst,
+          InstructionExecutionId::BufferAtomicMaxF32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_MAX_F32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -3184,45 +2600,17 @@ DecodeResult decodeBufferAtomicMaxF32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_max_f32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicMaxF32Mubuf>(opcode);
 }
 } // namespace detail
 
 BufferAtomicAddF32Mubuf::BufferAtomicAddF32Mubuf(const MachineInst *inst)
-    : Mubuf("buffer_atomic_add_f32", reinterpret_cast<const OpEncoding *>(inst),
-            selected_exec_fn(InstructionExecutionId::BufferAtomicAddF32Mubuf)),
-      vdata(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vdata_return(32 + 32u * inst_.tfe, OperandType::OPR_VGPR,
-                   reinterpret_cast<const OpEncoding *>(inst)->vdata),
-      vaddr(buffer_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      srsrc(128, OperandType::OPR_SREG, (reinterpret_cast<const OpEncoding *>(inst)->srsrc * 4)),
-      soffset(32, OperandType::OPR_SREG_M0_INL,
-              reinterpret_cast<const OpEncoding *>(inst)->soffset),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vdata;
-  src_operands_[1] = &vaddr;
-  src_operands_[2] = &srsrc;
-  src_operands_[3] = &soffset;
-  dst_operands_[0] = &gpumem;
-  src_operands_[4] = &gpumem_in;
-  num_src_ = 5;
-  num_dst_ = 1;
-  if ((inst_.glc != 0))
-    dst_operands_[num_dst_++] = &vdata_return;
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  if (inst_.glc && inst_.tfe)
-    flags_ |= CONDITIONAL_LAST_VGPR_DEF;
-  flags_ |= DIRECT_REGISTER_ACCESSES;
-  flags_ |= CONDITIONAL_MEMORY_LANES;
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      ((inst_.glc != 0) ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT),
-      ((inst_.glc != 0) ? amdgpu::MemoryCompletionClass::VMEM
-                        : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : MubufVdataVdataReturnVaddrSrsrcSoffsetGpumemGpumemInOperands(
+          std::in_place_index<0>, "buffer_atomic_add_f32", inst,
+          InstructionExecutionId::BufferAtomicAddF32Mubuf) {
   set_amdgpu_operation(amdgpu::Operation::BUFFER_ATOMIC_ADD_F32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Buffer, amdgpu::MemoryKind::Atomic);
 }
@@ -3232,8 +2620,9 @@ DecodeResult decodeBufferAtomicAddF32Mubuf(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Mubuf::validate_encoding(
       "buffer_atomic_add_f32", reinterpret_cast<const Mubuf::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<BufferAtomicAddF32Mubuf>(opcode);
 }
 } // namespace detail

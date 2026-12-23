@@ -9,12 +9,16 @@
 
 namespace rocjitsu::amdgpu {
 
-/// @brief Restore the GFX11 context-shadow ranges to their CLEAR_STATE values.
-/// @details Register data follows InitializeContextRegistersGfx11 in PAL c5e8000,
-/// src/core/hw/gfxip/gfx9/g_gfx9ShadowedRegistersInit.h. Registers outside those
-/// ranges retain their values; shader and user-config registers are unaffected.
-inline void reset_gfx11_context_registers(std::array<uint32_t, 0x2000> &registers) {
-  static constexpr uint32_t kRanges[][2] = {
+/// @brief Restore the context registers programmed by CLEAR_STATE on GFX10 and GFX11.
+inline void reset_context_registers(std::array<uint32_t, 0x2000> &registers, bool gfx10) {
+  // Linux amdgpu clearstate_gfx10.h (gfx10_cs_data). gfx_v10_0_cp_gfx_start
+  // also writes PA_SC_TILE_STEERING_OVERRIDE (0x0d7), reported as zero by our KMD.
+  static constexpr uint32_t kGfx10Ranges[][2] = {
+      {0x000, 215}, {0x0d7, 1}, {0x0d8, 272}, {0x1f5, 4},   {0x1ff, 158},
+      {0x2a0, 2},   {0x2a3, 1}, {0x2a5, 66},  {0x2f5, 203},
+  };
+  // PAL c5e8000, InitializeContextRegistersGfx11 in g_gfx9ShadowedRegistersInit.h.
+  static constexpr uint32_t kGfx11Ranges[][2] = {
       {0x000, 0x00000022}, {0x07a, 0x0000005e}, {0x0f4, 0x00000006}, {0x0fc, 0x00000003},
       {0x103, 0x00000084}, {0x191, 0x0000002c}, {0x1c2, 0x00000004}, {0x1d4, 0x00000014},
       {0x1f5, 0x00000004}, {0x1ff, 0x00000014}, {0x280, 0x00000004}, {0x286, 0x00000002},
@@ -26,7 +30,7 @@ inline void reset_gfx11_context_registers(std::array<uint32_t, 0x2000> &register
       {0x366, 0x00000004}, {0x370, 0x00000003}, {0x375, 0x00000004}, {0x37f, 0x00000003},
       {0x384, 0x00000004}, {0x38e, 0x0000000a}, {0x3a8, 0x00000018},
   };
-  static constexpr uint32_t kNonzeroDefaults[][2] = {
+  static constexpr uint32_t kSharedNonzeroDefaults[][2] = {
       {0x00d, 0x40004000}, {0x01f, 0x00150055}, {0x081, 0x80000000}, {0x082, 0x40004000},
       {0x083, 0x0000ffff}, {0x085, 0x40004000}, {0x087, 0x40004000}, {0x089, 0x40004000},
       {0x08b, 0x40004000}, {0x08c, 0xaa99aaaa}, {0x08e, 0xffffffff}, {0x08f, 0xffffffff},
@@ -48,10 +52,26 @@ inline void reset_gfx11_context_registers(std::array<uint32_t, 0x2000> &register
       {0x2fc, 0x3f800000}, {0x2fd, 0x3f800000}, {0x30e, 0xffffffff}, {0x30f, 0xffffffff},
       {0x311, 0x00000003}, {0x313, 0x00100000},
   };
-  for (const auto &[first, count] : kRanges)
-    std::fill_n(registers.begin() + first, count, 0u);
-  for (const auto &[reg, value] : kNonzeroDefaults)
+  static constexpr uint32_t kGfx10NonzeroDefaults[][2] = {
+      {0x100, 0xffffffff}, {0x295, 0x100}, {0x296, 0x80}, {0x297, 2},
+      {0x2aa, 0xff},       {0x316, 0x1e},  {0x317, 0x20},
+  };
+  const auto clear_ranges = [&](const auto &ranges) {
+    for (const auto &[first, count] : ranges) {
+      std::fill_n(registers.begin() + first, count, 0u);
+    }
+  };
+  if (gfx10) {
+    clear_ranges(kGfx10Ranges);
+    for (const auto &[reg, value] : kGfx10NonzeroDefaults) {
+      registers[reg] = value;
+    }
+  } else {
+    clear_ranges(kGfx11Ranges);
+  }
+  for (const auto &[reg, value] : kSharedNonzeroDefaults) {
     registers[reg] = value;
+  }
 }
 
 } // namespace rocjitsu::amdgpu

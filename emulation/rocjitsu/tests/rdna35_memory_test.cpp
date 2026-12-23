@@ -8,10 +8,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 
 #include <array>
 #include <utility>
@@ -57,8 +57,9 @@ protected:
   }
 
   void TearDown() override {
-    if (wf_)
+    if (wf_) {
       wf_->halt();
+    }
   }
 
   void issue(uint32_t word0, uint32_t word1, VmAccessOutcome expected = VmAccessOutcome::Complete) {
@@ -168,8 +169,9 @@ TEST_P(ReturningDsAtomicRouteTest, DirectRouteQualifiesReturningAtomicBeforeWrit
   const auto address = wf_->lds_base() + 8;
   const bool cdna4 = GetParam() == rocjitsu::IsaFamily::Cdna4;
   const uint32_t ordinary_vgprs = cdna4 ? 16 : 32;
-  if (cdna4)
+  if (cdna4) {
     wf_->set_accum_offset(ordinary_vgprs);
+  }
   for (uint32_t dst : {ordinary_vgprs - 1, ordinary_vgprs}) {
     SCOPED_TRACE(dst);
     wf_->lds().write32(address, 41);
@@ -213,6 +215,43 @@ TEST_P(Gfx11MemoryTest, DsReadsStopAtTheWindowInsideTheReservedKiB) {
     write_vector(2, offset);
     issue(0xd8d80000, 2); // ds_load_b32 v0, v2
     EXPECT_EQ(read_vector(), offset < 512 ? 0x12345678u : 0u);
+  }
+}
+
+TEST_P(Gfx11MemoryTest, DenseDsLoadsCheckBothAddressesAtTheWindowEnd) {
+  const auto dual = rdna3::build_ds(rdna3::kDsLoad2addrB32Ds, {.offset1 = 1, .addr = 2});
+  const auto single = rdna3::build_ds(rdna3::kDsLoadB32Ds, {.addr = 2});
+  for (unsigned width : {32u, 64u}) {
+    SCOPED_TRACE(width);
+    wf_->halt();
+    wf_ = cu_->dispatch_wf(0, 0, 106, 32, width);
+    ASSERT_NE(wf_, nullptr);
+    wf_->set_exec(UINT64_MAX);
+    wf_->set_lds_base(1024);
+    wf_->set_lds_size(512);
+    wf_->lds().write32(wf_->lds_base() + 504, 17);
+    wf_->lds().write32(wf_->lds_base() + 508, 19);
+    for (unsigned lane = 0; lane < width; ++lane) {
+      write_vector(2, 504, lane);
+    }
+    issue(dual[0], dual[1]);
+    EXPECT_EQ(read_vector(0, width - 1), 17u);
+    EXPECT_EQ(read_vector(1, width - 1), 19u);
+
+    // An invalid second address suppresses both results for that lane alone.
+    write_vector(2, 508, width - 1);
+    issue(dual[0], dual[1]);
+    EXPECT_EQ(read_vector(0, width - 1), 0u);
+    EXPECT_EQ(read_vector(1, width - 1), 0u);
+    EXPECT_EQ(read_vector(0, width - 2), 17u);
+    EXPECT_EQ(read_vector(1, width - 2), 19u);
+
+    issue(single[0], single[1]);
+    EXPECT_EQ(read_vector(0, width - 1), 19u);
+    write_vector(2, 512, 0);
+    issue(single[0], single[1]);
+    EXPECT_EQ(read_vector(0, 0), 0u);
+    EXPECT_EQ(read_vector(0, width - 1), 19u);
   }
 }
 
@@ -332,8 +371,9 @@ private:
   mutable std::shared_ptr<const PrtRanges> ranges_;
   IdentityAddressSpaceTranslator identity;
   VmTranslationResult translate(uint64_t address, size_t size, VmAccessKind kind) const override {
-    if (address >= 0x50000)
+    if (address >= 0x50000) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+    }
     auto result = identity.translate(address, size, kind);
     result.translation.contiguous_bytes =
         std::min<uint64_t>(result.translation.contiguous_bytes, 0x50000 - address);
@@ -380,8 +420,9 @@ TEST_P(Gfx11MemoryTest, DebuggerProbesOnlyResidentBufferTfeElements) {
         translator->publish_hole(sparse, sparse && tfe && resident == 1);
         const uint32_t address = limit - 4 * resident;
         write_scalar(0, address);
-        for (unsigned reg = 0; reg < 3; ++reg)
+        for (unsigned reg = 0; reg < 3; ++reg) {
           write_vector(reg, sentinel);
+        }
         wf_->pc = tfe ? kernel : kernel + 8;
         watches.clear();
         faults = 0;
@@ -679,11 +720,13 @@ TEST_F(Rdna35MemoryTest, OrderedCountScoreboardTracksOnlyTheReturnedLane) {
     wf_->set_exec(exec);
     const unsigned result_lane = exec ? 1 : 0;
     EXPECT_EQ(MemoryWaitScoreboard::result_lanes(*decoded.value(), *wf_), 1ull << result_lane);
-    for (unsigned lane = 0; lane < 4; ++lane)
+    for (unsigned lane = 0; lane < 4; ++lane) {
       write_vector(8, 0xdeadbeef, lane);
+    }
     issue(words[0], words[1]);
-    for (unsigned lane = 0; lane < 4; ++lane)
+    for (unsigned lane = 0; lane < 4; ++lane) {
       EXPECT_EQ(read_vector(8, lane), lane == result_lane ? 0u : 0xdeadbeefu);
+    }
   }
 }
 
@@ -723,8 +766,9 @@ TEST_F(Rdna35MemoryTest, DebuggerTreatsAtcProbesAsNonfaultingHints) {
     IdentityAddressSpaceTranslator identity;
     VmTranslationResult translate(uint64_t address, size_t size,
                                   VmAccessKind access) const override {
-      if (address >= 0x50000 || (address >= 0x40000 && access == VmAccessKind::Write))
+      if (address >= 0x50000 || (address >= 0x40000 && access == VmAccessKind::Write)) {
         return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+      }
       return identity.translate(address, size, access);
     }
   };

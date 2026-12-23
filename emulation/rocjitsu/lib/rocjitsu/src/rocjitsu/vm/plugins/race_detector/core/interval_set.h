@@ -4,7 +4,9 @@
 #pragma once
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu::plugins::race_detector {
@@ -107,16 +109,27 @@ public:
   /// Return the lowest byte of [qStart, qEnd) that some interval covers, or
   /// nullopt if none does, including for an empty query. Requires intervals to
   /// be sorted (finalize()).
+  std::optional<int> firstOverlap(int qStart, int qEnd) const {
+    if (const auto range = firstOverlapRange(qStart, qEnd)) {
+      return range->start;
+    }
+    return std::nullopt;
+  }
+
+  /// Return the first contiguous range shared with [qStart, qEnd), or nullopt
+  /// if there is none. Requires finalized intervals.
   ///
   /// Sorted non-overlapping intervals also have sorted ends, so the first
   /// interval ending after qStart is the only candidate for the lowest byte.
-  std::optional<int> firstOverlap(int qStart, int qEnd) const {
-    if (qStart >= qEnd)
+  std::optional<Interval> firstOverlapRange(int qStart, int qEnd) const {
+    if (qStart >= qEnd) {
       return std::nullopt;
+    }
     auto it = std::ranges::upper_bound(intervals, qStart, {}, &Interval::end);
-    if (it == intervals.end() || it->start >= qEnd)
+    if (it == intervals.end() || it->start >= qEnd) {
       return std::nullopt;
-    return std::max(it->start, qStart);
+    }
+    return Interval{std::max(it->start, qStart), std::min(it->end, qEnd)};
   }
 
   auto begin() const { return intervals.begin(); }

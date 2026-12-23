@@ -23,7 +23,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <stdexcept>
 #include <vector>
 
 namespace rocjitsu::concurrent_dispatch_fuzz {
@@ -35,9 +34,11 @@ constexpr uint16_t kHwIdSimdId = 0x0904; // hwreg(HW_REG_HW_ID, 4, 2)
 constexpr std::array<uint32_t, 2> kInvalidCdna3Instruction{0xe0ffebf5, 0x00020000};
 
 template <typename Words> void append_words(std::vector<uint8_t> &input, const Words &words) {
-  for (uint32_t word : words)
-    for (unsigned byte = 0; byte < sizeof(word); ++byte)
+  for (uint32_t word : words) {
+    for (unsigned byte = 0; byte < sizeof(word); ++byte) {
       input.push_back(static_cast<uint8_t>(word >> (8 * byte)));
+    }
+  }
 }
 
 void append_xcc_zero_test(std::vector<uint8_t> &input) {
@@ -46,6 +47,13 @@ void append_xcc_zero_test(std::vector<uint8_t> &input) {
                cdna3::build_sopk(cdna3::kSGetregB32Sopk, {.simm16 = kHwRegXccId, .sdst = 4}));
   append_words(input, cdna3::build_sopc(cdna3::kSCmpEqU32Sopc,
                                         {.ssrc0 = 4, .ssrc1 = cdna3::OPR_SSRC_POS_INT_MIN}));
+}
+
+void append_countdown(std::vector<uint8_t> &input, uint16_t iterations) {
+  append_words(input, cdna3::build_sopk(cdna3::kSMovkI32Sopk, {.simm16 = iterations, .sdst = 4}));
+  append_words(input, cdna3::build_sopk(cdna3::kSAddkI32Sopk, {.simm16 = 0xffff, .sdst = 4}));
+  append_words(input, cdna3::build_sopc(cdna3::kSCmpGtU32Sopc, {.ssrc0 = 4, .ssrc1 = kInlineZero}));
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchScc1Sopp, {.simm16 = 0xfffd}));
 }
 
 std::vector<uint8_t> flat_store_input(uint32_t address, uint8_t control = 0,
@@ -120,7 +128,7 @@ std::vector<uint8_t> racy_stall_input() {
 }
 
 TEST(ConcurrentDispatchFuzzTest, CanonicalProgramsUseTargetSpecificFlatBaseAndWaits) {
-  const std::vector<std::vector<uint8_t>> seeds = seed_corpus();
+  const std::vector<std::vector<uint8_t>> seeds = seed_corpus().value();
   ASSERT_EQ(seeds.size(), static_cast<std::size_t>(execution_fuzz::FuzzTarget::Count));
   for (std::size_t index = 0; index < seeds.size(); ++index) {
     SCOPED_TRACE(index);
@@ -143,6 +151,7 @@ TEST(ConcurrentDispatchFuzzTest, CanonicalProgramsUseTargetSpecificFlatBaseAndWa
       break;
     case execution_fuzz::FuzzTarget::Gfx1100:
     case execution_fuzz::FuzzTarget::Gfx1150:
+    case execution_fuzz::FuzzTarget::Gfx1151:
       expected_words = {0xdcd40000, 0x007c0200, 0xbf890000, 0xbc7c0000};
       break;
     case execution_fuzz::FuzzTarget::Gfx1200:
@@ -168,7 +177,7 @@ TEST(ConcurrentDispatchFuzzTest, CanonicalProgramsUseTargetSpecificFlatBaseAndWa
 }
 
 TEST(ConcurrentDispatchFuzzTest, SeedCorpusCoversEveryExecutionTarget) {
-  const std::vector<std::vector<uint8_t>> seeds = seed_corpus();
+  const std::vector<std::vector<uint8_t>> seeds = seed_corpus().value();
   ASSERT_EQ(seeds.size(), static_cast<std::size_t>(execution_fuzz::FuzzTarget::Count));
   uint64_t primed = 0;
   uint64_t multi_xcd = 0;
@@ -176,7 +185,7 @@ TEST(ConcurrentDispatchFuzzTest, SeedCorpusCoversEveryExecutionTarget) {
   uint64_t barriered = 0;
   bool uses_second_owner_without_fanout = false;
   for (const std::vector<uint8_t> &seed : seeds) {
-    const RunStats stats = run_input(seed);
+    const RunStats stats = run_input(seed).value();
     EXPECT_EQ(stats.inputs, 1u);
     EXPECT_EQ(stats.targets, 1u);
     EXPECT_EQ(stats.modes, stats.multi_xcd_inputs ? 4u : 2u);
@@ -205,13 +214,13 @@ TEST(ConcurrentDispatchFuzzTest, SeedCorpusCoversEveryExecutionTarget) {
 }
 
 TEST(ConcurrentDispatchFuzzTest, RandomInputIsStableAndIncludesBothKernelClasses) {
-  EXPECT_EQ(random_input(17), random_input(17));
-  EXPECT_NE(random_input(17), random_input(18));
+  EXPECT_EQ(random_input(17).value(), random_input(17).value());
+  EXPECT_NE(random_input(17).value(), random_input(18).value());
   uint64_t differential = 0;
   uint64_t raw = 0;
   std::vector<uint8_t> differential_input;
   for (uint64_t seed = 0; seed < 64; ++seed) {
-    const std::vector<uint8_t> input = random_input(seed);
+    const std::vector<uint8_t> input = random_input(seed).value();
     EXPECT_LE(input.size(), kGeneratedInputSize);
     if (input.size() == kGeneratedInputSize) {
       ++raw;
@@ -223,16 +232,16 @@ TEST(ConcurrentDispatchFuzzTest, RandomInputIsStableAndIncludesBothKernelClasses
   EXPECT_GT(differential, 0u);
   EXPECT_GT(raw, 0u);
   ASSERT_FALSE(differential_input.empty());
-  EXPECT_EQ(run_input(differential_input).differential_inputs, 1u);
+  EXPECT_EQ(run_input(differential_input).value().differential_inputs, 1u);
 }
 
 TEST(ConcurrentDispatchFuzzTest, BarrieredFanoutCompletesFromEitherQueueOwner) {
-  const std::vector<std::vector<uint8_t>> seeds = seed_corpus();
+  const std::vector<std::vector<uint8_t>> seeds = seed_corpus().value();
   std::vector<uint8_t> input = seeds[static_cast<std::size_t>(execution_fuzz::FuzzTarget::Gfx950)];
   for (uint8_t owner : {uint8_t{0}, uint8_t{1}}) {
     SCOPED_TRACE(owner);
     input[5] = owner;
-    const RunStats stats = run_input(input);
+    const RunStats stats = run_input(input).value();
     EXPECT_EQ(stats.fanout_inputs, 1u);
     EXPECT_EQ(stats.packets, 2u);
     EXPECT_EQ(stats.differential_inputs, 1u);
@@ -242,30 +251,30 @@ TEST(ConcurrentDispatchFuzzTest, BarrieredFanoutCompletesFromEitherQueueOwner) {
 }
 
 TEST(ConcurrentDispatchFuzzTest, RawKernelMutationUsesSchedulingOutcomeOracle) {
-  std::vector<uint8_t> input = seed_corpus().front();
+  std::vector<uint8_t> input = seed_corpus().value().front();
   const uint32_t end = execution_fuzz::terminating_instruction(execution_fuzz::FuzzTarget::Gfx908);
   append_words(input, std::array{end});
-  EXPECT_EQ(run_input(input).differential_inputs, 0u);
+  EXPECT_EQ(run_input(input).value().differential_inputs, 0u);
 }
 
 TEST(ConcurrentDispatchFuzzTest, RawKernelCannotOverwriteHarnessState) {
   // The completion-signal value is deliberately outside the wave's bounded
   // address space even though the command processor can access it.
   constexpr uint32_t kCompletionSignalValueAddress = 0x300008;
-  const RunStats stats = run_input(flat_store_input(kCompletionSignalValueAddress));
+  const RunStats stats = run_input(flat_store_input(kCompletionSignalValueAddress)).value();
   EXPECT_EQ(stats.terminal_faulted_modes, stats.modes);
 }
 
 TEST(ConcurrentDispatchFuzzTest, KernelRangeIsNotWritable) {
   constexpr uint32_t kKernelAddress = 0x10000;
-  const RunStats stats = run_input(flat_store_input(kKernelAddress));
+  const RunStats stats = run_input(flat_store_input(kKernelAddress)).value();
   EXPECT_EQ(stats.terminal_faulted_modes, stats.modes);
   EXPECT_EQ(stats.completed_modes, 0u);
 }
 
 TEST(ConcurrentDispatchFuzzTest, DataIslandCannotBecomeInstructionStream) {
   constexpr auto kTarget = execution_fuzz::FuzzTarget::Gfx1010;
-  std::vector<uint8_t> input = seed_corpus()[static_cast<std::size_t>(kTarget)];
+  std::vector<uint8_t> input = seed_corpus().value()[static_cast<std::size_t>(kTarget)];
   input[1] = kPrimeCachesBit | kBarrierBit | kAgentAcquireBit | kAgentReleaseBit;
   input[2] = 1;  // Four workgroups.
   input[3] = 30; // 31 work-items per workgroup.
@@ -276,10 +285,13 @@ TEST(ConcurrentDispatchFuzzTest, DataIslandCannotBecomeInstructionStream) {
   // The canonical seed writes the data island. Jump to its kernarg address in s[0:1].
   append_words(input, rdna1::build_sop1(rdna1::kSSwapPcB64Sop1, {.ssrc0 = 0, .sdst = 0}));
   for (unsigned repetition = 0; repetition < 20; ++repetition) {
-    const RunStats stats = run_input(input);
+    const RunStats stats = run_input(input).value();
     ASSERT_EQ(stats.modes, 2u);
     EXPECT_EQ(stats.terminal_faulted_modes, stats.modes);
-    EXPECT_EQ(stats.fatal_exit_modes, 0u);
+    // VMID 0 has no VM fault reporter and this queue has no exception status
+    // address, so the fetch fault cannot reach an owner; the engine fails
+    // rather than leave the completion signal pending.
+    EXPECT_EQ(stats.fatal_exit_modes, stats.modes);
     EXPECT_EQ(stats.completed_modes, 0u);
   }
 }
@@ -289,7 +301,7 @@ TEST(ConcurrentDispatchFuzzTest, StoppedRawKernelIsOrdinaryAcrossWorkerModes) {
   input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
   append_words(input, cdna3::build_sopp(cdna3::kSSendmsghaltSopp));
 
-  const RunStats stats = run_input(input);
+  const RunStats stats = run_input(input).value();
   EXPECT_EQ(stats.differential_inputs, 0u);
   EXPECT_EQ(stats.completed_modes, 0u);
   EXPECT_EQ(stats.terminal_faulted_modes, 0u);
@@ -305,7 +317,7 @@ TEST(ConcurrentDispatchFuzzTest, TrailingLiteralCannotConsumeTheTerminatingSuffi
     input[0] = static_cast<uint8_t>(target);
     // s_mov_b32 s0, literal. The raw body contains only the opcode word.
     append_words(input, std::array<uint32_t, 1>{0xbe8000ff});
-    const RunStats stats = run_input(input);
+    const RunStats stats = run_input(input).value();
     EXPECT_EQ(stats.completed_modes, stats.modes);
     EXPECT_EQ(stats.fatal_exit_modes, 0u);
   }
@@ -317,7 +329,7 @@ TEST(ConcurrentDispatchFuzzTest, FatalRawKernelIgnoresPostExitProgress) {
   constexpr uint16_t kReservedSoppOpcode = 0x7f;
   append_words(input, cdna1::build_sopp(kReservedSoppOpcode));
 
-  const RunStats stats = run_input(input);
+  const RunStats stats = run_input(input).value();
   EXPECT_EQ(stats.differential_inputs, 0u);
   EXPECT_EQ(stats.completed_modes, 0u);
   EXPECT_EQ(stats.fatal_exit_modes, stats.modes);
@@ -333,7 +345,7 @@ TEST(ConcurrentDispatchFuzzTest, FatalPeerFaultReachesQueueOwner) {
                                         {.simm16 = kInvalidCdna3Instruction.size()}));
   append_words(input, kInvalidCdna3Instruction);
 
-  const RunStats stats = run_input(input);
+  const RunStats stats = run_input(input).value();
   ASSERT_EQ(stats.modes, 4u);
   EXPECT_EQ(stats.fatal_exit_modes, stats.modes);
   EXPECT_EQ(stats.terminal_faulted_modes, stats.modes);
@@ -351,18 +363,20 @@ TEST(ConcurrentDispatchFuzzTest, MatchingQueueFaultsAllowFatalInFlightInstructio
   append_xcc_zero_test(input);
   constexpr uint16_t kOwnerPathWords = 7; // Three moves, two store words, wait, end.
   append_words(input, cdna3::build_sopp(cdna3::kSCbranchScc0Sopp, {.simm16 = kOwnerPathWords}));
-  for (uint8_t reg : {uint8_t{0}, uint8_t{1}, uint8_t{2}})
+  for (uint8_t reg : {uint8_t{0}, uint8_t{1}, uint8_t{2}}) {
     append_words(input, cdna3::build_vop1(cdna3::kVMovB32Vop1, {.src0 = kInlineZero, .vdst = reg}));
+  }
   append_words(input, cdna3::build_flat(cdna3::kFlatStoreDwordFlat,
                                         {.addr = 0, .data = 2, .saddr = kCdnaFlatSaddrOff}));
   append_words(input, cdna3::build_sopp(cdna3::kSWaitcntSopp));
   append_words(input, cdna3::build_sopp(cdna3::kSEndpgmSopp));
-  for (unsigned delay = 0; delay < 8; ++delay)
+  for (unsigned delay = 0; delay < 8; ++delay) {
     append_words(input, cdna3::build_sopp(cdna3::kSNopSopp));
+  }
   append_words(input, kInvalidCdna3Instruction);
 
   for (unsigned repetition = 0; repetition < 20; ++repetition) {
-    const RunStats stats = run_input(input);
+    const RunStats stats = run_input(input).value();
     ASSERT_EQ(stats.modes, 4u);
     EXPECT_EQ(stats.terminal_faulted_modes, stats.modes);
     EXPECT_EQ(stats.primary_stalled_modes, 0u);
@@ -373,14 +387,14 @@ TEST(ConcurrentDispatchFuzzTest, MatchingQueueFaultsAllowFatalInFlightInstructio
 TEST(ConcurrentDispatchFuzzTest, InitialRandomRangeRemainsCampaignViable) {
   for (uint64_t seed = 0; seed < 64; ++seed) {
     SCOPED_TRACE(seed);
-    EXPECT_NO_THROW((void)run_input(random_input(seed)));
+    EXPECT_TRUE(run_input(random_input(seed).value()).succeeded());
   }
 }
 
 TEST(ConcurrentDispatchFuzzTest, IncompleteRawKernelsIgnoreHostSchedulingProgress) {
   const std::vector<uint8_t> input = racy_stall_input();
   for (unsigned repetition = 0; repetition < 20; ++repetition) {
-    const RunStats stats = run_input(input);
+    const RunStats stats = run_input(input).value();
     EXPECT_EQ(stats.completed_modes, 0u);
     EXPECT_EQ(stats.terminal_faulted_modes, 0u);
     EXPECT_EQ(stats.primary_stalled_modes, stats.modes);
@@ -390,7 +404,7 @@ TEST(ConcurrentDispatchFuzzTest, IncompleteRawKernelsIgnoreHostSchedulingProgres
 TEST(ConcurrentDispatchFuzzTest, TerminallyFaultedRawKernelIgnoresRetirementProgress) {
   const std::vector<uint8_t> input = simd_id_fault_input(/*halt_on_simd_zero=*/false);
   for (unsigned repetition = 0; repetition < 20; ++repetition) {
-    const RunStats stats = run_input(input);
+    const RunStats stats = run_input(input).value();
     EXPECT_EQ(stats.terminal_faulted_modes, stats.modes);
     EXPECT_EQ(stats.incomplete_inputs, 1u);
   }
@@ -400,15 +414,16 @@ TEST(ConcurrentDispatchFuzzTest, TerminalFaultCancelsOlderUnbarrieredPacket) {
   for (uint8_t control : {uint8_t{0}, kXcdFanoutBit}) {
     SCOPED_TRACE(control);
     std::vector<uint8_t> input = simd_id_fault_input(/*halt_on_simd_zero=*/true, control);
-    if (control == 0)
+    if (control == 0) {
       input[2] = 0; // Three workgroups, one first-wave slot per CU.
-    const RunStats one_packet = run_input(input);
+    }
+    const RunStats one_packet = run_input(input).value();
     ASSERT_EQ(one_packet.packets, 1u);
     ASSERT_EQ(one_packet.terminal_faulted_modes, 0u);
     ASSERT_EQ(one_packet.primary_stalled_modes, one_packet.modes);
 
     input[4] = 1; // A newer packet uses SIMD 1 and faults while the older one is halted.
-    const RunStats stats = run_input(input);
+    const RunStats stats = run_input(input).value();
     ASSERT_EQ(stats.modes, 4u);
     EXPECT_EQ(stats.packets, 2u);
     EXPECT_EQ(stats.fanout_inputs, control == kXcdFanoutBit ? 1u : 0u);
@@ -418,7 +433,7 @@ TEST(ConcurrentDispatchFuzzTest, TerminalFaultCancelsOlderUnbarrieredPacket) {
 }
 
 TEST(ConcurrentDispatchFuzzTest, TerminalFaultReleasesPrimaryWithoutPublishingCompletion) {
-  const RunStats stats = run_input(flat_store_input(/*address=*/0));
+  const RunStats stats = run_input(flat_store_input(/*address=*/0)).value();
   EXPECT_EQ(stats.differential_inputs, 0u);
   EXPECT_EQ(stats.completed_modes, 0u);
   EXPECT_EQ(stats.budget_limited_modes, 0u);
@@ -459,16 +474,111 @@ TEST(ConcurrentDispatchFuzzTest, BudgetCountersRequireNonFaultTickExhaustion) {
   constexpr auto kInfiniteLoop = cdna1::build_sopp(cdna1::kSBranchSopp, {.simm16 = 0xffff});
   append_words(input, kInfiniteLoop);
 
-  const RunStats stats = run_input(input);
+  const RunStats stats = run_input(input).value();
   EXPECT_EQ(stats.differential_inputs, 0u);
   EXPECT_EQ(stats.completed_modes, 0u);
   EXPECT_EQ(stats.budget_limited_modes, stats.modes);
   EXPECT_EQ(stats.budget_limited_inputs, 1u);
 }
 
+TEST(ConcurrentDispatchFuzzTest, BoundsAtomicLoopAcrossAllResidentWaves) {
+  std::vector<uint8_t> input(kHeaderSize);
+  input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+  input[1] = kXcdFanoutBit;
+  input[2] = 2;  // Five workgroups per packet.
+  input[3] = 31; // 32 lanes per workgroup.
+  input[4] = 1;  // Two concurrent packets.
+  // Enable all 64 lanes. SCC stays clear, so the branch repeats the atomic.
+  append_words(input, cdna3::build_sop1(cdna3::kSMovB64Sop1, {.ssrc0 = cdna3::OPR_SSRC_NEG_INT_MIN,
+                                                              .sdst = cdna3::OPR_SDST_EXEC_LO}));
+  append_words(input, cdna3::build_flat(cdna3::kFlatAtomicAddFlat,
+                                        {.addr = 0, .data = 2, .saddr = kCdnaFlatSaddrOff}));
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchScc0Sopp, {.simm16 = 0xfffd}));
+
+  const RunStats stats = run_input(input).value();
+  EXPECT_EQ(stats.modes, 4u);
+  EXPECT_EQ(stats.workgroups, 10u);
+  EXPECT_EQ(stats.budget_limited_modes, stats.modes);
+  EXPECT_EQ(stats.published_completions, 0u);
+  EXPECT_GT(stats.instructions, 0u);
+  EXPECT_LE(stats.instructions, 640u * stats.modes * stats.workgroups);
+}
+
+TEST(ConcurrentDispatchFuzzTest, PollingWaveYieldsToPeerWithinBudget) {
+  std::vector<uint8_t> input(kHeaderSize);
+  input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+  input[1] = kXcdFanoutBit;
+  // Each wave has one active lane. XCD 0 polls the shared address until XCD 1 writes -1.
+  constexpr uint16_t kSentinel = cdna3::OPR_SRC_NEG_INT_MIN;
+  append_xcc_zero_test(input);
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchScc0Sopp, {.simm16 = 6}));
+  append_words(input, cdna3::build_flat(
+                          cdna3::kFlatLoadDwordFlat,
+                          {.sc0 = 1, .sc1 = 1, .addr = 0, .saddr = kCdnaFlatSaddrOff, .vdst = 3}));
+  append_words(input, cdna3::build_sopp(cdna3::kSWaitcntSopp));
+  append_words(input, cdna3::build_vopc(cdna3::kVCmpEqU32Vopc, {.src0 = kSentinel, .vsrc1 = 3}));
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchVcczSopp, {.simm16 = 0xfffb}));
+  append_words(input, cdna3::build_sopp(cdna3::kSEndpgmSopp));
+  append_words(input, cdna3::build_vop1(cdna3::kVMovB32Vop1, {.src0 = kSentinel, .vdst = 2}));
+  append_words(input, cdna3::build_flat(
+                          cdna3::kFlatStoreDwordFlat,
+                          {.sc0 = 1, .sc1 = 1, .addr = 0, .data = 2, .saddr = kCdnaFlatSaddrOff}));
+  append_words(input, cdna3::build_sopp(cdna3::kSWaitcntSopp));
+
+  const RunStats stats = run_input(input).value();
+  EXPECT_EQ(stats.modes, 4u);
+  EXPECT_EQ(stats.completed_modes, stats.modes);
+  EXPECT_EQ(stats.published_completions, stats.modes);
+}
+
+TEST(ConcurrentDispatchFuzzTest, FaultAtTickLimitAgreesAcrossEngines) {
+  for (bool delay : {false, true}) {
+    SCOPED_TRACE(delay);
+    std::vector<uint8_t> input(kHeaderSize);
+    input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+    // After 1 + 3 * 212 instructions, yield and jump into non-executable data.
+    // One extra NOP moves the wakeup from tick 639 to the first excluded tick.
+    append_countdown(input, 212);
+    if (delay) {
+      append_words(input, cdna3::build_sopp(cdna3::kSNopSopp));
+    }
+    append_words(input, cdna3::build_sopp(cdna3::kSSleepSopp));
+    append_words(input, cdna3::build_sop1(cdna3::kSSetPcB64Sop1, {.ssrc0 = 0}));
+
+    const RunStats stats = run_input(input).value();
+    EXPECT_EQ(stats.modes, 4u);
+    EXPECT_EQ(stats.terminal_faulted_modes, delay ? 0u : stats.modes);
+    EXPECT_EQ(stats.budget_limited_modes, delay ? stats.modes : 0u);
+    EXPECT_EQ(stats.published_completions, 0u);
+  }
+}
+
+TEST(ConcurrentDispatchFuzzTest, FullSizeKernelWithFiniteLoopCompletesBothPackets) {
+  std::vector<uint8_t> input(kHeaderSize);
+  input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+  input[1] = kBarrierBit;
+  input[2] = 2;  // Five workgroups per packet.
+  input[3] = 31; // 32 lanes per workgroup.
+  input[4] = 1;  // Two packets.
+  // Count down in s4, then run through the rest of the body to s_endpgm.
+  constexpr uint16_t kIterations = 16;
+  append_countdown(input, kIterations);
+  while (input.size() < kMaxInputSize) {
+    append_words(input, cdna3::build_sopp(cdna3::kSNopSopp));
+  }
+
+  const RunStats stats = run_input(input).value();
+  EXPECT_EQ(stats.modes, 4u);
+  EXPECT_EQ(stats.completed_modes, stats.modes);
+  EXPECT_EQ(stats.published_completions, 2u * stats.modes);
+  constexpr uint64_t kBodyWords = (kMaxInputSize - kHeaderSize) / sizeof(uint32_t);
+  constexpr uint64_t kInstructionsPerWave = kBodyWords + 3 * (kIterations - 1) + 1;
+  EXPECT_EQ(stats.instructions, kInstructionsPerWave * stats.modes * stats.workgroups);
+}
+
 TEST(ConcurrentDispatchFuzzTest, TerminalFaultDropsBlockedSuccessorAndReleasesPrimary) {
   const RunStats stats =
-      run_input(flat_store_input(/*address=*/0, kBarrierBit, /*packet_count_selector=*/1));
+      run_input(flat_store_input(/*address=*/0, kBarrierBit, /*packet_count_selector=*/1)).value();
   EXPECT_EQ(stats.packets, 2u);
   EXPECT_EQ(stats.differential_inputs, 0u);
   EXPECT_EQ(stats.completed_modes, 0u);
@@ -480,13 +590,16 @@ TEST(ConcurrentDispatchFuzzTest, TerminalFaultDropsBlockedSuccessorAndReleasesPr
 }
 
 TEST(ConcurrentDispatchFuzzTest, RejectsInputsOutsideTheSizeContract) {
-  EXPECT_THROW((void)run_input({}), std::invalid_argument);
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(run_input({}, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "concurrent dispatch fuzz input must contain 1..1024 bytes");
   const std::vector<uint8_t> oversized(kMaxInputSize + 1);
-  EXPECT_THROW((void)run_input(oversized), std::invalid_argument);
+  EXPECT_TRUE(run_input(oversized, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "concurrent dispatch fuzz input must contain 1..1024 bytes");
 }
 
 TEST(ConcurrentDispatchFuzzTest, UnassignedTargetIsAnOrdinaryNoOp) {
-  const RunStats stats = run_input(std::array<uint8_t, 1>{0xff});
+  const RunStats stats = run_input(std::array<uint8_t, 1>{0xff}).value();
   EXPECT_EQ(stats.inputs, 1u);
   EXPECT_EQ(stats.targets, 0u);
   EXPECT_EQ(stats.modes, 0u);
