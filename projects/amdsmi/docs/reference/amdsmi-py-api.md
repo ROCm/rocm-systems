@@ -7114,7 +7114,7 @@ Fields in `partition_profile`:
 Field | Description
 ---|---
 `profile_type` | Active partition mode string (e.g. `"SPX"`, `"CPX"`)
-`num_partitions` | Number of logical partitions for this profile
+`num_partitions` | Number of logical partitions for this profile; 4294967295 (0xFFFFFFFF) when unknown
 `profile_index` | Index of the active profile
 `memory_caps` | List of compatible NPS modes (e.g. `["NPS1", "NPS4"]`)
 `num_resources` | Number of resource entries for this profile

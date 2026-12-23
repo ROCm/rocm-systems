@@ -4194,8 +4194,8 @@ amdsmi_status_t amdsmi_get_gpu_compute_partition(amdsmi_processor_handle process
   AMDSMI_CHECK_INIT();
   std::ostringstream ss;
 
-  auto status =
-      rsmi_wrapper(rsmi_dev_compute_partition_get, processor_handle, 0, compute_partition, len);
+  auto status = rsmi_wrapper(amd::smi::rsmi_dev_compute_partition_get, processor_handle, 0,
+                             compute_partition, len, true);
   ss << __PRETTY_FUNCTION__ << " |  rsmi_dev_compute_partition_get() returned: "
      << smi_amdgpu_get_status_string(status, false);
   LOG_INFO(ss);
@@ -4261,8 +4261,8 @@ amdsmi_status_t amdsmi_set_gpu_accelerator_partition_mem_alloc_mode(
 amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle processor_handle,
                                                 char* memory_partition, uint32_t len) {
   AMDSMI_CHECK_INIT();
-  amdsmi_status_t ret =
-      rsmi_wrapper(rsmi_dev_memory_partition_get, processor_handle, 0, memory_partition, len);
+  amdsmi_status_t ret = rsmi_wrapper(amd::smi::rsmi_dev_memory_partition_get, processor_handle, 0,
+                                     memory_partition, len, true);
   return ret;
 }
 
@@ -4312,8 +4312,8 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
   // Add memory partition capabilities here
   constexpr uint32_t kLenCapsSize = 30;
   char memory_caps[kLenCapsSize] = {};
-  auto status_mem_caps = rsmi_wrapper(rsmi_dev_memory_partition_capabilities_get, processor_handle,
-                                      0, memory_caps, kLenCapsSize);
+  auto status_mem_caps = rsmi_wrapper(amd::smi::rsmi_dev_memory_partition_capabilities_get,
+                                      processor_handle, 0, memory_caps, kLenCapsSize, true);
   ss << __PRETTY_FUNCTION__ << " | rsmi_dev_memory_partition_capabilities_get Returning: "
      << smi_amdgpu_get_status_string(status_mem_caps, false)
      << " | Type: memory_partition_capabilities"
@@ -4836,8 +4836,8 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(
   constexpr uint32_t kLenXCPConfigSize = 30;
   char supported_xcp_configs[kLenXCPConfigSize] = {};
   bool use_xcp_config = false;
-  status = rsmi_wrapper(rsmi_dev_compute_partition_supported_xcp_configs_get, processor_handle, 0,
-                        supported_xcp_configs, kLenXCPConfigSize);
+  status = rsmi_wrapper(amd::smi::rsmi_dev_compute_partition_supported_xcp_configs_get,
+                        processor_handle, 0, supported_xcp_configs, kLenXCPConfigSize, true);
   if (status == AMDSMI_STATUS_SUCCESS) {
     accelerator_capabilities.clear();
     accelerator_capabilities = std::string(supported_xcp_configs);
@@ -4936,6 +4936,22 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(
       amdsmi_status_t xcd_status = amdsmi_get_gpu_xcd_counter(processor_handle, &tmp_xcd_count);
       if (xcd_status == AMDSMI_STATUS_SUCCESS) {
         profile->num_partitions = tmp_xcd_count;
+      } else {
+        // Without gpu_metrics (always the case on a secondary partition), count the per-partition
+        // values in enforce_isolation. A single value is the unpartitioned format, not a CPX count.
+        uint32_t count = 0;
+        const amdsmi_status_t count_status = rsmi_wrapper(
+            amd::smi::rsmi_dev_compute_partition_count_get, processor_handle, 0, &count, true);
+        if (count_status == AMDSMI_STATUS_SUCCESS && count > 1) {
+          profile->num_partitions = count;
+        } else {
+          ss << __PRETTY_FUNCTION__
+             << " | CPX partition count unknown: amdsmi_get_gpu_xcd_counter() "
+             << smi_amdgpu_get_status_string(xcd_status, false)
+             << ", rsmi_dev_compute_partition_count_get() "
+             << smi_amdgpu_get_status_string(count_status, false) << ", count " << count;
+          LOG_DEBUG(ss);
+        }
       }
     }
   }
@@ -4967,8 +4983,8 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(
   // Add memory partition capabilities here
   constexpr uint32_t kLenCapsSize = 30;
   char memory_caps[kLenCapsSize] = {};
-  status = rsmi_wrapper(rsmi_dev_memory_partition_capabilities_get, processor_handle, 0,
-                        memory_caps, kLenCapsSize);
+  status = rsmi_wrapper(amd::smi::rsmi_dev_memory_partition_capabilities_get, processor_handle, 0,
+                        memory_caps, kLenCapsSize, true);
   ss << __PRETTY_FUNCTION__ << " | rsmi_dev_memory_partition_capabilities_get Returning: "
      << smi_amdgpu_get_status_string(status, false) << " | Type: memory_partition_capabilities"
      << " | Data: " << memory_caps;
@@ -5531,7 +5547,8 @@ amdsmi_status_t amdsmi_get_gpu_process_isolation(amdsmi_processor_handle process
                                                  uint32_t* pisolate) {
   AMDSMI_CHECK_INIT();
 
-  return rsmi_wrapper(rsmi_dev_process_isolation_get, processor_handle, 0, pisolate);
+  return rsmi_wrapper(amd::smi::rsmi_dev_process_isolation_get, processor_handle, 0, pisolate,
+                      true);
 }
 
 amdsmi_status_t amdsmi_set_gpu_process_isolation(amdsmi_processor_handle processor_handle,

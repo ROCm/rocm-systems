@@ -114,28 +114,33 @@ partitions**, which expose only their own partition-scoped data (`xcp_metrics`).
 | Partition metrics (`xcp_metrics`: clocks, utilization, violations) | ✅ | ✅ |
 | Device-wide metrics (`gpu_metrics`: board and socket power) | ✅ | ❌ |
 | ASIC and board serial numbers | ✅ | ❌ |
-| Current accelerator and memory partition mode | ✅ | ❌ |
-| Partition capabilities and profiles | ✅ | ❌ |
-| Set the accelerator or memory partition | ✅ | ❌ |
+| Current accelerator and memory partition mode | ✅ | ✅ |
+| Current accelerator profile and memory partition capabilities | ✅ | ✅ |
+| Process isolation setting of the partition | ✅ | ✅ |
+| All accelerator partition profiles and their resources | ✅ | ❌ |
+| Set the accelerator or memory partition, or process isolation | ✅ | ❌ |
 
 ❌ = not reported on that partition. The API returns `AMDSMI_STATUS_NOT_SUPPORTED` (or N/A
 values for metrics), and the CLI shows `N/A`.
 
-A secondary partition is still in the same mode as its primary. For example, on a GPU in DPX/NPS2
-mode, only partition 0 reports the mode, but partition 1 is also DPX/NPS2:
+A secondary partition is in the same mode as its primary. AMD SMI reads the mode, the current
+profile, the memory partition capabilities, and the partition's process isolation setting of a
+secondary partition from the PCIe device of its GPU. For example, on a GPU in DPX/NPS2 mode:
 
 ```console
 $ amd-smi partition --current
 CURRENT_PARTITION:
 GPU_ID  MEMORY  ACCELERATOR_TYPE  ACCELERATOR_PROFILE_INDEX  PARTITION_ID
 0       NPS2    DPX               1                          0
-1       N/A     N/A               N/A                        1
+1       NPS2    DPX               1                          1
 ```
 
-`amd-smi static --partition` and `amd-smi partition --memory`/`--accelerator` also show `N/A` for
-secondary partitions. To report the mode for a secondary partition, read it from the partition with
-ID 0 in the same socket. Every partition reports its ID as `current_partition_id` in
-`amdsmi_get_gpu_kfd_info()` (`PARTITION_ID` in `amd-smi list`).
+On a secondary partition, `amd-smi partition --accelerator` shows `N/A` for everything but the GPU
+and partition IDs, and `amd-smi static --partition` shows `N/A` for
+`COMPUTE_PARTITION_MEM_ALLOC_MODE`. `amd-smi set --process-isolation` fails there unless the
+partition already has the requested setting, which it then reports as already enabled or disabled.
+Every partition reports its ID as `current_partition_id` in `amdsmi_get_gpu_kfd_info()`
+(`PARTITION_ID` in `amd-smi list`).
 
 To group partitions by physical GPU, use the socket (`amdsmi_get_processor_handles(socket)`) or the
 shared PCIe Domain:Bus:Device address. Do not use UUIDs (one per partition since ROCm 7.0) or serial
@@ -529,7 +534,7 @@ device reports as supported.
 the partition's ID in `partition_id[0]`. On hypervisor hosts, `partition_id` instead lists every
 partition of the physical GPU.
 
-On a secondary partition, it returns `AMDSMI_STATUS_NOT_SUPPORTED` but still fills
+On a secondary partition, it returns the profile of its GPU and the secondary partition's ID in
 `partition_id[0]`. See [Primary and secondary partitions](#primary-and-secondary-partitions).
 
 ## From concept to action
