@@ -1568,9 +1568,11 @@ void ComputeUnitCore::named_barrier_init(Wavefront &wf, int32_t barrier_id, uint
     return;
   }
 
-  auto &barrier = group->second.named[static_cast<uint32_t>(barrier_id)];
+  const auto id = static_cast<uint32_t>(barrier_id);
+  auto &barrier = group->second.named[id];
   if (member_count != 0) {
     barrier.member_count = member_count & 0x7fu;
+    plugin_group_->onAmdgpuNamedBarrierThreshold(wf, id, NamedBarrierThresholdChange::Replace);
   }
   // Discarding the counted signals starts a new round.
   barrier.signal_count = 0;
@@ -1624,6 +1626,8 @@ bool ComputeUnitCore::barrier_signal(Wavefront &wf, int32_t barrier_id, uint32_t
     barrier = &group->second.named[named_id];
     if (member_count != 0) {
       barrier->member_count = member_count & 0x7fu;
+      plugin_group_->onAmdgpuNamedBarrierThreshold(wf, named_id,
+                                                   NamedBarrierThresholdChange::Replace);
     }
   } else {
     if (barrier_id == kWorkgroupTrapBarrierId && !is_privileged(wf)) {
@@ -1854,9 +1858,14 @@ bool ComputeUnitCore::named_barrier_leave(Wavefront &wf) {
     wf.waiting_barrier_bit_ = Wavefront::kNoBarrierWait;
   }
   auto &barrier = group->second.named[id];
-  if (barrier.member_count != 0) {
+  const bool alreadyZero = barrier.member_count == 0;
+  if (!alreadyZero) {
     --barrier.member_count;
   }
+  plugin_group_->onAmdgpuNamedBarrierThreshold(wf, id,
+                                               alreadyZero
+                                                   ? NamedBarrierThresholdChange::LeaveAtZero
+                                                   : NamedBarrierThresholdChange::Decrement);
   if (barrier.signal_count >= barrier.member_count) {
     finish_barrier_round(barrier, wf.dispatch_id(), wf.wg_id(), kNamedBarrierBit, id);
   }

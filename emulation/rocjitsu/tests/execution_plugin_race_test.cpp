@@ -3063,6 +3063,129 @@ TEST_F(BarrierStateReadRaceTest, CountReadBeforeTheSignalRaces) {
   EXPECT_TRUE(ds_read(1, 64));
 }
 
+// Wave 0 leaves instead of supplying the second signal. Wave 1 waits for
+// the round completed by its own signal and wave 0's departure.
+class NamedBarrierLeaveRaceTest : public BarrierStateReadRaceTest {
+protected:
+  void write_and_leave() {
+    EXPECT_FALSE(ds_write(0, 64));
+    wait_dscnt(0);
+    waves[0]->barrier_leave();
+  }
+
+  void wait_for_round() {
+    waves[1]->barrier_wait(1);
+    EXPECT_NE(waves[1]->state(), WfState::BARRIER);
+  }
+};
+
+TEST_F(NamedBarrierLeaveRaceTest, SignalCompletesRoundAfterLeave) {
+  write_and_leave();
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveWakesBlockedReader) {
+  signal_named(1);
+  waves[1]->barrier_wait(1);
+  ASSERT_EQ(waves[1]->state(), WfState::BARRIER);
+  write_and_leave();
+  ASSERT_NE(waves[1]->state(), WfState::BARRIER);
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveReleasesStoreAfterEarlierSignal) {
+  waves[0]->barrier_init(1, 3);
+  signal_named(0);
+  write_and_leave();
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveOrdersReadBeforeOverwrite) {
+  EXPECT_FALSE(ds_read(0, 64));
+  wait_dscnt(0);
+  waves[0]->barrier_leave();
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_write(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, StoreCompletedAfterLeaveRaces) {
+  EXPECT_FALSE(ds_write(0, 64));
+  waves[0]->barrier_leave();
+  wait_dscnt(0);
+  signal_named(1);
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, SignalCountExcludesLeave) {
+  waves[0]->barrier_init(1, 3);
+  write_and_leave();
+  signal_named(1);
+  ASSERT_EQ(read_signal_count(1), 1u);
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, InitPreservingThresholdKeepsLeave) {
+  write_and_leave();
+  waves[1]->barrier_init(1, 0);
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, InitAssigningSameThresholdDiscardsLeave) {
+  write_and_leave();
+  waves[1]->barrier_init(1, 1);
+  signal_named(1);
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, SignalAssigningSameThresholdDiscardsLeave) {
+  write_and_leave();
+  waves[1]->barrier_signal(1, 1);
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, ReplacingThresholdKeepsUnreadCompletion) {
+  write_and_leave();
+  signal_named(1);
+  waves[1]->barrier_init(1, 1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveCannotChangeEarlierCompletion) {
+  waves[1]->barrier_signal(1, 1);
+  write_and_leave();
+  wait_for_round();
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LaterRoundUsesTheSameReducedThreshold) {
+  write_and_leave();
+  signal_named(1);
+  waves[1]->barrier_join(1); // Discard the first notification without acquiring it.
+  signal_named(1);
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
+TEST_F(NamedBarrierLeaveRaceTest, LeaveAtZeroCanNotifyWithoutASignal) {
+  waves[1]->barrier_init(1, 1);
+  ASSERT_TRUE(waves[1]->barrier_leave());
+  waves[1]->barrier_join(1);
+  write_and_leave();
+  wait_for_round();
+  EXPECT_FALSE(ds_read(1, 64));
+}
+
 // The ended wave's write is released into the workgroup round, which wave 0
 // acquires only at its wait.
 TEST_F(ExitedWaveRaceTest, WorkgroupRoundOrdersExitedWriteOnlyAfterWait) {
