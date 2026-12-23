@@ -144,7 +144,7 @@ unrecognized value.
 
 | Enum type | Underlying type | Constant family |
 | --- | --- | --- |
-| `TemperatureType` | `int32` | `AMDSMI_TEMPERATURE_TYPE_*`, including GPU-board/baseboard sensors |
+| `TemperatureType` | `int32` | `AMDSMI_TEMPERATURE_TYPE_*`, including GPU-board/baseboard sensors; the 33 sensors added after the 27.3 release are numeric so released headers still compile |
 | `TemperatureMetric` | `int32` | `AMDSMI_TEMP_*` |
 | `ClkType` | `int32` | `AMDSMI_CLK_TYPE_*` |
 | `MemoryType` | `uint32` | BM extension: `AMDSMI_MEM_TYPE_*` |

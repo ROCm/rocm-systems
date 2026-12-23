@@ -226,6 +226,7 @@ func TestContractEnumStrings(t *testing.T) {
 		{amdsmi.AMDSMI_CARD_FORM_FACTOR_PCIE, "PCIE"},
 		{amdsmi.AMDSMI_CARD_FORM_FACTOR_OAM, "OAM"},
 		{amdsmi.AMDSMI_CARD_FORM_FACTOR_CEM, "CEM"},
+		{amdsmi.AMDSMI_CARD_FORM_FACTOR_EAM, "EAM"},
 		{amdsmi.AMDSMI_CARD_FORM_FACTOR_UNKNOWN, "UNKNOWN"},
 		{amdsmi.CardFormFactor(-1), "UNKNOWN(-1)"},
 		{amdsmi.AMDSMI_LINK_TYPE_INTERNAL, "INTERNAL"},
