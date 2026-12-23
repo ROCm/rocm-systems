@@ -322,8 +322,9 @@ util::FailureOr<SpillBracket> build_spill_bracket(const std::vector<SpillSlot> &
 std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &plan,
                                                         std::string *error_out,
                                                         TrampolineBuildErrorCode *error_code) {
-  if (error_code)
+  if (error_code) {
     *error_code = TrampolineBuildErrorCode::InvalidPlan;
+  }
   const auto valid_pc = [](uint64_t pc) {
     return pc % sizeof(uint32_t) == 0 && pc <= uint64_t{INT64_MAX} - sizeof(uint32_t);
   };
@@ -339,8 +340,9 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
                        ? compute_sopp_branch_simm16(plan.anchor_offset, plan.trampoline_offset)
                        : std::optional<int16_t>{};
   if (plan.patch_anchor && !fwd) {
-    if (error_code && valid_pc(plan.anchor_offset) && valid_pc(plan.trampoline_offset))
+    if (error_code && valid_pc(plan.anchor_offset) && valid_pc(plan.trampoline_offset)) {
       *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
+    }
     report(error_out, "relocation trampoline forward branch exceeds s_branch simm16");
     return std::nullopt;
   }
@@ -371,8 +373,9 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
   const uint64_t return_branch_pc = plan.trampoline_offset + body.size() * sizeof(uint32_t);
   const auto ret = compute_sopp_branch_simm16(return_branch_pc, plan.return_target);
   if (plan.returns_to_kernel && !ret) {
-    if (error_code && valid_pc(plan.return_target))
+    if (error_code && valid_pc(plan.return_target)) {
       *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
+    }
     report(error_out, "relocation trampoline return branch exceeds s_branch simm16");
     return std::nullopt;
   }
@@ -410,8 +413,9 @@ std::optional<TrampolineBytes> TrampolineBuilder::build(const TrampolinePlan &pl
     }
     out.trampoline_words.push_back(backward.value());
   }
-  if (error_code)
+  if (error_code) {
     *error_code = TrampolineBuildErrorCode::None;
+  }
   return out;
 }
 
@@ -772,8 +776,9 @@ bool TrampolineBuilder::plan_probe_call(TrampolinePlan &plan, const ProbeAbi &ab
 std::optional<TrampolineBytes>
 TrampolineBuilder::emit_probe_call(const TrampolinePlan &plan, std::string *error_out,
                                    TrampolineBuildErrorCode *error_code) {
-  if (error_code)
+  if (error_code) {
     *error_code = TrampolineBuildErrorCode::InvalidPlan;
+  }
   OptionalStringDiagnosticSink record_error(error_out, "probe-call emission: ");
   const util::DiagnosticEmitter error(record_error);
 
@@ -1094,8 +1099,9 @@ TrampolineBuilder::emit_probe_call(const TrampolinePlan &plan, std::string *erro
         return std::nullopt;
       }
       const auto word = build_v_mov_b32_src(vdst, arg.register_index, plan.arch, &error);
-      if (word.failed())
+      if (word.failed()) {
         return std::nullopt;
+      }
       env.push_back(word.value());
       break;
     }

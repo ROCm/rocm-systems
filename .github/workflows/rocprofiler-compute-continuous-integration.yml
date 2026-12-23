@@ -102,10 +102,11 @@ jobs:
       gfx120x_runner: ${{ steps.runner.outputs.gfx120x_runner }}
     steps:
       - name: Checkout workflow actions
-        uses: actions/checkout@v6
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           sparse-checkout: .github/actions/rocprofiler-sdk-util/resolve-ci-config
           set-safe-directory: true
+          persist-credentials: false
 
       - name: Resolve runner labels
         id: runner
@@ -121,9 +122,10 @@ jobs:
       mode: ${{ steps.generate_matrix.outputs.mode }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           sparse-checkout: projects/rocprofiler-compute/.github
+          persist-credentials: false
 
       - name: Generate and output matrix
         id: generate_matrix
@@ -218,22 +220,27 @@ jobs:
         --device /dev/dri
         --cap-add CAP_SYS_ADMIN
         --cap-add PERFMON
+        --cap-add SYS_PTRACE
         --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
         --pull always
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event_name == 'schedule' && 'rocprofiler-compute-develop' || github.ref }}
           sparse-checkout: |
             projects/rocprofiler-compute
             shared/ctest
+          persist-credentials: false
 
       - name: Setup Environment
         id: setup_env
+        env:
+          PREPARE_MATRIX_MODE: ${{ needs.prepare_matrix.outputs.mode }}
+          MATRIX_OS_RELEASE: ${{ matrix.system.os-release }}
         run: |
-          if [ '${{ needs.prepare_matrix.outputs.mode }}' = 'nightly' ]; then
+          if [ "${PREPARE_MATRIX_MODE}" = 'nightly' ]; then
             MODE=Nightly
             ADD_COVERAGE="--coverage"
           else
@@ -243,7 +250,7 @@ jobs:
           echo "mode=${MODE}" >> $GITHUB_OUTPUT
           echo "add_coverage=${ADD_COVERAGE}" >> $GITHUB_OUTPUT
 
-          if [ '${{ matrix.system.os-release }}' = '24.04' ]; then
+          if [ "${MATRIX_OS_RELEASE}" = '24.04' ]; then
             CODE_NAME=noble
           else
             CODE_NAME=jammy
@@ -330,17 +337,24 @@ jobs:
         continue-on-error: true
         timeout-minutes: ${{ matrix.system.timeout-minutes }}
         working-directory: projects/rocprofiler-compute
+        env:
+          CI_MODE: ${{ steps.setup_env.outputs.mode }}
+          ADD_COVERAGE: ${{ steps.setup_env.outputs.add_coverage }}
+          MATRIX_OS_RELEASE: ${{ matrix.system.os-release }}
+          MATRIX_GPU: ${{ matrix.system.gpu }}
+          MATRIX_RUNNER: ${{ matrix.system.runner }}
+          MATRIX_TEST_LABEL: ${{ matrix.system.test-label }}
         run: |
           set -e
           git config --global --add safe.directory ${GITHUB_WORKSPACE}
           git config --global --add safe.directory ${PWD}
           python3 ./tools/run-ci.py \
-            --name "ROCm/rocprofiler-compute-${{ github.ref_name }}-ubuntu-${{ matrix.system.os-release }}-${{ matrix.system.gpu }}" \
-            --actor "${{ github.actor }}" \
-            --site ${{ matrix.system.runner }} \
-            --mode ${{ steps.setup_env.outputs.mode }} \
+            --name "ROCm/rocprofiler-compute-${GITHUB_REF_NAME}-ubuntu-${MATRIX_OS_RELEASE}-${MATRIX_GPU}" \
+            --actor "${GITHUB_ACTOR}" \
+            --site "${MATRIX_RUNNER}" \
+            --mode "${CI_MODE}" \
             --build-jobs 16 \
-            ${{ steps.setup_env.outputs.add_coverage }} \
+            ${ADD_COVERAGE:+"${ADD_COVERAGE}"} \
             -- \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${ROCM_PATH}" \
@@ -348,12 +362,12 @@ jobs:
             -DINSTALL_TESTS=ON \
             -DPYTEST_NUMPROCS=8 \
             -- \
-            -L ${{ matrix.system.test-label }} \
-            -LE ${{ matrix.system.test-label }}_rocprofiler_compute_ci_exclude
+            -L "${MATRIX_TEST_LABEL}" \
+            -LE "${MATRIX_TEST_LABEL}_rocprofiler_compute_ci_exclude"
 
       - name: Upload Test Logs (on failure)
         if: steps.test.outcome == 'failure'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: failed-test-logs-ubuntu-${{ matrix.system.os-release }}-${{ matrix.system.arch }}
           path: |

@@ -184,8 +184,9 @@ public:
   bool remove(ExecutionPlugin *plugin) {
     const std::vector<PluginEntry>::iterator found = std::ranges::find(
         plugins_, plugin, [](const PluginEntry &entry) { return entry.plugin.get(); });
-    if (found == plugins_.end())
+    if (found == plugins_.end()) {
       return false;
+    }
     // Destroy the removed plugin before its sink, including when erasing from
     // the middle would otherwise move-assign the sink ahead of the plugin.
     PluginEntry removed = std::move(*found);
@@ -436,6 +437,23 @@ public:
         if (entry.observes_routed_memory() && plugin_observes_hot_hooks(index, &wf, cached)) {
           if (auto *observer = dynamic_cast<AmdgpuMixedFlatLdsObserver *>(entry.plugin.get())) {
             observer->onAmdgpuMixedFlatLdsAccess(inst, wf);
+          }
+        }
+      }
+    });
+  }
+
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) {
+    if (!observes_memory_routing_) {
+      return;
+    }
+    dispatch_wave_hot_hook(&wf, [&](bool cached) {
+      for (size_t index = 0; index != plugins_.size(); ++index) {
+        auto &entry = plugins_[index];
+        if (entry.observes_memory_routing && plugin_observes_hot_hooks(index, &wf, cached)) {
+          if (auto *observer =
+                  dynamic_cast<AmdgpuLdsDestinationWriteObserver *>(entry.plugin.get())) {
+            observer->onAmdgpuLdsDestinationWritten(inst, wf);
           }
         }
       }

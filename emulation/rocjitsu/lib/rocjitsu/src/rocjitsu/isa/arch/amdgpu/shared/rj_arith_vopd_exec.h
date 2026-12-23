@@ -33,7 +33,7 @@ inline void execute_dual_zero_moves(Wavefront &wave, const Operand &x, const Ope
   alignas(64) std::array<uint32_t, 32> result{};
   const uint32_t *src = zero.data();
   uint32_t *dst = result.data();
-  if (rj_internal_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, &dst, &src) !=
+  if (rj_internal_arith_v_dual_mov_b32_w32(wave.cu().arithmetic_flags(), exec, 0, dst, src) !=
       RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;

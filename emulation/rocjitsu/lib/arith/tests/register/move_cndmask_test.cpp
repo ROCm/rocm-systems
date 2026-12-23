@@ -11,7 +11,7 @@
 TEST(RegisterVMovB32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32, true>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_mov_b32_w32(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_mov_b32_w32(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         for (int lane = 0; lane < 32; ++lane) {
@@ -32,7 +32,7 @@ TEST(RegisterVCndmaskB32W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32, true>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
         return rj_internal_arith_v_cndmask_b32_w32(
-            f, e, m, r.v + d, r.v, r.v + 1, rocjitsu::arith::test::exec_mask_for_case<32>(s + 2));
+            f, e, m, r.v[d], r.v[0], r.v[1], rocjitsu::arith::test::exec_mask_for_case<32>(s + 2));
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int s) {
         auto condition = rocjitsu::arith::test::exec_mask_for_case<32>(s + 2);
@@ -66,7 +66,7 @@ TEST(RegisterVCndmaskB32W32, Arithmetic) {
 TEST(RegisterVMovB16W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32, true>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_mov_b16_w32(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_mov_b16_w32(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         for (int lane = 0; lane < 32; ++lane) {
@@ -89,7 +89,7 @@ TEST(RegisterVCndmaskB16W32, Arithmetic) {
   rocjitsu::arith::test::check_register<32, true>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
         return rj_internal_arith_v_cndmask_b16_w32(
-            f, e, m, r.v + d, r.v, r.v + 1, rocjitsu::arith::test::exec_mask_for_case<32>(s + 2));
+            f, e, m, r.v[d], r.v[0], r.v[1], rocjitsu::arith::test::exec_mask_for_case<32>(s + 2));
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int s) {
         auto condition = rocjitsu::arith::test::exec_mask_for_case<32>(s + 2);
@@ -124,7 +124,7 @@ TEST(RegisterVCndmaskB16W32, Arithmetic) {
 TEST(RegisterVMovB32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64, true>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_mov_b32_w64(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_mov_b32_w64(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -140,12 +140,30 @@ TEST(RegisterVMovB32W64, Arithmetic) {
       RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A);
 }
 
+// Each half-copy must preserve the other 32 destination lanes.
+TEST(RegisterVMovB32W64, MovesOneHalf) {
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint64_t mask : {uint64_t{UINT32_MAX}, uint64_t{UINT32_MAX} << 32}) {
+      rocjitsu::arith::test::Registers<2, 64> regs;
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        regs.v[0][lane] = lane;
+        regs.v[1][lane] = 64 + lane;
+      }
+      ASSERT_EQ(rj_internal_arith_v_mov_b32_w64(cpu, mask, 0, regs.v[1], regs.v[0]),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(regs.v[1][lane], ((mask >> lane) & 1) ? lane : 64 + lane);
+      }
+    }
+  }
+}
+
 // Check register routing and preservation of unselected destination data.
 TEST(RegisterVCndmaskB32W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64, true>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
         return rj_internal_arith_v_cndmask_b32_w64(
-            f, e, m, r.v + d, r.v, r.v + 1, rocjitsu::arith::test::exec_mask_for_case<64>(s + 2));
+            f, e, m, r.v[d], r.v[0], r.v[1], rocjitsu::arith::test::exec_mask_for_case<64>(s + 2));
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int s) {
         auto condition = rocjitsu::arith::test::exec_mask_for_case<64>(s + 2);
@@ -179,7 +197,7 @@ TEST(RegisterVCndmaskB32W64, Arithmetic) {
 TEST(RegisterVMovB16W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64, true>(
       [](auto f, auto e, auto m, auto &r, int d, int) {
-        return rj_internal_arith_v_mov_b16_w64(f, e, m, r.v + d, r.v);
+        return rj_internal_arith_v_mov_b16_w64(f, e, m, r.v[d], r.v[0]);
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int) {
         for (int lane = 0; lane < 64; ++lane) {
@@ -202,7 +220,7 @@ TEST(RegisterVCndmaskB16W64, Arithmetic) {
   rocjitsu::arith::test::check_register<64, true>(
       [](auto f, auto e, auto m, auto &r, int d, int s) {
         return rj_internal_arith_v_cndmask_b16_w64(
-            f, e, m, r.v + d, r.v, r.v + 1, rocjitsu::arith::test::exec_mask_for_case<64>(s + 2));
+            f, e, m, r.v[d], r.v[0], r.v[1], rocjitsu::arith::test::exec_mask_for_case<64>(s + 2));
       },
       [](auto &out, const auto &in, auto e, auto m, int d, int s) {
         auto condition = rocjitsu::arith::test::exec_mask_for_case<64>(s + 2);

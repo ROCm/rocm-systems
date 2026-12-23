@@ -118,6 +118,8 @@ bool has_default_direct_topology(const config::KfdDeviceConfig &device) {
         device.gfx_target_version));
     return {};
   }
+  topology.l1_size_kb = device.l1_size_kb;
+  topology.l2_size_kb = device.l2_size_kb;
   return generation->discovery_factory(topology);
 }
 

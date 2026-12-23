@@ -23,16 +23,19 @@ extern "C" __global__ void scratch_spill_probe(unsigned *__restrict__ out, unsig
 
   const unsigned gid = blockIdx.x * workgroup_size + threadIdx.x;
 
-  for (unsigned i = 0; i < kSlots; ++i)
+  for (unsigned i = 0; i < kSlots; ++i) {
     scratch[i] = gid * kSlots + i;
+  }
 
   // Dynamic index, so the array cannot live in registers. Reading back in a
   // rotated order also means a slot that was clobbered by a neighbouring wave
   // changes the sum rather than cancelling out.
   unsigned acc = 0;
-  for (unsigned i = 0; i < kSlots; ++i)
+  for (unsigned i = 0; i < kSlots; ++i) {
     acc += scratch[(gid + i) % kSlots];
+  }
 
-  if (gid < n)
+  if (gid < n) {
     out[gid] = acc;
+  }
 }

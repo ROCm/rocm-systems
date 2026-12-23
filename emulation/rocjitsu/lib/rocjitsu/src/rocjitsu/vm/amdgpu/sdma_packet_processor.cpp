@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/sdma_packet_processor.h"
+#include "rocjitsu/vm/amdgpu/sdma/packet_format.h"
 
 #include "util/bit.h"
 #include "util/log.h"
@@ -82,8 +83,6 @@ constexpr std::size_t kTimestampDwords = 3;
 constexpr std::size_t kIndirectDwords = 6;
 constexpr std::size_t kConditionalDwords = 5;
 constexpr std::size_t kRegisterWriteDwords = 3;
-constexpr std::size_t kLegacyGcrDwords = 5;
-constexpr std::size_t kGfx1250GcrDwords = 6;
 constexpr std::size_t kWaitDwords = 7;
 constexpr std::size_t kCopyBodyDwords = 6;
 constexpr std::size_t kSignalDwords = 5;
@@ -149,6 +148,7 @@ public:
     Timestamp,
     Gcr,
     HdpFlush,
+    HdpPoll,
     Write,
     Indirect,
     Conditional,
@@ -243,7 +243,7 @@ public:
 class SdmaPacketProcessor::Impl {
 public:
   explicit Impl(SdmaPacketDialect dialect, SdmaPacketCallbacks callbacks)
-      : dialect_(dialect), callbacks_(std::move(callbacks)) {
+      : format_(sdma_packet_format(dialect)), callbacks_(std::move(callbacks)) {
     if (callbacks_.acquire_cache_maintenance) {
       data_maintenance_ = [this] {
         auto acquired =
@@ -377,17 +377,6 @@ private:
     return frame.words[frame.at + offset];
   }
 
-  bool gfx11_plus() const {
-    // Extended copy counts do not opt legacy dialects into gfx11 packet layouts.
-    // RDNA4 keeps those layouts; only its rectangle copy uses the GFX12 placement.
-    return dialect_ == SdmaPacketDialect::Gfx11Plus || dialect_ == SdmaPacketDialect::Rdna4 ||
-           dialect_ == SdmaPacketDialect::Gfx1250;
-  }
-
-  bool gfx12_linear_rect() const {
-    return dialect_ == SdmaPacketDialect::Rdna4 || dialect_ == SdmaPacketDialect::Gfx1250;
-  }
-
   PacketExtent packet_extent(std::span<const uint32_t> words) const {
     const auto need = [&](std::size_t dwords) {
       return PacketExtent{.outcome = words.size() < dwords ? SdmaPacketExecutionOutcome::NeedInput
@@ -410,37 +399,33 @@ private:
         return need(kCopyLinearRectDwords);
       }
       if (subopcode == kSubopLargeSubWindow) {
-        return dialect_ == SdmaPacketDialect::LegacyExtendedCount ? need(kCopyLargeSubWindowDwords)
-                                                                  : PacketExtent{};
+        return format_.large_sub_window ? need(kCopyLargeSubWindowDwords) : PacketExtent{};
       }
       if (subopcode == kSubopLinearSwap) {
-        // This selects compatible packet layouts, not device capabilities.
-        // CDNA2 and RDNA2 also use LegacyExtendedCount; ROCr gates submission
-        // to devices that advertise swap support.
-        if (dialect_ != SdmaPacketDialect::LegacyExtendedCount &&
-            dialect_ != SdmaPacketDialect::Gfx1250) {
+        if (!format_.swap) {
           return {};
         }
       } else if (subopcode != kSubopLinear && subopcode != kSubopLinearBroadcast) {
         return {};
       }
-      if (gfx11_plus() && (header & ((1u << 30) | (1u << 31))) != 0) {
+      if (format_.copy_wait_signal && (header & ((1u << 30) | (1u << 31))) != 0) {
         const std::size_t copy_base = 1 + ((header & (1u << 30)) != 0 ? kWaitDwords : 0);
         const std::size_t signal_base = copy_base + kCopyBodyDwords;
         return need(signal_base + ((header & (1u << 31)) != 0 ? kSignalDwords : 0));
       }
       const bool broadcast =
           subopcode != kSubopLinearSwap &&
-          (subopcode == kSubopLinearBroadcast ||
-           (gfx11_plus() ? (header & (1u << 27)) != 0 : (header & (1u << 28)) != 0));
+          (subopcode == kSubopLinearBroadcast || (header & format_.broadcast_mask) != 0);
       return need(broadcast ? kCopyBroadcastDwords : kCopyLinearDwords);
     }
     case kOpFence:
-      return need(gfx11_plus() && subopcode == kSubopFence64 ? kFence64Dwords : kFenceDwords);
+      return need(format_.fence_poll64 && subopcode == kSubopFence64 ? kFence64Dwords
+                                                                     : kFenceDwords);
     case kOpTrap:
       return need(kTrapDwords);
     case kOpPollRegmem:
-      return need(gfx11_plus() && subopcode == kSubopPollMemory64 ? kPoll64Dwords : kPollDwords);
+      return need(format_.fence_poll64 && subopcode == kSubopPollMemory64 ? kPoll64Dwords
+                                                                          : kPollDwords);
     case kOpAtomic: {
       const uint32_t operation = header >> 25;
       const bool plain_add32 = operation == kAtomicAdd32 && util::bits(header, 8, 24) == 0;
@@ -449,14 +434,13 @@ private:
     case kOpConstantFill:
       return need(kFillDwords);
     case kOpPtePde:
-      return dialect_ == SdmaPacketDialect::Gfx1250 && subopcode == 0 ? need(kPtePdeGenerateDwords)
-                                                                      : PacketExtent{};
+      return format_.generate_ptes && subopcode == 0 ? need(kPtePdeGenerateDwords) : PacketExtent{};
     case kOpTimestamp:
       return need(kTimestampDwords);
     case kOpRegisterWrite:
       return need(kRegisterWriteDwords);
     case kOpGcr:
-      return need(dialect_ == SdmaPacketDialect::Gfx1250 ? kGfx1250GcrDwords : kLegacyGcrDwords);
+      return need(format_.gcr.dwords);
     case kOpHdpFlush:
       return need(1);
     case kOpWrite: {
@@ -483,17 +467,12 @@ private:
 
   bool valid_swap(const Frame &frame, const Operation &operation, std::size_t copy_base,
                   std::size_t signal_base) const {
-    // ROCr's SDMA_PKT_COPY_LINEAR_SWAP and GFX1250 variants use a 30-bit
-    // byte count. Cache policies/scopes are covered by the write cache lease;
-    // endian conversion, protected memory, broadcast, and reserved fields are
-    // not supported by this exchange operation.
-    const bool gfx1250 = dialect_ == SdmaPacketDialect::Gfx1250;
-    const uint32_t header_mask = 0xffffu | (gfx1250 ? (1u << 30) | (1u << 31) : 0);
-    const uint32_t parameter_mask = gfx1250 ? 0x7c7c0000u : 0x1c1c0000u;
-    const uint64_t alignment = gfx1250 ? 32 : 64;
-    if ((word(frame, 0) & ~header_mask) != 0 || (word(frame, copy_base) & ~0x3fffffffu) != 0 ||
-        (word(frame, copy_base + 1) & ~parameter_mask) != 0 || operation.source % alignment != 0 ||
-        operation.destinations[0] % alignment != 0) {
+    const SdmaSwapLayout &layout = *format_.swap;
+    if ((word(frame, 0) & ~layout.header_mask) != 0 ||
+        (word(frame, copy_base) & ~0x3fffffffu) != 0 ||
+        (word(frame, copy_base + 1) & ~layout.parameter_mask) != 0 ||
+        operation.source % layout.alignment != 0 ||
+        operation.destinations[0] % layout.alignment != 0) {
       return false;
     }
     // Partially overlapping ranges cannot be exchanged independently.
@@ -554,7 +533,7 @@ private:
       if (subopcode != kSubopLinear && subopcode != kSubopLinearBroadcast && !operation.swapping) {
         return SdmaPacketExecutionOutcome::Malformed;
       }
-      if (gfx11_plus() && (header & ((1u << 30) | (1u << 31))) != 0) {
+      if (format_.copy_wait_signal && (header & ((1u << 30) | (1u << 31))) != 0) {
         operation.wait_enabled = (header & (1u << 30)) != 0;
         operation.signal_enabled = (header & (1u << 31)) != 0;
         const std::size_t copy_base = 1 + (operation.wait_enabled ? kWaitDwords : 0);
@@ -585,12 +564,9 @@ private:
         }
         break;
       }
-      const bool broadcast =
-          !operation.swapping &&
-          (subopcode == kSubopLinearBroadcast ||
-           (gfx11_plus() ? (header & (1u << 27)) != 0 : (header & (1u << 28)) != 0));
-      const uint32_t count_mask =
-          broadcast || dialect_ == SdmaPacketDialect::Legacy ? 0x003fffff : 0x3fffffff;
+      const bool broadcast = !operation.swapping && (subopcode == kSubopLinearBroadcast ||
+                                                     (header & format_.broadcast_mask) != 0);
+      const uint32_t count_mask = broadcast ? 0x003fffff : format_.linear_count_mask;
       operation.count = (word(frame, 1) & count_mask) + uint64_t{1};
       operation.source = join(word(frame, 3), word(frame, 4));
       operation.destinations[0] = join(word(frame, 5), word(frame, 6));
@@ -610,7 +586,7 @@ private:
     }
     case kOpFence:
       operation.kind = Kind::Fence;
-      if (gfx11_plus() && subopcode == kSubopFence64) {
+      if (format_.fence_poll64 && subopcode == kSubopFence64) {
         operation.address = join(word(frame, 1) & ~0x7u, word(frame, 2));
         operation.value = join(word(frame, 3), word(frame, 4));
         operation.count = sizeof(uint64_t);
@@ -626,7 +602,18 @@ private:
       break;
     case kOpPollRegmem:
       operation.kind = Kind::Poll;
-      if (gfx11_plus() && subopcode == kSubopPollMemory64) {
+      if (format_.hdp_poll) {
+        const auto packet = std::span(frame.words).subspan(frame.at, extent.dwords);
+        const auto hdp = format_.hdp_poll(packet, callbacks_.hdp_registers);
+        if (hdp == SdmaHdpPoll::Malformed) {
+          return SdmaPacketExecutionOutcome::Malformed;
+        }
+        if (hdp == SdmaHdpPoll::Flush) {
+          operation.kind = Kind::HdpPoll;
+          break;
+        }
+      }
+      if (format_.fence_poll64 && subopcode == kSubopPollMemory64) {
         operation.function = (header >> 28) & 0x7;
         operation.address = join(word(frame, 1) & ~0x7u, word(frame, 2));
         operation.reference = join(word(frame, 3), word(frame, 4));
@@ -684,7 +671,7 @@ private:
       break;
     case kOpGcr:
       operation.kind = Kind::Gcr;
-      operation.value32 = word(frame, dialect_ == SdmaPacketDialect::Gfx1250 ? 3 : 2);
+      operation.value32 = word(frame, format_.gcr.control);
       break;
     case kOpHdpFlush:
       operation.kind = Kind::HdpFlush;
@@ -727,6 +714,13 @@ private:
     case kOpRegisterWrite:
       operation.kind = Kind::RegisterWrite;
       operation.address = word(frame, 1);
+      if (format_.register_byte_offset) {
+        const auto offset = format_.register_byte_offset(header, word(frame, 1));
+        if (!offset) {
+          return SdmaPacketExecutionOutcome::Malformed;
+        }
+        operation.address = *offset;
+      }
       operation.value32 = word(frame, 2);
       break;
     default:
@@ -813,7 +807,7 @@ private:
   // Normalize the packed rectangle and the byte-oriented large sub-window into
   // the same resumable copy. Pitches and extents encode value minus one.
   bool decode_linear_rect(const Frame &frame, Operation &operation, bool large) {
-    const bool gfx12_rect = gfx12_linear_rect();
+    const auto &rect = format_.rect;
     const uint32_t element = util::bits(word(frame, 0), 29, 31);
     if (large) {
       // Support the plain byte layout only. Slice pitches have 48 bits.
@@ -821,15 +815,10 @@ private:
           (word(frame, 16) >> 16) != 0) {
         return false;
       }
-    } else if (element > 4 || (!gfx12_rect && (util::bits(word(frame, 12), 16, 17) != 0 ||
-                                               util::bits(word(frame, 12), 24, 25) != 0))) {
-      // The pre-GFX12 packed layout can request unsupported endian swapping.
+    } else if (element > 4 || (word(frame, 12) & rect.endian_mask) != 0) {
       return false;
     }
     const uint64_t element_bytes = uint64_t{1} << element;
-    const int xy_last = gfx12_rect ? 15 : 13;
-    const int z_last = gfx12_rect ? 13 : 10;
-    const int pitch_first = gfx12_rect ? 16 : 13;
 
     struct Operand {
       uint64_t base;
@@ -849,24 +838,24 @@ private:
                 .pitch = word(frame, at + 5) + uint64_t{1},
                 .slice = join(word(frame, at + 6), word(frame, at + 7)) + 1};
       }
-      const uint64_t pitch = util::bits(word(frame, at + 3), pitch_first, 31);
-      const uint64_t slice =
-          gfx12_rect ? word(frame, at + 4) : util::bits(word(frame, at + 4), 0, 27);
+      const uint64_t pitch = util::bits(word(frame, at + 3), rect.pitch_first, 31);
+      const uint64_t slice = word(frame, at + 4) & rect.slice_mask;
       return {.base = base,
-              .x = util::bits(word(frame, at + 2), 0, xy_last),
-              .y = util::bits(word(frame, at + 2), 16, 16 + xy_last),
-              .z = util::bits(word(frame, at + 3), 0, z_last),
+              .x = util::bits(word(frame, at + 2), 0, rect.xy_last),
+              .y = util::bits(word(frame, at + 2), 16, 16 + rect.xy_last),
+              .z = util::bits(word(frame, at + 3), 0, rect.z_last),
               .pitch = (pitch + 1) * element_bytes,
               .slice = (slice + 1) * element_bytes};
     };
     const Operand src = operand(1);
     const Operand dst = operand(large ? 9 : 6);
     const uint64_t rect_x =
-        (large ? word(frame, 17) : util::bits(word(frame, 11), 0, xy_last)) + uint64_t{1};
+        (large ? word(frame, 17) : util::bits(word(frame, 11), 0, rect.xy_last)) + uint64_t{1};
     const uint64_t rect_y =
-        (large ? word(frame, 18) : util::bits(word(frame, 11), 16, 16 + xy_last)) + uint64_t{1};
+        (large ? word(frame, 18) : util::bits(word(frame, 11), 16, 16 + rect.xy_last)) +
+        uint64_t{1};
     const uint64_t rect_z =
-        (large ? word(frame, 19) : util::bits(word(frame, 12), 0, z_last)) + uint64_t{1};
+        (large ? word(frame, 19) : util::bits(word(frame, 12), 0, rect.z_last)) + uint64_t{1};
     const uint64_t row_bytes = rect_x * element_bytes;
     const std::optional<uint64_t> row_count = util::checked_mul(rect_y, rect_z);
     if (!row_count) {
@@ -1118,10 +1107,9 @@ private:
     }
     const auto pattern = std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(operation.value32);
     for (std::size_t index = 0; index < operation.chunk_size; ++index) {
-      operation.scratch[index] =
-          dialect_ == SdmaPacketDialect::Gfx1250 || operation.fill_size == kFillSizeDword
-              ? pattern[(operation.completed + index) % pattern.size()]
-              : pattern[0];
+      operation.scratch[index] = format_.fill_repeats_dword || operation.fill_size == kFillSizeDword
+                                     ? pattern[(operation.completed + index) % pattern.size()]
+                                     : pattern[0];
     }
   }
 
@@ -1174,6 +1162,26 @@ private:
     if (operation.phase == 0 &&
         (!operation.completes_signal || !local_counter(operation.address, operation.count))) {
       operation.phase = 2;
+    }
+    if (operation.phase == 0 && !access_->info().legacy_cache_compatible &&
+        !operation.cas_expected_valid) {
+      // A System PTE can map guest RAM or a peer BAR. Only the admitted PCI
+      // atomic knows which backing supplied the word. Reuse it for the CAS.
+      const auto width = static_cast<uint32_t>(operation.count);
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.address, width, VmAccessKind::Atomic);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      const AtomicLoadResult loaded = access_->atomic_load(operation.address, width);
+      if (loaded.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(loaded.outcome);
+      }
+      operation.cas_expected = loaded.value;
+      operation.cas_expected_valid = true;
+      if (loaded.peer) {
+        operation.phase = 2;
+      }
     }
     if (operation.phase == 0) {
       MemoryIngressAdmission admitted =
@@ -1266,6 +1274,19 @@ private:
     case Kind::Nop:
     case Kind::HdpFlush:
       return SdmaPacketExecutionOutcome::Complete;
+    case Kind::HdpPoll: {
+      // A coherent host completes the request synchronously once device
+      // cache maintenance is visible. A busy device retries the whole poll.
+      auto cache_lease = acquire_write_cache_maintenance();
+      if (cache_lease.failed()) {
+        return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+      }
+      if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+        return SdmaPacketExecutionOutcome::Unavailable;
+      }
+      state_->operation_committed = true;
+      return SdmaPacketExecutionOutcome::Complete;
+    }
     case Kind::Copy:
       return execute_copy(operation);
     case Kind::Fence: {
@@ -1368,10 +1389,7 @@ private:
       return map_outcome(outcome);
     }
     case Kind::Gcr: {
-      const bool gfx1250 = dialect_ == SdmaPacketDialect::Gfx1250;
-      const uint32_t wb = gfx1250 ? (1u << 15) : (1u << 31);
-      const uint32_t inv = gfx1250 ? ((1u << 14) | (1u << 13)) : ((1u << 30) | (1u << 29));
-      if ((operation.value32 & wb) != 0) {
+      if ((operation.value32 & format_.gcr.writeback) != 0) {
         if (callbacks_.acquire_cache_maintenance) {
           util::FailureOr<CacheMaintenanceResult> lease =
               callbacks_.acquire_cache_maintenance(SdmaCacheOperation::WritebackInvalidate);
@@ -1383,7 +1401,7 @@ private:
           }
           state_->operation_committed = true;
         }
-      } else if ((operation.value32 & inv) != 0) {
+      } else if ((operation.value32 & format_.gcr.invalidate) != 0) {
         if (callbacks_.acquire_cache_maintenance) {
           util::FailureOr<CacheMaintenanceResult> lease =
               callbacks_.acquire_cache_maintenance(SdmaCacheOperation::Invalidate);
@@ -1516,7 +1534,7 @@ private:
     return finish(SdmaPacketExecutionOutcome::Complete);
   }
 
-  SdmaPacketDialect dialect_;
+  const SdmaPacketFormat &format_;
   SdmaPacketCallbacks callbacks_;
   VmTransferMaintenance data_maintenance_;
   bool data_maintenance_failed_ = false;

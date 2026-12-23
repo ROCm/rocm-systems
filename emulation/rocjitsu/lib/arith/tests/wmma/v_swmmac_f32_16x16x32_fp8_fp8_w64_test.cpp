@@ -128,7 +128,7 @@ TEST(SwmmacF32FP8FP8K32W64, Arithmetic) {
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = selected_input;
           ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 1, r.v + 7),
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v[0], r.v + 1, r.v[7]),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
@@ -172,8 +172,8 @@ TEST(SwmmacF32FP8FP8K32W64, LoosePairOrderAndTinyAccumulator) {
         regs.v[1][15] = 0x00003838u;
       }
       ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, regs.v + 3, regs.v, regs.v + 1,
-                    regs.v + 7),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, regs.v + 3, regs.v[0], regs.v + 1,
+                    regs.v[7]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       if (subnormal) {
         EXPECT_TRUE(regs.v[6][63] == 0U || regs.v[6][63] == 1U);
@@ -209,14 +209,14 @@ TEST(SwmmacF32FP8FP8K32W64, NonAscendingMetadataPairs) {
   Registers expected = input;
   ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(
                 RJ_INTERNAL_CPU_BASELINE | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, expected.v + 3,
-                expected.v, expected.v + 1, expected.v + 7),
+                expected.v[0], expected.v + 1, expected.v[7]),
             RJ_INTERNAL_ARITH_SUCCESS);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     SCOPED_TRACE(cpu);
     Registers actual = input;
     ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, actual.v + 3, actual.v, actual.v + 1,
-                  actual.v + 7),
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, actual.v + 3, actual.v[0],
+                  actual.v + 1, actual.v[7]),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (int reg = 3; reg < 7; ++reg) {
       for (int lane = 0; lane < 64; ++lane) {
