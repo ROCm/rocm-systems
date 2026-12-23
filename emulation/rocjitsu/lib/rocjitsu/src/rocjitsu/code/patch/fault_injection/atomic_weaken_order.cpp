@@ -597,12 +597,29 @@ bool has_pending_register_result(const AtomicOrderProfile &profile, const Instru
   return false;
 }
 
+// RDNA3 can emit both VS and LGKM waits for an LDS publication. Look past
+// operand setup to distinguish that case from a vector store release.
+bool preceding_lds_store(std::span<const Instruction *const> preceding) {
+  for (const Instruction *inst : std::views::reverse(preceding)) {
+    if (inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Store) {
+      return inst->amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds;
+    }
+    // A later load cannot change which store is being published. The
+    // pending-result check below protects any wait that the load needs.
+    if (inst->amdgpu_memory_kind() != amdgpu::MemoryKind::Load &&
+        !fault_mutation_detail::bounded_bookkeeping(*inst)) {
+      break;
+    }
+  }
+  return false;
+}
+
 // A retained drain can still order the publication through intervening ALU
 // instructions. Conversely, the selected wait may complete a previous atomic.
 bool conflicts_with_release(const AtomicOrderProfile &profile,
                             std::span<const Instruction *const> preceding,
                             const std::unordered_set<uint64_t> &removed_waits,
-                            const InstructionPoint *writeback) {
+                            const InstructionPoint *writeback, bool use_lgkm) {
   bool retains_lds_drain = false;
   bool removes_lds_wait = false;
   for (const Instruction *inst : std::views::reverse(preceding)) {
@@ -614,8 +631,13 @@ bool conflicts_with_release(const AtomicOrderProfile &profile,
       removes_lds_wait |= wait.constrains_lds;
       continue;
     }
-    const bool cdna34 = profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4;
-    if ((cdna34 ? wait.drains_lds : wait.drains_store) ||
+    // The producer's wait precedes GLOBAL_WB and cannot drain that writeback.
+    if (profile.arch == IsaFamily::Cdna5 && writeback &&
+        inst->src_loc() < writeback->instruction->src_loc() &&
+        inst->amdgpu_operation() == amdgpu::Operation::S_WAIT_STORECNT && wait.drains_store) {
+      continue;
+    }
+    if ((use_lgkm ? wait.drains_lds : wait.drains_store) ||
         inst->amdgpu_operation() == amdgpu::Operation::GLOBAL_WB ||
         inst->mnemonic() == "buffer_wbl2") {
       return true;
@@ -627,6 +649,10 @@ bool conflicts_with_release(const AtomicOrderProfile &profile,
     }
     if (inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Store) {
       return retains_lds_drain && inst->amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds;
+    }
+    if (profile.arch == IsaFamily::Rdna3 && use_lgkm &&
+        inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Load) {
+      continue;
     }
     if (!fault_mutation_detail::bounded_bookkeeping(*inst)) {
       break;
@@ -652,8 +678,24 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
     preceding.push_back(&instruction);
   }
 
-  const bool cdna34 = profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4;
   uint64_t expected_end = atomic_offset;
+  // Only the first atomic can step over a leading s_clause. Exclude that
+  // header from both producer identification and the retained-wait scan.
+  if (profile.arch == IsaFamily::Rdna3 && atomic.is_clause_member && !preceding.empty()) {
+    const uint64_t offset = preceding.back()->src_loc();
+    const std::map<uint64_t, InstructionPoint>::const_iterator header = points.find(offset);
+    if (header == points.end() || !header->second.is_clause || header->second.bytes.size() != 4 ||
+        offset + 4 != atomic_offset ||
+        !same_owners_and_container(atomic, header->second, has_containers)) {
+      return {};
+    }
+    preceding.pop_back();
+    expected_end = offset;
+  }
+  const bool cdna34 = profile.arch == IsaFamily::Cdna3 || profile.arch == IsaFamily::Cdna4;
+  const bool use_lgkm =
+      cdna34 || (profile.arch == IsaFamily::Rdna3 && preceding_lds_store(preceding));
+  bool drains_vmcnt = false;
   std::vector<const InstructionPoint *> members;
   std::unordered_set<uint64_t> removed_wait_offsets;
   const InstructionPoint *writeback = nullptr;
@@ -665,14 +707,11 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
       break;
     }
     const InstructionPoint &candidate = found->second;
-    // A leading s_clause belongs only to the first atomic in the clause.
-    if (profile.arch == IsaFamily::Rdna3 && expected_end == atomic_offset &&
-        atomic.is_clause_member && candidate.is_clause && candidate.bytes.size() == 4) {
-      expected_end = offset;
-      continue;
-    }
-    if (is_cdna34_cache(profile, candidate, "buffer_wbl2")) {
-      if (!candidate.standalone || claimed.contains(offset)) {
+    if (cdna34 && inst->mnemonic() == "buffer_wbl2") {
+      // A VM-only drain proves completion but stays in the guest. A combined
+      // wait also orders LDS and is replaced as one complete instruction.
+      if (!drains_vmcnt || !is_cdna34_cache(profile, candidate, "buffer_wbl2") ||
+          !candidate.standalone || claimed.contains(offset)) {
         return {};
       }
       writeback = &candidate;
@@ -701,7 +740,8 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
          !wait.drains_lds)) {
       return {};
     }
-    if (cdna34 ? wait.drains_lds : wait.drains_store) {
+    drains_vmcnt |= wait.drains_load;
+    if (use_lgkm ? wait.drains_lds : wait.drains_store) {
       if (claimed.contains(offset)) {
         return {};
       }
@@ -710,11 +750,10 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
     }
   }
 
-  // GLOBAL_WB is asynchronous. SYS requires both the writeback and a
-  // subsequent store drain. A narrower release can use the drain on its own.
-  if (members.empty() || (profile.arch == IsaFamily::Rdna4 && removed_wait_offsets.empty()) ||
-      (scope == 3 && !writeback) ||
-      conflicts_with_release(profile, preceding, removed_wait_offsets, writeback)) {
+  // Both GFX12 profiles require a store drain after GLOBAL_WB. On RDNA4
+  // the SYS profile also requires the writeback itself.
+  if (members.empty() || (!cdna34 && removed_wait_offsets.empty()) || (scope == 3 && !writeback) ||
+      conflicts_with_release(profile, preceding, removed_wait_offsets, writeback, use_lgkm)) {
     return {};
   }
   for (const InstructionPoint *member : members) {
@@ -808,6 +847,16 @@ qualify_acquire_members(const AtomicOrderProfile &profile, const InstructionPoin
   if (matches.size() != 1 ||
       fault_mutation_detail::has_later_invalidate(*matches.front(), minimum_scope, points)) {
     return {};
+  }
+  if (profile.arch == IsaFamily::Cdna5) {
+    const auto compatible = [has_containers](const InstructionPoint &cache,
+                                             const InstructionPoint &point) {
+      return point.standalone && same_owners_and_container(cache, point, has_containers);
+    };
+    if (!fault_mutation_detail::find_invalidate_completion(
+            *matches.front(), points, kMaximumAcquireBookkeepingBytes, compatible)) {
+      return {};
+    }
   }
   return matches;
 }

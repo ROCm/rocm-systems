@@ -112,6 +112,8 @@ TEST_F(FaultAtomicOrderCliTest, HelpAndCapabilitiesExposeAtomicWeakenOrder) {
   ASSERT_EQ(run({"--help"}), 0) << stderr_;
   EXPECT_NE(stdout_.find("AtomicWeakenOrder"), std::string::npos);
   EXPECT_NE(stdout_.find("--order-edge"), std::string::npos);
+  EXPECT_NE(stdout_.find("acquire-only"), std::string::npos);
+  EXPECT_NE(stdout_.find("--order-edge acquire"), std::string::npos);
 
   ASSERT_EQ(run({"--capabilities"}), 0) << stderr_;
   for (const std::string_view expected : {

@@ -34,10 +34,11 @@ constexpr std::array<uint32_t, 2> kCdnaBufferWbl2Sc1 = {0xe0a08000u, 0x00000000u
 constexpr std::array<uint32_t, 2> kCdnaBufferWbl2NoSc1 = {0xe0a00000u, 0x00000000u};
 constexpr std::array<uint32_t, 2> kCdnaBufferInvSc1 = {0xe0a48000u, 0x00000000u};
 constexpr std::array<uint32_t, 2> kCdnaBufferInvNoSc1 = {0xe0a40000u, 0x00000000u};
-constexpr uint32_t kCdnaWaitVmcntLgkmcntZero = 0xbf8c0070u; // s_waitcnt vmcnt(0) lgkmcnt(0)
-constexpr uint32_t kCdnaWaitVmcntZero = 0xbf8c0f70u;        // s_waitcnt vmcnt(0)
-constexpr uint32_t kCdnaWaitLgkmcntZero = 0xbf8cc07fu;      // s_waitcnt lgkmcnt(0)
-constexpr uint32_t kCdnaWaitVmcntOne = 0xbf8c0f71u;         // s_waitcnt vmcnt(1)
+constexpr uint32_t kCdnaWaitVmcntLgkmcntZero = 0xbf8c0070u;    // s_waitcnt vmcnt(0) lgkmcnt(0)
+constexpr uint32_t kCdnaWaitVmcntZero = 0xbf8c0f70u;           // s_waitcnt vmcnt(0)
+constexpr uint32_t kCdnaWaitLgkmcntZero = 0xbf8cc07fu;         // s_waitcnt lgkmcnt(0)
+constexpr uint32_t kCdnaWaitVmcntOne = 0xbf8c0f71u;            // s_waitcnt vmcnt(1)
+constexpr uint32_t kCdnaWaitVmcntOneLgkmcntZero = 0xbf8c0071u; // s_waitcnt vmcnt(1) lgkmcnt(0)
 
 // RDNA3 (gfx1100) native encodings from amdclang++ / llvm-mc.
 constexpr uint32_t kRdna3WaitVscntNullZero = 0xbc7c0000u; // s_waitcnt_vscnt null, 0
@@ -293,7 +294,7 @@ TEST(FaultAtomicWeakenOrderProfiles, Cdna34GlobalSequencePreservesVmcntOnlyWait)
 }
 
 TEST(FaultAtomicWeakenOrderProfiles,
-     Cdna34RejectsUnscopedCacheNonZeroWaitUnsupportedFormsWrongWaveAndLateFailure) {
+     Cdna34RejectsUnscopedCacheNonZeroWaitUnsupportedFormsWrongWaveAndStaleIdentity) {
   const test::LegacyAtomicTargetCase &fixture = test::kLegacyAtomicTargetCases[0]; // gfx950 wave64
   const std::array<uint32_t, 2> global_atomic =
       test::legacy_atomic_words(fixture, test::LegacyAtomicForm::GlobalAdd, 0, true);
@@ -332,9 +333,10 @@ TEST(FaultAtomicWeakenOrderProfiles,
     const std::array<uint32_t, 2> buf =
         test::legacy_atomic_words(fixture, test::LegacyAtomicForm::BufferAdd, 0, true);
     const FaultMutationContext context(test::make_legacy_atomic_sequence_elf(
-        fixture, {kCdnaBufferWbl2Sc1[0], kCdnaBufferWbl2Sc1[1], ds[0], ds[1], kCdnaBufferWbl2Sc1[0],
-                  kCdnaBufferWbl2Sc1[1], buf[0], buf[1], kCdnaBufferWbl2Sc1[0],
-                  kCdnaBufferWbl2Sc1[1], global_atomic[0], global_atomic[1]}));
+        fixture, {kCdnaBufferWbl2Sc1[0], kCdnaBufferWbl2Sc1[1], kCdnaWaitVmcntZero, ds[0], ds[1],
+                  kCdnaBufferWbl2Sc1[0], kCdnaBufferWbl2Sc1[1], kCdnaWaitVmcntZero, buf[0], buf[1],
+                  kCdnaBufferWbl2Sc1[0], kCdnaBufferWbl2Sc1[1], kCdnaWaitVmcntZero,
+                  global_atomic[0], global_atomic[1]}));
     const FailureOr<AtomicOrderInventory> inv =
         discover_atomic_weaken_order(context, "test_kernel", error);
     ASSERT_TRUE(inv.succeeded()) << error.message;
@@ -355,15 +357,15 @@ TEST(FaultAtomicWeakenOrderProfiles,
   // 4. Wave32 descriptor is rejected on CDNA4/CDNA3.
   {
     std::vector<uint8_t> wrong_wave = test::make_legacy_atomic_sequence_elf(
-        fixture,
-        {kCdnaBufferWbl2Sc1[0], kCdnaBufferWbl2Sc1[1], global_atomic[0], global_atomic[1]});
+        fixture, {kCdnaBufferWbl2Sc1[0], kCdnaBufferWbl2Sc1[1], kCdnaWaitVmcntZero,
+                  global_atomic[0], global_atomic[1]});
     set_descriptor_wave32(wrong_wave, true);
     const FaultMutationContext context(wrong_wave);
     EXPECT_TRUE(discover_atomic_weaken_order(context, "test_kernel", error).failed());
     EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
   }
 
-  // 5. Late-member failure / stale identity: a selection whose second release member
+  // 5. Stale identity: a selection whose second release member
   // (s_waitcnt at offset 8) differs in another context fails closed with BadIdentity.
   {
     std::vector<uint8_t> image = test::make_legacy_atomic_sequence_elf(
@@ -459,6 +461,99 @@ TEST(FaultAtomicWeakenOrderProfiles,
   }
 }
 
+TEST(FaultAtomicWeakenOrderProfiles, Rdna3LdsPublicationRemovesOnlyLgkmWait) {
+  // ConSan publication.s issues ds_store_b32 v7, v8 before setting up the atomic operands.
+  constexpr std::array<uint32_t, 2> store = {0xd8340000u, 0x00000807u};
+  constexpr std::array<uint32_t, 2> load = {0xd8d80000u, 0x09000007u}; // ds_load_b32 v9, v7
+  for (const size_t case_index : {2u, 3u}) {
+    const test::LegacyAtomicTargetCase &fixture = test::kLegacyAtomicTargetCases[case_index];
+    SCOPED_TRACE(fixture.name);
+    const std::array<uint32_t, 2> atomic =
+        test::legacy_atomic_words(fixture, test::LegacyAtomicForm::GlobalAdd, 0, true);
+    FaultMutationError error;
+    for (const bool include_vs : {false, true}) {
+      SCOPED_TRACE(include_vs);
+      std::vector<uint32_t> words = {store[0], store[1], 0x7e000280u, 0x7e020281u};
+      if (include_vs) {
+        words.push_back(kRdna3WaitVscntNullZero);
+      }
+      words.insert(words.end(), {kRdna3WaitLgkmcntZero, atomic[0], atomic[1], kRdna3WaitVmcntZero,
+                                 kRdna3BufferGl1Inv[0], kRdna3BufferGl1Inv[1],
+                                 kRdna3BufferGl0Inv[0], kRdna3BufferGl0Inv[1]});
+      const FaultMutationContext context(
+          test::make_legacy_atomic_sequence_elf(fixture, std::move(words)));
+      const FailureOr<AtomicOrderInventory> inventory =
+          discover_atomic_weaken_order(context, "test_kernel", error);
+      ASSERT_TRUE(inventory.succeeded()) << error.message;
+      const FailureOr<AtomicOrderSelection> selected = select_atomic_weaken_order(
+          inventory.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+      ASSERT_TRUE(selected.succeeded()) << error.message;
+      const AtomicOrderSite &site = selected.value().site();
+      ASSERT_EQ(site.release_members.size(), 1u);
+      EXPECT_EQ(site.release_members.front().offset, include_vs ? 20u : 16u);
+      EXPECT_EQ(site.release_members.front().form, "s_waitcnt");
+      EXPECT_EQ(site.acquire_members.size(), 2u);
+      for (const AtomicOrderEdge edge : {AtomicOrderEdge::Release, AtomicOrderEdge::Any}) {
+        const FailureOr<AtomicOrderResult> result =
+            apply_atomic_weaken_order(context, selected.value(), edge, error);
+        ASSERT_TRUE(result.succeeded()) << error.message;
+        EXPECT_EQ(result.value().applied_edge, AtomicOrderEdge::Release);
+        EXPECT_EQ(result.value().physical_edit_count, 1u);
+        EXPECT_TRUE(matches_profile_order_oracle(context, site, site.release_members, fixture.arch,
+                                                 result.value().image));
+      }
+    }
+
+    // VS alone cannot order the LDS store. A pending DS load still needs its LGKM drain.
+    const std::vector<std::vector<uint32_t>> rejected = {
+        {store[0], store[1], kRdna3WaitVscntNullZero, atomic[0], atomic[1]},
+        {store[0], store[1], load[0], load[1], kRdna3WaitVscntNullZero, kRdna3WaitLgkmcntZero,
+         atomic[0], atomic[1]},
+        {load[0], load[1], store[0], store[1], kRdna3WaitVscntNullZero, kRdna3WaitLgkmcntZero,
+         atomic[0], atomic[1]}};
+    for (const std::vector<uint32_t> &words : rejected) {
+      SCOPED_TRACE(testing::PrintToString(words));
+      const FaultMutationContext context(test::make_legacy_atomic_sequence_elf(fixture, words));
+      const FailureOr<AtomicOrderInventory> inventory =
+          discover_atomic_weaken_order(context, "test_kernel", error);
+      ASSERT_TRUE(inventory.succeeded()) << error.message;
+      ASSERT_EQ(inventory.value().sites().size(), 1u);
+      EXPECT_TRUE(inventory.value().sites().front().release_members.empty());
+    }
+  }
+}
+
+TEST(FaultAtomicWeakenOrderProfiles, Rdna3PairLateMemberFailurePublishesNoPartialMutant) {
+  const test::LegacyAtomicTargetCase &fixture = test::kLegacyAtomicTargetCases[2];
+  const std::array<uint32_t, 2> atomic =
+      test::legacy_atomic_words(fixture, test::LegacyAtomicForm::GlobalAdd, 0, true);
+  // The unreachable branch at 32 targets byte 24 inside buffer_gl0_inv [20, 28).
+  // Only full-text replacement validation sees the reference to the second member.
+  const FailureOr<uint32_t> branch = build_s_branch(-3, fixture.arch);
+  ASSERT_TRUE(branch.succeeded());
+  const std::vector<uint8_t> image = test::make_legacy_atomic_sequence_elf(
+      fixture, {atomic[0], atomic[1], kRdna3WaitVmcntZero, kRdna3BufferGl1Inv[0],
+                kRdna3BufferGl1Inv[1], kRdna3BufferGl0Inv[0], kRdna3BufferGl0Inv[1],
+                build_s_endpgm(fixture.arch).value(), branch.value()});
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<AtomicOrderInventory> inventory =
+      discover_atomic_weaken_order(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const FailureOr<AtomicOrderSelection> selected =
+      select_atomic_weaken_order(inventory.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  const AtomicOrderSite &site = selected.value().site();
+  ASSERT_EQ(site.acquire_members.size(), 2u);
+  EXPECT_EQ(site.acquire_members[0].offset, 12u);
+  EXPECT_EQ(site.acquire_members[1].offset, 20u);
+  EXPECT_TRUE(apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Acquire, error)
+                  .failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm) << error.message;
+  EXPECT_EQ(error.offset, 24u);
+  EXPECT_TRUE(std::ranges::equal(context.image(), image));
+}
+
 TEST(FaultAtomicWeakenOrderProfiles, Rdna3RemovesPairedAcquireCacheAtomicallyAndPreservesWaits) {
   for (const size_t case_index : {2u, 3u}) {
     const test::LegacyAtomicTargetCase &fixture = test::kLegacyAtomicTargetCases[case_index];
@@ -522,7 +617,7 @@ TEST(FaultAtomicWeakenOrderProfiles, Rdna3RemovesPairedAcquireCacheAtomicallyAnd
 }
 
 TEST(FaultAtomicWeakenOrderProfiles,
-     Rdna3RejectsIncompletePairNonZeroVscntUnsupportedFormsAndLatePairFailure) {
+     Rdna3RejectsIncompletePairNonZeroVscntUnsupportedFormsAndStaleIdentity) {
   const test::LegacyAtomicTargetCase &fixture = test::kLegacyAtomicTargetCases[2]; // gfx1100 wave32
   const std::array<uint32_t, 2> global_atomic =
       test::legacy_atomic_words(fixture, test::LegacyAtomicForm::GlobalAdd, 0, true);
@@ -592,7 +687,7 @@ TEST(FaultAtomicWeakenOrderProfiles,
     }
   }
 
-  // 5. Late-member failure / stale identity: when the second pair member (buffer_gl0_inv at
+  // 5. Stale identity: when the second pair member (buffer_gl0_inv at
   // offset 20) differs in another context, apply fails closed with BadIdentity.
   {
     std::vector<uint8_t> image = test::make_legacy_atomic_sequence_elf(
@@ -713,6 +808,158 @@ TEST(FaultAtomicWeakenOrderProfiles,
   }
 }
 
+TEST(FaultAtomicWeakenOrderProfiles, Cdna34WritebackRequiresSubsequentVmcntZero) {
+  constexpr std::array<uint32_t, 2> store = {0xdc708040u, 0x00020100u}; // global_store_dword
+  for (const size_t case_index : {0u, 1u}) {
+    const test::LegacyAtomicTargetCase &fixture = test::kLegacyAtomicTargetCases[case_index];
+    SCOPED_TRACE(fixture.name);
+    const std::array<uint32_t, 2> atomic =
+        test::legacy_atomic_words(fixture, test::LegacyAtomicForm::GlobalAdd);
+    // The first VM wait completes the store. Only a later VM drain can complete WBL2.
+    const std::vector<std::vector<uint32_t>> insufficient = {
+        {}, {kCdnaWaitVmcntOne}, {kCdnaWaitLgkmcntZero}, {kCdnaWaitVmcntOneLgkmcntZero}};
+    for (const std::vector<uint32_t> &suffix : insufficient) {
+      SCOPED_TRACE(testing::PrintToString(suffix));
+      std::vector<uint32_t> words = {store[0], store[1], kCdnaWaitVmcntZero, kCdnaBufferWbl2Sc1[0],
+                                     kCdnaBufferWbl2Sc1[1]};
+      words.insert(words.end(), suffix.begin(), suffix.end());
+      words.insert(words.end(), {atomic[0], atomic[1], kCdnaWaitVmcntZero, kCdnaBufferInvSc1[0],
+                                 kCdnaBufferInvSc1[1]});
+      const FaultMutationContext context(
+          test::make_legacy_atomic_sequence_elf(fixture, std::move(words)));
+      FaultMutationError error;
+      const FailureOr<AtomicOrderInventory> inventory =
+          discover_atomic_weaken_order(context, "test_kernel", error);
+      ASSERT_TRUE(inventory.succeeded()) << error.message;
+      const FailureOr<AtomicOrderSelection> selected = select_atomic_weaken_order(
+          inventory.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+      ASSERT_TRUE(selected.succeeded()) << error.message;
+      const AtomicOrderSite &site = selected.value().site();
+      EXPECT_TRUE(site.release_members.empty());
+      ASSERT_EQ(site.acquire_members.size(), 1u);
+      EXPECT_TRUE(
+          apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Release, error)
+              .failed());
+      EXPECT_EQ(error.code, FaultMutationErrorCode::NoCandidates);
+      const FailureOr<AtomicOrderResult> result =
+          apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Any, error);
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      EXPECT_EQ(result.value().applied_edge, AtomicOrderEdge::Acquire);
+      EXPECT_TRUE(matches_profile_order_oracle(context, site, site.acquire_members, fixture.arch,
+                                               result.value().image));
+    }
+  }
+}
+
+struct Cdna5CompletionCase {
+  std::vector<uint32_t> words;
+  bool complete = false;
+};
+
+TEST(FaultAtomicWeakenOrderProfiles, Cdna5RequiresInvalidateCompletionBeforePayloadLoad) {
+  const test::AtomicTargetCase &fixture = test::kAtomicTargetCases[0];
+  const std::array<uint32_t, 3> atomic =
+      test::atomic_test_words(fixture, test::AtomicTestForm::GlobalAdd);
+  const std::array<uint32_t, 3> load = cdna5::build_vglobal(
+      cdna5::kGlobalLoadB32Vglobal, {.saddr = amdgpu::kModernNullSelector, .vdst = 8, .vaddr = 2});
+  // The fixture appends a final load wait, too late to order the payload read.
+  constexpr uint32_t kLoadZeroDsOne = 0xbfc80001u;
+  const std::array<Cdna5CompletionCase, 5> suffixes = {{
+      {.words = {}},
+      {.words = {kCdna5WaitKmcntZero}},
+      {.words = {kCdna5WaitLoadZero + 1}},
+      {.words = {kCdna5WaitLoadZero}, .complete = true},
+      {.words = {kLoadZeroDsOne}, .complete = true},
+  }};
+  for (const Cdna5CompletionCase &suffix : suffixes) {
+    SCOPED_TRACE(testing::PrintToString(suffix.words));
+    std::vector<uint32_t> words = {atomic[0],
+                                   atomic[1],
+                                   atomic[2],
+                                   kCdna5WaitLoadZero,
+                                   kCdna5GlobalInvDev[0],
+                                   kCdna5GlobalInvDev[1],
+                                   kCdna5GlobalInvDev[2]};
+    words.insert(words.end(), suffix.words.begin(), suffix.words.end());
+    words.insert(words.end(), load.begin(), load.end());
+    const FaultMutationContext context(test::make_atomic_sequence_elf(fixture, std::move(words)));
+    FaultMutationError error;
+    const FailureOr<AtomicOrderInventory> inventory =
+        discover_atomic_weaken_order(context, "test_kernel", error);
+    ASSERT_TRUE(inventory.succeeded()) << error.message;
+    const FailureOr<AtomicOrderSelection> selected =
+        select_atomic_weaken_order(inventory.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+    ASSERT_TRUE(selected.succeeded()) << error.message;
+    const AtomicOrderSite &site = selected.value().site();
+    const FailureOr<AtomicOrderResult> result =
+        apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Acquire, error);
+    if (!suffix.complete) {
+      EXPECT_TRUE(site.acquire_members.empty());
+      EXPECT_TRUE(result.failed());
+      EXPECT_EQ(error.code, FaultMutationErrorCode::NoCandidates);
+      continue;
+    }
+    ASSERT_EQ(site.acquire_members.size(), 1u);
+    EXPECT_EQ(site.acquire_members.front().offset, 16u);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    EXPECT_TRUE(matches_profile_order_oracle(context, site, site.acquire_members, fixture.arch,
+                                             result.value().image));
+  }
+}
+
+TEST(FaultAtomicWeakenOrderProfiles, Cdna5PreservesProducerWaitAndRequiresWritebackDrain) {
+  const test::AtomicTargetCase &fixture = test::kAtomicTargetCases[0];
+  const std::array<uint32_t, 3> store = cdna5::build_vglobal(
+      cdna5::kGlobalStoreB32Vglobal, {.saddr = amdgpu::kModernNullSelector, .vsrc = 4, .vaddr = 2});
+  for (const uint8_t scope : {2, 3}) {
+    SCOPED_TRACE(static_cast<int>(scope));
+    const std::array<uint32_t, 3> atomic = cdna5::build_vglobal(
+        cdna5::kGlobalAtomicAddU32Vglobal, {.saddr = amdgpu::kModernNullSelector,
+                                            .vdst = 6,
+                                            .scope = scope,
+                                            .th = 1,
+                                            .vsrc = 4,
+                                            .vaddr = 2});
+    const uint32_t wb = kCdna5GlobalWbDev[0];
+    const uint32_t wb_scope = static_cast<uint32_t>(scope) << 18;
+    const std::array<Cdna5CompletionCase, 4> prefixes = {{
+        {.words = {wb, wb_scope, 0}},
+        {.words = {kCdna5WaitStoreZero, wb, wb_scope, 0}},
+        {.words = {kCdna5WaitStoreZero, wb, wb_scope, 0, kCdna5WaitStoreZero + 1}},
+        {.words = {kCdna5WaitStoreZero, wb, wb_scope, 0, kCdna5WaitStoreZero}, .complete = true},
+    }};
+    for (const Cdna5CompletionCase &prefix : prefixes) {
+      SCOPED_TRACE(testing::PrintToString(prefix.words));
+      std::vector<uint32_t> words(store.begin(), store.end());
+      words.insert(words.end(), prefix.words.begin(), prefix.words.end());
+      words.insert(words.end(), atomic.begin(), atomic.end());
+      const FaultMutationContext context(test::make_atomic_sequence_elf(fixture, std::move(words)));
+      FaultMutationError error;
+      const FailureOr<AtomicOrderInventory> inventory =
+          discover_atomic_weaken_order(context, "test_kernel", error);
+      ASSERT_TRUE(inventory.succeeded()) << error.message;
+      const FailureOr<AtomicOrderSelection> selected = select_atomic_weaken_order(
+          inventory.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+      ASSERT_TRUE(selected.succeeded()) << error.message;
+      const AtomicOrderSite &site = selected.value().site();
+      const FailureOr<AtomicOrderResult> result =
+          apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Release, error);
+      if (!prefix.complete) {
+        EXPECT_TRUE(site.release_members.empty());
+        EXPECT_TRUE(result.failed());
+        EXPECT_EQ(error.code, FaultMutationErrorCode::NoCandidates);
+        continue;
+      }
+      ASSERT_EQ(site.release_members.size(), 2u);
+      EXPECT_EQ(site.release_members[0].offset, 16u);
+      EXPECT_EQ(site.release_members[1].offset, 28u);
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      EXPECT_TRUE(matches_profile_order_oracle(context, site, site.release_members, fixture.arch,
+                                               result.value().image));
+    }
+  }
+}
+
 TEST(FaultAtomicWeakenOrderProfiles, Cdna5CompilerSequencePreservesKmcntAndTrailingLoadWait) {
   const test::AtomicTargetCase &fixture = test::kAtomicTargetCases[0]; // gfx1250 wave32
   const std::array<uint32_t, 3> atomic =
@@ -785,9 +1032,10 @@ TEST(FaultAtomicWeakenOrderProfiles,
       cdna5::build_vbuffer(cdna5::kBufferAtomicAddU32Vbuffer,
                            {.vdata = 6, .rsrc = 4, .scope = 2, .th = 1, .offen = 1, .vaddr = 2});
   std::vector<uint32_t> words = {
-      kCdna5DsAddU32[0],    kCdna5DsAddU32[1],    kCdna5GlobalWbDev[0], kCdna5GlobalWbDev[1],
-      kCdna5GlobalWbDev[2], buffer_atomic[0],     buffer_atomic[1],     buffer_atomic[2],
-      kCdna5WaitLoadZero,   kCdna5GlobalInvSe[0], kCdna5GlobalInvSe[1], kCdna5GlobalInvSe[2],
+      kCdna5DsAddU32[0],    kCdna5DsAddU32[1],   kCdna5GlobalWbDev[0], kCdna5GlobalWbDev[1],
+      kCdna5GlobalWbDev[2], kCdna5WaitStoreZero, buffer_atomic[0],     buffer_atomic[1],
+      buffer_atomic[2],     kCdna5WaitLoadZero,  kCdna5GlobalInvSe[0], kCdna5GlobalInvSe[1],
+      kCdna5GlobalInvSe[2],
   };
   const FaultMutationContext context(test::make_atomic_sequence_elf(fixture, std::move(words)));
   FaultMutationError error;
@@ -797,7 +1045,9 @@ TEST(FaultAtomicWeakenOrderProfiles,
   ASSERT_EQ(inv.value().sites().size(), 2u);
   EXPECT_FALSE(inv.value().sites()[0].order_supported);
   EXPECT_TRUE(inv.value().sites()[1].order_supported);
-  ASSERT_EQ(inv.value().sites()[1].release_members.size(), 1u);
+  ASSERT_EQ(inv.value().sites()[1].release_members.size(), 2u);
+  EXPECT_EQ(inv.value().sites()[1].release_members[0].form, "global_wb");
+  EXPECT_EQ(inv.value().sites()[1].release_members[1].form, "s_wait_storecnt");
   ASSERT_EQ(inv.value().sites()[1].acquire_members.size(), 1u);
 
   const FailureOr<AtomicOrderSelection> ds_sel =
@@ -836,7 +1086,6 @@ TEST(FaultAtomicWeakenOrderProfiles,
   constexpr std::array<uint32_t, 2> kTbufferLoadFormatX = {0xea200000u, 0x80020200u};
   constexpr std::array<uint32_t, 2> kDsWriteB32 = {0xd81a0000u, 0x00000100u};
   constexpr std::array<uint32_t, 2> kGlobalLoadDword = {0xdc508000u, 0x027f0000u};
-  constexpr uint32_t kCdnaWaitVmcntOneLgkmcntZero = 0xbf8c0071u; // s_waitcnt vmcnt(1) lgkmcnt(0)
 
   for (const size_t case_index : {0u, 1u}) {
     const test::LegacyAtomicTargetCase &fixture = test::kLegacyAtomicTargetCases[case_index];
