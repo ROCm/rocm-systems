@@ -22,10 +22,13 @@
 #
 #
 # Runs one collector execute step and records whether it was skipped, for the validate step:
-#   cmake -DOUTPUT_DIR=<dir> -DSKIP_REGEX=<regex> -P run_collector.cmake -- <command...>
-# Prints the command's output (CTest's SKIP_REGULAR_EXPRESSION applies to it). When the
-# output matches SKIP_REGEX (the collector's prerequisites are missing), writes
-# <dir>/.collector-skipped with the matching text; otherwise fails when the command does.
+#   cmake -DOUTPUT_DIR=<dir> -DSKIP_REGEX=<regex> [-DREQUIRED=ON] [-DEXPECT_STATUS=<n>]
+#         -P run_collector.cmake -- <command...>
+# Prints the command's output (CTest's SKIP_REGULAR_EXPRESSION applies to it) and saves it in
+# <dir>/.collector-output.txt. When the output matches SKIP_REGEX (the collector's
+# prerequisites are missing), writes <dir>/.collector-skipped with the matching text, or
+# fails with REQUIRED. Otherwise fails when the command's exit status is not EXPECT_STATUS
+# (default 0).
 
 set(_command)
 set(_after_separator OFF)
@@ -49,10 +52,20 @@ execute_process(
     RESULT_VARIABLE _status)
 message("${_out}")
 
+if(NOT DEFINED EXPECT_STATUS)
+    set(EXPECT_STATUS 0)
+endif()
+
+file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+file(WRITE "${OUTPUT_DIR}/.collector-output.txt" "${_out}")
 file(REMOVE "${OUTPUT_DIR}/.collector-skipped")
 if(_out MATCHES "${SKIP_REGEX}")
-    file(MAKE_DIRECTORY "${OUTPUT_DIR}")
+    if(REQUIRED)
+        message(
+            FATAL_ERROR "the collector run was skipped, but is required: ${CMAKE_MATCH_0}"
+            )
+    endif()
     file(WRITE "${OUTPUT_DIR}/.collector-skipped" "${CMAKE_MATCH_0}\n")
-elseif(NOT _status EQUAL 0)
-    message(FATAL_ERROR "exit status ${_status}")
+elseif(NOT _status EQUAL EXPECT_STATUS)
+    message(FATAL_ERROR "exit status ${_status}, expected ${EXPECT_STATUS}")
 endif()

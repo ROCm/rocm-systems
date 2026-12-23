@@ -45,6 +45,19 @@ set(collector-skip-regex
     )
 set(collector-formats csv json rocpd)
 
+# ROCPROFILER_COLLECTOR_HIP_TESTS_REQUIRED=1 in the environment when this project is
+# configured (CI with the collector, LTTng and a HIP built with its trace probes,
+# HIP_ENABLE_ROCM_TRACE=ON): a collector run whose prerequisites are missing fails instead
+# of being skipped, so that the tests cannot pass by not running.
+set(collector-required OFF)
+if(NOT "$ENV{ROCPROFILER_COLLECTOR_HIP_TESTS_REQUIRED}" STREQUAL ""
+   AND NOT "$ENV{ROCPROFILER_COLLECTOR_HIP_TESTS_REQUIRED}" STREQUAL "0")
+    set(collector-required ON)
+    set(collector-skip-property)
+else()
+    set(collector-skip-property SKIP_REGULAR_EXPRESSION "${collector-skip-regex}")
+endif()
+
 # rocprofv3_collector_parity_test(<name> DEPENDS <targets> COMMAND <application...>)
 function(rocprofv3_collector_parity_test _name)
     cmake_parse_arguments(ARG "" "" "DEPENDS;COMMAND" ${ARGN})
@@ -81,14 +94,13 @@ function(rocprofv3_collector_parity_test _name)
         # Records a skip for the validate step, which otherwise fails on missing output.
         COMMAND
             ${CMAKE_COMMAND} -DOUTPUT_DIR=${_collector}
-            "-DSKIP_REGEX=${collector-skip-regex}" -P
+            "-DSKIP_REGEX=${collector-skip-regex}" -DREQUIRED=${collector-required} -P
             ${CMAKE_CURRENT_SOURCE_DIR}/run_collector.cmake --
             $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --collector --hip-trace -d
             ${_collector} -o %pid% --output-format ${collector-formats} -- ${ARG_COMMAND}
         DEPENDS ${ARG_DEPENDS}
         TIMEOUT 120
-        LABELS "integration-tests;collector"
-        SKIP_REGULAR_EXPRESSION "${collector-skip-regex}"
+        LABELS "integration-tests;collector" ${collector-skip-property}
         FIXTURES_SETUP rocprofv3-test-collector-${_name}
         FIXTURES_REQUIRED rocprofv3-test-collector-${_name}-collector-clean)
 
@@ -116,3 +128,38 @@ rocprofv3_collector_parity_test(vector-ops-streams DEPENDS vector-ops COMMAND
 rocprofv3_collector_parity_test(
     process-tree DEPENDS transpose COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/process_tree.sh
     $<TARGET_FILE:transpose>)
+
+# The application is killed while its threads are inside hipStreamSynchronize: the calls
+# made before are written, and the ones that never returned are left out, with a warning.
+set(_killed ${CMAKE_CURRENT_BINARY_DIR}/killed-in-call-collector)
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-collector-killed-in-call-clean
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${_killed}
+    DEPENDS hip-killed-in-call
+    TIMEOUT 30
+    LABELS "integration-tests;collector"
+    FIXTURES_SETUP rocprofv3-test-collector-killed-in-call-clean)
+
+rocprofiler_add_integration_execute_test(
+    rocprofv3-test-collector-killed-in-call-collector
+    COMMAND
+        ${CMAKE_COMMAND} -DOUTPUT_DIR=${_killed} "-DSKIP_REGEX=${collector-skip-regex}"
+        -DREQUIRED=${collector-required} -DEXPECT_STATUS=137 -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/run_collector.cmake --
+        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --collector --hip-trace -d ${_killed} -o
+        %pid% --output-format csv rocpd -- $<TARGET_FILE:hip-killed-in-call> 2 5000
+    DEPENDS hip-killed-in-call
+    TIMEOUT 120
+    LABELS "integration-tests;collector" ${collector-skip-property}
+    FIXTURES_SETUP rocprofv3-test-collector-killed-in-call
+    FIXTURES_REQUIRED rocprofv3-test-collector-killed-in-call-clean)
+
+rocprofiler_add_integration_validate_test(
+    rocprofv3-test-collector-killed-in-call
+    TEST_PATHS validate_killed.py
+    COPY conftest.py
+    CONFIG pytest.ini
+    ARGS --collector-dir ${_killed} --killed-threads 2
+    TIMEOUT 120
+    LABELS "integration-tests;collector"
+    FIXTURES_REQUIRED rocprofv3-test-collector-killed-in-call)

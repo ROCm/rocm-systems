@@ -45,6 +45,13 @@ def pytest_addoption(parser):
         action="store",
         help="Output directory of rocprofv3 --collector --hip-trace",
     )
+    parser.addoption(
+        "--killed-threads",
+        action="store",
+        type=int,
+        default=0,
+        help="Threads of hip-killed-in-call that were inside a call when it was killed",
+    )
 
 
 class TracedProcess:
@@ -117,3 +124,13 @@ def collector(request):
     if not processes:
         pytest.fail(f"no output from rocprofv3 --collector in {directory}")
     return processes
+
+
+@pytest.fixture
+def collector_output(request, collector):
+    """What rocprofv3 --collector printed (saved by run_collector.cmake)."""
+    path = os.path.join(
+        request.config.getoption("--collector-dir"), ".collector-output.txt"
+    )
+    with open(path) as f:
+        return f.read()
