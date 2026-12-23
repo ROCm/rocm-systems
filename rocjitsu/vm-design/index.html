@@ -201,8 +201,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 600 · build snapshot" aria-label="Stars: 600">600</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 554 · build snapshot" aria-label="Forks: 554">554</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 601 · build snapshot" aria-label="Stars: 601">601</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 555 · build snapshot" aria-label="Forks: 555">555</li>
       </ul>
     </div>
   </a>
@@ -253,8 +253,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 600 · build snapshot" aria-label="Stars: 600">600</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 554 · build snapshot" aria-label="Forks: 554">554</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 601 · build snapshot" aria-label="Stars: 601">601</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 555 · build snapshot" aria-label="Forks: 555">555</li>
       </ul>
     </div>
   </a>
@@ -2637,10 +2637,10 @@ atomics use the backing's indivisible operations. Translated stores also use
 <code>GpuVmAccess::write()</code> and advance the local line epoch rather than allocating
 a cache line. UC peer BAR traffic stays on the system/fabric path and does not
 fill this translated-local cache.</p>
-<p>The instruction cache is clean-only, so translated instruction fetch can use it
-safely: its tag includes the full address-space handle generation and
-translation epoch. Root replacement or slot reuse consequently misses without
-allowing stale code from the prior namespace to alias.</p>
+<p>Each CU caches up to 8 KiB of instruction bytes. An instruction fetch can
+fill adjacent lines when one live local execute grant covers them. Translated
+lines are clean and tagged with the full address-space handle generation and
+translation epoch. Root replacement or slot reuse causes a miss.</p>
 <p>Translated-local lines are clean fills. Their backing identity and epoch checks
 prevent reuse after a mapping or coherence change; they do not turn a
 translated store into a dirty cache line that could write back to a replacement
@@ -2651,13 +2651,15 @@ built-in decoder. Each dispatch pool worker owns a cache. During <code>rj_vm_run
 each engine partition thread also owns one, including the calling thread
 in a single-partition VM. Only a borrowed pointer is thread-local, so an
 embedding host can unload the library while the calling thread is alive.</p>
-<p>A worker lends its bounded cache to one quantum at a time and clears it
-before switching ISA family or concrete target. The most recent wave entry
-PC and VMID on each CU predict locality. When different kernels alternate,
-the worker keeps one warm and the other CUs use their own caches. Debugger
-quanta leave worker cache residency unchanged. Clocked issue, direct steps,
-nested quanta while the cache is borrowed and replacement decoders use the
-CU-local cache.</p>
+<p>A worker retains up to 32 decode windows of up to 2,048 instructions each.
+ISA family, concrete target, wave entry PC and VMID select the window. The
+first kernel gets a window immediately. A new kernel uses the CU-local cache
+until the worker sees it twice in succession. When all windows are occupied,
+the worker reassigns the least recently used one. It clears that window if
+the family or target changes because encoding legality depends on both.</p>
+<p>The worker lends one window to one quantum at a time. Debugger quanta leave
+worker cache residency unchanged. Clocked issue, direct steps, nested quanta
+while a window is borrowed and replacement decoders use the CU-local cache.</p>
 <p>Every lookup checks the complete freshly fetched word window and VMID. A decode
 can outlive the issuing CU and its decoder. It holds no wave or CU references
 between issues. Ordinary memory instructions return to the lending cache only
