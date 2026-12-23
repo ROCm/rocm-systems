@@ -583,7 +583,8 @@ TEST_F(GraphConnectMicrotest, ConnectTrees_LinksNodesAlongBothBinaryTrees) {
   ResetChannels();
   NodeTrees t(4, 2);
 
-  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(), nullptr, /*useMnnvl=*/false));
+  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(),
+                                      nullptr, /*maxChannels=*/64));
 
   ncclTree& first = comm_->channels[0].tree;
   ncclTree& second = comm_->channels[1].tree;
@@ -595,7 +596,8 @@ TEST_F(GraphConnectMicrotest, ConnectTrees_LinksNodesAlongBothBinaryTrees) {
 
   comm_->rank = 5;
   ResetChannels();
-  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(), nullptr, /*useMnnvl=*/false));
+  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(),
+                                      nullptr, /*maxChannels=*/64));
   EXPECT_EQ(-1, comm_->channels[0].tree.up);
   EXPECT_EQ(2, comm_->channels[0].tree.down[0]);  // node 1 is node 2's first child
   EXPECT_TRUE(Logged("Tree 0 : -1 -> 5 -> 2/-1/-1"));
@@ -608,7 +610,8 @@ TEST_F(GraphConnectMicrotest, ConnectTrees_TreeCompactUsesTheCompactDoubleTree) 
   g_params["TREE_COMPACT"] = 1;
   NodeTrees t(4, 2);
 
-  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(), nullptr, /*useMnnvl=*/false));
+  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(),
+                                      nullptr, /*maxChannels=*/64));
 
   EXPECT_EQ(3, comm_->channels[0].tree.up);  // first child of node 1, a leaf
   EXPECT_EQ(-1, comm_->channels[0].tree.down[0]);
@@ -626,7 +629,8 @@ TEST_F(GraphConnectMicrotest, ConnectTrees_OverTheChannelLimitTheSecondHalfHasIt
     t.child0[CHANNEL_LIMIT * 4 + n] = t.child1[CHANNEL_LIMIT * 4 + n] = t.parent[CHANNEL_LIMIT * 4 + n] = 2 * n;
   }
 
-  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(), nullptr, /*useMnnvl=*/false));
+  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(),
+                                      nullptr, /*maxChannels=*/2 * CHANNEL_LIMIT));
 
   EXPECT_EQ(0, comm_->channels[0].tree.up);
   EXPECT_EQ(6, comm_->channels[0].tree.down[0]);
@@ -636,32 +640,31 @@ TEST_F(GraphConnectMicrotest, ConnectTrees_OverTheChannelLimitTheSecondHalfHasIt
 
   comm_->rank = 5;
   ResetChannels();
-  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(), nullptr, /*useMnnvl=*/false));
+  ASSERT_EQ(ncclSuccess, connectTrees(comm_.get(), t.parent.data(), t.child0.data(), t.child1.data(),
+                                      nullptr, /*maxChannels=*/2 * CHANNEL_LIMIT));
   EXPECT_EQ(2, comm_->channels[0].tree.down[0]);  // node 1 is node 2's first child
   EXPECT_EQ(-1, comm_->channels[CHANNEL_LIMIT].tree.up);
 }
 
-TEST_F(GraphConnectMicrotest, TreeChannelLimit_OnlyGfx1250AcrossMnnvlCliquesFollowsThePostsetMax) {
-  // gfx1250 reports 192 CUs; ncclTopoPostset then doubles up to maxChannels / 2 = 96 when the 64 cap is skipped.
+TEST_F(GraphConnectMicrotest, PostsetMaxChannels_RespectsArchitectureAndTransport) {
+  auto limit = [&] { return postsetMaxChannels(comm_.get(), useMnnvlChannelLimits(comm_.get()), false); };
   Use(4, 2, 0, "gfx1250");
   comm_->topo->nodes[GPU].nodes[0].gpu.cu = 192;
   comm_->MNNVL = 1;
-  EXPECT_EQ(96, getTreeChannelLimit(comm_.get(), useMnnvlChannelLimits(comm_.get())));
+  EXPECT_EQ(192, limit());
+  comm_->MNNVL = 0;
+  EXPECT_EQ(64, limit());
 
-  comm_->MNNVL = 0;  // over NET the 64 cap gives 32
-  EXPECT_EQ(2 * CHANNEL_LIMIT, getTreeChannelLimit(comm_.get(), useMnnvlChannelLimits(comm_.get())));
-
-  Use(4, 1, 0, "gfx1250");  // a single clique has no inter-node tree links
+  Use(4, 1, 0, "gfx1250");
   comm_->topo->nodes[GPU].nodes[0].gpu.cu = 192;
-  comm_->MNNVL = 1;
-  EXPECT_EQ(2 * CHANNEL_LIMIT, getTreeChannelLimit(comm_.get(), useMnnvlChannelLimits(comm_.get())));
+  EXPECT_EQ(192, limit());
 
   for (const char* gcn : {"gfx942", "gfx950"}) {
     Use(4, 2, 0, gcn);
-    EXPECT_EQ(2 * CHANNEL_LIMIT, getTreeChannelLimit(comm_.get(), useMnnvlChannelLimits(comm_.get()))) << gcn;
+    EXPECT_EQ(64, limit()) << gcn;
   }
   Use(4, 2, 0, "gfx90a");
-  EXPECT_EQ(CHANNEL_LIMIT, getTreeChannelLimit(comm_.get(), useMnnvlChannelLimits(comm_.get())));
+  EXPECT_EQ(2 * CHANNEL_LIMIT, limit());
 }
 
 TEST_F(GraphConnectMicrotest, SetTreeDown_AFourthChildIsAnError) {
@@ -996,6 +999,7 @@ class GraphConnectPostsetMicrotest : public GraphConnectMicrotest {
       Use(kGpus, 2, rank, gcn);
       comm_->nChannels = searched;
       comm_->MNNVL = mnnvl ? 1 : 0;
+      g_params["MNNVL_CROSS_CLIQUE"] = crossClique;
       comm_->p2pCrossClique = crossClique;
       if (split) {
         for (int r = 0; r < comm_->nRanks; ++r) peers_[r].fabricInfo.cliqueId = rankToNode_[r];
@@ -1380,6 +1384,14 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_The64CapSkipsGfx1250SingleNodeAndMn
   ASSERT_EQ(ncclSuccess, Postset(all, 100, rings_));
   EXPECT_EQ(64, comm_->nChannels);  // intra-net rings keep the cap elsewhere
 
+  Use(2, 1, 0, "gfx942");
+  comm_->nChannels = 2;
+  comm_->MNNVL = 1;
+  graphs_[NCCL_ALGO_RING]->nIntraChannels = 1;
+  all = AllRanks(2, 1, 2);
+  ASSERT_EQ(ncclSuccess, Postset(all, 100, rings_));
+  EXPECT_EQ(200, comm_->nChannels);
+
   Use(2, 2, 0);
   comm_->nChannels = 2;
   comm_->MNNVL = 1;
@@ -1398,6 +1410,38 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_SplitCliquesKeepNetChannelLimits) {
 
   g_params["MAX_NCHANNELS"] = 100;
   EXPECT_EQ(68, CheckTreeReach("gfx1250", true, 34, unreached, /*split=*/true));
+  EXPECT_TRUE(unreached.empty());
+}
+
+TEST_F(GraphConnectPostsetMicrotest, Postset_CrossCliqueOptInAgreesAcrossFabricDomains) {
+  g_params["MNNVL_CROSS_CLIQUE"] = 1;
+  for (bool shared : {false, true}) {
+    for (int rank = 0; rank < 6; ++rank) {
+      Use(2, 3, rank, "gfx1250");
+      comm_->MNNVL = 1;
+      comm_->nChannels = 2;
+      // Only the first two nodes can share a fabric. The third always has one local clique.
+      comm_->p2pCrossClique = shared && rank < 4;
+      for (int r = 0; r < 6; ++r) {
+        auto& fabric = peers_[r].fabricInfo;
+        fabric.cliqueId = rankToNode_[r];
+        fabric.clusterUuid[0] = shared && r < 4 ? 1 : rankToNode_[r] + 1;
+      }
+      auto all = AllRanks(2, 3, 2);
+      ASSERT_EQ(ncclSuccess, Postset(all, 96, rings_));
+      EXPECT_EQ(shared ? 192 : 64, comm_->nChannels) << rank;
+    }
+  }
+}
+
+TEST_F(GraphConnectPostsetMicrotest, Postset_RaisedChannelLimitKeepsEveryTreeConnected) {
+  g_params["MAX_NCHANNELS"] = 100;
+  std::vector<int> unreached;
+  for (const char* gcn : {"gfx942", "gfx950", "gfx1250"}) {
+    EXPECT_EQ(80, CheckTreeReach(gcn, false, 40, unreached)) << gcn;
+    EXPECT_TRUE(unreached.empty()) << gcn;
+  }
+  EXPECT_EQ(52, CheckTreeReach("gfx950", false, 52, unreached));
   EXPECT_TRUE(unreached.empty());
 }
 
