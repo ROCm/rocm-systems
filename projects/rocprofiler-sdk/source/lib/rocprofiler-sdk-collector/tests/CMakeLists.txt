@@ -25,8 +25,16 @@ if(COLLECTOR_TEST_LTTNG_UST_FOUND)
         COMPONENT tests)
 endif()
 
-set(collector_test_sources buffers.cpp clock.cpp collector.cpp ctf_metadata.cpp
-                           ctf_reader.cpp daemon.cpp hip_records.cpp join.cpp schema.cpp)
+set(collector_test_sources
+    buffers.cpp
+    clock.cpp
+    collector.cpp
+    ctf_metadata.cpp
+    ctf_reader.cpp
+    daemon.cpp
+    hip_records.cpp
+    join.cpp
+    schema.cpp)
 
 add_executable(collector-tests)
 # c_api.c checks that the public headers compile as C.
