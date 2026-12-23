@@ -161,7 +161,7 @@ fi
 # The vmm_posix allocator aborts during rocSHMEM initialization on unsupported
 # hardware. Check VMM support first so CTest can report a proper skip instead.
 case "$TEST_NAME" in
-    buffer_register_symmetric_*)
+    buffer_register_symmetric_*|*_vmm_posix)
         if ! command -v rocminfo >/dev/null 2>&1 ||
            ! rocminfo 2>/dev/null |
              awk -F ':' '
@@ -175,7 +175,7 @@ case "$TEST_NAME" in
             exit $SKIP_CODE
         fi
 
-        if [[ "$BACKEND" == "gda" ]]; then
+        if [[ "$TEST_NAME" == buffer_register_symmetric_* && "$BACKEND" == "gda" ]]; then
             export ROCSHMEM_DISABLE_MIXED_IPC=1
         fi
         ;;
