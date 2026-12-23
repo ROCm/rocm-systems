@@ -55,10 +55,7 @@ hiprtcResult hiprtcCreateProgram(hiprtcProgram* prog, const char* src, const cha
   if (prog == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
   }
-  if (numHeaders < 0) {
-    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
-  }
-  if (numHeaders && (headers == nullptr || headerNames == nullptr)) {
+  if (numHeaders < 0 || (numHeaders > 0 && (headers == nullptr || headerNames == nullptr))) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
   // src is turned into a std::string below; a NULL would throw out of this C API.
