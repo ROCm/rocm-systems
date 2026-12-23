@@ -9,8 +9,36 @@
 
 #include <cerrno>
 #include <cstring>
+#include <sys/mman.h>
 
 namespace rocjitsu {
+
+int create_scratch_fd(const char *name, bool *discarded) {
+  if (discarded) {
+    *discarded = false;
+  }
+  const auto &host = libc_passthrough();
+  const int fd = host_call(host.memfd_create, ::memfd_create, name, MFD_CLOEXEC);
+  if (fd >= 0 || errno != ENOSYS) {
+    return fd;
+  }
+  // Lease files, DRM handles and proc snapshots only need a private regular
+  // file. O_EXCL prevents even a holder from linking the unnamed inode.
+  const int scratch = host_call(host.openat, ::openat, AT_FDCWD, "/dev/shm",
+                                O_TMPFILE | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+  // The owner reopens the lease through /proc/self/fd. Restore owner access
+  // even if the application masks it during creation.
+  if (scratch >= 0 && fchmod(scratch, 0600) < 0) {
+    const int error = errno;
+    if (discarded) {
+      *discarded = true;
+    }
+    host_close_fd(scratch);
+    errno = error;
+    return -1;
+  }
+  return scratch;
+}
 
 int proc_stat_is_exited(int stat_fd) {
   char buffer[4096];

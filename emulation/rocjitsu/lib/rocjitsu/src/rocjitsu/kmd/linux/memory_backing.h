@@ -72,9 +72,9 @@ int populate_backing_file(int fd, const void *data, size_t size, bool reserve_sp
 
 class PrivateKfdFd;
 struct FileIdentity;
-/// Publish a read-only maps image when only standard slots are available.
-int publish_private_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
-                             const void *data, size_t size);
+/// Populate a maps snapshot and publish the read-only view when a slot is available.
+int publish_proc_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
+                          const void *data, size_t size);
 
 /// Consume the pinned input and obtain write access for a private GEM handle.
 int make_prime_writable(int captured, uint32_t flags, uint32_t gpu_id);
