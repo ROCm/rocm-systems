@@ -19,7 +19,6 @@ import test_madengine as tm
 WORKLOADS = [name for name, config in tm.WORKLOAD_CONFIGS.items()
              if config.get("family") == "sglang"]
 RUBY = tm.CLUSTER_CONFIGS["ruby"]
-MAD_DOCKERFILE = "ARG BASE_DOCKER=lmsysorg/sglang-rocm:x\nFROM ${BASE_DOCKER}\nRUN echo payload\n"
 
 
 class TempWork(unittest.TestCase):
@@ -98,15 +97,44 @@ class GenerateManifestTest(TempWork):
         self.assertEqual(json.loads(path.read_text()), [config["server"]])
 
 
-class RecipeTest(TempWork):
-    def test_overlay_uses_the_serving_dockerfile(self):
-        mad = self.work / "MAD"
-        (mad / "docker").mkdir(parents=True)
-        (mad / tm.SGLANG_SERVING_MAD_DOCKERFILE).write_text(MAD_DOCKERFILE)
-        text = tm.sglang_recipe(mad, "lmsysorg/sglang-rocm@sha256:abc",
-                                tm.SGLANG_SERVING_MAD_DOCKERFILE)
-        self.assertIn("\nFROM lmsysorg/sglang-rocm@sha256:abc\n", text)
-        self.assertNotIn("${BASE_DOCKER}", text)
+class InstallTest(TempWork):
+    def git(self, *args: str, cwd: Path) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def test_a_reused_work_dir_moves_to_the_workloads_pin(self):
+        origin = self.root / "origin"
+        run_sh = origin / "scripts" / "sglang" / "run_infx.sh"
+        for path in (run_sh, origin / "scripts" / "common" / "infx_run_lib.sh",
+                     origin / tm.SGLANG_SERVING_MAD_DOCKERFILE):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("old")
+        self.git("init", "-q", cwd=origin)
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=origin)
+        self.git("add", ".", cwd=origin)
+        self.git("commit", "-qm", "old", cwd=origin)
+        work = self.root / "reused"
+        (work / "madengine").mkdir(parents=True)
+        self.git("clone", "-q", str(origin), str(work / "MAD"), cwd=self.root)
+        run_sh.write_text("new")
+        self.git("commit", "-qam", "new", cwd=origin)
+        pin = self.git("rev-parse", "HEAD", cwd=origin)
+        copied = work / "scripts" / "sglang" / "run_infx.sh"
+        copied.parent.mkdir(parents=True)
+        copied.write_text("old")
+
+        real_run = subprocess.run
+
+        def run(cmd, **kwargs):
+            if cmd[0] in ("git", "cp"):
+                return real_run(cmd, **kwargs)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(tm.subprocess, "run", side_effect=run):
+            tm.install_madengine(work, family="sglang", mad_ref=pin)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=work / "MAD"), pin)
+        self.assertEqual(copied.read_text(), "new")
 
 
 class NodesTest(unittest.TestCase):
@@ -119,6 +147,27 @@ class NodesTest(unittest.TestCase):
             self.main("--workload", "llama-3.1-70b-training", "--cluster", "ruby",
                       "--nodes", "1", "--artifact-dir", "a", "--baseline-artifact-dir", "b")
         self.assertEqual(caught.exception.code, 2)
+
+    def test_one_node_workload_gets_its_own_mad_pin_and_config(self):
+        class Stop(Exception):
+            pass
+
+        name = "glm-5.2-dcp-sglang"
+        library = {"md5": "", "version": "2.30.4-HEAD:aaaaaaa", "size": 0}
+        with mock.patch.object(tm, "find_rccl_library",
+                               side_effect=lambda d: Path(d) / "librccl.so"), \
+                mock.patch.object(tm, "get_rccl_fingerprint", return_value=library), \
+                mock.patch.object(tm, "install_madengine") as install, \
+                mock.patch.object(tm, "write_sglang_config") as config, \
+                mock.patch.object(tm, "check_mad_knobs", side_effect=Stop), \
+                self.assertRaises(Stop):
+            self.main("--workload", name, "--cluster", "ruby", "--nodes", "1",
+                      "--artifact-dir", "a", "--baseline-artifact-dir", "b",
+                      "--work-dir", "/nonexistent")
+        install.assert_called_once_with(Path("/nonexistent"), family="sglang",
+                                        mad_ref=tm.SGLANG_SERVING_MAD_REF)
+        config.assert_called_once_with(Path("/nonexistent"), name,
+                                       tm.WORKLOAD_CONFIGS[name])
 
 
 class RowPointTest(unittest.TestCase):

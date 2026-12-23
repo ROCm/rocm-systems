@@ -143,6 +143,8 @@ SGLANG_SERVING_ENV = {
     "SGLANG_ENABLE_TP_MEMORY_INBALANCE_CHECK": "0",
     # A server that never comes up otherwise holds the node for 90 minutes.
     "SGLANG_SERVER_START_TIMEOUT": "3600",
+    # MAD's default accepts 10% failed requests, twice the regression threshold.
+    "INFX_MAX_REQUEST_FAILURE_RATE": "0",
 }
 # MAD passes --dataset-name random, which samples ShareGPT and downloads it;
 # the last one wins. Token ids are sent as they are, so a prompt is exactly
@@ -449,22 +451,9 @@ WORKLOAD_CONFIGS = {
             "--ulimit nofile=1048576:1048576 "
             "-v /sys:/sys:ro -v /run/udev:/run/udev:ro -e SLURM_JOB_ID",
     },
-    # The next two serve one model on one node, so all their RCCL traffic is
-    # intra-node. The server flags and env are InferenceX's MI355X recipes for
-    # two points that send large messages through RCCL; plain tensor-parallel
-    # points mostly bypass it (SGLang's AllReduce there is its own
-    # shared-memory one). The message sizes below were logged under
-    # InferenceX's own load. The load here is a different one: a fixed-length
-    # sweep point replaces its timed replay of agentic traces, so that both
-    # phases do the same work and can be compared. Do not compare the numbers
-    # with InferenceX's.
-    #
-    # Prompts are as long as --chunked-prefill-size, because it is the full
-    # prefill chunks that make the large messages; output is short because
-    # speculative decoding is noisier than prefill.
-    #
-    # GLM-5.2 with decode-context parallelism: Send/Recv and AllGather of
-    # hundreds of MB.
+    # The next two use InferenceX's server settings but a fixed-length load, so
+    # their numbers are not comparable with InferenceX's. Prompts are as long as
+    # --chunked-prefill-size: full prefill chunks make the large RCCL messages.
     "glm-5.2-dcp-sglang": {
         "type": "inference",
         "schedule": "weekly",
@@ -518,7 +507,7 @@ WORKLOAD_CONFIGS = {
             },
             "bench_args": SGLANG_SERVING_BENCH_ARGS,
         },
-        "model_mounts": {"/apps/models_blog/GLM-5.2-MXFP4": "/models/GLM-5.2-MXFP4"},
+        "model_mounts": {"/apps/data/models/GLM-5.2-MXFP4": "/models/GLM-5.2-MXFP4"},
         "env_vars": {
             **SGLANG_SERVING_ENV,
             "MAD_DATAHOME": "/models/GLM-5.2-MXFP4",
@@ -532,8 +521,6 @@ WORKLOAD_CONFIGS = {
         "time_limit": "03:00:00",
         "docker_run_options": SGLANG_SERVING_DOCKER_OPTIONS,
     },
-    # DeepSeek-V4.1-Flash with DP-attention: AllGather and Broadcast of up to
-    # 168 MB.
     "deepseek-v4.1-flash-dp-sglang": {
         "type": "inference",
         "schedule": "weekly",
@@ -610,7 +597,7 @@ WORKLOAD_CONFIGS = {
             "bench_args": SGLANG_SERVING_BENCH_ARGS,
         },
         "model_mounts": {
-            "/apps/models_blog/DeepSeek-V4.1-Flash": "/models/DeepSeek-V4.1-Flash",
+            "/apps/data/models/DeepSeek-V4.1-Flash": "/models/DeepSeek-V4.1-Flash",
         },
         "env_vars": {
             **SGLANG_SERVING_ENV,
@@ -849,25 +836,25 @@ def install_madengine(work_dir: Path, family: str = "megatron",
             ["git", "clone", "--depth=1", "--branch", MAD_BRANCH, MAD_REPO, str(mad_dir)],
             check=True,
         )
-        # Verify the clone landed on the expected SHA. The --branch clone
-        # gives us the branch tip; fetch+checkout is only needed if the
-        # pinned ref differs from the tip (e.g. after the branch moves).
-        head = subprocess.run(
-            ["git", "-C", str(mad_dir), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        if not head.startswith(mad_ref[:12]):
-            log.info("MAD HEAD %s != pinned %s, fetching...", head[:12], mad_ref[:12])
-            subprocess.run(
-                ["git", "-C", str(mad_dir), "fetch", "--depth=1", "origin", mad_ref],
-                check=True,
-            )
-            subprocess.run(
-                ["git", "-C", str(mad_dir), "checkout", mad_ref],
-                check=True,
-            )
-        else:
-            log.info("MAD HEAD matches pinned ref: %s", head[:12])
+    # Checked for a reused --work-dir too: the pin depends on the workload.
+    head = subprocess.run(
+        ["git", "-C", str(mad_dir), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    if head != mad_ref:
+        log.info("MAD HEAD %s != pinned %s, fetching...", head[:12], mad_ref[:12])
+        subprocess.run(
+            ["git", "-C", str(mad_dir), "fetch", "--depth=1", "origin", mad_ref],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(mad_dir), "checkout", mad_ref],
+            check=True,
+        )
+        # Copies of the previous pin's scripts.
+        shutil.rmtree(work_dir / "scripts", ignore_errors=True)
+    else:
+        log.info("MAD HEAD matches pinned ref: %s", head[:12])
 
     log.info("Installing madengine...")
     subprocess.run(
@@ -907,14 +894,9 @@ def install_madengine(work_dir: Path, family: str = "megatron",
                 f"MAD jax-maxtext scripts not found at {scripts_src} -- "
                 f"MAD pin {mad_ref[:12]} predates ROCm/MAD#228"
             )
-        if family == "sglang-disagg":
+        if family in ("sglang-disagg", "sglang"):
             raise RuntimeError(
-                f"MAD sglang_disagg scripts not found at {scripts_src} -- "
-                f"MAD pin {mad_ref[:12]} does not carry them"
-            )
-        if family == "sglang":
-            raise RuntimeError(
-                f"MAD sglang scripts not found at {scripts_src} -- "
+                f"MAD {scripts_name} scripts not found at {scripts_src} -- "
                 f"MAD pin {mad_ref[:12]} does not carry them"
             )
         log.error("MAD primus scripts not found — expected at %s", scripts_src)
