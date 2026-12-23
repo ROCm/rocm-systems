@@ -205,6 +205,7 @@ public:
 private:
     static constexpr std::size_t k_word       = word_range::k_word;
     static constexpr std::size_t k_block      = 64;
+    static constexpr std::size_t k_chunk      = 1024;
     static constexpr std::size_t k_run_header = 4;
 
     result encode_full(snapshot_window& previous, std::uint32_t tid, const snapshot& now,
@@ -295,6 +296,15 @@ private:
         std::uint64_t addr = begin;
         while(addr < end)
         {
+            // Most of a deep stack does not change between two samples, and memcmp()
+            // passes it faster than the blocks do. Aligned chunks, like aligned blocks,
+            // never cross the end of the window's buffer.
+            if(addr % k_chunk == 0 && end - addr >= k_chunk &&
+               std::memcmp(window.at(addr), stack_at(addr), k_chunk) == 0)
+            {
+                addr += k_chunk;
+                continue;
+            }
             // Aligned blocks never cross the end of the window's buffer.
             if(addr % k_block == 0 && end - addr >= k_block)
             {

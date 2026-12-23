@@ -73,7 +73,7 @@ constexpr std::uint32_t k_callchain_depth      = k_default_callchain_depth;
 constexpr std::uint32_t k_stack_snapshot_bytes = k_snapshot_stack_bytes;
 // Whole pages, so that a slot shares none with the next one.
 constexpr std::uint32_t k_slot_stack_bytes = k_snapshot_window_bytes;
-constexpr std::size_t   k_ring_capacity    = 256;
+constexpr std::size_t   k_ring_capacity    = 64;
 
 // SIGRTMIN is a function call: glibc keeps the first realtime signals for itself.
 int
