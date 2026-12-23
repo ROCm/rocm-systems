@@ -13,6 +13,9 @@ std::string g_sysfs_drm_root = "/sys/class/drm";
 std::string g_app_tmp_dir = "/tmp";
 std::string g_kfd_nodes_path_root = "/sys/class/kfd/kfd/topology/nodes";
 std::string g_proc_root = "/proc";
+#ifdef BUILD_TESTS
+std::function<void()> g_before_violation_wait;
+#endif
 }  // namespace
 
 // The setters are declared only in the tests (test_fixture_utils.h), not in the header above.
@@ -33,5 +36,13 @@ AMDSMI_TEST_HOOK void SetAppTmpDir(const std::string& dir) { g_app_tmp_dir = dir
 const std::string& ProcRoot() { return g_proc_root; }
 
 AMDSMI_TEST_HOOK void SetProcRoot(const std::string& root) { g_proc_root = root; }
+
+#ifdef BUILD_TESTS
+const std::function<void()>& BeforeViolationWait() { return g_before_violation_wait; }
+
+AMDSMI_TEST_HOOK void SetBeforeViolationWait(const std::function<void()>& callback) {
+  g_before_violation_wait = callback;
+}
+#endif
 
 }  // namespace amd::smi::test_hooks

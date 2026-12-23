@@ -2590,7 +2590,7 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle processor_ha
 
   // 1 sec = 1000 ms = 1000000 us
   // 0.1 sec = 100 ms = 100000 us
-  constexpr uint64_t kFASTEST_POLL_TIME_MS = 100;  // fastest SMU FW sample time is 100 ms
+  constexpr uint64_t kMEASUREMENT_WINDOW_MS = 100;
 
   violation_status->reference_timestamp = std::numeric_limits<uint64_t>::max();
   violation_status->violation_timestamp = std::numeric_limits<uint64_t>::max();
@@ -2712,8 +2712,14 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle processor_ha
     return AMDSMI_STATUS_NOT_SUPPORTED;
   }
 
+#ifdef BUILD_TESTS
+  if (const auto& before_wait = amd::smi::test_hooks::BeforeViolationWait(); before_wait) {
+    before_wait();
+  }
+#endif
+
   // wait 100ms before reading again
-  system_wait(static_cast<int>(kFASTEST_POLL_TIME_MS));
+  system_wait(static_cast<int>(kMEASUREMENT_WINDOW_MS));
 
   amdsmi_gpu_metrics_t metric_info_b = {};
   status = amdsmi_get_gpu_metrics_info(processor_handle, &metric_info_b);
@@ -2983,7 +2989,7 @@ amdsmi_status_t amdsmi_get_violation_status(amdsmi_processor_handle processor_ha
      << "RETURNING AMDSMI_STATUS_SUCCESS | "
      << "violation_status->reference_timestamp (time since epoch): " << std::dec
      << violation_status->reference_timestamp
-     << "; violation_status->violation_timestamp (ms): " << std::dec
+     << "; violation_status->violation_timestamp (10ns ticks): " << std::dec
      << violation_status->violation_timestamp
      << "; violation_status->per_prochot_thrm (%): " << std::dec
      << violation_status->per_prochot_thrm << "; violation_status->per_ppt_pwr (%): " << std::dec

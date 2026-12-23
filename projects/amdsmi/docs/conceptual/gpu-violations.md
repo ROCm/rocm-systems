@@ -100,7 +100,9 @@ Lowering the SCLK maximum reduces peak power draw, which can reduce PVIOL percen
 
 ### Adjusting the sample rate
 
-Violations are sampled every 100ms — the fastest rate the driver can update the metric cache. Set `AMDSMI_GPU_METRICS_CACHE_MS=0` to disable AMD SMI's internal cache and let the driver control when the cache updates. See [AMD SMI C/C++ library usage](../how-to/amdsmi-cpp-lib.md) for environment variable details.
+The violation status API uses a 100 ms measurement window between two GPU metrics readings to calculate violation percentages. The underlying violation counters may update at a shorter interval depending on the hardware, firmware, and driver.
+
+GPU metrics caching is separate from this measurement window. The CLI defaults to a 100 ms cache interval, while the library defaults to 1 ms. Set `AMDSMI_GPU_METRICS_CACHE_MS=0` to disable AMD SMI's internal GPU metrics cache; this does not disable or shorten the API's 100 ms measurement window or control the underlying counters' update interval. See [AMD SMI C/C++ library usage](../how-to/amdsmi-cpp-lib.md) for environment variable details.
 
 ## Usage
 
@@ -216,7 +218,7 @@ amd-smi metric --violation
 amd-smi monitor --violation
 
 # MI3x+: Monitor power, temp, GFX clock, and utilization violations every second
-# AMDSMI_GPU_METRICS_CACHE_MS=0 disables the 100ms cache so the driver controls updates
+# Disable the GPU metrics cache, not the API's 100 ms measurement window
 AMDSMI_GPU_METRICS_CACHE_MS=0 amd-smi monitor -ptV --watch 1
 
 # Navi/MI1x/MI2x: Check throttle status via power metrics
@@ -291,7 +293,7 @@ How `GFXCLK_*` and `LOW_UTIL*` differ from core PVIOL and TVIOL fields:
 | Field | Type | Description |
 |-------|------|-------------|
 | `reference_timestamp` | uint64 | CPU timestamp in microseconds (µs) |
-| `violation_timestamp` | uint64 | Violation time in nanoseconds (bare metal Linux) or milliseconds (host) |
+| `violation_timestamp` | uint64 | Violation time in raw counts (bare metal Linux), where each count represents 10 nanoseconds; multiply by 10 to convert to nanoseconds. In milliseconds on host. |
 | `acc_counter` | uint64 | Accumulation counter used for percentage calculations |
 
 :::{note}

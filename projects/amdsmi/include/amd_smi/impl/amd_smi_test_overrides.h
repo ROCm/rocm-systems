@@ -5,6 +5,10 @@
 
 #include <string>
 
+#ifdef BUILD_TESTS
+#include <functional>
+#endif
+
 // Test hooks: product code reads these instead of hardcoded paths, so a unit test can point it at a
 // fake. Product code only gets the getters here. The setters are declared in the tests' own
 // test_fixture_utils.h, so product code cannot call them, and every hook is hidden so no shared
@@ -33,5 +37,10 @@ AMDSMI_TEST_HOOK const std::string& AppTmpDir();
 // trailing "/". Defaults to "/proc"; a test sets it to a FakeSysfsTree root. rocm_smi reads a PID
 // namespace's /proc through a hook of its own, amd::smi::SetProcPathRootForTesting().
 AMDSMI_TEST_HOOK const std::string& ProcRoot();
+
+#ifdef BUILD_TESTS
+// Publishes a synthetic second snapshot after the first read, before the real measurement wait.
+AMDSMI_TEST_HOOK const std::function<void()>& BeforeViolationWait();
+#endif
 
 }  // namespace amd::smi::test_hooks

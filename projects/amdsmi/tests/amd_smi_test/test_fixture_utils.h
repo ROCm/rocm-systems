@@ -32,6 +32,9 @@ void SetSysfsDrmRoot(const std::string& root);
 void SetKfdNodesPathRoot(const std::string& root);
 void SetAppTmpDir(const std::string& dir);
 void SetProcRoot(const std::string& root);
+#ifdef BUILD_TESTS
+void SetBeforeViolationWait(const std::function<void()>& callback);
+#endif
 }  // namespace amd::smi::test_hooks
 
 // Generic (not RAS-specific) fake-sysfs fixture tree, reusable by any unit
