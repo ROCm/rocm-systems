@@ -33,6 +33,7 @@ constexpr std::array<uint32_t, 3> kNativeGlobalInvDev = {0xee0ac07cu, 2u << 18, 
 constexpr uint32_t kWaitLoadZero = 0xbfc00000u;       // s_wait_loadcnt 0
 constexpr uint32_t kWaitStoreZero = 0xbfc10000u;      // s_wait_storecnt 0
 constexpr uint32_t kWaitStoreDscntZero = 0xbfc90000u; // s_wait_storecnt_dscnt 0
+constexpr uint32_t kWaitLoadDscntZero = 0xbfc80000u;  // s_wait_loadcnt_dscnt 0
 constexpr uint32_t kWaitStoreOne = 0xbfc10001u;       // s_wait_storecnt 1
 constexpr uint32_t kWaitAluDepctr = 0xbf88ff9eu;      // s_wait_alu
 constexpr std::array<uint32_t, 2> kDsAddU32 = {0xd8000000u, 0x00000000u};
@@ -134,6 +135,225 @@ testing::AssertionResult matches_atomic_order_oracle(const FaultMutationContext 
   return testing::AssertionSuccess();
 }
 
+void expect_no_order_edge(const test::AtomicTargetCase &fixture, std::vector<uint32_t> words,
+                          AtomicOrderEdge edge, size_t ordinal = 0) {
+  const FaultMutationContext context(test::make_atomic_sequence_elf(fixture, std::move(words)));
+  FaultMutationError error;
+  const FailureOr<AtomicOrderInventory> inventory =
+      discover_atomic_weaken_order(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const FailureOr<AtomicOrderSelection> selected = select_atomic_weaken_order(
+      inventory.value(), {.exact = std::nullopt, .ordinal = ordinal}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  EXPECT_FALSE(selected.value().site().order_supported);
+  EXPECT_TRUE(apply_atomic_weaken_order(context, selected.value(), edge, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::NoCandidates);
+}
+
+void expect_acquire_only(const test::AtomicTargetCase &fixture, std::vector<uint32_t> words,
+                         uint64_t invalidate_offset) {
+  const FaultMutationContext context(test::make_atomic_sequence_elf(fixture, std::move(words)));
+  FaultMutationError error;
+  const FailureOr<AtomicOrderInventory> inventory =
+      discover_atomic_weaken_order(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  ASSERT_EQ(inventory.value().sites().size(), 1u);
+  const AtomicOrderSite &site = inventory.value().sites().front();
+  EXPECT_TRUE(site.release_members.empty());
+  ASSERT_EQ(site.acquire_members.size(), 1u);
+  EXPECT_EQ(site.acquire_members.front().offset, invalidate_offset);
+  EXPECT_EQ(site.acquire_members.front().form, "global_inv");
+  const FailureOr<AtomicOrderSelection> selected =
+      select_atomic_weaken_order(inventory.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  EXPECT_TRUE(apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Release, error)
+                  .failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::NoCandidates);
+  const FailureOr<AtomicOrderResult> result =
+      apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Any, error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  EXPECT_EQ(result.value().applied_edge, AtomicOrderEdge::Acquire);
+  EXPECT_TRUE(matches_atomic_order_oracle(context, site, site.acquire_members, fixture.arch,
+                                          result.value().image));
+}
+
+TEST(FaultAtomicWeakenOrder, AdjacentInvalidateCannotCompleteReturningFlatCas) {
+  const test::AtomicTargetCase &fixture = gfx1201_case(64);
+  const std::array<uint32_t, 3> cas =
+      test::atomic_test_words(fixture, test::AtomicTestForm::FlatCas, 8);
+  expect_no_order_edge(fixture,
+                       {cas[0], cas[1], cas[2], kNativeGlobalInvDev[0], kNativeGlobalInvDev[1],
+                        kNativeGlobalInvDev[2]},
+                       AtomicOrderEdge::Acquire);
+}
+
+TEST(FaultAtomicWeakenOrder, RequiresInvalidateCoveringAtomicScope) {
+  const test::AtomicTargetCase &fixture = gfx1201_case(64);
+  for (const uint8_t scope : {2, 3}) {
+    SCOPED_TRACE(static_cast<int>(scope));
+    const std::array<uint32_t, 3> atomic = rdna4::build_vglobal(
+        rdna4::kGlobalAtomicAddU32Vglobal, {.saddr = amdgpu::kModernNullSelector,
+                                            .vdst = 6,
+                                            .scope = scope,
+                                            .th = 1,
+                                            .vsrc = 4,
+                                            .vaddr = 2});
+    // A following acquire fence may cover only SE for DEV, or DEV for SYS.
+    expect_no_order_edge(
+        fixture,
+        {atomic[0], atomic[1], atomic[2], kWaitLoadZero, 0xee0ac07cu, (scope - 1u) << 18, 0},
+        AtomicOrderEdge::Acquire);
+    expect_acquire_only(
+        fixture, {atomic[0], atomic[1], atomic[2], kWaitLoadZero, 0xee0ac07cu, 3u << 18, 0}, 16);
+  }
+}
+
+TEST(FaultAtomicWeakenOrder, ImageLoadInterruptsAcquireAndLimitsRedundantInvalidation) {
+  const test::AtomicTargetCase &fixture = gfx1201_case(64);
+  const std::array<uint32_t, 3> atomic =
+      test::atomic_test_words(fixture, test::AtomicTestForm::GlobalAdd);
+  // image_msaa_load has MemoryKind::Load but lacks the generic memory-op flag.
+  constexpr std::array<uint32_t, 3> image = {0xe4460006u, 0x00001001u, 0x00070605u};
+  const std::array<uint32_t, 3> &inv = kNativeGlobalInvDev;
+  expect_no_order_edge(fixture,
+                       {atomic[0], atomic[1], atomic[2], kWaitLoadZero, image[0], image[1],
+                        image[2], inv[0], inv[1], inv[2]},
+                       AtomicOrderEdge::Acquire);
+  for (const size_t gap : {0u, 17u}) {
+    SCOPED_TRACE(gap);
+    std::vector<uint32_t> words = {atomic[0], atomic[1], atomic[2], kWaitLoadZero,
+                                   inv[0],    inv[1],    inv[2]};
+    words.insert(words.end(), gap, build_s_nop(0, fixture.arch).value());
+    words.insert(words.end(), inv.begin(), inv.end());
+    expect_no_order_edge(fixture, std::move(words), AtomicOrderEdge::Acquire);
+  }
+  expect_acquire_only(fixture,
+                      {atomic[0], atomic[1], atomic[2], kWaitLoadZero, inv[0], inv[1], inv[2],
+                       image[0], image[1], image[2], kWaitLoadZero, inv[0], inv[1], inv[2]},
+                      16);
+}
+
+TEST(FaultAtomicWeakenOrder, RejectsCallBypassButAcceptsExclusivePollingExit) {
+  const test::AtomicTargetCase &fixture = gfx1201_case(64);
+  const std::array<uint32_t, 3> atomic =
+      test::atomic_test_words(fixture, test::AtomicTestForm::GlobalAdd);
+  const std::array<uint32_t, 3> &inv = kNativeGlobalInvDev;
+  const uint32_t compare = rdna4::build_vopc(rdna4::kVCmpEqU32Vopc, {.src0 = 128, .vsrc1 = 6})[0];
+  // Compare the completed result in v6 with zero and branch back six words.
+  const std::vector<uint32_t> poll = {atomic[0], atomic[1],   atomic[2],   kWaitLoadZero,
+                                      compare,   0xbfa4fffau, inv[0],      inv[1],
+                                      inv[2],    0xee05007cu, 0x00080008u, 0x00000002u};
+  expect_acquire_only(fixture, poll, 24);
+
+  for (const bool polling : {false, true}) {
+    SCOPED_TRACE(polling);
+    // Both calls belong to test_kernel. The second enters directly at global_inv
+    // despite the cache block having just one ordinary CFG predecessor.
+    const uint32_t cache = polling ? 536 : 528;
+    std::vector<uint32_t> words(128, build_s_nop(0, fixture.arch).value());
+    words[0] = 0xbfa30002u; // s_cbranch_vccz to the second call at 12
+    words[1] = build_s_call_b64(30, (512 - 8) / 4, fixture.arch).value();
+    words[2] = build_s_endpgm(fixture.arch).value();
+    words[3] = build_s_call_b64(30, (cache - 16) / 4, fixture.arch).value();
+    words[4] = words[2];
+    words.insert(words.end(), poll.begin(), poll.begin() + (polling ? 6 : 4));
+    words.insert(words.end(), inv.begin(), inv.end());
+    words.push_back(build_s_setpc_b64(30, fixture.arch).value());
+    expect_no_order_edge(fixture, std::move(words), AtomicOrderEdge::Acquire);
+  }
+}
+
+TEST(FaultAtomicWeakenOrder, SystemReleaseNeedsWritebackThenStoreDrain) {
+  const test::AtomicTargetCase &fixture = gfx1201_case(64);
+  const std::array<uint32_t, 3> atomic =
+      rdna4::build_vglobal(rdna4::kGlobalAtomicAddU32Vglobal, {.saddr = amdgpu::kModernNullSelector,
+                                                               .vdst = 6,
+                                                               .scope = 3,
+                                                               .th = 1,
+                                                               .vsrc = 4,
+                                                               .vaddr = 2});
+  constexpr std::array<uint32_t, 3> wb = {0xee0b007cu, 3u << 18, 0};
+  const std::vector<std::vector<uint32_t>> insufficient = {
+      {wb[0], wb[1], wb[2]},
+      {kWaitStoreZero},
+      {kWaitStoreZero, wb[0], wb[1], wb[2]},
+      {wb[0], wb[1], wb[2], kWaitStoreOne},
+      {wb[0], 2u << 18, wb[2], kWaitStoreZero}};
+  for (std::vector<uint32_t> prefix : insufficient) {
+    SCOPED_TRACE(testing::PrintToString(prefix));
+    prefix.insert(prefix.end(), atomic.begin(), atomic.end());
+    expect_no_order_edge(fixture, std::move(prefix), AtomicOrderEdge::Release);
+  }
+  expect_no_order_edge(fixture,
+                       {kNativeGlobalWbDev[0], kNativeGlobalWbDev[1], kNativeGlobalWbDev[2],
+                        kBufferAtomicAddReturn[0], kBufferAtomicAddReturn[1],
+                        kBufferAtomicAddReturn[2]},
+                       AtomicOrderEdge::Release);
+  const FaultMutationContext context(test::make_atomic_sequence_elf(
+      fixture, {wb[0], wb[1], wb[2], kWaitStoreZero, atomic[0], atomic[1], atomic[2]}));
+  FaultMutationError error;
+  const FailureOr<AtomicOrderInventory> inventory =
+      discover_atomic_weaken_order(context, "test_kernel", error);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const FailureOr<AtomicOrderSelection> selected =
+      select_atomic_weaken_order(inventory.value(), {.exact = std::nullopt, .ordinal = 0}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  const AtomicOrderSite &site = selected.value().site();
+  ASSERT_EQ(site.release_members.size(), 2u);
+  EXPECT_EQ(site.release_members[0].offset, 0u);
+  EXPECT_EQ(site.release_members[1].offset, 12u);
+  const FailureOr<AtomicOrderResult> result =
+      apply_atomic_weaken_order(context, selected.value(), AtomicOrderEdge::Release, error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  EXPECT_TRUE(matches_atomic_order_oracle(context, site, site.release_members, fixture.arch,
+                                          result.value().image));
+}
+
+TEST(FaultAtomicWeakenOrder, DoesNotClaimCompletionOfPreviousNoReturnAtomic) {
+  const test::AtomicTargetCase &fixture = gfx1201_case(64);
+  // CU-mode workgroup acq_rel followed by an agent monotonic add at another address.
+  const std::array<uint32_t, 3> first = rdna4::build_vglobal(
+      rdna4::kGlobalAtomicAddU32Vglobal,
+      {.saddr = amdgpu::kModernNullSelector, .scope = 0, .vsrc = 4, .vaddr = 2});
+  const std::array<uint32_t, 3> second = rdna4::build_vglobal(
+      rdna4::kGlobalAtomicAddU32Vglobal,
+      {.saddr = amdgpu::kModernNullSelector, .scope = 2, .vsrc = 4, .vaddr = 6});
+  expect_no_order_edge(
+      fixture, {first[0], first[1], first[2], kWaitStoreZero, second[0], second[1], second[2]},
+      AtomicOrderEdge::Release, 1);
+}
+
+TEST(FaultAtomicWeakenOrder, SurvivingPublicationWaitForcesAcquireFallback) {
+  for (const uint32_t wave : {32u, 64u}) {
+    SCOPED_TRACE(wave);
+    const test::AtomicTargetCase &fixture = gfx1201_case(wave);
+    const std::array<uint32_t, 3> atomic = rdna4::build_vglobal(
+        rdna4::kGlobalAtomicAddU32Vglobal, {.saddr = amdgpu::kModernNullSelector,
+                                            .vdst = 5,
+                                            .scope = 2,
+                                            .th = 1,
+                                            .vsrc = 4,
+                                            .vaddr = 2});
+    const std::array<uint32_t, 3> &inv = kNativeGlobalInvDev;
+    // ConSan publication.s: the retained load/DS wait completes ds_store_b32 v7, v8.
+    const std::array<uint32_t, 2> store =
+        rdna4::build_vds(rdna4::kDsStoreB32Vds, {.addr = 7, .data0 = 8});
+    expect_acquire_only(fixture,
+                        {store[0], store[1], 0x7e080281u, kWaitStoreZero, kWaitLoadDscntZero,
+                         atomic[0], atomic[1], atomic[2], kWaitLoadZero, inv[0], inv[1], inv[2]},
+                        36);
+    for (const uint32_t spacer :
+         {build_s_nop(0, fixture.arch).value(), build_s_mov_b32(8, 128, fixture.arch).value()}) {
+      SCOPED_TRACE(spacer);
+      expect_acquire_only(fixture,
+                          {0xee06807cu, 0x04000000u, 0x00000002u, kWaitStoreZero, spacer,
+                           kWaitStoreZero, atomic[0], atomic[1], atomic[2], kWaitLoadZero, inv[0],
+                           inv[1], inv[2]},
+                          40);
+    }
+  }
+}
+
 TEST(FaultAtomicWeakenOrder, CapabilitiesCoverGfx1201WavesAndVmemFamilies) {
   const std::vector<AtomicOrderCapability> capabilities = atomic_weaken_order_capabilities();
   EXPECT_EQ(capabilities.size(), 6u);
@@ -157,12 +377,13 @@ TEST(FaultAtomicWeakenOrder, SelectsExplicitReleaseAcquireAndAnyEdgesPreservingO
         test::atomic_test_words(fixture, test::AtomicTestForm::FlatAdd, 4);
     const std::array<uint32_t, 3> flat_acq =
         test::atomic_test_words(fixture, test::AtomicTestForm::FlatCas, 8);
-    // [0..12) global_wb, [12..24) flat_atomic_add_u32 (release only),
-    // [24..36) flat_atomic_cmpswap_b32 (acquire only), [36..48) global_inv.
+    // The DEV release waits for stores. The returning FLAT CAS must complete
+    // both its global and LDS paths before the invalidate.
     std::vector<uint32_t> words;
-    words.insert(words.end(), kNativeGlobalWbDev.begin(), kNativeGlobalWbDev.end());
+    words.push_back(kWaitStoreZero);
     words.insert(words.end(), flat_rel.begin(), flat_rel.end());
     words.insert(words.end(), flat_acq.begin(), flat_acq.end());
+    words.push_back(kWaitLoadDscntZero);
     words.insert(words.end(), kNativeGlobalInvDev.begin(), kNativeGlobalInvDev.end());
 
     const std::vector<uint8_t> image = test::make_atomic_sequence_elf(fixture, std::move(words));
@@ -175,19 +396,19 @@ TEST(FaultAtomicWeakenOrder, SelectsExplicitReleaseAcquireAndAnyEdgesPreservingO
 
     const AtomicOrderSite &site0 = inventory.value().sites()[0];
     const AtomicOrderSite &site1 = inventory.value().sites()[1];
-    EXPECT_EQ(site0.offset, 12u);
+    EXPECT_EQ(site0.offset, 4u);
     EXPECT_TRUE(site0.order_supported);
     ASSERT_EQ(site0.release_members.size(), 1u);
     EXPECT_EQ(site0.release_members[0].offset, 0u);
-    EXPECT_EQ(site0.release_members[0].form, "global_wb");
+    EXPECT_EQ(site0.release_members[0].form, "s_wait_storecnt");
     EXPECT_TRUE(site0.acquire_members.empty());
 
-    EXPECT_EQ(site1.offset, 24u);
+    EXPECT_EQ(site1.offset, 16u);
     EXPECT_EQ(site1.form, "flat_atomic_cmpswap_b32");
     EXPECT_TRUE(site1.order_supported);
     EXPECT_TRUE(site1.release_members.empty());
     ASSERT_EQ(site1.acquire_members.size(), 1u);
-    EXPECT_EQ(site1.acquire_members[0].offset, 36u);
+    EXPECT_EQ(site1.acquire_members[0].offset, 32u);
     EXPECT_EQ(site1.acquire_members[0].form, "global_inv");
 
     const FailureOr<AtomicOrderSelection> sel0 =
@@ -200,9 +421,9 @@ TEST(FaultAtomicWeakenOrder, SelectsExplicitReleaseAcquireAndAnyEdgesPreservingO
     const FailureOr<AtomicOrderSelection> exact_sel1 =
         select_atomic_weaken_order(inventory.value(), {.exact = sel1.value(), .ordinal = 0}, error);
     ASSERT_TRUE(exact_sel1.succeeded());
-    EXPECT_EQ(exact_sel1.value().site().offset, 24u);
+    EXPECT_EQ(exact_sel1.value().site().offset, 16u);
 
-    // Explicit Release on site 0 removes global_wb only.
+    // Explicit Release on site 0 removes the store wait only.
     const FailureOr<AtomicOrderResult> rel_result =
         apply_atomic_weaken_order(context, sel0.value(), AtomicOrderEdge::Release, error);
     ASSERT_TRUE(rel_result.succeeded()) << error.message;
@@ -336,10 +557,9 @@ TEST(FaultAtomicWeakenOrder, NoReturnReleaseWaitAndWaitAluAndBufferAtomic) {
                                             res.value().image));
   }
 
-  // 3) Returning buffer_atomic_add_u32 preceded by global_wb.
+  // 3) Returning DEV buffer_atomic_add_u32 preceded by a store drain.
   {
-    std::vector<uint32_t> words;
-    words.insert(words.end(), kNativeGlobalWbDev.begin(), kNativeGlobalWbDev.end());
+    std::vector<uint32_t> words = {kWaitStoreZero};
     words.insert(words.end(), kBufferAtomicAddReturn.begin(), kBufferAtomicAddReturn.end());
     const FaultMutationContext context(test::make_atomic_sequence_elf(fixture, std::move(words)));
     FaultMutationError error;
@@ -349,6 +569,7 @@ TEST(FaultAtomicWeakenOrder, NoReturnReleaseWaitAndWaitAluAndBufferAtomic) {
     ASSERT_EQ(inv.value().sites().size(), 1u);
     EXPECT_EQ(inv.value().sites()[0].form, "buffer_atomic_add_u32");
     ASSERT_EQ(inv.value().sites()[0].release_members.size(), 1u);
+    EXPECT_EQ(inv.value().sites()[0].release_members[0].form, "s_wait_storecnt");
     const FailureOr<AtomicOrderSelection> sel =
         select_atomic_weaken_order(inv.value(), {.exact = std::nullopt, .ordinal = 0}, error);
     ASSERT_TRUE(sel.succeeded());
@@ -370,6 +591,7 @@ TEST(FaultAtomicWeakenOrder, DsKeepsSourceOrdinalAndFailsClosedPlusControls) {
   // with UnsupportedForm; the ordered flat atomic remains ordinal 1.
   std::vector<uint32_t> words(kDsAddU32.begin(), kDsAddU32.end());
   words.insert(words.end(), kNativeGlobalWbDev.begin(), kNativeGlobalWbDev.end());
+  words.push_back(kWaitStoreZero);
   words.insert(words.end(), flat_add.begin(), flat_add.end());
   const std::vector<uint8_t> image = test::make_atomic_sequence_elf(fixture, std::move(words));
   const FaultMutationContext context(image);
@@ -417,6 +639,9 @@ TEST(FaultAtomicWeakenOrder, DsKeepsSourceOrdinalAndFailsClosedPlusControls) {
       {0xee0b0000u, 0, 0, flat_add[0], flat_add[1], flat_add[2]},
       // Non-native handwritten global_inv (saddr=0, scope=0)
       {flat_add[0], flat_add[1], flat_add[2], 0xee0ac000u, 0, 0},
+      // Correct scope and completion isolate the non-native SADDR field.
+      {0xee0b0000u, 2u << 18, 0, kWaitStoreZero, flat_add[0], flat_add[1], flat_add[2]},
+      {flat_add[0], flat_add[1], flat_add[2], kWaitLoadDscntZero, 0xee0ac000u, 2u << 18, 0},
       // Non-zero s_wait_storecnt 1 before atomic
       {kWaitStoreOne, kGlobalAtomicAndNoReturn[0], kGlobalAtomicAndNoReturn[1],
        kGlobalAtomicAndNoReturn[2]},
@@ -655,10 +880,9 @@ TEST(FaultAtomicWeakenOrder, RejectsUnrelatedOrIncompleteWaitAsAcquireEvidence) 
       test::atomic_test_words(fixture, test::AtomicTestForm::GlobalAdd, 0);
   const std::array<uint32_t, 3> flat_atomic =
       test::atomic_test_words(fixture, test::AtomicTestForm::FlatAdd, 0);
-  constexpr uint32_t kWaitKmcntZero = 0xbfc70000u;     // s_wait_kmcnt 0
-  constexpr uint32_t kWaitLoadOne = 0xbfc00001u;       // s_wait_loadcnt 1
-  constexpr uint32_t kWaitDscntZero = 0xbfc60000u;     // s_wait_dscnt 0
-  constexpr uint32_t kWaitLoadDscntZero = 0xbfc80000u; // s_wait_loadcnt_dscnt 0
+  constexpr uint32_t kWaitKmcntZero = 0xbfc70000u; // s_wait_kmcnt 0
+  constexpr uint32_t kWaitLoadOne = 0xbfc00001u;   // s_wait_loadcnt 1
+  constexpr uint32_t kWaitDscntZero = 0xbfc60000u; // s_wait_dscnt 0
   FaultMutationError error;
 
   // 1. Returning global_atomic_add_u32 completes on LOADCNT; unrelated or nonzero waits

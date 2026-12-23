@@ -9,10 +9,12 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/kernel_scope.h"
+#include "rocjitsu/code/patch/fault_injection/acquire_path.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_source.h"
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/code/relocation_function_table.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/memory_scope_encoded_fields.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
@@ -26,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -47,14 +50,9 @@ namespace {
 constexpr uint64_t kMaximumAcquireBookkeepingBytes = 64;
 constexpr uint64_t kMaximumPollingLoopPrefixBytes = 128;
 
-enum class AtomicOrderProfileKind {
-  Rdna4Gfx1201,
-};
-
 struct AtomicOrderProfile {
   rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID;
   IsaFamily arch = IsaFamily::Invalid;
-  AtomicOrderProfileKind kind = AtomicOrderProfileKind::Rdna4Gfx1201;
   bool allow_wave32 = false;
   bool allow_wave64 = false;
   bool allow_buffer_atomic = false;
@@ -63,7 +61,6 @@ struct AtomicOrderProfile {
 constexpr std::array<AtomicOrderProfile, 1> kAtomicOrderProfiles = {{
     {.target = ROCJITSU_CODE_TARGET_GFX1201,
      .arch = IsaFamily::Rdna4,
-     .kind = AtomicOrderProfileKind::Rdna4Gfx1201,
      .allow_wave32 = true,
      .allow_wave64 = true,
      .allow_buffer_atomic = true},
@@ -128,6 +125,7 @@ struct InstructionPoint {
   std::vector<FaultMutationOwner> owners;
   std::vector<uint8_t> bytes;
   bool standalone = false;
+  uint32_t coverage = 0;
 };
 
 bool valid_extent(const FaultMutationSection &section, std::span<const uint8_t> image,
@@ -146,53 +144,6 @@ bool same_owners_and_container(const InstructionPoint &left, const InstructionPo
     return true;
   }
   return left.container.has_value() && left.container == right.container;
-}
-
-bool is_fence_like_mnemonic(std::string_view form) {
-  constexpr std::array<std::string_view, 10> kFencePrefixes = {
-      "s_dcache",  "s_icache",   "global_wb",    "global_inv",     "global_wbinv",
-      "buffer_wb", "buffer_inv", "buffer_wbinv", "buffer_gl0_inv", "buffer_gl1_inv"};
-  return std::ranges::any_of(kFencePrefixes,
-                             [&](std::string_view prefix) { return form.starts_with(prefix); });
-}
-
-bool is_gfx12_native_global_cache(const InstructionPoint &point, uint32_t expected_word0,
-                                  uint32_t minimum_scope) {
-  if (point.bytes.size() != 12) {
-    return false;
-  }
-  std::array<uint32_t, 3> words = {};
-  std::memcpy(words.data(), point.bytes.data(), point.bytes.size());
-  constexpr uint32_t kScopeMask = 3u << 18;
-  if (words[0] != expected_word0 || (words[1] & ~kScopeMask) != 0 || words[2] != 0) {
-    return false;
-  }
-  const uint32_t scope = (words[1] & kScopeMask) >> 18;
-  return scope >= minimum_scope;
-}
-
-bool is_release_cache(const AtomicOrderProfile &profile, const InstructionPoint &point) {
-  if (!point.standalone) {
-    return false;
-  }
-  switch (profile.kind) {
-  case AtomicOrderProfileKind::Rdna4Gfx1201:
-    return point.instruction->mnemonic() == "global_wb" &&
-           is_gfx12_native_global_cache(point, 0xee0b007cu, 1u);
-  }
-  return false;
-}
-
-bool is_acquire_cache(const AtomicOrderProfile &profile, const InstructionPoint &point) {
-  if (!point.standalone) {
-    return false;
-  }
-  switch (profile.kind) {
-  case AtomicOrderProfileKind::Rdna4Gfx1201:
-    return point.instruction->mnemonic() == "global_inv" &&
-           is_gfx12_native_global_cache(point, 0xee0ac07cu, 1u);
-  }
-  return false;
 }
 
 struct ClassifiedWait {
@@ -252,7 +203,7 @@ ClassifiedWait classify_wait(const AtomicOrderProfile &profile, const Instructio
   return result;
 }
 
-struct AcquireCompletionState {
+struct AtomicCompletionState {
   bool requires_load = false;
   bool requires_store = false;
   bool requires_lds = false;
@@ -267,8 +218,8 @@ struct AcquireCompletionState {
   }
 };
 
-AcquireCompletionState required_acquire_completion(const Instruction &atomic) {
-  AcquireCompletionState state;
+AtomicCompletionState required_atomic_completion(const Instruction &atomic) {
+  AtomicCompletionState state;
   if (const amdgpu::MemoryIssueInfo *issue = atomic.amdgpu_memory_issue_info()) {
     for (const amdgpu::MemoryCounterObligation obligation : issue->counter_obligations()) {
       const amdgpu::WaitCounterType counter = obligation.wait_counter_type();
@@ -295,7 +246,7 @@ AcquireCompletionState required_acquire_completion(const Instruction &atomic) {
 }
 
 void observe_acquire_wait(const AtomicOrderProfile &profile, const Instruction &wait_inst,
-                          AcquireCompletionState &state) {
+                          AtomicCompletionState &state) {
   const ClassifiedWait wait = classify_wait(profile, wait_inst);
   if (!wait.is_wait) {
     return;
@@ -311,20 +262,9 @@ void observe_acquire_wait(const AtomicOrderProfile &profile, const Instruction &
   state.drained_lds |= wait.drains_lds;
 }
 
-bool is_bounded_acquire_bookkeeping(const Instruction &instruction) {
-  constexpr uint64_t kControlFlowFlags =
-      BRANCH | COND_BRANCH | INDIRECT_BRANCH | INDIRECT_CALL | PROGRAM_TERMINATOR;
-  const std::string_view form = instruction.mnemonic();
-  return instruction.size() > 0 && (!instruction.is_memory_op() || form.starts_with("s_wait")) &&
-         !instruction.is_barrier() && form.find("barrier") == std::string_view::npos &&
-         !is_fence_like_mnemonic(form) &&
-         instruction.amdgpu_operation() != amdgpu::Operation::S_CLAUSE &&
-         (instruction.flags() & kControlFlowFlags) == 0 && !instruction.branch_offset_bytes();
-}
-
 bool scan_bounded_acquire_bookkeeping(const AtomicOrderProfile &profile, const BasicBlock &block,
                                       uint64_t begin, uint64_t end,
-                                      AcquireCompletionState &completion) {
+                                      AtomicCompletionState &completion) {
   uint64_t expected_offset = begin;
   for (const Instruction &instruction : block.instructions()) {
     const uint64_t offset = instruction.src_loc();
@@ -334,7 +274,7 @@ bool scan_bounded_acquire_bookkeeping(const AtomicOrderProfile &profile, const B
     if (offset >= end) {
       break;
     }
-    if (offset != expected_offset || !is_bounded_acquire_bookkeeping(instruction)) {
+    if (offset != expected_offset || !fault_mutation_detail::bounded_bookkeeping(instruction)) {
       return false;
     }
     observe_acquire_wait(profile, instruction, completion);
@@ -344,7 +284,8 @@ bool scan_bounded_acquire_bookkeeping(const AtomicOrderProfile &profile, const B
 }
 
 bool prove_bounded_acquire_path(const AtomicOrderProfile &profile, const InstructionPoint &atomic,
-                                const InstructionPoint &cache) {
+                                const InstructionPoint &cache,
+                                const std::unordered_set<const BasicBlock *> &extra_entries) {
   const uint64_t atomic_offset = atomic.instruction->src_loc();
   const uint64_t atomic_end = atomic_offset + static_cast<uint64_t>(atomic.instruction->size());
   const uint64_t cache_offset = cache.instruction->src_loc();
@@ -357,19 +298,19 @@ bool prove_bounded_acquire_path(const AtomicOrderProfile &profile, const Instruc
     return false;
   }
 
-  AcquireCompletionState completion = required_acquire_completion(*atomic.instruction);
+  AtomicCompletionState completion = required_atomic_completion(*atomic.instruction);
   if (source == boundary) {
     if (!scan_bounded_acquire_bookkeeping(profile, *source, atomic_end, cache_offset, completion)) {
       return false;
     }
-    // Same-block atomic acquire permits either an immediately adjacent cache
-    // operation or bounded bookkeeping draining all required counter obligations.
-    return completion.satisfied() || atomic_end == cache_offset;
+    return completion.satisfied();
   }
 
-  if (!source->has_terminator() && source->end_offset() == boundary->start_offset() &&
-      source->successors().size() == 1 && source->successors().front() == boundary &&
-      boundary->predecessors().size() == 1 && boundary->predecessors().front() == source) {
+  if (boundary->predecessors().size() != 1 || boundary->predecessors().front() != source ||
+      fault_mutation_detail::has_external_entry(*boundary, atomic.owners, extra_entries)) {
+    return false;
+  }
+  if (fault_mutation_detail::exact_fallthrough(*source, *boundary)) {
     return scan_bounded_acquire_bookkeeping(profile, *source, atomic_end, source->end_offset(),
                                             completion) &&
            scan_bounded_acquire_bookkeeping(profile, *boundary, boundary->start_offset(),
@@ -383,8 +324,7 @@ bool prove_bounded_acquire_path(const AtomicOrderProfile &profile, const Instruc
       atomic_offset - source->start_offset() > kMaximumPollingLoopPrefixBytes ||
       source->end_offset() != boundary->start_offset() || source->successors().size() != 2 ||
       std::ranges::find(source->successors(), source) == source->successors().end() ||
-      std::ranges::find(source->successors(), boundary) == source->successors().end() ||
-      boundary->predecessors().size() != 1 || boundary->predecessors().front() != source) {
+      std::ranges::find(source->successors(), boundary) == source->successors().end()) {
     return false;
   }
   const int64_t branch_target =
@@ -394,7 +334,7 @@ bool prove_bounded_acquire_path(const AtomicOrderProfile &profile, const Instruc
       terminator->src_loc() + static_cast<uint64_t>(terminator->size()) != source->end_offset()) {
     return false;
   }
-  AcquireCompletionState prefix_completion;
+  AtomicCompletionState prefix_completion;
   if (!scan_bounded_acquire_bookkeeping(profile, *source, source->start_offset(), atomic_offset,
                                         prefix_completion) ||
       !scan_bounded_acquire_bookkeeping(profile, *source, atomic_end, terminator->src_loc(),
@@ -535,13 +475,48 @@ bool has_pending_lds_register_result(const AtomicOrderProfile &profile,
   return false;
 }
 
+// A retained drain can still order the publication through intervening ALU
+// instructions. Conversely, the selected wait may complete a previous atomic.
+bool conflicts_with_release(const AtomicOrderProfile &profile,
+                            std::span<const Instruction *const> preceding,
+                            const std::unordered_set<uint64_t> &removed_waits,
+                            const InstructionPoint *writeback) {
+  bool retains_lds_drain = false;
+  bool removes_lds_wait = false;
+  for (const Instruction *inst : std::views::reverse(preceding)) {
+    if (writeback && inst == writeback->instruction) {
+      continue;
+    }
+    const ClassifiedWait wait = classify_wait(profile, *inst);
+    if (removed_waits.contains(inst->src_loc())) {
+      removes_lds_wait |= wait.constrains_lds;
+      continue;
+    }
+    if (wait.drains_store || inst->amdgpu_operation() == amdgpu::Operation::GLOBAL_WB) {
+      return true;
+    }
+    retains_lds_drain |= wait.drains_lds;
+    if (inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Atomic) {
+      const AtomicCompletionState prior = required_atomic_completion(*inst);
+      return prior.requires_store || (prior.requires_lds && removes_lds_wait);
+    }
+    if (inst->amdgpu_memory_kind() == amdgpu::MemoryKind::Store) {
+      return retains_lds_drain && inst->amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Lds;
+    }
+    if (!fault_mutation_detail::bounded_bookkeeping(*inst)) {
+      break;
+    }
+  }
+  return false;
+}
+
 std::vector<const InstructionPoint *>
 qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoint &atomic,
                         const std::map<uint64_t, InstructionPoint> &points,
-                        const std::unordered_set<uint64_t> &claimed, bool has_containers) {
-  std::vector<const InstructionPoint *> members;
+                        const std::unordered_set<uint64_t> &claimed, bool has_containers,
+                        uint32_t scope) {
   if (!atomic.block) {
-    return members;
+    return {};
   }
   std::vector<const Instruction *> preceding;
   const uint64_t atomic_offset = atomic.instruction->src_loc();
@@ -553,145 +528,94 @@ qualify_release_members(const AtomicOrderProfile &profile, const InstructionPoin
   }
 
   uint64_t expected_end = atomic_offset;
-  std::vector<std::pair<const InstructionPoint *, ClassifiedWait>> release_waits;
-  const InstructionPoint *release_cache = nullptr;
-  bool rejected_wait_suffix = false;
-  for (std::vector<const Instruction *>::const_reverse_iterator it = preceding.rbegin();
-       it != preceding.rend(); ++it) {
-    const Instruction &inst = **it;
-    const uint64_t offset = inst.src_loc();
-    const int size = inst.size();
-    if (size <= 0 || offset + static_cast<uint64_t>(size) != expected_end) {
-      break;
-    }
+  std::vector<const InstructionPoint *> members;
+  std::unordered_set<uint64_t> removed_wait_offsets;
+  const InstructionPoint *writeback = nullptr;
+  for (const Instruction *inst : std::views::reverse(preceding)) {
+    const uint64_t offset = inst->src_loc();
     const std::map<uint64_t, InstructionPoint>::const_iterator found = points.find(offset);
-    if (found == points.end()) {
+    if (found == points.end() || offset + found->second.bytes.size() != expected_end ||
+        !same_owners_and_container(atomic, found->second, has_containers)) {
       break;
     }
     const InstructionPoint &candidate = found->second;
-    if (!same_owners_and_container(atomic, candidate, has_containers)) {
+    if (inst->mnemonic() == "global_wb") {
+      const std::optional<uint32_t> wb_scope =
+          fault_mutation_detail::native_global_cache_scope(candidate.bytes, 0xee0b007cu);
+      if (!candidate.standalone || claimed.contains(offset) || !wb_scope ||
+          *wb_scope < std::max(1u, scope)) {
+        return {};
+      }
+      writeback = &candidate;
+      members.push_back(writeback);
       break;
     }
-    if (inst.mnemonic().starts_with("s_wait")) {
-      expected_end = offset;
-      if (!candidate.standalone || size != static_cast<int>(sizeof(uint32_t))) {
-        rejected_wait_suffix = true;
-        break;
-      }
-      const ClassifiedWait wait = classify_wait(profile, inst);
-      // Full-idle waits (s_wait_idle, or RDNA4 compatibility s_waitcnt) drain
-      // every counter including STORECNT; retaining them leaves the release
-      // boundary intact, so reject the suffix.
-      if (wait.is_idle_wait) {
-        rejected_wait_suffix = true;
-        break;
-      }
-      if (wait.bounded_release_counter_form && !wait.drains_load && !wait.drains_store &&
-          !wait.drains_lds) {
-        rejected_wait_suffix = true;
-        break;
-      }
-      if (wait.drains_store) {
-        if (claimed.contains(offset)) {
-          rejected_wait_suffix = true;
-          break;
-        }
-        release_waits.emplace_back(&candidate, wait);
-      }
-      continue;
+    const ClassifiedWait wait = classify_wait(profile, *inst);
+    if (!wait.is_wait) {
+      break;
     }
-    if (is_release_cache(profile, candidate)) {
+    expected_end = offset;
+    if (!candidate.standalone || inst->size() != static_cast<int>(sizeof(uint32_t)) ||
+        wait.is_idle_wait ||
+        (wait.bounded_release_counter_form && !wait.drains_load && !wait.drains_store &&
+         !wait.drains_lds)) {
+      return {};
+    }
+    if (wait.drains_store) {
       if (claimed.contains(offset)) {
-        rejected_wait_suffix = true;
-        break;
+        return {};
       }
-      release_cache = &candidate;
-      // Reject if a preceding contiguous release cache, full-idle wait, or
-      // equivalent release wait remains intact before this writeback—even when
-      // separated by housekeeping waits (e.g. s_wait_kmcnt / s_wait_alu).
-      uint64_t prev_expected_end = offset;
-      for (std::vector<const Instruction *>::const_reverse_iterator prev_it = std::next(it);
-           prev_it != preceding.rend(); ++prev_it) {
-        const Instruction &prev = **prev_it;
-        const int prev_size = prev.size();
-        if (prev_size <= 0 ||
-            prev.src_loc() + static_cast<uint64_t>(prev_size) != prev_expected_end) {
-          break;
-        }
-        const std::map<uint64_t, InstructionPoint>::const_iterator prev_found =
-            points.find(prev.src_loc());
-        if (prev_found == points.end() ||
-            !same_owners_and_container(atomic, prev_found->second, has_containers)) {
-          break;
-        }
-        if (is_release_cache(profile, prev_found->second)) {
-          rejected_wait_suffix = true;
-          break;
-        }
-        if (prev.mnemonic().starts_with("s_wait")) {
-          const ClassifiedWait prev_wait = classify_wait(profile, prev);
-          if (prev_wait.is_idle_wait || prev_wait.drains_store) {
-            rejected_wait_suffix = true;
-            break;
-          }
-          prev_expected_end = prev.src_loc();
-          continue;
-        }
-        break;
-      }
+      removed_wait_offsets.insert(offset);
+      members.push_back(&candidate);
     }
-    break;
   }
 
-  if (rejected_wait_suffix) {
+  // GLOBAL_WB is asynchronous. SYS requires both the writeback and a
+  // subsequent store drain. A narrower release can use the drain on its own.
+  if (removed_wait_offsets.empty() || (scope == 3 && !writeback) ||
+      conflicts_with_release(profile, preceding, removed_wait_offsets, writeback)) {
     return {};
   }
-  std::ranges::reverse(release_waits);
-  std::unordered_set<uint64_t> removed_wait_offsets;
-  for (const std::pair<const InstructionPoint *, ClassifiedWait> &entry : release_waits) {
-    removed_wait_offsets.insert(entry.first->instruction->src_loc());
-  }
-  for (const std::pair<const InstructionPoint *, ClassifiedWait> &entry : release_waits) {
-    if ((entry.second.drains_lds || entry.second.constrains_lds) &&
-        has_pending_lds_register_result(profile, atomic, entry.first->instruction->src_loc(),
-                                        removed_wait_offsets)) {
+  for (const InstructionPoint *member : members) {
+    const Instruction &inst = *member->instruction;
+    if (classify_wait(profile, inst).constrains_lds &&
+        has_pending_lds_register_result(profile, atomic, inst.src_loc(), removed_wait_offsets)) {
       return {};
     }
   }
-  if (release_cache != nullptr) {
-    members.push_back(release_cache);
-  }
-  for (const std::pair<const InstructionPoint *, ClassifiedWait> &entry : release_waits) {
-    members.push_back(entry.first);
-  }
+  std::ranges::reverse(members);
   return members;
 }
 
 std::vector<const InstructionPoint *>
 qualify_acquire_members(const AtomicOrderProfile &profile, const InstructionPoint &atomic,
                         const std::map<uint64_t, InstructionPoint> &points,
-                        const std::unordered_set<uint64_t> &claimed, bool has_containers) {
+                        const std::unordered_set<uint64_t> &claimed, bool has_containers,
+                        uint32_t scope,
+                        const std::unordered_set<const BasicBlock *> &extra_entries) {
   if (!atomic.standalone) {
     return {};
   }
   const uint64_t atomic_end =
       atomic.instruction->src_loc() + static_cast<uint64_t>(atomic.instruction->size());
+  const uint32_t minimum_scope = std::max(1u, scope);
   std::vector<const InstructionPoint *> matches;
   for (std::map<uint64_t, InstructionPoint>::const_iterator it = points.lower_bound(atomic_end);
        it != points.end() && it->first - atomic_end <= kMaximumAcquireBookkeepingBytes; ++it) {
     const InstructionPoint &candidate = it->second;
-    if (!is_acquire_cache(profile, candidate)) {
+    if (!candidate.standalone || candidate.coverage < minimum_scope) {
       continue;
     }
     if (claimed.contains(it->first) ||
         !same_owners_and_container(atomic, candidate, has_containers)) {
       continue;
     }
-    if (prove_bounded_acquire_path(profile, atomic, candidate)) {
+    if (prove_bounded_acquire_path(profile, atomic, candidate, extra_entries)) {
       matches.push_back(&candidate);
     }
   }
-  if (matches.size() != 1) {
+  if (matches.size() != 1 ||
+      fault_mutation_detail::has_later_invalidate(*matches.front(), minimum_scope, points)) {
     return {};
   }
   return matches;
@@ -853,12 +777,23 @@ FailureOr<AtomicOrderInventory> discover_atomic_weaken_order(const FaultMutation
                     image.begin() + section.file_offset + offset + size},
           .standalone = boundary != nullptr && boundary->size == static_cast<uint32_t>(size) &&
                         !boundary->clause && !boundary->clause_member};
+      if (instruction.mnemonic() == "global_inv") {
+        point.coverage =
+            fault_mutation_detail::native_global_cache_scope(point.bytes, 0xee0ac07cu).value_or(0);
+      }
       if (!points.emplace(offset, std::move(point)).second) {
         return reject_fault_mutation(error, FaultMutationErrorCode::AmbiguousSelection,
                                      "duplicate instruction offset in atomic ordering inventory",
                                      offset);
       }
     }
+  }
+
+  std::unordered_set<const BasicBlock *> extra_entries;
+  if (ownership && fault_mutation_detail::collect_acquire_entries(*ownership, owner_kernels->size(),
+                                                                  extra_entries, error)
+                       .failed()) {
+    return Result::failure();
   }
 
   std::shared_ptr<AtomicOrderRecord> record = std::make_shared<AtomicOrderRecord>();
@@ -877,17 +812,18 @@ FailureOr<AtomicOrderInventory> discover_atomic_weaken_order(const FaultMutation
     if (admitted_atomic_form(*profile, source_site.form)) {
       const std::map<uint64_t, InstructionPoint>::const_iterator found_point =
           points.find(source_site.offset);
-      if (found_point != points.end()) {
+      const std::optional<uint32_t> scope = amdgpu::read_vmem_raw_scope(target, source_site.words);
+      if (found_point != points.end() && scope) {
         const InstructionPoint &atomic_point = found_point->second;
         const std::vector<const InstructionPoint *> release = qualify_release_members(
-            *profile, atomic_point, points, claimed_members, has_containers);
+            *profile, atomic_point, points, claimed_members, has_containers, *scope);
         for (const InstructionPoint *member : release) {
           site.release_members.push_back(member_of(*member->instruction));
           claimed_members.insert(member->instruction->src_loc());
           record->member_bytes.emplace(member->instruction->src_loc(), member->bytes);
         }
         const std::vector<const InstructionPoint *> acquire = qualify_acquire_members(
-            *profile, atomic_point, points, claimed_members, has_containers);
+            *profile, atomic_point, points, claimed_members, has_containers, *scope, extra_entries);
         for (const InstructionPoint *member : acquire) {
           site.acquire_members.push_back(member_of(*member->instruction));
           claimed_members.insert(member->instruction->src_loc());
