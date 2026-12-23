@@ -834,6 +834,35 @@ class SetValueCommands:
         return eligible[-1]
 
     @staticmethod
+    def _restore_perf_level(gpu_handle, previous):
+        """Put back the perf level that a refused clock level write changed.
+
+        Returns the text for the ``perf_level`` result line.
+        """
+        try:
+            current = amdsmi_interface.amdsmi_get_gpu_perf_level(gpu_handle)
+        except amdsmi_exception.AmdSmiException:
+            current = None
+        if previous is None or current is None:
+            return "Unable to read the performance level"
+        if current == previous:
+            return "Performance level not changed"
+        prefix = "AMDSMI_DEV_PERF_LEVEL_"
+        was, now = previous.replace(prefix, ""), current.replace(prefix, "")
+        # Writing DETERMINISM back sets the label only, not its clock.
+        if was in ("DETERMINISM", "UNKNOWN"):
+            return f"Performance level changed from {was} to {now}"
+        try:
+            amdsmi_interface.amdsmi_set_gpu_perf_level(
+                gpu_handle, amdsmi_interface.AmdSmiDevPerfLevel[was]
+            )
+        except amdsmi_exception.AmdSmiLibraryException as e:
+            return (
+                f"[{e.get_error_info(detailed=False)}] Unable to restore performance level to {was}"
+            )
+        return f"Restored performance level to {was}"
+
+    @staticmethod
     def _is_valid_ampp_field(field):
         # amdsmi_configure_ampp_profile() does field["name"].encode()/int(field["value"])
         # and assigns straight into ctypes struct fields, which raise a bare
@@ -1958,29 +1987,10 @@ class SetValueCommands:
                     "socclk": amdsmi_interface.AmdSmiClkType.SOC,
                 }
                 results_clk_lvl = {
-                    "perf_level": "Unable to set performance level to MANUAL",
+                    "perf_level": "Performance level not changed",
                     "get_clock_freq": f"Unable to retrieve {clk_type} frequency levels",
                     "set_clock": f"Unable to set {clk_type} perf level(s) to {perf_levels_str}",
                 }
-
-                # Set perf level to manual if not already set
-                try:
-                    amdsmi_interface.amdsmi_set_gpu_perf_level(
-                        args.gpu, amdsmi_interface.AmdSmiDevPerfLevel.MANUAL
-                    )
-                    results_clk_lvl["perf_level"] = "Successfully set performance level to MANUAL"
-                except amdsmi_exception.AmdSmiLibraryException as e:
-                    if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
-                        raise PermissionError("Command requires elevation") from e
-                    results_clk_lvl["perf_level"] = (
-                        f"[{e.get_error_info(detailed=False)}] Unable to set performance level to MANUAL"
-                    )
-                    self.helpers.store_device_error(
-                        self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
-                    )
-                    self.logger.print_output()
-                    self.logger.clear_multiple_devices_output()
-                    return
 
                 if clk_type.lower() == "pcie":
                     # Get PCIe bandwidth levels
@@ -2056,6 +2066,13 @@ class SetValueCommands:
                     # Proceed with freq_bitmask
                     pass
 
+                # The library switches to MANUAL right before the write, so a
+                # refused write is undone from the level recorded here.
+                try:
+                    prev_perf_level = amdsmi_interface.amdsmi_get_gpu_perf_level(args.gpu)
+                except amdsmi_exception.AmdSmiException:
+                    prev_perf_level = None
+
                 if clk_type.lower() == "pcie":
                     try:
                         amdsmi_interface.amdsmi_set_gpu_pci_bandwidth(args.gpu, freq_bitmask)
@@ -2069,6 +2086,9 @@ class SetValueCommands:
                         ):
                             raise PermissionError("Command requires elevation") from e
 
+                        results_clk_lvl["perf_level"] = self._restore_perf_level(
+                            args.gpu, prev_perf_level
+                        )
                         results_clk_lvl["set_clock"] = (
                             f"[{e.get_error_info(detailed=False)}] Unable to set {clk_type} perf level(s) to {perf_levels_str}"
                         )
@@ -2096,15 +2116,27 @@ class SetValueCommands:
                             == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM
                         ):
                             raise PermissionError("Command requires elevation") from e
+                        results_clk_lvl["perf_level"] = self._restore_perf_level(
+                            args.gpu, prev_perf_level
+                        )
                         results_clk_lvl["set_clock"] = (
                             f"[{e.get_error_info(detailed=False)}] Unable to set {clk_type} perf level(s) to {perf_levels_str}"
                         )
+                        if (
+                            clk_type == "sclk"
+                            and e.get_error_code()
+                            == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                        ):
+                            results_clk_lvl["set_clock"] += (
+                                "; try `amd-smi set --clk-limit sclk (min | max) <MHz>`"
+                            )
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
                         )
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
+                results_clk_lvl["perf_level"] = "Successfully set performance level to MANUAL"
                 self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
