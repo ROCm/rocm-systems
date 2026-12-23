@@ -29,6 +29,26 @@ extern "C" __global__ void GinAnvilIpcPutChunksProbe(char* dst, const char* src,
   }
 }
 
+// The same with the pointers Put and Get pass: loaded as integers (resolveRemotePeerVa), so the
+// compiler cannot tell they are global and emits flat loads and stores.
+extern "C" __global__ void GinAnvilIpcPutFlatProbe(const uintptr_t* ptrs, size_t bytes) {
+  nccl::gin::anvil::ipcPut(reinterpret_cast<void*>(ptrs[0]), reinterpret_cast<const void*>(ptrs[1]), bytes);
+}
+
+extern "C" __global__ void GinAnvilIpcPutFlatTailProbe(const uintptr_t* ptrs, size_t bytes, int n) {
+  for (int i = 0; i < n; i++) {
+    nccl::gin::anvil::ipcPut(reinterpret_cast<char*>(ptrs[0]) + i * 128,
+                             reinterpret_cast<const char*>(ptrs[1]) + i * 128, (bytes & 127) | 1);
+  }
+}
+
+extern "C" __global__ void GinAnvilIpcPutFlatChunksProbe(const uintptr_t* ptrs, size_t bytes, int n) {
+  for (int i = 0; i < n; i++) {
+    nccl::gin::anvil::ipcPut(reinterpret_cast<char*>(ptrs[0]) + i * 128,
+                             reinterpret_cast<const char*>(ptrs[1]) + i * 128, (bytes & 0x70) | 0x10);
+  }
+}
+
 // The GIN put's wave copy (ncclGinApi_PutCoop): each lane its own chunks, with a runtime lane count.
 extern "C" __global__ void GinAnvilIpcPutLanesProbe(void* dst, const void* src, size_t bytes, int nLanes) {
   nccl::gin::anvil::ipcPutLanes(dst, src, bytes, (int)threadIdx.x, nLanes);

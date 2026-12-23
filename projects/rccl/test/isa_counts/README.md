@@ -171,7 +171,7 @@ compiles), `RCCL_ISA_TEST_KEEP_DIR` (keep sources and `.s` files) and
 | `symk_tdm_deep_loop.json` | `tdm_deep_loop_lds_overlap` | `max` 4 serialized LDS reads in the TmaLD deep loop (tdm) | a value cached across the loop serialized 16 or more; the code before it at most 4 |
 | `symk_ld_occupancy.json` | `ld_occupancy`, `tdm_ld_occupancy` | occupancy `floor`, VGPR/SGPR spill and scratch `ceiling` of the LD kernels | occupancy may rise and spills fall; a lost wave or more spilling fails |
 | `gin_anvil_ipc_copy.json` | `gin_anvil_ipc_put_loop` | at most 1 loop with `min` 8 vector stores in `ipcPut`, in its tail run in a loop and in `ipcPutLanes`, `max` 0 scratch | batched loads before stores need the chunks in registers; `__builtin_memcpy` stores 2 per loop, a byte loop adds a loop |
-| | `gin_anvil_ipc_put_waits` | `max` 1 store-draining wait per probe loop, for the 128-byte loop and the tail (gfx942, gfx950) | the previous iteration's stores cost one; load, store, load, store, or a wait before each tail store, costs one per store |
+| | `gin_anvil_ipc_put_waits` | `max` 1 store-draining wait per probe loop, for the 128-byte loop and the tail, with global and flat pointers (gfx942, gfx950) | the previous iteration's stores cost one; load, store, load, store, or a wait before each tail store, costs one per store |
 
 No guard uses `exact`: counts such as loads per loop or VGPRs move with
 unrelated codegen changes, and exact values would fail on them.
