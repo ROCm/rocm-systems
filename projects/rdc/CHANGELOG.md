@@ -11,6 +11,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Changed
 
+- **RDC reads profiling fields in a helper process, `rdc_rocp_helper`, while they are watched**.
+  - The helper, not `rdcd` or the program that embeds RDC, then holds the GPUs and shows in GPU process lists.
+
 - **RDC rejects GPU group and field group names that contain control characters or are not valid UTF-8**.
   - rdci also shows control characters in any text it gets from rdcd as escapes, so that text can no longer send terminal escape sequences to another user's terminal.
 
@@ -63,6 +66,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
   - A value that is not a resource type returns `RDC_ST_BAD_PARAMETER` instead of `RDC_ST_NOT_SUPPORTED`, and a type that the GPU's partition profile does not list returns `RDC_ST_NOT_SUPPORTED` instead of `RDC_ST_UNKNOWN_ERROR`.
 
 ### Resolved Issues
+
+- **Changing the GPU compute partition mode no longer fails once RDC's profiling watches have ended**.
+  - It still fails while a profiling field is watched, and after `rdci diag` until `rdcd` stops. When no other profiling field is watched, every new watch's first profiling values take about 0.7 seconds on MI300A GPUs, as only the first watch after `rdcd` started did before.
 
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.

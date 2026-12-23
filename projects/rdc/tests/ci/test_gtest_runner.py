@@ -5,6 +5,7 @@ GoogleTest binaries that run without a GPU.
 
 import subprocess
 import os
+import sys
 import pytest
 
 # The sanitizer and clang jobs run every binary slower than the plain one, and say by how much.
@@ -143,6 +144,50 @@ class TestGoogleTestSuite:
 
         assert result.returncode == 0, (
             f"rdc_rocp_tests failed (rc={result.returncode}):\n{result.stdout[-2000:]}"
+        )
+
+    def test_rdc_rocp_helper(self, rocm_dir):
+        # The ROCp module reads profiling fields through a helper that it starts from
+        # libexec/rdc: without it, every profiling field reads N/A. Needs no GPU.
+        module = os.path.join(rocm_dir, "lib", "rdc", "librdc_rocp.so")
+        if not os.path.exists(module):
+            pytest.skip("RDC was built without the profiler module")
+        helper = os.path.join(rocm_dir, "libexec", "rdc", "rdc_rocp_helper")
+        assert os.path.isfile(helper) and os.access(helper, os.X_OK), (
+            f"{module} is installed, but {helper} is missing or not executable"
+        )
+
+        # Started without the module's socket, the helper says so and exits 2, once its
+        # libraries have loaded.
+        result = subprocess.run([helper], capture_output=True, text=True, timeout=60 * TIME_FACTOR)
+        assert result.returncode == 2 and "starts this program" in result.stderr, (
+            f"{helper} did not start (rc={result.returncode}):\n{result.stderr[-2000:]}"
+        )
+
+        # The module's init finds the helper where the installation put it.
+        probe = (
+            "import ctypes, sys\n"
+            "try:\n"
+            "    module = ctypes.CDLL(sys.argv[1])\n"
+            "except OSError as error:\n"
+            "    print('load error:', error)\n"
+            "    sys.exit(0)\n"
+            "status = module.rdc_module_init(ctypes.c_uint64(0))\n"
+            "module.rdc_module_destroy()\n"
+            "print('status', status)\n"
+        )
+        env = {k: v for k, v in os.environ.items() if k != "RDC_DISABLE_ROCP"}
+        result = subprocess.run(
+            [sys.executable, "-c", probe, module],
+            capture_output=True,
+            text=True,
+            timeout=60 * TIME_FACTOR,
+            env=env,
+        )
+        last = result.stdout.strip().splitlines()[-1:]
+        assert result.returncode == 0 and last == ["status 0"], (
+            f"rdc_module_init of {module} did not find its helper (rc={result.returncode}):\n"
+            f"{result.stdout[-2000:]}{result.stderr[-2000:]}"
         )
 
     def test_rdctst_help(self, rdctst_path):
