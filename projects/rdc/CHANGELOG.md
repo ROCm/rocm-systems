@@ -11,14 +11,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Changed
 
-- **RDC reads profiling fields in a helper process, `rdc_rocp_helper`, while they are watched**.
-  - The helper, not `rdcd` or the program that embeds RDC, then holds the GPUs and shows in GPU process lists.
-
 - **RDC rejects GPU group and field group names that contain control characters or are not valid UTF-8**.
   - rdci also shows control characters in any text it gets from rdcd as escapes, so that text can no longer send terminal escape sequences to another user's terminal.
 
 - **`rdci policy` sets exactly one condition per command**.
   - A set fails when it gives none or more than one of `-M`, `-T` and `-P`. It kept only one of them, or with `-A` alone sent an undefined condition.
+
+- **RDC reads profiling fields in a helper process, `rdc_rocp_helper`, while they are watched**.
+  - The helper, not `rdcd` or the program that embeds RDC, then holds the GPUs and shows in GPU process lists.
 
 - `rdci diag` reports a check as skipped, instead of passed, when it or one GPU in it compared nothing (a group without GPUs, a group of one GPU for the topology check, a GPU whose sensors cannot be read, processes whose GPUs cannot be read); `rdc_diagnostic_run()`, and `rdc_test_case_run()` in embedded mode, also report a check whose module returned without writing a result as skipped.
 
