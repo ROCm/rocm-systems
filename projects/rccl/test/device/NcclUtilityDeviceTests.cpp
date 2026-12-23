@@ -279,32 +279,79 @@ TEST_F(NcclUtilityDeviceTest, OpaqueZeroIsZero) {
   EXPECT_EQ(out[1], 1234);
 }
 
-__global__ void kernelLanes(int* lanes, unsigned int* masks) {
+__global__ void kernelLanes(int* lanes, uint64_t* masks) {
   lanes[threadIdx.x] = nu::lane();
   masks[threadIdx.x] = nu::lanemask_lt();
 }
 
-TEST_F(NcclUtilityDeviceTest, LaneAndLanemaskLt) {
+int deviceWarpSize() {
   int device = 0;
-  ASSERT_EQ(hipGetDevice(&device), hipSuccess);
   int warpSize = 0;
-  ASSERT_EQ(hipDeviceGetAttribute(&warpSize, hipDeviceAttributeWarpSize, device), hipSuccess);
+  if (hipGetDevice(&device) != hipSuccess ||
+      hipDeviceGetAttribute(&warpSize, hipDeviceAttributeWarpSize, device) != hipSuccess) {
+    return 0;
+  }
+  return warpSize;
+}
+
+TEST_F(NcclUtilityDeviceTest, LaneAndLanemaskLt) {
+  const int warpSize = deviceWarpSize();
   ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
   const int nThreads = 4 * warpSize;
   DeviceBuffer<int> d_lanes(nThreads);
-  DeviceBuffer<unsigned int> d_masks(nThreads);
+  DeviceBuffer<uint64_t> d_masks(nThreads);
   ASSERT_NO_FATAL_FAILURE(d_lanes.zero());
   ASSERT_NO_FATAL_FAILURE(d_masks.zero());
   kernelLanes<<<1, nThreads>>>(d_lanes.ptr, d_masks.ptr);
   ASSERT_NO_FATAL_FAILURE(syncAndCheck());
   const std::vector<int> lanes = d_lanes.copyTo();
-  const std::vector<unsigned int> masks = d_masks.copyTo();
+  const std::vector<uint64_t> masks = d_masks.copyTo();
   for (int t = 0; t < nThreads; ++t) {
     const int lane = t % warpSize;
-    // Only the low 32 lanes fit the 32-bit mask: wave64 lanes 32..63 report all of lanes 0..31 as lower.
-    const unsigned int mask = lane >= 32 ? 0xFFFFFFFFu : (1u << lane) - 1;
+    // The mask is 64 bits wide, so wave64 lanes 32..63 see exactly the lanes below them.
+    const uint64_t mask = (uint64_t{1} << lane) - 1;
     EXPECT_EQ(lanes[t], lane) << "t=" << t;
     EXPECT_EQ(masks[t], mask) << "t=" << t;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ncclCoopLanes::thread_rank: popcount of the lanes in the mask below this one, on both halves of a wave64.
+// ---------------------------------------------------------------------------
+
+__global__ void kernelCoopLanesRank(uint64_t lmask, int* ranks, int* sizes) {
+  ncclCoopLanes lanes(lmask);
+  ranks[threadIdx.x] = lanes.thread_rank();
+  sizes[threadIdx.x] = lanes.size();
+}
+
+TEST_F(NcclUtilityDeviceTest, CoopLanesThreadRank) {
+  const int warpSize = deviceWarpSize();
+  ASSERT_TRUE(warpSize == 32 || warpSize == 64) << warpSize;
+  const uint64_t window = ~uint64_t{0} >> (64 - warpSize);
+  const uint64_t lmasks[] = {
+      ~uint64_t{0},           // Full warp: rank == lane.
+      0xFFFFFFFF00000000ull,  // Upper half only: wave64 lanes 32..63 rank 0..31; empty on wave32.
+      0x8000000180000001ull,  // Lanes 0, 31, 32, 63: ranks must continue across the halves.
+      0xA5A5A5A5A5A5A5A5ull,  // Sparse lanes in both halves.
+  };
+  DeviceBuffer<int> d_ranks(warpSize);
+  DeviceBuffer<int> d_sizes(warpSize);
+  for (const uint64_t lmask : lmasks) {
+    SCOPED_TRACE(::testing::Message() << "lmask=0x" << std::hex << lmask);
+    ASSERT_NO_FATAL_FAILURE(d_ranks.zero());
+    ASSERT_NO_FATAL_FAILURE(d_sizes.zero());
+    kernelCoopLanesRank<<<1, warpSize>>>(lmask, d_ranks.ptr, d_sizes.ptr);
+    ASSERT_NO_FATAL_FAILURE(syncAndCheck());
+    const std::vector<int> ranks = d_ranks.copyTo();
+    const std::vector<int> sizes = d_sizes.copyTo();
+    const uint64_t live = lmask & window;
+    for (int lane = 0; lane < warpSize; ++lane) {
+      EXPECT_EQ(sizes[lane], __builtin_popcountll(live)) << "lane=" << lane;
+      if ((live >> lane) & 1) {
+        EXPECT_EQ(ranks[lane], __builtin_popcountll(live & ((uint64_t{1} << lane) - 1))) << "lane=" << lane;
+      }
+    }
   }
 }
 
