@@ -74,18 +74,57 @@ bool addCodeObjData(comgr_helper::ComgrDataSetUniqueHandle& input, std::string_v
 // fail the action when the driver's diagnostics engine saw an error; until then the log is the
 // only signal hipRTC has.
 //
-// Only line-leading "error:" is matched, so that a warning or a note quoting the word in source
-// text does not count. A diagnostic is either bare ("error: ...") or prefixed by an origin
-// ("clang: error: ...", "t.hip:1:1: error: ...").
+// Matching rules (anchored to clang's diagnostic grammar):
+//
+//   1. Skip source-snippet lines: lines that begin with a space, tab, or the
+//      "<digits> |" gutter marker clang prints when echoing source code.
+//
+//   2. A line is an error if it starts with "error:" (a bare diagnostic with no
+//      origin prefix).
+//
+//   3. Otherwise, find the first occurrence of ": error:" in the line.  The text
+//      before that position is the "origin prefix" (e.g. "clang", "ld.lld",
+//      "t.hip:12:3").  Accept it only when the prefix is non-empty and contains
+//      none of: space, tab, double-quote, single-quote, or parenthesis.  That
+//      accepts "clang: error: ...", "ld.lld: error: ...", and
+//      "t.hip:12:3: error: ..." while rejecting:
+//        - "t.hip:1:9: warning: error: foo" (space in prefix "t.hip:1:9: warning")
+//          from a #pragma message whose text starts with "error:".
+//        - "  printf(\"%s: error: %d\n\", ...)" (tab/space at start, plus quotes
+//          and parens in the prefix) from echoed source lines.
+//      Checking only the first ": error:" suffices because in a real diagnostic
+//      it is always the first occurrence on the line.
+//
+// Trade-off: an origin path containing spaces (e.g. a Windows path with
+// embedded spaces) would be missed.  This is acceptable for in-memory hipRTC
+// sources, which never have such paths.
 static bool buildLogHasError(const std::string& buildLog) {
   for (size_t lineBegin = 0; lineBegin < buildLog.size();) {
     const size_t lineEnd = std::min(buildLog.find('\n', lineBegin), buildLog.size());
     const std::string_view line(buildLog.data() + lineBegin, lineEnd - lineBegin);
 
-    // "error:" must be the whole message, or follow the ": " that ends the origin prefix.
-    if (line.compare(0, 6, "error:") == 0 || line.find(": error:") != std::string_view::npos) {
+    // Rule 1: skip source-snippet / echo lines.
+    if (!line.empty() && (line[0] == ' ' || line[0] == '\t' ||
+                          (line[0] >= '0' && line[0] <= '9' &&
+                           line.find(" | ") != std::string_view::npos))) {
+      lineBegin = lineEnd + 1;
+      continue;
+    }
+
+    // Rule 2: bare "error:" at the start of the line.
+    if (line.compare(0, 6, "error:") == 0) {
       return true;
     }
+
+    // Rule 3: "origin: error:" where origin has no spaces/tabs/quotes/parens.
+    const auto pos = line.find(": error:");
+    if (pos != std::string_view::npos && pos > 0) {
+      const std::string_view prefix = line.substr(0, pos);
+      if (prefix.find_first_of(" \t\"'()") == std::string_view::npos) {
+        return true;
+      }
+    }
+
     lineBegin = lineEnd + 1;
   }
   return false;
@@ -363,6 +402,12 @@ bool linkLLVMBitcode(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
     return false;
   }
 
+  // comgr can report success for a link whose driver diagnostics contain errors.
+  if (buildLogHasError(buildLog)) {
+    LogError("Error in hiprtc: the BC linker reported errors; see the build log");
+    return false;
+  }
+
   if (!extractByteCodeBinary(output, AMD_COMGR_DATA_KIND_BC, LinkedLLVMBitcode)) {
     return false;
   }
@@ -426,6 +471,12 @@ bool createExecutable(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
     return false;
   }
 
+  // comgr can report success for a codegen whose driver diagnostics contain errors.
+  if (buildLogHasError(buildLog)) {
+    LogError("Error in hiprtc: the code generator reported errors; see the build log");
+    return false;
+  }
+
   comgr_helper::ComgrActionInfoUniqueHandle linkAction;
   std::vector<std::string> emptyOpt;
   if (!createAction(linkAction, emptyOpt, isa)) {
@@ -443,6 +494,12 @@ bool createExecutable(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
   }
 
   if (!extractBuildLog(output, buildLog)) {
+    return false;
+  }
+
+  // comgr can report success for a link whose driver diagnostics contain errors.
+  if (buildLogHasError(buildLog)) {
+    LogError("Error in hiprtc: the linker reported errors; see the build log");
     return false;
   }
 

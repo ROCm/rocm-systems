@@ -26,6 +26,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* Fixed `hiprtcCompileProgram` and the `hiprtcLink*`/module JIT paths silently returning `HIPRTC_SUCCESS` when the compiler driver reported `error:` diagnostics in the build log (e.g. for an invalid `-mcpu=` target or an unrecognised option). These cases now return `HIPRTC_ERROR_COMPILATION` so the caller can detect and report the failure. Previously the offending option was silently dropped.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
