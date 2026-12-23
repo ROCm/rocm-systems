@@ -5,7 +5,6 @@
 
 from typing import FrozenSet, List, Optional
 
-_UNMATCHED_KERNEL_NAME_PREVIEW = 10
 _SAME_WORK_IN_EVERY_RUN = (
     "Every profiling run must launch the same operators and kernels"
 )
@@ -81,15 +80,9 @@ def _format_pass_mismatch_message(
 
 
 def _format_unmatched_kernel_message(count: int, kernel_names: List[str]) -> str:
-    """Summarize unmatched dispatches with a bounded list of kernel names."""
-    preview = ", ".join(kernel_names[:_UNMATCHED_KERNEL_NAME_PREVIEW])
-    if len(kernel_names) > _UNMATCHED_KERNEL_NAME_PREVIEW:
-        return (
-            f"{count} unmatched dispatches; first "
-            f"{_UNMATCHED_KERNEL_NAME_PREVIEW} Kernel_Names: {preview}"
-        )
-    if preview:
-        return f"{count} unmatched dispatches; Kernel_Names: {preview}"
+    """Summarize unmatched dispatches with every recorded kernel name."""
+    if kernel_names:
+        return f"{count} unmatched dispatches; Kernel_Names: {', '.join(kernel_names)}"
     return f"{count} unmatched dispatches"
 
 
@@ -387,4 +380,29 @@ def analysis_message(error: MlApiTraceError) -> str:
             f"Operator_Name={error.operator_name} Thread_Id={error.thread_id} "
             f"Start_Timestamp={error.start_timestamp}"
         )
+    raise TypeError(f"no analysis message for {type(error).__name__}")
+
+
+def analysis_cli_summary(error: MlApiTraceError) -> str:
+    """Return the short CLI sentence for an ML API trace error."""
+    if isinstance(error, PassMarkerMismatchError):
+        if error.first_pass_launched_extra:
+            return "The first profiling run launched extra operators or kernels."
+        return "The profiling runs of this workload differ."
+    if isinstance(error, MlApiTraceInputError):
+        return "The ML API trace CSV is invalid."
+    if isinstance(error, OverlappingMarkerRangeError):
+        return "Operator markers overlap on one thread."
+    if isinstance(error, KernelSequenceLengthMismatchError):
+        return "Kernel name and timestamp lists on one operator have unequal lengths."
+    if isinstance(error, MarkerNotNestedError):
+        return "An operator marker is missing from the call tree."
+    if isinstance(error, UnaccountedKernelError):
+        return f"{error.unmatched_count} kernel dispatches have no operator marker."
+    if isinstance(error, LauncherThreadNotFoundError):
+        return "The operator launcher thread was not found."
+    if isinstance(error, UncorrelatedLauncherIntervalError):
+        return "An operator interval does not fit on the launcher thread."
+    if isinstance(error, MissingSourceLocationError):
+        return "Some operators have no source location."
     raise TypeError(f"no analysis message for {type(error).__name__}")

@@ -22,6 +22,7 @@ from ml_api_tracing.analyze.errors import (
     FatalMlApiTraceError,
     MlApiTraceError,
     UnaccountedKernelError,
+    analysis_cli_summary,
     analysis_message,
 )
 from ml_api_tracing.analyze.operator_patterns import (
@@ -66,14 +67,20 @@ class _MlApiTraceDiagnostics:
         self.path.write_text("\n\n".join(self._blocks) + "\n", encoding="utf-8")
 
     def report(self, error: MlApiTraceError) -> None:
+        self.report_group([error])
+
+    def report_group(self, group: List[MlApiTraceError]) -> None:
         self._next_id += 1
-        kind = "error" if isinstance(error, FatalMlApiTraceError) else "warning"
-        name = type(error).__name__
-        message = analysis_message(error)
-        self._blocks.append(f"({self._next_id}) {kind} {name}\n{message}")
+        first = group[0]
+        kind = "error" if isinstance(first, FatalMlApiTraceError) else "warning"
+        name = type(first).__name__
+        body = "\n".join(analysis_message(error) for error in group)
+        self._blocks.append(f"({self._next_id}) {kind} {name}\n{body}")
         self._write()
-        cli_text = f"{name} ({self._next_id}): {message}\nSee {self.path}."
-        if isinstance(error, FatalMlApiTraceError):
+        cli_text = (
+            f"{name} ({self._next_id}): {analysis_cli_summary(first)} See {self.path}."
+        )
+        if isinstance(first, FatalMlApiTraceError):
             console_error("analysis", cli_text)
         else:
             console_warning("analysis", cli_text)
@@ -144,6 +151,21 @@ def _warn_unmatched_kernels(
     diagnostics.report(UnaccountedKernelError(len(rows), names))
 
 
+def _group_ml_api_issues_by_type(
+    issues: List[MlApiTraceError],
+) -> List[List[MlApiTraceError]]:
+    """Group issues by type in first-seen order, keeping encounter order."""
+    groups: List[List[MlApiTraceError]] = []
+    index_by_type: Dict[type, int] = {}
+    for issue in issues:
+        issue_type = type(issue)
+        if issue_type not in index_by_type:
+            index_by_type[issue_type] = len(groups)
+            groups.append([])
+        groups[index_by_type[issue_type]].append(issue)
+    return groups
+
+
 def _warn_about(
     forest: CallTreeForest,
     collect_issues: Callable[[CallTreeForest, List[MlApiTraceError]], None],
@@ -152,8 +174,8 @@ def _warn_about(
     """Run a call_tree step that collects coverage issues, then warn about them."""
     issues: List[MlApiTraceError] = []
     collect_issues(forest, issues)
-    for issue in issues:
-        diagnostics.report(issue)
+    for group in _group_ml_api_issues_by_type(issues):
+        diagnostics.report_group(group)
 
 
 def validate_operator_trace_options(
