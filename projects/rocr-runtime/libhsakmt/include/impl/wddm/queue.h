@@ -48,6 +48,7 @@
 #include <iostream>
 #include <queue>
 #include <utility>
+#include <vector>
 #include "impl/wddm/types.h"
 #include "impl/wddm/device.h"
 #include "impl/wddm/gpu_memory.h"
@@ -264,6 +265,12 @@ private:
   }
   void HandleError(hsa_status_t status);
   bool UpdateScratch(uint32_t private_segment_size, bool wave32);
+
+  // Scratch buffers replaced while dispatches still referenced them, each paired
+  // with the sync_point it must outlive. UpdateScratch() only grows, so this
+  // stays a few entries deep.
+  void ReclaimRetiredScratch(bool force = false);
+  std::vector<std::pair<GpuMemoryHandle, uint64_t>> retired_scratch_;
 
   uint32_t UpdateIndexStride(uint32_t srd, bool wave32);
 

@@ -143,14 +143,20 @@ template <int Width, int Lanes, typename Call> void check_div_scale(Call call) {
     Mask exec_mask = sample & 1 ? Mask(0xaaaaaaaaaaaaaaaaULL) : ~Mask(0);
     auto expected = source;
     Mask expected_condition = 0;
-    int error = call(flags, exec_mask, mode, expected.v + dest, &expected_condition, expected.v,
-                     expected.v + 2, expected.v + 4);
+    int error =
+        call(flags, exec_mask, mode, expected.template operand < Width == 64 ? 2 : 1 > (dest),
+             &expected_condition, expected.template operand < Width == 64 ? 2 : 1 > (0),
+             expected.template operand < Width == 64 ? 2 : 1 > (2),
+             expected.template operand < Width == 64 ? 2 : 1 > (4));
     for (uint64_t cpu : cpus) {
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu);
       auto actual = source;
       Mask condition = 0;
-      ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v + dest, &condition, actual.v,
-                     actual.v + 2, actual.v + 4),
+      ASSERT_EQ(call(flags | cpu, exec_mask, mode,
+                     actual.template operand < Width == 64 ? 2 : 1 > (dest), &condition,
+                     actual.template operand < Width == 64 ? 2 : 1 > (0),
+                     actual.template operand < Width == 64 ? 2 : 1 > (2),
+                     actual.template operand < Width == 64 ? 2 : 1 > (4)),
                 error);
       EXPECT_EQ(condition, expected_condition);
       for (int reg = 0; reg < Width / 32; ++reg) {
@@ -168,7 +174,10 @@ template <int Width, int Lanes, typename Call> void check_div_scale(Call call) {
     Mask exec_mask = ~Mask(0);
     Mask condition = ~Mask(0);
     int result =
-        call(flags, exec_mask, mode, r.v + aliasing_offset, &condition, r.v, r.v + 2, r.v + 4);
+        call(flags, exec_mask, mode, r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+             &condition, r.template operand < Width == 64 ? 2 : 1 > (0),
+             r.template operand < Width == 64 ? 2 : 1 > (2),
+             r.template operand < Width == 64 ? 2 : 1 > (4));
     r.expect_preserved(input, 0, 0);
     EXPECT_EQ(condition, ~Mask(0));
     EXPECT_EQ(call(flags, exec_mask, mode, nullptr, &condition, nullptr, nullptr, nullptr), result);
@@ -195,8 +204,11 @@ template <int Width, int Lanes, typename Call> void check_div_scale(Call call) {
             Registers r = input, expected_registers = input;
             uint64_t flags = cpu | semantics;
             Mask condition = ~Mask(0);
-            int result = call(flags, exec_mask, mode, r.v + aliasing_offset, &condition, r.v,
-                              r.v + 2, r.v + 4);
+            int result = call(flags, exec_mask, mode,
+                              r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                              &condition, r.template operand < Width == 64 ? 2 : 1 > (0),
+                              r.template operand < Width == 64 ? 2 : 1 > (2),
+                              r.template operand < Width == 64 ? 2 : 1 > (4));
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             uint64_t expected_condition = compute_div_scale_expected<Width>(
                 input, exec_mask, mode, aliasing_offset, expected_registers);

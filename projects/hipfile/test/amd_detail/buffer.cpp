@@ -21,7 +21,7 @@
 #include <hip/hip_runtime_api.h>
 #include <limits>
 #include <memory>
-#include <stdexcept>
+#include <span>
 #include <vector>
 
 using namespace hipFile;
@@ -378,6 +378,47 @@ TEST_F(HipFileBuffer, get_buffer_throws_on_getPointerAttributes_error)
     StrictMock<MHip> mhip;
     EXPECT_CALL(mhip, hipPointerGetAttributes).WillOnce(testing::Throw(Hip::RuntimeError(hipErrorUnknown)));
     ASSERT_THROW(Context<DriverState>::get()->getBuffer(nonnull_ptr), Hip::RuntimeError);
+}
+
+TEST_F(HipFileBuffer, registeredBufferBytesViewRegisteredMemory)
+{
+    for (const auto memoryType : supported_memory_types) {
+        StrictMock<MHip>           mhip;
+        StrictMock<MConfiguration> mcfg;
+        const size_t               length{4096};
+        expect_buffer_registration(mhip, mcfg, memoryType);
+        Context<DriverState>::get()->registerBuffer(nonnull_ptr, length, 0);
+        auto buffer = Context<DriverState>::get()->getRegisteredBuffer(nonnull_ptr);
+
+        const std::span<std::byte> bytes{buffer->bytes()};
+        ASSERT_EQ(bytes.data(), nonnull_ptr);
+        ASSERT_EQ(bytes.size(), length);
+        ASSERT_EQ(buffer->getBuffer(), nonnull_ptr);
+        ASSERT_EQ(buffer->getLength(), length);
+
+        buffer.reset();
+        Context<DriverState>::get()->deregisterBuffer(nonnull_ptr);
+    }
+}
+
+TEST_F(HipFileBuffer, temporaryBufferBytesViewRestOfAllocation)
+{
+    StrictMock<MHip>      mhip;
+    hipPointerAttribute_t attrs{};
+    attrs.type = hipMemoryTypeDevice;
+    void *const        base{reinterpret_cast<void *>(0x1000)};
+    void *const        ptr{reinterpret_cast<void *>(0x1040)};
+    HipMemAddressRange range{base, 0x100};
+    EXPECT_CALL(mhip, hipPointerGetAttributes).WillOnce(testing::Return(attrs));
+    EXPECT_CALL(mhip, hipMemGetAddressRange).WillOnce(testing::Return(range));
+
+    auto buffer = Context<DriverState>::get()->getBuffer(ptr);
+
+    const std::span<std::byte> bytes{buffer->bytes()};
+    ASSERT_EQ(bytes.data(), ptr);
+    ASSERT_EQ(bytes.size(), 0xC0);
+    ASSERT_EQ(buffer->getBuffer(), ptr);
+    ASSERT_EQ(buffer->getLength(), 0xC0);
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

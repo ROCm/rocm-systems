@@ -565,6 +565,60 @@ register_granted_code(uint32_t vmid, rocjitsu::KfdProcess &process,
              }});
 }
 
+TEST(InstructionCacheTest, GrantedFetchRechecksCoverageAfterPartialRemap) {
+  constexpr uint32_t kVmid = 7;
+  constexpr auto execute = amdgpu::VmAccessKind::Execute;
+  using Outcome = amdgpu::VmAccessOutcome;
+  alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+  rocjitsu::KfdProcess process(kVmid);
+  GpuMemory memory("memory");
+  GpuVm vm;
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto handle = register_granted_code(kVmid, process, adapter, code, generation);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  InstructionCache cache;
+  code[0] = 1;
+  ASSERT_EQ(fetch_at(cache, *access)[0], 1);
+  ASSERT_EQ(fetch_at(cache, *access)[0], 1);
+  const auto stale = access->local_grant_view(kCodeBase, code.size());
+  generation->fetch_add(1);
+  std::array<std::byte, InstructionCache::kLineSize> dst{};
+  EXPECT_FALSE(access->try_fetch_granted(stale, kCodeBase, dst));
+  EXPECT_EQ(dst.front(), std::byte{});
+  const auto grant = access->local_grant_view(kCodeBase, code.size());
+  ASSERT_TRUE(access->try_fetch_granted(grant, kCodeBase, dst));
+  EXPECT_EQ(dst.front(), std::byte{1});
+  ASSERT_EQ(fetch_at(cache, *access)[0], 1);
+  ASSERT_EQ(fetch_at(cache, *access)[0], 1);
+
+  // Keep the allocation grant, replacing its backing with a partial line.
+  process.unmap_pages(kCodeBase, code.size());
+  process.map_pages(kCodeBase, code.data(), InstructionCache::kFetchBytes);
+  cache.invalidate_all();
+  code[0] = 2;
+  EXPECT_EQ(fetch_at(cache, *access)[0], 2);
+  uint32_t word = 0;
+  EXPECT_FALSE(cache.peek_word(*access, kCodeBase, word));
+
+  EXPECT_FALSE(access->try_fetch_granted(grant, kCodeBase, dst));
+  EXPECT_EQ(dst.front(), std::byte{1});
+  dst.fill(std::byte{});
+  EXPECT_EQ(access->query_access(kCodeBase, dst.size(), execute), Outcome::Faulted);
+  EXPECT_EQ(access->read(kCodeBase, dst, execute), Outcome::Faulted);
+  EXPECT_EQ(dst.front(), std::byte{});
+
+  ASSERT_TRUE(vm.invalidate(handle));
+  EXPECT_FALSE(access->try_fetch_granted(grant, kCodeBase, std::span(dst).first(1)));
+  const auto fresh = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(fresh);
+  EXPECT_FALSE(fresh->try_fetch_granted(grant, kCodeBase, std::span(dst).first(1)));
+  EXPECT_EQ(access->query_access(kCodeBase, 1, execute), Outcome::Revoked);
+  EXPECT_EQ(access->read(kCodeBase, std::span(dst).first(1), execute), Outcome::Revoked);
+}
+
 TEST(InstructionCacheTest, GrantedWindowsStraddleContiguousAndWrappedSlots) {
   constexpr uint32_t kVmid = 7;
   constexpr uint32_t kBytes = InstructionCache::kCacheBytes * 2;
@@ -599,6 +653,110 @@ TEST(InstructionCacheTest, GrantedWindowsStraddleContiguousAndWrappedSlots) {
       EXPECT_TRUE(std::ranges::equal(got, std::span(code).subspan(offset, got.size())));
     }
   }
+}
+
+TEST(InstructionCacheTest, WrappedGrantedWindowTracksAliasedSlotZero) {
+  constexpr uint32_t kVmid = 7;
+  constexpr uint32_t kBytes = InstructionCache::kCacheBytes;
+  std::array<uint8_t, 2 * kBytes> code{};
+  rocjitsu::KfdProcess process(kVmid);
+  GpuMemory memory("memory");
+  GpuVm vm;
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto handle = register_granted_code(kVmid, process, adapter, code, generation);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  InstructionCache cache;
+  const auto check = [&] {
+    for (uint32_t head : {4, 8, 12}) {
+      const auto offset = kBytes - head;
+      const auto got = fetch_at(cache, *access, kCodeBase + offset);
+      EXPECT_TRUE(std::ranges::equal(got, std::span(code).subspan(offset, got.size())));
+    }
+  };
+
+  code[kBytes] = 1;
+  // A sequential sweep must stop joining lines when it displaces slot zero.
+  for (uint32_t offset = 0; offset < kBytes; offset += InstructionCache::kFetchBytes) {
+    fetch_at(cache, *access, kCodeBase + offset);
+  }
+  check();
+  code[0] = 2;
+  code[kBytes] = 3;
+  EXPECT_EQ(fetch_at(cache, *access, kCodeBase)[0], 2);
+  check();
+  code[kBytes] = 4;
+  fetch_at(cache, memory, kCodeBase);
+  check();
+  code[kBytes] = 5;
+  generation->fetch_add(1);
+  check();
+
+  std::array<uint8_t, InstructionCache::kFetchBytes> dst{};
+  EXPECT_EQ(cache.fetch(*access, UINT64_MAX - 3, dst.data()), amdgpu::VmAccessOutcome::Malformed);
+  ASSERT_TRUE(vm.invalidate(handle));
+  // The warm grant cannot authorize a miss in another slot after retirement.
+  EXPECT_EQ(cache.fetch(*access, kCodeBase + kBytes + InstructionCache::kLineSize, dst.data()),
+            amdgpu::VmAccessOutcome::Revoked);
+}
+
+TEST(InstructionCacheTest, GrantedFillPreservesResidentSiblingsOnPartialReplacement) {
+  constexpr uint32_t kVmid = 7;
+  constexpr uint64_t kSecond = kCodeBase + InstructionCache::kLineSize;
+  constexpr uint32_t kBytes = amdgpu::GpuVmAccess::kMaxContiguousBytes;
+  alignas(kBytes) std::array<uint8_t, kBytes> code{};
+  rocjitsu::KfdProcess process(kVmid);
+  GpuMemory memory("memory");
+  GpuVm vm;
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto handle = register_granted_code(kVmid, process, adapter, code,
+                                            std::make_shared<std::atomic<uint64_t>>(1));
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  InstructionCache cache;
+  EXPECT_EQ(fetch_at(cache, *access, kSecond).front(), 0);
+  // A resident hit borrows the execute grant for later misses.
+  EXPECT_EQ(fetch_at(cache, *access, kSecond).front(), 0);
+  fetch_at(cache, memory, kCodeBase);
+  constexpr uint64_t kThird = kSecond + InstructionCache::kLineSize;
+  uint32_t word = 0;
+  EXPECT_FALSE(cache.peek_word(*access, kThird, word));
+  code.fill(0x37);
+  EXPECT_EQ(fetch_at(cache, *access).front(), 0x37);
+  // The block fill installs a cold sibling without replacing the resident one.
+  ASSERT_TRUE(cache.peek_word(*access, kThird, word));
+  EXPECT_EQ(word, 0x37373737u);
+  EXPECT_EQ(fetch_at(cache, *access, kSecond).front(), 0);
+  cache.invalidate_all();
+  EXPECT_EQ(fetch_at(cache, *access, kSecond).front(), 0x37);
+}
+
+TEST(InstructionCacheTest, PartialLocalGrantStillCachesOnlyCompleteLines) {
+  constexpr uint32_t kVmid = 7;
+  constexpr uint64_t kSecond = kCodeBase + InstructionCache::kLineSize;
+  constexpr uint64_t kTail = kSecond + InstructionCache::kLineSize;
+  std::array<uint8_t, 2 * InstructionCache::kLineSize + InstructionCache::kFetchBytes> code{};
+  rocjitsu::KfdProcess process(kVmid);
+  GpuMemory memory("memory");
+  GpuVm vm;
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto handle = register_granted_code(kVmid, process, adapter, code,
+                                            std::make_shared<std::atomic<uint64_t>>(1));
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  InstructionCache cache;
+  EXPECT_EQ(fetch_at(cache, *access).front(), 0);
+  EXPECT_EQ(fetch_at(cache, *access).front(), 0);
+  EXPECT_EQ(fetch_at(cache, *access, kSecond).front(), 0);
+  EXPECT_EQ(fetch_at(cache, *access, kTail).front(), 0);
+  code.fill(0x43);
+  EXPECT_EQ(fetch_at(cache, *access).front(), 0);
+  EXPECT_EQ(fetch_at(cache, *access, kSecond).front(), 0);
+  EXPECT_EQ(fetch_at(cache, *access, kTail).front(), 0x43);
 }
 
 TEST(InstructionCacheTest, GrantedRangeTracksLineReplacementMaintenanceAndRevocation) {
@@ -1102,11 +1260,14 @@ void check_alternating_kernels(bool distinct_vmids) {
     }
   }
 
+  // Keep both CU-local decodes alive so a missed worker hit is observable.
+  first.cu()->step();
+  second.cu()->step();
   first.cu()->run_quantum();
-  second.cu()->step(); // Warm a distinct decode in the competing CU's local cache.
-  ASSERT_EQ(observed->seen.size(), 2u);
-  const auto *resident = observed->seen[0];
+  ASSERT_EQ(observed->seen.size(), 3u);
   const auto *local = observed->seen[1];
+  const auto *resident = observed->seen[2];
+  ASSERT_NE(resident, observed->seen[0]);
   ASSERT_NE(resident, local);
   for (int i = 0; i < 50; ++i) {
     second.cu()->run_quantum();
@@ -1117,7 +1278,14 @@ void check_alternating_kernels(bool distinct_vmids) {
   second.cu()->run_quantum();
   second.cu()->run_quantum();
   const auto *promoted = observed->seen.back();
-  EXPECT_NE(promoted, local);
+  ASSERT_NE(promoted, local);
+  // Each revisit must find the older worker entry on the first quantum.
+  for (int i = 0; i < 3; ++i) {
+    first.cu()->run_quantum();
+    ASSERT_EQ(observed->seen.back(), resident);
+    second.cu()->run_quantum();
+    ASSERT_EQ(observed->seen.back(), promoted);
+  }
   {
     amdgpu::WorkerDecodeCacheScope nested_run;
     second.cu()->run_quantum();
@@ -1257,6 +1425,44 @@ TEST(DecodedInstructionCacheCuTest, WorkerSeparatesFamiliesWithoutConcreteTarget
       wave->pc = kCodeBase;
       fixture.cu()->run_quantum();
       EXPECT_EQ(wave->pc, kCodeBase + (arch == IsaFamily::Cdna5 ? 4 : 8));
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, ReplacingAnOldWorkerWindowRespectsTheNewDecoder) {
+  using rocjitsu::IsaFamily;
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<DecodeObserver>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+  // Fill the worker's windows with one family. The next promotion reuses the
+  // oldest window at the same PC with the same bytes but another decoder.
+  constexpr size_t count = amdgpu::WorkerDecodeCacheScope::kMaxResidentKernels;
+  for (size_t i = 0; i <= count; ++i) {
+    const bool replace = i == count;
+    CuFixture fixture("replace", 1, false, replace ? IsaFamily::Cdna4 : IsaFamily::Cdna5);
+    ASSERT_NE(fixture.cu(), nullptr);
+    fixture.cu()->set_functional_quantum(1);
+    if (replace) {
+      fixture.cu()->set_plugin_group(plugins);
+    }
+    const uint64_t pc = kCodeBase + (replace ? 0 : i * 64);
+    // s_clause 1 on CDNA5, s_cbranch_scc1 +1 on CDNA4.
+    fixture.write_program(std::array<uint32_t, 1>{0xbf850001}, pc);
+    auto *wave = fixture.launch(1, 0, pc);
+    ASSERT_NE(wave, nullptr);
+    wave->write_scc(true);
+    for (int j = 0; j < 2; ++j) {
+      wave->pc = pc;
+      fixture.cu()->run_quantum();
+      EXPECT_EQ(wave->pc, pc + (replace ? 8 : 4));
+    }
+    if (replace) {
+      // The first decode is still live in the CU. Promotion on the second
+      // quantum must use a different instruction in the worker window.
+      ASSERT_EQ(observed->seen.size(), 2u);
+      EXPECT_NE(observed->seen[0], observed->seen[1]);
     }
   }
 }

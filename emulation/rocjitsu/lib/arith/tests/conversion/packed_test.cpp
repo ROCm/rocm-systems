@@ -240,7 +240,7 @@ TEST(ConversionPackedGfx10, ExactMatchesHardwareAndSdwa) {
       ASSERT_EQ(rj_internal_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                         RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                    ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | modifiers, regs.v + 2, regs.v, regs.v + 1,
+                    ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | modifiers, regs.v[2], regs.v[0], regs.v[1],
                     &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
@@ -252,7 +252,7 @@ TEST(ConversionPackedGfx10, ExactMatchesHardwareAndSdwa) {
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                         RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                    ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | modifiers, regs.v + 2, regs.v, regs.v + 1,
+                    ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | modifiers, regs.v[2], regs.v[0], regs.v[1],
                     &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
@@ -299,8 +299,8 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx11, SdwaOutput) {
       uint32_t status = 0x100U;
       const int error = rj_internal_arith_v_cvt_pk_rtz_f16_f32_w64(
           cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
-          RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, regs.v + 2, regs.v,
-          regs.v + 1, &status);
+          RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, regs.v[2], regs.v[0],
+          regs.v[1], &status);
       if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         regs.expect_preserved(before, 0, 0);

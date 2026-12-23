@@ -343,8 +343,11 @@ TEST_P(Gfx10MemoryAllocation, GenericFlatIgnoresImmediateBitEleven) {
     ASSERT_NO_FATAL_FAILURE(execute(words));
     const auto *data = inst_->data_as<amdgpu::VectorMemState>();
     ASSERT_NE(data, nullptr);
-    EXPECT_EQ(data->per_lane_addr[0], address);
-    if (word != 0xdc308800u) {
+    const bool generic = word != 0xdc308800u;
+    const bool ignore_global_offset = generic && arch() == IsaFamily::Rdna1;
+    EXPECT_EQ(data->per_lane_addr[0], ignore_global_offset ? pointer : address);
+    if (generic) {
+      // The wait planner gets a shared aperture here. LDS keeps the immediate.
       const auto lanes = amdgpu::MemoryWaitScoreboard::flat_lanes(*inst_, *wf_, address, address);
       EXPECT_EQ(lanes.shared, 1u);
     }
@@ -580,6 +583,7 @@ TEST_F(Rdna1Memory, ImageTfeTakesPrecedenceOverLodWarningAndPreservesResidentSta
   scalar(1, (20u << 20) | (1u << 29)); // 1x1 linear R32_UINT resource.
   scalar(3, (9u << 28) | 4);
   scalar(5, 256u << 8); // T#.MIN_LOD_WARN = 1.0.
+  scalar(10, 1u << 26); // Mip filtering enables the LOD warning.
   vector(0, 0, 0);
   vector(1, 0, 0);
   vector(9, 0, 0xdeadbeef);
@@ -734,6 +738,66 @@ TEST_F(Rdna1Memory, DualDsHonorsIndependentBoundsAndAliasing) {
   EXPECT_EQ(wf_->lds().read32(1020), 0xabcdef01u);
   EXPECT_EQ(vector(4, 0), 0x12345678u);
   EXPECT_EQ(vector(5, 0), 0x12345678u);
+}
+
+TEST_P(Gfx10MemoryAllocation, FlatImmediateDependsOnTheLaneSegment) {
+  constexpr uint64_t shared = 1ull << 32, priv = 2ull << 32;
+  wf_->set_apertures(shared, shared + UINT32_MAX, priv, priv + UINT32_MAX, true);
+  wf_->set_scratch_base(0x10000);
+  wf_->set_scratch_lane_size(8);
+  wf_->set_exec(7);
+  for (unsigned lane = 0; lane < 3; ++lane) {
+    vector(0, lane, lane == 0 ? 0x4000 : 0);
+    vector(1, lane, lane);
+  }
+  const bool ignore_global_offset = arch() == IsaFamily::Rdna1;
+  ASSERT_NO_FATAL_FAILURE(
+      execute(rdna1::build_flat(rdna1::kFlatLoadDword, {.offset = 4, .saddr = 125, .vdst = 8})));
+  const auto &d = *inst_->data_as<amdgpu::VectorMemState>();
+  EXPECT_EQ(d.per_lane_addr[0], ignore_global_offset ? 0x4000u : 0x4004u);
+  EXPECT_EQ(d.per_lane_addr[1], shared + 4);
+  EXPECT_EQ(d.per_lane_addr[2], 0x10108u);
+
+  wf_->set_exec(1);
+  memory_.write32(0x4000, 17);
+  memory_.write32(0x4004, 29);
+  vector(2, 0, 7);
+  ASSERT_NO_FATAL_FAILURE(issue(rdna1::build_flat(
+      rdna1::kFlatAtomicAdd, {.offset = 4, .glc = 1, .data = 2, .saddr = 125, .vdst = 8})));
+  EXPECT_EQ(vector(8, 0), ignore_global_offset ? 17u : 29u);
+  EXPECT_EQ(memory_.read32(0x4000), ignore_global_offset ? 24u : 17u);
+  EXPECT_EQ(memory_.read32(0x4004), ignore_global_offset ? 29u : 36u);
+  ASSERT_NO_FATAL_FAILURE(execute(
+      rdna1::build_flat(rdna1::kFlatLoadDword, {.offset = 4, .seg = 2, .saddr = 125, .vdst = 8})));
+  EXPECT_EQ(inst_->data_as<amdgpu::VectorMemState>()->per_lane_addr[0], 0x4004u);
+}
+
+TEST_F(Rdna1Memory, FlatOffsetLeavingSharedApertureUsesGlobalAddressAndWait) {
+  constexpr uint64_t pc = 0x1000;
+  const auto load =
+      rdna1::build_flat(rdna1::kFlatLoadDword, {.offset = 4, .saddr = 125, .vdst = 8});
+  const auto wait = rdna1::build_sopp(rdna1::kSWaitcnt, {.simm16 = 0x3f70});
+  const auto read = rdna1::build_vop1(rdna1::kVMovB32Vop1, {.src0 = 256 + 8, .vdst = 9});
+  const std::array code{load[0], load[1], wait[0], read[0]};
+  for (size_t i = 0; i < code.size(); ++i) {
+    memory_.write32(pc + 4 * i, code[i]);
+  }
+  wf_->halt();
+  cu_->set_apertures(0x10000, 0x1ffff, 0x30000, 0x3ffff, true);
+  wf_ = cu_->dispatch_wf(0, pc, 106, 16, 64);
+  ASSERT_NE(wf_, nullptr);
+  wf_->set_exec(1);
+  wf_->set_lds_size(0x10000);
+  wf_->lds().write32(0xfffc, 11u);
+  memory_.write32(0x1fffc, 22u);
+  memory_.write32(0x20000, 33u);
+  vector(0, 0, 0x1fffc);
+  const auto warnings = cu_->memory_wait_diagnostic_count();
+  ASSERT_TRUE(cu_->step());
+  ASSERT_TRUE(cu_->step()); // vmcnt(0) suffices for the global lane.
+  ASSERT_TRUE(cu_->step());
+  EXPECT_EQ(vector(9, 0), 22u);
+  EXPECT_EQ(cu_->memory_wait_diagnostic_count(), warnings);
 }
 
 TEST_F(Rdna1Memory, ScratchBoundsApplyPerLaneAndFlatOffsetIsUnsigned) {

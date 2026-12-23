@@ -79,8 +79,8 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 int rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64(uint64_t flags, uint64_t controls,
                                                    uint32_t *const *d, const uint32_t *const *a,
                                                    const uint32_t *const *b,
-                                                   const uint32_t *const *index) {
-  return evaluate<16, 64, false>(flags, controls, d, a, b, index);
+                                                   const uint32_t *index) {
+  return evaluate<16, 64, false>(flags, controls, d, a, b, &index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator on gfx950.
@@ -88,16 +88,16 @@ int rj_internal_arith_v_smfmac_i32_16x16x64_i8_w64_gfx950(uint64_t flags, uint64
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
                                                           const uint32_t *const *b,
-                                                          const uint32_t *const *index) {
-  return evaluate<16, 64, false>(flags, controls, d, a, b, index);
+                                                          const uint32_t *index) {
+  return evaluate<16, 64, false>(flags, controls, d, a, b, &index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.
 int rj_internal_arith_v_smfmac_i32_32x32x32_i8_w64(uint64_t flags, uint64_t controls,
                                                    uint32_t *const *d, const uint32_t *const *a,
                                                    const uint32_t *const *b,
-                                                   const uint32_t *const *index) {
-  return evaluate<32, 32, false>(flags, controls, d, a, b, index);
+                                                   const uint32_t *index) {
+  return evaluate<32, 32, false>(flags, controls, d, a, b, &index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator on gfx950.
@@ -105,24 +105,24 @@ int rj_internal_arith_v_smfmac_i32_32x32x32_i8_w64_gfx950(uint64_t flags, uint64
                                                           uint32_t *const *d,
                                                           const uint32_t *const *a,
                                                           const uint32_t *const *b,
-                                                          const uint32_t *const *index) {
-  return evaluate<32, 32, false>(flags, controls, d, a, b, index);
+                                                          const uint32_t *index) {
+  return evaluate<32, 32, false>(flags, controls, d, a, b, &index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.
 int rj_internal_arith_v_smfmac_i32_16x16x128_i8_w64(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
-  return evaluate<16, 128, false>(flags, controls, d, a, b, index);
+                                                    const uint32_t *index) {
+  return evaluate<16, 128, false>(flags, controls, d, a, b, &index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.
 int rj_internal_arith_v_smfmac_i32_32x32x64_i8_w64(uint64_t flags, uint64_t controls,
                                                    uint32_t *const *d, const uint32_t *const *a,
                                                    const uint32_t *const *b,
-                                                   const uint32_t *const *index) {
-  return evaluate<32, 64, false>(flags, controls, d, a, b, index);
+                                                   const uint32_t *index) {
+  return evaluate<32, 64, false>(flags, controls, d, a, b, &index);
 }
 
 // Update D from compressed A, selected dense B, and its original accumulator.

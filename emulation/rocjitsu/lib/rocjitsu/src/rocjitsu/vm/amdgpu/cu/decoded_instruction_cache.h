@@ -222,6 +222,9 @@ private:
 /// the run without waiting for its thread to exit.
 class WorkerDecodeCacheScope {
 public:
+  // Bound retained instructions across a repeated chain of dispatches.
+  static constexpr size_t kMaxResidentKernels = 32;
+
   WorkerDecodeCacheScope() : enclosing_(std::exchange(current_, this)) {}
   ~WorkerDecodeCacheScope() { current_ = enclosing_; }
   WorkerDecodeCacheScope(const WorkerDecodeCacheScope &) = delete;
@@ -237,28 +240,47 @@ private:
     bool operator==(const Kernel &) const = default;
   };
 
-  WorkerDecodeCacheScope *borrow(Kernel kernel) {
-    // Alternating kernels can alias throughout the PC window. Let a new
-    // kernel use the CU cache until it runs twice in a row on this worker.
+  struct Resident {
+    // The CU keeps a direct cache address throughout the loan.
+    DecodedInstructionCache cache;
+    WorkerDecodeCacheScope *owner = nullptr;
+    Kernel kernel;
+  };
+
+  Resident *borrow(Kernel kernel) {
     const auto previous = std::exchange(previous_, kernel);
-    if (kernel != resident_) {
-      if (resident_.arch != IsaFamily::Invalid && kernel != previous) {
-        return nullptr;
+    if (!recent_.front() || recent_.front()->kernel != kernel) {
+      auto slot = std::find_if(recent_.begin(), recent_.end(), [&](const auto &entry) {
+        return !entry || entry->kernel == kernel;
+      });
+      if (slot == recent_.end() || !*slot) {
+        // Leave a transient kernel on the CU until the worker sees it twice.
+        if (recent_.front() && kernel != previous) {
+          return nullptr;
+        }
+        if (slot == recent_.end()) {
+          --slot;
+          // The decoder's legality checks depend on the family and target.
+          const auto &old = (*slot)->kernel;
+          if (old.arch != kernel.arch || old.target != kernel.target) {
+            (*slot)->cache.clear();
+          }
+        } else {
+          *slot = std::make_unique<Resident>();
+          (*slot)->owner = this;
+        }
+        (*slot)->kernel = kernel;
       }
-      // Entry PC and VMID predict locality. Decoder legality depends on both
-      // ISA family and concrete target, even for identical fetched words.
-      if (kernel.arch != resident_.arch || kernel.target != resident_.target) {
-        cache_.clear();
-      }
-      resident_ = kernel;
+      // Keep recently promoted kernels warm across repeated dispatch chains.
+      std::rotate(recent_.begin(), slot, slot + 1);
     }
     // Hide the loan from nested callbacks until this quantum returns.
-    return std::exchange(current_, nullptr);
+    current_ = nullptr;
+    return recent_.front().get();
   }
 
   static constinit thread_local WorkerDecodeCacheScope *current_;
-  DecodedInstructionCache cache_;
-  Kernel resident_;
+  std::array<std::unique_ptr<Resident>, kMaxResidentKernels> recent_;
   Kernel previous_;
   WorkerDecodeCacheScope *enclosing_;
 };

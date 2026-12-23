@@ -62,6 +62,8 @@ UNREACHED_APIS = {
     "amdsmi_get_afids_from_cper": "needs CPER records; the fake reports none by default",
     "amdsmi_get_gpu_accelerator_partition_profile_config": "partition profile query",
     "amdsmi_get_gpu_compute_process_gpus": "needs processes; the fake reports none by default",
+    "amdsmi_get_gpu_fabric_info": "read after a policy reset, which needs a breached threshold",
+    "amdsmi_get_gpu_partition_metrics_info": "read for partitions; the workload's GPUs are not split",
     "amdsmi_reset_gpu": "policy reset action needs a breached threshold",
 }
 
@@ -185,7 +187,7 @@ class Rdcd:
         self.proc = None
         self.port = None
 
-    def start(self):
+    def start(self, preexec_fn=None):
         for _ in range(5):
             self.port = _free_port()
             log_start = self.out_log.stat().st_size if self.out_log.exists() else 0
@@ -195,6 +197,7 @@ class Rdcd:
                     env=self.env,
                     stdout=out,
                     stderr=subprocess.STDOUT,
+                    preexec_fn=preexec_fn,
                 )
             deadline = time.monotonic() + 10 * FACTOR
             while time.monotonic() < deadline and self.proc.poll() is None:

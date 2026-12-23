@@ -150,6 +150,9 @@ rdc_status_t RdcEmbeddedHandler::rdc_job_start_stats(rdc_gpu_group_t groupId, co
   rdc_status_t status = get_gpu_gauges(&gpu_gauges);
   if (status != RDC_ST_OK) return status;
 
+  // A start at the job limit can stop a running job to make room: as at a stop, that job gets
+  // the events that arrived before.
+  apply_waiting_events();
   status = watch_table_->rdc_job_start_stats(groupId, job_id, update_freq, gpu_gauges);
   // The job's fields can fall due before the update loop would wake up.
   if (status == RDC_ST_OK) metrics_updater_->wake();
@@ -228,7 +231,28 @@ rdc_status_t RdcEmbeddedHandler::rdc_job_stop_stats(const char job_id[64]) {
   rdc_status_t status = get_gpu_gauges(&gpu_gauges);
   if (status != RDC_ST_OK) return status;
 
+  // The job gets the events that arrived before it stops, so a process that ended just before
+  // has its stop time. In automatic mode such an event can wait up to a second for the
+  // notification thread.
+  apply_waiting_events();
   return watch_table_->rdc_job_stop_stats(job_id, gpu_gauges);
+}
+
+// At most this many reads per call, of up to kMaxRSMIEvents events each, so that GPUs that
+// send events without pause cannot hold the caller.
+static constexpr int kMaxWaitingEventReads = 16;
+
+void RdcEmbeddedHandler::apply_waiting_events() {
+  for (int i = 0; i < kMaxWaitingEventReads; ++i) {
+    // A read that does not wait: it fails when no event is waiting (AMD SMI has no data), also
+    // without an AMD SMI call while no GPU has its events open.
+    if (watch_table_->rdc_field_listen_notif(0) != RDC_ST_OK) {
+      return;
+    }
+  }
+  RDC_LOG(RDC_INFO, "Read notification events "
+                        << kMaxWaitingEventReads << " times in one call;"
+                        << " the next update, or job start or stop, applies those still waiting");
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_job_remove(const char job_id[64]) {
@@ -574,12 +598,19 @@ rdc_status_t RdcEmbeddedHandler::rdc_field_update_all(uint32_t wait_for_update) 
   if (updater_.valid()) {
     updater_.wait();
   }
+  // Notification event fields are not read: their samples come with the events, which
+  // only the notification thread of automatic mode reads, once a second. Each update
+  // applies the events that have arrived since, so that manual mode gets them too.
   if (wait_for_update == 1) {
+    apply_waiting_events();
     return watch_table_->rdc_field_update_all();
   }
 
   //  Async update the field and return immediately.
-  updater_ = std::async(std::launch::async, [this]() { watch_table_->rdc_field_update_all(); });
+  updater_ = std::async(std::launch::async, [this]() {
+    apply_waiting_events();
+    watch_table_->rdc_field_update_all();
+  });
 
   return RDC_ST_OK;
 }
