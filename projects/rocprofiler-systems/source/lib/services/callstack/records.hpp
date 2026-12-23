@@ -109,11 +109,11 @@ using record_variant = std::variant<maps_init_record, maps_delta_record>;
 type_of(const record_variant& variant) noexcept
 {
     // Indexed by variant index in declaration order of `record_variant`.
-    constexpr std::array<record_type, 2> tags = {
+    constexpr std::array<record_type, 2> k_tags = {
         record_type::maps_init,
         record_type::maps_delta,
     };
-    return tags[variant.index()];
+    return k_tags[variant.index()];
 }
 
 // ----- on-disk framing (packed: layout matches the wire byte-for-byte) ------

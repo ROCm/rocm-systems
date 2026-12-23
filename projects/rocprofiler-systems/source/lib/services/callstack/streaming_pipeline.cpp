@@ -12,6 +12,7 @@
 #include "services/callstack/time.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -70,7 +71,10 @@ void
 streaming_pipeline::on_snapshot(pid_t tid, snapshot_window& previous,
                                 const callstack::snapshot& now)
 {
-    if(m_cfg.total_counter) m_cfg.total_counter->fetch_add(1, std::memory_order_relaxed);
+    if(m_cfg.total_counter)
+    {
+        m_cfg.total_counter->fetch_add(1, std::memory_order_relaxed);
+    }
     if(m_finalized) return;
 
     const auto record = m_encoder.encode(previous, static_cast<std::uint32_t>(tid), now);

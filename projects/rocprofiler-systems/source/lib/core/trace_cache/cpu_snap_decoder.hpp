@@ -52,13 +52,14 @@ get_cpu_snap_skipped_module_prefixes();
  * @brief Turns one process's cpu-snap chunks into backtrace_region_sample records.
  *
  * Feed the chunks of a single process in store order, starting with the first one.
- * Every sample becomes one slice per frame, outermost frame first, from slice_start()
- * to this sample; a pause stays empty; a thread's first sample draws no slice; it only
- * marks where the thread's first slice starts. Frames are named by cpu-snap's symbolizer
- * (in-process, libdwfl), resolved against the modules loaded when the sample was taken;
- * an address it cannot name keeps "0x<address>". The call_stack JSON carries name, pc and
- * binary path, as the old sampler writes it. Frames whose module file name starts with
- * one of the given prefixes are left out; the frames around them stay.
+ * The chunks hold raw snapshots; each is unwound here (dwarf_unwinder). Every sample
+ * becomes one slice per frame, outermost frame first, from slice_start() to this sample;
+ * a pause stays empty; a thread's first sample draws no slice; it only marks where the
+ * thread's first slice starts. Frames are named by cpu-snap's symbolizer (in-process,
+ * libdwfl), resolved against the modules loaded when the sample was taken; an address it
+ * cannot name keeps "0x<address>". The call_stack JSON carries name, pc and binary path,
+ * as the old sampler writes it. Frames whose module file name starts with one of the
+ * given prefixes are left out; the frames around them stay.
  */
 class cpu_snap_decoder
 {

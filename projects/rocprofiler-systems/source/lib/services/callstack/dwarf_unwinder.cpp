@@ -7,12 +7,14 @@
 // every sampler.hpp consumer.
 
 #include "services/callstack/dwarf_unwinder.hpp"
+#include "services/callstack/module_map.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -404,8 +406,7 @@ private:
         // on every sample after the first. Attach once with a STABLE arg
         // (&m_ts) and reuse it: each unwind swaps the per-call snapshot/output
         // into m_ts and reruns dwfl_getthread_frames. This keeps the reported
-        // modules / .eh_frame cached across the many samples a single worker
-        // drains.
+        // modules / .eh_frame cached across the many samples it unwinds.
         if(!attach())
         {
             return 0;
@@ -519,16 +520,17 @@ private:
     static bool cb_memory_read(Dwfl* /*dwfl*/, Dwarf_Addr addr, Dwarf_Word* result,
                                void* dwfl_arg) noexcept
     {
-        const dwarf_snapshot* sn = static_cast<thread_state*>(dwfl_arg)->snap;
+        const dwarf_snapshot* current = static_cast<thread_state*>(dwfl_arg)->snap;
 
         // The snapshot holds all the memory there is: a read outside it fails and ends
         // the stack.
-        const auto offset = snapshot_word_offset(*sn, static_cast<std::uint64_t>(addr));
+        const auto offset =
+            snapshot_word_offset(*current, static_cast<std::uint64_t>(addr));
         if(!offset)
         {
             return false;
         }
-        std::memcpy(result, sn->stack_data + *offset, sizeof(Dwarf_Word));
+        std::memcpy(result, current->stack_data + *offset, sizeof(Dwarf_Word));
         return true;
     }
 
