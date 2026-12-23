@@ -491,15 +491,7 @@ if(HIP_PLATFORM MATCHES "amd")
     set_target_properties(hipFatBinMismatch PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_property(GLOBAL APPEND PROPERTY G_INSTALL_CUSTOM_TARGETS
                  ${CMAKE_CURRENT_BINARY_DIR}/libhipFatBinMismatch.so)
-
-    # Export the child's ROCr load hook without interposing on the rest of ModuleTest.
-    add_executable(hipFatBinLoadFailure_Exe EXCLUDE_FROM_ALL hipFatBinLoadFailure_Exe.cc)
-    set_source_files_properties(hipFatBinLoadFailure_Exe.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
-    target_link_libraries(hipFatBinLoadFailure_Exe ${GPGPU_LINKER_LIBRARIES}
-                          hsa-runtime64::hsa-runtime64 ${CMAKE_DL_LIBS})
-    set_target_properties(hipFatBinLoadFailure_Exe PROPERTIES ENABLE_EXPORTS ON)
-    set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipFatBinLoadFailure_Exe)
-    list(APPEND fatbin_test_deps hipFatBinMismatch hipFatBinLoadFailure_Exe)
+    list(APPEND fatbin_test_deps hipFatBinMismatch)
   endif()
 
   add_dependencies(ModuleTest ${fatbin_test_deps})

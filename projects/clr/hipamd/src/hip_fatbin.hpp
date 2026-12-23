@@ -47,24 +47,26 @@ class FatBinaryInfo {
   }
 
   // Getter Methods
-  amd::Program* GetProgram(int device_id) const {
+  amd::Program* GetProgram(int device_id) {
     DeviceIdCheck(device_id);
-    return dev_programs_[device_id].program_;
+    return dev_programs_[device_id];
   }
 
   hipModule_t Module(int device_id) const {
-    return reinterpret_cast<hipModule_t>(as_cl(GetProgram(device_id)));
+    DeviceIdCheck(device_id);
+    return reinterpret_cast<hipModule_t>(as_cl(dev_programs_[device_id]));
+  }
+
+  hipError_t GetModule(int device_id, hipModule_t* hmod) const {
+    DeviceIdCheck(device_id);
+    *hmod = reinterpret_cast<hipModule_t>(as_cl(dev_programs_[device_id]));
+    return hipSuccess;
   }
 
   //! Returns the lock for this fatbinary access
   std::recursive_mutex& FatBinaryLock() { return fb_lock_; }
 
  private:
-  struct DeviceProgram : public amd::EmbeddedObject {
-    amd::Program* program_ = nullptr;
-    std::optional<hipError_t> init_status_;
-  };
-
   void ReleaseImageAndFile();
 
   std::string fname_;  //!< File name
@@ -82,9 +84,9 @@ class FatBinaryInfo {
   // Kpack parameters for split device code binaries (nullopt for normal fat binaries)
   std::optional<KpackParams> kpack_params_;
 
-  std::vector<DeviceProgram> dev_programs_;
-  std::recursive_mutex fb_lock_;  //!< Guards program initialization and kernel creation.
+  std::vector<amd::Program*> dev_programs_;  //!< Program info per Device
 
+  std::recursive_mutex fb_lock_;                          //!< Lock for the fat binary access
   std::unordered_set<const void*> code_obj_allocations_;  //!< Track allocations for code objects
 };
 

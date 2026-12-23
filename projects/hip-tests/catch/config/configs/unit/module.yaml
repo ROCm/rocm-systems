@@ -414,12 +414,6 @@ module:
       targets: [amd_windows, nvidia]
       reason: "Uses dlopen to register a shared library built for incompatible AMD GPUs."
     tags: [load]
-  Unit_FatBin_LoadFailureCached:
-    <<: *level_default
-    unsupported:
-      targets: [amd_windows, nvidia]
-      reason: "Requires ELF interposition on the ROCr code object loader."
-    tags: [load]
   Unit_FatBin_MixedArch_IncompatibleDeviceDoesNotPoisonOthers:
     <<: *level_default
     disabled:

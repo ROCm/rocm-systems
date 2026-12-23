@@ -373,7 +373,6 @@ FatBinaryInfo** StatCO::AddFatBinary(const void* data) {
   auto [it, inserted] = modules_.try_emplace(data, nullptr);
   auto& slot = it->second;
   if (owner_.IsInitialized() && DigestFatBinary(data, slot) != hipSuccess) {
-    // The compiler gets no cookie to unregister on failure. Preserve an existing deferred slot.
     if (inserted) {
       modules_.erase(it);
     }

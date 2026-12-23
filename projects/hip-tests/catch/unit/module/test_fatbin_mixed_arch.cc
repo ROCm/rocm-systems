@@ -104,15 +104,6 @@ void SkipIfFixtureMatches(int deviceCount) {
   }
 }
 
-void CheckDeferredLoadFailure(const char* executable) {
-  hip::SpawnProc proc(executable, true, true);
-  // Eager loading aborts at registration, before the child can check the lookup errors.
-  proc.setEnv("HIP_ENABLE_DEFERRED_LOADING", "1");
-  const int result = proc.run();
-  INFO(proc.getOutput());
-  REQUIRE(result == 0);
-}
-
 }  // namespace
 
 /*
@@ -140,7 +131,12 @@ HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_ReturnsInvalidImage) {
 HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_StaticKernel) {
   // Static extraction considers every visible device, not just the current device.
   SkipIfFixtureMatches(HipTest::getDeviceCount());
-  CheckDeferredLoadFailure("hipFatBinMismatch_exe");
+  hip::SpawnProc proc("hipFatBinMismatch_exe", true, true);
+  // Eager loading aborts at registration, before the child can check the lookup errors.
+  proc.setEnv("HIP_ENABLE_DEFERRED_LOADING", "1");
+  const int result = proc.run();
+  INFO(proc.getOutput());
+  REQUIRE(result == 0);
 }
 
 #if defined(HIP_TESTS_SHARED_FATBIN)
@@ -193,22 +189,6 @@ HIP_TEST_CASE(Unit_FatBin_NoCompatibleCodeObject_LateDlopen) {
     REQUIRE(count == 0);
     HIP_CHECK(hipGraphDestroy(graph));
   }
-}
-
-/**
- * Test Description
- * ------------------------
- *  - Reject a compatible image at ROCr load time, after extraction and build succeed.
- *    Function and symbol lookups must share the failure without a second load.
- * Test source
- * ------------------------
- *  - unit/module/test_fatbin_mixed_arch.cc
- * Test requirements
- * ------------------------
- *  - AMD Linux, shared HIP runtime linked against ROCr.
- */
-HIP_TEST_CASE(Unit_FatBin_LoadFailureCached) {
-  CheckDeferredLoadFailure("hipFatBinLoadFailure_Exe");
 }
 #endif  // HIP_TESTS_SHARED_FATBIN
 
