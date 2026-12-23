@@ -197,8 +197,13 @@ class IpcOnImpl {
    *
    * @param[in] sym_addr Symmetric address (valid in the local address space)
    * @param[in] pe       Target PE id
+   * @tparam Uniform     sym_addr and pe are wave-uniform (wave/wg callers).
+   *                     The registered-buffer result then is made uniform as
+   *                     well, so the result stays in SGPRs on the heap path
+   *                     instead of joining a VGPR phi with the table lookup.
    * @return Address of the corresponding data in PE 'pe'
    */
+  template <bool Uniform = false>
   __device__ __forceinline__ char* ipcPeerPtr(const void* sym_addr, int pe) {
     uintptr_t addr      = reinterpret_cast<uintptr_t>(sym_addr);
     uintptr_t heap_base = constmem.heap_base;
@@ -211,8 +216,11 @@ class IpcOnImpl {
     if (addr - heap_base < constmem.heap_size) {
       return peerHeapBase(pe) + (addr - heap_base);
     }
+    return wave_uniform_if<Uniform>(registeredPeerPtr(addr, pe));
+  }
 
-    /* Otherwise it may belong to a symmetrically-registered user buffer. */
+  /* Translates an address in a symmetrically-registered user buffer. */
+  __device__ __forceinline__ char* registeredPeerPtr(uintptr_t addr, int pe) {
     if (symm_table != nullptr) {
       int n = symm_table->count;
       for (int i = 0; i < n; ++i) {
@@ -565,6 +573,7 @@ class IpcOffImpl {
   int ipc_first_pe{0};
   int ipc_stride{0};
 
+  template <bool Uniform = false>
   __device__ __forceinline__ char *ipcPeerPtr(
       [[maybe_unused]] const void *sym_addr, [[maybe_unused]] int pe) {
     return nullptr;

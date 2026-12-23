@@ -87,44 +87,44 @@ __device__ void* IPCContext::shmem_ptr(const void* dest, int pe) {
 }
 
 __device__ void IPCContext::putmem_wg(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(dest), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(dest), wave_uniform(pe));
   ipcImpl_.ipcCopy_wg<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems, pe);
   __builtin_amdgcn_s_barrier();
 }
 
 __device__ void IPCContext::getmem_wg(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(source), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(source), wave_uniform(pe));
   ipcImpl_.ipcCopy_wg<MemcpyKind::GetBlocking>(dest, remote, nelems, pe);
   __builtin_amdgcn_s_barrier();
 }
 
 __device__ void IPCContext::putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(dest), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(dest), wave_uniform(pe));
   ipcImpl_.ipcCopy_wg<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, pe);
 }
 
 __device__ void IPCContext::getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(source), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(source), wave_uniform(pe));
   ipcImpl_.ipcCopy_wg<MemcpyKind::Get>(dest, remote, nelems, pe);
 }
 
 __device__ void IPCContext::putmem_wave(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(dest), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(dest), wave_uniform(pe));
   ipcImpl_.ipcCopy_wave<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems, pe);
 }
 
 __device__ void IPCContext::getmem_wave(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(source), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(source), wave_uniform(pe));
   ipcImpl_.ipcCopy_wave<MemcpyKind::GetBlocking>(dest, remote, nelems, pe);
 }
 
 __device__ void IPCContext::putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(dest), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(dest), wave_uniform(pe));
   ipcImpl_.ipcCopy_wave<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, pe);
 }
 
 __device__ void IPCContext::getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
-  char* remote = ipcImpl_.ipcPeerPtr(wave_uniform(source), wave_uniform(pe));
+  char* remote = ipcImpl_.ipcPeerPtr<true>(wave_uniform(source), wave_uniform(pe));
   ipcImpl_.ipcCopy_wave<MemcpyKind::Get>(dest, remote, nelems, pe);
 }
 
