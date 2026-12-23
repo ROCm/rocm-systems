@@ -31,10 +31,8 @@
 #include <string>
 #include <string_view>
 
-// Shared env-parse contract for every dispatch-log knob (D8's quiesce, D5's two
-// budgets, D9's cap). common::get_env<int> cannot implement reject-and-warn --
-// std::stol silently accepts trailing junk and a narrowing cast hides overflow --
-// so accessors build on common::get_env_optional plus this helper instead.
+// Shared env-parse contract for dispatch-log knobs; common::get_env<int> cannot
+// reject-and-warn (std::stol accepts trailing junk, a narrowing cast hides overflow).
 //
 // Policy, identical everywhere: reject-and-default, NEVER clamp. A value that is
 // SET but malformed or out of range yields nullopt (the caller substitutes its

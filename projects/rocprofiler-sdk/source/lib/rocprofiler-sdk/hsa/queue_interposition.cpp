@@ -1578,17 +1578,12 @@ write_interceptor(Queue*                                queue,
 
         // Register the whole batch BEFORE the writer publishes any packet, so a
         // firmware record can never arrive for a dispatch the hub has not seen.
-        // Cap-evicted closed-window entries leave via _evicted, released here AFTER
-        // m_mu is dropped (the hub's no-destroy-under-lock contract).
         const auto _signal_less_count = _signal_less_regs.size();
-        auto       _evicted           = std::vector<kfd::signal_less_hub_t::leaked>{};
         if(_signal_less_batch &&
-           !kfd::signal_less_hub().register_batch(std::move(_signal_less_regs), _evicted))
+           !kfd::signal_less_hub().register_batch(std::move(_signal_less_regs)))
         {
-            // Reachable on a slot quarantined between eligibility and here, or the
-            // per-GPU cap exceeded with no eligible victim. The batch skipped its
-            // signal instrumentation, so replay exactly the !_signal_less_batch signal
-            // path per dispatch and fall through to the normal signal-path completion.
+            // Registration became inadmissible since eligibility: these packets skipped their
+            // signals, so replay the !_signal_less_batch path and complete via the signal path.
             // No id retirement here: register_batch did not consume _signal_less_regs on
             // refusal, its payload correlation_id* is non-owning, and the signal path's
             // completion handler performs the matching releases -- retiring here would
@@ -1618,19 +1613,6 @@ write_interceptor(Queue*                                queue,
         else if(_signal_less_batch)
         {
             kfd::note_signal_less(kfd::signal_less_counter::entry_registered, _signal_less_count);
-        }
-
-        // Cap eviction is loud accepted coverage loss: count it, warn (rate-limited by
-        // the census cadence), and latch losses (INV-L1) before any finalize can see
-        // the ledgered ids. Off-lock; _evicted's payloads release at scope end.
-        if(!_evicted.empty())
-        {
-            kfd::note_signal_less(kfd::signal_less_counter::cap_evicted, _evicted.size());
-            kfd::note_signal_less_losses();
-            ROCP_WARNING << fmt::format(
-                "KFD dispatch-log: per-GPU hub cap evicted {} closed-window entry(ies); those "
-                "dispatches emit no record",
-                _evicted.size());
         }
 
         // A signal-less batch has no completion signal to wait on.
