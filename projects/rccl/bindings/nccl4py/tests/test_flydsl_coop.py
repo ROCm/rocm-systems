@@ -35,6 +35,9 @@ torch = pytest.importorskip("torch")
 flyc = pytest.importorskip("flydsl.compiler")
 fx = pytest.importorskip("flydsl.expr")
 
+from flydsl._mlir import ir  # noqa: E402
+from flydsl._mlir.dialects import llvm as _llvm  # noqa: E402
+
 from nccl.core.device.flydsl import COOP_ANY_BYTES, _bitcode, ops  # noqa: E402
 
 COOP_SYMS = ["ncclCoopAnyInitThread", "ncclCoopAnyInitWarp",
@@ -67,6 +70,24 @@ def _store_i32(addr, idx, val):
     fx.generic_store(ptr, fx.Int32(val),
                      memory_order=fx.AtomicOrdering.Monotonic,
                      syncscope="one-as")
+
+
+def _load_i32(addr, idx):
+    ptr = ops.as_global_ptr(fx.Uint64(addr) + fx.Uint64(fx.Uint32(idx)) * 4)
+    return fx.generic_load(ptr, dtype=fx.Int32,
+                           memory_order=fx.AtomicOrdering.Monotonic,
+                           syncscope="one-as")
+
+
+#: Steady-counter ticks wave 0 spins before the CTA sync: ~1 ms at 100 MHz,
+#: as B7d in IR_test.cpp waits.
+SPIN_TICKS = 100_000
+
+
+def _clock():
+    """Constant-rate device counter (s_memrealtime on gfx9)."""
+    i64 = ir.IntegerType.get_signless(64)
+    return fx.Uint64(_llvm.call_intrinsic(i64, "llvm.readsteadycounter", [], [], []))
 
 
 def _tid():
@@ -223,7 +244,8 @@ def test_b3_coop_init_lanes(name):
 
     Asserting true 64-lane ranks here would be asserting a feature RCCL
     does not currently have on AMD. See ``test_b3_upper_lane_rank_is_
-    capped_on_wave64``, which pins the limitation deliberately.
+    capped_on_wave64``, which pins the limitation deliberately, for this
+    mask and for B3e's.
 
     ``size()`` and ``num_threads()`` are the mask's popcount on every lane,
     members or not, so both are checked on all of them; the rank only on
@@ -242,22 +264,29 @@ def test_b3_coop_init_lanes(name):
     _check(_run_lanes(mask), lambda t: popcount, exp_rank)
 
 
-def test_b3_upper_lane_rank_is_capped_on_wave64():
+UPPER_HALF = 0xFFFFFFFF00000000   # B3e's mask
+
+
+@pytest.mark.parametrize("mask,rank", [(MASKS["full"], 32), (UPPER_HALF, 0)],
+                         ids=["full", "upper_half"])
+def test_b3_upper_lane_rank_is_capped_on_wave64(mask, rank):
     """Pin the 32-bit-lanemask limitation rather than leaving it implicit.
 
-    This asserts the CURRENT AMD behavior, not the desirable one. Under the
-    full mask, lanes 32 to 63 all get ``popc(0xFFFFFFFF) = 32``. If RCCL
-    ever widens ``nccl_lanemask_lt`` to 64 bits, this test fails and the
-    skip in ``test_b3_coop_init_lanes`` should be removed with it.
+    This asserts the CURRENT AMD behavior, not the desirable one. Lanes 32
+    to 63 all get ``popc(mask & 0xFFFFFFFF)``: 32 under the full mask, and 0
+    under B3e's upper-half mask, where every member is in lanes 32 to 63 --
+    so code that gates on ``thread_rank() == 0`` runs on all 32 of them.
+    If RCCL widens ``nccl_lanemask_lt`` to 64 bits, this test fails: then
+    remove the ``t >= 32`` skip in ``test_b3_coop_init_lanes`` and check
+    the members' ranks in ``test_b3_ignores_nonexistent_lanes``.
     """
     if WARP < 64:
         pytest.skip("requires a 64-lane wave")
-    results = _run_lanes((1 << 64) - 1)
+    results = _run_lanes(mask)
     ranks_upper = [results[t][1] for t in range(32, 64)]
-    assert ranks_upper == [32] * 32, (
-        f"thread_rank of lanes 32-63 is {ranks_upper}, not 32 each -- "
-        "lanemask_lt may have been widened to 64-bit. Remove the t>=32 skip "
-        "in test_b3_coop_init_lanes."
+    assert ranks_upper == [rank] * 32, (
+        f"thread_rank of lanes 32-63 is {ranks_upper}, not {rank} each -- "
+        "lanemask_lt may have been widened to 64-bit; see this test's docstring."
     )
 
 
@@ -266,11 +295,11 @@ def test_b3_ignores_nonexistent_lanes():
 
     On wave64 the upper-half bits survive ``ncclCoopLaneWindow`` masking, so
     the group is the 32 upper lanes -- not 64, and not 0.  On wave32 the
-    window is the low 32 bits, so the group is empty.
+    window is the low 32 bits, so the group is empty.  The members' ranks
+    on wave64 are pinned by ``test_b3_upper_lane_rank_is_capped_on_wave64``.
     """
-    mask = 0xFFFFFFFF00000000
     expected = 32 if WARP > 32 else 0
-    _check(_run_lanes(mask), lambda t: expected, lambda t: None)
+    _check(_run_lanes(UPPER_HALF), lambda t: expected, lambda t: None)
 
 
 # ---------------------------------------------------------------------------
@@ -353,18 +382,16 @@ def _make_sync_kernel(init_name):
 
 
 @pytest.mark.parametrize(
-    "init_name,n",
-    [("coop_init_thread", WARP), ("coop_init_warp", WARP),
-     ("coop_init_lanes", WARP), ("coop_init_cta", 2 * WARP)],
-)
-def test_b6_coop_sync(init_name, n):
+    "init_name", ["coop_init_thread", "coop_init_warp", "coop_init_lanes"])
+def test_b6_coop_sync(init_name):
     """Completion check: a hung sync shows up as a slot still zero.
 
     Lanes runs with the full mask, as B6 in IR_test.cpp does; it is the
-    one sync that hands the caller's mask to ``__syncwarp``. The CTA case
-    spans two waves, as B6 does with 128 threads, so its sync has to wait
-    on the other wave.
+    one sync that hands the caller's mask to ``__syncwarp``. These three
+    span one wave, which runs in lockstep, so only completion is checked;
+    ``test_b6_coop_sync_cta_orders_waves`` covers the CTA sync.
     """
+    n = WARP
     k = _make_sync_kernel(init_name)
     scr = _coop_scratch(n)
     out = torch.zeros(n, dtype=torch.int32, device="cuda")
@@ -382,6 +409,61 @@ def test_b6_coop_sync(init_name, n):
            fx.Int32(mlo), fx.Int32(mhi))
     torch.cuda.synchronize()
     assert out.cpu().tolist() == [1] * n
+
+
+@flyc.kernel
+def k_cta_sync_order(out_lo: fx.Int32, out_hi: fx.Int32,
+                     scr_lo: fx.Int32, scr_hi: fx.Int32,
+                     flag_lo: fx.Int32, flag_hi: fx.Int32):
+    out = ops.recombine(out_lo, out_hi)
+    scr = ops.recombine(scr_lo, scr_hi)
+    flags = ops.recombine(flag_lo, flag_hi)
+    t = _tid()
+    coop = fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
+    ops.coop_init_cta(coop)
+    if t < WARP:
+        t0 = _clock()
+        now = t0
+        while (now - t0) < fx.Uint64(SPIN_TICKS):
+            now = _clock()
+        _store_i32(flags, t, fx.Int32(1))
+    ops.coop_sync(coop)
+    if t < WARP:
+        _store_i32(out, t, fx.Int32(1))
+    else:
+        _store_i32(out, t, _load_i32(flags, t - WARP))
+
+
+def test_b6_coop_sync_cta_orders_waves():
+    """The CTA sync orders one wave's stores before another wave's loads.
+
+    Two waves, as B6 runs the CTA sync with 128 threads. Wave 0 spins
+    first, as in B7d, then each lane sets its flag before the sync; each
+    lane of wave 1 reads the matching flag after it. A sync that did not
+    wait would let wave 1 read the flags before wave 0 set them.
+    """
+    n = 2 * WARP
+    scr = _coop_scratch(n)
+    out = torch.zeros(n, dtype=torch.int32, device="cuda")
+    flags = torch.zeros(WARP, dtype=torch.int32, device="cuda")
+    olo, ohi = ops.split_pointer(out.data_ptr())
+    slo, shi = ops.split_pointer(scr.data_ptr())
+    flo, fhi = ops.split_pointer(flags.data_ptr())
+
+    @flyc.jit
+    def launch(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
+               e: fx.Int32, f: fx.Int32, stream: fx.Stream = fx.Stream(None)):
+        k_cta_sync_order(a, b, c, d, e, f).launch(
+            grid=(1, 1, 1), block=(n, 1, 1), stream=stream)
+
+    launch(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi),
+           fx.Int32(flo), fx.Int32(fhi))
+    torch.cuda.synchronize()
+    got = out.cpu().tolist()
+    assert got[:WARP] == [1] * WARP, "wave 0 did not finish the sync"
+    stale = got[WARP:].count(0)
+    assert got[WARP:] == [1] * WARP, (
+        f"{stale} of {WARP} wave-1 lanes read their flag before wave 0 set it")
 
 
 @pytest.mark.skip(
