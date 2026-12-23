@@ -42,21 +42,21 @@ namespace rocshmem {
 
 // read_value is a genuine global address (symmetric heap / IPC-mapped
 // remote); assigned_value is local, so only the read needs the atomic.
-__device__ __forceinline__ void refresh_volatile_sbyte(volatile int* assigned_value,
-                                                       volatile char* read_value) {
+__device__ inline void refresh_volatile_sbyte(volatile int* assigned_value,
+                                              volatile char* read_value) {
   int8_t val = atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
       reinterpret_cast<const int8_t*>(const_cast<char*>(read_value)));
   *assigned_value = static_cast<int>(val);
 }
 
-__device__ __forceinline__ void refresh_volatile_dwordx2(volatile uint64_t* assigned_value,
-                                                         volatile uint64_t* read_value) {
+__device__ inline void refresh_volatile_dwordx2(volatile uint64_t* assigned_value,
+                                                volatile uint64_t* read_value) {
   *assigned_value =
       atomic::load_global<atomic::memory_scope::system, atomic::memory_order::relaxed>(
           const_cast<const uint64_t*>(read_value));
 }
 
-__device__ __forceinline__ void __roc_flush() {
+__device__ inline void __roc_flush() {
   // No-op: HDP flush is handled elsewhere (see hdp_policy.hpp); there is no
   // cache-flush instruction sequence for any currently-supported arch here.
 }
@@ -126,7 +126,7 @@ __host__ __device__ constexpr uint32_t cache_policy_aux(CachePolicy p) {
 #endif
 }
 
-__device__ __forceinline__ i32x4_t make_buffer_resource(const void* base, uint32_t num_bytes) {
+__device__ inline i32x4_t make_buffer_resource(const void* base, uint32_t num_bytes) {
   uint64_t addr = reinterpret_cast<uint64_t>(base);
   i32x4_t rsrc;
   rsrc[0] = static_cast<int32_t>(addr & 0xFFFFFFFFu);
@@ -157,7 +157,7 @@ __device__ __forceinline__ i32x4_t make_buffer_resource(const void* base, uint32
 using u32x4_t        = uint32_t __attribute__((ext_vector_type(4)));
 using global_u32x4_t = __attribute__((address_space(1))) u32x4_t;
 
-__device__ __forceinline__ u32x4_t load_b128_sys(const void* src) {
+__device__ inline u32x4_t load_b128_sys(const void* src) {
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
 #if __has_builtin(__builtin_amdgcn_av_load_b128)
   return __builtin_amdgcn_av_load_b128((global_u32x4_t*)src, __MEMORY_SCOPE_SYSTEM);
@@ -166,7 +166,7 @@ __device__ __forceinline__ u32x4_t load_b128_sys(const void* src) {
 #endif
 }
 
-__device__ __forceinline__ void store_b128_sys(void* dst, u32x4_t val) {
+__device__ inline void store_b128_sys(void* dst, u32x4_t val) {
 #if __has_builtin(__builtin_amdgcn_av_store_b128)
   __builtin_amdgcn_av_store_b128((global_u32x4_t*)dst, val, __MEMORY_SCOPE_SYSTEM);
 #else
@@ -200,7 +200,7 @@ struct AsmAccess {
   using type = T;
 
   // Without ROCSHMEM_HAS_B128_SYS, a 16-byte T is split into two 64-bit atomics.
-  static __device__ __forceinline__ type load(void* src) {
+  static __device__ inline type load(void* src) {
     if constexpr (LoadPolicy == CachePolicy::Standard) {
       return *reinterpret_cast<type*>(src);
 #if ROCSHMEM_HAS_B128_SYS
@@ -221,7 +221,7 @@ struct AsmAccess {
     }
   }
 
-  static __device__ __forceinline__ void store(void* dst, type val) {
+  static __device__ inline void store(void* dst, type val) {
     if constexpr (StorePolicy == CachePolicy::Standard) {
       *reinterpret_cast<type*>(dst) = val;
 #if ROCSHMEM_HAS_B128_SYS
@@ -242,13 +242,12 @@ struct AsmAccess {
     }
   }
 
-  static __device__ __forceinline__ type load_buffer(const void* ptr, uint32_t buf_size,
-                                                     uint32_t offset) {
+  static __device__ inline type load_buffer(const void* ptr, uint32_t buf_size, uint32_t offset) {
     return load_buffer(make_buffer_resource(ptr, buf_size), offset);
   }
 
-  static __device__ __forceinline__ void store_buffer(void* ptr, uint32_t buf_size, uint32_t offset,
-                                                      type val) {
+  static __device__ inline void store_buffer(void* ptr, uint32_t buf_size, uint32_t offset,
+                                             type val) {
     store_buffer(make_buffer_resource(ptr, buf_size), offset, val);
   }
 
@@ -256,7 +255,7 @@ struct AsmAccess {
   // loop so the compiler doesn't have to prove src/dst are wave-uniform on
   // every iteration (it can't, across a __noinline__ boundary, and falls
   // back to an expensive v_readfirstlane waterfall per call otherwise).
-  static __device__ __forceinline__ type load_buffer(i32x4_t rsrc, uint32_t offset) {
+  static __device__ inline type load_buffer(i32x4_t rsrc, uint32_t offset) {
     constexpr uint32_t aux = cache_policy_aux(LoadPolicy);
     if constexpr (sizeof(T) == 1) {
       return __builtin_bit_cast(type, llvm_amdgcn_raw_buffer_load_b8(rsrc, offset, 0, aux));
@@ -271,7 +270,7 @@ struct AsmAccess {
     }
   }
 
-  static __device__ __forceinline__ void store_buffer(i32x4_t rsrc, uint32_t offset, type val) {
+  static __device__ inline void store_buffer(i32x4_t rsrc, uint32_t offset, type val) {
     constexpr uint32_t aux = cache_policy_aux(StorePolicy);
     if constexpr (sizeof(T) == 1) {
       llvm_amdgcn_raw_buffer_store_b8(__builtin_bit_cast(uint8_t, val), rsrc, offset, 0, aux);
@@ -288,7 +287,7 @@ struct AsmAccess {
 };
 
 template <typename T>
-__device__ __forceinline__ T uncached_load(T* src) {
+__device__ inline T uncached_load(T* src) {
   static_assert(
       sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8 || sizeof(T) == 16,
       "uncached_load only supports 1/2/4/8/16-byte types");

@@ -163,7 +163,7 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
   friend Provider;
 
   template <AMOFetchType Fetch>
-  __device__ __forceinline__ constexpr uint64_t* get_atomic_addr() const {
+  __device__ inline constexpr uint64_t* get_atomic_addr() const {
     static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
     if constexpr (Fetch == AMOFetchType::Blocking) {
       return fetching_atomic;
@@ -173,7 +173,7 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
   }
 
   template <AMOFetchType Fetch>
-  __device__ __forceinline__ constexpr uint32_t get_atomic_lkey() const {
+  __device__ inline constexpr uint32_t get_atomic_lkey() const {
     static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
     if constexpr (Fetch == AMOFetchType::Blocking) {
       return fetching_atomic_lkey;
@@ -270,8 +270,8 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
    * @return {laddr, lkey} for addr or {0, std::numeric_limits<uint32_t>::max()} if not found.
    * Endianness of returned LKey value is ProviderEndianness.
    */
-  __device__ __forceinline__ std::tuple<uintptr_t, uint32_t> get_laddr_info(
-      const void* addr, bool inlined = false) const;
+  __device__ inline std::tuple<uintptr_t, uint32_t> get_laddr_info(const void* addr,
+                                                                   bool inlined = false) const;
 
   /**
    * @brief Resolve the remote (target) virtual address and RKey of a symmetric address.
@@ -285,7 +285,7 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
    * @return {raddr, rkey} for addr or {0, std::numeric_limits<uint32_t>::max()} if not found.
    * Endianness of returned RKey value is ProviderEndianness.
    */
-  __device__ __forceinline__ std::tuple<uintptr_t, uint32_t> get_raddr_info(const void* addr) const;
+  __device__ inline std::tuple<uintptr_t, uint32_t> get_raddr_info(const void* addr) const;
 
   /*
    * @brief Query whether data can be inlined into a WQE.
@@ -296,7 +296,7 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
    * @return True if size bytes of data can be inlined into a WQE with OpCode Op, else false.
    */
   template <OpCode Op>
-  static __host__ __device__ __forceinline__ constexpr bool can_inline(size_t size) {
+  static __host__ __device__ inline constexpr bool can_inline(size_t size) {
     if constexpr (Op == OpCode::RDMA_WRITE) {
       return size <= Traits::InlineThreshold;
     } else {
@@ -315,8 +315,7 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
    * discarded at compile time, so a provider never emits copy code for widths it
    * cannot inline. Non-power-of-two sizes fall back to a correct byte copy.
    */
-  static __device__ __forceinline__ void copy_inline_payload(uint8_t* dst, uintptr_t laddr,
-                                                             size_t size);
+  static __device__ inline void copy_inline_payload(uint8_t* dst, uintptr_t laddr, size_t size);
 
   /**
    * @brief Convert value to ProviderEndianness, byteswapping if necessary.
@@ -327,16 +326,15 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
    * @return endian::from_native<ProviderEndianness, T>(val)
    */
   template <typename T>
-  static __host__ __device__ __forceinline__ constexpr T to_provider_endianness(T val) {
+  static __host__ __device__ inline constexpr T to_provider_endianness(T val) {
     return endian::from_native<ProviderEndianness, T>(val);
   }
   /**@}*/
 };
 
 template <typename Provider>
-__device__ __forceinline__ void QueuePairDevice<Provider>::copy_inline_payload(uint8_t* dst,
-                                                                               uintptr_t laddr,
-                                                                               size_t size) {
+__device__ inline void QueuePairDevice<Provider>::copy_inline_payload(uint8_t* dst, uintptr_t laddr,
+                                                                      size_t size) {
   constexpr size_t kMax = Traits::InlineThreshold;
   static_assert(kMax <= 32, "inline payload fast-path only covers widths up to 32B");
   const uint8_t* src = reinterpret_cast<const uint8_t*>(laddr);
@@ -417,8 +415,8 @@ __device__ __forceinline__ void QueuePairDevice<Provider>::copy_inline_payload(u
 }
 
 template <typename Provider>
-__device__ __forceinline__ std::tuple<uintptr_t, uint32_t>
-QueuePairDevice<Provider>::get_laddr_info(const void* addr, bool inlined) const {
+__device__ inline std::tuple<uintptr_t, uint32_t> QueuePairDevice<Provider>::get_laddr_info(
+    const void* addr, bool inlined) const {
   uintptr_t laddr = reinterpret_cast<uintptr_t>(addr);
   /* Check for inlined RDMA_WRITE */
   if (inlined) {
@@ -451,8 +449,8 @@ QueuePairDevice<Provider>::get_laddr_info(const void* addr, bool inlined) const 
 }
 
 template <typename Provider>
-__device__ __forceinline__ std::tuple<uintptr_t, uint32_t>
-QueuePairDevice<Provider>::get_raddr_info(const void* addr) const {
+__device__ inline std::tuple<uintptr_t, uint32_t> QueuePairDevice<Provider>::get_raddr_info(
+    const void* addr) const {
   uintptr_t laddr = reinterpret_cast<uintptr_t>(addr);
   /* Check symmetric heap */
   if (is_ptr_in_range(heap.local_base, heap.length, laddr)) [[likely]] {

@@ -48,7 +48,7 @@
 #include <hip/hip_runtime.h>
 #include <rocshmem/rocshmem.hpp>
 
-#define ROCSHMEM_DEVICE_API __device__ __attribute__((visibility("default")))
+#define ROCSHMEM_DEVICE_API __device__
 
 // Forward declarations for tile API namespace functions (implemented in rocshmem_tile_gpu.cpp)
 namespace rocshmem {

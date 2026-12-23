@@ -95,7 +95,7 @@ template <typename T>
 using atomic_storage_t = typename atomic_storage<T>::type;
 
 template <typename To, typename From>
-__host__ __device__ __forceinline__ To atomic_bit_cast(const From& from) {
+__host__ __device__ inline To atomic_bit_cast(const From& from) {
   if constexpr (std::is_same_v<To, From>) {
     return from;
   } else {
@@ -127,7 +127,7 @@ __host__ __device__ void store(T* address, type_identity_t<T> value) {
 // through a generic pointer parameter is folded away. Global addresses only.
 template <memory_scope scope = memory_scope::system, memory_order order = memory_order::seq_cst,
           typename T>
-__host__ __device__ __forceinline__ T load_global(const T* address) {
+__host__ __device__ inline T load_global(const T* address) {
   using U  = atomic_storage_t<T>;
   using GU = const U __attribute__((address_space(1)));
   U bits   = __scoped_atomic_load_n((GU*)address, static_cast<int>(order), static_cast<int>(scope));
@@ -136,7 +136,7 @@ __host__ __device__ __forceinline__ T load_global(const T* address) {
 
 template <memory_scope scope = memory_scope::system, memory_order order = memory_order::seq_cst,
           typename T>
-__host__ __device__ __forceinline__ void store_global(T* address, type_identity_t<T> value) {
+__host__ __device__ inline void store_global(T* address, type_identity_t<T> value) {
   using U  = atomic_storage_t<T>;
   using GU = U __attribute__((address_space(1)));
   __scoped_atomic_store_n((GU*)address, atomic_bit_cast<U>(value), static_cast<int>(order),
@@ -224,7 +224,7 @@ __host__ __device__ T fetch_min(T* obj, type_identity_t<T> arg) {
 }
 
 template <memory_scope scope = memory_scope::system, memory_order order = memory_order::seq_cst>
-__device__ __forceinline__ void threadfence() {
+__device__ inline void threadfence() {
   __scoped_atomic_thread_fence(static_cast<int>(order), static_cast<int>(scope));
 }
 

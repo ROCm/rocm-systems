@@ -97,10 +97,10 @@ def generate_alltoall_wg_api():
  *                         heap.
  * @param[in] nelems       Number of data blocks transferred per pair of PEs.
  */
-__device__ void rocshmem_ctx_alltoallmem_wg(rocshmem_ctx_t ctx,
+__device__ ATTR_NO_INLINE void rocshmem_ctx_alltoallmem_wg(rocshmem_ctx_t ctx,
     rocshmem_team_t team, void *dest, const void *source, int nelems);
 
-__device__ void rocshmem_alltoallmem_wg(
+__device__ ATTR_NO_INLINE void rocshmem_alltoallmem_wg(
     rocshmem_team_t team, void *dest, const void *source, int nelems);
 """
 
@@ -160,10 +160,10 @@ def generate_alltoall_wave_api():
  *
  * @return int; zero on success, non-zero otherwise
  */
-__device__ int rocshmem_ctx_alltoallmem_wave(rocshmem_ctx_t ctx,
+__device__ ATTR_NO_INLINE int rocshmem_ctx_alltoallmem_wave(rocshmem_ctx_t ctx,
     rocshmem_team_t team, void *dest, const void *source, int nelems);
 
-__device__ int rocshmem_alltoallmem_wave(
+__device__ ATTR_NO_INLINE int rocshmem_alltoallmem_wave(
     rocshmem_team_t team, void *dest, const void *source, int nelems);
 """
 
@@ -270,10 +270,10 @@ def generate_broadcast_api():
  * @param[in] PE_root      Root PE (relative to team) from which to broadcast.
  *
  */
-__device__ void rocshmem_ctx_broadcastmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
+__device__ ATTR_NO_INLINE void rocshmem_ctx_broadcastmem_wg(rocshmem_ctx_t ctx, rocshmem_team_t team,
               void *dest, const void *source, int nelems, int PE_root);
 
-__device__ void rocshmem_broadcastmem_wg(rocshmem_team_t team,
+__device__ ATTR_NO_INLINE void rocshmem_broadcastmem_wg(rocshmem_team_t team,
               void *dest, const void *source, int nelems, int PE_root);
 """
 
@@ -611,7 +611,7 @@ def generate_reducescatter_host_api():
 
 def reduce_on_stream_api(T, TNAME, Op_API):
     return (
-        f"ATTR_NO_INLINE int rocshmem_ctx_{TNAME}_{Op_API}_reduce_on_stream(\n"
+        f"__host__ ATTR_NO_INLINE int rocshmem_ctx_{TNAME}_{Op_API}_reduce_on_stream(\n"
         f"  rocshmem_ctx_t ctx, rocshmem_team_t team,\n"
         f"  {T} *dest, const {T} *source, int nreduce, hipStream_t stream);\n\n"
     )
@@ -708,13 +708,13 @@ def generate_reduce_on_stream_api():
 
 def broadcast_wave_api(T, TNAME):
     return (
-        f"__device__ int rocshmem_ctx_{TNAME}_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,\n"
+        f"__device__ ATTR_NO_INLINE int rocshmem_ctx_{TNAME}_broadcast_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,\n"
         f"              {T} *dest, const {T} *source, int nelems, int PE_root);\n\n"
     )
 
 def broadcast_wave_non_ctx_api(T, TNAME):
     return (
-        f"__device__ int rocshmem_{TNAME}_broadcast_wave(rocshmem_team_t team,\n"
+        f"__device__ ATTR_NO_INLINE int rocshmem_{TNAME}_broadcast_wave(rocshmem_team_t team,\n"
         f"              {T} *dest, const {T} *source, int nelems, int PE_root);\n\n"
     )
 
@@ -765,10 +765,10 @@ def generate_broadcast_wave_api():
  *
  * @return int; zero when successful, non-zero otherwise
  */
-__device__ int rocshmem_ctx_broadcastmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
+__device__ ATTR_NO_INLINE int rocshmem_ctx_broadcastmem_wave(rocshmem_ctx_t ctx, rocshmem_team_t team,
               void *dest, const void *source, int nelems, int PE_root);
 
-__device__ int rocshmem_broadcastmem_wave(rocshmem_team_t team,
+__device__ ATTR_NO_INLINE int rocshmem_broadcastmem_wave(rocshmem_team_t team,
               void *dest, const void *source, int nelems, int PE_root);
 """
 
@@ -780,7 +780,7 @@ def add_misc():
  * @brief kernel for performing a barrier synchronization.
  * Caller enqueues the kernel on given stream
  */
-__global__ ATTR_NO_INLINE void rocshmem_barrier_all_kernel();
+__global__ void rocshmem_barrier_all_kernel();
 
 /**
  * @brief kernel for performing a team-scoped barrier synchronization.
@@ -788,13 +788,13 @@ __global__ ATTR_NO_INLINE void rocshmem_barrier_all_kernel();
  *
  * @param[in] team  The team participating in the barrier.
  */
-__global__ ATTR_NO_INLINE void rocshmem_barrier_kernel(rocshmem_team_t team);
+__global__ void rocshmem_barrier_kernel(rocshmem_team_t team);
 
 /**
  * @brief kernel for performing a sync_all operation.
  * Caller enqueues the kernel on given stream
  */
-__global__ ATTR_NO_INLINE void rocshmem_sync_all_kernel();
+__global__ void rocshmem_sync_all_kernel();
 
 /**
  * @brief kernel for performing a team-scoped sync operation.
@@ -802,7 +802,7 @@ __global__ ATTR_NO_INLINE void rocshmem_sync_all_kernel();
  *
  * @param[in] team  The team participating in the sync.
  */
-__global__ ATTR_NO_INLINE void rocshmem_team_sync_kernel(rocshmem_team_t team);
+__global__ void rocshmem_team_sync_kernel(rocshmem_team_t team);
 
 /**
  * @brief kernel for performing an alltoall collective operation.
@@ -814,7 +814,7 @@ __global__ ATTR_NO_INLINE void rocshmem_team_sync_kernel(rocshmem_team_t team);
  * @param[in] source  Source address. Must be an address on the symmetric heap.
  * @param[in] size    Number of bytes to transfer per pair of PEs.
  */
-__global__ ATTR_NO_INLINE void rocshmem_alltoallmem_kernel(rocshmem_team_t team,
+__global__ void rocshmem_alltoallmem_kernel(rocshmem_team_t team,
                                                            void *dest,
                                                            const void *source,
                                                            size_t size);
@@ -829,7 +829,7 @@ __global__ ATTR_NO_INLINE void rocshmem_alltoallmem_kernel(rocshmem_team_t team,
  * @param[in] nreduce  Number of elements to reduce.
  */
 template <typename T, ROCSHMEM_OP Op>
-__global__ ATTR_NO_INLINE void rocshmem_reduce_on_stream_kernel(rocshmem_team_t team,
+__global__ void rocshmem_reduce_on_stream_kernel(rocshmem_team_t team,
                                                                 T *dest,
                                                                 const T *source,
                                                                 int nreduce);
@@ -845,7 +845,7 @@ __global__ ATTR_NO_INLINE void rocshmem_reduce_on_stream_kernel(rocshmem_team_t 
  * @param[in] nelems  Number of bytes to broadcast.
  * @param[in] pe_root Root PE (relative to team) from which to broadcast.
  */
-__global__ ATTR_NO_INLINE void rocshmem_broadcastmem_kernel(
+__global__ void rocshmem_broadcastmem_kernel(
     rocshmem_team_t team, void *dest, const void *source, size_t nelems,
     int pe_root);
 
@@ -883,7 +883,7 @@ __device__ ATTR_NO_INLINE void rocshmem_barrier_all_wg();
  *
  * @param[in] team The team on which to perform barrier synchronization
  */
-__device__ void rocshmem_ctx_barrier(rocshmem_ctx_t ctx, rocshmem_team_t team);
+__device__ ATTR_NO_INLINE void rocshmem_ctx_barrier(rocshmem_ctx_t ctx, rocshmem_team_t team);
 
 /**
  * @brief perform a collective barrier between all PEs in the team.
@@ -895,7 +895,7 @@ __device__ void rocshmem_ctx_barrier(rocshmem_ctx_t ctx, rocshmem_team_t team);
  *
  * @param[in] team The team on which to perform barrier synchronization
  */
-__device__ void rocshmem_ctx_barrier_wave(rocshmem_ctx_t ctx, rocshmem_team_t team);
+__device__ ATTR_NO_INLINE void rocshmem_ctx_barrier_wave(rocshmem_ctx_t ctx, rocshmem_team_t team);
 
 /**
  * @brief perform a collective barrier between all PEs in the team.
@@ -907,7 +907,7 @@ __device__ void rocshmem_ctx_barrier_wave(rocshmem_ctx_t ctx, rocshmem_team_t te
  *
  * @param[in] team The team on which to perform barrier synchronization
  */
-__device__ void rocshmem_ctx_barrier_wg(rocshmem_ctx_t ctx, rocshmem_team_t team);
+__device__ ATTR_NO_INLINE void rocshmem_ctx_barrier_wg(rocshmem_ctx_t ctx, rocshmem_team_t team);
 
 /**
  * @brief perform a collective barrier between all PEs in the team world.
@@ -915,7 +915,7 @@ __device__ void rocshmem_ctx_barrier_wg(rocshmem_ctx_t ctx, rocshmem_team_t team
  *
  * This function must be invoked by a single thread within the PE.
  */
-__device__ void rocshmem_barrier();
+__device__ ATTR_NO_INLINE void rocshmem_barrier();
 
 /**
  * @brief perform a collective barrier between all PEs in the team world.
@@ -923,7 +923,7 @@ __device__ void rocshmem_barrier();
  *
  * This function must be called as a wave-front collective.
  */
-__device__ void rocshmem_barrier_wave();
+__device__ ATTR_NO_INLINE void rocshmem_barrier_wave();
 
 /**
  * @brief perform a collective barrier between all PEs in the team world.
@@ -931,7 +931,7 @@ __device__ void rocshmem_barrier_wave();
  *
  * This function must be called as a work-group collective.
  */
-__device__ void rocshmem_barrier_wg();
+__device__ ATTR_NO_INLINE void rocshmem_barrier_wg();
 
 /**
  * @brief registers the arrival of a PE at a barrier.
