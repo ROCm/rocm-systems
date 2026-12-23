@@ -76,8 +76,21 @@ private:
     void apply_repeat(std::span<const std::byte> body, record_handler_interface& handler);
     [[nodiscard]] snapshot_window& known_window(std::uint32_t    tid,
                                                 std::string_view record_name);
-    void hand_over(snapshot_window& window, std::uint64_t timestamp_ns, std::uint32_t tid,
-                   std::span<const std::byte> head, std::span<const std::byte> tail,
+
+    struct sample_key
+    {
+        std::uint64_t timestamp_ns = 0;
+        std::uint32_t tid          = 0;
+    };
+
+    // The stack bytes before and after the words that the window holds.
+    struct stack_edges
+    {
+        std::span<const std::byte> head;
+        std::span<const std::byte> tail;
+    };
+
+    void hand_over(snapshot_window& window, sample_key sample, stack_edges edges,
                    record_handler_interface& handler);
 
     std::uint64_t m_next_seq = 0;

@@ -131,6 +131,96 @@ read_generation()
     return gen;
 }
 
+// What tells one loaded module from another.
+struct module_key
+{
+    std::uint64_t base_va;
+    std::string   path;
+
+    bool operator==(const module_key& other) const noexcept
+    {
+        return base_va == other.base_va && path == other.path;
+    }
+};
+
+struct module_key_hash
+{
+    std::size_t operator()(const module_key& key) const noexcept
+    {
+        // The mixing step of boost::hash_combine.
+        constexpr std::size_t k_golden_ratio = 0x9e3779b97f4a7c15ULL;
+        constexpr std::size_t k_left_shift   = 6;
+        const std::size_t     base_hash      = std::hash<std::uint64_t>{}(key.base_va);
+        const std::size_t     path_hash      = std::hash<std::string>{}(key.path);
+        return base_hash ^ (path_hash + k_golden_ratio + (base_hash << k_left_shift) +
+                            (base_hash >> 2));
+    }
+};
+
+using module_key_set = std::unordered_set<module_key, module_key_hash>;
+
+[[nodiscard]] module_key_set
+keys_of(const std::vector<module_info>& modules)
+{
+    module_key_set keys;
+    keys.reserve(modules.size());
+    for(const auto& mod : modules)
+    {
+        keys.insert(module_key{ .base_va = mod.base_va, .path = mod.path });
+    }
+    return keys;
+}
+
+void
+append_removed(const std::vector<module_info>& known, const module_key_set& current_keys,
+               std::uint64_t wall_ns, std::vector<maps_delta_record>& deltas)
+{
+    for(const auto& prev : known)
+    {
+        if(!current_keys.contains(
+               module_key{ .base_va = prev.base_va, .path = prev.path }))
+        {
+            maps_delta_record delta;
+            delta.wall_ns   = wall_ns;
+            delta.operation = maps_delta_record::op::remove;
+            delta.module    = prev;
+            deltas.push_back(std::move(delta));
+        }
+    }
+}
+
+// When an added module is stamped.
+struct add_times
+{
+    std::uint64_t previous_ns;
+    std::uint64_t now_ns;
+};
+
+// @p deltas holds the removes of the same poll, and nothing else.
+void
+append_added(const std::vector<module_info>& current, const module_key_set& known_keys,
+             add_times times, std::vector<maps_delta_record>& deltas)
+{
+    std::unordered_set<std::uint64_t> removed_bases;
+    for(const auto& removed : deltas)
+    {
+        removed_bases.insert(removed.module.base_va);
+    }
+
+    for(const auto& cur : current)
+    {
+        if(!known_keys.contains(module_key{ .base_va = cur.base_va, .path = cur.path }))
+        {
+            maps_delta_record delta;
+            delta.wall_ns =
+                removed_bases.contains(cur.base_va) ? times.now_ns : times.previous_ns;
+            delta.operation = maps_delta_record::op::add;
+            delta.module    = cur;
+            deltas.push_back(std::move(delta));
+        }
+    }
+}
+
 }  // namespace
 
 dl_module_watcher::dl_module_watcher(clock_kind clock) noexcept
@@ -189,76 +279,17 @@ dl_module_watcher::poll()
     // Identity is (base_va, path); fold both into one hash key so the
     // diff runs in O(N) instead of the two O(N^2) any_of scans this
     // function used to do.
-    struct module_key
-    {
-        std::uint64_t base_va;
-        std::string   path;
+    const auto current_keys = keys_of(current);
+    const auto known_keys   = keys_of(m_known);
 
-        bool operator==(const module_key& other) const noexcept
-        {
-            return base_va == other.base_va && path == other.path;
-        }
-    };
-    struct module_key_hash
-    {
-        std::size_t operator()(const module_key& key) const noexcept
-        {
-            // The mixing step of boost::hash_combine.
-            constexpr std::size_t k_golden_ratio = 0x9e3779b97f4a7c15ULL;
-            constexpr std::size_t k_left_shift   = 6;
-            const std::size_t     base_hash = std::hash<std::uint64_t>{}(key.base_va);
-            const std::size_t     path_hash = std::hash<std::string>{}(key.path);
-            return base_hash ^ (path_hash + k_golden_ratio + (base_hash << k_left_shift) +
-                                (base_hash >> 2));
-        }
-    };
-
-    std::unordered_set<module_key, module_key_hash> current_keys;
-    current_keys.reserve(current.size());
-    for(const auto& cur : current)
-    {
-        current_keys.insert(module_key{ .base_va = cur.base_va, .path = cur.path });
-    }
-
-    std::unordered_set<module_key, module_key_hash> known_keys;
-    known_keys.reserve(m_known.size());
-    for(const auto& prev : m_known)
-    {
-        known_keys.insert(module_key{ .base_va = prev.base_va, .path = prev.path });
-    }
-
-    std::vector<maps_delta_record>    deltas;
-    const std::uint64_t               wall = now_wall_ns();
-    std::unordered_set<std::uint64_t> removed_bases;
+    std::vector<maps_delta_record> deltas;
+    const std::uint64_t            wall = now_wall_ns();
 
     // Removes first, then adds: preserves the emit order of the old
     // any_of-pair implementation for callers that read deltas in order.
-    for(const auto& prev : m_known)
-    {
-        if(!current_keys.contains(
-               module_key{ .base_va = prev.base_va, .path = prev.path }))
-        {
-            maps_delta_record delta;
-            delta.wall_ns   = wall;
-            delta.operation = maps_delta_record::op::remove;
-            delta.module    = prev;
-            removed_bases.insert(prev.base_va);
-            deltas.push_back(std::move(delta));
-        }
-    }
-
-    for(const auto& cur : current)
-    {
-        if(!known_keys.contains(module_key{ .base_va = cur.base_va, .path = cur.path }))
-        {
-            maps_delta_record delta;
-            delta.wall_ns =
-                removed_bases.contains(cur.base_va) ? wall : previous_observed_ns;
-            delta.operation = maps_delta_record::op::add;
-            delta.module    = cur;
-            deltas.push_back(std::move(delta));
-        }
-    }
+    append_removed(m_known, current_keys, wall, deltas);
+    append_added(current, known_keys,
+                 { .previous_ns = previous_observed_ns, .now_ns = wall }, deltas);
 
     m_known = std::move(current);
     return deltas;

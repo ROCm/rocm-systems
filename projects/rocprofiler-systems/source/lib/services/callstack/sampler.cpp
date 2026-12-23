@@ -201,43 +201,52 @@ sampler::stop()
     {
         return;
     }
-    {
-        // From here no callback queues a request: push_request() checks m_running under
-        // this lock. The threads that still run lose their timers in close_all() below.
-        const std::lock_guard<common::spin_mutex> lock{ m_requests_mutex };
-        m_requests.clear();
-    }
+    discard_requests();
     m_shutdown.store(true, std::memory_order_release);
     if(m_worker.joinable())
     {
         m_worker.join();
     }
 
+    const std::lock_guard<std::mutex> lock(m_state_mutex);
+    // A failed worker may have left a sink error behind: the stream ends where the
+    // worker stopped, and nothing more is written to it.
+    const bool worker_failed = m_worker_failed.load(std::memory_order_acquire);
+    m_capture.disable_all();
+    if(!worker_failed)
     {
-        const std::lock_guard<std::mutex> lock(m_state_mutex);
-        // A failed worker may have left a sink error behind: the stream ends where the
-        // worker stopped, and nothing more is written to it.
-        const bool worker_failed = m_worker_failed.load(std::memory_order_acquire);
-        m_capture.disable_all();
-        if(!worker_failed)
-        {
-            drain_once();
-        }
-        m_capture.close_all();
-        if(m_streaming)
-        {
-            if(worker_failed)
-            {
-                m_streaming->abandon();
-            }
-            else
-            {
-                m_streaming->finalize();
-            }
-            m_final_stream_stats = m_streaming->snapshot();
-            m_streaming.reset();
-        }
+        drain_once();
     }
+    m_capture.close_all();
+    end_stream(worker_failed);
+}
+
+void
+sampler::discard_requests() noexcept
+{
+    // From here no callback queues a request: push_request() checks m_running under
+    // this lock. The threads that still run lose their timers in stop()'s close_all().
+    const std::lock_guard<common::spin_mutex> lock{ m_requests_mutex };
+    m_requests.clear();
+}
+
+void
+sampler::end_stream(bool worker_failed)
+{
+    if(!m_streaming)
+    {
+        return;
+    }
+    if(worker_failed)
+    {
+        m_streaming->abandon();
+    }
+    else
+    {
+        m_streaming->finalize();
+    }
+    m_final_stream_stats = m_streaming->snapshot();
+    m_streaming.reset();
 }
 
 void

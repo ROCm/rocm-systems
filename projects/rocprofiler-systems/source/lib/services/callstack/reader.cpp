@@ -336,7 +336,8 @@ reader::apply_full(std::span<const std::byte> body, record_handler_interface& ha
     const auto head   = window.words.begin - addr;
     const auto words  = window.words.end - window.words.begin;
     window.put(window.words.begin, stack.data() + head, words);
-    hand_over(window, timestamp_ns, tid, stack.first(head), stack.subspan(head + words),
+    hand_over(window, { .timestamp_ns = timestamp_ns, .tid = tid },
+              { .head = stack.first(head), .tail = stack.subspan(head + words) },
               handler);
 }
 
@@ -394,7 +395,8 @@ reader::apply_delta(std::span<const std::byte> body, record_handler_interface& h
 
     window.stack_size = stack_size;
     window.words      = words;
-    hand_over(window, timestamp_ns, tid, head, tail, handler);
+    hand_over(window, { .timestamp_ns = timestamp_ns, .tid = tid },
+              { .head = head, .tail = tail }, handler);
 }
 
 void
@@ -411,7 +413,7 @@ reader::apply_repeat(std::span<const std::byte> body, record_handler_interface& 
                   "whole words",
                   tid, window.stack_size);
     }
-    hand_over(window, timestamp_ns, tid, {}, {}, handler);
+    hand_over(window, { .timestamp_ns = timestamp_ns, .tid = tid }, {}, handler);
 }
 
 snapshot_window&
@@ -426,17 +428,17 @@ reader::known_window(std::uint32_t tid, std::string_view record_name)
 }
 
 void
-reader::hand_over(snapshot_window& window, std::uint64_t timestamp_ns, std::uint32_t tid,
-                  std::span<const std::byte> head, std::span<const std::byte> tail,
+reader::hand_over(snapshot_window& window, sample_key sample, stack_edges edges,
                   record_handler_interface& handler)
 {
     m_stack.resize(window.stack_size);
-    std::ranges::copy(head, m_stack.begin());
-    window.get(window.words.begin, m_stack.data() + head.size(),
+    std::ranges::copy(edges.head, m_stack.begin());
+    window.get(window.words.begin, m_stack.data() + edges.head.size(),
                window.words.end - window.words.begin);
-    std::ranges::copy(tail, m_stack.end() - static_cast<std::ptrdiff_t>(tail.size()));
-    handler.on_snapshot(snapshot_record{ .timestamp_ns = timestamp_ns,
-                                         .tid          = tid,
+    std::ranges::copy(edges.tail,
+                      m_stack.end() - static_cast<std::ptrdiff_t>(edges.tail.size()));
+    handler.on_snapshot(snapshot_record{ .timestamp_ns = sample.timestamp_ns,
+                                         .tid          = sample.tid,
                                          .regs         = window.regs,
                                          .stack_addr   = window.regs[k_perf_slot_rsp],
                                          .stack        = m_stack });

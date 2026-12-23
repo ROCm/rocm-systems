@@ -279,6 +279,13 @@ private:
      */
     void drain_once();
 
+    // Part of stop(): drops the requests that the worker has not applied.
+    void discard_requests() noexcept;
+
+    // Part of stop(), under m_state_mutex: finalizes or abandons m_streaming and keeps
+    // its counters.
+    void end_stream(bool worker_failed);
+
     streaming_pipeline::config build_streaming_config();
 
     void rollback_start() noexcept;

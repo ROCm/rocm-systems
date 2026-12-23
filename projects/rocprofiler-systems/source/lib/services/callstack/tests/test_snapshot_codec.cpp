@@ -125,6 +125,54 @@ struct simulated_stack
     std::array<std::uint64_t, k_snapshot_reg_count> regs{};
 };
 
+/// Changes the stack and the registers as a running thread does between two samples.
+void
+random_step(simulated_stack& stack)
+{
+    constexpr std::size_t k_many_words = 20'000;
+    // What happens to the stack before a snapshot: one of 10 equally likely actions.
+    // Those below k_go_deeper change a few words.
+    constexpr std::uint64_t k_go_deeper       = 4;
+    constexpr std::uint64_t k_go_shallower    = 5;
+    constexpr std::uint64_t k_change_register = 6;
+    constexpr std::uint64_t k_jump            = 7;
+    constexpr std::uint64_t k_change_many     = 8;
+    constexpr std::uint64_t k_few_words       = 40;
+    constexpr std::uint64_t k_jump_odds       = 5;
+    constexpr std::uint64_t k_many_odds       = 50;
+    constexpr std::uint64_t k_regs_below_rsp  = 7;
+    constexpr std::size_t   k_top_margin      = 16;
+
+    const auto action = stack.random() % 10;
+    if(action < k_go_deeper)
+    {
+        stack.change_words(stack.random() % k_few_words);
+    }
+    if(action == k_go_deeper || action == k_go_shallower)
+    {
+        // Up to 4 KiB deeper or shallower; near the top the copy is short.
+        const auto limit = simulated_stack::k_bytes - k_top_margin;
+        const auto step  = stack.random() % 4096;
+        const auto moved = action == k_go_deeper
+                               ? stack.offset - std::min(stack.offset, step)
+                               : std::min(limit, stack.offset + step);
+        stack.move_to(moved & ~(k_word - 1));
+    }
+    if(action == k_change_register)
+    {
+        stack.regs[stack.random() % k_regs_below_rsp] = stack.random();
+    }
+    if(action == k_jump && stack.random() % k_jump_odds == 0)
+    {
+        // An unaligned stack pointer, and a jump to another part of the stack.
+        stack.move_to(stack.random() % (simulated_stack::k_bytes - k_top_margin));
+    }
+    if(action == k_change_many && stack.random() % k_many_odds == 0)
+    {
+        stack.change_words(k_many_words);
+    }
+}
+
 /// Writes snapshots through the framer and reads the stream back.
 class snapshot_codec_test_interface : public ::testing::Test
 {
@@ -152,13 +200,37 @@ protected:
 
     static void expect_same(const rebuilt_snapshot& rebuilt, const snapshot& original)
     {
+        expect_same_header(rebuilt, original);
+        expect_same_stack(rebuilt, original);
+    }
+
+    static void expect_same_header(const rebuilt_snapshot& rebuilt,
+                                   const snapshot&         original)
+    {
         EXPECT_EQ(rebuilt.timestamp_ns, original.ts_ns);
         EXPECT_EQ(rebuilt.tid, k_tid);
         EXPECT_EQ(rebuilt.regs, original.regs);
         EXPECT_EQ(rebuilt.stack_addr, original.stack_base_addr);
+    }
+
+    static void expect_same_stack(const rebuilt_snapshot& rebuilt,
+                                  const snapshot&         original)
+    {
         ASSERT_EQ(rebuilt.stack.size(), original.stack_size);
         EXPECT_EQ(std::memcmp(rebuilt.stack.data(), original.stack, original.stack_size),
                   0);
+    }
+
+    /// Reads back and compares with @p written, the snapshots written since the last
+    /// read.
+    void expect_read_back(const std::vector<owned_snapshot>& written)
+    {
+        const auto rebuilt = read_back();
+        ASSERT_EQ(rebuilt.size(), written.size());
+        for(std::size_t i = 0; i < written.size() && !HasFatalFailure(); ++i)
+        {
+            expect_same(rebuilt[i], written[i]);
+        }
     }
 
     void SetUp() override { m_framer.start(); }
@@ -182,6 +254,59 @@ make_unit(record_type type, std::span<const std::byte> body)
     std::memcpy(unit.data() + sizeof(chunk_header) + 1, &size, sizeof(size));
     std::ranges::copy(body, unit.begin() + sizeof(chunk_header) + k_record_header_bytes);
     return unit;
+}
+
+/// Whether a new reader rejects a stream that starts with @p unit.
+[[nodiscard]] bool
+is_rejected(const bytes_t& unit)
+{
+    recording_handler handler;
+    try
+    {
+        reader{}.feed(unit, handler);
+    } catch(const std::runtime_error&)
+    {
+        return true;
+    }
+    return false;
+}
+
+/// Whether the reader rejects a delta with @p delta_body after the full record
+/// @p full_body.
+[[nodiscard]] bool
+is_rejected_after(std::span<const std::byte> full_body,
+                  std::span<const std::byte> delta_body)
+{
+    recording_handler handler;
+    reader            stream_reader;
+    stream_reader.feed(make_unit(record_type::snapshot_full, full_body), handler);
+    auto       unit = make_unit(record_type::snapshot_delta, delta_body);
+    const auto next = std::uint64_t{ 1 };
+    std::memcpy(unit.data(), &next, sizeof(next));
+    try
+    {
+        stream_reader.feed(unit, handler);
+    } catch(const std::runtime_error&)
+    {
+        return true;
+    }
+    return false;
+}
+
+/// A delta that moves the stack pointer to a new, long stack and brings none of its
+/// words.
+[[nodiscard]] bytes_t
+delta_without_new_words()
+{
+    bytes_t    moved(k_regs_at + k_word);
+    const auto deeper = std::uint64_t{ k_stack };
+    const auto length = k_snapshot_stack_bytes;
+    const auto mask   = std::uint32_t{ 1U << k_perf_slot_rsp };
+    std::memcpy(moved.data() + k_tid_at, &k_tid, sizeof(k_tid));
+    std::memcpy(moved.data() + k_stack_size_at, &length, sizeof(length));
+    std::memcpy(moved.data() + k_reg_mask_at, &mask, sizeof(mask));
+    std::memcpy(moved.data() + k_regs_at, &deeper, sizeof(deeper));
+    return moved;
 }
 }  // namespace
 
@@ -236,67 +361,21 @@ TEST_F(snapshot_codec_test_interface, moved_stack_pointer_keeps_the_outer_words)
 
 TEST_F(snapshot_codec_test_interface, random_walk_round_trips)
 {
-    constexpr std::size_t k_snapshots  = 5'000;
-    constexpr std::size_t k_batch      = 500;
-    constexpr std::size_t k_many_words = 20'000;
-    // What happens to the stack before a snapshot: one of 10 equally likely actions.
-    // Those below k_go_deeper change a few words.
-    constexpr std::uint64_t k_go_deeper       = 4;
-    constexpr std::uint64_t k_go_shallower    = 5;
-    constexpr std::uint64_t k_change_register = 6;
-    constexpr std::uint64_t k_jump            = 7;
-    constexpr std::uint64_t k_change_many     = 8;
-    constexpr std::uint64_t k_few_words       = 40;
-    constexpr std::uint64_t k_jump_odds       = 5;
-    constexpr std::uint64_t k_many_odds       = 50;
-    constexpr std::uint64_t k_regs_below_rsp  = 7;
-    constexpr std::size_t   k_top_margin      = 16;
-
+    constexpr std::size_t       k_snapshots = 5'000;
+    constexpr std::size_t       k_batch     = 500;
     simulated_stack             stack;
     std::vector<owned_snapshot> written;
     written.reserve(k_batch);
     for(std::size_t i = 0; i < k_snapshots && !HasFatalFailure(); ++i)
     {
-        const auto action = stack.random() % 10;
-        if(action < k_go_deeper)
-        {
-            stack.change_words(stack.random() % k_few_words);
-        }
-        if(action == k_go_deeper || action == k_go_shallower)
-        {
-            // Up to 4 KiB deeper or shallower; near the top the copy is short.
-            const auto limit = simulated_stack::k_bytes - k_top_margin;
-            const auto step  = stack.random() % 4096;
-            const auto moved = action == k_go_deeper
-                                   ? stack.offset - std::min(stack.offset, step)
-                                   : std::min(limit, stack.offset + step);
-            stack.move_to(moved & ~(k_word - 1));
-        }
-        if(action == k_change_register)
-        {
-            stack.regs[stack.random() % k_regs_below_rsp] = stack.random();
-        }
-        if(action == k_jump && stack.random() % k_jump_odds == 0)
-        {
-            // An unaligned stack pointer, and a jump to another part of the stack.
-            stack.move_to(stack.random() % (simulated_stack::k_bytes - k_top_margin));
-        }
-        if(action == k_change_many && stack.random() % k_many_odds == 0)
-        {
-            stack.change_words(k_many_words);
-        }
+        random_step(stack);
         written.push_back(stack.make_snapshot(i));
         write(written.back());
         if(written.size() < k_batch)
         {
             continue;
         }
-        const auto rebuilt = read_back();
-        ASSERT_EQ(rebuilt.size(), written.size());
-        for(std::size_t j = 0; j < written.size() && !HasFatalFailure(); ++j)
-        {
-            expect_same(rebuilt[j], written[j]);
-        }
+        expect_read_back(written);
         written.clear();
     }
     for(const auto type : { record_type::snapshot_full, record_type::snapshot_delta,
@@ -324,13 +403,7 @@ TEST_F(snapshot_codec_test_interface, stack_of_any_size_round_trips)
         write(written.back());
     }
 
-    const auto rebuilt = read_back();
-
-    ASSERT_EQ(rebuilt.size(), written.size());
-    for(std::size_t i = 0; i < written.size() && !HasFatalFailure(); ++i)
-    {
-        expect_same(rebuilt[i], written[i]);
-    }
+    expect_read_back(written);
 }
 
 TEST_F(snapshot_codec_test_interface, empty_stack_round_trips)
@@ -352,10 +425,9 @@ TEST_F(snapshot_codec_test_interface, empty_stack_round_trips)
 
 TEST_F(snapshot_codec_test_interface, reader_rejects_malformed_snapshots)
 {
-    simulated_stack   stack;
-    recording_handler handler;
-    const auto        full = m_encoder.encode(m_window, k_tid, stack.make_snapshot(1));
-    const auto        full_body = bytes_t{ full.body.begin(), full.body.end() };
+    simulated_stack stack;
+    const auto      full      = m_encoder.encode(m_window, k_tid, stack.make_snapshot(1));
+    const auto      full_body = bytes_t{ full.body.begin(), full.body.end() };
     stack.change_words(2);
     stack.regs[0] += 1;
     const auto delta       = m_encoder.encode(m_window, k_tid, stack.make_snapshot(2));
@@ -365,50 +437,29 @@ TEST_F(snapshot_codec_test_interface, reader_rejects_malformed_snapshots)
     ASSERT_EQ(delta.type, record_type::snapshot_delta);
     ASSERT_EQ(repeat.type, record_type::snapshot_repeat);
 
-    const auto feed_first = [&handler](record_type                type,
-                                       std::span<const std::byte> body) {
-        reader{}.feed(make_unit(type, body), handler);
-    };
     // Nothing before them to build on.
-    EXPECT_THROW(feed_first(record_type::snapshot_delta, delta_body), std::runtime_error);
-    EXPECT_THROW(feed_first(record_type::snapshot_repeat, repeat_body),
-                 std::runtime_error);
+    EXPECT_TRUE(is_rejected(make_unit(record_type::snapshot_delta, delta_body)));
+    EXPECT_TRUE(is_rejected(make_unit(record_type::snapshot_repeat, repeat_body)));
     // Cut short, too long, a stack longer than the copy can be.
     const auto whole = std::span{ full_body };
-    EXPECT_NO_THROW(feed_first(record_type::snapshot_full, whole));
-    EXPECT_THROW(feed_first(record_type::snapshot_full, whole.first(whole.size() - 1)),
-                 std::runtime_error);
+    EXPECT_FALSE(is_rejected(make_unit(record_type::snapshot_full, whole)));
+    EXPECT_TRUE(is_rejected(
+        make_unit(record_type::snapshot_full, whole.first(whole.size() - 1))));
     auto longer = full_body;
     longer.push_back(std::byte{ 0 });
-    EXPECT_THROW(feed_first(record_type::snapshot_full, longer), std::runtime_error);
+    EXPECT_TRUE(is_rejected(make_unit(record_type::snapshot_full, longer)));
     auto       huge = full_body;
     const auto size = k_snapshot_stack_bytes + 8;
     std::memcpy(huge.data() + k_stack_size_at, &size, sizeof(size));
-    EXPECT_THROW(feed_first(record_type::snapshot_full, huge), std::runtime_error);
+    EXPECT_TRUE(is_rejected(make_unit(record_type::snapshot_full, huge)));
 
     // A run outside the stack, and a delta that leaves new words out.
-    const auto feed_after_full = [&](std::span<const std::byte> body) {
-        reader stream_reader;
-        stream_reader.feed(make_unit(record_type::snapshot_full, whole), handler);
-        auto       unit = make_unit(record_type::snapshot_delta, body);
-        const auto next = std::uint64_t{ 1 };
-        std::memcpy(unit.data(), &next, sizeof(next));
-        stream_reader.feed(unit, handler);
-    };
-    EXPECT_NO_THROW(feed_after_full(delta_body));
+    EXPECT_FALSE(is_rejected_after(whole, delta_body));
     auto       outside = delta_body;
     const auto run_at = std::size_t{ k_regs_at + k_word };  // the prefix and one register
     const auto index  = std::uint16_t{ 0xFFFF };
     std::memcpy(outside.data() + run_at, &index, sizeof(index));
-    EXPECT_THROW(feed_after_full(outside), std::runtime_error);
-    bytes_t    moved(k_regs_at + k_word);
-    const auto deeper = std::uint64_t{ k_stack };
-    const auto length = k_snapshot_stack_bytes;
-    const auto mask   = std::uint32_t{ 1U << k_perf_slot_rsp };
-    std::memcpy(moved.data() + k_tid_at, &k_tid, sizeof(k_tid));
-    std::memcpy(moved.data() + k_stack_size_at, &length, sizeof(length));
-    std::memcpy(moved.data() + k_reg_mask_at, &mask, sizeof(mask));
-    std::memcpy(moved.data() + k_regs_at, &deeper, sizeof(deeper));
-    EXPECT_THROW(feed_after_full(moved), std::runtime_error);
+    EXPECT_TRUE(is_rejected_after(whole, outside));
+    EXPECT_TRUE(is_rejected_after(whole, delta_without_new_words()));
 }
 }  // namespace rocprofsys::services::callstack

@@ -324,25 +324,33 @@ private:
             return std::nullopt;
         }
         (void) elf_version(EV_CURRENT);
-        Elf* const elf = elf_begin(descriptor, ELF_C_READ_MMAP, nullptr);
-        std::optional<std::uint64_t> vaddr;
-        std::size_t                  segments = 0;
-        if(elf != nullptr && elf_getphdrnum(elf, &segments) == 0)
-        {
-            const auto page_size = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE));
-            for(std::size_t i = 0; i < segments && !vaddr.has_value(); ++i)
-            {
-                GElf_Phdr segment{};
-                if(gelf_getphdr(elf, static_cast<int>(i), &segment) != nullptr &&
-                   segment.p_type == PT_LOAD && (segment.p_flags & PF_X) != 0)
-                {
-                    vaddr = segment.p_vaddr & ~(page_size - 1);
-                }
-            }
-        }
+        Elf* const elf   = elf_begin(descriptor, ELF_C_READ_MMAP, nullptr);
+        const auto vaddr = first_exec_segment_vaddr(elf);
         elf_end(elf);
         ::close(descriptor);
         return vaddr;
+    }
+
+    /** Page-aligned address of the first executable segment of @p elf, which may be
+     *  null. */
+    static std::optional<std::uint64_t> first_exec_segment_vaddr(Elf* elf) noexcept
+    {
+        std::size_t segments = 0;
+        if(elf == nullptr || elf_getphdrnum(elf, &segments) != 0)
+        {
+            return std::nullopt;
+        }
+        const auto page_size = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE));
+        for(std::size_t i = 0; i < segments; ++i)
+        {
+            GElf_Phdr segment{};
+            if(gelf_getphdr(elf, static_cast<int>(i), &segment) != nullptr &&
+               segment.p_type == PT_LOAD && (segment.p_flags & PF_X) != 0)
+            {
+                return segment.p_vaddr & ~(page_size - 1);
+            }
+        }
+        return std::nullopt;
     }
 
     /** The modules loaded at m_time_ns, each at its load bias. */
