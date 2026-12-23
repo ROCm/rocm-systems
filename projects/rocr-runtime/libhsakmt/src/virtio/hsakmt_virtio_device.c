@@ -59,7 +59,8 @@ int vhsakmt_execbuf_rsp(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req,
   return status;
 }
 
-void* vhsakmt_alloc_rsp(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req, uint32_t sz) {
+void* vhsakmt_alloc_rsp(struct virtio_gpu_rsp_slot* slot, vhsakmt_device_handle dev,
+                       struct vhsakmt_ccmd_req* req, uint32_t sz) {
   _Static_assert(offsetof(struct vhsakmt_ccmd_query_info_rsp, ret) == sizeof(struct vhsakmt_ccmd_rsp), "query status layout");
   _Static_assert(offsetof(struct vhsakmt_ccmd_event_rsp, ret) == sizeof(struct vhsakmt_ccmd_rsp), "event status layout");
   _Static_assert(offsetof(struct vhsakmt_ccmd_memory_rsp, ret) == sizeof(struct vhsakmt_ccmd_rsp), "memory status layout");
@@ -76,7 +77,7 @@ void* vhsakmt_alloc_rsp(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req,
   uint32_t size = VHSA_ALIGN_UP(sz, 8);
   if (!dev->vgdev->rsp_mem || size > dev->vgdev->rsp_mem_len) return NULL;
 
-  struct vhsakmt_ccmd_rsp* rsp = virtio_gpu_alloc_rsp(dev->vgdev, req, size);
+  struct vhsakmt_ccmd_rsp* rsp = virtio_gpu_alloc_rsp(dev->vgdev, req, size, slot);
   if (!rsp) return NULL;
   memset(rsp, 0, size);
   rsp->len = size;

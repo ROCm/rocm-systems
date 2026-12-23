@@ -33,6 +33,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetTrapHandler(HSAuint32 NodeId, void* TrapHandle
   CHECK_VIRTIO_KFD_OPEN();
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_event_rsp* rsp;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
@@ -47,7 +48,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetTrapHandler(HSAuint32 NodeId, void* TrapHandle
           },
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
   return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -117,6 +118,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateQueueV2(HSAuint32 NodeId, HSA_QUEUE_TYPE Ty
   vhsakmt_bo_handle rw_bo_handle = NULL, doorbell_bo, queue_bo, queue_mem_bo;
   int r = vhsakmt_require_wire_pointers(dev);
   if (r) return r;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_queue_rsp* rsp;
   struct vhsakmt_ccmd_queue_req req = {
       .hdr = VHSAKMT_CCMD(QUEUE, sizeof(struct vhsakmt_ccmd_queue_req)),
@@ -164,7 +166,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateQueueV2(HSAuint32 NodeId, HSA_QUEUE_TYPE Ty
   queue_mem_bo->bo_type |= VHSA_BO_QUEUE_AQL_RW_PTR;
   req.queue_mem_res_id = queue_mem_bo->real.res_id;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_queue_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_queue_rsp));
   if (!rsp) return -ENOMEM;
 
   r = vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -273,7 +275,8 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtDestroyQueue(HSA_QUEUEID QueueId) {
       .type = VHSAKMT_CCMD_QUEUE_DESTROY,
       .res_id = bo->real.res_id,
   };
-  struct vhsakmt_ccmd_queue_rsp* rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(*rsp));
+  VHSAKMT_RSP_SLOT(slot);
+  struct vhsakmt_ccmd_queue_rsp* rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(*rsp));
   if (!rsp) return HSAKMT_STATUS_NO_MEMORY;
 
   r = vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -297,6 +300,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtUpdateQueue(HSA_QUEUEID QueueId, HSAuint32 QueueP
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo = (vhsakmt_bo_handle)QueueId;
   vhsakmt_bo_handle queue_mem_bo;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_queue_rsp* rsp;
   struct vhsakmt_ccmd_queue_req req = {
       .hdr = VHSAKMT_CCMD(QUEUE, sizeof(struct vhsakmt_ccmd_queue_req)),
@@ -316,7 +320,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtUpdateQueue(HSA_QUEUEID QueueId, HSAuint32 QueueP
 
   req.queue_mem_res_id = queue_mem_bo->real.res_id;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_queue_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_queue_rsp));
   if (!rsp) return -ENOMEM;
 
   return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -340,6 +344,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetQueueCUMask(HSA_QUEUEID QueueId, HSAuint32 CUM
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo = (vhsakmt_bo_handle)QueueId;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_queue_rsp* rsp;
   _Alignas(struct vhsakmt_ccmd_queue_req)
   uint8_t reqbuf[VHSA_ALIGN_UP(sizeof(struct vhsakmt_ccmd_queue_req) +
@@ -354,7 +359,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetQueueCUMask(HSA_QUEUEID QueueId, HSAuint32 CUM
   };
 
   memcpy(req->payload, QueueCUMask, CUMaskCount / 8);
-  rsp = vhsakmt_alloc_rsp(dev, &req->hdr, sizeof(struct vhsakmt_ccmd_queue_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req->hdr, sizeof(struct vhsakmt_ccmd_queue_rsp));
   if (!rsp) return -ENOMEM;
 
   return vhsakmt_execbuf_rsp(dev, &req->hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
@@ -367,6 +372,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtAllocQueueGWS(HSA_QUEUEID QueueId, HSAuint32 nGWS
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo = (vhsakmt_bo_handle)QueueId;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_queue_rsp* rsp;
   struct vhsakmt_ccmd_queue_req req = {
       .hdr = VHSAKMT_CCMD(QUEUE, sizeof(struct vhsakmt_ccmd_queue_req)),
@@ -376,7 +382,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtAllocQueueGWS(HSA_QUEUEID QueueId, HSAuint32 nGWS
   };
 
   size_t rsp_len = sizeof(*rsp) + sizeof(*firstGWS);
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, rsp_len);
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, rsp_len);
   if (!rsp) return -ENOMEM;
 
   int ret = vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, rsp_len, __FUNCTION__);

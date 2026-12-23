@@ -101,6 +101,11 @@ static int virtio_gpu_shmem_init(struct virtio_gpu_device* vgdev, size_t size) {
   vgdev->shmem_handle = args.bo_handle;
 
   uint32_t offset = vgdev->shmem->base.rsp_mem_offset;
+  if (offset < sizeof(*vgdev->shmem) || offset >= size || offset % 8) {
+    virtio_gpu_unmap(vgdev->shmem, size);
+    virtio_gpu_bo_close(vgdev, args.bo_handle);
+    return -EPROTO;
+  }
   vgdev->rsp_mem_len = size - offset;
   vgdev->rsp_mem = &((uint8_t*)vgdev->shmem)[offset];
 
@@ -138,6 +143,7 @@ struct virtio_gpu_device* virtio_gpu_init(int fd, uint32_t context_id) {
 
   r = virtio_gpu_shmem_init(vgdev, SHMEM_SZ);
   if (r) {
+    free(vgdev->reqbuf);
     free(vgdev);
     return NULL;
   }
@@ -162,19 +168,24 @@ void virtio_gpu_close(struct virtio_gpu_device* vgdev) {
 }
 
 void* virtio_gpu_alloc_rsp(struct virtio_gpu_device* vgdev, struct virtio_gpu_ccmd_req* req,
-                           uint32_t size) {
-  uint32_t off;
-
+                           uint32_t size, struct virtio_gpu_rsp_slot* slot) {
+  uint32_t off = 0;
+  if (size < sizeof(struct virtio_gpu_ccmd_rsp) || size > UINT32_MAX - 7) return NULL;
   if (__atomic_load_n(&vgdev->transport_error, __ATOMIC_ACQUIRE)) return NULL;
-  pthread_mutex_lock(&vgdev->rsp_lock);
-
   size = VHSA_ALIGN_UP(size, 8);
-
-  if ((vgdev->next_rsp_off + size) >= vgdev->rsp_mem_len) vgdev->next_rsp_off = 0;
-
-  off = vgdev->next_rsp_off;
-  vgdev->next_rsp_off += size;
-
+  pthread_mutex_lock(&vgdev->rsp_lock);
+  struct virtio_gpu_rsp_slot** link = &vgdev->active_rsps;
+  while (*link && size > (*link)->offset - off) {
+    off = (*link)->offset + (*link)->size;
+    link = &(*link)->next;
+  }
+  /* A caller can issue nested RPCs while still reading an outer response. */
+  if (size > vgdev->rsp_mem_len - off) {
+    pthread_mutex_unlock(&vgdev->rsp_lock);
+    return NULL;
+  }
+  *slot = (struct virtio_gpu_rsp_slot){.gpu = vgdev, .next = *link, .offset = off, .size = size};
+  *link = slot;
   pthread_mutex_unlock(&vgdev->rsp_lock);
 
   req->rsp_off = off;
@@ -182,6 +193,17 @@ void* virtio_gpu_alloc_rsp(struct virtio_gpu_device* vgdev, struct virtio_gpu_cc
   rsp->len = size;
 
   return rsp;
+}
+
+void virtio_gpu_release_rsp(struct virtio_gpu_rsp_slot* slot) {
+  struct virtio_gpu_device* gpu = slot->gpu;
+  if (!gpu) return;
+
+  pthread_mutex_lock(&gpu->rsp_lock);
+  struct virtio_gpu_rsp_slot** link = &gpu->active_rsps;
+  while (*link != slot) link = &(*link)->next;
+  *link = slot->next;
+  pthread_mutex_unlock(&gpu->rsp_lock);
 }
 
 static int virtio_gpu_execbuffer_locked(struct virtio_gpu_device* vgdev, void* cmd,

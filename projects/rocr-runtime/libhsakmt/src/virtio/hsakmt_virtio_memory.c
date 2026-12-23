@@ -303,6 +303,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtAllocMemoryAlign(HSAuint32 PreferredNode, HSAuint
                                                 HSAuint64 Alignment, HsaMemFlags MemFlags,
                                                 void** MemoryAddress) {
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   vhsakmt_bo_handle bo;
   int r;
@@ -319,7 +320,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtAllocMemoryAlign(HSAuint32 PreferredNode, HSAuint
           },
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -424,6 +425,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtMapMemoryToGPUNodes(void* MemoryAddress, HSAuint6
   size_t req_len =
       VHSA_ALIGN_UP(sizeof(struct vhsakmt_ccmd_memory_req) + NumberOfNodes * sizeof(*NodeArray), 8);
   struct vhsakmt_ccmd_memory_req* req;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   vhsakmt_bo_handle bo;
   uint64_t addr_offset = 0;
@@ -458,7 +460,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtMapMemoryToGPUNodes(void* MemoryAddress, HSAuint6
 
   memcpy(req->payload, NodeArray, NumberOfNodes * sizeof(*NodeArray));
 
-  rsp = vhsakmt_alloc_rsp(dev, &req->hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req->hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) {
     free(req);
     return -ENOMEM;
@@ -490,6 +492,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtUnmapMemoryToGPU(void* MemoryAddress) {
   vhsakmt_bo_handle bo = vhsakmt_find_bo_by_addr(dev, MemoryAddress);
   if (!bo) return HSAKMT_STATUS_SUCCESS;
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -497,7 +500,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtUnmapMemoryToGPU(void* MemoryAddress) {
       .MemoryAddress = (uint64_t)bo->host_addr,
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -511,6 +514,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtAvailableMemory(HSAuint32 Node, HSAuint64* Availa
   CHECK_VIRTIO_KFD_OPEN();
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -518,7 +522,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtAvailableMemory(HSAuint32 Node, HSAuint64* Availa
       .Node = Node,
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -544,8 +548,9 @@ static int vhsakmt_create_scratch_map_memory(vhsakmt_device_handle dev, void* Me
           },
   };
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp =
-      vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+      vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -576,6 +581,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtMapMemoryToGPU(void* MemoryAddress, HSAuint64 Mem
   CHECK_VIRTIO_KFD_OPEN();
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   vhsakmt_bo_handle bo = vhsakmt_find_bo_by_addr(dev, MemoryAddress);
   if (!bo && vhsakmt_is_scratch_mem(dev, MemoryAddress))
@@ -603,7 +609,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtMapMemoryToGPU(void* MemoryAddress, HSAuint64 Mem
 
   if (!bo) return HSAKMT_STATUS_INVALID_HANDLE;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -623,8 +629,9 @@ static int vhsakmt_map_userptr(vhsakmt_device_handle dev, void* addr, size_t siz
       .type = VHSAKMT_CCMD_MEMORY_MAP_USERPTR,
       .res_id = res_id,
   };
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp =
-      vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+      vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   rsp->map_userptr_rsp.userptr_handle = 0;
@@ -700,6 +707,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterMemoryWithFlags(void* MemoryAddress,
   CHECK_VIRTIO_KFD_OPEN();
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   vhsakmt_bo_handle userptr;
   struct vhsakmt_ccmd_memory_req req = {
@@ -740,7 +748,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterMemoryWithFlags(void* MemoryAddress,
   req.reg_mem_with_flag.MemoryAddress = (uint64_t)userptr->host_addr;
   req.res_id = userptr->real.res_id;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -768,6 +776,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterMemoryToNodes(void* MemoryAddress,
 }
 
 static int vhsakmt_remove_clgl_bo(vhsakmt_device_handle dev, vhsakmt_bo_handle bo) {
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -776,7 +785,7 @@ static int vhsakmt_remove_clgl_bo(vhsakmt_device_handle dev, vhsakmt_bo_handle b
       .MemoryAddress = (uint64_t)bo->cpu_addr,
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -883,6 +892,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtQueryPointerInfo(const void* Pointer, HsaPointerI
   vhsakmt_device_handle dev = vhsakmt_dev();
   void* gpu_va = vhsakmt_gpu_va(dev, VHSA_UINT64_TO_VPTR(Pointer));
   if (!gpu_va) return -HSAKMT_STATUS_ERROR;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
@@ -890,7 +900,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtQueryPointerInfo(const void* Pointer, HsaPointerI
       .pointer = VHSA_VPTR_TO_UINT64(gpu_va),
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr,
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr,
                           sizeof(struct vhsakmt_ccmd_query_info_rsp) +
                               QUERY_PTR_INFO_MAX_MAPPED_NODES * sizeof(uint32_t));
   if (!rsp) return -ENOMEM;
@@ -924,6 +934,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtGetTileConfig(HSAuint32 NodeId, HsaGpuTileConfig*
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   uint8_t* config_cpy_addr = NULL;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   unsigned req_len = sizeof(struct vhsakmt_ccmd_query_info_req);
   unsigned rsp_len = sizeof(struct vhsakmt_ccmd_query_info_rsp) +
@@ -936,7 +947,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtGetTileConfig(HSAuint32 NodeId, HsaGpuTileConfig*
       .tile_config_args.config = *config,
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, rsp_len);
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, rsp_len);
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -1005,6 +1016,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterGraphicsHandleToNodesExt(
   uint64_t meta_data_size = VHSA_GL_METADATA_MAX_SIZE;
   unsigned req_len = sizeof(struct vhsakmt_ccmd_gl_inter_req) + NumberOfNodes * sizeof(NodeArray);
   struct vhsakmt_ccmd_gl_inter_req* req;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_gl_inter_rsp* rsp;
   int r;
 
@@ -1031,7 +1043,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterGraphicsHandleToNodesExt(
   memcpy(req->payload, NodeArray, NumberOfNodes * sizeof(NodeArray));
 
   rsp =
-      vhsakmt_alloc_rsp(dev, &req->hdr, sizeof(struct vhsakmt_ccmd_gl_inter_rsp) + meta_data_size);
+      vhsakmt_alloc_rsp(&slot, dev, &req->hdr, sizeof(struct vhsakmt_ccmd_gl_inter_rsp) + meta_data_size);
   if (!rsp) {
     r = -ENOMEM;
     goto free_out;
@@ -1117,6 +1129,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtExportDMABufHandle(void* MemoryAddress, HSAuint64
     return -HSAKMT_STATUS_ERROR;
   }
 
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -1129,7 +1142,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtExportDMABufHandle(void* MemoryAddress, HSAuint64
       .res_id = bo->real.res_id,
   };
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -1149,6 +1162,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtShareMemory(void* MemoryAddress, HSAuint64 SizeIn
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -1165,7 +1179,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtShareMemory(void* MemoryAddress, HSAuint64 SizeIn
 
   req.res_id = bo->real.res_id;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -1185,6 +1199,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterSharedHandleToNodes(
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(
@@ -1196,7 +1211,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtRegisterSharedHandleToNodes(
       }};
   int r;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   memcpy(req.payload, NodeArray, NumberOfNodes * sizeof(NodeArray));
@@ -1239,6 +1254,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetMemoryPolicy(HSAuint32 Node, HSAuint32 Default
                                                HSAuint64 MemorySizeInBytes) {
   CHECK_VIRTIO_KFD_OPEN();
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   struct vhsakmt_ccmd_memory_req req = {
       .hdr = VHSAKMT_CCMD(MEMORY, sizeof(struct vhsakmt_ccmd_memory_req)),
@@ -1251,7 +1267,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSetMemoryPolicy(HSAuint32 Node, HSAuint32 Default
           .MemorySizeInBytes = MemorySizeInBytes,
       }};
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -1278,6 +1294,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMGetAttr(void* start_addr, HSAuint64 size, unsi
   if (nattr > VHSAKMT_MEMORY_MAX_NATTR) return -EINVAL;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   vhsakmt_bo_handle bo;
   size_t req_len = sizeof(struct vhsakmt_ccmd_memory_req) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
@@ -1297,7 +1314,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMGetAttr(void* start_addr, HSAuint64 size, unsi
   if (!bo) return HSAKMT_STATUS_INVALID_HANDLE;
   req.res_id = bo->real.res_id;
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, rsp_len);
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, rsp_len);
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
@@ -1314,6 +1331,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMSetAttr(void* start_addr, HSAuint64 size, unsi
   if (nattr > VHSAKMT_MEMORY_MAX_NATTR) return -EINVAL;
   vhsakmt_device_handle dev = vhsakmt_dev();
   vhsakmt_bo_handle bo;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_memory_rsp* rsp;
   size_t req_len = sizeof(struct vhsakmt_ccmd_memory_req) + nattr * sizeof(HSA_SVM_ATTRIBUTE);
   struct vhsakmt_ccmd_memory_req req = {
@@ -1333,7 +1351,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtSVMSetAttr(void* start_addr, HSAuint64 size, unsi
 
   memcpy(req.payload, attrs, nattr * sizeof(HSA_SVM_ATTRIBUTE));
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_memory_rsp));
   if (!rsp) return -ENOMEM;
 
   vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);

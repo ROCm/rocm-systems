@@ -83,6 +83,15 @@ struct virtio_gpu_shmem {
 #define vhsakmt_ccmd_req virtio_gpu_ccmd_req
 #define vhsakmt_ccmd_rsp virtio_gpu_ccmd_rsp
 
+/* Guest-only reservations sorted by offset. Never trust a shared reply length
+ * to determine when or where another caller may allocate. */
+struct virtio_gpu_rsp_slot {
+  struct virtio_gpu_device* gpu;
+  struct virtio_gpu_rsp_slot* next;
+  uint32_t offset;
+  uint32_t size;
+};
+
 struct virtio_gpu_device {
   int fd;
   bool blob_readonly;
@@ -94,7 +103,7 @@ struct virtio_gpu_device {
 
   uint8_t* rsp_mem;
   uint32_t rsp_mem_len;
-  uint32_t next_rsp_off;
+  struct virtio_gpu_rsp_slot* active_rsps;
   pthread_mutex_t rsp_lock;
   pthread_mutex_t eb_lock;
 
@@ -109,7 +118,8 @@ void virtio_gpu_close(struct virtio_gpu_device* vgdev);
 int virtio_gpu_exec_cmd(struct virtio_gpu_device* vgdev, struct virtio_gpu_ccmd_req* req,
                         bool sync);
 void* virtio_gpu_alloc_rsp(struct virtio_gpu_device* vgdev, struct virtio_gpu_ccmd_req* req,
-                           uint32_t size);
+                           uint32_t size, struct virtio_gpu_rsp_slot* slot);
+void virtio_gpu_release_rsp(struct virtio_gpu_rsp_slot* slot);
 int virtio_gpu_map_handle(struct virtio_gpu_device* vgdev, uint32_t handle, uint64_t size,
                           void** addr, void* fixed_map);
 void virtio_gpu_unmap(void* addr, uint64_t size);
