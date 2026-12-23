@@ -589,7 +589,7 @@ static ncclResult_t connectTrees(struct ncclComm* comm, int* treeToParent, int* 
                                  int* treePatterns, int maxChannels) {
   // Postset doubles only when both trees fit. Otherwise split the existing channels
   // between the trees so every final channel has an inter-node link.
-  const int nChannels = comm->nChannels > maxChannels / 2 ? comm->nChannels / 2 : comm->nChannels;
+  const int nChannels = comm->nChannels;
   const int nNodes = comm->nNodes, node = comm->node;
   // Compute tree depth. Not an exact value but a good approximation in most
   // cases
@@ -607,7 +607,7 @@ static ncclResult_t connectTrees(struct ncclComm* comm, int* treeToParent, int* 
   } else {
     NCCLCHECK(ncclGetDtree(nNodes, node, &t0u, &t0d0, &t0d1, &t0ChildType, &t1u, &t1d0, &t1d1, &t1ChildType));
   }
-  if (nChannels == comm->nChannels) {
+  if (nChannels <= maxChannels / 2) {
     for (int c = 0; c < nChannels; c++) {
       struct ncclChannel* channel0 = comm->channels + c;
       struct ncclChannel* channel1 = channel0 + nChannels;
@@ -637,7 +637,9 @@ static ncclResult_t connectTrees(struct ncclComm* comm, int* treeToParent, int* 
       channel0->tree.depth = channel1->tree.depth = depth;
     }
   } else {
-    for (int c = 0; c < nChannels; c++) {
+    // Give the first tree the extra channel for odd counts, including a single channel.
+    const int split = (nChannels + 1) / 2;
+    for (int c = 0; c < split; c++) {
       struct ncclChannel* channel0 = comm->channels + c;
       ttp = treeToParent + c * comm->nNodes;
       ttc0 = treeToChild0 + c * comm->nNodes;
@@ -658,7 +660,7 @@ static ncclResult_t connectTrees(struct ncclComm* comm, int* treeToParent, int* 
       }
       channel0->tree.depth = depth;
     }
-    for (int c = nChannels; c < nChannels * 2; c++) {
+    for (int c = split; c < nChannels; c++) {
       struct ncclChannel* channel1 = comm->channels + c;
       ttp = treeToParent + c * comm->nNodes;
       ttc0 = treeToChild0 + c * comm->nNodes;
@@ -674,7 +676,7 @@ static ncclResult_t connectTrees(struct ncclComm* comm, int* treeToParent, int* 
         NCCLCHECK(setTreeDown(&channel1->tree, ttp, t1d1, ncclFlowTreeIndexChild1));
       }
       if (comm->rank == ttp[node] || comm->rank == ttc0[node] || comm->rank == ttc1[node]) {
-        INFO(NCCL_GRAPH, "Tree %d : %d -> %d -> %d/%d/%d", c + nChannels, channel1->tree.up, comm->rank,
+        INFO(NCCL_GRAPH, "Tree %d : %d -> %d -> %d/%d/%d", c, channel1->tree.up, comm->rank,
              channel1->tree.down[0], channel1->tree.down[1], channel1->tree.down[2]);
       }
       channel1->tree.depth = depth;

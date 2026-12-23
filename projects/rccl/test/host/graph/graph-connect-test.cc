@@ -1434,6 +1434,17 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_CrossCliqueOptInAgreesAcrossFabricD
   }
 }
 
+TEST_F(GraphConnectPostsetMicrotest, Postset_OddChannelSplitKeepsEveryTreeConnected) {
+  std::vector<int> unreached;
+  g_params["MIN_NCHANNELS"] = 1;
+  for (int searched : {1, 3, 5}) {
+    // A single channel must carry the first tree. Larger odd counts must keep the last channel linked.
+    g_params["MAX_NCHANNELS"] = searched == 1 ? 1 : searched + 1;
+    EXPECT_EQ(searched, CheckTreeReach("gfx950", false, searched, unreached));
+    EXPECT_TRUE(unreached.empty()) << "searched=" << searched << " unlinked=" << ::testing::PrintToString(unreached);
+  }
+}
+
 TEST_F(GraphConnectPostsetMicrotest, Postset_RaisedChannelLimitKeepsEveryTreeConnected) {
   g_params["MAX_NCHANNELS"] = 100;
   std::vector<int> unreached;
