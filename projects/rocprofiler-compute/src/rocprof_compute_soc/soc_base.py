@@ -16,7 +16,6 @@ from typing import (
     Tuple,
 )
 
-import config
 from rocprof_compute_soc.metric_library import loader
 from rocprof_compute_soc.metric_library.loader import Collectables
 from rocprof_compute_soc.metric_views.loader import (
@@ -44,6 +43,7 @@ from utils.mi_gpu_spec import mi_gpu_specs
 from utils.specs import MachineSpecs
 from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
+    SdkCounterConfig,
     add_counter_extra_config_input_yaml,
     create_temp_rocprofiler_metrics_path,
     is_only_pc_sampling,
@@ -354,16 +354,10 @@ class OmniSoC_Base:
         # Point to counter definition
         old_rocprofiler_metrics_path = os.environ.get("ROCPROFILER_METRICS_PATH")
         if not mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
-            with open(
-                config.rocprof_compute_home
-                / "rocprof_compute_soc"
-                / "profile_configs"
-                / "sdk_config.yaml",
-                encoding="utf-8",
-            ) as filename:
-                sdk_config = yaml.safe_load(filename)
             os.environ["ROCPROFILER_METRICS_PATH"] = (
-                create_temp_rocprofiler_metrics_path(sdk_config, self.__arch)
+                create_temp_rocprofiler_metrics_path(
+                    SdkCounterConfig.load(), self.__arch
+                )
             )
 
         try:

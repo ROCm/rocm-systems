@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union, cast
 
-import config
 import utils.utils_profile_csv as csv_ops
 from ml_api_tracing.profiling.storage import save_ml_api_trace_inputs
 from utils import csv_compression, rocpd_data
@@ -35,6 +34,7 @@ from utils.utils_common import (
     NATIVE_KERNEL_SYMBOLS_PREFIX,
     NATIVE_MARKERS_PREFIX,
     NATIVE_PC_SAMPLES_PREFIX,
+    SdkCounterConfig,
     capture_subprocess_output,
     create_temp_rocprofiler_metrics_path,
     get_rocprof_cmd,
@@ -530,14 +530,8 @@ def _write_counter_definitions(
     """Write the counter definitions for rocprofiler-sdk to a new temporary directory
     and return it. They come from sdk_config.yaml and the counter_def file next to
     each pmc file. An attach target reads them from its own /tmp."""
-    with open(
-        config.rocprof_compute_home
-        / "rocprof_compute_soc"
-        / "profile_configs"
-        / "sdk_config.yaml",
-        encoding="utf-8",
-    ) as filename:
-        sdk_config = yaml.safe_load(filename)
+    sdk_config = SdkCounterConfig.load()
+    counters = list(sdk_config["rocprofiler-sdk"]["counters"])
     for fname in pmc_files:
         fname_path = Path(fname)
         counter_def_fname = fname_path.parent / (
@@ -545,9 +539,11 @@ def _write_counter_definitions(
         )
         if counter_def_fname.exists():
             with open(Path(counter_def_fname), encoding="utf-8") as file:
-                sdk_config["rocprofiler-sdk"]["counters"].extend(
-                    yaml.safe_load(file)["rocprofiler-sdk"]["counters"]
-                )
+                counters.extend(yaml.safe_load(file)["rocprofiler-sdk"]["counters"])
+    sdk_config = {
+        **sdk_config,
+        "rocprofiler-sdk": {**sdk_config["rocprofiler-sdk"], "counters": counters},
+    }
     attach_pid = (
         profiler_options.get("ROCPROF_ATTACH_PID")
         if isinstance(profiler_options, dict)

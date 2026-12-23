@@ -1146,6 +1146,33 @@ def test_keep_native_artifacts_keeps_the_pc_samples_file(tmp_path):
     assert not (tmp_path / "1234_pc_samples.csv.gz").exists()
 
 
+def test_write_counter_definitions_keeps_each_pass_separate(tmp_path, monkeypatch):
+    """Each pass gets the shared definitions and only its own counter_def file."""
+    written = []
+
+    def fake_metrics_path(sdk_config, arch, parent_dir):
+        written.append(sdk_config["rocprofiler-sdk"]["counters"])
+        return str(tmp_path)
+
+    monkeypatch.setattr(
+        utils_profile.SdkCounterConfig,
+        "_data",
+        {"rocprofiler-sdk": {"counters": ["SHARED"]}},
+    )
+    monkeypatch.setattr(
+        utils_profile, "create_temp_rocprofiler_metrics_path", fake_metrics_path
+    )
+    for name in ("0", "1"):
+        (tmp_path / f"counter_def_{name}.yaml").write_text(
+            f"rocprofiler-sdk:\n  counters:\n    - PASS_{name}\n", encoding="utf-8"
+        )
+        utils_profile._write_counter_definitions(
+            [str(tmp_path / f"pmc_perf_{name}.yaml")], {}, FAKE_ARCH
+        )
+
+    assert written == [["SHARED", "PASS_0"], ["SHARED", "PASS_1"]]
+
+
 def test_run_prof_live_attach_writes_counter_definitions_to_target_tmp(
     tmp_path, monkeypatch
 ):
