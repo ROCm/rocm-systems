@@ -3,7 +3,7 @@
 #
 # See LICENSE.txt for more license information
 
-"""CPU-only tests for the FlyDSL side of the ABI (code object version) check.
+"""CPU-only tests for the ABI (code object version) and target-chip checks.
 
 FlyDSL 0.5.5 moved ``abi=`` out of the ``rocdl-attach-target{...}`` pipeline
 fragment and into the ``#rocdl.target<..., abi = "600">`` attribute returned
@@ -164,3 +164,95 @@ def test_resolve_checks_abi_before_slimming(monkeypatch, tmp_path):
     _install_fake_flydsl(monkeypatch, Backend055())
     assert B.resolve(["ncclCoopSize"]) == tmp_path / "slim.bc"
     assert slimmed == [["ncclCoopSize"]]
+
+
+# --------------------------------------------------------------------------
+# Target chip: the bitcode is built for one BITCODE_LIB_ARCH, and a bitcode
+# for another chip links cleanly into the kernel.
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("backend, want", [(Backend050(), "gfx950"), (Backend055(), "gfx950")])
+def test_chip_found_in_either_location(backend, want):
+    assert B._chip_from_backend(backend)[0] == want
+
+
+class BackendStrict050(Backend050):
+    def pipeline_fragments(self, *, compile_hints):
+        return ['rocdl-attach-target{O=2 abi=600 chip=gfx1250-strict triple=amdgcn-amd-amdhsa}']
+
+
+class BackendStrict055(Backend055):
+    def gpu_module_targets(self, *, compile_hints, link_libs=()):
+        return ['#rocdl.target<O = 2, chip = "gfx1250-strict", features = "+wavefrontsize32">']
+
+
+@pytest.mark.parametrize("backend", [BackendStrict050(), BackendStrict055()])
+def test_chip_keeps_its_suffix(backend):
+    assert B._chip_from_backend(backend)[0] == "gfx1250-strict"
+
+
+def test_flydsl_target_chip_is_none_without_flydsl(monkeypatch):
+    # The submodules too: an import finds a cached dotted name before it
+    # looks at the parent, and an earlier test may have imported FlyDSL.
+    for name in ("flydsl", "flydsl.compiler", "flydsl.compiler.backends"):
+        monkeypatch.setitem(sys.modules, name, None)
+    assert B.flydsl_target_chip() is None
+
+
+def test_flydsl_target_chip_reads_the_backend(monkeypatch):
+    _install_fake_flydsl(monkeypatch, BackendStrict055())
+    assert B.flydsl_target_chip() == "gfx1250-strict"
+
+
+def test_target_cpu_is_read_from_the_ir(monkeypatch):
+    ir = 'attributes #0 = { "amdgpu-flat-work-group-size"="1,1024" "target-cpu"="gfx942" }\n'
+    monkeypatch.setattr(B, "_disassemble", lambda bc: ir)
+    assert B.bitcode_target_chip("x.bc") == "gfx942"
+
+
+@pytest.mark.parametrize("cpu", ["gfx1250-strict", "gfx9-4-generic"])
+def test_target_cpu_keeps_its_suffix(monkeypatch, cpu):
+    ir = f'attributes #0 = {{ "target-cpu"="{cpu}" "target-features"="+wavefrontsize32" }}\n'
+    monkeypatch.setattr(B, "_disassemble", lambda bc: ir)
+    assert B.bitcode_target_chip("x.bc") == cpu
+
+
+def test_target_mismatch_raises(monkeypatch):
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
+    with pytest.raises(B.RcclBitcodeError,
+                       match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCH=gfx942"):
+        B.check_target("x.bc", "gfx942")
+    assert B.check_target("x.bc", "gfx942", strict=False) == ("gfx950", "gfx942")
+
+
+def test_base_chip_bitcode_is_refused_for_a_suffixed_chip(monkeypatch):
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx1250")
+    with pytest.raises(B.RcclBitcodeError, match="built for gfx1250"):
+        B.check_target("x.bc", "gfx1250-strict")
+
+
+@pytest.mark.parametrize("bc_chip, chip", [("gfx942", "gfx942"), (None, "gfx942"), ("gfx950", None)])
+def test_target_match_or_unknown_passes(monkeypatch, bc_chip, chip):
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: bc_chip)
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
+    assert B.check_target("x.bc", chip) == (bc_chip, chip)
+
+
+def test_resolve_checks_the_target_before_slimming(monkeypatch, tmp_path):
+    # A gfx950 bitcode on a gfx942 node: the cov matches, the chip does not.
+    slimmed = []
+    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "check_abi", lambda bc: (600, 600))
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
+    monkeypatch.setattr(
+        B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
+    with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
+        B.resolve(["ncclCoopSize"], chip="gfx942")
+    # Without an explicit chip, FlyDSL's (gfx950 here) is the one compared.
+    _install_fake_flydsl(monkeypatch, Backend050())
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx942")
+    with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
+        B.resolve(["ncclCoopSize"])
+    assert not slimmed
+    assert B.resolve(["ncclCoopSize"], chip="gfx942") == tmp_path / "slim.bc"
+    assert B.resolve(["ncclCoopSize"], check=False) == tmp_path / "slim.bc"
