@@ -178,10 +178,7 @@ struct ncclGinApi_Put {
                                       cuda::thread_scope given, uint32_t optFlags = ncclGinOptFlagsDefault);
 };
 
-// [RCCL] The whole put, made by every coop thread, for a backend that can spread it over the coop.
-// Every thread gets the same result: true when the backend made the put, signal and counter included;
-// false when it made nothing, and coop rank 0 then calls ncclGinApi_Put as usual. Backends that do
-// not specialize it make nothing.
+// [RCCL] The put from every coop thread: true on every thread if the backend made it, else rank 0 calls Put.
 template <ncclNetDeviceType backend>
 struct ncclGinApi_PutCoop {
   template <typename Coop>

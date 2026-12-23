@@ -19,6 +19,7 @@
 #endif
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace RcclUnitTesting
@@ -392,66 +393,170 @@ __global__ void kernelPutCoop(PutHarness* h, int nbytes, bool withCounter, int* 
   }
 }
 
+namespace {
+
+// Rank 0's put to peer 1, whose dst window, signal cell and (with a queue) SDMA queue are local.
+struct CoopPutRig {
+  static constexpr int kMax = 1000, kTail = 32;
+  static constexpr int kQueueTag = 42;
+  std::vector<uint8_t> srcPat;
+  DeviceBuffer<uint8_t> src{kMax};
+  DeviceBuffer<uint8_t> dst{kMax + kTail};
+  DeviceBuffer<int> done{1};
+  DeviceBuffer<uint64_t> signals{1};
+  DeviceBuffer<uint64_t> counters{1};
+  DeviceBuffer<uintptr_t> remoteVas{2};
+  DeviceBuffer<uintptr_t> sigAddrs{2};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> queue{1};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> queueRow{2};
+  DeviceBuffer<PutHarness> h{1};
+
+  CoopPutRig(uint32_t threshold, bool withQueue) : srcPat(kMax) {
+    for (int i = 0; i < kMax; ++i) srcPat[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 7 + 3);
+    src.copyFrom(srcPat);
+    signals.zero();
+    counters.zero();
+    sdma_anvil::SdmaQueueDeviceHandle stub{};
+    stub.tag = kQueueTag;
+    queue.upload(stub);
+    queueRow.copyFrom(std::vector<sdma_anvil::SdmaQueueDeviceHandle*>{queue.ptr, queue.ptr});
+    remoteVas.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(dst.ptr)});
+    sigAddrs.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(signals.ptr)});
+    PutHarness host{};
+    host.ctx.layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
+    host.ctx.sdmaThreshold = threshold;
+    host.ctx.numChannels = 1;
+    host.ctx.nRanks = 2;
+    host.ctx.rank = 0;
+    host.ctx.queueHandles = withQueue ? reinterpret_cast<void**>(queueRow.ptr) : nullptr;
+    host.ctx.counters = counters.ptr;
+    host.ctx.signal_remote_addrs = sigAddrs.ptr;
+    host.dstMh.remote_vas = remoteVas.ptr;
+    host.dstMh.baseAddr = reinterpret_cast<uintptr_t>(dst.ptr);
+    host.srcMh.baseAddr = reinterpret_cast<uintptr_t>(src.ptr);
+    h.upload(host);
+  }
+
+  // A put of n bytes from a 64-thread CTA (or one thread); returns whether PutCoop made it.
+  int put(bool cta, int n, bool withCounter) {
+    HIP_EXPECT(hipMemset(dst.ptr, kIpcDstFill, kMax + kTail));
+    done.zero();
+    if (cta) {
+      kernelPutCoop<ncclCoopCta><<<1, 64>>>(h.ptr, n, withCounter, done.ptr);
+    } else {
+      kernelPutCoop<ncclCoopThread><<<1, 1>>>(h.ptr, n, withCounter, done.ptr);
+    }
+    HIP_EXPECT(hipGetLastError());
+    HIP_EXPECT(hipDeviceSynchronize());
+    return done.download();
+  }
+
+  // The first `landed` bytes of dst are the payload's; the rest is still the fill.
+  void expectDst(int landed, const std::string& what) {
+    auto got = dst.copyTo();
+    for (int i = 0; i < kMax + kTail; ++i) {
+      const uint8_t expect = i < landed ? srcPat[static_cast<size_t>(i)] : kIpcDstFill;
+      if (got[static_cast<size_t>(i)] != expect) {
+        ADD_FAILURE() << what << " byte " << i;
+        break;
+      }
+    }
+  }
+};
+
+// While alive, the stub queue logs its calls instead of copying.
+class SdmaStubRecordOnly {
+public:
+  SdmaStubRecordOnly() { set(true); }
+  ~SdmaStubRecordOnly() { set(false); }
+  SdmaStubRecordOnly(const SdmaStubRecordOnly&) = delete;
+  SdmaStubRecordOnly& operator=(const SdmaStubRecordOnly&) = delete;
+
+  static sdma_anvil::SdmaStubLog log() {
+    sdma_anvil::SdmaStubLog out{};
+    HIP_EXPECT(hipMemcpyFromSymbol(&out, HIP_SYMBOL(sdma_anvil::g_sdmaStubLog), sizeof(out)));
+    return out;
+  }
+
+private:
+  static void set(bool on) {
+    sdma_anvil::SdmaStubLog empty{};
+    empty.recordOnly = on;
+    HIP_EXPECT(hipMemcpyToSymbol(HIP_SYMBOL(sdma_anvil::g_sdmaStubLog), &empty, sizeof(empty)));
+  }
+};
+
+}  // namespace
+
 // At, below and above the threshold, with no SDMA queue: a CTA makes a put of more than 128 B; a smaller
 // put, or one thread, declines it to Put. Either way the payload lands, the bytes after it stay untouched,
 // and each put adds one to the signal (and the counter).
 TEST_F(GinAnvilIpcDeviceTest, Put_Coop) {
-  constexpr int kMax = 1000, kTail = 32;
-  std::vector<uint8_t> srcPat(kMax);
-  for (int i = 0; i < kMax; ++i) srcPat[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 7 + 3);
-  DeviceBuffer<uint8_t> d_src(kMax);
-  DeviceBuffer<uint8_t> d_dst(kMax + kTail);
-  DeviceBuffer<int> d_done(1);
-  DeviceBuffer<uint64_t> d_signals(1);
-  DeviceBuffer<uint64_t> d_counters(1);
-  d_src.copyFrom(srcPat);
-  d_signals.zero();
-  d_counters.zero();
-
-  PutHarness host{};
-  host.ctx.layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
-  host.ctx.sdmaThreshold = 128;
-  host.ctx.numChannels = 1;
-  host.ctx.queueHandles = nullptr;  // no queue: Put copies every size with ipcPut
-  host.ctx.counters = d_counters.ptr;
-  DeviceBuffer<uintptr_t> d_remoteVas(2);
-  d_remoteVas.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(d_dst.ptr)});
-  host.dstMh.remote_vas = d_remoteVas.ptr;
-  host.dstMh.baseAddr = reinterpret_cast<uintptr_t>(d_dst.ptr);
-  host.srcMh.baseAddr = reinterpret_cast<uintptr_t>(d_src.ptr);
-  // Peer 1's signals are the local signal cell.
-  DeviceBuffer<uintptr_t> d_sigAddrs(2);
-  d_sigAddrs.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(d_signals.ptr)});
-  host.ctx.signal_remote_addrs = d_sigAddrs.ptr;
-  DeviceBuffer<PutHarness> d_h(1);
-  d_h.upload(host);
-
+  CoopPutRig rig(/*threshold=*/128, /*withQueue=*/false);
   uint64_t puts = 0, counted = 0;
   for (bool cta : {true, false}) {
-    for (int n : {0, 1, 17, 100, 128, 129, kMax}) {
+    for (int n : {0, 1, 17, 100, 128, 129, CoopPutRig::kMax}) {
       for (bool withCounter : {false, true}) {
-        HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kMax + kTail));
-        d_done.zero();
-        if (cta) {
-          kernelPutCoop<ncclCoopCta><<<1, 64>>>(d_h.ptr, n, withCounter, d_done.ptr);
-        } else {
-          kernelPutCoop<ncclCoopThread><<<1, 1>>>(d_h.ptr, n, withCounter, d_done.ptr);
-        }
-        syncAndCheck();
+        const std::string what = std::string(cta ? "cta" : "thread") + " n=" + std::to_string(n);
+        const int done = rig.put(cta, n, withCounter);
         ++puts;
         counted += withCounter;
-        EXPECT_EQ(d_done.download(), cta && n > 128 ? 1 : 0) << "n=" << n;  // 128 B and less: one thread
-        EXPECT_EQ(d_signals.download(), puts) << "cta=" << cta << " n=" << n;
-        EXPECT_EQ(d_counters.download(), counted) << "cta=" << cta << " n=" << n;
-        auto got = d_dst.copyTo();
-        for (int i = 0; i < kMax + kTail; ++i) {
-          const uint8_t expect = i < n ? srcPat[static_cast<size_t>(i)] : kIpcDstFill;
-          if (got[static_cast<size_t>(i)] != expect) {
-            ADD_FAILURE() << "cta=" << cta << " n=" << n << " byte " << i;
-            break;
-          }
-        }
+        EXPECT_EQ(done, cta && n > 128 ? 1 : 0) << what;  // 128 B and less: one thread
+        EXPECT_EQ(rig.signals.download(), puts) << what;
+        EXPECT_EQ(rig.counters.download(), counted) << what;
+        rig.expectDst(n, what);
       }
+    }
+  }
+}
+
+// With a queue to the peer, a CTA makes every put of more than 128 B (Put the 64 B one): up to the SDMA
+// threshold with loads and stores, above it as an SDMA copy from thread 0, which the stub logs and does not
+// make. Each adds one to the signal and the counter.
+TEST_F(GinAnvilIpcDeviceTest, Put_CoopWithQueue) {
+  for (uint32_t threshold : {16u, 128u, 256u}) {
+    CoopPutRig rig(threshold, /*withQueue=*/true);
+    uint64_t puts = 0;
+    for (int n : {64, 129, 256, 257, CoopPutRig::kMax}) {
+      const std::string what = "threshold=" + std::to_string(threshold) + " n=" + std::to_string(n);
+      const bool ipc = n <= static_cast<int>(threshold);
+      SdmaStubRecordOnly recordOnly;
+      const int done = rig.put(/*cta=*/true, n, /*withCounter=*/true);
+      const sdma_anvil::SdmaStubLog log = SdmaStubRecordOnly::log();
+      ++puts;
+      EXPECT_EQ(done, n > 128 ? 1 : 0) << what;
+      EXPECT_EQ(rig.signals.download(), puts) << what;
+      EXPECT_EQ(rig.counters.download(), puts) << what;
+      rig.expectDst(ipc ? n : 0, what);
+      if (ipc) {
+        EXPECT_EQ(log.count, 0u) << what;
+        continue;
+      }
+      ASSERT_GE(log.count, 1u) << what;
+      EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPut) << what;
+      EXPECT_EQ(log.calls[0].dst, static_cast<void*>(rig.dst.ptr)) << what;
+      EXPECT_EQ(log.calls[0].src, static_cast<void*>(rig.src.ptr)) << what;
+      EXPECT_EQ(log.calls[0].size, static_cast<size_t>(n)) << what;
+      EXPECT_EQ(log.calls[0].tag, CoopPutRig::kQueueTag) << what;
+    }
+  }
+}
+
+// As Put, a put whose dst window has no copy on the peer copies nothing but still signals and counts.
+TEST_F(GinAnvilIpcDeviceTest, Put_CoopUnmappedDst) {
+  for (bool withQueue : {false, true}) {
+    CoopPutRig rig(/*threshold=*/128, withQueue);
+    rig.remoteVas.copyFrom(std::vector<uintptr_t>{0, 0});
+    uint64_t puts = 0;
+    for (int n : {64, 129, CoopPutRig::kMax}) {
+      const std::string what = std::string(withQueue ? "queue" : "no queue") + " n=" + std::to_string(n);
+      SdmaStubRecordOnly recordOnly;
+      EXPECT_EQ(rig.put(/*cta=*/true, n, /*withCounter=*/true), n > 128 ? 1 : 0) << what;
+      ++puts;
+      EXPECT_EQ(rig.signals.download(), puts) << what;
+      EXPECT_EQ(rig.counters.download(), puts) << what;
+      EXPECT_EQ(SdmaStubRecordOnly::log().count, 0u) << what;
+      rig.expectDst(0, what);
     }
   }
 }

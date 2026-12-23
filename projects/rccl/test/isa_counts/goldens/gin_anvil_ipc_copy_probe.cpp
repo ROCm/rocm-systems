@@ -29,7 +29,7 @@ extern "C" __global__ void GinAnvilIpcPutChunksProbe(char* dst, const char* src,
   }
 }
 
-// The GIN put's wave copy (ncclGinApi_PutCopyWave): each lane its own chunks, with a runtime lane count.
+// The GIN put's wave copy (ncclGinApi_PutCoop): each lane its own chunks, with a runtime lane count.
 extern "C" __global__ void GinAnvilIpcPutLanesProbe(void* dst, const void* src, size_t bytes, int nLanes) {
   nccl::gin::anvil::ipcPutLanes(dst, src, bytes, (int)threadIdx.x, nLanes);
 }

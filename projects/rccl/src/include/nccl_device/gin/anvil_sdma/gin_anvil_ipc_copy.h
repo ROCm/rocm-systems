@@ -56,10 +56,8 @@ NCCL_DEVICE_INLINE void ipcWaitLoads() {
 
 }  // namespace detail
 
-// ipcPut over nLanes lanes of one wave: lane l copies the 16 B chunks l, l + nLanes, ..., and the lane
-// whose next chunk would be the last, partial one copies the remainder. Each lane loads up to 128 B
-// before any store: a load after a peer store waits for its ack. Scalars, not an array (scratch).
-// All lanes must be in one wave, since the caller's fence waits only for its own wave's stores.
+// Loads up to 128 B before any store: a load after a peer store waits for its ack. Scalars, not an array (scratch).
+// Split by 16 B chunk over nLanes lanes of one wave (the caller's fence waits only for its own wave).
 NCCL_DEVICE_INLINE void ipcPutLanes(void* dst, const void* src, size_t bytes, int lane, int nLanes) {
   using detail::IpcChunk16;
   using detail::ipcLoad16;
@@ -68,6 +66,8 @@ NCCL_DEVICE_INLINE void ipcPutLanes(void* dst, const void* src, size_t bytes, in
   const size_t ul = static_cast<size_t>(lane), un = static_cast<size_t>(nLanes);
   size_t chunks = all > ul ? (all - ul + un - 1) / un : 0;  // this lane's
   const size_t rem = all % un == ul ? bytes & 15 : 0;
+  // A lane with nothing to copy returns before forming pointers past the buffers.
+  if (chunks == 0 && rem == 0) return;
   const size_t st = un * 16;
   char* d = static_cast<char*>(dst) + ul * 16;
   const char* s = static_cast<const char*>(src) + ul * 16;
