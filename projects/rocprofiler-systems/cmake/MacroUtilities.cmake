@@ -1387,3 +1387,10 @@ function(ROCPROFILER_SYSTEMS_LOOKUP_GFX _TARGET _OUTPUT_LIST)
 endfunction()
 
 cmake_policy(POP)
+
+# Compiler command for autotools externals: the compiler prefixed with the configured
+# compiler launcher (e.g. ccache), as one string suitable for CC= / CXX=.
+function(rocprofiler_systems_launcher_command _out _lang _compiler)
+    string(JOIN " " _command ${CMAKE_${_lang}_COMPILER_LAUNCHER} "${_compiler}")
+    set(${_out} "${_command}" PARENT_SCOPE)
+endfunction()
