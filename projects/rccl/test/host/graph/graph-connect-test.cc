@@ -17,6 +17,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "ScopedHook.h"
@@ -146,6 +147,8 @@ class GraphConnectMicrotest : public ::testing::Test {
     for (int r = 0; r < nGpus * nNodes; r++) {
       ncclTopoRanks& t = all[r];
       t.nChannels = nChannels;
+      t.mnnvlEnabled = comm_->MNNVL;
+      t.crossCliqueEnabled = comm_->MNNVL && ncclParamMNNVLCrossClique();
       for (int c = 0; c < MAXCHANNELS; c++) {
         t.ringNext[c] = t.ringPrev[c] = t.ringSend[c] = t.ringRecv[c] = -1;
         t.treeToParent[c] = t.treeToChild0[c] = t.treeToChild1[c] = -1;
@@ -647,12 +650,10 @@ TEST_F(GraphConnectMicrotest, ConnectTrees_OverTheChannelLimitTheSecondHalfHasIt
 }
 
 TEST_F(GraphConnectMicrotest, PostsetMaxChannels_RespectsArchitectureAndTransport) {
-  auto limit = [&] { return postsetMaxChannels(comm_.get(), useMnnvlChannelLimits(comm_.get()), false); };
+  auto limit = [&](bool mnnvl = false) { return postsetMaxChannels(comm_.get(), mnnvl, false); };
   Use(4, 2, 0, "gfx1250");
   comm_->topo->nodes[GPU].nodes[0].gpu.cu = 192;
-  comm_->MNNVL = 1;
-  EXPECT_EQ(192, limit());
-  comm_->MNNVL = 0;
+  EXPECT_EQ(192, limit(true));
   EXPECT_EQ(64, limit());
 
   Use(4, 1, 0, "gfx1250");
@@ -1430,6 +1431,32 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_CrossCliqueOptInAgreesAcrossFabricD
       auto all = AllRanks(2, 3, 2);
       ASSERT_EQ(ncclSuccess, Postset(all, 96, rings_));
       EXPECT_EQ(shared ? 192 : 64, comm_->nChannels) << rank;
+    }
+  }
+}
+
+TEST_F(GraphConnectPostsetMicrotest, Postset_AgreesOnFabricLimitsBeforeConnectingTrees) {
+  // Three nodes, one GPU per node, each in its own clique. Only the last rank's policy varies.
+  for (auto [singleton, optIn, expected] : {std::tuple{true, true, 64}, {false, false, 64}, {false, true, 192}}) {
+    auto useRank = [&](int rank) {
+      Use(1, 3, rank, "gfx1250");
+      comm_->MNNVL = !(singleton && rank == 2);
+      g_params["MNNVL_CROSS_CLIQUE"] = rank != 2 || optIn;
+      comm_->nChannels = 2;
+      if (singleton) peers_[2].fabricInfo.clusterUuid[0] = 2;
+      for (int r = 0; r < 3; ++r) peers_[r].fabricInfo.cliqueId = r;
+      for (int algo : {NCCL_ALGO_RING, NCCL_ALGO_TREE, NCCL_ALGO_COLLNET_CHAIN}) Intra(algo, {{rank}, {rank}});
+    };
+    std::vector<ncclTopoRanks> all;
+    for (int rank = 0; rank < 3; ++rank) {
+      useRank(rank);
+      all.push_back(Preset());
+    }
+    for (int rank = 0; rank < 3; ++rank) {
+      useRank(rank);
+      auto gathered = all;
+      ASSERT_EQ(ncclSuccess, Postset(gathered, 96, rings_));
+      EXPECT_EQ(expected, comm_->nChannels) << "rank=" << rank << " singleton=" << singleton << " optIn=" << optIn;
     }
   }
 }

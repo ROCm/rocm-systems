@@ -39,6 +39,8 @@ ncclResult_t ncclTopoReconcileGrowChannels(struct ncclComm* comm, int* value) {
 #endif
 }
 
+extern int64_t ncclParamMNNVLCrossClique();
+
 // Compact tree optimization for sorted domain ordering
 NCCL_PARAM(TreeCompact, "TREE_COMPACT", 0);
 
@@ -136,6 +138,9 @@ ncclResult_t ncclTopoPreset(struct ncclComm* comm, struct ncclTopoGraph* (&graph
     return ncclInternalError;
   }
 
+  // Include the local fabric policy in the existing topology all-gather.
+  topoRanks->mnnvlEnabled = comm->MNNVL;
+  topoRanks->crossCliqueEnabled = comm->MNNVL && ncclParamMNNVLCrossClique();
   topoRanks->crossNicRing = graphs[NCCL_ALGO_RING]->crossNic;
   topoRanks->nvlsHeadNum = 0;
 
@@ -540,17 +545,19 @@ static ncclResult_t setTreeDown(struct ncclTree* tree, int* indexes, int d, int 
   return ncclSuccess;
 }
 
-extern int64_t ncclParamMNNVLCrossClique();
 NCCL_PARAM(MaxNchannels, "MAX_NCHANNELS", -2);
 
-// MNNVL can be active locally while every inter-node transfer uses NET. Check all ranks,
-// since looking only at our own clique could give different channel counts on different ranks.
-static bool useMnnvlChannelLimits(const struct ncclComm* comm) {
-  if (!comm->MNNVL) return false;
+static bool useMnnvlChannelLimits(const struct ncclComm* comm, const ncclTopoRanks* const* allTopoRanks) {
+  // A rank alone in its fabric can have MNNVL disabled even when other ranks share a fabric.
+  // Agree on the policy before building trees so every rank applies the same network cap.
+  bool crossClique = true;
+  for (int r = 0; r < comm->nRanks; ++r) {
+    if (!allTopoRanks[r]->mnnvlEnabled) return false;
+    crossClique &= allTopoRanks[r]->crossCliqueEnabled;
+  }
   if (comm->nNodes == 1) return true;
 
-  // p2pCrossClique describes only the local fabric. Use the configured policy for every UUID.
-  const bool crossClique = ncclParamMNNVLCrossClique() != 0;
+  // Local MNNVL alone does not imply that any clique spans nodes.
   using FabricId = std::array<unsigned char, NVML_GPU_FABRIC_UUID_LEN>;
   std::map<std::pair<FabricId, unsigned int>, int> firstNode;
   for (int r = 0; r < comm->nRanks; ++r) {
@@ -1124,7 +1131,7 @@ ncclResult_t ncclTopoPostset(struct ncclComm* comm, int* firstRanks, int* treePa
   int nranks = comm->nRanks;
   int nNodes = comm->nNodes;
   int nChannels = comm->nChannels;
-  const bool useMnnvl = useMnnvlChannelLimits(comm);
+  const bool useMnnvl = useMnnvlChannelLimits(comm, allTopoRanks);
   int symkNRingChannels = nChannels;
   int symkNTreeChannels;
   int symkNTreeSearchChannels;
