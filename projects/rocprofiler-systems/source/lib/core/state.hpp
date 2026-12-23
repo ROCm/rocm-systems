@@ -282,6 +282,25 @@ public:
         return scoped_guard{ state_to_set };
     }
 
+    /// Unlike scoped_guard, also applies when the thread state is Completed or Disabled.
+    class [[nodiscard]] override_guard
+    {
+    public:
+        explicit override_guard(State state_to_set) noexcept
+        : m_prior{ thread::set(state_to_set) }
+        {}
+
+        ~override_guard() { thread::set(m_prior); }
+
+        override_guard(const override_guard&)            = delete;
+        override_guard& operator=(const override_guard&) = delete;
+        override_guard(override_guard&&)                 = delete;
+        override_guard& operator=(override_guard&&)      = delete;
+
+    private:
+        State m_prior;
+    };
+
 private:
     static State& current() noexcept
     {

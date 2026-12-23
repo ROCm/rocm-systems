@@ -232,6 +232,17 @@ TEST(StateFormatterTest, thread_lifecycle_state)
     EXPECT_EQ(fmt::format("{}", thread_state_value::disabled), "Disabled");
 }
 
+TEST(ThreadStateOverrideTest, override_guard_applies_when_completed_and_restores)
+{
+    const auto initial = thread_state::set(thread_state::Completed);
+    {
+        const thread_state::override_guard guard{ thread_state::Internal };
+        EXPECT_EQ(thread_state::get(), thread_state::Internal);
+    }
+    EXPECT_EQ(thread_state::get(), thread_state::Completed);
+    thread_state::set(initial);
+}
+
 TEST(StateFormatterTest, process_mode)
 {
     using rocprofsys::mode::process;

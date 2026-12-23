@@ -21,8 +21,12 @@ namespace rocprofsys::services::threads
  * check and the following change are atomic. A double add (to either list) or a remove
  * of an unknown TID throws std::logic_error; both are programming errors.
  *
+ * A second lock makes each add, remove and subscribe, including its subscriber calls,
+ * one step relative to the others. A subscriber call must therefore not call add_thread,
+ * remove_thread or subscribe.
+ *
  * Subscribers are told about application threads only, on the calling thread and outside
- * the registry lock: register_thread after the TID is listed, unregister_thread before it
+ * the list lock: register_thread after the TID is listed, unregister_thread before it
  * is removed. The registry does not own them: one that no longer exists is dropped, and
  * one that exists is kept alive for the duration of a call.
  */
@@ -59,8 +63,8 @@ public:
      * @brief Adds @p subscriber for as long as it exists, then calls its register_thread
      * for every application thread already listed, in TID order, on the calling thread.
      *
-     * Must not run while another thread is being added or removed: such a thread can be
-     * missed or reported twice.
+     * Safe while other threads are added or removed: each listed thread is reported once,
+     * and its removal waits for the report.
      * @throws std::bad_weak_ptr when @p subscriber no longer exists.
      */
     void subscribe(std::weak_ptr<thread_subscriber_interface> subscriber);
@@ -82,6 +86,8 @@ private:
     // The subscribers that still exist, kept alive by the result; drops the others.
     std::vector<std::shared_ptr<thread_subscriber_interface>> live_subscribers();
 
+    // Held across a list change and its subscriber calls; taken before m_mutex.
+    common::spin_mutex                                      m_publish_mutex;
     mutable common::spin_mutex                              m_mutex;
     std::unordered_set<pid_type>                            m_internal;
     std::unordered_set<pid_type>                            m_application;

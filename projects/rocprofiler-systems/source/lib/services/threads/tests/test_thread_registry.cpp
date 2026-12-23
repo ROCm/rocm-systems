@@ -33,8 +33,9 @@ constexpr pid_type k_tid_e = 4005;
 constexpr pid_type k_tid_f = 4006;
 constexpr pid_type k_tid_g = 7;
 
-constexpr int  k_child_failure     = 1;
-constexpr auto k_hammer_head_start = std::chrono::milliseconds{ 20 };
+constexpr int  k_child_failure      = 1;
+constexpr auto k_hammer_head_start  = std::chrono::milliseconds{ 20 };
+constexpr auto k_remover_head_start = std::chrono::milliseconds{ 50 };
 }  // namespace
 
 TEST(thread_registry, add_remove_and_membership_for_both_kinds)
@@ -205,6 +206,28 @@ TEST(thread_registry, subscriber_stays_alive_during_a_call_that_drops_its_last_o
     EXPECT_TRUE(was_alive_during_call);
     EXPECT_TRUE(observer.expired()) << "the registry keeps no ownership after the call";
     registry.remove_thread(k_tid_a);
+}
+
+TEST(thread_registry, removal_waits_for_the_replay_of_the_same_thread)
+{
+    thread_registry registry;
+    registry.add_thread(k_tid_a, thread_kind::application);
+    const auto  subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
+    std::thread remover;
+
+    const InSequence sequence;
+    EXPECT_CALL(*subscriber, register_thread(k_tid_a)).WillOnce([&] {
+        remover = std::thread{ [&] { registry.remove_thread(k_tid_a); } };
+        // Time for the remover to reach the registry; it must not get past it.
+        std::this_thread::sleep_for(k_remover_head_start);
+        EXPECT_TRUE(registry.contains(k_tid_a));
+    });
+    EXPECT_CALL(*subscriber, unregister_thread(k_tid_a));
+
+    registry.subscribe(subscriber);
+    remover.join();
+
+    EXPECT_FALSE(registry.contains(k_tid_a));
 }
 
 TEST(thread_registry, dump_lists_both_sets)

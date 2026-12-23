@@ -56,6 +56,7 @@ join_sorted(const std::unordered_set<pid_type>& tids)
 void
 thread_registry::add_thread(pid_type tid, thread_kind kind)
 {
+    const std::lock_guard publish{ m_publish_mutex };
     {
         const auto            internal = state::thread::scoped(state::thread::Internal);
         const std::lock_guard lock{ m_mutex };
@@ -92,7 +93,8 @@ thread_registry::add_thread(pid_type tid, thread_kind kind)
 void
 thread_registry::remove_thread(pid_type tid)
 {
-    bool is_application = false;
+    const std::lock_guard publish{ m_publish_mutex };
+    bool                  is_application = false;
     {
         const auto            internal = state::thread::scoped(state::thread::Internal);
         const std::lock_guard lock{ m_mutex };
@@ -156,6 +158,7 @@ void
 thread_registry::subscribe(std::weak_ptr<thread_subscriber_interface> subscriber)
 {
     const std::shared_ptr<thread_subscriber_interface> live{ subscriber };
+    const std::lock_guard                              publish{ m_publish_mutex };
     std::vector<pid_type>                              existing;
     {
         const auto            internal = state::thread::scoped(state::thread::Internal);
@@ -193,6 +196,7 @@ thread_registry::reset_after_fork(pid_type forking_tid) noexcept
 {
     // fork() may have caught another thread inside insert/erase, so the inherited sets
     // can be torn: rebuild them in place instead of walking them with clear().
+    std::construct_at(&m_publish_mutex);
     std::construct_at(&m_mutex);
     std::construct_at(&m_internal);
     std::construct_at(&m_application);
