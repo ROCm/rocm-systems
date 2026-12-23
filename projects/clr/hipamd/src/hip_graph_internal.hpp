@@ -729,10 +729,11 @@ class Graph {
   }
 
   //! Returns true when this alloc VA has no matching explicit free node in the graph.
-  //! Used by GraphExecBase::TopologicalOrder to decide whether AutoFreeOnLaunch must
-  //! manage this allocation (it must not manage nodes that have a free node — the free
-  //! node handles cleanup and including them causes a double-free or wrong-owner free).
-  bool HasNoMatchingFreeNode(void* dptr) const {
+  //! GraphExecBase::TopologicalOrder includes only these in memAllocNodes_ so that
+  //! AutoFreeOnLaunch does not touch alloc+free pairs (the free node handles cleanup;
+  //! including them causes a double-free or a free of memory now owned by another exec).
+  bool IsUnmatchedAlloc(void* dptr) const {
+    amd::ScopedLock lock(graphSetLock_);
     return memAllocNodePtrs_.count(dptr) > 0;
   }
   Graph(hip::Device* device, const Graph* original = nullptr)
@@ -3764,8 +3765,7 @@ class GraphMemAllocNode final : public GraphNode {
         queue()->device().SetMemAccess(vaddr_sub_obj->getSvmPtr(), aligned_size,
                                        amd::Device::VmmAccess::kReadWrite);
 
-        bool has_matching_free = (graph_->memAllocNodePtrs_.find(va_->getSvmPtr())
-                                  == graph_->memAllocNodePtrs_.end());
+        bool has_matching_free = !graph_->IsUnmatchedAlloc(va_->getSvmPtr());
         if (has_matching_free) {
           auto* pool = graph_->Device()->GetGraphMemoryPool();
           if (remap_needed) {
