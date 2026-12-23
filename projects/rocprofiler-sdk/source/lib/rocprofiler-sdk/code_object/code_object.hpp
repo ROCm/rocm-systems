@@ -22,8 +22,10 @@
 
 #pragma once
 
+#include "lib/common/container/small_vector.hpp"
 #include "lib/rocprofiler-sdk/code_object/hsa/code_object.hpp"
 #include "lib/rocprofiler-sdk/code_object/hsa/kernel_symbol.hpp"
+#include "lib/rocprofiler-sdk/context/context.hpp"
 
 #include "lib/rocprofiler-sdk-attach/table.h"
 
@@ -35,6 +37,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace rocprofiler
@@ -43,6 +46,44 @@ namespace code_object
 {
 using code_object_array_t    = std::vector<std::unique_ptr<hsa::code_object>>;
 using code_object_iterator_t = std::function<void(const hsa::code_object&)>;
+using code_object_publish_t  = std::function<void(hsa::code_object*, const context::context*)>;
+
+// An executable holds one code object per agent it was loaded for, so a linear scan is cheap.
+using executable_code_objects_t = common::container::small_vector<hsa::code_object*, 1>;
+
+struct code_object_registry
+{
+    // Live code objects in load order, so code_object_id ascends.
+    code_object_array_t objects = {};
+    // The same objects grouped by executable handle, in load order.
+    std::unordered_map<uint64_t, executable_code_objects_t> executables = {};
+    // Every live object with a code_object_id at or below this value has been published to the
+    // context.
+    std::unordered_map<const context::context*, uint64_t> published = {};
+};
+
+// Returns true if the executable was not registered.
+bool
+add_executable(code_object_registry& registry, hsa_executable_t executable);
+
+// The object's code_object_id must exceed that of every registered object.
+hsa::code_object&
+add_code_object(code_object_registry& registry, std::unique_ptr<hsa::code_object> object);
+
+hsa::code_object*
+find_code_object(const code_object_registry& registry,
+                 hsa_executable_t            executable,
+                 hsa_loaded_code_object_t    loaded_code_object);
+
+void
+remove_executable(code_object_registry& registry, hsa_executable_t executable);
+
+// For each live object in load order, calls func with each context in ctxs that has not had it
+// published, then marks every live object published to those contexts.
+void
+publish_code_objects(code_object_registry&           registry,
+                     const context::context_array_t& ctxs,
+                     const code_object_publish_t&    func);
 
 const char*
 name_by_id(uint32_t id);
@@ -111,6 +152,9 @@ accum_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
 
 void
 iterate_loaded_code_objects(code_object_iterator_t&& func);
+
+void
+iterate_loaded_code_objects(hsa_executable_t executable, code_object_iterator_t&& func);
 
 void
 initialize(HsaApiTable* table);

@@ -98,12 +98,7 @@ void
 notify_registries(hsa_executable_t executable)
 {
     rocprofiler::code_object::iterate_loaded_code_objects(
-        [&](const rocprofiler::code_object::hsa::code_object& code_object) {
-            if(code_object.hsa_executable != executable)
-            {
-                return;
-            }
-
+        executable, [&](const rocprofiler::code_object::hsa::code_object& code_object) {
             const auto& co = code_object.rocp_data;
 
             get_registries().wlock([&](set_type_t& t) {
@@ -136,12 +131,7 @@ void
 executable_destroy_internal(hsa_executable_t executable)
 {
     rocprofiler::code_object::iterate_loaded_code_objects(
-        [&](const rocprofiler::code_object::hsa::code_object& code_object) {
-            if(code_object.hsa_executable != executable)
-            {
-                return;
-            }
-
+        executable, [&](const rocprofiler::code_object::hsa::code_object& code_object) {
             get_registries().wlock([&](set_type_t& t) {
                 for(auto* reg : t)
                 {
