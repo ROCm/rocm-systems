@@ -54,7 +54,6 @@ RdciDiagSubSystem::RdciDiagSubSystem() : diag_ops_(DIAG_RUN), run_level_(RDC_DIA
 RdciDiagSubSystem::~RdciDiagSubSystem() {}
 
 void RdciDiagSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"help", optional_argument, nullptr, 'h'},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -69,24 +68,14 @@ void RdciDiagSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "hug:r:c:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
       case 'h':
         diag_ops_ = DIAG_HELP;
         return;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 'c':
         config_test_ = optarg;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         group_id_set = true;
         break;
       case 'r': {
@@ -99,8 +88,7 @@ void RdciDiagSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
       }
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
   if (!group_id_set) {

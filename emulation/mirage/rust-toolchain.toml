@@ -1,0 +1,6 @@
+# Copyright (c) 2026 Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+[toolchain]
+# CTest runs both checks. Keep the caller's default Rust version.
+components = ["clippy", "rustfmt"]

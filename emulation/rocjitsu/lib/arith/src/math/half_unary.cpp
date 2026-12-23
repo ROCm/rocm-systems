@@ -713,10 +713,9 @@ int rj_internal_arith_v_floor_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 int rj_internal_arith_v_sqrt_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 int rj_internal_arith_v_sqrt_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -747,10 +746,9 @@ int rj_internal_arith_v_rcp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_internal_arith_v_rcp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_rcp_f16_w32(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_rcp_f16_w32(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Compute the reciprocal for selected lanes.
@@ -780,10 +778,9 @@ int rj_internal_arith_v_rsq_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_internal_arith_v_rsq_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_rsq_f16_w32(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_rsq_f16_w32(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Compute the reciprocal square root for selected lanes.
@@ -1054,10 +1051,9 @@ int rj_internal_arith_v_floor_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask
 int rj_internal_arith_v_sqrt_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return sqrt_f16<FpArch::PreGfx12, true>(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 int rj_internal_arith_v_sqrt_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -1089,10 +1085,9 @@ int rj_internal_arith_v_rcp_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_internal_arith_v_rcp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_rcp_f16_w64(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_rcp_f16_w64(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Compute the reciprocal for selected lanes.
@@ -1123,10 +1118,9 @@ int rj_internal_arith_v_rsq_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_internal_arith_v_rsq_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_rsq_f16_w64(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_rsq_f16_w64(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Compute the reciprocal square root for selected lanes.
@@ -1250,10 +1244,9 @@ int rj_internal_arith_v_exp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_internal_arith_v_exp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_exp_f16_w32(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_exp_f16_w32(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Compute the base-two logarithm for selected lanes.
@@ -1270,10 +1263,9 @@ int rj_internal_arith_v_log_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_internal_arith_v_log_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_log_f16_w32(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_log_f16_w32(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Compute base-two exponentiation for selected lanes.
@@ -1291,10 +1283,9 @@ int rj_internal_arith_v_exp_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_internal_arith_v_exp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_exp_f16_w64(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_exp_f16_w64(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Compute the base-two logarithm for selected lanes.
@@ -1312,10 +1303,9 @@ int rj_internal_arith_v_log_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_internal_arith_v_log_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *trapsts) {
-  return rocjitsu::arith::with_sdwa_half_finalization(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core) {
-        return rj_internal_arith_v_log_f16_w64(flags, exec_mask, core, d, a, trapsts);
-      });
+  return rocjitsu::arith::with_native_sdwa_output(instruction_flags, [&](uint64_t core) {
+    return rj_internal_arith_v_log_f16_w64(flags, exec_mask, core, d, a, trapsts);
+  });
 }
 
 // Evaluate trunc with the inherited CDNA NaN and guest-mode policy.

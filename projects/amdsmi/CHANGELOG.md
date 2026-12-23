@@ -4,6 +4,25 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ***All information listed below is for reference and subject to change.***
 
+## amd_smi_lib for ROCm 10.4.0
+
+### Resolved Issues
+
+- **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
+  - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
+
+- **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
+  - Documentation only; returned values and CLI output are unchanged.
+
+- **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
+  - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
+
+- **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
+  - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
+
+- **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
+  - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
@@ -161,11 +180,17 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Hardened the `@<path>` file loader shared by `--ampp-configure` and `--power-stabilization-configure`**.  
   - The loader now requires a regular file (rejecting symlinks, so not `/dev/stdin`), enforces a 1 MiB cap against bytes actually read, and guards against `UnicodeDecodeError`/`RecursionError`.
 
+- **`amd-smi process` and the process APIs now need `/proc`** (breaking).  
+  - A program without `/proc`, as in a chroot that does not mount it, now gets an error from them instead of the process list, even outside a container.
+
 - **`amdsmi_get_ampp_profiles()` and `amd-smi static --ampp` now show the driver's readable profile name instead of `profile_N`**.  
   - `amdsmi_activate_ampp_profile()`/`amdsmi_configure_ampp_profile()` (and `--ampp-activate`/`--ampp-configure`) accept either name. A missing, duplicate, or unsafe driver name falls back to `profile_N`.
 
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
+
+- **`amd-smi static --ampp` adds value legends for mode fields and relabels three fields for clarity**.  
+  - `BOOST_MODE`, `NODE_POWER_MANAGEMENT_BOOST_MODE` (was `NODE_POWER_BOOST_MODE`), `NODE_POWER_MANAGEMENT_BALANCING_MODE` (was `NODE_POWER_BALANCING_MODE`), `MAX_UCIE_DPM_LEVEL`, and `MIN_UCIE_DPM_LEVEL` now show a decoded legend (e.g. `2 (1=Power, 2=Frequency)`), and `NODE_POWER_LIMIT` is renamed to `NODE_POWER_MANAGEMENT_LIMIT`. Human-readable display only. `--json` is unchanged. `--ampp-configure` accepts either the renamed or raw driver name as KEY.
 
 ### Removed
 
@@ -254,6 +279,21 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
 
+- **Fixed crashes and mixed-up usage in GPU process lists read from several threads**.  
+  - Concurrent process-list calls could crash or leave processes out, and a process that uses several GPUs could show another GPU's memory and engine usage.
+
+- **Fixed GPU process lists coming back empty or incomplete while processes start or exit**.  
+  - `amd-smi process`, `amd-smi monitor -q`, `amd-smi` with no subcommand and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read, not an empty or short list (`--sort-by-pid` leaves that GPU out), and list a running process whose statistics cannot be read, with those statistics as N/A. `amd-smi` with no subcommand also exits non-zero, unless listing processes is not supported.
+
+- **Fixed per-process memory and engine usage in `amd-smi process` and the process APIs**.  
+  - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage adds up all of the process's DRM clients on that GPU, VRAM (GTT on an APU) is at least what the process has allocated for compute outside a container, and `MEM_USAGE` is the sum of the three memories.
+
+- **Fixed process APIs failing or returning invalid entries**.  
+  - Counting a process's GPUs with a NULL list in `amdsmi_get_gpu_compute_process_gpus()` no longer fails, the Python `amdsmi_get_gpu_compute_process_info()` no longer ends with entries of PID 0, and the Rust process lists no longer end with undefined entries when processes start or exit.
+
+- **Fixed process information in containers showing host PIDs or other processes' data**.  
+  - In a container with its own PID namespace, `amd-smi process` and the process APIs now show only the container's processes, by their container PIDs (other users' only with `CAP_SYS_PTRACE`); driver statistics such as CU occupancy are N/A unless the container uses `--pid=host`.
+
 - **Fixed `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failing as not supported**.  
   - Every AMPP profile was reported as not writable, so none could be configured. Writable profiles are now detected, and one with no recipe committed yet reports `is_configured` as false.
 
@@ -306,6 +346,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
+
+- **Fixed `PHYSICAL_ACC_ID` reporting `N/A` on GPUs with no UALink fabric**.  
+  - `amd-smi static --asic`, `amd-smi list --enumeration`, `amdsmi_get_gpu_asic_info()` and `amdsmi_get_gpu_enumeration_info()` now fall back to `oam_id` for `physical_acc_id` when a GPU has no UALink fabric, so it reports the same physical identifier as UALink-equipped hardware. A UALink-equipped GPU with no active UALoE session still reports `N/A`. GPUs without OAM numbering can report the same `physical_acc_id` as each other.
 
 - **Fixed `amdsmi_get_power_info()` reporting a power of exactly 255 W as N/A in the Python library**.  
   - `amd-smi metric --power` showed `N/A` for a socket or UBB power of exactly 255 W.

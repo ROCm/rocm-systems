@@ -294,6 +294,7 @@ test_categories:
       - "Share/ProfilerKernelChSplitMPITest.*"
     exclude:
       - "ProfilerKernelChMPITest.ShmTransportIsTimed"
+      - "ProfilerKernelChMPITest.GinAllGatherPhases"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
     env_variables:

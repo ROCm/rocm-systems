@@ -40,21 +40,27 @@ constexpr std::string_view kGfx950Measured[] = {
 Gfx950Row gfx950_row(const DsIssue &issue) {
   const bool dual = !issue.secondary_addresses.empty();
   const uint32_t bytes = issue.bytes_per_lane;
-  if (dual)
+  if (dual) {
     return {32, bytes <= 4 ? PhaseFn::Bit5 : PhaseFn::Bit54};
+  }
   if (issue.is_load) {
-    if (bytes <= 4)
+    if (bytes <= 4) {
       return {32, PhaseFn::Bit5};
-    if (bytes <= 8)
+    }
+    if (bytes <= 8) {
       return {64, PhaseFn::Bit5};
-    if (bytes <= 12)
+    }
+    if (bytes <= 12) {
       return {32, PhaseFn::Read96};
+    }
     return {64, PhaseFn::Read128};
   }
-  if (bytes <= 4)
+  if (bytes <= 4) {
     return {32, PhaseFn::Bit5};
-  if (bytes <= 8)
+  }
+  if (bytes <= 8) {
     return {32, PhaseFn::Bit54};
+  }
   return {32, PhaseFn::Bit543};
 }
 
@@ -103,11 +109,13 @@ public:
   /// @brief lane_address is the lane's request address, which the conflict
   ///        example reports.
   void add_bytes(uint32_t lane, uint64_t address, uint32_t bytes, uint64_t lane_address) {
-    if (bytes == 0)
+    if (bytes == 0) {
       return;
+    }
     for (uint64_t dword = address / 4; dword <= (address + bytes - 1) / 4 && count_ < kCapacity;
-         ++dword)
+         ++dword) {
       entries_[count_++] = {dword, lane_address, static_cast<uint8_t>(lane)};
+    }
   }
 
   bool empty() const { return count_ == 0; }
@@ -120,8 +128,9 @@ public:
     std::array<uint32_t, kBanks> per_residue{};
     uint32_t distinct = 0;
     for (uint32_t index = 0; index < count_; ++index) {
-      if (index > 0 && entries_[index].dword == entries_[index - 1].dword)
+      if (index > 0 && entries_[index].dword == entries_[index - 1].dword) {
         continue;
+      }
       ++distinct;
       ++per_residue[entries_[index].dword % period];
     }
@@ -131,8 +140,9 @@ public:
     out.cycles += cycles;
     out.ideal_cycles += ideal;
     ++out.phases;
-    if (cycles - ideal <= out.example.extra_cycles)
+    if (cycles - ideal <= out.example.extra_cycles) {
       return;
+    }
     ConflictExample example;
     example.extra_cycles = cycles - ideal;
     example.phase = phase_id;
@@ -140,8 +150,9 @@ public:
     for (uint32_t index = 0; index < count_ && example.lane_count < ConflictExample::kMaxLanes;
          ++index) {
       if (entries_[index].dword % period != example.residue ||
-          (index > 0 && entries_[index].dword == entries_[index - 1].dword))
+          (index > 0 && entries_[index].dword == entries_[index - 1].dword)) {
         continue;
+      }
       example.lanes[example.lane_count] = entries_[index].lane;
       example.addresses[example.lane_count] = entries_[index].address;
       ++example.lane_count;
@@ -175,9 +186,11 @@ public:
 
   /// @brief Whether the LDS transfers only part of some active lane's request.
   bool clipped(uint32_t wave_size, uint32_t requested) const {
-    for (uint32_t lane = 0; lane < wave_size; ++lane)
-      if (lane_active(mask, lane) && bytes(lane, requested) < requested)
+    for (uint32_t lane = 0; lane < wave_size; ++lane) {
+      if (lane_active(mask, lane) && bytes(lane, requested) < requested) {
         return true;
+      }
+    }
     return false;
   }
 
@@ -203,12 +216,15 @@ bool shares_dword(const DsIssue &issue) {
   for (int set = 0; set < set_count; ++set) {
     std::array<uint64_t, 64> dwords;
     uint32_t count = 0;
-    for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
-      if (lane_active(sets[set].mask, lane))
+    for (uint32_t lane = 0; lane < issue.wave_size; ++lane) {
+      if (lane_active(sets[set].mask, lane)) {
         dwords[count++] = sets[set].addresses[lane] / 4;
+      }
+    }
     std::sort(dwords.begin(), dwords.begin() + count);
-    if (std::adjacent_find(dwords.begin(), dwords.begin() + count) != dwords.begin() + count)
+    if (std::adjacent_find(dwords.begin(), dwords.begin() + count) != dwords.begin() + count) {
       return true;
+    }
   }
   return false;
 }
@@ -229,13 +245,15 @@ IssueCost gfx950_cost(const DsIssue &issue) {
     for (uint32_t phase_id = 0; phase_id < phase_count(row.phase); ++phase_id) {
       Phase phase;
       for (uint32_t lane = 0; lane < issue.wave_size; ++lane) {
-        if (!lane_active(lanes.mask, lane) || gfx950_phase(row.phase, lane) != phase_id)
+        if (!lane_active(lanes.mask, lane) || gfx950_phase(row.phase, lane) != phase_id) {
           continue;
+        }
         phase.add_bytes(lane, lanes.addresses[lane], lanes.bytes(lane, issue.bytes_per_lane));
         out.misaligned |= lanes.addresses[lane] % align != 0;
       }
-      if (!phase.empty())
+      if (!phase.empty()) {
         phase.cost(row.period, set * phase_count(row.phase) + phase_id, out);
+      }
     }
   }
   return out;
@@ -244,9 +262,11 @@ IssueCost gfx950_cost(const DsIssue &issue) {
 /// @brief Largest power of two, up to 16, dividing every active lane's address.
 uint32_t common_alignment(uint32_t wave_size, const AddressSet &lanes) {
   uint64_t bits = 16;
-  for (uint32_t lane = 0; lane < wave_size; ++lane)
-    if (lane_active(lanes.mask, lane))
+  for (uint32_t lane = 0; lane < wave_size; ++lane) {
+    if (lane_active(lanes.mask, lane)) {
       bits |= lanes.addresses[lane];
+    }
+  }
   return static_cast<uint32_t>(bits & ~(bits - 1));
 }
 
@@ -284,21 +304,25 @@ uint32_t packed_half_cycles(uint32_t lanes) {
 ///        and one at an odd dword per cycle, whatever their banks.
 void packed_half_cost(const DsIssue &issue, IssueCost &out) {
   std::array<uint32_t, 2> count{};
-  for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
-    if (lane_active(issue.lane_mask, lane))
+  for (uint32_t lane = 0; lane < issue.wave_size; ++lane) {
+    if (lane_active(issue.lane_mask, lane)) {
       ++count[(issue.addresses[lane] / 4) % 2];
+    }
+  }
   const uint32_t heavier = count[1] > count[0] ? 1 : 0;
   out.cycles = packed_half_cycles(count[heavier]);
   out.ideal_cycles = packed_half_cycles((count[0] + count[1] + 1) / 2);
   out.phases = 1;
-  if (out.cycles == out.ideal_cycles)
+  if (out.cycles == out.ideal_cycles) {
     return;
+  }
   out.example.extra_cycles = out.cycles - out.ideal_cycles;
   out.example.residue = heavier;
   for (uint32_t lane = 0;
        lane < issue.wave_size && out.example.lane_count < ConflictExample::kMaxLanes; ++lane) {
-    if (!lane_active(issue.lane_mask, lane) || (issue.addresses[lane] / 4) % 2 != heavier)
+    if (!lane_active(issue.lane_mask, lane) || (issue.addresses[lane] / 4) % 2 != heavier) {
       continue;
+    }
     out.example.lanes[out.example.lane_count] = static_cast<uint8_t>(lane);
     out.example.addresses[out.example.lane_count] = issue.addresses[lane];
     ++out.example.lane_count;
@@ -310,33 +334,41 @@ void packed_half_cost(const DsIssue &issue, IssueCost &out) {
 Gfx1250Phases gfx1250_access_phases(uint32_t bytes, uint32_t align, bool is_load) {
   switch (bytes) {
   case 16:
-    if (align >= 8)
+    if (align >= 8) {
       return {16, is_load || align >= 16};
-    if (align == 4)
+    }
+    if (align == 4) {
       return {8, true};
+    }
     return {2, is_load};
   case 12:
-    if (align >= 16)
+    if (align >= 16) {
       return {16, true};
+    }
     if (align >= 4) {
-      if (is_load)
+      if (is_load) {
         return {0, true};
+      }
       return {8, true};
     }
     return {2, is_load && align == 1};
   case 8:
-    if (align >= 8)
+    if (align >= 8) {
       return {32, true};
-    if (align == 4)
+    }
+    if (align == 4) {
       return {16, true};
+    }
     return {4, is_load};
   case 4:
-    if (align >= 4)
+    if (align >= 4) {
       return {32, true};
+    }
     return {8, is_load};
   default:
-    if (align >= bytes)
+    if (align >= bytes) {
       return {32, true};
+    }
     return {8, is_load && bytes == 2 && align == 1};
   }
 }
@@ -344,8 +376,9 @@ Gfx1250Phases gfx1250_access_phases(uint32_t bytes, uint32_t align, bool is_load
 /// @brief Non-atomic opcodes whose phases were measured on gfx1250 at some
 ///        request sizes and alignments.
 bool gfx1250_plain(std::string_view mnemonic) {
-  if (mnemonic.starts_with("ds_load_tr"))
+  if (mnemonic.starts_with("ds_load_tr")) {
     return mnemonic == "ds_load_tr16_b128" || mnemonic == "ds_load_tr8_b64";
+  }
   return mnemonic.starts_with("ds_load_b") || mnemonic.starts_with("ds_load_u") ||
          mnemonic.starts_with("ds_load_i") || mnemonic.starts_with("ds_store_b") ||
          mnemonic.starts_with("ds_load_2addr_b") ||
@@ -363,8 +396,9 @@ IssueCost gfx1250_cost(const DsIssue &issue) {
     return out;
   }
   const bool plain = !atomic && gfx1250_plain(issue.mnemonic);
-  if (!atomic && !plain)
+  if (!atomic && !plain) {
     out.inferred = true;
+  }
   // Each address set of a dual-address opcode is a separate pass.
   AddressSet sets[2] = {{{}, 0, {}}, {{}, 0, {}}};
   const int set_count = address_sets(issue, sets);
@@ -383,21 +417,27 @@ IssueCost gfx1250_cost(const DsIssue &issue) {
     if (phases.lanes == 0) {
       for (uint32_t dword = 0; dword < 3; ++dword, ++phase_id) {
         Phase phase;
-        for (uint32_t lane = 0; lane < issue.wave_size; ++lane)
-          if (lane_active(lanes.mask, lane) && lanes.bytes(lane, bytes) > 4 * dword)
+        for (uint32_t lane = 0; lane < issue.wave_size; ++lane) {
+          if (lane_active(lanes.mask, lane) && lanes.bytes(lane, bytes) > 4 * dword) {
             phase.add_bytes(lane, lanes.addresses[lane] + 4 * dword, 4, lanes.addresses[lane]);
-        if (!phase.empty())
+          }
+        }
+        if (!phase.empty()) {
           phase.cost(kBanks, phase_id, out);
+        }
       }
       continue;
     }
     for (uint32_t first = 0; first < issue.wave_size; first += phases.lanes, ++phase_id) {
       Phase phase;
-      for (uint32_t lane = first; lane < first + phases.lanes && lane < issue.wave_size; ++lane)
-        if (lane_active(lanes.mask, lane) && lanes.bytes(lane, bytes) > 0)
+      for (uint32_t lane = first; lane < first + phases.lanes && lane < issue.wave_size; ++lane) {
+        if (lane_active(lanes.mask, lane) && lanes.bytes(lane, bytes) > 0) {
           phase.add_bytes(lane, lanes.addresses[lane], lanes.bytes(lane, bytes));
-      if (!phase.empty())
+        }
+      }
+      if (!phase.empty()) {
         phase.cost(kBanks, phase_id, out);
+      }
     }
   }
   return out;
@@ -406,8 +446,9 @@ IssueCost gfx1250_cost(const DsIssue &issue) {
 } // namespace
 
 IssueCost issue_cost(Target target, const DsIssue &issue) {
-  if ((issue.lane_mask | issue.secondary_lane_mask) == 0 || issue.bytes_per_lane == 0)
+  if ((issue.lane_mask | issue.secondary_lane_mask) == 0 || issue.bytes_per_lane == 0) {
     return {};
+  }
   IssueCost out = target == Target::Gfx950 ? gfx950_cost(issue) : gfx1250_cost(issue);
   out.unmodelled = issue.atomic != AtomicKind::None && shares_dword(issue);
   return out;

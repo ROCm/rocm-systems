@@ -3,8 +3,10 @@
 ## RDNA 3 and RDNA 4 instruction coverage
 
 The [hardware replay](../../tests/rdna_arithmetic/README.md) compares
-rocjitsu with a Radeon PRO W7900 (`gfx1100`) and a Radeon AI PRO R9700
-(`gfx1201`). All three bit-exact modes match the captured register results.
+rocjitsu with a Radeon PRO W7900 (`gfx1100`), a Radeon AI PRO R9700 and
+two Radeon RX 9070 XTs (`gfx1201`). Both RX 9070 XTs reproduced the
+earlier R9700 digests. All three gfx1201 cards also agreed on
+`DS_BPERMUTE_FI_B32`. All three bit-exact modes match the captured register results.
 Strict mode with FP status also matches the seven sticky exception flags.
 The unit of coverage is a distinct ISA mnemonic.
 
@@ -15,11 +17,11 @@ The unit of coverage is a distinct ISA mnemonic.
 | Vector register operations, including interpolation | 481 | 481 |
 | Dual issue (VOPD) | 17 | 17 |
 | Matrix (WMMA and SWMMAC) | 6 | 22 |
-| DS swizzle and permutes | 3 | 3 |
+| DS swizzle and permutes | 3 | 4 |
 | Image LOD and four-result ray intersections | 3 | 3 |
-| **Mnemonics tested** | **655** | **734** |
-| Wave32 encoding forms | 4,276 | 4,497 |
-| Wave64 encoding forms | 4,214 | 4,435 |
+| **Mnemonics tested** | **655** | **735** |
+| Wave32 encoding forms | 4,276 | 4,498 |
+| Wave64 encoding forms | 4,214 | 4,436 |
 
 The [RDNA 3 XML](../../../../shared/machine-readable-isa/isa/amdgpu_isa_rdna3.xml)
 lists 1,148 mnemonics and the
@@ -31,7 +33,7 @@ and `IMAGE_BVH8_INTERSECT_RAY` traversal instructions are outside its scope.
 
 ### Operand and graphics rules
 
-- On both cards, VOP3 `V_CVT_PK_NORM_I16_F16` and `V_CVT_PK_NORM_U16_F16`
+- On gfx1100, gfx1151 and gfx1201, VOP3 `V_CVT_PK_NORM_I16_F16` and `V_CVT_PK_NORM_U16_F16`
   with OP_SEL[3] copy the first converted source to both halves of the
   destination. Source half selection, sign modifiers and DPP routing still apply.
 - On gfx1201, `V_CVT_PK_F32_FP8` and `V_CVT_PK_F32_BF8` use the FP32 bits
@@ -41,16 +43,243 @@ and `IMAGE_BVH8_INTERSECT_RAY` traversal instructions are outside its scope.
   selection as [gfx1151](#rdna-35-operand-and-graphics-rules). GFX12 also
   accepts the 6E4_FLOAT texture format.
 - `IMAGE_BVH_INTERSECT_RAY` and `IMAGE_BVH64_INTERSECT_RAY` share the gfx1151
-  rounding and flushing rules. GFX12 supports triangle-first sorting,
+  finite distance rounding and flushing rules. GFX12 supports triangle-first sorting,
   procedural primitives in triangle slots and
   [high-precision 64-byte boxes](https://github.com/GPUOpen-Drivers/gpurt/blob/7b226d48b46b7e92fec3b9ecc5712e5bf2bf3dd9/src/shadersClean/common/gfx12/HighPrecisionBoxNode.hlsl).
   The GFX12 pointer-flag mode encodes primitive type and opacity in the
   signs of the two barycentric coordinates.
 
+### Physical memory and graphics comparisons on RDNA 3 through 4
+
+Separate device probes extended the register comparisons to the GFX11.0
+W7900, the GFX11.5 Radeon 8060S and two GFX12 RX 9070 XTs. Each column
+counts distinct XML mnemonics, assigning an instruction to just one row.
+
+| Tested family | gfx1100 | gfx1151 | gfx1201 |
+|---|---:|---:|---:|
+| Register replay, including LOD and four-result ray intersections | 655 | 713 | 735 |
+| Scalar MODE and exception controls | 5 | 5 | 5 |
+| LDS arithmetic and exchanges | 80 | 80 | 83 |
+| BUFFER, FLAT, GLOBAL and IMAGE atomics | 105 | 105 | 118 |
+| Formatted buffer and image transfers | 44 | 44 | 44 |
+| Sampling, gathers, resource information and multisample loads | 58 | 58 | 58 |
+| Traversal stack and paired ray instructions | 1 | 1 | 5 |
+| **Total** | **948** | **1,006** | **1,048** |
+
+The atomic tests used independent locations in LDS or device memory.
+They compared both the returned registers and the stored bytes. On
+GFX11, global floating-point MIN and MAX flush denormals and prioritize
+a signaling NaN. On GFX11 and GFX12, LDS append and consume address the
+counter relative to the workgroup base and ignore M0. GFX12 ordered add
+was tested with matching and mismatched IDs on a compute queue.
+
+The [image tests](../../tests/image_access_test.cpp) cover the following
+target differences.
+
+- On GFX11.0, MSAA channel selection within a 64-bit payload follows
+  DMASK. DST_SEL can select the half of a 128-bit texel or a constant.
+  GFX11.5 and GFX12 use DST_SEL for every channel.
+- Anisotropic sampling, reduction, depth comparison and linear filtering
+  depend on the texel type and mip and slice weights. GFX12 can preserve
+  negative zero when only one floating-point texel contributes.
+- GFX11.0 accepts an unordered entry when the extent and exit are both
+  infinite. Sorting by length or midpoint can depend on the final
+  slab's raw inverse direction even when the hit test flushes it.
+  GFX11.5 and GFX12 order an unordered key with positive infinity.
+- GFX12 `IMAGE_BVH8_INTERSECT_RAY` splits paired boxes or triangles.
+  `IMAGE_BVH_DUAL_INTERSECT_RAY` takes two offsets. The unit checks each
+  slot against the resource limit. An enabled instance in the first slot
+  consumes both groups, even when the instance is outside the resource.
+  Wide sorting merges both sets of children, including empty box slots.
+- Paired rays take their own reciprocal. A direction of zero gives
+  infinity. A nonzero subnormal gives the largest finite value of the
+  same sign. Instance transforms use two sums of truncated products per
+  component. Even a mask miss updates the origin and direction. Instance
+  lanes write only VDATA words 2, 3, 6 and 7 alongside the ray groups.
+
+Separate BC1 probes on the W7900 and R9700 compared explicit-mip loads
+and point samples. For a four-level 12×12 image, texel (5,5) at mip 1
+selected the last of four blocks. For 9×9, only one block was visible
+at mip 1, but mip 0 still began at byte 1,024. A 33×33 image in
+256-byte tiles had the same mip 0 offset. The [layout tests](../../tests/image_addressing_test.cpp)
+check the addressable blocks separately from the padded allocation.
+On the R9700, resident BC1 loads returned the same texels with TFE
+enabled and preserved the incoming status word. A packed RGB9E5 load
+returned the raw DWORD.
+
+[Arithmetic regression tests](tests/graphics/bvh_test.cpp) preserve
+device results for exceptional sort keys, shared child pointers and
+transformed rays. The device probes also exercised the GFX11 traversal
+stack and all three GFX12 push/pop forms, including the retained
+second child and the contents of consumed LDS slots.
+
+On GFX11, multisampled Z-order layouts share the 32-bit element
+limit with GFX10. Color layouts support wider texels. The
+[address tests](../../tests/image_addressing_test.cpp) check both
+64 KiB and 256 KiB tiles for the 8060S and W7900.
+
+The measurements sample combinations of resource layouts, sampler
+controls, node contents and wave state. They exclude GDS, graphics
+pipeline state and memory ordering between concurrent writers. The
+checked-in replay covers the first row. The remaining rows have targeted
+regression tests.
+
+## RDNA1 and RDNA2 instruction coverage
+
+The [GFX10 replay](../../tests/rdna_arithmetic/README.md) checks all **607**
+applicable RDNA1 mnemonics on gfx1010 and all **614** RDNA2 mnemonics on
+gfx1030. There are 1,149 and 1,153 mnemonics respectively in
+the full XML inventories. Form counts below apply to **each** wave width.
+
+| Family | RDNA1 mnemonics | RDNA1 forms | RDNA2 mnemonics | RDNA2 forms |
+|---|---:|---:|---:|---:|
+| Scalar register operations | 146 | 411 | 146 | 411 |
+| Vector register operations, including interpolation | 457 | 2,945 | 462 | 2,989 |
+| DS swizzle and permutes | 3 | 3 | 3 | 3 |
+| Image LOD and ray intersections | 1 | 2 | 3 | 8 |
+| **Total** | **607** | **3,361** | **614** | **3,411** |
+
+Both numeric policies preserve incoming TRAPSTS. The reporting policy
+reproduces the captured sticky flags. In all three policies, SDWA
+`V_SIN_F32` with output scaling preserves a signaling NaN when
+MODE.IEEE is clear and CLAMP is off. FP32 interpolation rounds the
+product separately on gfx1010 and fuses the multiply and add on gfx1030.
+LOD queries use level-zero extents, including across cube seams. The point
+filter on RDNA1 can round before clamping to fractional mip limits.
+RDNA2 ray intersections use word-wise NSA addresses and pack the three
+direction components before the three inverse components with A16.
+The [graphics tests](tests/graphics) cover invalid rays, NaN denominators
+and unordered entry distances. RDNA2 compares the rounded slab distances
+even when the input box planes are reversed.
+
+Separate probes covered **192** RDNA1 and **194** RDNA2 memory atomic
+mnemonics. They checked both the returned registers and memory, including
+FLAT addressed to LDS, the paired DS exchanges, all four combinations of
+input and output denormal control, and the 32-bit and 64-bit image forms.
+MIN/MAX select among flushed inputs, prefer a signaling NaN and break
+NaN ties in favor of the incoming data. Compare-swap flushes only for the
+comparison. [DS, BUFFER and GLOBAL](../../tests/atomic_semantics_and_decode_test.cpp)
+use the width-specific control. [Image atomics](../../tests/image_access_test.cpp)
+use the FP32 control at both widths. [LDS counters](../../tests/lds_counter_test.cpp)
+use the instruction offset relative to the workgroup and ignore M0.
+The probes used LDS and private device allocations. GDS and ordered counts
+are outside these measurements. Atomics are outside the replay table.
+
+In a [mixed-segment wave](../../tests/rdna1_memory_test.cpp), the RX 5700 XT
+ignores the generic FLAT immediate on global loads, stores and returning
+atomics. LDS and scratch lanes keep the offset, as do explicit GLOBAL
+instructions. The RX 6800 XT applies the offset to all three segments.
+
+Formatted transfers also lie outside the replay table. Separate probes
+checked all **34** [formatted buffer](../../tests/buffer_format_test.cpp)
+load/store mnemonics with all 77 RDNA1 and 63 RDNA2 buffer formats.
+They also checked **12** [formatted image](../../tests/image_access_test.cpp)
+load/store mnemonics and **14** raw PCK load/store mnemonics, including
+mip and horizontal transfers. Ordinary image transfers covered all 15
+nonzero masks and all 1,296 defined channel selector patterns for
+selected formats.
+
+- D16 loads saturate integers. UNORM16/24 and SNORM16 round directly to
+  half precision, including values where FP32 conversion would round twice.
+  Unsigned scaled 16-bit inputs saturate to the largest finite half.
+- Integer stores saturate. Scaled stores use normalized conversion.
+  FLOAT16 and unsigned FLOAT10/11 stores truncate finite inputs.
+  A NaN keeps its representable payload bits and remains a NaN.
+- Untyped loads repeat narrow storage channels. Typed loads zero-fill
+  missing channels. Sparse image stores scatter the packed D16 inputs
+  according to DMASK. Formats 137 and 141–144 ignore single-texel
+  converted stores.
+- For one raw texel, PCK loads compact the selected storage words.
+  Stores zero-fill words omitted by DMASK. Horizontal PCK2/PCK4
+  transfers instead pack the texels into one VDATA word and require
+  DMASK X. A two-byte PCK2 store saturates to 16 bits on RDNA1 and
+  truncates on RDNA2.
+- Converted BY2/BY4 groups use memory channel order and require a full
+  mask. The fourth sRGB slot remains linear.
+- Both horizontal forms check the entire group at the requested X.
+  Loads then align X down to the group size. Stores start at X and
+  stop at the end of the storage DWORD. Groups exceeding four storage
+  bytes are rejected before issue. Wider BY stores stalled hardware
+  probes and wider groups remain unqualified.
+
+These image-transfer probes used uncompressed, linear images.
+
+RDNA2 also implements **IMAGE_MSAA_LOAD**. Read-only probes compared
+720 multisample forms and 96 ordinary image loads on tiled 2D and array
+surfaces. DMASK selects from an aligned group of four fragments. Two
+fragments repeat, and oversized indices select the last group. The
+descriptor's channel selectors have no effect. UNORM depth and UINT
+stencil select different components of the paired formats. The fourth
+sRGB fragment still receives the color conversion. The selectors and
+fragment addresses are covered by the [image tests](../../tests/image_access_test.cpp).
+GFX10 multisampled Z-order layouts accept up to 32 bits per texel.
+The [address tests](../../tests/image_addressing_test.cpp) cover this
+limit and the wider color formats.
+The RX 6800 XT uses GB_ADDR_CONFIG `0x444`. The RDNA1
+XML also lists IMAGE_MSAA_LOAD, but gfx1010 does not support it.
+
+Separate read-only texture probes covered all **56** SAMPLE and **27**
+GATHER mnemonics, plus **GET_RESINFO**, on the same two GPUs.
+The [sampler tests](../../tests/image_access_test.cpp) and
+[resource tests](../../tests/image_resource_test.cpp) retain selected results.
+
+- Sampling covered 1D, 2D, 3D, array and cube views, A16 coordinates,
+  D16 outputs, explicit and implicit gradients, permuted NSA registers,
+  LOD controls, border and addressing modes, EXEC masks and LWE/TFE status.
+  The probes exercised uncompressed formats and BC1–BC5 with linear layouts.
+- GFX10 compares fractional LOD with the warning threshold and reports
+  the selected mip. The shader minimum can exceed the sampler maximum.
+  Coarse derivatives use the first active lane of each quad. Implicit
+  derivatives read helper lanes and unfold adjacent cube faces. Gradients
+  use level-zero extents before the base level is subtracted. PERF_MIP
+  can move the entire weight and the reported mip to the coarser level.
+- The floating-point filter aligns texels within each XY footprint,
+  keeping 43 bits for FP32 or 21 for FP16 and sRGB. Slice and mip
+  accumulation retains the exponent after cancellation. At a seamless
+  cube corner the three incident faces have separate quantized weights.
+- Fixed-point filtering rounds each contribution and the sum separately.
+  Integer blends use point filtering. Depth comparisons quantize the
+  reference before testing D16 and D24, and flush FP32 subnormals.
+- A four- or eight-texel horizontal gather centers the mip row inside
+  its footprint if the row is shorter than half the footprint and
+  both ends fall outside the row. Odd padding goes on the right.
+  Border and edge addressing apply to the resulting texel positions.
+- Anisotropic filtering of 2D and array views uses up to 16 footprints
+  per mip. GFX10 accumulates the coarser mip first, then advances along
+  each mip's major axis. The combined XY, mip and anisotropic weights
+  need up to 35 fractional bits. With mip filtering disabled, spacing
+  uses a whole-level span. A single mip still needs implicit derivatives
+  unless ANISO_OVERRIDE disables the extra taps.
+- With only one of MIN and MAG anisotropic, a quad with identical
+  derivatives shares the first active lane's choice of anisotropy.
+  Differing explicit gradients can give different choices per lane.
+- MIN and MAX reductions use the texel's numeric type, ignore zero-weight
+  taps and prefer a number to a NaN. FORCE_DEGAMMA treats byte colors
+  as sRGB except for R8 assigned to alpha. SKIP_DEGAMMA and FORCE_DEGAMMA
+  together preserve the resource format.
+- All 1,024 tested GET_RESINFO forms covered eight dimensions, sixteen
+  destination masks and all combinations of A16, TFE and R128. On RDNA1,
+  the array-size subtraction precedes endpoint masking.
+
+Including the five scalar MODE/TRAPSTS controls, these disjoint probes
+and the register replay cover **934** RDNA1 and **944** RDNA2 mnemonics.
+These counts describe instruction coverage. Descriptor combinations,
+tiled and sparse layouts, compressed formats and memory ordering have
+only partial or no coverage.
+
+The gfx1010 vector ALU produced different results across identical
+multi-wave launches when an explicit source used the scalar NULL selector
+(125). Both strict policies conservatively reject these RDNA1 operations
+before writeback. Loose and best-effort retain the ISA value of zero.
+Inline zero (128), scalar NULL and v125 remain supported. The RX 6800 XT
+consistently reads zero from vector NULL sources. The replay
+uses repeatable inputs. Its finite captures do not cover every encoding
+or operand combination.
+
 ## RDNA 3.5 instruction coverage
 
 The [gfx1151 capture](../../tests/rdna_arithmetic/gfx1151_cases.h) covers
-**713 of 713 applicable instructions (100%)** in all three bit-exact modes.
+**713 register mnemonics** in all three bit-exact modes.
 The unit of coverage is a distinct ISA mnemonic. The fixture includes one form per
 XML `InstructionEncoding` row at capture time for each supported wave width.
 This counts individual VOPD slots, literal source positions and DPP forms,
@@ -257,9 +486,11 @@ The status-preserving RDNA entries above are not shared with CDNA. gfx1250
 mixed FMA uses `_gfx1250` entries with the RDNA4 values: explicit mode 3 returns
 `UNSUPPORTED_FP_STATUS` without a status write. The CDNA and gfx1250 CLASS, MULLIT,
 TRIG_PREOP (except gfx950), packed-RTZ (except non-DPP gfx942/gfx950), integer-to-FP64,
-floor/nearest conversion and FP16 DOT2 (except gfx950) entries still reject mode 3.
-`v_trig_preop_f64_*_gfx950`, non-DPP `v_cvt_pk_rtz_f16_f32_*_{gfx942,gfx950}` (with `OMOD` clear or
-`mul:2` on `gfx942`), and `v_dot2_f32_f16_*_gfx950`/`v_dot2c_f32_f16_*_gfx950` accept mode 3 and
+floor/nearest conversion (except non-DPP gfx942/gfx950) and FP16 DOT2 (except gfx950) entries still
+reject mode 3. `v_trig_preop_f64_*_gfx950`, non-DPP `v_cvt_pk_rtz_f16_f32_*_{gfx942,gfx950}` (with
+`OMOD` clear or `mul:2` on `gfx942`), non-DPP `v_cvt_{floor,nearest}_i32_f32_*_{gfx942,gfx950}`
+(plain VOP1 and VOP3 in the VM; active DPP and SDWA reject mode 3), and
+`v_dot2_f32_f16_*_gfx950`/`v_dot2c_f32_f16_*_gfx950` accept mode 3 and
 leave `TRAPSTS` unchanged.
 
 gfx1250 SFU entries do not inherit the RDNA4 status reporting above. This covers
@@ -307,20 +538,32 @@ gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_div_scale_{f32,f64}_gfx950`, `v_div_fmas_{f32,f64}_gfx950`, and
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950`) are calibrated against MI350X
 hardware captures and accept `bit_exact_strict` across register, non-`row_newbcast`
-`DPP16`, and non-prescaled `SDWA` encodings (plus active register `OMOD` on
+`DPP16`, and non-prescaled `SDWA` encodings (with `v_{rcp,rsq,sqrt}_f64_gfx950`
+also accepting `bit_exact_strict_with_fp_status` with `DX10_CLAMP`/`CLAMP`/`OMOD`
+`TRAPSTS` suppression and active `mul:2`/`div:2` under RNE or input-flushed RTZ while
+rejecting `mul:4` and other active FP64 roundings, plus active `mul:2` on FP16/FP32 SFU
+VOP3 and `SDWA` while FP16 `mul:4`/`div:2` and `v_rcp_iflag_f32_gfx950` `SDWA` `OMOD`
+remain rejected, active VOP3 `mul:2`/`div:2` on FP32 SFUs and
+`v_rcp_iflag_f32_gfx950`, active register `OMOD` on
 `v_{rcp,exp}_f32_gfx950` and active `SDWA` `OMOD` with preserved FP32
-subnormals on `v_{rcp,rsq}_f32_gfx950`); `DIV_SCALE` including `OMOD`/`CLAMP`
-(no architectural FP-status output), `v_div_fmas_{f32,f64}_gfx950` (RNE/RTZ with
-preserved input/output denormals and `CLAMP`/`OMOD` clear), and
-`v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950` (RNE/RTZ across all four
-`FP_DENORM` modes with `CLAMP`/`OMOD`/DPP clear) also accept
-`bit_exact_strict_with_fp_status` (`DX10_CLAMP`-gated `TRAPSTS`: suppression under
-`DX10_CLAMP == 1` is captured on MI350X at `MODE = 0x300..0x3f0` with `IEEE = 1`,
-while `0x1f0` with `IEEE = 0` follows the same `DX10_CLAMP` gate pending a
-dedicated `0x1f0` capture), while
+subnormals on `v_{rcp,rsq}_f32_gfx950`, plus active `OMOD_2` (`mul:2`) under RNE or
+input-flushed RTZ on unclamped `VCC=0` `v_div_fmas_{f32,f64}_gfx950` and unclamped
+non-DPP `v_div_fixup_{f16,f32,f64}_gfx950` without `FP16_OVFL` on `F16`, flushing
+subnormal quotients to `+0.0` before doubling); `DIV_SCALE` including `OMOD`/`CLAMP`
+(no architectural FP-status output), `v_div_fmas_{f32,f64}_gfx950`, and
+`v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950` also accept
+`bit_exact_strict_with_fp_status` across all four guest rounding modes and all four
+input/output `FP_DENORM` combinations (`DX10_CLAMP`-gated `TRAPSTS`, captured across
+30 MI350X `MODE` presets including `0x100`/`0x1f0`/`0x300..0x3f0` `DX10_CLAMP == 1`
+suppression, exact subnormal `DIV_FMAS` output-flush `0x30`, and `TRAPSTS`
+suppression under `CLAMP` or qualified `OMOD_2` on `VCC=0` `DIV_FMAS` and non-legacy
+non-DPP `DIV_FIXUP`), while
 unmeasured `bit_exact_strict_with_fp_status` controls return
-`UNSUPPORTED_FP_STATUS`, while `row_newbcast` `DPP16` and uncaptured effective
-`OMOD` paths remain rejected in strict exact modes. CDNA3 and CDNA4
+`UNSUPPORTED_FP_STATUS`, while uncaptured effective `OMOD` paths and `row_newbcast`
+`DPP16` (except in the direct `v_div_fixup_{f16,legacy_f16}_*_gfx950` C APIs, which
+do not gate `row_newbcast` in mode 2 when `OMOD` is inactive and reject all F16 DPP
+in mode 3; VOP3 `V_DIV_FIXUP_*` cannot encode DPP in the VM) remain rejected in
+strict exact modes. CDNA3 and CDNA4
 `V_{EXP,LOG}_LEGACY_F32` (`_gfx942`/`_gfx950`, while CDNA1/2 `_gfx908` retains
 the loose-only base-2 approximation) implement the MI300X/MI350X-captured
 retired signed-zero and `IEEE`/`DX10_CLAMP` `NaN` contract across modes 0–3 on
@@ -387,16 +630,27 @@ gfx942 and gfx950 FP32/FP64 MIN/MAX use the unsuffixed entries, which also selec
 two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Those entries accept
 `bit_exact_strict_with_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
 that mode before calling them, as the VM does. gfx942 also calls the `_gfx950` F16 MIN/MAX and
-F16/F32 MIN3/MAX3/MED3 entries (MI300A/X), and keeps `_gfx942` for packed FP16. gfx950 also
+F16/F32 MIN3/MAX3/MED3 entries (MI300A/X; because those `_gfx950` ternary entries report MI350X
+`TRAPSTS` in `bit_exact_strict_with_fp_status`, gfx942 callers must reject mode 3 before calling
+them, as the VM does), and keeps `_gfx942` for packed FP16. gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
 numeric and propagating binary/ternary selection, including packed FP16 forms. Loose retains its
 respective numerical and output-control policies, with scalar, AVX2 and AVX-512 paths.
 
-FP-status reporting is not implemented for the suffixed CDNA selection entry points, so they return
-`RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM stops
-execution. gfx950 propagating FP32 ternary selection
-ignores OMOD in every MODE and still applies CLAMP, as MI350X does. Selected NaN inputs are rejected
+On gfx950, the non-DPP `_gfx950` ternary selection entries (F16/F32 MIN3/MAX3/MED3 with `OMOD`
+clear or `mul:2`/`div:2`, and F32 MINIMUM3/MAXIMUM3 across all `OMOD` encodings) and packed FP16
+selection entries (`PK_MIN_F16`/`PK_MAX_F16` and `PK_MINIMUM3_F16`/`PK_MAXIMUM3_F16`) accept
+`bit_exact_strict_with_fp_status`. In that mode, MI350X-calibrated `TRAPSTS` causes (`INVALID` and
+staged `INPUT_DENORM`, with `MED3` requiring all three sources to be finite for `INPUT_DENORM` and
+F32 MINIMUM3/MAXIMUM3 not gating first-pair `INPUT_DENORM` on `C`) are accumulated only when
+`DX10_CLAMP == 0` and instruction `CLAMP` is clear; `mul:2` and `div:2` also suppress `TRAPSTS`
+updates on MIN3/MAX3/MED3 while leaving `TRAPSTS` reporting active on F32 MINIMUM3/MAXIMUM3 (which
+ignore `OMOD` in every MODE for both value and `TRAPSTS` while still honoring `CLAMP`). Unpacked
+`_gfx950` F16 MIN/MAX, `_gfx950` ternary DPP or MIN3/MAX3/MED3 `OMOD_4`, and the `_gfx942` and
+`_gfx1250` suffixed selection entry points do not implement FP-status reporting, so they return
+`RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM
+stops execution. Selected NaN inputs are rejected
 for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
 qualification. Rejection leaves the destination unchanged.
 
@@ -461,9 +715,9 @@ DX10_CLAMP_OFF; conversions also suppress them for an encoded OMOD.
   and INPUT_DENORM. CLAMP without OMOD adds INEXACT for a discarded fraction, including the
   GFX10 SDWA encodings whose CLAMP/OMOD the decoder forwards (gfx1010, MODE 0xf0).
 - Unary NORM_I16/U16_F16, PACK_B32_F16 and the RDNA4 FP8/BF8 PK/SR narrowing report INVALID
-  and INPUT_DENORM. CLAMP suppresses the unary normalization and PACK_B32_F16 causes on every
-  target; a nonzero OMOD suppresses the unary normalization causes only before gfx12. PACK
-  CLAMP also clamps each half to [0,1].
+  and INPUT_DENORM. CLAMP suppresses all three groups of causes. For FP8/BF8 it preserves the
+  converted data. A nonzero OMOD suppresses the unary normalization causes only before gfx12.
+  PACK CLAMP also clamps each half to [0,1].
 - I32/U32 to FP64, FLOOR/NEAREST I32_F32, packed normalized conversions, PK_RTZ_F16_F32,
   PK_I16/U16_F32 and PK_U8_F32 accept explicit reporting and leave status unchanged.
 
@@ -472,7 +726,10 @@ mode (gfx1010/gfx1030 give `0x7c00` for U16 65535 with `div:2` at MODE 0 and `0x
 FP16_OVFL), so both strict modes accept them; the encoded OMOD suppresses their causes. The
 `_gfx1250` conversion and PACK exports keep their previous qualification and do not report RDNA4
 causes.
-The gfx1151 replay checks conversion and pack results and TRAPSTS in both wave widths.
+For GFX10 unary NORM, OP_SEL has no effect. With OP_SEL[3] set, packed
+NORM writes the converted A value to the high half and clears the low
+half. The [conversion tests](tests/conversion/normalized_test.cpp) check
+both wave widths. The RDNA replay also checks conversion results and TRAPSTS.
 
 ## Scalar floating point
 
@@ -484,6 +741,13 @@ unsuffixed entry points have no DX10_CLAMP gate: with DX10_CLAMP set,
 writes and trap delivery. gfx1150 and gfx1250 use the architecture-specific library
 policies documented below; the gfx1250 entry points reject mode 3. `S_CVT_PK_RTZ_F16_F32`
 accepts mode 3 and leaves the status register unchanged.
+
+On gfx1201, V_S_EXP, LOG, RCP, RSQ and SQRT with an FP16 operand
+select a register or literal half with OP_SEL[0]. OP_SEL[3] copies
+the half result into both halves of the destination SGPR. These
+instructions execute even with an empty EXEC mask. On gfx1100,
+gfx1151 and gfx1201, narrow aperture selectors 235 through 238
+deliver the low address word.
 
 ## Older native FP16 FMA
 
@@ -607,12 +871,12 @@ SDWA scales before rounding; ordinary forms round before OMOD. These targets int
 FP-status reporting for these operations. RDNA3.5 supports FP16 arithmetic and LDEXP
 in both strict modes.
 
-gfx1010/gfx1030 ADD/SUB/SUBREV/MUL use explicit model variants. Loose and BestEffort retain
-their numeric paths: gfx1010 keeps encoded-result tininess and quiets input signaling NaNs, and
-gfx1030 keeps the gfx11 numeric model; neither touches FP status. `bit_exact_strict` and
-`bit_exact_strict_with_fp_status` use the measured RDNA half arithmetic on both generations, and
-mode 3 reports FP status. With IEEE and DX10_CLAMP clear, decoded `v_add_f16` of `0x7c01` and
-1.0 preserves `0x7c01` and raises INVALID on both gfx1010 and gfx1036.
+For GFX10 FP16 ADD/SUB/SUBREV/MUL, the direct wave entries and decoded
+instructions use the same measured RDNA arithmetic in all three bit-exact
+policies. Only the status-reporting policy updates TRAPSTS. With IEEE and
+DX10_CLAMP clear, adding 1.0 to `0x7c01` preserves the signaling NaN and
+raises INVALID on gfx1010 and gfx1030. SUBREV negates the first
+source and returns `0xfc01`. Loose keeps the inherited numeric paths.
 
 gfx1010/gfx1030 LDEXP uses the gfx942 variant for Loose, and RDNA3's unsuffixed entry, with its
 strict modes and TRAPSTS causes, for `bit_exact_best_effort`, `bit_exact_strict` and
@@ -768,22 +1032,23 @@ existing numeric models.
 
 ## Older native FP32 FMA
 
-Native FMA and FMAC on gfx908/gfx90a, and the VOP3- and SDWA-encoded FMAC on
-gfx1010/gfx1030, use the existing FP32 FMA implementation. These bindings support
-Loose and Best Effort using scalar, AVX2 and AVX-512-v4 arithmetic. Reusing the model does not establish new hardware
-qualification. Other gfx1010/gfx1030 FMA, FMAC and FMAMK/FMAAK forms use the
-`_gfx10` pre-gfx12 model of ordinary FP32 arithmetic and accept modes 2 and 3. Separately rounded MAC/MAD remain a separate
-migration. Ordinary RDNA 3 and RDNA 3.5 FP32 FMA and FMAC use the pre-GFX12
+Native FMA and FMAC on gfx908/gfx90a support Loose and Best Effort.
+Gfx1010/gfx1030 FMA, FMAC, FMAMK and FMAAK use the pre-GFX12
+reporting entry point in both strict modes. VOP3 FMAC reads the old
+destination as the addend, including when a source aliases it. Its
+register and literal forms were compared with both GPUs. GFX10 has
+no SDWA form of FP32 FMAC. Ordinary RDNA 3 and RDNA 3.5 FP32 FMA and FMAC use the pre-GFX12
 reporting entry point, including VOP3 FMAC with the old destination as the
 addend. Both strict modes accept these forms.
 
 ## Older Legacy/DX9 arithmetic
 
-Legacy FP32 MUL on gfx908/gfx90a/gfx1010/gfx1030 shares the inherited multiply model: guest
-denormal preparation, positive-zero products and unconditional NaN quieting. Both wave APIs
-support Loose, Best Effort, with scalar, AVX2 and AVX-512 paths; strict exact modes are
-unsupported. RDNA3.5 DX9 MUL and DX9 FMA/FMAC use the shared DX9 entries in both strict modes.
-Legal SDWA MUL forms retain their selected destination placement.
+Legacy FP32 MUL on gfx908/gfx90a uses the inherited multiply model with
+guest denormal preparation, positive-zero products and unconditional NaN
+quieting. The scalar, AVX2 and AVX-512 paths support Loose and Best Effort.
+GFX10 legacy MUL uses the shared RDNA DX9 entry in all bit-exact policies.
+RDNA3.5 DX9 MUL and DX9 FMA/FMAC also use the shared entries. Legal SDWA
+MUL forms retain their selected destination placement.
 
 ## Older FP32 power-of-two scaling
 
@@ -924,8 +1189,8 @@ GFX12 OMOD suppresses UNDERFLOW and INEXACT while preserving range overflow.
 CLAMP suppresses all causes. RDNA 3.5 inherits the CLAMP and OMOD rules
 from gfx1100. The gfx1151 replay varies DX10_CLAMP with both instruction
 modifiers clear.
-GFX10 decoded Loose and BestEffort retain the inherited host model for RCP,
-RSQ and SQRT. Strict and strict with status use the TRANS core.
+GFX10 decoded Loose retains the inherited host model for RCP, RSQ and
+SQRT. All three bit-exact policies use the RDNA TRANS core.
 
 ### RDNA ordinary reciprocal, inverse-root, logarithm and exponential
 
@@ -1001,7 +1266,9 @@ expectations. `V_INTERP_P1_F32` and `V_INTERP_P2_F32` use fused FMA honoring gue
 input/product/sum denormal flushing (honoring `MODE.FP_ROUND` and `MODE.IEEE`) on RDNA1
 (`_gfx1010`). `V_INTERP_P2_F16` uses mixed-FMA `A > B > C` NaN priority and the FP16 output
 denormal flush threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25` in RTP); `V_INTERP_MOV_F32`
-performs a raw bitwise copy in every semantics mode. On RDNA1, Loose retains fused arithmetic and,
+copies the selected coefficient after ABS/NEG and preserves signaling NaN payloads.
+Source sign modifiers apply to the LDS coefficient and implicit addend on both generations.
+P2_F16 applies enabled OMOD to the selected half before CLAMP. On RDNA1, Loose retains fused arithmetic and,
 like mode 2, applies OMOD whenever IEEE is clear, even when guest MODE requests preserved output
 denormals. For example, at `MODE=0x0f0`, P1/P2 evaluating `2 * 1 + 0` with `mul:2` produce `4` in
 both Loose and Strict. Unqualified `_gfx10` `V_INTERP_P1_F32`/`V_INTERP_P2_F32` remain
@@ -1060,9 +1327,9 @@ integer operand contributes its low five selector bits. All 65,536 combinations,
 including infinity and NaN encodings, preserve the status word on gfx1010,
 gfx1036, gfx1100 and gfx1201 with both wave widths. The gfx1151 replay
 samples both widths and all four encodings. The captured table has
-1,184 bits and a second bank for exponents from 1968. On GFX10 the permissive
-modes retain the inherited lookup and its guest-rounding policy. The strict
-modes use the RDNA lookup and its fixed output-scaling policy. RDNA3.5 shares the gfx1100 model.
+1,184 bits and a second bank for exponents from 1968. On GFX10 loose arithmetic
+uses the inherited lookup and guest rounding. All three bit-exact modes use
+the RDNA lookup and its fixed output scaling. RDNA3.5 shares the gfx1100 model.
 
 The conversion review repair uses Probe 1A/1B/6D (2026-12-03,
 `rdna-full-silicon-audit-1203/out1_gfx1010.txt` and `out1_gfx1030.txt`):

@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -137,6 +138,14 @@ get_env(std::string_view env_id, Tp&& _default)
     {
         return get_env_impl(env_id, std::forward<Tp>(_default));
     }
+}
+
+inline std::optional<std::string>
+get_env_optional(std::string_view env_id)
+{
+    if(env_id.empty()) return std::nullopt;
+    if(const auto* env_var = ::std::getenv(env_id.data())) return std::string{ env_var };
+    return std::nullopt;
 }
 
 template <typename Tp>

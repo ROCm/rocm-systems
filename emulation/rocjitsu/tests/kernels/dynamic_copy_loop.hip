@@ -19,6 +19,7 @@ void dynamic_copy_loop(const unsigned *__restrict__ src, unsigned *__restrict__ 
   // implicit field, so the host passes the packet workgroup size explicitly.
   const unsigned first = blockIdx.x * workgroup_size + threadIdx.x;
 
-  for (unsigned i = first; i < n; i += stride)
+  for (unsigned i = first; i < n; i += stride) {
     dst[i] = src[i];
+  }
 }

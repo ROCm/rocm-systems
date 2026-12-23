@@ -44,54 +44,64 @@ int sdwa_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_fl
       });
 }
 
-// Forward MI350X-calibrated FP32 SFU entry points. Operations without an active-OMOD capture reject
-// effective OMOD in mode 2 and fall back in mode 1.
-template <bool RegisterOmodCaptured, bool SdwaOmodCaptured, bool DenormGatesOmod,
+// Forward MI350X-calibrated FP32 SFU entry points. Uncaptured active OMOD encodings reject mode 2
+// and fall back in mode 1; mode 3 remains gated until VOP1 DPP16 mode-3 guards are wired.
+template <bool RegisterOmod4Captured, bool SdwaPreservedSubnormOmodCaptured, bool DenormGatesOmod,
           bool RejectExplicitStatus, typename Call, typename Mask>
 int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
                 const uint32_t *a, uint32_t *trapsts) {
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
+  const uint64_t omod = instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
+  const bool sdwa = (instruction_flags & RJ_INTERNAL_ARITH_ALU_SDWA) != 0;
   const bool omod_captured =
-      (instruction_flags & RJ_INTERNAL_ARITH_ALU_SDWA)
-          ? (SdwaOmodCaptured && !(flags & (RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                                            RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)))
-          : RegisterOmodCaptured;
+      sdwa ? (omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 ||
+              (SdwaPreservedSubnormOmodCaptured &&
+               !(flags & (RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))))
+           : (omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 || omod == RJ_INTERNAL_ARITH_ALU_OMOD_HALF ||
+              (RegisterOmod4Captured && omod == RJ_INTERNAL_ARITH_ALU_OMOD_4));
   const bool active_omod =
-      (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-      !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
+      omod && !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
       (!DenormGatesOmod || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
-  constexpr auto sdwa_out = DenormGatesOmod ? rocjitsu::arith::SdwaOutput::F32Mode
-                                            : rocjitsu::arith::SdwaOutput::F32Nearest;
-  const uint64_t core_flags = instruction_flags & RJ_INTERNAL_ARITH_ALU_SDWA
-                                  ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK
-                                  : flags;
-  return rocjitsu::arith::with_sdwa_output<sdwa_out>(
-      flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
-        if constexpr (RejectExplicitStatus) {
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            const uint64_t check_flags = (core_flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-                                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-            if (int error = call(check_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
-              return error;
-            }
-            return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-          }
+  const uint64_t core_flags = sdwa ? (flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK) : flags;
+  auto invoke_core = [&](uint64_t core_mode) {
+    if constexpr (RejectExplicitStatus) {
+      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        const uint64_t check_flags = (core_flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
+                                     RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+        if (int error = call(check_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
+          return error;
         }
-        if (!omod_captured && active_omod) {
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-            if (int error = call(core_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
-              return error;
-            }
-            return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-          }
-          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-            return call((core_flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-                            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                        exec_mask, core_mode, d, a, trapsts);
-          }
+        return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      }
+    }
+    if (!omod_captured && active_omod) {
+      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+        if (int error = call(core_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
+          return error;
         }
-        return call(core_flags, exec_mask, core_mode, d, a, trapsts);
-      });
+        return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      }
+      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+        return call((core_flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
+                        RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                    exec_mask, core_mode, d, a, trapsts);
+      }
+    }
+    return call(core_flags, exec_mask, core_mode, d, a, trapsts);
+  };
+  if constexpr (DenormGatesOmod) {
+    if (sdwa) {
+      if (instruction_flags >> 32) {
+        return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+      }
+      // MI350X V_SIN_F32 SDWA preserves sNaNs at IEEE=0 and gates OMOD on FLUSH_OUTPUT_DENORMALS,
+      // matching the VOP3 core directly rather than SdwaOutput::F32Mode NaN quieting.
+      return invoke_core(instruction_flags & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA));
+    }
+  }
+  return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Nearest>(
+      flags, exec_mask, instruction_flags, d, invoke_core);
 }
 } // namespace
 

@@ -949,7 +949,7 @@ bool Device::create(Pal::IDevice* device) {
   // palSettings ...
   palSettings->forceHighClocks = appProfile_.enableHighPerformanceState();
   palSettings->longRunningSubmissions = true;
-  palSettings->cmdBufBatchedSubmitChainLimit = 0;
+  palSettings->cmdBufBatchedSubmitChainLimit = 1;
   palSettings->disableResourceProcessingManager = true;
   // Make sure CP DMA can be used for all possible transfers
   palSettings->cpDmaCmdCopyMemoryMaxBytes = 0xFFFFFFFF;
