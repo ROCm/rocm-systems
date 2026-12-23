@@ -8,6 +8,7 @@
 #define _NCCL_DEVICE_GIN_ANVIL_SDMA_H_
 
 #include "../gin_device_common.h"
+#include "../../coop.h"
 #include "../../hip_compat.h"
 #include "gin_anvil_sdma_device_host_common.h"
 #include "gin_anvil_sdma_put_policy.h"
@@ -677,6 +678,67 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
         atomicAdd((unsigned long long*)&loadConst(&rsCtx->counters)[counterId], 1ULL);
       }
     }
+  }
+};
+
+// Put when it would copy with ipcPut (at or below the SDMA threshold, or with no queue to the peer),
+// with the copy split over the lanes of coop rank 0's wave instead of made by rank 0 alone. Those
+// lanes are the first WARP_SIZE ranks for every ncclCoop type (ncclCoopCta, ncclCoopWarpSpan and the
+// in-warp ones). Rank 0 then signals as Put does, from the context it already loaded: calling Put
+// for that would load it again, about 0.8 us on MI355X.
+template <>
+struct ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
+  static constexpr size_t kPutCoopMinBytes = 128;
+
+  template <typename Coop>
+  NCCL_DEVICE_INLINE static bool call(ncclGinCtx ctx, Coop coop, int peer, ncclGinWindow_t dstWin, size_t dstOff,
+                                      ncclGinWindow_t srcWin, size_t srcOff, size_t bytes,
+                                      ncclGinSignalDescriptor signal, ncclGinSignalOp_t signalOp, uint64_t signalOpArg,
+                                      bool hasCounter, ncclGinCounter_t counterId, cuda::thread_scope required,
+                                      cuda::thread_scope given) {
+    using nccl::gin::anvil::detail::anvilCtxValid;
+    using nccl::gin::anvil::detail::maybeFenceBeforeSignal;
+    using nccl::gin::anvil::detail::queueHandle;
+    using nccl::gin::anvil::detail::resolveRemotePeerVa;
+    using nccl::gin::anvil::detail::signalPeer;
+    using nccl::utility::loadConst;
+    // Up to 128 B one thread already loads everything before its first store, so more lanes do not
+    // help. Tested first: coop.size() of an ncclCoopCta reads the dispatch packet, about 0.15 us on
+    // MI355X once a fence has invalidated the scalar cache.
+    if (bytes <= kPutCoopMinBytes) return false;
+    const int nLanes = coop.size() < WARP_SIZE ? coop.size() : WARP_SIZE;
+    if (nLanes < 2) return false;
+    ncclGinAnvilSdmaGPUContext* rsCtx = nccl::gin::anvil::detail::anvilGpuCtx(ctx);
+    if (!anvilCtxValid(rsCtx)) return false;
+    const int blockId = blockIdx.x + blockIdx.y * gridDim.x;
+    // Put's choice of ipcPut.
+    if (bytes > loadConst(&rsCtx->sdmaThreshold) && queueHandle(rsCtx, peer, blockId) != nullptr) return false;
+    ncclGinAnvilSdmaMemHandle* dstMh = (ncclGinAnvilSdmaMemHandle*)dstWin;
+    ncclGinAnvilSdmaMemHandle* srcMh = (ncclGinAnvilSdmaMemHandle*)srcWin;
+    void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
+    void* srcAddr = reinterpret_cast<void*>(loadConst(&srcMh->baseAddr) + srcOff);
+    if (dstAddr == nullptr || srcAddr == nullptr) return false;
+
+    const int rank = coop.thread_rank();
+    if (rank < nLanes) {
+      // As Put: a caller that gave a weaker scope than required gets a system fence.
+      if ((required == cuda::thread_scope_system) && (given < required)) NCCL_GIN_THREADFENCE_SYSTEM();
+      nccl::gin::anvil::ipcPutLanes(dstAddr, srcAddr, bytes, rank, nLanes);
+    }
+    const bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
+    if (!hasSignal && !hasCounter) return true;
+    // The lanes' stores before rank 0's fence. They are rank 0's wave, so the fence waits for them on
+    // the hardware anyway; the sync makes it an ordering of the memory model.
+    coop.sync();
+    if (rank == 0) {
+      // Put's signal and counter after an ipcPut: no SDMA was posted.
+      ::sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
+      maybeFenceBeforeSignal(rsCtx, peer, blockId, &handle, /*issuedSdmaThisCall=*/false, hasSignal, hasCounter,
+                             hasSignal && signal.isStrong);
+      if (hasSignal) signalPeer(rsCtx, peer, signal, signalOp == ncclGinSignalInc ? 1 : signalOpArg);
+      if (hasCounter) atomicAdd((unsigned long long*)&loadConst(&rsCtx->counters)[counterId], 1ULL);
+    }
+    return true;
   }
 };
 
