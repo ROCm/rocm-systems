@@ -901,6 +901,11 @@ if(NCCL_EMIT_LLVM_IR)
   # nccl_device_header_symlinks provides the un-suffixed core.h/comm.h/gin.h
   # aliases (hipify renames them to *_tmp.h) that the verbatim IR wrapper needs.
   add_dependencies(llvm_ir copy_nccl_device_headers nccl_device_header_symlinks)
+  # A GIN build's device headers include the rocSHMEM GDA headers that
+  # copy_rocshmem_headers copies into the build tree.
+  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
+    add_dependencies(llvm_ir copy_rocshmem_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the bitcode.
   add_custom_target(rccl_with_ir ALL DEPENDS rccl llvm_ir)
 endif()
@@ -908,6 +913,9 @@ if(NCCL_EMIT_LTO_IR)
   # Same staged-header dependency as llvm_ir: the LTO IR is compiled from the
   # identical translation unit, so it needs the hipify pass to have run too.
   add_dependencies(ltoir copy_nccl_device_headers nccl_device_header_symlinks)
+  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
+    add_dependencies(ltoir copy_rocshmem_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the LTO IR.
   add_custom_target(rccl_with_ltoir ALL DEPENDS rccl ltoir)
 endif()

@@ -268,6 +268,10 @@ public:
 
   void signal(int wave, BarrierRoundId round) { detector_->barrierSignaled(WaveId{wave}, round); }
 
+  void leaveNamedBarrier(int wave, uint32_t namedId, bool alreadyZero) {
+    detector_->namedBarrierLeft(WaveId{wave}, namedId, alreadyZero);
+  }
+
   /// Complete `round`, arming the wait of each wave in `armed`: the waves
   /// whose completion bit the round sets. A wave whose bit an earlier round
   /// left set is not armed, and acquires that round when it waits. Workgroup
@@ -283,6 +287,11 @@ public:
 
   void waitPassed(int wave, BarrierRoundId round) {
     detector_->barrierWaitPassed(WaveId{wave}, round);
+  }
+
+  /// `wave` reads the signal count of `round`, which has not completed.
+  void stateRead(int wave, BarrierRoundId round) {
+    detector_->barrierStateRead(WaveId{wave}, round);
   }
 
   /// End a wave: apply s_endpgm's implicit wait for every counter, as the

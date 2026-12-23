@@ -146,6 +146,10 @@ util::Result SimulationEngine::setup_partitions(util::DiagnosticEmitter emit_err
 }
 
 ExitStatus SimulationEngine::run() {
+  return run_workers([](SimulationEngine &engine, PartitionID id) { engine.worker_loop(id); });
+}
+
+ExitStatus SimulationEngine::run_workers(void (*run_worker)(SimulationEngine &, PartitionID)) {
   assert(created_ && "run() called before create()");
   const uint32_t num_threads = config_.num_threads;
 
@@ -172,14 +176,14 @@ ExitStatus SimulationEngine::run() {
   }
 
   if (num_threads == 1) {
-    worker_loop(0);
+    run_worker(*this, 0);
   } else {
     barrier_ = std::make_unique<std::barrier<std::function<void()>>>(
         static_cast<std::ptrdiff_t>(num_threads),
         std::function<void()>([this]() { barrier_completion(); }));
 
     for (uint32_t i = 0; i < num_threads; ++i) {
-      workers_.emplace_back([this, i]() { worker_loop(i); });
+      workers_.emplace_back(run_worker, std::ref(*this), i);
     }
     workers_.clear();
     barrier_.reset();
@@ -559,6 +563,11 @@ void SimulationEngine::schedule_event(Event *event, Tick timestamp,
   PartitionID pid = target->partition_id();
   assert(pid < contexts_.size() && "schedule_event: target partition ID out of range");
   contexts_[pid]->event_queue.push(EventQueueEntry{timestamp, 0, event, std::move(message)});
+}
+
+void SimulationEngine::bring_forward(Event *timer, Tick timestamp) {
+  auto &queue = context(timer->target()->partition_id()).event_queue;
+  queue.bring_forward(timer, timestamp);
 }
 
 void SimulationEngine::send_cross_partition(PartitionID src_partition, PartitionID dst_partition,

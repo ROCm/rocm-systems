@@ -31,7 +31,7 @@ struct DivOmodGfx11 {
 template <int Width> uint64_t gfx11_division_flags(uint32_t mode) {
   uint64_t flags = gfx11_guest_flags<Width>(mode);
   if (Width == 16 && (mode & 0x800000U)) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   return flags;
 }
@@ -42,8 +42,8 @@ void check_div_fmas_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
   for (const DivOmodGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         Registers<8, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           write_fp(r.v, lane, Width, c.a);
@@ -54,9 +54,12 @@ void check_div_fmas_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
         const uint64_t flags = cpu | semantics | gfx11_division_flags<Width>(c.mode);
         const WaveMask<Lanes> condition = c.condition ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(0);
         uint32_t status = 0x80000000U;
-        ASSERT_EQ(fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v + 6, r.v, r.v + 2, r.v + 4,
-                     condition, &status),
-                  RJ_ARITH_SUCCESS)
+        ASSERT_EQ(fn(flags, ~WaveMask<Lanes>(0), c.modifiers,
+                     r.template operand < Width == 64 ? 2 : 1 > (6),
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4), condition, &status),
+                  RJ_INTERNAL_ARITH_SUCCESS)
             << std::hex << cpu << '/' << semantics;
         EXPECT_EQ(status, 0x80000000U);
         for (int lane = 0; lane < Lanes; ++lane) {
@@ -74,8 +77,8 @@ void check_div_fixup_f16_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
   for (const DivOmodGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         Registers<4, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           r.v[0][lane] = 0xdc3a0000U | uint32_t(c.a);
@@ -86,8 +89,8 @@ void check_div_fixup_f16_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
         const uint64_t flags = cpu | semantics | gfx11_division_flags<16>(c.mode);
         uint32_t status = 0x80000000U;
         ASSERT_EQ(
-            fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
-            RJ_ARITH_SUCCESS)
+            fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+            RJ_INTERNAL_ARITH_SUCCESS)
             << std::hex << cpu << '/' << semantics;
         EXPECT_EQ(status, 0x80000000U);
         for (int lane = 0; lane < Lanes; ++lane) {
@@ -106,8 +109,8 @@ void check_div_scale_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
   for (const DivOmodGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         Registers<8, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           write_fp(r.v, lane, Width, c.a);
@@ -117,9 +120,12 @@ void check_div_scale_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
         }
         const uint64_t flags = cpu | semantics | gfx11_division_flags<Width>(c.mode);
         WaveMask<Lanes> condition = 0;
-        ASSERT_EQ(
-            fn(flags, ~WaveMask<Lanes>(0), c.modifiers, r.v + 6, &condition, r.v, r.v + 2, r.v + 4),
-            RJ_ARITH_SUCCESS)
+        ASSERT_EQ(fn(flags, ~WaveMask<Lanes>(0), c.modifiers,
+                     r.template operand < Width == 64 ? 2 : 1 > (6), &condition,
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4)),
+                  RJ_INTERNAL_ARITH_SUCCESS)
             << std::hex << cpu << '/' << semantics;
         EXPECT_EQ(condition, c.condition ? ~WaveMask<Lanes>(0) : WaveMask<Lanes>(0));
         for (int lane = 0; lane < Lanes; ++lane) {

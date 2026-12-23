@@ -29,7 +29,6 @@ namespace {
 using dda::common::ddaBankSize;
 using dda::common::ddaLLBlocksPerPeer;
 using dda::common::ddaLLPeerSlotPkts;
-using dda::common::kDdaLLMaxBytes;
 using nccl_dda_detail::kDdaLLAgMaxBlocksPerPeer;
 
 // Single source of the launch geometry: grid.x = peer (nRanks), grid.y = the
@@ -58,33 +57,32 @@ static ncclResult_t ncclAllToAllDdaFabricLLTyped(
   const dim3 block = gridBlock.second;
   const int blocksPerPeer = (int)grid.y;
 
-  T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
+  T** peers = reinterpret_cast<T**>(comm->ddaRegionLL.peersDev);
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
-  const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);
+  const size_t bankSize = ddaBankSize(comm->ddaRegionLL.bytes);
 
   INFO(NCCL_COLL, "DDA fabric AllToAll LL: nRanks=%d perChunkBytes=%zu grid=%ux%u block=%u (block-per-peer, bpp=%d)",
        nRanks, perChunkBytes, grid.x, grid.y, block.x, blocksPerPeer);
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabricLL<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perChunkBytes, comm->rank, nRanks, epochDev, epochLen, bankSize, params);
-    break;
-  }
+  // Every instance takes the same arguments; only NRANKS_CT and kInPlace differ.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), perChunkBytes, comm->rank, nRanks,
+                          epochDev, epochLen, bankSize, params);
+  };
+  // In place, the kInPlace instance reads every chunk through recvbuff (alltoall_dda_fabric_ll.h).
+  const bool inPlace = sendbuff == recvbuff;
+  dda::common::ddaPickRanksCt(nRanks, [&](auto n) {
+    constexpr int kN = decltype(n)::value;
+    if (inPlace) {
+      launch(dda::common::ddaAllToAllFabricLL<T, kN, true>);
+    } else {
+      launch(dda::common::ddaAllToAllFabricLL<T, kN>);
+    }
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -100,7 +98,8 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
   if (comm == nullptr || comm->bootstrap == nullptr) {
     return false;
   }
-  if (comm->ddaFabricMemHandler == nullptr || comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
+  if (comm->ddaFabricMemHandler == nullptr || comm->ddaRegionLL.self == nullptr ||
+      comm->ddaRegionLL.peersDev == nullptr) {
     return false;
   }
   if (count == 0) {
@@ -118,12 +117,8 @@ bool ncclAllToAllDdaFabricLLEligible(ncclComm* comm, const void* sendbuff, void*
   if (perChunkBytes % 16 != 0) {
     return false;
   }
-  // expand from 8B to 16B
-  if (perChunkBytes * 2 > kDdaLLMaxBytes) {
-    return false;
-  }
   // One packet carries 8B of payload, so each peer's chunk has to fit the slot the bank gives it.
-  if ((perChunkBytes >> 3) > ddaLLPeerSlotPkts(ddaBankSize(comm->ddaScratchBytes), comm->nRanks)) {
+  if ((perChunkBytes >> 3) > ddaLLPeerSlotPkts(ddaBankSize(comm->ddaRegionLL.bytes), comm->nRanks)) {
     return false;
   }
 

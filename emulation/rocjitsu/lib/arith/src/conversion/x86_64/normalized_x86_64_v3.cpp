@@ -19,7 +19,7 @@ template <bool Unsigned, bool Half>
 __m256i normalized(__m256i raw, uint32_t mode, bool flush_input) {
   if constexpr (Half) {
     raw = _mm256_and_si256(
-        _mm256_srl_epi32(raw, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)),
+        _mm256_srl_epi32(raw, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)),
         _mm256_set1_epi32(65535));
     if (flush_input) {
       auto magnitude = _mm256_and_si256(raw, _mm256_set1_epi32(0x7fff));
@@ -29,8 +29,10 @@ __m256i normalized(__m256i raw, uint32_t mode, bool flush_input) {
     auto halves = _mm_packus_epi32(_mm256_castsi256_si128(raw), _mm256_extracti128_si256(raw, 1));
     raw = _mm256_castps_si256(_mm256_cvtph_ps(halves));
   }
-  raw = _mm256_and_si256(raw, _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1));
-  raw = _mm256_xor_si256(raw, _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
+  raw =
+      _mm256_and_si256(raw, _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1));
+  raw =
+      _mm256_xor_si256(raw, _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0));
   auto value = _mm256_castsi256_ps(raw);
   auto nan = _mm256_cmp_ps(value, value, _CMP_UNORD_Q);
   value = _mm256_min_ps(_mm256_max_ps(value, _mm256_set1_ps(Unsigned ? 0 : -1)), _mm256_set1_ps(1));
@@ -60,17 +62,19 @@ void normalized_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const 
                           const uint32_t *b, bool flush_input, bool preserve_half) {
   constexpr bool unary = Form == NormalizedForm::Half;
   constexpr bool half = Form != NormalizedForm::PackedFloat;
-  auto shift = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0);
+  auto shift = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0);
   for (int lane = 0; lane < 32; lane += 8) {
     auto raw = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
     auto result = normalized<Unsigned, half>(raw, mode, flush_input);
     if constexpr (unary) {
-      if (preserve_half || (mode & RJ_ARITH_ALU_HIGH_D)) {
+      if (preserve_half || (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
         auto original = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(d + lane));
         auto selected = _mm256_sll_epi32(_mm256_set1_epi32(65535), shift);
         result = _mm256_or_si256(_mm256_andnot_si256(selected, original),
                                  _mm256_sll_epi32(result, shift));
       }
+    } else if (half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
+      result = _mm256_slli_epi32(result, 16);
     } else {
       auto vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
       result = _mm256_or_si256(

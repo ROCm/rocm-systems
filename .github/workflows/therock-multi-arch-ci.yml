@@ -12,7 +12,7 @@
 # - Supports prebuilt stages to skip certain build stages
 # - Better parallelization across GPU architectures
 
-# TheRock ref: pinned to ROCm/TheRock commit 591ab9b6f6ae4b18291fa02505f140dac281267f.
+# TheRock ref: pinned to ROCm/TheRock commit db79f1c16c4abfcf4ff25ce90a388f3636cc794f.
 # NOTE: update all `@<ref>` refs and `ref:` inputs together when switching
 
 # =============================================================================
@@ -134,7 +134,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: ROCm/TheRock
-          ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+          ref: db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
           path: _therock
           # _therock_utils + (cone-mode) root BUILD_TOPOLOGY.toml and
           # build_tools/project_mappings.json are needed to map changed projects
@@ -165,35 +165,11 @@ jobs:
             --base-sha "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}" \
             --head-sha "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}" \
             --pr-number "${{ github.event.pull_request.number }}" \
-            --config-path ".github/repos-config.json"
-
-      - name: Configure CI for manual run
-        id: configure-manual
-        if: ${{ github.event_name != 'pull_request' }}
-        run: |
-          echo "changed_projects=" >> "${GITHUB_OUTPUT}"
-          echo "run_all_tests=true" >> "${GITHUB_OUTPUT}"
-          echo "test_type=quick" >> "${GITHUB_OUTPUT}"
-
-      # Map the changed projects to the minimal allowlist of TheRock build
-      # stages needed to build them (BUILD_TOPOLOGY.toml is the source of truth;
-      # this only reads it). Empty output = build all (fan-out / unknown project
-      # / run_all_tests CI-infra change). Also skips Windows when every changed
-      # project is disabled on Windows in the topology.
-      - name: Compute build-stage allowlist
-        id: build_stages
-        env:
-          CHANGED_PROJECTS: ${{ steps.configure-pr.outputs.changed_projects || steps.configure-manual.outputs.changed_projects }}
-          RUN_ALL_TESTS: ${{ steps.configure-pr.outputs.run_all_tests || steps.configure-manual.outputs.run_all_tests }}
-        run: |
-          python3 .github/scripts/compute_build_stages.py \
-            --changed-projects "${CHANGED_PROJECTS}" \
-            --run-all-tests "${RUN_ALL_TESTS}" \
             --therock-path "_therock"
 
   setup:
     needs: configure
-    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+    uses: ROCm/TheRock/.github/workflows/setup_multi_arch.yml@db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
     with:
       build_variant: "release"
       # Limit GPU families for rocm-systems CI
@@ -221,7 +197,7 @@ jobs:
       # and determines which stages to rebuild based on changed files
       stage_reuse_mode: reuse-stage
       repository: ROCm/TheRock
-      ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+      ref: db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
       # Pin the project scope to the same derivation build_stages came from, so
       # the stages built and the projects tested cannot disagree. Empty lets
       # setup derive it from the external_repo diff below, landing on the same
@@ -258,7 +234,7 @@ jobs:
         needs.setup.outputs.linux_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_linux.yml@db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
     with:
       build_config: ${{ needs.setup.outputs.linux_build_config }}
       test_labels: ${{ needs.setup.outputs.linux_test_labels }}
@@ -267,12 +243,11 @@ jobs:
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # An empty project list tells the downstream workflow to run all tests.
-      # Otherwise, pass only the projects changed by this PR. The condition is
-      # inverted because an empty string is falsy in GitHub expressions.
-      changed_projects: ${{ needs.configure.outputs.run_all_tests != 'true' && needs.configure.outputs.changed_projects || '' }}
+      # Breadth and depth both come from setup now, derived from the same diff.
+      # Empty string triggers a full test run in the downstream workflow.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
-      ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+      ref: db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
     permissions:
       contents: read
       id-token: write
@@ -285,7 +260,7 @@ jobs:
         needs.setup.outputs.windows_build_config != '' &&
         needs.setup.outputs.enable_build_jobs == 'true'
       }}
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_windows.yml@db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
     with:
       build_config: ${{ needs.setup.outputs.windows_build_config }}
       test_labels: ${{ needs.setup.outputs.windows_test_labels }}
@@ -293,12 +268,11 @@ jobs:
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # An empty project list tells the downstream workflow to run all tests.
-      # Otherwise, pass only the projects changed by this PR. The condition is
-      # inverted because an empty string is falsy in GitHub expressions.
-      changed_projects: ${{ needs.configure.outputs.run_all_tests != 'true' && needs.configure.outputs.changed_projects || '' }}
+      # Breadth and depth both come from setup now, derived from the same diff.
+      # Empty string triggers a full test run in the downstream workflow.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
-      ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+      ref: db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
     permissions:
       contents: read
       id-token: write
@@ -317,7 +291,7 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
-          ref: 591ab9b6f6ae4b18291fa02505f140dac281267f # 2026-12-11
+          ref: db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
           sparse-checkout: build_tools/github_actions
           sparse-checkout-cone-mode: true
           persist-credentials: false

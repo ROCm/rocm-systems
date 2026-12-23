@@ -10,6 +10,7 @@
 #include "algorithms/dda/device/CollCommon_ll128.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
+#include "rccl_arch_thresholds.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -21,9 +22,7 @@
 
 #define DDA_IPC_MAXBLOCKS 24
 #define DDA_IPC_BUFFER_SIZE 268435456
-static_assert(DDA_IPC_BUFFER_SIZE > dda::common::kDdaIpcLLRegionBytes, "the IPC LL region must leave Simple scratch");
-static_assert(DDA_IPC_BUFFER_SIZE % 16 == 0 && dda::common::kDdaIpcLLRegionBytes % 16 == 0,
-              "the IPC LL region offset must be a whole number of 16B LL lines");
+static_assert(DDA_IPC_MAXBLOCKS <= dda::common::kIpcEpochMaxBlocks, "every IPC barrier block needs an epoch word");
 
 #define DDA_FABRIC_MAXBLOCKS 256
 
@@ -31,66 +30,70 @@ namespace nccl_dda_detail {
 
 using dda::common::ddaLL128Slices;
 using dda::common::kDdaLL128WireBytesPerSlice;
-using dda::common::kDdaLLMaxBytes;
 constexpr int kDdaNranks = dda::common::NRANKS;
 
-// Compute the fabric scratch allocation from the runtime configuration.
-// An explicit buffer-size override takes precedence over derived sizing.
-//
-// The derived size is: max(simpleCap, llFloor, ll128Floor) where:
-// - simpleCap: rcclDdaScratchPayloadCap() (max DDA/CE-scratch table/env cap,
-//   including graph VMM even when the comm never captures, or the pre-table
-//   DDA defaults when the arch table is ignored)
-// - llFloor:   2 banks * nRanks * kDdaLLMaxBytes (when LL enabled)
-// - ll128Floor: whole slices per rank to carry DDA_LL128_THRESHOLD, 2 banks
-//
-// simpleCap is the 1:1 payload footprint (VMM Simple, AG CE-Scratch). LL/LL128
-// slot arrays can still exceed that at high rank counts, which is why the
-// floors remain. Kernel-internal slot caps (kDdaLLArMaxBytes, etc.) may still
-// refuse a message even when scratch is large enough.
-inline size_t ddaFabricScratchSizing(int nRanks, int64_t overrideBytes, int64_t ddaEnabled, size_t ddaThreshold,
-                                     int64_t llEnabled, int64_t ll128Enabled, size_t ll128Threshold = 0) {
-  if (overrideBytes >= 0) {
-    return overrideBytes > 0 ? (size_t)overrideBytes : 0;
+// The fabric DDA scratch is one allocation split into one region per protocol,
+// at the same offsets on every rank. A flag word of one protocol must never hold
+// another protocol's data: the LL/LL128 receivers accept a line as soon as its
+// flag matches the epoch, so stale Simple, CE or LL128 bytes in an LL flag slot
+// could otherwise pass for this epoch's data. Simple and CE-scratch share the
+// Simple region. Each size comes from its own CVAR
+// (RCCL_DDA_FABRIC_{SIMPLE,LL,LL128}_BUFFER_SIZE); a tier whose message does
+// not fit its region fails eligibility and falls back to the next tier.
+enum DdaFabricRegion { kDdaRegionSimple = 0, kDdaRegionLL, kDdaRegionLL128, kDdaRegionCount };
+
+// Region granule: keeps every region base 128B-aligned for LL128 lines.
+constexpr size_t kDdaFabricRegionAlign = 4096;
+
+// Unused bytes in front of every non-empty region that does not start the allocation. Packed back to back, the default
+// sizes start LL at 512 MiB and LL128 at 768 MiB, and on gfx1250 DPX at 8 ranks that costs AllReduce LL two-shot at
+// 2 MiB 39.4 us instead of 35.7 and ReduceScatter LL128 at 2 MiB 11.8 us instead of 11.0. Moving either region 2-8 MiB
+// off its 64 MiB boundary recovers it; changing only the slot stride does not, so the cost follows where the region
+// starts in the allocation.
+constexpr size_t kDdaFabricRegionGap = size_t{4} << 20;
+
+struct DdaFabricRegionLayout {
+  size_t offset[kDdaRegionCount];
+  size_t bytes[kDdaRegionCount]; // rounded up to kDdaFabricRegionAlign; 0 = region (and its tiers) disabled
+  size_t total;
+};
+
+// Lays the regions out in enum order, kDdaFabricRegionGap apart. A negative request is treated as 0. Sizes whose
+// rounding or sum would overflow size_t give an empty layout, so the fabric path is skipped instead of allocating less
+// than the regions advertise.
+inline DdaFabricRegionLayout ddaFabricRegionLayout(const int64_t (&requested)[kDdaRegionCount]) {
+  DdaFabricRegionLayout layout{};
+  size_t offset = 0;
+  for (int i = 0; i < kDdaRegionCount; ++i) {
+    const size_t want = requested[i] > 0 ? (size_t)requested[i] : 0;
+    if (want > SIZE_MAX - (kDdaFabricRegionAlign - 1)) {
+      return DdaFabricRegionLayout{};
+    }
+    const size_t bytes = (want + kDdaFabricRegionAlign - 1) / kDdaFabricRegionAlign * kDdaFabricRegionAlign;
+    if (bytes > 0 && offset > 0) {
+      if (kDdaFabricRegionGap > SIZE_MAX - offset) {
+        return DdaFabricRegionLayout{};
+      }
+      offset += kDdaFabricRegionGap;
+    }
+    if (bytes > SIZE_MAX - offset) {
+      return DdaFabricRegionLayout{};
+    }
+    layout.offset[i] = offset;
+    layout.bytes[i] = bytes;
+    offset += bytes;
   }
-
-  const size_t simpleCap = ddaEnabled && ddaThreshold > 0 ? ddaThreshold : 0;
-  if (simpleCap == 0) {
-    return 0;
-  }
-
-  if (nRanks < 1) nRanks = 1;
-
-  // LL fixed slot arrays: 2 banks * nRanks * slotMaxBytes.
-  const size_t llFloor = llEnabled ? (size_t)2 * nRanks * kDdaLLMaxBytes : 0;
-
-  // LL128 slot arrays sized to carry the LL128 threshold: whole slices per rank,
-  // nRanks slots, 2 banks.
-  size_t ll128Floor = 0;
-  if ((llEnabled || ll128Enabled) && ll128Threshold > 0) {
-    const size_t perRank = (ll128Threshold + (size_t)nRanks - 1) / (size_t)nRanks;
-    size_t slotSlices = ddaLL128Slices(perRank);
-    slotSlices += slotSlices & 1; // even: the two-shot tier halves this slot
-    ll128Floor = (size_t)2 * nRanks * slotSlices * (size_t)kDdaLL128WireBytesPerSlice;
-  }
-
-  size_t bytes = simpleCap;
-  if (llFloor > bytes) bytes = llFloor;
-  if (ll128Floor > bytes) bytes = ll128Floor;
-
-  return bytes;
+  layout.total = offset;
+  return layout;
 }
 
-// IPC scratch top down: LL region when ready, staging banks 1 and 0 when banked, then the Simple / CE payload.
+// IPC scratch top down: staging banks 1 and 0 when banked, then the Simple / CE payload.
 constexpr size_t kDdaIpcStagingBankBytes = size_t{8} << 20;  // larger in-kernel staging runs unbanked
-static_assert(kDdaIpcStagingBankBytes == dda::common::kDdaIpcLLRegionBytes,
-              "reclaiming the LL region must shift the staging-bank pair by exactly one candidate");
-static_assert(DDA_IPC_BUFFER_SIZE > dda::common::kDdaIpcLLRegionBytes + 2 * kDdaIpcStagingBankBytes,
-              "the staging banks must leave IPC payload scratch");
+static_assert(DDA_IPC_BUFFER_SIZE > 2 * kDdaIpcStagingBankBytes, "the staging banks must leave IPC payload scratch");
 
-// Device peer table entries: scratch bases, LL region bases, then three candidate bank bases at 232, 240 and 248 MiB.
-constexpr int kDdaIpcStagingBankPeerIndex = 2 * kDdaNranks;
-constexpr int kDdaIpcPeerTableEntries = 5 * kDdaNranks;
+// Device peer table entries: scratch bases, then the bank 0 and bank 1 bases at 240 and 248 MiB.
+constexpr int kDdaIpcStagingBankPeerIndex = kDdaNranks;
+constexpr int kDdaIpcPeerTableEntries = 3 * kDdaNranks;
 
 // What each rank publishes on the first bootstrap gather of fabric DDA init.
 struct DdaFabricInitInfo {
@@ -132,19 +135,13 @@ struct DdaIpcBarrierState {
   void* pushPeerPtrsDev = nullptr;  // kDdaNranks peer bases of pushBuf
 };
 
-// The store-only AllReduce stores into peers' memory, which must be fine-grained: stores into uncached peer VRAM over
-// PCIe run at ~1 GB/s. The IPC scratch stays uncached because the LL tiers poll it with plain loads. Layout:
-// [0, kDdaIpcPushDataBytes) scatter then gather slots (2x the message), then the store-barrier flag area
-// (dda::common::IpcGpuBarrier::syncByStores).
-constexpr size_t kDdaIpcPushDataBytes = 32ULL * 1024 * 1024;
-constexpr size_t kDdaIpcPushFlagBytes = 4096;
-constexpr size_t kDdaIpcPushBufferBytes = kDdaIpcPushDataBytes + kDdaIpcPushFlagBytes;
-static_assert(DDA_IPC_MAXBLOCKS <= dda::common::kIpcStoreFlagMaxBlocks, "every IPC block needs store-barrier slots");
-static_assert(dda::common::kIpcStoreFlagAreaBytes <= kDdaIpcPushFlagBytes, "store-barrier area must fit its reserve");
+// The store-only AllReduce stores into peers' memory, which must be fine-grained: stores into the uncached IPC scratch
+// of a peer over PCIe run at ~1 GB/s. Scatter then gather slots, 2x the message.
+constexpr size_t kDdaIpcPushBufferBytes = 32ULL * 1024 * 1024;
 
 // Largest AllReduce the store-only kernel can stage: it needs scatter and gather slots for the whole message.
 inline bool ddaIpcPushFits(const DdaIpcBarrierState* state, size_t bytes) {
-  return state != nullptr && state->pushPeerPtrsDev != nullptr && 2 * bytes <= kDdaIpcPushDataBytes;
+  return state != nullptr && state->pushPeerPtrsDev != nullptr && 2 * bytes <= kDdaIpcPushBufferBytes;
 }
 
 // RCCL_DDA_IPC_BANKED_SCRATCH: unset (-1) follows the arch table, 0 off, any other non-zero value on.
@@ -152,13 +149,12 @@ inline bool ddaIpcBankedScratchWanted(int64_t param, bool archDefault) {
   return param == -1 ? archDefault : param != 0;
 }
 
-// Simple / CE payload bytes: reserve only agreed LL and staging-bank regions.
-inline size_t ddaIpcPayloadBytes(size_t allocBytes, bool banked, bool llReady = true) {
-  return allocBytes - (llReady ? dda::common::kDdaIpcLLRegionBytes : 0) -
-         (banked ? 2 * kDdaIpcStagingBankBytes : 0);
+// Simple / CE payload bytes: reserve the staging banks only when every rank agreed to bank.
+inline size_t ddaIpcPayloadBytes(size_t allocBytes, bool banked) {
+  return allocBytes - (banked ? 2 * kDdaIpcStagingBankBytes : 0);
 }
 
-// Candidate bank bases: use candidates 0 and 1 with LL, or 1 and 2 without LL.
+// Base of staging bank 0 or 1, at the top of the scratch.
 inline size_t ddaIpcStagingBankOffset(size_t allocBytes, int bank) {
   return ddaIpcPayloadBytes(allocBytes, /*banked=*/true) + static_cast<size_t>(bank) * kDdaIpcStagingBankBytes;
 }
@@ -204,6 +200,21 @@ inline int ddaMaxNBlocksForScratch() {
 // Grid and block of the IPC Simple kernels for `count` elements of `typeSize` bytes.
 inline std::pair<dim3, dim3> ddaIpcSimpleGeom(size_t count, int typeSize) {
   return dda::common::getGridAndBlockDims(count, typeSize, ddaMaxNBlocksForScratch());
+}
+
+// IPC Simple grid and block of a func call of totalBytes: the table's ddaIpcGeom rule, else `def`. Every rank derives
+// it from the same table and size, so block b pairs with block b of every peer in the barrier.
+inline std::pair<dim3, dim3> ddaIpcTunedGeom(const rcclArchThresholds* table, ncclFunc_t func, size_t totalBytes,
+                                             std::pair<dim3, dim3> def) {
+  const rcclDdaIpcGeomRule* rule = rcclDdaIpcGeomRuleFor(table, func, totalBytes);
+  if (rule == nullptr) {
+    return def;
+  }
+  const unsigned blocks = std::min<unsigned>(rule->blocks, static_cast<unsigned>(ddaMaxNBlocksForScratch()));
+  const unsigned threads = std::clamp<unsigned>(rule->threads / dda::common::kDdaThreadGranule *
+                                                  dda::common::kDdaThreadGranule,
+                                                dda::common::kDdaThreadGranule, dda::common::kDdaSimpleThreads);
+  return std::make_pair(dim3(blocks), dim3(threads));
 }
 
 struct DdaFabricMaxBlocksOverride {

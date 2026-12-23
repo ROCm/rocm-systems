@@ -5,7 +5,11 @@
  * tier (root push, all-to-all start tokens), with the payload in register-packed
  * LL128 slices. Line length follows the arch (kDdaLL128ArchLineElems).
  *
- * Bank layout (8B words): [nRanks LL token lines, padded to whole slices][data slices].
+ * Bank layout (8B words): [nRanks token lines, padded to whole slices][data slices].
+ * Rank r's token is the flag word of line r. Every LL128 tier keeps its lines
+ * aligned to the bank and its flag in the last word of each line, so that word
+ * only ever holds an LL128 flag: payload another tier left in the bank cannot
+ * pass for a token.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -26,16 +30,34 @@
 
 namespace dda::common {
 
-// Token region in 8B words: one 16B LL line per rank, padded to whole slices.
-constexpr size_t ddaLL128BcTokenWords(int nRanks, size_t sliceWords) {
-  return (2 * (size_t)nRanks + sliceWords - 1) / sliceWords * sliceWords;
+// Token region in 8B words: one LL128 line per rank, padded to whole slices.
+constexpr size_t ddaLL128BcTokenWords(int nRanks, size_t lineWords, size_t sliceWords) {
+  return ((size_t)nRanks * lineWords + sliceWords - 1) / sliceWords * sliceWords;
 }
 
 // Data slices one bank holds after the token region.
-constexpr size_t ddaLL128BcSlotSlices(size_t bankSize, int nRanks, size_t sliceWords) {
+constexpr size_t ddaLL128BcSlotSlices(size_t bankSize, int nRanks, size_t lineWords, size_t sliceWords) {
   const size_t words = bankSize / sizeof(uint64_t);
-  const size_t tok = ddaLL128BcTokenWords(nRanks, sliceWords);
+  const size_t tok = ddaLL128BcTokenWords(nRanks, lineWords, sliceWords);
   return words > tok ? (words - tok) / sliceWords : 0;
+}
+
+// Posts a token: the flag word of `line`, stored as the line's last 16B with the payload word before it zeroed.
+__device__ __forceinline__ void ddaLL128BcPostToken(uint64_t* line, int lineWords, uint32_t flag32) {
+  ddaLLStoreLineB128(reinterpret_cast<uint32_t*>(line + lineWords - 2), 0u, 0u, flag32, flag32);
+}
+
+// Waits until the flag word of `line` holds flag32 in both halves. Returns false if the comm abort flag is set.
+__device__ __forceinline__ bool ddaLL128BcWaitToken(const uint64_t* line, int lineWords, uint32_t flag32,
+                                                    DdaKernelParams params) {
+  const uint32_t* tail = reinterpret_cast<const uint32_t*>(line + lineWords - 2);
+  uint32_t d0, d1, f0, f1;
+  int spins = 0;
+  do {
+    ddaLLLoadLineB128(tail, d0, d1, f0, f1);
+    if (f0 == flag32 && f1 == flag32) return true;
+  } while (!params.abortSpinTick(spins));
+  return false;
 }
 
 // A block's warps take consecutive slices (a "group"). Root grid: (nRanks-1)
@@ -65,12 +87,12 @@ __launch_bounds__(512)
   const uint32_t flag32 = ddaGetLLEpochInc(epochDev, flatBlockId, 1);
   const uint64_t flag = ((uint64_t)flag32 << 32) | (uint64_t)flag32;
   const size_t bankWords = (size_t)(flag32 & 1u) * (bankSize / sizeof(uint64_t));
-  const size_t dataWords = bankWords + ddaLL128BcTokenWords(nRanks, kSliceWords);
+  const size_t dataWords = bankWords + ddaLL128BcTokenWords(nRanks, kLine, kSliceWords);
   const size_t slices = ddaLL128SlicesL<kLine, kWarp>(bytes);
   const size_t nGroups = (slices + nwarps - 1) / nwarps;
 
   uint64_t* selfBase = reinterpret_cast<uint64_t*>(peerScratch[selfRank]);
-  const LLPacket16* selfTok = reinterpret_cast<const LLPacket16*>(selfBase + bankWords);
+  const uint64_t* selfTok = selfBase + bankWords;  // line p holds peer p's token
   const int8_t* src = reinterpret_cast<const int8_t*>(sendbuff);
   int8_t* dst = reinterpret_cast<int8_t*>(recvbuff);
 
@@ -99,16 +121,14 @@ __launch_bounds__(512)
     }
 
     if (blockIdx.y == 0 && tid == 0) {
-      uint32_t d0, f0, d1, f1;
-      aborted = !ddaLLWaitLineFlags(&selfTok[peer], flag32, params, d0, f0, d1, f1);
+      aborted = !ddaLL128BcWaitToken(selfTok + (size_t)peer * kLine, kLine, flag32, params);
     }
   } else {
     if (flatBlockId == 0) {
       for (int p = tid; p < nRanks; p += nthreads) {
         if (p == selfRank) continue;
-        LLPacket16* tok = reinterpret_cast<LLPacket16*>(reinterpret_cast<uint64_t*>(peerScratch[p]) + bankWords) +
-          selfRank;
-        ddaLLStoreLineB128(reinterpret_cast<uint32_t*>(tok), 0u, flag32, 0u, flag32);
+        uint64_t* tok = reinterpret_cast<uint64_t*>(peerScratch[p]) + bankWords + (size_t)selfRank * kLine;
+        ddaLL128BcPostToken(tok, kLine, flag32);
       }
     }
 
@@ -135,8 +155,7 @@ __launch_bounds__(512)
     if (!aborted && flatBlockId == 0) {
       for (int p = tid; p < nRanks; p += nthreads) {
         if (p == selfRank || p == root) continue;
-        uint32_t d0, f0, d1, f1;
-        if (!ddaLLWaitLineFlags(&selfTok[p], flag32, params, d0, f0, d1, f1)) {
+        if (!ddaLL128BcWaitToken(selfTok + (size_t)p * kLine, kLine, flag32, params)) {
           aborted = true;
           break;
         }

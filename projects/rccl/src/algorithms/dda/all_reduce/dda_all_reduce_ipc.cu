@@ -41,9 +41,10 @@ using nccl_dda_detail::kDdaNranks;
 constexpr size_t kDdaFlatTreeThresholdBytes = 1ULL << 18;
 
 // Single source of the launch geometry: grid/block for `count` elements of
-// `typeSize` bytes, capped by the scratch-derived block count.
-static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(size_t count, int typeSize) {
-  return nccl_dda_detail::ddaIpcSimpleGeom(count, typeSize);
+// `typeSize` bytes, capped by the scratch-derived block count, or the arch table's rule.
+static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(const ncclComm* comm, size_t count, int typeSize) {
+  return nccl_dda_detail::ddaIpcTunedGeom(rcclDdaIpcGeomTable(comm), ncclFuncAllReduce, count * typeSize,
+                                          nccl_dda_detail::ddaIpcSimpleGeom(count, typeSize));
 }
 
 // Largest tree message the kernel copies in: the env var unless unset (other negatives are 0), else the arch table.
@@ -107,7 +108,7 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
          kDdaNranks);
   }
 
-  auto gridBlock = ddaAllReduceIpcGeom(count, sizeof(T));
+  auto gridBlock = ddaAllReduceIpcGeom(comm, count, sizeof(T));
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 
@@ -130,34 +131,47 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
     treeOk && dda::common::ddaAllReduceTreeIpcStagesInKernel(sizeBytes, ddaAllReduceTreeIpcKernelCopyMaxBytes(comm));
   if (ddaAllReduceIpcUsePush(comm, count, sizeof(T))) {
     const auto pushGeom = ddaAllReduceIpcPushGeom(comm, sizeBytes);
-    auto* kernel = inPlace ? &dda::common::ddaAllReduceTwoShotPushIpc<T, kDdaNranks, /*kInPlace=*/true>
-                           : &dda::common::ddaAllReduceTwoShotPushIpc<T, kDdaNranks>;
-    hipExtLaunchKernelGGL(kernel, pushGeom.first, pushGeom.second, 0, stream, /*startEvent=*/nullptr, stopEvent,
-                          /*flags=*/0, static_cast<T**>(barrierState->pushPeerPtrsDev), static_cast<T*>(recvbuff),
-                          count, static_cast<const T*>(sendbuff), comm->rank, barrierHost,
-                          nccl_dda_detail::kDdaIpcPushDataBytes);
-  } else if (treeCopyInKernel) {
-    if (inPlace) {
-      launch(
-        dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false, /*kCopyInKernel=*/true, /*kInPlace=*/true>);
-    } else {
-      launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false, /*kCopyInKernel=*/true>);
-    }
-  } else if (treeOk) {
-    CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, count * sizeof(T), cudaMemcpyDeviceToDevice, stream));
-    launch(dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false>);
-  } else {
-    // The flat kernel stages its whole input in the kernel, so it is banked whenever the message fits a bank.
-    bool banked = false;
-    d_ipcbuffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, sizeBytes, &banked);
-    if (inPlace) {
-      launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true, true>
-                    : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true>);
-    } else {
-      launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, false, true>
-                    : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false>);
-    }
+    const bool pushAligned = dda::common::ddaUserBuffers16ByteAligned(inPlace ? recvbuff : sendbuff, recvbuff);
+    dda::common::ddaPickAligned(pushAligned, [&](auto a) {
+      constexpr bool kAligned = decltype(a)::value;
+      auto* kernel = inPlace ? &dda::common::ddaAllReduceTwoShotPushIpc<T, kDdaNranks, true, kAligned>
+                             : &dda::common::ddaAllReduceTwoShotPushIpc<T, kDdaNranks, false, kAligned>;
+      hipExtLaunchKernelGGL(kernel, pushGeom.first, pushGeom.second, 0, stream, /*startEvent=*/nullptr, stopEvent,
+                            /*flags=*/0, static_cast<T**>(barrierState->pushPeerPtrsDev), static_cast<T*>(recvbuff),
+                            count, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+    });
+    CUDACHECK(cudaGetLastError());
+    return ncclSuccess;
   }
+  // This rank's instance: aligned when the buffers its kernel touches are; the host copy reads sendbuff at any address.
+  const bool kernelReadsSend = !inPlace && (treeCopyInKernel || !treeOk);
+  const bool aligned = dda::common::ddaUserBuffers16ByteAligned(kernelReadsSend ? sendbuff : recvbuff, recvbuff);
+  if (treeOk && !treeCopyInKernel) {
+    CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, count * sizeof(T), cudaMemcpyDeviceToDevice, stream));
+  }
+  dda::common::ddaPickAligned(aligned, [&](auto a) {
+    constexpr bool kAligned = decltype(a)::value;
+    if (treeCopyInKernel) {
+      if (inPlace) {
+        launch(&dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, false, /*kCopyInKernel=*/true, true, kAligned>);
+      } else {
+        launch(&dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, false, /*kCopyInKernel=*/true, false, kAligned>);
+      }
+    } else if (treeOk) {
+      launch(&dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, false, /*kCopyInKernel=*/false, false, kAligned>);
+    } else {
+      // The flat kernel stages its whole input in the kernel, so it is banked whenever the message fits a bank.
+      bool banked = false;
+      d_ipcbuffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, sizeBytes, &banked);
+      if (inPlace) {
+        launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true, true, kAligned>
+                      : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, true, false, kAligned>);
+      } else {
+        launch(banked ? &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, false, true, kAligned>
+                      : &dda::common::ddaAllReduceFlatIpc<T, kDdaNranks, false, false, false, kAligned>);
+      }
+    }
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -204,12 +218,10 @@ bool ncclAllReduceDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
     return false;
   }
   if (bytes % 16) {
-    // 16-byte alignment: the DDA kernels do 16-byte vectorized loads.
+    // The DDA kernels move whole 16-byte lines.
     return false;
   }
-  if (!dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
-    return false;
-  }
+  // No buffer pointer is read, so every rank decides alike; the launch picks each rank's aligned or unaligned kernel.
   if (bytes > kDdaFlatTreeThresholdBytes) {
     if (count % comm->nRanks || ((count / comm->nRanks) * ncclTypeSize(datatype)) % 16) {
       // Two-shot/tree path: each rank reduces count/nRanks elements, so that
@@ -223,7 +235,7 @@ bool ncclAllReduceDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
 uint32_t ncclAllReduceDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype) {
   const size_t typeSize = ncclTypeSize(datatype);
   const auto grid = ddaAllReduceIpcUsePush(comm, count, typeSize) ? ddaAllReduceIpcPushGeom(comm, count * typeSize).first
-                                                                  : ddaAllReduceIpcGeom(count, typeSize).first;
+                                                                  : ddaAllReduceIpcGeom(comm, count, typeSize).first;
   return grid.x * grid.y;
 }
 

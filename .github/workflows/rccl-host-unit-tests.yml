@@ -6,8 +6,8 @@ name: RCCL host unit tests
 # links no HIP/ROCm runtime. The workflow's own path is in the trigger so it
 # self-runs on the PR that introduces it. JIRA ID: AICOMRCCL-1711
 #
-# rccl-coco-pr.yml skips host-only test and test_runner PRs to develop because
-# this workflow covers them. Keep its COVERAGE_RULES entries in
+# rccl-coco-pr.yml skips host-only test, test_runner and CI script PRs to develop
+# because this workflow covers them. Keep its COVERAGE_RULES entries in
 # .github/scripts/rccl_change_sets.py in sync (its tests enforce it).
 #
 # TODO(AICOMRCCL-1711): fold this into TheRock's packaged CI once the host-test
@@ -22,12 +22,16 @@ on:
     paths:
       - 'projects/rccl/**'
       - '.github/workflows/rccl-host-unit-tests.yml'
+      # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
+      - '.github/workflows/therock-rccl-test-pytorch-distributed.yml'
   pull_request:
     branches:
       - develop
     paths:
       - 'projects/rccl/**'
       - '.github/workflows/rccl-host-unit-tests.yml'
+      # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
+      - '.github/workflows/therock-rccl-test-pytorch-distributed.yml'
 
 permissions:
   contents: read

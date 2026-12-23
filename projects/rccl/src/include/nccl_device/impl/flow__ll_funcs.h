@@ -21,17 +21,21 @@ NCCL_DEVICE_INLINE uint64_t ncclFlowLLLoad(ncclLLFifoLine* src, uint32_t flag, u
   uint32_t spins = 0;
   do {
 #if defined(__HIP_PLATFORM_AMD__)
-    // [RCCL] Same FIFO-line read as Primitives<ProtoLL>::readLL (src/device/prims_ll.h).
+    // [RCCL] System-scope poll: a nontemporal load is plain, so with only a relaxed abort check the compiler hoists it.
     ncclLLFifoLine line;
-#if RCCL_LL_FIFO_SYS_SCOPE
+#if RCCL_HAVE_SYS_B128
     line.v4u = RCCL_LOAD_B128_SYS(&src->v4u);
 #elif defined(__GFX11__)
     asm volatile("global_load_b128 %0, %1, off glc slc dlc\n"
                  "s_waitcnt vmcnt(0)\n"
                  : "=v"(line.i4)
                  : "v"(&src->i4));
+#elif defined(__HIP_DEVICE_COMPILE__)
+    // Each eight-byte half carries its own flag, so two loads need not be one transaction.
+    line.v[0] = __scoped_atomic_load_n((u64_gptr)src->v, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    line.v[1] = __scoped_atomic_load_n((u64_gptr)src->v + 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
 #else
-    line.v4u = __builtin_nontemporal_load((v4u_gptr)&src->v4u);
+    line.v4u = __builtin_nontemporal_load((v4u_gptr)&src->v4u); // host pass only; never executed
 #endif
     data1 = line.data1;
     flag1 = line.flag1;

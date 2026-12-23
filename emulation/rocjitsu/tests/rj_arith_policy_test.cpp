@@ -13,16 +13,20 @@ namespace {
 TEST(ArithPolicyTest, DefaultForwardsLoose) {
   ArithmeticExecution execution;
   const uint64_t expected_cpu = resolve_host_cpu_flags();
-  EXPECT_EQ(execution.flags() & RJ_CPU_LEVEL_MASK, expected_cpu & RJ_CPU_LEVEL_MASK);
-  EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_LOOSE);
+  EXPECT_EQ(execution.flags() & RJ_INTERNAL_CPU_LEVEL_MASK,
+            expected_cpu & RJ_INTERNAL_CPU_LEVEL_MASK);
+  EXPECT_EQ(execution.flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST(ArithPolicyTest, PerCuLimitPreservesSemanticsAndTheHostCeiling) {
   ArithmeticExecution execution({ArithmeticSemantics::BitExactStrict});
-  for (auto level : {RJ_CPU_BASELINE, RJ_CPU_X86_64_V3, RJ_CPU_X86_64_ZEN4}) {
+  for (auto level :
+       {RJ_INTERNAL_CPU_BASELINE, RJ_INTERNAL_CPU_X86_64_V3, RJ_INTERNAL_CPU_X86_64_ZEN4}) {
     execution.limit_cpu_level(level);
-    EXPECT_EQ(execution.flags(), RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                                     rj_arith_limit_cpu_flags(resolve_host_cpu_flags(), level));
+    EXPECT_EQ(execution.flags(),
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                  rj_internal_arith_limit_cpu_flags(resolve_host_cpu_flags(), level));
   }
 }
 
@@ -31,10 +35,11 @@ TEST(ArithPolicyTest, ConfigurationNamesMapDirectlyToArithSemantics) {
     const char *name;
     uint64_t mode;
   } cases[] = {
-      {"loose", RJ_ARITH_SEMANTICS_LOOSE},
-      {"bit_exact_best_effort", RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT},
-      {"bit_exact_strict", RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT},
-      {"bit_exact_strict_with_fp_status", RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS},
+      {"loose", RJ_INTERNAL_ARITH_SEMANTICS_LOOSE},
+      {"bit_exact_best_effort", RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT},
+      {"bit_exact_strict", RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT},
+      {"bit_exact_strict_with_fp_status",
+       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS},
   };
   for (const auto &sample : cases) {
     SCOPED_TRACE(sample.name);
@@ -43,10 +48,10 @@ TEST(ArithPolicyTest, ConfigurationNamesMapDirectlyToArithSemantics) {
     auto policy = parsed_policy.value();
     ArithmeticExecution execution(policy);
     EXPECT_EQ((static_cast<uint64_t>(policy.semantics) << 16), sample.mode);
-    EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, sample.mode);
+    EXPECT_EQ(execution.flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK, sample.mode);
     EXPECT_STREQ(arithmetic_semantics_name(policy.semantics), sample.name);
-    EXPECT_EQ(execution.flags() & RJ_CPU_LEVEL_MASK,
-              ArithmeticExecution().flags() & RJ_CPU_LEVEL_MASK);
+    EXPECT_EQ(execution.flags() & RJ_INTERNAL_CPU_LEVEL_MASK,
+              ArithmeticExecution().flags() & RJ_INTERNAL_CPU_LEVEL_MASK);
   }
 }
 

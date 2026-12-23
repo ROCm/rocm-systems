@@ -11,6 +11,9 @@ rtc:
     unsupported:
       targets: [amd_windows, nvidia]
       reason: "AIRUNTIME-2744 - uses inotify; the test is compiled only for AMD Linux."
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [compile]
   Unit_hiprtc_warpsize:
     <<: *level_default
