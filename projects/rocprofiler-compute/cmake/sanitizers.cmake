@@ -13,9 +13,11 @@ function(resolve_sanitizer)
         "ASAN"
         "HOST_ASAN"
         "TSAN"
+        "UBSAN"
+        "HOST_UBSAN"
     )
     # Empty string is omitted by variable expansion, so add it explicitly.
-    set(sanitizer_valid "" ${therock_sanitizer_valid} "UBSAN")
+    set(sanitizer_valid "" ${therock_sanitizer_valid})
 
     # Human-readable forms for the error messages, derived from the lists so they
     # cannot drift. Drop the empty-string placeholder.
@@ -65,7 +67,7 @@ function(resolve_sanitizer)
         set(ENABLE_SANITIZER
             ""
             CACHE STRING
-            "Sanitizer for the native tool library: OFF, ASAN, HOST_ASAN, TSAN, or UBSAN"
+            "Sanitizer for the native tool library: OFF, ASAN, HOST_ASAN, TSAN, UBSAN, or HOST_UBSAN"
             FORCE
         )
     endif()
@@ -99,7 +101,7 @@ function(enable_sanitizer)
         set(_flag "address")
     elseif(ENABLE_SANITIZER STREQUAL "TSAN")
         set(_flag "thread")
-    elseif(ENABLE_SANITIZER STREQUAL "UBSAN")
+    elseif(ENABLE_SANITIZER STREQUAL "UBSAN" OR ENABLE_SANITIZER STREQUAL "HOST_UBSAN")
         set(_flag "undefined")
         set(_is_ubsan_mode ON)
     endif()
@@ -160,7 +162,7 @@ function(sanitizer_runtime_env out_var)
     set(_env "")
     if(ENABLE_SANITIZER STREQUAL "TSAN")
         list(APPEND _env "TSAN_OPTIONS=second_deadlock_stack=1")
-    elseif(ENABLE_SANITIZER STREQUAL "UBSAN")
+    elseif(ENABLE_SANITIZER STREQUAL "UBSAN" OR ENABLE_SANITIZER STREQUAL "HOST_UBSAN")
         list(APPEND _env "UBSAN_OPTIONS=print_stacktrace=1")
     endif()
     set(${out_var} "${_env}" PARENT_SCOPE)
@@ -180,11 +182,11 @@ endfunction()
 set(ENABLE_SANITIZER
     "OFF"
     CACHE STRING
-    "Sanitizer for the native tool library: OFF, ASAN, HOST_ASAN, TSAN, or UBSAN"
+    "Sanitizer for the native tool library: OFF, ASAN, HOST_ASAN, TSAN, UBSAN, or HOST_UBSAN"
 )
 set_property(
     CACHE ENABLE_SANITIZER
-    PROPERTY STRINGS OFF ASAN HOST_ASAN TSAN UBSAN
+    PROPERTY STRINGS OFF ASAN HOST_ASAN TSAN UBSAN HOST_UBSAN
 )
 
 # Drive all three side effects at include time: resolve the selection, rewrite GPU

@@ -78,7 +78,7 @@ follows.
 
     * - ``ENABLE_SANITIZER``
       - Builds with sanitizer instrumentation for development.
-        One of ``OFF`` (default), ``ASAN``, ``HOST_ASAN``, ``TSAN``, or ``UBSAN``. See
+        One of ``OFF`` (default), ``ASAN``, ``HOST_ASAN``, ``TSAN``, ``UBSAN``, or ``HOST_UBSAN``. See
         :ref:`sanitizer builds <source-install-sanitizers>`.
 
 .. _core-install-steps:
@@ -171,6 +171,9 @@ off by default; set ``ENABLE_SANITIZER`` at configure time to one of the followi
 
     * - ``UBSAN``
       - UndefinedBehaviorSanitizer on host code only.
+
+    * - ``HOST_UBSAN``
+      - Same as ``UBSAN``. Matches the name of TheRock's host-only mode.
 
 Add ``-DENABLE_SANITIZER=`` to the configure step. For example, to build with
 AddressSanitizer.
