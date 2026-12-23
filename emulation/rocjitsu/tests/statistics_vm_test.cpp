@@ -551,6 +551,10 @@ TEST(StatisticsVmTest, PeerFanoutEntriesOnlyMarkIncompleteForUnpublishedWorkOrFa
        .kind = DispatchPacketKind::NonKernel,
        .grid_wgs = 2,
        .expect_complete = false},
+      {.name = "published PM4 indirect-buffer replica",
+       .kind = DispatchPacketKind::NonKernel,
+       .grid_wgs = 2,
+       .published = true},
       {.name = "faulted empty kernel share", .faulted = true, .expect_complete = false},
   };
   for (const PeerCase &test_case : cases) {
