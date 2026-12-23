@@ -8,10 +8,10 @@
 #include "core/config.hpp"
 #include "core/state.hpp"
 #include "library/components/fork_gotcha.hpp"
-#include "library/cpu_snap/sampling.hpp"
 #include "library/process_sampler.hpp"
 #include "library/runtime.hpp"
 #include "library/sampling.hpp"
+#include "services/callstack/lifecycle.hpp"
 
 #include <timemory/backends/process.hpp>
 #include <timemory/backends/threading.hpp>
@@ -131,7 +131,7 @@ postfork_child()
     logger_t::reset_after_fork();
     services::threads::get_thread_registry().reset_after_fork(
         backends::posix::backend::current_tid());
-    cpu_snap::postfork_child();
+    services::callstack::postfork_child();
 
     if(!is_child_process())
     {

@@ -44,6 +44,7 @@
 #include "core/trace_cache/cache_manager.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
+#include "core/trace_cache/sample_type.hpp"
 #include "core/utility.hpp"
 #include "library/causal/components/causal_gotcha.hpp"
 #include "library/causal/data.hpp"
@@ -61,7 +62,6 @@
 #include "library/components/ucx_gotcha_policy.hpp"
 #include "library/components/vaapi_gotcha.hpp"
 #include "library/coverage.hpp"
-#include "library/cpu_snap/sampling.hpp"
 #include "library/kokkosp.hpp"
 #include "library/process_sampler.hpp"
 #include "library/rocprofiler-sdk.hpp"
@@ -70,6 +70,7 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/callstack/lifecycle.hpp"
 #include "services/threads/thread_registry.hpp"
 
 #include <timemory/hash/types.hpp>
@@ -95,9 +96,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <functional>
 #include <iostream>
@@ -105,6 +109,7 @@
 #include <mutex>
 #include <optional>
 #include <pthread.h>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -135,6 +140,24 @@ get_control_session()
 {
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
+}
+
+// cpu-snap's sink, called on the sampler's worker thread and in its stop(). What it
+// throws ends this process's stream: the worker logs it and stops draining, and the
+// sampler's stop() passes it on to services::callstack::stop().
+void
+store_chunk(std::span<const std::byte> chunk)
+{
+    auto bytes = std::vector<std::uint8_t>(chunk.size());
+    std::memcpy(bytes.data(), chunk.data(), chunk.size());
+    trace_cache::get_buffer_storage().store(
+        trace_cache::cpu_snap_sample{ std::move(bytes) });
+}
+
+void
+record_sampling_resume(std::uint64_t resume_ns)
+{
+    trace_cache::get_metadata_registry().add_sampling_resume(resume_ns);
 }
 
 void
@@ -831,7 +854,9 @@ rocprofsys_init_tooling_hidden(void)
         if(use_cpu_snap)
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
-            cpu_snap::setup();
+            services::callstack::setup(
+                static_cast<std::uint32_t>(std::lround(config::get_sampling_freq())),
+                &store_chunk, &record_sampling_resume);
         }
 
         rocprofiler_sdk::set_session(get_control_session());
@@ -843,7 +868,7 @@ rocprofsys_init_tooling_hidden(void)
             // clang-format off
             auto subscribers = std::to_array<control::subscriber>({
                 { .on_pause = &rocprofiler_sdk::pause, .on_resume = &rocprofiler_sdk::resume, .name = "rocm", .scopes = { control::scope::global } },
-                { .on_pause = use_cpu_snap ? &cpu_snap::pause : &sampling::pause, .on_resume = use_cpu_snap ? &cpu_snap::resume : &sampling::resume, .name = "sampling",
+                { .on_pause = use_cpu_snap ? &services::callstack::pause : &sampling::pause, .on_resume = use_cpu_snap ? &services::callstack::resume : &sampling::resume, .name = "sampling",
                   .scopes = { control::scope::global, control::scope::sampling } },
                 { .on_pause = &component::pause_mpip, .on_resume = &component::resume_mpip, .name = "mpi", .scopes = { control::scope::global } },
                 { .on_pause = &ucx_t::pause, .on_resume = &ucx_t::resume, .name = "ucx", .scopes = { control::scope::global } },
@@ -1180,7 +1205,7 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         // Join cpu-snap's worker and flush its last chunk before the cache shuts down.
         if(get_use_cpu_snap_sampling())
         {
-            cpu_snap::stop();
+            services::callstack::stop();
         }
 
         // Flush buffered traces in case of child process
@@ -1210,7 +1235,7 @@ finalize_session(rocprofiler_sdk::client_registration registration)
 
     if(get_use_cpu_snap_sampling())
     {
-        cpu_snap::stop();
+        services::callstack::stop();
     }
 
     thread_info::set_stop(clocks::timeline::now_ns());
@@ -1460,7 +1485,7 @@ finalize_session(rocprofiler_sdk::client_registration registration)
 
     if(get_use_cpu_snap_sampling())
     {
-        cpu_snap::post_process();
+        services::callstack::post_process();
     }
 
     if(get_use_process_sampling())

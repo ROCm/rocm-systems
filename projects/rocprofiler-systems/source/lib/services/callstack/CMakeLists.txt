@@ -12,6 +12,7 @@ target_sources(
     PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.cpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/lifecycle.cpp
         ${CMAKE_CURRENT_LIST_DIR}/module_map.cpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
@@ -26,6 +27,7 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.hpp
         ${CMAKE_CURRENT_LIST_DIR}/frame_limits.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/lifecycle.hpp
         ${CMAKE_CURRENT_LIST_DIR}/machine_snapshot.hpp
         ${CMAKE_CURRENT_LIST_DIR}/module_map.hpp
         ${CMAKE_CURRENT_LIST_DIR}/perf_regs.hpp

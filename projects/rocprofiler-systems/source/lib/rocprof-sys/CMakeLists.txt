@@ -26,10 +26,13 @@ target_sources(
 
 add_subdirectory(library)
 
+# Object files carry no link dependencies: the libraries built from them get the
+# call-stack service through rocprofiler-systems-core.
 target_link_libraries(
     rocprofiler-systems-object-library
     PRIVATE
         rocprofiler-systems::rocprofiler-systems-interface-library
+        rocprofiler-systems::rocprofiler-systems-callstack-service
         rocprofiler-systems::rocprofiler-systems-threads-service
 )
 
