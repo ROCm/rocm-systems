@@ -13,19 +13,20 @@
  * `identity == unw_local_addr_space`. We switched to elfutils libdwfl,
  * which exposes a dedicated remote-thread API:
  *
- *   1. dwfl_begin + dwfl_report_elf (one call per object known to the
- *      dynamic loader) populate the Dwfl with the current process's
- *      modules / .eh_frame; the Dwfl is rebuilt when the loader changes.
+ *   1. dwfl_begin + dwfl_report_elf (one call per module loaded at the
+ *      snapshot's time) populate the Dwfl with the modules / .eh_frame; the
+ *      Dwfl is rebuilt when the set of loaded modules changes.
  *   2. dwfl_attach_state(... Dwfl_Thread_Callbacks ...) plugs in our
- *      register source (saved perf snapshot) and memory source
- *      (saved stack slab + process_vm_readv fallback).
+ *      register source (saved snapshot) and memory source (saved stack
+ *      slab).
  *   3. dwfl_getthread_frames drives the unwind; each frame's IP is
  *      extracted with dwfl_frame_pc.
  *
  * Tested against libdw / elfutils 0.190 on Ubuntu (libdw-dev).
  *
  * Use:
- *   dwarf_unwinder dw;
+ *   dwarf_unwinder dw{ modules };
+ *   dw.set_time(timestamp_ns);
  *   std::array<std::uint64_t, N> out_frames{};
  *   std::uint32_t n = dw.unwind(snap, out_frames.data(), N);
  *
@@ -86,23 +87,20 @@ snapshot_word_offset(const dwarf_snapshot& snap, std::uint64_t addr) noexcept
 }
 
 /**
- * @brief RAII wrapper around a libdwfl session bound to the current
- *        process's mappings.
+ * @brief RAII wrapper around a libdwfl session for the modules of a recorded
+ *        process.
  *
  * Each `unwind()` call attaches a fresh thread state pointing at the
  * caller's snapshot, walks the frames, and returns.
  *
- * Not thread-safe: each worker that needs to unwind must own its own
+ * Not thread-safe: each thread that needs to unwind must own its own
  * instance.
  */
 class dwarf_unwinder
 {
 public:
-    /** @brief Construct and report the current process's modules into libdwfl. */
-    dwarf_unwinder() noexcept;
-
     /**
-     * @brief Construct an unwinder for post-processing.
+     * @brief Construct an unwinder.
      *
      * Reads nothing from this process: the modules come from @p modules at the time given
      * to set_time(), the stack only from the snapshot, and instruction bytes from the
@@ -112,7 +110,7 @@ public:
      */
     explicit dwarf_unwinder(const module_map& modules) noexcept;
 
-    /** @brief Post-processing only: the time of the snapshots unwound next. */
+    /** @brief The time of the snapshots unwound next. */
     void set_time(std::uint64_t timestamp_ns) noexcept;
 
     ~dwarf_unwinder();
@@ -135,23 +133,6 @@ public:
      */
     std::uint32_t unwind(const dwarf_snapshot& snap, std::uint64_t* out,
                          std::uint32_t max_frames) noexcept;
-
-    /**
-     * @brief Number of unwinds that read at least one word outside the
-     *        snapshot window.
-     *
-     * Such a "live read" falls back to process_vm_readv on the sampled
-     * process's current memory, which may differ from the memory at sample
-     * time. A high count relative to the number of unwinds means parts of
-     * the recovered stacks may be stale. The remedy is a larger snapshot
-     * window: `signal.stack_snapshot_bytes`.
-     *
-     * Safe to call from any thread while another thread unwinds; the value
-     * is a relaxed snapshot.
-     *
-     * @return Cumulative count of unwind() calls that used a live read.
-     */
-    [[nodiscard]] std::uint64_t live_stack_read_samples() const noexcept;
 
     /** @brief capture_kind this unwinder needs from its trigger. */
     [[nodiscard]] static constexpr capture_kind required_capture() noexcept

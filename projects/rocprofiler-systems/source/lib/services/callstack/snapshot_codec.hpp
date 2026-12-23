@@ -8,8 +8,8 @@
  * @brief Writes a thread's raw snapshots (registers and stack copy) as differences from
  *        its previous one, and rebuilds them.
  *
- * Experiment: unwinding in post-processing. Three record bodies, little-endian, without
- * padding. The stack copy starts at the RSP register, so its address is not stored.
+ * Three record bodies, little-endian, without padding. The stack copy starts at the RSP
+ * register, so its address is not stored.
  *
  *   full    u64 timestamp, u32 tid, u32 stack_size, u64 regs[18], u8 stack[stack_size]
  *   delta   u64 timestamp, u32 tid, u32 stack_size, u32 reg_mask, u64 changed regs,

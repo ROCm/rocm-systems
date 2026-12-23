@@ -10,9 +10,9 @@
  *
  * One snapshot is produced inside the timer-delivered signal handler (single
  * producer, the sampled thread) and consumed off-handler by the sampler worker
- * (single consumer). The record carries everything the off-handler libdwfl
- * unwind needs (saved GPRs + a bounded copy of the user stack + the stack base
- * address).
+ * (single consumer). The record carries everything the libdwfl unwind in
+ * post-processing needs (saved GPRs + a bounded copy of the user stack + the
+ * stack base address).
  *
  * ALL storage is reserved when the ring is constructed (in attach_tid, off the
  * signal path); the handler only fills a slot and publishes it with a release

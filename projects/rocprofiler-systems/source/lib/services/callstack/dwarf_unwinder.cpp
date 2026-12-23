@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -27,7 +26,6 @@
 #include <fcntl.h>
 #include <link.h>
 #include <sys/types.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 namespace rocprofsys::services::callstack
@@ -77,15 +75,11 @@ inline constexpr std::array<reg_pair, k_dwarf_n_regs_x86_64> k_reg_map = { {
 class dwarf_unwinder::impl
 {
 public:
-    // modules == nullptr: unwinds in this process, from its live memory. Otherwise in
-    // post-processing: the Dwfl is built on the first unwind, for the snapshot's time.
-    explicit impl(const module_map* modules) noexcept
+    // The Dwfl is built on the first unwind, for the snapshot's time.
+    explicit impl(const module_map& modules) noexcept
     : m_modules{ modules }
     , m_dwfl_callbacks{ make_callbacks() }
-    , m_dwfl{ modules == nullptr ? build_dwfl() : nullptr }
-    {
-        m_ts.is_offline = modules != nullptr;
-    }
+    {}
 
     ~impl()
     {
@@ -103,22 +97,8 @@ public:
     std::uint32_t unwind(const dwarf_snapshot& snap, std::uint64_t* out,
                          std::uint32_t max_frames) noexcept
     {
-        if(m_modules != nullptr)
-        {
-            refresh_offline_modules();
-        }
-        m_ts.used_live_read   = false;
-        const std::uint32_t n = unwind_frames(snap, out, max_frames);
-        if(m_ts.used_live_read)
-        {
-            m_live_stack_read_samples.fetch_add(1, std::memory_order_relaxed);
-        }
-        return n;
-    }
-
-    [[nodiscard]] std::uint64_t live_stack_read_samples() const noexcept
-    {
-        return m_live_stack_read_samples.load(std::memory_order_relaxed);
+        refresh_modules();
+        return unwind_frames(snap, out, max_frames);
     }
 
     void set_time(std::uint64_t timestamp_ns) noexcept { m_time_ns = timestamp_ns; }
@@ -281,26 +261,9 @@ private:
         return opcode == k_ret_near || opcode == k_ret_near_imm;
     }
 
-    /** Instruction bytes at @p addr: from this process's memory, or in post-processing
-     *  from the file of the module that holds @p addr. */
+    /** Instruction bytes at @p addr, from the file of the module that holds it. */
     bool read_code(std::uint64_t addr, std::span<std::uint8_t> out) const noexcept
     {
-        if(m_modules == nullptr)
-        {
-            const struct iovec local
-            {
-                out.data(), out.size()
-            };
-            // NOLINTBEGIN(performance-no-int-to-ptr)
-            const struct iovec remote
-            {
-                reinterpret_cast<void*>(static_cast<std::uintptr_t>(addr)), out.size()
-            };
-            // NOLINTEND(performance-no-int-to-ptr)
-            return ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) ==
-                   static_cast<ssize_t>(out.size());
-        }
-
         Dwfl_Module* const module = dwfl_addrmodule(m_dwfl, addr);
         Dwarf_Addr         bias   = 0;
         Elf* const  elf = module == nullptr ? nullptr : dwfl_module_getelf(module, &bias);
@@ -375,10 +338,10 @@ private:
         return vaddr;
     }
 
-    /** Post-processing: the modules loaded at m_time_ns, each at its load bias. */
-    void report_offline_modules(Dwfl* dwfl)
+    /** The modules loaded at m_time_ns, each at its load bias. */
+    void report_modules(Dwfl* dwfl)
     {
-        for(const auto& mod : m_modules->loaded_at(m_time_ns))
+        for(const auto& mod : m_modules.loaded_at(m_time_ns))
         {
             if(mod.path.empty() || mod.path.front() != '/')
             {
@@ -395,10 +358,10 @@ private:
         }
     }
 
-    /** Post-processing: a new Dwfl when other modules were loaded at m_time_ns. */
-    void refresh_offline_modules() noexcept
+    /** A new Dwfl when other modules were loaded at m_time_ns. */
+    void refresh_modules() noexcept
     {
-        const auto set_id = m_modules->set_id_at(m_time_ns);
+        const auto set_id = m_modules.set_id_at(m_time_ns);
         if(m_dwfl != nullptr && set_id == m_set_id)
         {
             return;
@@ -415,45 +378,6 @@ private:
         }
         m_dwfl     = fresh;
         m_attached = false;
-    }
-
-    /** Changes whenever the dynamic loader maps or unmaps a library. */
-    static std::uint64_t loader_generation() noexcept
-    {
-        std::uint64_t generation = 0;
-        ::dl_iterate_phdr(
-            [](struct dl_phdr_info* info, std::size_t, void* data) {
-                *static_cast<std::uint64_t*>(data) = info->dlpi_adds + info->dlpi_subs;
-                return 1;
-            },
-            &generation);
-        return generation;
-    }
-
-    /**
-     * Rebuild the module list once the loader has mapped or unmapped something
-     * since the last build; the cached CFI of unchanged modules is dropped with
-     * the old Dwfl, which is cheap next to how rarely libraries come and go.
-     * Skipped while the loader is unchanged: code that never resolves (JIT,
-     * anonymous mappings) must not make every sample rebuild.
-     */
-    bool refresh_modules() noexcept
-    {
-        const std::uint64_t generation = loader_generation();
-        if(generation == m_loader_generation)
-        {
-            return false;
-        }
-        m_loader_generation = generation;
-        Dwfl* fresh         = build_dwfl();
-        if(fresh == nullptr)
-        {
-            return false;
-        }
-        dwfl_end(m_dwfl);
-        m_dwfl     = fresh;
-        m_attached = false;
-        return true;
     }
 
     bool attach() noexcept
@@ -496,18 +420,7 @@ private:
         // dwfl_getthread_frames returns 0 on full success, -1 on partial
         // (returned via callback ABORT or libdw error). Either way m_ts.n
         // holds whatever frames libdwfl produced before stopping.
-        // 0 means the walk reached the bottom of the stack; anything else is an
-        // abort, a libdw error or a frame without CFI, for instance in a library
-        // loaded after the module list was reported.
-        const int status =
-            dwfl_getthread_frames(m_dwfl, k_synthetic_tid, &frame_cb, &m_ts);
-        if(status != 0 && m_ts.n < m_ts.cap && m_modules == nullptr &&
-           refresh_modules() && attach())
-        {
-            m_ts.n        = 0;
-            m_ts.iterated = false;
-            (void) dwfl_getthread_frames(m_dwfl, k_synthetic_tid, &frame_cb, &m_ts);
-        }
+        (void) dwfl_getthread_frames(m_dwfl, k_synthetic_tid, &frame_cb, &m_ts);
         return m_ts.n;
     }
 
@@ -520,14 +433,11 @@ private:
 
     struct thread_state
     {
-        const dwarf_snapshot* snap           = nullptr;
-        std::uint64_t*        out            = nullptr;
-        std::uint32_t         cap            = 0;
-        std::uint32_t         n              = 0;
-        bool                  iterated       = false;
-        bool                  used_live_read = false;
-        /** Post-processing: there is no memory outside the snapshot. */
-        bool is_offline = false;
+        const dwarf_snapshot* snap     = nullptr;
+        std::uint64_t*        out      = nullptr;
+        std::uint32_t         cap      = 0;
+        std::uint32_t         n        = 0;
+        bool                  iterated = false;
     };
 
     static Dwfl_Callbacks make_callbacks() noexcept
@@ -540,34 +450,6 @@ private:
         return cb;
     }
 
-    /**
-     * Report every file-backed object the dynamic loader knows, each with the
-     * range taken from its own program headers. dwfl_linux_proc_report derives
-     * ranges from /proc/self/maps and may stretch a module over unrelated
-     * mappings, which then shadow the libraries mapped inside that span.
-     */
-    static void report_loaded_modules(Dwfl* dwfl) noexcept
-    {
-        constexpr const char* k_main_executable = "/proc/self/exe";
-        ::dl_iterate_phdr(
-            [](struct dl_phdr_info* info, std::size_t, void* data) {
-                const char* name = info->dlpi_name;
-                if(name == nullptr || name[0] == '\0')
-                {
-                    name = k_main_executable;
-                }
-                else if(name[0] != '/')
-                {
-                    return 0;
-                }
-                (void) dwfl_report_elf(static_cast<Dwfl*>(data), name, name, /*fd=*/-1,
-                                       static_cast<GElf_Addr>(info->dlpi_addr),
-                                       /*add_p_vaddr=*/true);
-                return 0;
-            },
-            dwfl);
-    }
-
     Dwfl* build_dwfl() noexcept
     {
         Dwfl* dwfl = dwfl_begin(&m_dwfl_callbacks);
@@ -575,14 +457,7 @@ private:
         {
             return nullptr;
         }
-        if(m_modules == nullptr)
-        {
-            report_loaded_modules(dwfl);
-        }
-        else
-        {
-            report_offline_modules(dwfl);
-        }
+        report_modules(dwfl);
         if(dwfl_report_end(dwfl, nullptr, nullptr) != 0)
         {
             dwfl_end(dwfl);
@@ -644,46 +519,16 @@ private:
     static bool cb_memory_read(Dwfl* /*dwfl*/, Dwarf_Addr addr, Dwarf_Word* result,
                                void* dwfl_arg) noexcept
     {
-        auto*                 ts = static_cast<thread_state*>(dwfl_arg);
-        const dwarf_snapshot* sn = ts->snap;
+        const dwarf_snapshot* sn = static_cast<thread_state*>(dwfl_arg)->snap;
 
-        if(const auto offset =
-               snapshot_word_offset(*sn, static_cast<std::uint64_t>(addr)))
-        {
-            std::memcpy(result, sn->stack_data + *offset, sizeof(Dwarf_Word));
-            return true;
-        }
-
-        ts->used_live_read = true;
-        if(ts->is_offline)
+        // The snapshot holds all the memory there is: a read outside it fails and ends
+        // the stack.
+        const auto offset = snapshot_word_offset(*sn, static_cast<std::uint64_t>(addr));
+        if(!offset)
         {
             return false;
         }
-
-        // Outside the snapshot stack: fall back to in-process memory so
-        // .eh_frame / .rodata lookups in any loaded binary succeed.
-        // process_vm_readv returns EFAULT instead of faulting on a stale or
-        // unmapped address, so a corrupt snapshot cannot crash the worker.
-        Dwarf_Word buf{};
-        const struct iovec local
-        {
-            &buf, sizeof(Dwarf_Word)
-        };
-        // process_vm_readv ABI requires the remote address as void*; the
-        // int-to-ptr cast is unavoidable here.
-        // NOLINTBEGIN(performance-no-int-to-ptr)
-        const struct iovec remote
-        {
-            reinterpret_cast<void*>(static_cast<std::uintptr_t>(addr)), sizeof(Dwarf_Word)
-        };
-        // NOLINTEND(performance-no-int-to-ptr)
-        const ssize_t bytes_read =
-            ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
-        if(bytes_read != static_cast<ssize_t>(sizeof(Dwarf_Word)))
-        {
-            return false;
-        }
-        *result = buf;
+        std::memcpy(result, sn->stack_data + *offset, sizeof(Dwarf_Word));
         return true;
     }
 
@@ -712,50 +557,31 @@ private:
     };
     // NOLINTEND(readability-identifier-naming)
 
-    // Post-processing only; m_modules is null for the unwinder of the live process.
-    const module_map*                                             m_modules = nullptr;
+    const module_map&                                             m_modules;
     std::uint64_t                                                 m_time_ns = 0;
     module_map::set_id                                            m_set_id{};
     std::unordered_map<std::string, std::optional<std::uint64_t>> m_exec_vaddr;
 
-    // Read before the first module report so a library mapped in between is
-    // seen as a change.
-    std::uint64_t  m_loader_generation = loader_generation();
     Dwfl_Callbacks m_dwfl_callbacks;
-    Dwfl*          m_dwfl;
+    Dwfl*          m_dwfl = nullptr;
 
     // Thread state bound once by dwfl_attach_state and reused for every
     // unwind() (see the comment in unwind). cb_next_thread reads/clears
     // m_ts.iterated; the other callbacks read m_ts.snap/out/cap/n.
     thread_state m_ts{};
     bool         m_attached = false;
-
-    std::atomic<std::uint64_t> m_live_stack_read_samples{ 0 };
 };
 
 // ----- public delegating wrapper ------------------------------------------
 
-dwarf_unwinder::dwarf_unwinder() noexcept
-{
-    // Match the previous noexcept contract: any allocation failure
-    // leaves m_impl null; unwind() then returns 0 just as it does when
-    // the underlying Dwfl* failed to initialize.
-    try
-    {
-        m_impl = std::make_unique<impl>(nullptr);
-    } catch(...)  // out of memory only; a null impl makes unwind() return 0 (noexcept
-                  // ctor contract)
-    {
-        m_impl.reset();
-    }
-}
-
 dwarf_unwinder::dwarf_unwinder(const module_map& modules) noexcept
 {
+    // Any allocation failure leaves m_impl null; unwind() then returns 0 just as it
+    // does when the underlying Dwfl* failed to initialize.
     try
     {
-        m_impl = std::make_unique<impl>(&modules);
-    } catch(...)  // out of memory only, as above
+        m_impl = std::make_unique<impl>(modules);
+    } catch(...)  // out of memory only (noexcept ctor contract)
     {
         m_impl.reset();
     }
@@ -781,12 +607,6 @@ dwarf_unwinder::unwind(const dwarf_snapshot& snap, std::uint64_t* out,
         return 0;
     }
     return m_impl->unwind(snap, out, max_frames);
-}
-
-std::uint64_t
-dwarf_unwinder::live_stack_read_samples() const noexcept
-{
-    return m_impl == nullptr ? 0 : m_impl->live_stack_read_samples();
 }
 
 }  // namespace rocprofsys::services::callstack
