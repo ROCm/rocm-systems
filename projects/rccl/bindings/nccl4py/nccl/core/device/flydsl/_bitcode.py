@@ -171,7 +171,11 @@ _COV_RE = re.compile(r'"amdhsa_code_object_version",\s*i32\s*(\d+)')
 
 def bitcode_code_object_version(bc: Path | str) -> int:
     """Read the cov the bitcode was built with, from its module flags."""
-    m = _COV_RE.search(_disassemble(bc))
+    return _cov_in_ir(_disassemble(bc), bc)
+
+
+def _cov_in_ir(ir: str, bc: Path | str) -> int:
+    m = _COV_RE.search(ir)
     if not m:
         raise RcclBitcodeError(
             f"{bc} carries no amdhsa_code_object_version module flag; "
@@ -275,13 +279,14 @@ def flydsl_code_object_version() -> int:
     return cov
 
 
-def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
+def check_abi(bc: Path | str, *, strict: bool = True, ir: str | None = None) -> tuple[int, int]:
     """Assert RCCL's and FlyDSL's code object versions agree.
 
     Returns ``(bitcode_cov, flydsl_cov)``.  With ``strict=False`` a mismatch
-    is returned rather than raised, for diagnostics.
+    is returned rather than raised, for diagnostics.  ``ir`` is the
+    bitcode's textual IR, when the caller has already disassembled it.
     """
-    bc_cov = bitcode_code_object_version(bc)
+    bc_cov = bitcode_code_object_version(bc) if ir is None else _cov_in_ir(ir, bc)
     fly_cov = flydsl_code_object_version()
     if strict and bc_cov != fly_cov:
         raise RcclBitcodeError(
@@ -300,12 +305,16 @@ _TARGET_CPU_RE = re.compile(r'"target-cpu"="(' + _GFX + ')"')
 
 def bitcode_target_chip(bc: Path | str) -> str | None:
     """The ``target-cpu`` the bitcode was compiled for (None if it names none)."""
-    m = _TARGET_CPU_RE.search(_disassemble(bc))
+    return _chip_in_ir(_disassemble(bc))
+
+
+def _chip_in_ir(ir: str) -> str | None:
+    m = _TARGET_CPU_RE.search(ir)
     return m.group(1) if m else None
 
 
 def flydsl_target_chip() -> str | None:
-    """The chip FlyDSL compiles for, or None when FlyDSL cannot say.
+    """The chip FlyDSL compiles for (auto-detected on this node), or None if it cannot say.
 
     Best effort, unlike :func:`flydsl_code_object_version`: when FlyDSL
     cannot say, :func:`check_target` has nothing to compare and passes.
@@ -321,24 +330,35 @@ def flydsl_target_chip() -> str | None:
 
 
 def check_target(
-    bc: Path | str, chip: str | None = None, *, strict: bool = True
+    bc: Path | str, chip: str | None = None, *, strict: bool = True, ir: str | None = None
 ) -> tuple[str | None, str | None]:
     """Assert the bitcode was built for the chip FlyDSL compiles for.
 
-    Returns ``(bitcode_chip, flydsl_chip)``; either is None when unknown, and
-    an unknown side is not a mismatch.  ``chip`` overrides FlyDSL's.
+    ``chip`` names the target when FlyDSL cannot report one.  When FlyDSL
+    does, ``chip`` must agree with it: FlyDSL compiles the kernel for its own
+    chip whatever ``chip`` says.  Returns ``(bitcode_chip, target_chip)``;
+    either is None when unknown, and an unknown side is not a mismatch.
+    ``ir`` is the bitcode's textual IR, when the caller has already
+    disassembled it.
     """
-    bc_chip = bitcode_target_chip(bc)
-    fly_chip = chip if chip is not None else flydsl_target_chip()
-    if strict and bc_chip and fly_chip and bc_chip != fly_chip:
+    bc_chip = bitcode_target_chip(bc) if ir is None else _chip_in_ir(ir)
+    fly_chip = flydsl_target_chip()
+    if strict and chip and fly_chip and chip != fly_chip:
+        raise RcclBitcodeError(
+            f"chip={chip} disagrees with the chip FlyDSL compiles for on this "
+            f"node, {fly_chip}, so the kernel would be built for {fly_chip}. "
+            f"Drop chip=, or run where FlyDSL targets {chip}."
+        )
+    target = chip or fly_chip
+    if strict and bc_chip and target and bc_chip != target:
         raise RcclBitcodeError(
             f"target mismatch: {bc} is built for {bc_chip}, FlyDSL compiles "
-            f"for {fly_chip}.\n"
+            f"for {target}.\n"
             "The device code differs per architecture, so the link would "
             "produce a wrong kernel. Rebuild the bitcode with "
-            f"-DBITCODE_LIB_ARCH={fly_chip} and point RCCL_DEVICE_BC at it."
+            f"-DBITCODE_LIB_ARCH={target} and point RCCL_DEVICE_BC at it."
         )
-    return bc_chip, fly_chip
+    return bc_chip, target
 
 
 # --------------------------------------------------------------------------
@@ -817,12 +837,14 @@ def resolve(
 ) -> Path:
     """Find, validate and slim in one call. The normal entry point.
 
-    ``chip`` defaults to FlyDSL's target (:func:`flydsl_target_chip`).
+    ``chip`` names the target when FlyDSL cannot report one; see
+    :func:`check_target`.
     """
     bc = find_bitcode()
     if check:
-        check_abi(bc)
-        check_target(bc, chip)
+        ir = _disassemble(bc)  # one llvm-dis run serves both checks
+        check_abi(bc, ir=ir)
+        check_target(bc, chip, ir=ir)
     return slim_bitcode(bc, symbols, store_mode=store_mode)
 
 
