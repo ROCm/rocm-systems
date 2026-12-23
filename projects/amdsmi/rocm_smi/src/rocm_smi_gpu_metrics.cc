@@ -2535,9 +2535,7 @@ AMGpuMetricsPublicLatestTupl_t GpuMetricsBaseDynamic_t::copy_internal_to_externa
             dst[0] = convert(x);
           } else if constexpr (is_unsigned_vector_v<S>) {
             const std::size_t n = std::min<std::size_t>(x.size(), cap);
-            for (std::size_t i = 0; i < n; ++i) {
-              dst[i] = convert(x[i]);
-            }
+            std::transform(x.data(), x.data() + n, dst, convert);
           }
         },
         r.m_value);
