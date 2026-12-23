@@ -32,6 +32,8 @@ All tests are C++ built on Catch2 and discovered and run through CTest. Test exe
 
 The suite lives under `projects/hip-tests/catch/`. Each layer is gated by a CMake `BUILD_*` option and surfaced through CTest labels derived from Catch2/YAML tags via `catch_discover_tests(... ADD_TAGS_AS_LABELS ...)`.
 
+One process per test case does not isolate GPU memory or execution time. TheRock CI assumes exclusive access to the assigned GPUs by default. On shared GPUs, exclude cases tagged [`requires_exclusive_gpu`](catch/README.md#exclusive-gpu-access).
+
 | Layer | Location | Build status / cadence | Primary signal |
 |---|---|---|---|
 | Contract | `catch/contract/` | ON through `BUILD_CONTRACT_TESTS` | Small public-API invariants and coverage drift |

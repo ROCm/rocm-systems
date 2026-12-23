@@ -139,6 +139,22 @@ TEMPLATE_TEST_CASE(Unit_atomicExch_system_Positive_Peer_GPUs, int, float, double
 
 <b>Every newly added test should mandate adding an entry to the configuration file.</b>
 
+### Exclusive GPU access
+
+Add `requires_exclusive_gpu` to a case's `tags` when unrelated GPU work can change
+the result, for example by changing free memory between readings or competing for
+bandwidth during a timed assertion. The test's own workers may share the assigned
+GPUs. Use `multigpu` separately if the test also needs more than one GPU.
+
+The tag does not reserve a GPU. With `ENABLE_YAML_TAGS=ON` (the default), use
+`ctest -LE '^requires_exclusive_gpu$'` on shared GPUs or
+`ctest -L '^requires_exclusive_gpu$' -j 1` to run just these cases on reserved GPUs.
+Plain `ctest` includes them subject to the usual platform and build exclusions.
+
+TheRock CI passes `--exclusive-gpu` to `test_hiptests.py` by default. This includes
+tagged cases in the existing selection, including `--multi-gpu` runs. Omit the
+flag when running that script on shared GPUs.
+
 ## Test Levels and Quick Mode (`level_0`)
 
 Tests are assigned a level in the YAML configuration (`level: 0` through `level: 4`). Levels serve two independent purposes, each controlled by its own knob: the `[level_N]` tags let you **select** which tests run (Catch2 tag filter or `ctest -L`), and the `HIP_TEST_LEVEL` environment variable picks the **parameters** tests run with (memory sizes, iteration counts, `isQuickLevel()`, ...).

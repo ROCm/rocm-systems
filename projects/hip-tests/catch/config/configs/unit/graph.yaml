@@ -1737,7 +1737,7 @@ graph:
     disabled:
       targets: [amd_windows, asan]
       reason: "AIRUNTIME-2744 - stream allocation at instantiate, so the footprint is unmeasurable there; asan quarantines freed gpu allocations, so hipMemGetInfo does not immediately report memory released by hipGraphExecDestroy; needs to be re-triaged on asan. amd_windows re-disabled (AIRUNTIME-2892): test passes but the full suite exceeds the 120min CI timeout with these tests enabled; improve test runtimes or raise the TheRock total timeout."
-    tags: [exec]
+    tags: [exec, requires_exclusive_gpu]
   Unit_hipGraphSegmentOrdering_SameLevelPeers:
     <<: *level_2
     tags: [exec]

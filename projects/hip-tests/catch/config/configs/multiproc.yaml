@@ -59,28 +59,37 @@ multiproc:
     disabled:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - needs to be re-triaged."
+    tags: [requires_exclusive_gpu]
   Unit_hipMemGetInfo_Functional_Scenario2:
     <<: *level_default
     disabled:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - needs to be re-triaged."
-  Unit_hipMemGetInfo_Functional_Scenario3: *level_default
+    tags: [requires_exclusive_gpu]
+  Unit_hipMemGetInfo_Functional_Scenario3:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
   Unit_hipMemGetInfo_Functional_scenario4:
     <<: *level_default
     disabled:
       targets: [asan]
       reason: "AIRUNTIME-2744 - test does not play well with ASAN. Needs re-triage."
+    tags: [requires_exclusive_gpu]
   Unit_hipMemGetInfo_Functional_MultiDevice_Scenario5:
     <<: *level_default
     disabled:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - needs to be re-triaged."
+    tags: [requires_exclusive_gpu]
   Unit_hipMemGetInfo_SetHiddenFreeMemFromChild:
     <<: *level_default
     disabled:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - needs to be re-triaged."
-  Unit_hipMemGetInfo_VerifyHiddenFreeMemForAllGpu: *level_default
+    tags: [requires_exclusive_gpu]
+  Unit_hipMemGetInfo_VerifyHiddenFreeMemForAllGpu:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
   Unit_NoGpuTst_hipGetDeviceCount: *level_default
   Unit_NoGpuTst_hipSetDevice: *level_default
   Unit_NoGpuTst_hipDeviceGetAttribute: *level_default

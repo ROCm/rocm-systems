@@ -1,7 +1,11 @@
 ---
 stress:
-  Stress_hipMemMixedAllocation_Recovery: *level_stress
-  Stress_hipMemMixedAllocation_InjectedFailure: *level_stress
+  Stress_hipMemMixedAllocation_Recovery:
+    <<: *level_stress
+    tags: [requires_exclusive_gpu]
+  Stress_hipMemMixedAllocation_InjectedFailure:
+    <<: *level_stress
+    tags: [requires_exclusive_gpu]
   Stress_deviceAllocation_malloc_Even: *level_stress
   Stress_deviceAllocation_malloc_Odd: *level_stress
   Stress_deviceAllocation_new_Even: *level_stress
@@ -22,13 +26,19 @@ stress:
   Stress_hipMallocManaged_MultiSize: *level_default
   Stress_hipMallocManaged_KrnlWth2MemTypes: *level_default
   Stress_hipMallocManaged_MultiKrnlHmmAccess: *level_default
-  Stress_hipMallocManaged_ExtremeSizes: *level_default
+  Stress_hipMallocManaged_ExtremeSizes:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
   Stress_hipMemPrefetchAsyncOneToAll: *level_default
   Stress_hipHostMalloc_MaxAllocation: *level_default
   Stress_hipHostMalloc_MaxAllocation_AllGpu: *level_default
   Stress_hipHostRegister_Oversubscription: *level_default
-  Stress_hipMalloc_HighSizeAlloc: *level_default
-  Stress_HMM_OverSubscriptionTst: *level_default
+  Stress_hipMalloc_HighSizeAlloc:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
+  Stress_HMM_OverSubscriptionTst:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
   Stress_hipModuleLoadUnload: *level_default
   Stress_printf_ComplexKernelMultStream: *level_default
   Stress_printf_ComplexKernelMultStreamMultGpu:

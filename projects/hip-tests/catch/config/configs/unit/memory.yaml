@@ -501,7 +501,7 @@ memory:
     disabled:
       targets: [asan]
       reason: "AIRUNTIME-2744 - huge memory usage, no point enabling it with ASAN; needs to be re-triaged."
-    tags: [alloc, P1, managed_memory]
+    tags: [alloc, P1, managed_memory, requires_exclusive_gpu]
   Unit_hipMallocManaged_Negative:
     <<: *level_default
     tags: [alloc, P1, managed_memory]
@@ -1496,7 +1496,7 @@ memory:
     tags: [P1]
   Unit_hipGetProcAddress_MemoryApisGetMemInfoRelated:
     <<: *level_default
-    tags: [P1]
+    tags: [P1, requires_exclusive_gpu]
   Unit_hipGetProcAddress_MemoryApisMemcpy2DRelated:
     <<: *level_default
     disabled:
@@ -1748,7 +1748,7 @@ memory:
     tags: [alloc, capture]
   Unit_hipMemPoolMaxAlloc:
     <<: *level_default
-    tags: [alloc]
+    tags: [alloc, requires_exclusive_gpu]
   Unit_hipMemPoolTrimTo_Negative_Parameter:
     <<: *level_default
     tags: [alloc, P1]
@@ -2159,14 +2159,20 @@ memory:
     disabled:
       targets: [amd_windows, asan]
       reason: "AIRUNTIME-2744 - Rock window failures on gfx1151; huge memory usage, no point enabling it with ASAN; needs to be re-triaged on asan. amd_windows re-disabled (AIRUNTIME-2892): test passes but the full suite exceeds the 120min CI timeout with these tests enabled; improve test runtimes or raise the TheRock total timeout."
-    tags: [alloc, P0]
+    tags: [alloc, P0, requires_exclusive_gpu]
   Unit_hipMalloc_Positive_APU_LargeAllocSpill:
     <<: *level_default
-    tags: [alloc]
-  Unit_hipMalloc_Allocate110PercentOfDeviceMemory: *level_default
-  Unit_hipMalloc_AllocateAvailableVRAMAndPossibleRAM: *level_default
+    tags: [alloc, requires_exclusive_gpu]
+  Unit_hipMalloc_Allocate110PercentOfDeviceMemory:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
+  Unit_hipMalloc_AllocateAvailableVRAMAndPossibleRAM:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
   Unit_hipMalloc_AllocateMoreThanTotalRAM: *level_default
-  Unit_hipMalloc_AllocateMoreThanTotalVRAM: *level_default
+  Unit_hipMalloc_AllocateMoreThanTotalVRAM:
+    <<: *level_default
+    tags: [requires_exclusive_gpu]
   Unit_hipMalloc3D_ValidatePitch:
     <<: *level_default
     disabled:
@@ -2217,7 +2223,7 @@ memory:
     disabled:
       targets: [asan]
       reason: "AIRUNTIME-2744 - hipMemGetInfo doesn't report updated memory immediately after hipFree under ASAN; needs to be re-triaged on asan."
-    tags: [alloc, P0]
+    tags: [alloc, P0, requires_exclusive_gpu]
   Unit_hipMalloc3D_SmallandBigChunks:
     <<: *level_default
     tags: [alloc, P1]
@@ -2567,7 +2573,7 @@ memory:
     disabled:
       targets: [amd_linux]
       reason: "AIRUNTIME-2744 - needs to be re-triaged."
-    tags: [query, P0]
+    tags: [query, P0, requires_exclusive_gpu]
   Unit_hipFreeImplicitSyncDev:
     <<: *level_default
     tags: [alloc, P0]
@@ -2874,13 +2880,13 @@ memory:
     disabled:
       targets: [amd_windows, asan]
       reason: "AIRUNTIME-2892 - needs to be further investigated; test fails in PSDB, gfx1201 (amd_windows) is FLAKY (passed then failed within 10 runs). asan disabled (AIRUNTIME-2892): fails under device ASAN on gfx90a but passes on the non-ASAN build; re-triage."
-    tags: [alloc, P1]
+    tags: [alloc, P1, requires_exclusive_gpu]
   Unit_hipMallocMipmappedArray_MultiThread:
     <<: *level_default
     disabled:
       targets: [amd_windows, asan]
       reason: "AIRUNTIME-2892 - needs to be further investigated; test fails in PSDB, gfx1201 (amd_windows) is FLAKY (passed then failed within 10 runs). asan disabled (AIRUNTIME-2892): fails under device ASAN on gfx90a but passes on the non-ASAN build; re-triage."
-    tags: [alloc, P1]
+    tags: [alloc, P1, requires_exclusive_gpu]
   Unit_hipMallocMipmappedArray_happy:
     <<: *level_default
     tags: [P1]
@@ -2952,7 +2958,7 @@ memory:
     tags: [image, P1]
   Unit_hipFreeMipmappedArrayImplicitSyncArray:
     <<: *level_default
-    tags: [P1]
+    tags: [P1, requires_exclusive_gpu]
   Unit_hipFreeMipmappedArray_Negative_Nullptr:
     <<: *level_default
     tags: [alloc, P1]
@@ -2967,19 +2973,19 @@ memory:
     disabled:
       targets: [asan]
       reason: "AIRUNTIME-2892 - fails under device ASAN on gfx90a but passes on the non-ASAN build; disabled on asan pending re-triage."
-    tags: [alloc]
+    tags: [alloc, requires_exclusive_gpu]
   Unit_hipFreeMipmappedArray_NoLeakAfterGetAllLevels:
     <<: *level_default
     disabled:
       targets: [asan]
       reason: "AIRUNTIME-2892 - fails under device ASAN on gfx90a but passes on the non-ASAN build; disabled on asan pending re-triage."
-    tags: [alloc]
+    tags: [alloc, requires_exclusive_gpu]
   Unit_hipFreeMipmappedArray_NoLeakAfterDuplicateGetLevel:
     <<: *level_default
     disabled:
       targets: [asan]
       reason: "AIRUNTIME-2892 - fails under device ASAN on gfx90a but passes on the non-ASAN build; disabled on asan pending re-triage."
-    tags: [alloc]
+    tags: [alloc, requires_exclusive_gpu]
   Unit_hipMallocArray_DiffSizes:
     <<: *level_default
     tags: [alloc, image, P0]
