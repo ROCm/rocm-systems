@@ -991,13 +991,48 @@ if(NOT TEST_FROM_INSTALL)
     )
 
     add_test(
-        NAME test_vllm_sglang_common
+        NAME test_profile_vllm_offline
         COMMAND
-            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_vllm_sglang_common.xml
-            ${COV_OPTION} tools/test_vllm_sglang_common.py ${WORKING_DIR_OPTION}
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_profile_vllm_offline.xml ${COV_OPTION}
+            tools/test_vllm_sglang_common.py::test_profile_vllm_offline
+            ${WORKING_DIR_OPTION}
     )
-    # The first run downloads the model of the vLLM sample.
-    set_tests_properties(test_vllm_sglang_common PROPERTIES TIMEOUT 3600)
+
+    add_test(
+        NAME test_profile_vllm_online
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_profile_vllm_online.xml
+            ${COV_OPTION} tools/test_vllm_sglang_common.py::test_profile_vllm_online
+            ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_profile_sglang_offline
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_profile_sglang_offline.xml ${COV_OPTION}
+            tools/test_vllm_sglang_common.py::test_profile_sglang_offline
+            ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_profile_sglang_online
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_profile_sglang_online.xml ${COV_OPTION}
+            tools/test_vllm_sglang_common.py::test_profile_sglang_online
+            ${WORKING_DIR_OPTION}
+    )
+
+    # The first run of a vLLM or SGLang sample downloads its model.
+    set_tests_properties(
+        test_profile_vllm_offline
+        test_profile_vllm_online
+        test_profile_sglang_offline
+        test_profile_sglang_online
+        PROPERTIES TIMEOUT 3600
+    )
 endif()
 
 add_test(
