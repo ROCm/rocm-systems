@@ -177,8 +177,9 @@ LibcPassthrough &libc_passthrough() {
 }
 
 int create_scratch_fd(const char *name, bool *discarded) {
-  if (discarded)
+  if (discarded) {
     *discarded = false;
+  }
   const auto &host = libc_passthrough();
   const int fd = host_call(host.memfd_create, ::memfd_create, name, MFD_CLOEXEC);
   if (fd >= 0 || errno != ENOSYS) {
@@ -192,8 +193,9 @@ int create_scratch_fd(const char *name, bool *discarded) {
   // even if the application masks it during creation.
   if (scratch >= 0 && fchmod(scratch, 0600) < 0) {
     const int error = errno;
-    if (discarded)
+    if (discarded) {
       *discarded = true;
+    }
     host_close_fd(scratch);
     errno = error;
     return -1;

@@ -31,6 +31,7 @@
 #include <regex>
 #include <sstream>
 #include <string>
+#include <strings.h>
 #include <vector>
 
 using namespace MPITestConstants;
@@ -256,18 +257,12 @@ protected:
         info.registered = false;
     }
 
-    // Test Setup
-    bool setupMultiNode(int minRanks = 2, int minNodes = 2)
+    // Call through ASSERT_MPI_HELPER so skipped ranks also leave the test body.
+    void setupMultiNode(int minRanks)
     {
-        int nodeCount = MPITestConstants::detectNodeCount();
-        if (nodeCount < minNodes) {
-            return false;
-        }
-        if (!validateTestPrerequisites(minRanks, kNoProcessLimit,
-                                        kNoPowerOfTwoRequired, minNodes, kNoNodeLimit)) {
-            return false;
-        }
-        return (createTestCommunicator() == ncclSuccess);
+        SKIP_UNLESS_MPI_PREREQS(minRanks, kNoProcessLimit, kNoPowerOfTwoRequired,
+                                RegTestConfig::MIN_NODES_MULTINODE, kNoNodeLimit);
+        ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
     }
 
     // Environment Checks
@@ -283,12 +278,32 @@ protected:
         return (graphReg && std::string(graphReg) == "1");
     }
 
+    static std::string registrationSubsystems(const char* mask)
+    {
+        if (!mask || !*mask) return "REG";
+        // A leading ^ excludes the listed subsystems. Remove REG from
+        // that list instead of appending it and disabling registration logs.
+        const bool exclude = *mask == '^';
+        std::istringstream tokens(exclude ? mask + 1 : mask);
+        std::string token, others;
+        while (std::getline(tokens, token, ',')) {
+            if (strcasecmp(token.c_str(), "ALL") == 0) return exclude ? "REG" : "ALL";
+            if (token.empty() || strcasecmp(token.c_str(), "REG") == 0) continue;
+            if (!others.empty()) others += ',';
+            others += token;
+        }
+        if (exclude) return others.empty() ? "ALL" : "^" + others;
+        return others.empty() ? "REG" : others + ",REG";
+    }
+
     void enableGraphRegisterLogging()
     {
         // Registration success is sniffed from NCCL_REG INFO lines. The MPI
         // harness defaults to NCCL_DEBUG=WARN, which hides them.
         setenv("NCCL_DEBUG", "INFO", 1);
-        setenv("NCCL_DEBUG_SUBSYS", "REG", 1);
+        const auto subsystems = registrationSubsystems(std::getenv("NCCL_DEBUG_SUBSYS"));
+        setenv("NCCL_DEBUG_SUBSYS", subsystems.c_str(), 1);
+        MPIHelpers::resetNcclDebugState();
     }
 
     bool isCuMemEnabled()
