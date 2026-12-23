@@ -744,12 +744,26 @@ get_invoking_client_initialize()
     return _v;
 }
 
+// waits for work in flight on the client's stopped contexts to complete
+void
+drain_client_work(rocprofiler_client_id_t client_id)
+{
+    hsa::async_copy_sync();
+    hsa::queue_controller_sync();
+    // Terminal fail-closed fence: the caller frees or abandons the tool's callback/buffer
+    // machinery next, so no callback-capable signal-less completion may survive. On timeout
+    // abandon+disable process-wide. No-op with the feature off.
+    kfd::signal_less_fence_completions();
+    pc_sampling::service_sync(client_id);
+}
+
+// buffers are not freed because completions which arrive after the drain may still write to them
 void
 disable_client(std::optional<client_library>& itr)
 {
     context::stop_client_contexts(itr->internal_client_id);
+    drain_client_work(itr->internal_client_id);
     context::deactivate_client_contexts(itr->internal_client_id);
-    context::deregister_client_contexts(itr->internal_client_id);
     itr.reset();
 }
 
@@ -1081,14 +1095,7 @@ invoke_client_finalizer(rocprofiler_client_id_t client_id)
                 rocprofiler_tool_finalize_t _finalize_func = nullptr;
                 std::swap(_finalize_func, itr->configure_result->finalize);
 
-                hsa::async_copy_sync();
-                hsa::queue_controller_sync();
-                // Terminal fail-closed fence: the client finalizer frees the
-                // tool's callback/buffer machinery next, so no callback-capable
-                // signal-less completion may survive. On timeout abandon+disable
-                // process-wide. No-op with the feature off.
-                kfd::signal_less_fence_completions();
-                pc_sampling::service_sync(itr->internal_client_id);
+                drain_client_work(itr->internal_client_id);
 
                 auto _fini_status = get_fini_status();
                 if(_fini_status == 0) set_fini_status(-1);
@@ -1273,7 +1280,6 @@ finalize()
     std::call_once(_once, []() {
         auto finalizing_scope =
             common::scope_destructor{[]() { _finalizing = false; }, []() { _finalizing = true; }};
-        auto num_clients = get_num_clients();
         set_fini_status(-1);
 
         // Signal-less teardown steps 1-6, in the one order that strands no EOP-proven
@@ -1303,7 +1309,9 @@ finalize()
         {
             invoke_client_finalizers();
         }
-        if(num_clients > 0) internal_threading::finalize();
+        // unconditional: a client disabled after a failed initialize is not counted, but it may
+        // have started the internal threads (e.g. by creating a buffer)
+        internal_threading::finalize();
         set_fini_status(1);
     });
 

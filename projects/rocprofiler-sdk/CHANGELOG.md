@@ -52,8 +52,11 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - `rocprofv3` takes the OMPT tool role only when it was asked to collect OMPT, so another OMPT tool such as TAU or Score-P can hold the role while `rocprofv3` continues tracing everything else it was asked for.
 - `rocprofv3` collects OMPT only when rocprofiler-sdk is initialized before the OpenMP runtime; otherwise a warning is emitted and the OMPT tool role is handed to the next tool.
 - `rocprofiler_ompt_start_tool()` now returns `NULL` unless a registered client subscribes to OMPT tracing. A tool deferring to rocprofiler-sdk for OMPT must be prepared to keep the OMPT tool role.
+- A non-zero return value from a tool's initialize function (`rocprofiler_tool_initialize_t`), which was previously ignored, now disables that tool: its contexts are stopped and its finalize function is not invoked. Other tools and the application continue running.
 
 ### Resolved issues
+
+- Fixed `rocprofv3` hanging at startup when given an unsupported PC sampling configuration while another rocprofiler-sdk tool is loaded, for example under `rocprof-compute`.
 
 - Fixed `rocprofiler_configure_buffer_tracing_service` and `rocprofiler_configure_callback_tracing_service` throwing an exception for an out-of-range tracing kind. They now return `ROCPROFILER_STATUS_ERROR_KIND_NOT_FOUND`.
 - Fixed the rocprofv3 tool library aborting when it runs with an older rocprofiler-sdk, for example after attaching to a process from a different installation. Tracing kinds that the running rocprofiler-sdk does not support, including those enabled internally (external correlation requests and HIP graph tracing), are skipped with a warning.

@@ -35,6 +35,7 @@
 
 #include <dlfcn.h>
 #include <pthread.h>
+#include <unistd.h>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -549,11 +550,29 @@ configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* client_id)
 // the process (ROCM-28657)
 TEST(rocprofiler_lib, registration_client_init_failure_disables_client)
 {
-    static auto failing_ctx = rocprofiler_context_id_t{0};
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    static auto failing_ctx    = rocprofiler_context_id_t{0};
+    static auto failing_buffer = rocprofiler_buffer_id_t{0};
 
     static rocprofiler_tool_initialize_t failing_init = [](rocprofiler_client_finalize_t,
                                                            void*) -> int {
         if(rocprofiler_create_context(&failing_ctx) != ROCPROFILER_STATUS_SUCCESS) std::_Exit(2);
+        if(rocprofiler_create_buffer(
+               failing_ctx,
+               4096,
+               2048,
+               ROCPROFILER_BUFFER_POLICY_LOSSLESS,
+               [](rocprofiler_context_id_t,
+                  rocprofiler_buffer_id_t,
+                  rocprofiler_record_header_t**,
+                  size_t,
+                  void*,
+                  uint64_t) {},
+               nullptr,
+               &failing_buffer) != ROCPROFILER_STATUS_SUCCESS)
+            std::_Exit(2);
+        if(rocprofiler_start_context(failing_ctx) != ROCPROFILER_STATUS_SUCCESS) std::_Exit(2);
         return -1;
     };
 
@@ -583,8 +602,14 @@ TEST(rocprofiler_lib, registration_client_init_failure_disables_client)
             rocprofiler_is_initialized(&init_status);
             if(init_status != 1) std::_Exit(5);
 
-            if(rocprofiler_start_context(failing_ctx) != ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND)
+            int active = 1;
+            if(rocprofiler_context_is_active(failing_ctx, &active) != ROCPROFILER_STATUS_SUCCESS ||
+               active != 0)
                 std::_Exit(6);
+
+            // the buffer stays allocated because late completions may still write to it
+            if(rocprofiler_flush_buffer(failing_buffer) != ROCPROFILER_STATUS_SUCCESS)
+                std::_Exit(7);
 
             // the atexit finalization should still finalize the healthy client but not the
             // failing one
@@ -598,6 +623,8 @@ TEST(rocprofiler_lib, registration_client_init_failure_disables_client)
 // registered must not deadlock on the registration mutex (ROCM-28657)
 TEST(rocprofiler_lib, registration_client_exit_during_init_does_not_deadlock)
 {
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
     static constexpr int expected_exit_code = 7;
 
     static rocprofiler_client_id_t*      exiting_client_id = nullptr;
@@ -624,6 +651,10 @@ TEST(rocprofiler_lib, registration_client_exit_during_init_does_not_deadlock)
     };
 
     EXPECT_EXIT(([]() {
+                    // a deadlock fails the test with SIGALRM instead of hanging until the ctest
+                    // timeout
+                    alarm(30);
+
                     if(rocprofiler_force_configure(&healthy_client::configure) !=
                        ROCPROFILER_STATUS_SUCCESS)
                         std::_Exit(4);

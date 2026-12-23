@@ -2376,13 +2376,8 @@ initialize_rocprofv3()
                          "force configuration");
     }
 
-    // tool_init cannot exit the process itself because rocprofiler-sdk holds its registration
-    // mutex while invoking it
-    if(tool_init_failed)
-    {
-        ROCP_ERROR << "rocprofv3 failed to initialize. Exiting";
-        std::exit(EXIT_FAILURE);
-    }
+    // rocprofiler-sdk disabled this client; rocprofv3_main exits the process
+    if(tool_init_failed) return;
 
     ROCP_FATAL_IF(!client_identifier) << "nullptr to client identifier!";
     ROCP_FATAL_IF(!client_finalizer && !tool::get_config().list_metrics)
@@ -3963,7 +3958,7 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         if(!configure_pc_sampling_on_all_agents(
                buffer_size, buffer_watermark, tool_data, callbacks.pc_sampling))
         {
-            // rocprofiler-sdk disables this client and initialize_rocprofv3() exits
+            // rocprofiler-sdk disables this client and rocprofv3_main() exits
             tool_init_failed = true;
             client_finalizer = nullptr;
             return -1;
@@ -5335,6 +5330,15 @@ rocprofv3_main(int argc, char** argv, char** envp)
     initialize_logging();
 
     initialize_rocprofv3();
+
+    // tool_init cannot exit the process itself because rocprofiler-sdk holds its registration
+    // mutex while invoking it. initialize_rocprofv3() must not exit either because it is also
+    // invoked from ompt_start_tool while the OpenMP runtime holds its initialization lock
+    if(tool_init_failed)
+    {
+        ROCP_ERROR << "rocprofv3 failed to initialize. Exiting";
+        std::exit(EXIT_FAILURE);
+    }
 
     // Resolve dlsym'd function pointers at init time (before interceptors run).
     if(!get_signal_function()) get_signal_function() = (signal_func_t) dlsym(RTLD_NEXT, "signal");

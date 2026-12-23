@@ -70,9 +70,13 @@ typedef void (*rocprofiler_client_finalize_t)(rocprofiler_client_id_t);
  * ::rocprofiler_tool_configure_result_t.
  * @return int
  * @retval 0 Initialization succeeded.
- * @retval (non-zero) Initialization failed. rocprofiler stops and discards the contexts (and their
- * buffers) created by the tool and does not invoke the tool's ::rocprofiler_tool_finalize_t
- * function. Other tools and the application continue running.
+ * @retval (non-zero) Initialization failed. rocprofiler stops the contexts created by the tool,
+ * waits for their in-flight work to complete, and does not invoke the tool's
+ * ::rocprofiler_tool_finalize_t function. The tool must not invoke @p finalize_func. Callbacks for
+ * the tool's contexts can still be invoked until rocprofiler stops them after initialize returns,
+ * and callbacks registered with ::rocprofiler_at_intercept_table_registration or
+ * ::rocprofiler_at_internal_thread_create are not removed, so the tool must keep any data used by
+ * those callbacks valid. Other tools and the application continue running.
  */
 typedef int (*rocprofiler_tool_initialize_t)(rocprofiler_client_finalize_t finalize_func,
                                              void*                         tool_data);
