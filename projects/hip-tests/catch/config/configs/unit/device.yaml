@@ -409,6 +409,12 @@ device:
   Unit_hipInit_Positive:
     <<: *level_default
     tags: [init, smoke, P0]
+  Unit_hipInit_Positive_AfterClearenv:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, nvidia_linux, nvidia_windows]
+      reason: "clearenv() is not available on Windows, and unit/device/CMakeLists.txt builds the test only for AMD on UNIX."
+    tags: [init]
   Unit_hipInit_Positive_NoQueuesAtInit:
     <<: *level_default
     unsupported:

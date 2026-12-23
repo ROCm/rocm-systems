@@ -105,12 +105,10 @@ bool Flag::init() {
 #else  // !_WIN32
 #ifdef __APPLE__
   char** environ = *_NSGetEnviron();
-  if (environ == NULL) {
-    return false;
-  }
 #endif  // __APPLE__
 
-  for (const char** p = const_cast<const char**>(environ); *p != NULL; ++p) {
+  // clearenv() sets environ to NULL, which is an empty environment.
+  for (const char** p = const_cast<const char**>(environ); p != NULL && *p != NULL; ++p) {
     std::string_view var = *p;
     size_t pos = var.find('=');
     if ((pos == std::string::npos) || ((pos + 1) > var.size())) {
