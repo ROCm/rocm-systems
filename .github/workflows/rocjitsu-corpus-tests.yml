@@ -927,7 +927,9 @@ jobs:
         env:
           ROCJITSU_SEMANTIC_TIMEOUT_SECONDS: 120
           ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
-          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
+          # The hook finds its translator through RUNPATH, which LD_LIBRARY_PATH
+          # overrides, so put this build's copy ahead of any SDK's.
+          LD_LIBRARY_PATH: ${{ env.ROCJITSU_BUILD_DIR }}/lib/rocjitsu:${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           LAUNCHER="${ROCJITSU_BUILD_DIR}/tools/rocjitsu/rocjitsu"
           B0_CONFIG="${ROCJITSU_SOURCE_DIR}/configs/gfx1250_mi455x.json"
