@@ -41,7 +41,7 @@ template <int Lanes, typename Call> void check_sqrt_null_status(Call sqrt, uint6
       r.v[1][lane] = 0xdeadbeefU;
     }
     ASSERT_EQ(sqrt(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest, exec,
-                   0, r.v + 1, r.v, nullptr),
+                   0, r.v[1], r.v[0], nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     for (int lane = 0; lane < Lanes; ++lane) {
       EXPECT_EQ(r.v[1][lane], 0xdeadbeefU) << lane;
@@ -84,14 +84,14 @@ template <typename Call> void check_every_index(Call call, uint32_t indices) {
     }
     const uint32_t *a = input;
     uint32_t *d = expected;
-    ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, UINT32_MAX, 0, &d, &a, nullptr),
+    ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, UINT32_MAX, 0, d, a, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : cpus) {
       uint32_t actual[32];
       uint32_t *out = actual;
-      ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | cpu, UINT32_MAX, 0, &out, &a,
-                     nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | cpu, UINT32_MAX, 0, out, a, nullptr),
+          RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         ASSERT_EQ(actual[lane], expected[lane]) << std::hex << input[lane] << '/' << cpu;
       }
@@ -264,7 +264,7 @@ TEST(MathSqrtF16W64, CapturedSelectedHalfValueAndStatus) {
         const uint32_t *a = data;
         data[63] = input << 16 | 0x7c01;
         ASSERT_EQ(call(flags, 1ull << 63,
-                       RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D, &d, &a, &state),
+                       RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D, d, a, &state),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(data[63], (value << 16) | 0x7c01);
         EXPECT_EQ(state, 0x10 | causes);
@@ -299,11 +299,32 @@ TEST(MathSfuW64, CapturedValuesAndLocalCauses) {
       const uint32_t *src = storage;
       uint32_t *dest = storage;
       uint32_t status = 0x80;
-      ASSERT_EQ(c.call(cpu | policy, uint64_t(1) << 63, 0, &dest, &src, &status),
+      ASSERT_EQ(c.call(cpu | policy, uint64_t(1) << 63, 0, dest, src, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(storage[63], c.result);
       EXPECT_EQ(storage[0], 0u);
       EXPECT_EQ(status, c.causes | 0x80);
+    }
+  }
+}
+
+// RX 5700 XT and RX 6800 XT. With preserved input and flushed
+// output, div:2 flushes a newly tiny result to signed zero and mutes causes.
+TEST(MathSfuW64, Gfx10SdwaDivisionByTwoPreservesUnderflowSign) {
+  const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+  const uint32_t mode = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto call :
+         {rj_internal_arith_v_rcp_f16_w64_gfx10, rj_internal_arith_v_sin_f16_w64_gfx10}) {
+      uint32_t data[64]{};
+      data[63] = call == rj_internal_arith_v_rcp_f16_w64_gfx10 ? 0xdeadf001 : 0xdead80a3;
+      uint32_t status = 0x40;
+      ASSERT_EQ(call(cpu | policy, 1ull << 63, mode, data, data, &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(data[63], 0xdead8000u);
+      EXPECT_EQ(status, 0x40u);
     }
   }
 }
@@ -352,8 +373,7 @@ TEST(MathSfuW64, HalfDppInactiveNeighborSuppliesSelectedHalf) {
       auto *dest = words.data();
       const auto *src = words.data();
       uint32_t state = 0x55;
-      ASSERT_EQ(call(cpu | policy, 1ull << 63, mode, &dest, &src, &state),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | policy, 1ull << 63, mode, dest, src, &state), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(words, expected);
       EXPECT_EQ(state, 0x75u);
     }
@@ -385,8 +405,8 @@ TEST(MathSqrtF32Gfx12, StatusRules) {
       Registers<2, 32> r;
       r.v[0][0] = sample.input;
       uint32_t status = 0x80U;
-      ASSERT_EQ(rj_internal_arith_v_sqrt_f32_w32_gfx12(cpu | semantics, 1U, sample.mode, r.v + 1,
-                                                       r.v, &status),
+      ASSERT_EQ(rj_internal_arith_v_sqrt_f32_w32_gfx12(cpu | semantics, 1U, sample.mode, r.v[1],
+                                                       r.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U | sample.causes);
     }
@@ -414,7 +434,7 @@ TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
           r.v[0][1] = 0x7f800001U;
           r.v[0][2] = 0x80000001U;
           uint32_t status = 0x80U;
-          ASSERT_EQ(call(flags, 7, modifier, r.v, r.v, &status), RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, 7, modifier, r.v[0], r.v[0], &status), RJ_INTERNAL_ARITH_SUCCESS);
           const uint32_t causes = modifier == RJ_INTERNAL_ARITH_ALU_CLAMP || (!gfx12 && !dx10_off)
                                       ? 0
                                   : modifier == RJ_INTERNAL_ARITH_ALU_OMOD_2 ? (gfx12 ? 1U : 0U)
@@ -434,7 +454,7 @@ TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
       r.v[0][1] = 0x40000000U;
       uint32_t status = 0x80U;
       EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3, 0,
-                     r.v + 1, r.v, &status),
+                     r.v[1], r.v[0], &status),
                 call == rj_internal_arith_v_sqrt_f32_w32_gfx950
                     ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                     : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -470,7 +490,7 @@ template <int Lanes, typename Call> void check_sqrt_dpp(Call call, bool gfx12) {
             r.v[0][base] = 0x40a00000;
             r.v[1][base + offset] = sentinel;
             uint32_t status = 0x8040;
-            ASSERT_EQ(call(flags, first_lane << offset, mode, r.v + 1, r.v, &status),
+            ASSERT_EQ(call(flags, first_lane << offset, mode, r.v[1], r.v[0], &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             const bool reads_five = offset && fi;
             EXPECT_EQ(r.v[1][base + offset], reads_five ? 0x400f1bbdU : bound ? 0U : sentinel);
@@ -491,7 +511,7 @@ template <int Lanes, typename Call> void check_sqrt_dpp(Call call, bool gfx12) {
           const uint64_t mode =
               dpp16_mode(0x150, false, false, rows, banks) | RJ_INTERNAL_ARITH_ALU_ABS_A;
           uint32_t status = 0x8040;
-          ASSERT_EQ(call(flags, first_lane | (first_lane << 6), mode, r.v + 1, r.v, &status),
+          ASSERT_EQ(call(flags, first_lane | (first_lane << 6), mode, r.v[1], r.v[0], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[1][base], 0xdeadbeefU);
           EXPECT_EQ(r.v[1][base + 6], rows && banks ? 0x40400000U : 0xdeadbeefU);
@@ -510,8 +530,8 @@ template <int Lanes, typename Call> void check_sqrt_dpp(Call call, bool gfx12) {
         r.v[0][Lanes - 2] = sentinel;
         r.v[0][Lanes - 1] = 0x41100000; // 9
         uint32_t status = 0x8040;
-        ASSERT_EQ(call(flags, first_lane << 14, swap | (fi ? RJ_INTERNAL_ARITH_DPP_FI : 0), r.v,
-                       r.v, &status),
+        ASSERT_EQ(call(flags, first_lane << 14, swap | (fi ? RJ_INTERNAL_ARITH_DPP_FI : 0), r.v[0],
+                       r.v[0], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[0][Lanes - 2], fi ? 0x40400000U : 0U);
         EXPECT_EQ(r.v[0][Lanes - 1], 0x41100000U);
@@ -524,9 +544,9 @@ template <int Lanes, typename Call> void check_sqrt_dpp(Call call, bool gfx12) {
         r.v[0][base + 1] = r.v[0][base] = sentinel;
         uint32_t status = 0x8040;
         const int lane = mode & RJ_INTERNAL_ARITH_DPP16 ? base : base + 1;
-        ASSERT_EQ(
-            call(flags, uint64_t{1} << lane, mode | RJ_INTERNAL_ARITH_ALU_NEG_A, r.v, r.v, &status),
-            RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags, uint64_t{1} << lane, mode | RJ_INTERNAL_ARITH_ALU_NEG_A, r.v[0],
+                       r.v[0], &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[0][lane], 0x80000000U);
         EXPECT_EQ(status, 0x8040U);
       }
@@ -545,8 +565,8 @@ template <int Lanes, typename Call> void check_sqrt_dpp(Call call, bool gfx12) {
         r.v[0][Lanes - 2] = 0x40800000; // 4
         r.v[0][Lanes - 1] = 0xc1100000; // -9
         uint32_t status = 0x8040;
-        ASSERT_EQ(call(flags, (first_lane << 14) | (first_lane << 15), swap | sample.modifier, r.v,
-                       r.v, &status),
+        ASSERT_EQ(call(flags, (first_lane << 14) | (first_lane << 15), swap | sample.modifier,
+                       r.v[0], r.v[0], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[0][Lanes - 2], gfx12 ? sample.low_gfx12 : sample.low_pre12);
         EXPECT_EQ(r.v[0][Lanes - 1], sample.high);

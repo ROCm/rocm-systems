@@ -35,9 +35,10 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   static_assert(!Accumulate || Width == 32);
   // FMAC reads its addend from D and has no explicit C operand.
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-                  uint32_t *fp_status) {
+  using Destination = std::conditional_t<Width == 64, uint32_t *const *, uint32_t *>;
+  using Source = std::conditional_t<Width == 64, const uint32_t *const *, const uint32_t *>;
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, Destination d,
+                  Source a, Source b, Source c, uint32_t *fp_status) {
     if constexpr (Accumulate) {
       return entry_point(flags, exec_mask, instruction_flags, d, a, b, fp_status);
     } else {
@@ -64,8 +65,10 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
     Mask exec_mask = ~Mask(0);
     uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-    int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
-                      r.v + 4, &fp_status);
+    int result =
+        call(flags, exec_mask, instruction_flags, r.template operand<Width / 32>(aliasing_offset),
+             r.template operand<Width / 32>(0), r.template operand<Width / 32>(2),
+             r.template operand<Width / 32>(4), &fp_status);
     r.expect_preserved(input, 0, 0);
     EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
     EXPECT_EQ(
@@ -100,7 +103,9 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
     write_fp(r.v + 4, 0, 64, 0);
     check_fp64_omod<Lanes>(
         [&](uint64_t flags, uint64_t modifier, uint32_t *const *d) {
-          return call(flags, Mask(1), modifier, d, r.v, r.v + 2, r.v + 4, nullptr);
+          return call(flags, Mask(1), modifier, d, r.template operand<Width / 32>(0),
+                      r.template operand<Width / 32>(2), r.template operand<Width / 32>(4),
+                      nullptr);
         },
         1.5, gfx12);
   }
@@ -118,8 +123,10 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
           write_fp(r.v, 0, 64, sample[0]);
           write_fp(r.v + 2, 0, 64, 0x3ff0000000000000ULL);
           write_fp(r.v + 4, 0, 64, 0);
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, Mask(1), sample[1], r.v + 6, r.v,
-                         r.v + 2, r.v + 4, nullptr),
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, Mask(1), sample[1],
+                         r.template operand<Width / 32>(6), r.template operand<Width / 32>(0),
+                         r.template operand<Width / 32>(2), r.template operand<Width / 32>(4),
+                         nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(read_fp(r.v + 6, 0, 64), sample[2]);
         }
@@ -139,7 +146,9 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
           r.v[4][0] = 0;
           uint64_t flags =
               cpu | semantics | (gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
-          ASSERT_EQ(call(flags, Mask(1), sample[1], r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
+          ASSERT_EQ(call(flags, Mask(1), sample[1], r.template operand<Width / 32>(6),
+                         r.template operand<Width / 32>(0), r.template operand<Width / 32>(2),
+                         r.template operand<Width / 32>(4), nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[6][0], sample[2]);
         }
@@ -159,8 +168,10 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
             uint32_t fp_status = 0x80000000U;
 
             const bool reports_status = Width == 32 && (gfx12 || rdna3_status) && exact;
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, r.v + 4, &fp_status);
+            int result = call(flags, exec_mask, instruction_flags,
+                              r.template operand<Width / 32>(aliasing_offset),
+                              r.template operand<Width / 32>(0), r.template operand<Width / 32>(2),
+                              r.template operand<Width / 32>(4), &fp_status);
             if (Width != 64 &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                 !reports_status) {

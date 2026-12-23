@@ -2170,10 +2170,9 @@ bool KernelBlitManager::writeImage(const void* srcHost, device::Memory& dstMemor
 // The rect kernels that give each work-item one 16-byte chunk of a row index the chunks of a
 // slice in one grid dimension. Returns the chunks per row, or 0 if a slice's chunks don't fit.
 static constexpr size_t kRectChunkGroupSize = 256;
+static constexpr size_t kMaxChunksPerSlice = UINT32_MAX - kRectChunkGroupSize;
 static size_t RectChunksPerRow(const amd::Coord3D& size) {
   constexpr size_t kChunkSize = 16;
-  constexpr size_t kMaxChunksPerSlice =
-      std::numeric_limits<uint32_t>::max() - kRectChunkGroupSize;
   // A row that doesn't start on a chunk boundary spans one more chunk
   const size_t chunks_per_row = (size[0] + 2 * kChunkSize - 2) / kChunkSize;
   return (chunks_per_row <= kMaxChunksPerSlice / size[1]) ? chunks_per_row : 0;
@@ -2395,7 +2394,7 @@ bool KernelBlitManager::readBuffer(device::Memory& srcMemory, void* dstHost,
     size_t totalSize = size[0];
     // Do a staging copy
     bool useShaderCopyPath =
-        setup_.disableHwlCopyBuffer_ || (totalSize <= dev().settings().sdmaCopyThreshold_) ||
+        dev().settings().useShaderHostCopy(totalSize) ||
         (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT);
 
     if (!useShaderCopyPath) {
@@ -2529,7 +2528,7 @@ bool KernelBlitManager::writeBuffer(const void* srcHost, device::Memory& dstMemo
     size_t totalSize = size[0];
     // Do a staging copy
     bool useShaderCopyPath =
-        setup_.disableHwlCopyBuffer_ || (totalSize <= dev().settings().sdmaCopyThreshold_) ||
+        dev().settings().useShaderHostCopy(totalSize) ||
         (copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT);
 
     if (!useShaderCopyPath) {
@@ -2660,9 +2659,35 @@ bool KernelBlitManager::fillBuffer(device::Memory& memory, const void* pattern, 
   }
   const bool kernelFill =
       !setup_.disableFillBuffer_ && (forceBlit || !memory.isHostMemDirectAccess());
-  if (kernelFill && (patternSize <= 2 * sizeof(uint64_t)) && amd::isPowerOfTwo(patternSize) &&
-      (RectChunksPerRow(size) != 0)) {
-    return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+  if (kernelFill && patternSize <= 16 && amd::isPowerOfTwo(patternSize)) {
+    // Slices map to Y with one work-item per workgroup in that dimension.
+    const uint32_t groupLimitY = dev().info().maxWorkGroupCount_[1];
+    const size_t maxSlices = groupLimitY != 0 ? groupLimitY : UINT32_MAX;
+    if (RectChunksPerRow(size) != 0 && size[2] <= maxSlices) {
+      return fillBufferRect(memory, pattern, patternSize, surface, origin, size);
+    }
+    // The packet grid is 32-bit in each dimension. Split on pattern boundaries
+    // and keep the original row and slice strides across dispatches.
+    constexpr size_t maxWidth = (kMaxChunksPerSlice - 1) * 16;
+    for (size_t x = 0; x < size[0];) {
+      const size_t width = std::min(size[0] - x, maxWidth);
+      const size_t maxRows = kMaxChunksPerSlice / RectChunksPerRow({width, 1, 1});
+      for (size_t y = 0; y < size[1];) {
+        const size_t rows = std::min(size[1] - y, maxRows);
+        for (size_t z = 0; z < size[2];) {
+          const size_t slices = std::min(size[2] - z, maxSlices);
+          const size_t offset = origin[0] + x + (y + z * surface[2]) * surface[0];
+          if (!fillBufferRect(memory, pattern, patternSize, surface, {offset, origin[1], origin[2]},
+                              {width, rows, slices})) {
+            return false;
+          }
+          z += slices;
+        }
+        y += rows;
+      }
+      x += width;
+    }
+    return true;
   }
   if (size[2] == 1) {
     return fillBuffer2D(memory, pattern, patternSize, surface, origin, size, entire, forceBlit);
@@ -2899,19 +2924,19 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 3, sizeof(cl_mem), &mem, origin[0]);
     } else if (alignment == sizeof(uint32_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 2, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else if (alignment == sizeof(uint16_t)) {
       setArgument(kernels_[fillType], 0, sizeof(cl_mem), nullptr);
-      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 1, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
     } else {
-      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem);
+      setArgument(kernels_[fillType], 0, sizeof(cl_mem), &mem, origin[0]);
       setArgument(kernels_[fillType], 1, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 2, sizeof(cl_mem), nullptr);
       setArgument(kernels_[fillType], 3, sizeof(cl_mem), nullptr);
@@ -2932,14 +2957,14 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
     constexpr bool kDirectVa = true;
     setArgument(kernels_[fillType], 4, sizeof(cl_mem), constBuf, 0, nullptr, kDirectVa);
 
-    uint64_t mem_origin = static_cast<uint64_t>(origin[0]);
+    // Apply the byte offset to the pointer. A registered base need not be pattern-aligned.
+    const uint64_t mem_origin = 0;
     // The kernel bounds its work-items, one per pattern, by the row's pattern count
     uint64_t width = fillSizeX;
     uint64_t height = static_cast<uint64_t>(size[1]);
     uint64_t pitch = static_cast<uint64_t>(surface[0]);
 
     patternSize /= alignment;
-    mem_origin /= alignment;
     pitch /= alignment;
 
     setArgument(kernels_[fillType], 5, sizeof(uint32_t), &patternSize);
@@ -3044,6 +3069,16 @@ bool KernelBlitManager::shaderCopyBuffer(address dst, address src, const amd::Co
   }
   globalWorkSize = amd::alignUp(globalWorkSize, localWorkSize);
 
+  // One 16-byte load in flight per work-item leaves the copy latency bound where memory latency
+  // is large relative to the in-flight budget. Four loads before their stores cover that without
+  // more waves, so the copy keeps one workgroup per CU. Local copies only, since the host
+  // staging paths share this function.
+  constexpr uint32_t kPipelinedPasses = 4;
+  if (localCopy && (copy_mode == aligned_size) && aligned &&
+      (size[0] >= kPipelinedPasses * globalWorkSize)) {
+    copy_mode = CopyPipelined;
+  }
+
   // Program kernels arguments for the blit operation
   // Program source origin
   setArgument(kernels_[kBlitType], 0, sizeof(src), reinterpret_cast<void*>(src), srcOrigin[0],
@@ -3099,45 +3134,38 @@ bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const M
   // host-backed allocations are owned by the CPU agent, which would make every host copy P2P.
   const bool imported = srcMemory.owner()->ipcShared() || dstMemory.owner()->ipcShared() ||
                         srcMemory.owner()->vmmImported() || dstMemory.owner()->vmmImported();
-  bool isP2pOrIpc = imported
-      ? srcMemory.getOwningAgent().handle != dstMemory.getOwningAgent().handle
-      : &srcMemory.dev() != &dstMemory.dev();
-  const bool smallP2pOrIpc = isP2pOrIpc && size <= dev().settings().sdma_p2p_threshold_;
+  const bool sameDevice = &srcMemory.dev() == &dstMemory.dev();
+  const bool isP2pOrIpc =
+      imported ? srcMemory.getOwningAgent().handle != dstMemory.getOwningAgent().handle
+               : !sameDevice;
+  const bool hostDirect = srcMemory.isHostMemDirectAccess() || dstMemory.isHostMemDirectAccess();
+  const device::Settings& settings = dev().settings();
   if (useLimitedP2pBlitWg != nullptr) {
-    *useLimitedP2pBlitWg = smallP2pOrIpc;
+    *useLimitedP2pBlitWg = isP2pOrIpc && size <= settings.sdma_p2p_threshold_;
   }
 
-  // Use the shader path for small P2P/IPC transfers, otherwise keep large P2P/IPC on SDMA.
-  if (smallP2pOrIpc) {
-    isP2pOrIpc = false;
+  switch (copyMetadata.copyEnginePreference_) {
+    case amd::CopyMetadata::BLIT:
+      return true;
+    case amd::CopyMetadata::SDMA:
+      return false;
+    default:
+      break;
   }
-
-  bool isSdmaPreference =
-      copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::SDMA;
-  bool isBlitPreference =
-      copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::BLIT;
-  bool neitherMemoryIsHostDirectAccess =
-      !srcMemory.isHostMemDirectAccess() && !dstMemory.isHostMemDirectAccess();
-  bool smallSizeWithNonSdmaPreference =
-      size <= dev().settings().sdmaCopyThreshold_ && !isSdmaPreference;
-  bool nonP2PIpcOrDirectAccess =
-      !isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference;
-
-  // When only 1 same-device SDMA engine is available and both source and
-  // destination are on the same device, use the blit kernel to avoid serializing
-  // concurrent copies from different streams onto that single engine.
-  // Uses GetSdmaD2DMask() (self-to-self query) — not GetSdmaValidMask() which
-  // drives engine allocation and must not be constrained by the D2D mask.
-  bool singleSdmaD2D = false;
-  if (imported && isP2pOrIpc && neitherMemoryIsHostDirectAccess && !isSdmaPreference) {
+  if (hostDirect ? settings.useShaderHostCopy(size) : settings.useShaderCopy(size, isP2pOrIpc)) {
+    return true;
+  }
+  // A large P2P/IPC copy over imported memory with both views on one device: the shader avoids
+  // serializing concurrent streams on a single SDMA engine, unless an explicit
+  // GPU_FORCE_BLIT_COPY_SIZE=0 (the only way the P2P cutoff is 0) asked for SDMA. Uses
+  // GetSdmaD2DMask() (self-to-self query), not GetSdmaValidMask(), which drives engine allocation
+  // and must not be constrained by the D2D mask.
+  if (imported && sameDevice && !hostDirect && settings.sdma_p2p_threshold_ != 0) {
     uint32_t d2dMask = dev().GetSdmaD2DMask();
     if (d2dMask == 0) d2dMask = dev().GetSdmaValidMask(HwQueueEngine::SdmaD2D);
-    if (&srcMemory.dev() == &dstMemory.dev() && countBitsSet32(d2dMask) <= 1) {
-      singleSdmaD2D = true;
-    }
+    return countBitsSet32(d2dMask) <= 1;
   }
-
-  return smallSizeWithNonSdmaPreference || nonP2PIpcOrDirectAccess || isBlitPreference || singleSdmaD2D;
+  return false;
 }
 
 // ================================================================================================
@@ -3552,24 +3580,28 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
     }
   }
 
-  // Dispatches the shader copies, one dispatch per copy size.
+  // Dispatches the shader copies, one dispatch per power-of-two size class, largest first: merged
+  // ops have many distinct sizes. The classes are indexed directly (a map lookup per op costs more
+  // than the rest of the grouping); `| 1` keeps a zero size in class 0.
   const auto dispatchShaderCopies = [&]() {
-    std::map<size_t, std::vector<amd::BatchCopyOp>, std::greater<size_t>> d2d_copy_ops_by_size;
-    {
-      // Count per size first so each group is allocated once instead of regrown.
-      std::map<size_t, size_t, std::greater<size_t>> size_counts;
-      for (const auto& op : d2dCopyOps) {
-        ++size_counts[op.size];
-      }
-      for (const auto& [size, n] : size_counts) {
-        d2d_copy_ops_by_size[size].reserve(n);
+    constexpr size_t kSizeClasses = 64;
+    const auto sizeClass = [](size_t size) { return amd::mostBitSet64(size | 1); };
+    // Count per class first so each group is allocated once instead of regrown.
+    size_t class_counts[kSizeClasses] = {};
+    for (const auto& op : d2dCopyOps) {
+      ++class_counts[sizeClass(op.size)];
+    }
+    std::vector<amd::BatchCopyOp> class_ops[kSizeClasses];
+    for (size_t c = 0; c < kSizeClasses; ++c) {
+      if (class_counts[c] != 0) {
+        class_ops[c].reserve(class_counts[c]);
       }
     }
     for (const auto& op : d2dCopyOps) {
-      d2d_copy_ops_by_size[op.size].push_back(op);
+      class_ops[sizeClass(op.size)].push_back(op);
     }
-    for (const auto& copy_ops_by_size_entry : d2d_copy_ops_by_size) {
-      if (!ShaderCopyBufferBatch(copy_ops_by_size_entry.second)) {
+    for (size_t c = kSizeClasses; c-- > 0;) {
+      if (!class_ops[c].empty() && !ShaderCopyBufferBatch(class_ops[c])) {
         LogError(
             "KernelBlitManager::ShaderCopyBufferBatch: Intra-device batch "
             "copy failed!");
@@ -3683,11 +3715,8 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
   const bool requireSDMA =
       copyMetadata.copyEnginePreference_ == amd::CopyMetadata::CopyEnginePreference::SDMA;
   bool useLimitedP2pBlitWg = false;
-  const bool useShaderCopyBuffer =
-      useShaderCopyBufferPath(srcRocMemory, dstRocMemory, sizeIn[0], copyMetadata,
-                              &useLimitedP2pBlitWg);
-  const bool useShaderCopyPath =
-      !requireSDMA && (setup_.disableHwlCopyBuffer_ || useShaderCopyBuffer);
+  const bool useShaderCopyPath = useShaderCopyBufferPath(srcRocMemory, dstRocMemory, sizeIn[0],
+                                                         copyMetadata, &useLimitedP2pBlitWg);
   if (useLimitedP2pBlitWg) {
     constexpr uint32_t kLimitWgForKernelP2p = 16;
     blitWg = kLimitWgForKernelP2p;

@@ -36,7 +36,7 @@ TEST(RdnaPackedFmac, SourceRouteDependsOnGenerationAndAbsBitsNegateHighComponent
       dest[63] = 0x4c003c00; // 16, 1
       uint32_t status = 0x40;
       EXPECT_EQ(api(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
-                    descriptor | signs, &dp, &ap, &bp, &status),
+                    descriptor | signs, dp, ap, bp, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(dest[62], 0xdeadbeef);
       EXPECT_EQ(dest[63], expected);
@@ -50,7 +50,7 @@ TEST(RdnaPackedFmac, SourceRouteDependsOnGenerationAndAbsBitsNegateHighComponent
     uint32_t status = 0x40;
     ASSERT_EQ(rj_internal_arith_v_pk_fmac_f16_w64_gfx10(
                   RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
-                  descriptor | signs, &dp, &ap, &bp, &status),
+                  descriptor | signs, dp, ap, bp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(dest[63], expected);
     EXPECT_EQ(status, 0x40u);
@@ -107,8 +107,8 @@ namespace {
 template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *,
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                  const uint32_t *b, const uint32_t *,
                   uint32_t *status) { return entry(flags, exec_mask, mode, d, a, b, status); };
   check_fma_simd<16, Lanes, true>(
       call,
@@ -127,8 +127,8 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
         r.v[2][0] = 0;
         auto before = r;
         uint32_t status = 0x80000000U;
-        int result = entry(cpu | semantics | fp, Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2,
-                           r.v, r.v + 1, &status);
+        int result = entry(cpu | semantics | fp, Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[2],
+                           r.v[0], r.v[1], &status);
         if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           r.expect_preserved(before, 0, 0);
@@ -175,8 +175,8 @@ TEST(FpPkFmacF16W64Gfx942, SdwaOutput) {
       uint32_t status = 0x100U;
       const int error = rj_internal_arith_v_pk_fmac_f16_w64_gfx942(
           cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
-          RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, regs.v + 2, regs.v,
-          regs.v + 1, &status);
+          RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, regs.v[2], regs.v[0],
+          regs.v[1], &status);
       if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         regs.expect_preserved(before, 0, 0);

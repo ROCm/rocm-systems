@@ -5,11 +5,15 @@
 
 #include "configuration.h"
 #include "context.h"
-#include "hip.h"
+#include "hipfile-span.h"
 #include "stats.h"
 #include "sys.h"
 
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <fcntl.h>
 #include <format>
@@ -20,14 +24,26 @@
 #include <span>
 #include <string>
 #include <syslog.h>
+#include <system_error>
 #include <unistd.h>
 #include <utility>
-#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 
-static int
+namespace hipFile {
+
+namespace {
+    // The data of a control message that carries one file descriptor. The
+    // data needn't be aligned for an int, so it's copied a byte at a time
+    std::span<std::byte, sizeof(int)> fdData(cmsghdr *cmsgp) noexcept
+    {
+        return std::as_writable_bytes(spanFromPointer(CMSG_DATA(cmsgp), sizeof(int))).first<sizeof(int)>();
+    }
+}
+
+int
 sendFd(int sock, int fd) noexcept
 {
     int      data{1};
@@ -52,7 +68,7 @@ sendFd(int sock, int fd) noexcept
     cmsgp->cmsg_level = SOL_SOCKET;
     cmsgp->cmsg_type  = SCM_RIGHTS;
     cmsgp->cmsg_len   = CMSG_LEN(sizeof(int));
-    memcpy(CMSG_DATA(cmsgp), &fd, sizeof(int));
+    std::ranges::copy(std::bit_cast<std::array<std::byte, sizeof(int)>>(fd), fdData(cmsgp).begin());
 
     if (sendmsg(sock, &msgh, 0) == -1)
         return -1;
@@ -60,10 +76,10 @@ sendFd(int sock, int fd) noexcept
     return 0;
 }
 
-static int
+int
 recvFd(int sockfd) noexcept
 {
-    int      data, fd;
+    int      data{};
     iovec    iov{&data, sizeof(data)};
     msghdr   msgh{};
     cmsghdr *cmsgp{};
@@ -90,11 +106,10 @@ recvFd(int sockfd) noexcept
         errno = EINVAL;
         return -1;
     }
-    memcpy(&fd, CMSG_DATA(cmsgp), sizeof(int));
-    return fd;
+    std::array<std::byte, sizeof(int)> fd{};
+    std::ranges::copy(fdData(cmsgp), fd.begin());
+    return std::bit_cast<int>(fd);
 }
-
-namespace hipFile {
 
 void
 populateSocketAddr(sockaddr_un &addr, pid_t pid)

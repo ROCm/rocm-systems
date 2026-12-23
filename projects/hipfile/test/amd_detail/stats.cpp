@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include "file-descriptor.h"
 #include "hipfile-test.h"
 #include "mbuffer.h"
 #include "mconfiguration.h"
@@ -17,6 +18,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <initializer_list>
@@ -34,6 +36,7 @@
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <sys/un.h>
+#include <unistd.h>
 
 using namespace hipFile;
 
@@ -248,6 +251,63 @@ TEST_F(HipFileStats, SocketAddrIsAbstractAndNamedForThePid)
         EXPECT_EQ(addr.sun_family, AF_UNIX);
         EXPECT_TRUE(std::ranges::equal(addr.sun_path, expected)) << "pid " << pid;
     }
+}
+
+struct HipFileStatsFdPassing : public HipFileStats {
+    std::array<FileDescriptor, 2> sockets;
+
+    void SetUp() override
+    {
+        std::array<int, 2> fds{-1, -1};
+        // SOCK_STREAM can't be expanded inside another macro, such as ASSERT_EQ
+        const int ret{socketpair(AF_UNIX, SOCK_STREAM, 0, fds.data())};
+        ASSERT_EQ(ret, 0);
+        sockets = {FileDescriptor::make_managed(fds[0]), FileDescriptor::make_managed(fds[1])};
+    }
+};
+
+TEST_F(HipFileStatsFdPassing, RecvFdReceivesTheDescriptorSendFdSent)
+{
+    std::array<int, 2> pipe_fds{-1, -1};
+    ASSERT_EQ(pipe2(pipe_fds.data(), O_CLOEXEC), 0);
+    const FileDescriptor pipe_read{FileDescriptor::make_managed(pipe_fds[0])};
+    const FileDescriptor pipe_write{FileDescriptor::make_managed(pipe_fds[1])};
+
+    ASSERT_EQ(sendFd(sockets[0].get(), pipe_write.get()), 0);
+    const FileDescriptor received{FileDescriptor::make_managed(recvFd(sockets[1].get()))};
+    ASSERT_NE(received.get(), -1);
+    ASSERT_NE(received.get(), pipe_write.get());
+
+    // The received descriptor is a new descriptor for the same pipe
+    const char sent{'x'};
+    char       read_back{};
+    ASSERT_EQ(write(received.get(), &sent, 1), 1);
+    ASSERT_EQ(read(pipe_read.get(), &read_back, 1), 1);
+    ASSERT_EQ(read_back, sent);
+}
+
+TEST_F(HipFileStatsFdPassing, RecvFdRejectsMessageWithoutDescriptor)
+{
+    const int data{1};
+    ASSERT_EQ(send(sockets[0].get(), &data, sizeof(data), 0), static_cast<ssize_t>(sizeof(data)));
+
+    errno = 0;
+    ASSERT_EQ(recvFd(sockets[1].get()), -1);
+    ASSERT_EQ(errno, EINVAL);
+}
+
+TEST_F(HipFileStats, SendFdFailsOnBadSocket)
+{
+    errno = 0;
+    ASSERT_EQ(sendFd(-1, 0), -1);
+    ASSERT_EQ(errno, EBADF);
+}
+
+TEST_F(HipFileStats, RecvFdFailsOnBadSocket)
+{
+    errno = 0;
+    ASSERT_EQ(recvFd(-1), -1);
+    ASSERT_EQ(errno, EBADF);
 }
 
 TEST_F(HipFileStats, GenerateReportV1)
