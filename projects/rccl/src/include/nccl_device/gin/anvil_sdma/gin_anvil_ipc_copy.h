@@ -56,15 +56,22 @@ NCCL_DEVICE_INLINE void ipcWaitLoads() {
 
 }  // namespace detail
 
-// Loads up to 128 B before any store: a load after a peer store waits for its ack. Scalars, not an array (scratch).
-NCCL_DEVICE_INLINE void ipcPut(void* dst, const void* src, size_t bytes) {
+// ipcPut over nLanes lanes of one wave: lane l copies the 16 B chunks l, l + nLanes, ..., and the lane
+// whose next chunk would be the last, partial one copies the remainder. Each lane loads up to 128 B
+// before any store: a load after a peer store waits for its ack. Scalars, not an array (scratch).
+// All lanes must be in one wave, since the caller's fence waits only for its own wave's stores.
+NCCL_DEVICE_INLINE void ipcPutLanes(void* dst, const void* src, size_t bytes, int lane, int nLanes) {
   using detail::IpcChunk16;
   using detail::ipcLoad16;
   using detail::ipcStore16;
-  char* d = static_cast<char*>(dst);
-  const char* s = static_cast<const char*>(src);
-  const size_t rem = bytes & 15;
-  const char* rs = s + (bytes - rem);
+  const size_t all = bytes >> 4;
+  const size_t ul = static_cast<size_t>(lane), un = static_cast<size_t>(nLanes);
+  size_t chunks = all > ul ? (all - ul + un - 1) / un : 0;  // this lane's
+  const size_t rem = all % un == ul ? bytes & 15 : 0;
+  const size_t st = un * 16;
+  char* d = static_cast<char*>(dst) + ul * 16;
+  const char* s = static_cast<const char*>(src) + ul * 16;
+  const char* rs = static_cast<const char*>(src) + (bytes & ~static_cast<size_t>(15));
   uint64_t r8 = 0;
   uint32_t r4 = 0;
   uint16_t r2 = 0;
@@ -75,39 +82,38 @@ NCCL_DEVICE_INLINE void ipcPut(void* dst, const void* src, size_t bytes) {
     if (rem & 2) __builtin_memcpy(&r2, rs + (rem & 12), 2);
     if (rem & 1) r1 = rs[rem & 14];
   }
-  size_t chunks = bytes >> 4;
-  for (; chunks >= 8; chunks -= 8, d += 128, s += 128) {
+  for (; chunks >= 8; chunks -= 8, d += 8 * st, s += 8 * st) {
     IpcChunk16 v0, v1, v2, v3, v4, v5, v6, v7;
     ipcLoad16(v0, s);
-    ipcLoad16(v1, s + 16);
-    ipcLoad16(v2, s + 32);
-    ipcLoad16(v3, s + 48);
-    ipcLoad16(v4, s + 64);
-    ipcLoad16(v5, s + 80);
-    ipcLoad16(v6, s + 96);
-    ipcLoad16(v7, s + 112);
+    ipcLoad16(v1, s + st);
+    ipcLoad16(v2, s + 2 * st);
+    ipcLoad16(v3, s + 3 * st);
+    ipcLoad16(v4, s + 4 * st);
+    ipcLoad16(v5, s + 5 * st);
+    ipcLoad16(v6, s + 6 * st);
+    ipcLoad16(v7, s + 7 * st);
     ipcStore16(d, v0);
-    ipcStore16(d + 16, v1);
-    ipcStore16(d + 32, v2);
-    ipcStore16(d + 48, v3);
-    ipcStore16(d + 64, v4);
-    ipcStore16(d + 80, v5);
-    ipcStore16(d + 96, v6);
-    ipcStore16(d + 112, v7);
+    ipcStore16(d + st, v1);
+    ipcStore16(d + 2 * st, v2);
+    ipcStore16(d + 3 * st, v3);
+    ipcStore16(d + 4 * st, v4);
+    ipcStore16(d + 5 * st, v5);
+    ipcStore16(d + 6 * st, v6);
+    ipcStore16(d + 7 * st, v7);
   }
   // Up to 7 chunks as 4 + 2 + 1, all loaded before any is stored.
-  const size_t o2 = (chunks & 4) * 16;
-  const size_t o1 = (chunks & 6) * 16;
+  const size_t o2 = (chunks & 4) * st;
+  const size_t o1 = (chunks & 6) * st;
   IpcChunk16 a0, a1, a2, a3, b0, b1, c0;
   if (chunks & 4) {
     ipcLoad16(a0, s);
-    ipcLoad16(a1, s + 16);
-    ipcLoad16(a2, s + 32);
-    ipcLoad16(a3, s + 48);
+    ipcLoad16(a1, s + st);
+    ipcLoad16(a2, s + 2 * st);
+    ipcLoad16(a3, s + 3 * st);
   }
   if (chunks & 2) {
     ipcLoad16(b0, s + o2);
-    ipcLoad16(b1, s + o2 + 16);
+    ipcLoad16(b1, s + o2 + st);
   }
   if (chunks & 1) ipcLoad16(c0, s + o1);
   // A multiple of 128 B: nothing left to store, and a wait would only delay the caller's fence.
@@ -118,24 +124,29 @@ NCCL_DEVICE_INLINE void ipcPut(void* dst, const void* src, size_t bytes) {
   detail::ipcWaitLoads();
   if (chunks & 4) {
     ipcStore16(d, a0);
-    ipcStore16(d + 16, a1);
-    ipcStore16(d + 32, a2);
-    ipcStore16(d + 48, a3);
+    ipcStore16(d + st, a1);
+    ipcStore16(d + 2 * st, a2);
+    ipcStore16(d + 3 * st, a3);
   }
   if (chunks & 2) {
     ipcStore16(d + o2, b0);
-    ipcStore16(d + o2 + 16, b1);
+    ipcStore16(d + o2 + st, b1);
   }
   if (chunks & 1) ipcStore16(d + o1, c0);
   if (rem != 0) {
     // From d and chunks, which are already in registers: a pointer kept live
     // across the stores above can be spilled, and reloading it waits for them.
-    char* rd = d + chunks * 16;
+    char* rd = d + chunks * st;
     if (rem & 8) __builtin_memcpy(rd, &r8, 8);
     if (rem & 4) __builtin_memcpy(rd + (rem & 8), &r4, 4);
     if (rem & 2) __builtin_memcpy(rd + (rem & 12), &r2, 2);
     if (rem & 1) rd[rem & 14] = r1;
   }
+}
+
+// One thread.
+NCCL_DEVICE_INLINE void ipcPut(void* dst, const void* src, size_t bytes) {
+  ipcPutLanes(dst, src, bytes, 0, 1);
 }
 
 }  // namespace anvil

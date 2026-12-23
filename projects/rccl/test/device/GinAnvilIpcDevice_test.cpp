@@ -60,34 +60,76 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
   }
 }
 
-// Guard bytes around dst must stay untouched.
-TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
-  constexpr int kGuard = 32;
-  constexpr int kMax = 1024 + 37;
-  constexpr int kBuf = kGuard + 16 + kMax + kGuard;
-  std::vector<uint8_t> pattern(kBuf);
-  for (int i = 0; i < kBuf; ++i) pattern[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 131 + (i >> 8) * 7 + 1);
+__global__ void kernelIpcPutLanes(uint8_t* dst, const uint8_t* src, int nbytes, int nLanes) {
+  if (static_cast<int>(threadIdx.x) < nLanes) {
+    nccl::gin::anvil::ipcPutLanes(dst, src, static_cast<size_t>(nbytes), static_cast<int>(threadIdx.x), nLanes);
+  }
+}
 
-  DeviceBuffer<uint8_t> d_src(kBuf);
-  DeviceBuffer<uint8_t> d_dst(kBuf);
+namespace {
+
+constexpr int kIpcGuard = 32;
+constexpr int kIpcMax = 1024 + 37;
+constexpr int kIpcBuf = kIpcGuard + 16 + kIpcMax + kIpcGuard;
+
+std::vector<uint8_t> ipcPattern() {
+  std::vector<uint8_t> pattern(kIpcBuf);
+  for (int i = 0; i < kIpcBuf; ++i) pattern[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 131 + (i >> 8) * 7 + 1);
+  return pattern;
+}
+
+// The n bytes at dstOff are the source's at srcOff; every other byte, the guards included, is still the fill.
+void expectIpcCopy(const std::vector<uint8_t>& got, const std::vector<uint8_t>& pattern, int n, int srcOff, int dstOff,
+                   int lanes) {
+  int bad = 0;
+  for (int i = 0; i < kIpcBuf && bad < 4; ++i) {
+    const int j = i - kIpcGuard - dstOff;
+    const uint8_t expect = (j >= 0 && j < n) ? pattern[static_cast<size_t>(kIpcGuard + srcOff + j)] : kIpcDstFill;
+    if (got[static_cast<size_t>(i)] != expect) {
+      ++bad;
+      ADD_FAILURE() << "n=" << n << " srcOff=" << srcOff << " dstOff=" << dstOff << " lanes=" << lanes << " byte " << j;
+    }
+  }
+}
+
+const std::vector<int> kIpcSizes = {1,   8,   15,  16,  17,  24,  31,  40,  61,  64,  77,  91,  99,  112,
+                                    120, 127, 128, 129, 136, 143, 144, 255, 256, 300, 1024, kIpcMax};
+
+}  // namespace
+
+TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
+  const std::vector<uint8_t> pattern = ipcPattern();
+  DeviceBuffer<uint8_t> d_src(kIpcBuf);
+  DeviceBuffer<uint8_t> d_dst(kIpcBuf);
   d_src.copyFrom(pattern);
 
-  for (int n : {1, 8, 15, 16, 17, 24, 31, 40, 61, 64, 77, 91, 99, 112, 120, 127, 128, 129, 136, 143, 144, 255, 256,
-                300, 1024, kMax}) {
+  for (int n : kIpcSizes) {
     for (int srcOff : {0, 1, 4, 8, 13}) {
       for (int dstOff : {0, 3, 8}) {
-        HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kBuf));
-        kernelIpcPutRoundtrip<<<1, 1>>>(d_dst.ptr + kGuard + dstOff, d_src.ptr + kGuard + srcOff, n);
+        HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kIpcBuf));
+        kernelIpcPutRoundtrip<<<1, 1>>>(d_dst.ptr + kIpcGuard + dstOff, d_src.ptr + kIpcGuard + srcOff, n);
         syncAndCheck();
-        auto got = d_dst.copyTo();
-        int bad = 0;
-        for (int i = 0; i < kBuf && bad < 4; ++i) {
-          const int j = i - kGuard - dstOff;
-          const uint8_t expect = (j >= 0 && j < n) ? pattern[static_cast<size_t>(kGuard + srcOff + j)] : kIpcDstFill;
-          if (got[static_cast<size_t>(i)] != expect) {
-            ++bad;
-            ADD_FAILURE() << "n=" << n << " srcOff=" << srcOff << " dstOff=" << dstOff << " byte " << j;
-          }
+        expectIpcCopy(d_dst.copyTo(), pattern, n, srcOff, dstOff, 1);
+      }
+    }
+  }
+}
+
+// Lane counts that split the chunks unevenly, leave lanes idle, or run past one 32-lane wave.
+TEST_F(GinAnvilIpcDeviceTest, IpcPutLanes_LaneCounts) {
+  const std::vector<uint8_t> pattern = ipcPattern();
+  DeviceBuffer<uint8_t> d_src(kIpcBuf);
+  DeviceBuffer<uint8_t> d_dst(kIpcBuf);
+  d_src.copyFrom(pattern);
+
+  for (int lanes : {2, 3, 7, 16, 64}) {
+    for (int n : kIpcSizes) {
+      for (int srcOff : {0, 13}) {
+        for (int dstOff : {0, 3}) {
+          HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kIpcBuf));
+          kernelIpcPutLanes<<<1, 64>>>(d_dst.ptr + kIpcGuard + dstOff, d_src.ptr + kIpcGuard + srcOff, n, lanes);
+          syncAndCheck();
+          expectIpcCopy(d_dst.copyTo(), pattern, n, srcOff, dstOff, lanes);
         }
       }
     }
@@ -320,6 +362,97 @@ TEST_F(GinAnvilIpcDeviceTest, Put_IpcSmallMessage) {
   auto got = d_dst.copyTo();
   for (int i = 0; i < kBytes; ++i) {
     EXPECT_EQ(got[static_cast<size_t>(i)], srcPat[static_cast<size_t>(i)]);
+  }
+}
+
+// The generic put's sequence: every thread offers the coop put, then thread 0 puts if it was declined.
+// The put signals indexed signal 0 (SignalInc) and, with withCounter, bumps counter 0.
+template <typename Coop>
+__global__ void kernelPutCoop(PutHarness* h, int nbytes, bool withCounter, int* doneOut) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = 2;
+  ginCtx.rank = 0;
+  ncclGinSignalDescriptor sig{};
+  sig.type = NCCL_GIN_SIGNAL_TYPE_INDEXED;
+  sig.indexedSignal.signalId = 0;
+  auto dstWin = reinterpret_cast<ncclGinWindow_t>(&h->dstMh);
+  auto srcWin = reinterpret_cast<ncclGinWindow_t>(&h->srcMh);
+  const bool done = ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+      ginCtx, Coop{}, 1, dstWin, 0, srcWin, 0, static_cast<size_t>(nbytes), sig, ncclGinSignalInc, 0, withCounter, 0,
+      cuda::thread_scope_system, cuda::thread_scope_thread);
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    doneOut[0] = done;
+    if (!done) {
+      ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+          ginCtx, ncclCoopThread{}, 1, true, dstWin, 0, srcWin, 0, static_cast<size_t>(nbytes), sig,
+          ncclGinSignalInc, 0, withCounter, 0, false, nullptr, cuda::thread_scope_system, cuda::thread_scope_thread);
+    }
+  }
+}
+
+// At, below and above the threshold, with no SDMA queue: a CTA makes a put of more than 128 B; a smaller
+// put, or one thread, declines it to Put. Either way the payload lands, the bytes after it stay untouched,
+// and each put adds one to the signal (and the counter).
+TEST_F(GinAnvilIpcDeviceTest, Put_Coop) {
+  constexpr int kMax = 1000, kTail = 32;
+  std::vector<uint8_t> srcPat(kMax);
+  for (int i = 0; i < kMax; ++i) srcPat[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 7 + 3);
+  DeviceBuffer<uint8_t> d_src(kMax);
+  DeviceBuffer<uint8_t> d_dst(kMax + kTail);
+  DeviceBuffer<int> d_done(1);
+  DeviceBuffer<uint64_t> d_signals(1);
+  DeviceBuffer<uint64_t> d_counters(1);
+  d_src.copyFrom(srcPat);
+  d_signals.zero();
+  d_counters.zero();
+
+  PutHarness host{};
+  host.ctx.layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
+  host.ctx.sdmaThreshold = 128;
+  host.ctx.numChannels = 1;
+  host.ctx.queueHandles = nullptr;  // no queue: Put copies every size with ipcPut
+  host.ctx.counters = d_counters.ptr;
+  DeviceBuffer<uintptr_t> d_remoteVas(2);
+  d_remoteVas.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(d_dst.ptr)});
+  host.dstMh.remote_vas = d_remoteVas.ptr;
+  host.dstMh.baseAddr = reinterpret_cast<uintptr_t>(d_dst.ptr);
+  host.srcMh.baseAddr = reinterpret_cast<uintptr_t>(d_src.ptr);
+  // Peer 1's signals are the local signal cell.
+  DeviceBuffer<uintptr_t> d_sigAddrs(2);
+  d_sigAddrs.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(d_signals.ptr)});
+  host.ctx.signal_remote_addrs = d_sigAddrs.ptr;
+  DeviceBuffer<PutHarness> d_h(1);
+  d_h.upload(host);
+
+  uint64_t puts = 0, counted = 0;
+  for (bool cta : {true, false}) {
+    for (int n : {0, 1, 17, 100, 128, 129, kMax}) {
+      for (bool withCounter : {false, true}) {
+        HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kMax + kTail));
+        d_done.zero();
+        if (cta) {
+          kernelPutCoop<ncclCoopCta><<<1, 64>>>(d_h.ptr, n, withCounter, d_done.ptr);
+        } else {
+          kernelPutCoop<ncclCoopThread><<<1, 1>>>(d_h.ptr, n, withCounter, d_done.ptr);
+        }
+        syncAndCheck();
+        ++puts;
+        counted += withCounter;
+        EXPECT_EQ(d_done.download(), cta && n > 128 ? 1 : 0) << "n=" << n;  // 128 B and less: one thread
+        EXPECT_EQ(d_signals.download(), puts) << "cta=" << cta << " n=" << n;
+        EXPECT_EQ(d_counters.download(), counted) << "cta=" << cta << " n=" << n;
+        auto got = d_dst.copyTo();
+        for (int i = 0; i < kMax + kTail; ++i) {
+          const uint8_t expect = i < n ? srcPat[static_cast<size_t>(i)] : kIpcDstFill;
+          if (got[static_cast<size_t>(i)] != expect) {
+            ADD_FAILURE() << "cta=" << cta << " n=" << n << " byte " << i;
+            break;
+          }
+        }
+      }
+    }
   }
 }
 
