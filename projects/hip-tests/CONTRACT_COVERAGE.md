@@ -13,22 +13,22 @@ contract tier intentionally pins only small, portable semantic guarantees.
 ## Snapshot
 
 <!-- contract-coverage-snapshot
-contract_tests: 663
+contract_tests: 665
 contract_domains: 120
 declared_apis: 516
-covered_apis: 503
-uncovered_allowlisted: 13
-coverage_pct: 97.5
+covered_apis: 505
+uncovered_allowlisted: 11
+coverage_pct: 97.9
 -->
 
-- Snapshot date: 2026-12-18
-- Snapshot commit: `016379bec4b`
-- Contract tests: 663
+- Snapshot date: 2026-12-21
+- Snapshot commit: `548712d49af`
+- Contract tests: 665
 - Contract domains: 120
 - Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
-- Declared HIP runtime APIs directly exercised by contract tests: 503
-- Intentionally uncovered, allowlisted APIs: 13
-- Approximate declared API-name coverage: 97.5%
+- Declared HIP runtime APIs directly exercised by contract tests: 505
+- Intentionally uncovered, allowlisted APIs: 11
+- Approximate declared API-name coverage: 97.9%
 - Additional public macro exercised: `hipLaunchKernelGGL`
 - Additional non-runtime-header APIs exercised: HIPRTC (`hiprtcCreateProgram`,
   `hiprtcCompileProgram`, `hiprtcGetCodeSize`, `hiprtcGetCode`,
@@ -55,7 +55,7 @@ plan or the full covered-API listing here.
 
 ## Current allowlisted gaps
 
-The checker currently reports these 13 uncovered declared APIs, all intentionally
+The checker currently reports these 11 uncovered declared APIs, all intentionally
 allowlisted:
 
 ### External-semaphore graph nodes
@@ -73,20 +73,19 @@ all eight live in `catch/unit/graph/hipGraphExternalSemaphoresNodes.cc`.
 - `hipGraphExternalSemaphoresWaitNodeGetParams`
 - `hipGraphExternalSemaphoresWaitNodeSetParams`
 
-### Deprecated texture-reference border color
-
-The AMD runtime currently implements these entry points with an unconditional
-`assert(false)` after the image-support check, so calling them aborts assert-enabled test
-binaries instead of exposing portable state to assert.
-
-- `hipTexRefGetBorderColor`
-- `hipTexRefSetBorderColor`
-
 ### Windows-only deprecated texture-reference bind
 
 - `hipBindTextureToMipmappedArray` — the AMD Linux runtime rejects the device-side bind
   with `hipErrorInvalidTexture`; the positive path is Windows-only, matching the in-tree
   unit-test guard.
+
+### Versioned ABI aliases
+
+These are the R0600 ABI names of APIs that contract tests already cover under their
+unversioned names.
+
+- `hipChooseDeviceR0600` — covered via `hipChooseDevice`
+- `hipGetDevicePropertiesR0600` — covered via `hipGetDeviceProperties`
 
 ## Contract domains
 
@@ -206,7 +205,7 @@ binaries instead of exposing portable state to assert.
 | `stream_props` | 7 |
 | `symbol_copy` | 6 |
 | `texture` | 8 |
-| `texture_reference` | 6 |
+| `texture_reference` | 8 |
 | `texture_reference_symbol` | 10 |
 | `transfer` | 4 |
 | `vmm` | 5 |

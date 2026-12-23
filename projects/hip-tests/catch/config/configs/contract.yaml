@@ -1542,6 +1542,12 @@ contract:
   Contract_TextureReference_HipTexRefSetMaxAnisotropy_SetGetMaxAnisotropy_RoundTrips:
     <<: *level_0
     tags: [texture_reference, image, P0]
+  Contract_TextureReference_HipTexRefSetBorderColor_NullAndValidArgs_RejectsNullAcceptsValid:
+    <<: *level_0
+    tags: [texture_reference, image, P0]
+  Contract_TextureReference_HipTexRefGetBorderColor_NullAndValidArgs_RejectsNullAcceptsValid:
+    <<: *level_0
+    tags: [texture_reference, image, P0]
   Contract_TextureReferenceSymbol_HipGetTextureReference_NvidiaUnsupported_IsSkipped:
     <<: *level_0
     tags: [texture_reference_symbol, P0]

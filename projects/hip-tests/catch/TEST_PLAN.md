@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 663 | 663 | 0 |
-| **total** | **663** | **663** | **0** |
+| `contract` | 665 | 665 | 0 |
+| **total** | **665** | **665** | **0** |
 
 ## Tier: `contract`
 
@@ -1225,12 +1225,14 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Texture_HipGetTextureObjectResourceViewDesc_GetResourceViewDesc_RoundTripsArrayResource` | hipGetTextureObjectResourceViewDesc | the queried resource-view desc round-trips every field the object was created with (or is cleanly unsupported) |
 | `Contract_Texture_HipGetTextureObjectTextureDesc_GetTextureDesc_RoundTripsReadMode` | hipGetTextureObjectTextureDesc | the queried texture desc round-trips the readMode and normalizedCoords the object was created with |
 
-### `texture_reference` (6 cases)
+### `texture_reference` (8 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_TextureReference_HipTexRefGetBorderColor_NullAndValidArgs_RejectsNullAcceptsValid` | hipTexRefGetBorderColor | null color or texref pointer is rejected with hipErrorInvalidValue and a well-formed call succeeds (or unsupported skip) |
 | `Contract_TextureReference_HipTexRefSetAddressMode_NvidiaUnsupported_IsSkipped` | hipTexRefSetAddressMode | NVIDIA backend does not expose this API family; the contract is skipped until backend parity exists |
 | `Contract_TextureReference_HipTexRefSetAddressMode_SetGetAddressMode_RoundTrips` | hipTexRefSetAddressMode | deprecated texref address mode set then get round-trips per-reference state (or unsupported skip) |
+| `Contract_TextureReference_HipTexRefSetBorderColor_NullAndValidArgs_RejectsNullAcceptsValid` | hipTexRefSetBorderColor | null texref or color pointer is rejected with hipErrorInvalidValue and a well-formed call succeeds (or unsupported skip) |
 | `Contract_TextureReference_HipTexRefSetFilterMode_SetGetFilterMode_RoundTrips` | hipTexRefSetFilterMode | deprecated texref filter mode set then get round-trips per-reference state (or unsupported skip) |
 | `Contract_TextureReference_HipTexRefSetFlags_SetGetFlags_RoundTrips` | hipTexRefSetFlags | deprecated texref flags set then get round-trips per-reference state (or unsupported skip) |
 | `Contract_TextureReference_HipTexRefSetFormat_SetGetFormat_RoundTrips` | hipTexRefSetFormat | deprecated texref array format and channel count set then get round-trip (or unsupported skip) |
