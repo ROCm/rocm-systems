@@ -33,6 +33,9 @@ class HeapBlock {
   //! Gets the offset
   size_t Offset() const { return offset_; }
 
+  //! Gets the heap that owns this block
+  VmHeap* Owner() const { return owner_; }
+
  private:
   HeapBlock() = delete;
   HeapBlock(const HeapBlock&) = delete;
@@ -89,6 +92,12 @@ class VmHeap {
   //! Returns true if the address is in the range of this heap
   bool InRange(void* addr) {
     return ((addr >= base_address_) && (addr <= (base_address_ + va_size_))) ? true : false;
+  }
+
+  //! Returns the offset of addr in the physical memory of its chunk. Each chunk maps its own
+  //! physical allocation from offset 0
+  size_t ChunkOffset(const void* addr) const {
+    return (reinterpret_cast<const_address>(addr) - base_address_) % chunk_size_;
   }
 
  private:

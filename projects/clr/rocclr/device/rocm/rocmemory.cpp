@@ -1335,7 +1335,8 @@ static amd::HandleExportResult MapHsaExportError(hsa_status_t status) {
 
 // ================================================================================================
 amd::HandleExportResult Buffer::GetFDHandleForMem(void* dev_ptr, size_t size, bool vmm,
-                                                  void* handle, unsigned long long flags) {
+                                                  void* handle, unsigned long long flags,
+                                                  uint64_t* dmabuf_offset) {
   int dmabuffd = -1;
   size_t offset = 0;
 
@@ -1346,6 +1347,7 @@ amd::HandleExportResult Buffer::GetFDHandleForMem(void* dev_ptr, size_t size, bo
 
   // In case of vmm, we use a different set of APIs for retrieving the dmabuffd.
   if (vmm) {
+    // The caller found the VMM offset in the runtime's mappings
     hsa_amd_vmem_alloc_handle_t mem_handle;
 
     // Retrieve the corresponding phys_mem handle for the mapped dev_ptr.
@@ -1399,6 +1401,15 @@ amd::HandleExportResult Buffer::GetFDHandleForMem(void* dev_ptr, size_t size, bo
     return amd::HandleExportResult::kError;
   }
 
+  // ROCr may place dev_ptr inside a larger BO; the fd covers the whole BO
+  if (!vmm && dmabuf_offset != nullptr) {
+    *dmabuf_offset = offset;
+  }
+  if (handle == nullptr) {
+    // Offset-only query: ROCr knows the placement only through the export
+    Hsa::portable_close_dmabuf(dmabuffd);
+    return amd::HandleExportResult::kSuccess;
+  }
   // As per spec, handle passed through HIP API is ptr to int.
   *(reinterpret_cast<int*>(handle)) = dmabuffd;
   return amd::HandleExportResult::kSuccess;
