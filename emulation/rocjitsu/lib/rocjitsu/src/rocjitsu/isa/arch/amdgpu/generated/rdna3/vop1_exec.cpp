@@ -39,8 +39,8 @@ void VMovB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
 RJ_NOINLINE void VMovB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_dpp_move<false>(
       *this, wf, vdst, src0,
-      ((dpp_modifiers_.absolute & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
-          ((dpp_modifiers_.negate & 1) ? RJ_ARITH_ALU_NEG_A : 0u));
+      ((dpp_modifiers_.absolute & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
+          ((dpp_modifiers_.negate & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u));
 }
 
 void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -50,33 +50,36 @@ void VReadfirstlaneB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
 void VCvtI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_i32_f64_w32,
-                                          rj_arith_v_cvt_i32_f64_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/true,
-                                          /*to_double=*/false);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_i32_f64_w32,
+                                          rj_internal_arith_v_cvt_i32_f64_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 void VCvtF64I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_widen32_to_pair(wf, rj_arith_v_cvt_f64_i32_w32, rj_arith_v_cvt_f64_i32_w64,
-                                         flags, modifiers, vdst, src0, 0xF);
+  amdgpu::arith::execute_widen32_to_pair(wf, rj_internal_arith_v_cvt_f64_i32_w32,
+                                         rj_internal_arith_v_cvt_f64_i32_w64, flags, modifiers,
+                                         vdst, src0, 0xF);
 }
 
 void VCvtF32I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -84,39 +87,19 @@ void VCvtF32I32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF);
+  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_i32_w32, rj_arith_v_cvt_f32_i32_w64, flags,
-                                 modifiers, vdst, src0);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f32_i32_w32,
+                                          rj_internal_arith_v_cvt_f32_i32_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtF32I32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
-  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF);
+  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_i32_w32, rj_arith_v_cvt_f32_i32_w64, flags,
-                                 modifiers, vdst, src0);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, rj_internal_arith_v_cvt_f32_i32_w32,
+                                               rj_internal_arith_v_cvt_f32_i32_w64, flags,
+                                               modifiers, vdst, src0);
 }
 
 void VCvtF32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -124,39 +107,19 @@ void VCvtF32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF);
+  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_u32_w32, rj_arith_v_cvt_f32_u32_w64, flags,
-                                 modifiers, vdst, src0);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f32_u32_w32,
+                                          rj_internal_arith_v_cvt_f32_u32_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtF32U32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
-  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF);
+  const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_u32_w32, rj_arith_v_cvt_f32_u32_w64, flags,
-                                 modifiers, vdst, src0);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, rj_internal_arith_v_cvt_f32_u32_w32,
+                                               rj_internal_arith_v_cvt_f32_u32_w64, flags,
+                                               modifiers, vdst, src0);
 }
 
 void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -165,41 +128,20 @@ void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~RJ_INTERNAL_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_u32_f32_w32,
-                                          rj_arith_v_cvt_u32_f32_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/false, /*to_double=*/false);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_u32_f32_w32,
+                                          rj_internal_arith_v_cvt_u32_f32_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtU32F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 2147483648ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~RJ_INTERNAL_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_u32_f32_w32,
-                                          rj_arith_v_cvt_u32_f32_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/false, /*to_double=*/false);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<true>(*this, wf, rj_internal_arith_v_cvt_u32_f32_w32,
+                                              rj_internal_arith_v_cvt_u32_f32_w64, flags, modifiers,
+                                              vdst, src0);
 }
 
 void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -208,41 +150,20 @@ void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~RJ_INTERNAL_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_i32_f32_w32,
-                                          rj_arith_v_cvt_i32_f32_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/false, /*to_double=*/false);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_i32_f32_w32,
+                                          rj_internal_arith_v_cvt_i32_f32_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 RJ_NOINLINE void VCvtI32F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 2147483648ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~RJ_INTERNAL_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_i32_f32_w32,
-                                          rj_arith_v_cvt_i32_f32_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/false, /*to_double=*/false);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<true>(*this, wf, rj_internal_arith_v_cvt_i32_f32_w32,
+                                              rj_internal_arith_v_cvt_i32_f32_w64, flags, modifiers,
+                                              vdst, src0);
 }
 
 void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -252,19 +173,19 @@ void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (wf.fp16_ovfl()) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   if (!(wf.fp_denorm_mode_f32() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -272,52 +193,31 @@ void VCvtF16F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
   const uint8_t source_bytes = 0xF;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f16_f32_w32,
-                                          rj_arith_v_cvt_f16_f32_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_f16_f32_w32, rj_internal_arith_v_cvt_f16_f32_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF16F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 2147483648ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (wf.fp16_ovfl()) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   if (!(wf.fp_denorm_mode_f32() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -325,15 +225,13 @@ RJ_NOINLINE void VCvtF16F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
   const uint8_t source_bytes = 0xF;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f16_f32_w32,
-                                          rj_arith_v_cvt_f16_f32_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_dpp_conversion<true>(
+      *this, wf, rj_internal_arith_v_cvt_f16_f32_w32, rj_internal_arith_v_cvt_f16_f32_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -343,16 +241,16 @@ void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f32()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -360,49 +258,28 @@ void VCvtF32F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
   const uint8_t destination_bytes = 0xF;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f32_f16_w32,
-                                          rj_arith_v_cvt_f32_f16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_f32_f16_w32, rj_internal_arith_v_cvt_f32_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF32F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 32768ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f32()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -410,15 +287,13 @@ RJ_NOINLINE void VCvtF32F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
   const uint8_t destination_bytes = 0xF;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f32_f16_w32,
-                                          rj_arith_v_cvt_f32_f16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<true>(
+      *this, wf, rj_internal_arith_v_cvt_f32_f16_w32, rj_internal_arith_v_cvt_f32_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VCvtNearestI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -427,39 +302,20 @@ void VCvtNearestI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_ROUND_MASK);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_nearest_i32_f32_w32,
-                                 rj_arith_v_cvt_nearest_i32_f32_w64, flags, modifiers, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_nearest_i32_f32_w32,
+                                 rj_internal_arith_v_cvt_nearest_i32_f32_w64, flags, modifiers,
+                                 vdst, src0);
 }
 
 RJ_NOINLINE void VCvtNearestI32F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 2147483648ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_ROUND_MASK);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_nearest_i32_f32_w32,
-                                 rj_arith_v_cvt_nearest_i32_f32_w64, flags, modifiers, vdst, src0);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<true>(
+      *this, wf, rj_internal_arith_v_cvt_nearest_i32_f32_w32,
+      rj_internal_arith_v_cvt_nearest_i32_f32_w64, flags, modifiers, vdst, src0);
 }
 
 void VCvtFloorI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -468,39 +324,20 @@ void VCvtFloorI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_ROUND_MASK);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_floor_i32_f32_w32,
-                                 rj_arith_v_cvt_floor_i32_f32_w64, flags, modifiers, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_floor_i32_f32_w32,
+                                 rj_internal_arith_v_cvt_floor_i32_f32_w64, flags, modifiers, vdst,
+                                 src0);
 }
 
 RJ_NOINLINE void VCvtFloorI32F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 2147483648ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   const uint64_t flags = amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) &
-                         ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_ROUND_MASK);
+                         ~(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_ROUND_MASK);
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_floor_i32_f32_w32,
-                                 rj_arith_v_cvt_floor_i32_f32_w64, flags, modifiers, vdst, src0);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<true>(*this, wf, rj_internal_arith_v_cvt_floor_i32_f32_w32,
+                                              rj_internal_arith_v_cvt_floor_i32_f32_w64, flags,
+                                              modifiers, vdst, src0);
 }
 
 void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -510,91 +347,71 @@ void VCvtOffF32I4Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_off_f32_i4_w32, rj_arith_v_cvt_off_f32_i4_w64,
-                                 flags, modifiers, vdst, src0, 1);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_off_f32_i4_w32,
+                                 rj_internal_arith_v_cvt_off_f32_i4_w64, flags, modifiers, vdst,
+                                 src0, 1);
 }
 
 RJ_NOINLINE void VCvtOffF32I4Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_off_f32_i4_w32, rj_arith_v_cvt_off_f32_i4_w64,
-                                 flags, modifiers, vdst, src0, 1);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, rj_internal_arith_v_cvt_off_f32_i4_w32,
+                                               rj_internal_arith_v_cvt_off_f32_i4_w64, flags,
+                                               modifiers, vdst, src0, 1);
 }
 
 void VCvtF32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f32()) << 24;
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f32_f64_w32,
-                                          rj_arith_v_cvt_f32_f64_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/true,
-                                          /*to_double=*/false);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f32_f64_w32,
+                                          rj_internal_arith_v_cvt_f32_f64_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 void VCvtF64F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f64_f32_w32,
-                                          rj_arith_v_cvt_f64_f32_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/false,
-                                          /*to_double=*/true);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_f64_f32_w32,
+                                          rj_internal_arith_v_cvt_f64_f32_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 void VCvtF32Ubyte0Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -604,47 +421,29 @@ void VCvtF32Ubyte0Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte0_w32, rj_arith_v_cvt_f32_ubyte0_w64,
-                                 flags, modifiers, vdst, src0, 1);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_f32_ubyte0_w32,
+                                 rj_internal_arith_v_cvt_f32_ubyte0_w64, flags, modifiers, vdst,
+                                 src0, 1);
 }
 
 RJ_NOINLINE void VCvtF32Ubyte0Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte0_w32, rj_arith_v_cvt_f32_ubyte0_w64,
-                                 flags, modifiers, vdst, src0, 1);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, rj_internal_arith_v_cvt_f32_ubyte0_w32,
+                                               rj_internal_arith_v_cvt_f32_ubyte0_w64, flags,
+                                               modifiers, vdst, src0, 1);
 }
 
 void VCvtF32Ubyte1Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -654,47 +453,29 @@ void VCvtF32Ubyte1Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte1_w32, rj_arith_v_cvt_f32_ubyte1_w64,
-                                 flags, modifiers, vdst, src0, 2);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_f32_ubyte1_w32,
+                                 rj_internal_arith_v_cvt_f32_ubyte1_w64, flags, modifiers, vdst,
+                                 src0, 2);
 }
 
 RJ_NOINLINE void VCvtF32Ubyte1Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte1_w32, rj_arith_v_cvt_f32_ubyte1_w64,
-                                 flags, modifiers, vdst, src0, 2);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, rj_internal_arith_v_cvt_f32_ubyte1_w32,
+                                               rj_internal_arith_v_cvt_f32_ubyte1_w64, flags,
+                                               modifiers, vdst, src0, 2);
 }
 
 void VCvtF32Ubyte2Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -704,47 +485,29 @@ void VCvtF32Ubyte2Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte2_w32, rj_arith_v_cvt_f32_ubyte2_w64,
-                                 flags, modifiers, vdst, src0, 4);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_f32_ubyte2_w32,
+                                 rj_internal_arith_v_cvt_f32_ubyte2_w64, flags, modifiers, vdst,
+                                 src0, 4);
 }
 
 RJ_NOINLINE void VCvtF32Ubyte2Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte2_w32, rj_arith_v_cvt_f32_ubyte2_w64,
-                                 flags, modifiers, vdst, src0, 4);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, rj_internal_arith_v_cvt_f32_ubyte2_w32,
+                                               rj_internal_arith_v_cvt_f32_ubyte2_w64, flags,
+                                               modifiers, vdst, src0, 4);
 }
 
 void VCvtF32Ubyte3Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -754,98 +517,87 @@ void VCvtF32Ubyte3Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte3_w32, rj_arith_v_cvt_f32_ubyte3_w64,
-                                 flags, modifiers, vdst, src0, 8);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_f32_ubyte3_w32,
+                                 rj_internal_arith_v_cvt_f32_ubyte3_w64, flags, modifiers, vdst,
+                                 src0, 8);
 }
 
 RJ_NOINLINE void VCvtF32Ubyte3Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f32() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_f32_ubyte3_w32, rj_arith_v_cvt_f32_ubyte3_w64,
-                                 flags, modifiers, vdst, src0, 8);
-  dpp_write_mask_scope_.restore();
+  amdgpu::arith::execute_dpp_conversion<false>(*this, wf, rj_internal_arith_v_cvt_f32_ubyte3_w32,
+                                               rj_internal_arith_v_cvt_f32_ubyte3_w64, flags,
+                                               modifiers, vdst, src0, 8);
 }
 
 void VCvtU32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_u32_f64_w32,
-                                          rj_arith_v_cvt_u32_f64_w64, flags, modifiers, vdst, src0,
-                                          /*from_double=*/true,
-                                          /*to_double=*/false);
+  amdgpu::arith::execute_float_conversion(wf, rj_internal_arith_v_cvt_u32_f64_w32,
+                                          rj_internal_arith_v_cvt_u32_f64_w64, flags, modifiers,
+                                          vdst, src0);
 }
 
 void VCvtF64U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   const uint64_t modifiers = 0u;
-  amdgpu::arith::execute_widen32_to_pair(wf, rj_arith_v_cvt_f64_u32_w32, rj_arith_v_cvt_f64_u32_w64,
-                                         flags, modifiers, vdst, src0, 0xF);
+  amdgpu::arith::execute_widen32_to_pair(wf, rj_internal_arith_v_cvt_f64_u32_w32,
+                                         rj_internal_arith_v_cvt_f64_u32_w64, flags, modifiers,
+                                         vdst, src0, 0xF);
 }
 
 void VTruncF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_trunc_f64_w32, rj_arith_v_trunc_f64_w64,
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_trunc_f64_w32,
+                                       rj_internal_arith_v_trunc_f64_w64,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true);
 }
 
 void VCeilF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_ceil_f64_w32, rj_arith_v_ceil_f64_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true);
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_ceil_f64_w32,
+                                       rj_internal_arith_v_ceil_f64_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true);
 }
 
 void VRndneF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_rndne_f64_w32, rj_arith_v_rndne_f64_w64,
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_rndne_f64_w32,
+                                       rj_internal_arith_v_rndne_f64_w64,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true);
 }
 
 void VFloorF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_floor_f64_w32, rj_arith_v_floor_f64_w64,
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_floor_f64_w32,
+                                       rj_internal_arith_v_floor_f64_w64,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true);
 }
 
@@ -859,20 +611,21 @@ void VMovB16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint64_t modifiers = 0;
-  const uint64_t halves = ((inst_.src0 & 128) ? RJ_ARITH_ALU_HIGH_A : 0u) |
-                          ((inst_.vdst & 128) ? RJ_ARITH_ALU_HIGH_D : 0u);
+  const uint64_t halves = ((inst_.src0 & 128) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |
+                          ((inst_.vdst & 128) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u);
   if (inst_.src0 >= 256 && amdgpu::arith::try_move_vgpr_half(wf, vdst, src0, halves)) {
     return;
   }
-  amdgpu::arith::execute_integer16<1>(wf, rj_arith_v_mov_b16_w32, rj_arith_v_mov_b16_w64,
-                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+  amdgpu::arith::execute_integer16<1>(wf, rj_internal_arith_v_mov_b16_w32,
+                                      rj_internal_arith_v_mov_b16_w64, wf.cu().arithmetic_flags(),
+                                      modifiers, vdst, src0);
 }
 
 RJ_NOINLINE void VMovB16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   amdgpu::arith::execute_dpp_move<true>(
       *this, wf, vdst, src0,
-      ((dpp_modifiers_.absolute & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
-          ((dpp_modifiers_.negate & 1) ? RJ_ARITH_ALU_NEG_A : 0u));
+      ((dpp_modifiers_.absolute & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |
+          ((dpp_modifiers_.negate & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u));
 }
 
 void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -880,14 +633,15 @@ void VFractF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_fract_f32_w32_gfx11,
-                                       rj_arith_v_fract_f32_w64_gfx11, wf.cu().arithmetic_flags(),
-                                       0, vdst, src0, true, /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary32(
+      wf, rj_internal_arith_v_fract_f32_w32_gfx11, rj_internal_arith_v_fract_f32_w64_gfx11,
+      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 RJ_NOINLINE void VFractF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32, true>(*this, wf, rj_arith_v_fract_f32_w32_gfx11,
-                                           rj_arith_v_fract_f32_w64_gfx11, vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32, true>(*this, wf, rj_internal_arith_v_fract_f32_w32_gfx11,
+                                           rj_internal_arith_v_fract_f32_w64_gfx11, vdst, src0,
+                                           true);
 }
 
 void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -895,14 +649,15 @@ void VTruncF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_trunc_f32_w32, rj_arith_v_trunc_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary32(
+      wf, rj_internal_arith_v_trunc_f32_w32, rj_internal_arith_v_trunc_f32_w64,
+      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 RJ_NOINLINE void VTruncF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_arith_v_trunc_f32_w32,
-                                                 rj_arith_v_trunc_f32_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_internal_arith_v_trunc_f32_w32,
+                                                 rj_internal_arith_v_trunc_f32_w64, true, vdst,
+                                                 src0);
 }
 
 void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -910,14 +665,15 @@ void VCeilF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_ceil_f32_w32, rj_arith_v_ceil_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_ceil_f32_w32,
+                                       rj_internal_arith_v_ceil_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 RJ_NOINLINE void VCeilF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_arith_v_ceil_f32_w32,
-                                                 rj_arith_v_ceil_f32_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_internal_arith_v_ceil_f32_w32,
+                                                 rj_internal_arith_v_ceil_f32_w64, true, vdst,
+                                                 src0);
 }
 
 void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -925,14 +681,15 @@ void VRndneF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_rndne_f32_w32, rj_arith_v_rndne_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary32(
+      wf, rj_internal_arith_v_rndne_f32_w32, rj_internal_arith_v_rndne_f32_w64,
+      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 RJ_NOINLINE void VRndneF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_arith_v_rndne_f32_w32,
-                                                 rj_arith_v_rndne_f32_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_internal_arith_v_rndne_f32_w32,
+                                                 rj_internal_arith_v_rndne_f32_w64, true, vdst,
+                                                 src0);
 }
 
 void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -940,14 +697,15 @@ void VFloorF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_floor_f32_w32, rj_arith_v_floor_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary32(
+      wf, rj_internal_arith_v_floor_f32_w32, rj_internal_arith_v_floor_f32_w64,
+      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 RJ_NOINLINE void VFloorF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_arith_v_floor_f32_w32,
-                                                 rj_arith_v_floor_f32_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_internal_arith_v_floor_f32_w32,
+                                                 rj_internal_arith_v_floor_f32_w64, true, vdst,
+                                                 src0);
 }
 
 void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -955,14 +713,14 @@ void VExpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_exp_f32_w32, rj_arith_v_exp_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_exp_f32_w32,
+                                       rj_internal_arith_v_exp_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VExpF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_arith_v_exp_f32_w32, rj_arith_v_exp_f32_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_internal_arith_v_exp_f32_w32,
+                                     rj_internal_arith_v_exp_f32_w64, vdst, src0, true);
 }
 
 void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -970,14 +728,14 @@ void VLogF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_log_f32_w32, rj_arith_v_log_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_log_f32_w32,
+                                       rj_internal_arith_v_log_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VLogF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_arith_v_log_f32_w32, rj_arith_v_log_f32_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_internal_arith_v_log_f32_w32,
+                                     rj_internal_arith_v_log_f32_w64, vdst, src0, true);
 }
 
 void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -985,14 +743,14 @@ void VRcpF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_rcp_f32_w32, rj_arith_v_rcp_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_rcp_f32_w32,
+                                       rj_internal_arith_v_rcp_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VRcpF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_arith_v_rcp_f32_w32, rj_arith_v_rcp_f32_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_internal_arith_v_rcp_f32_w32,
+                                     rj_internal_arith_v_rcp_f32_w64, vdst, src0, true);
 }
 
 void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1000,14 +758,14 @@ void VRcpIflagF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_rcp_iflag_f32_w32,
-                                       rj_arith_v_rcp_iflag_f32_w64, wf.cu().arithmetic_flags(), 0,
-                                       vdst, src0, true, /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(
+      wf, rj_internal_arith_v_rcp_iflag_f32_w32, rj_internal_arith_v_rcp_iflag_f32_w64,
+      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VRcpIflagF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_arith_v_rcp_iflag_f32_w32,
-                                     rj_arith_v_rcp_iflag_f32_w64, vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_internal_arith_v_rcp_iflag_f32_w32,
+                                     rj_internal_arith_v_rcp_iflag_f32_w64, vdst, src0, true);
 }
 
 void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1015,24 +773,26 @@ void VRsqF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_rsq_f32_w32, rj_arith_v_rsq_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_rsq_f32_w32,
+                                       rj_internal_arith_v_rsq_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VRsqF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_arith_v_rsq_f32_w32, rj_arith_v_rsq_f32_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_internal_arith_v_rsq_f32_w32,
+                                     rj_internal_arith_v_rsq_f32_w64, vdst, src0, true);
 }
 
 void VRcpF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_rcp_f64_w32, rj_arith_v_rcp_f64_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true);
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_rcp_f64_w32,
+                                       rj_internal_arith_v_rcp_f64_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true);
 }
 
 void VRsqF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_rsq_f64_w32, rj_arith_v_rsq_f64_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true);
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_rsq_f64_w32,
+                                       rj_internal_arith_v_rsq_f64_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true);
 }
 
 void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1040,19 +800,20 @@ void VSqrtF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_sqrt_f32_w32, rj_arith_v_sqrt_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_sqrt_f32_w32,
+                                       rj_internal_arith_v_sqrt_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VSqrtF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sqrt_f32(*this, wf, rj_arith_v_sqrt_f32_w32, rj_arith_v_sqrt_f32_w64,
-                                      vdst, src0, true);
+  amdgpu::arith::execute_dpp_sqrt_f32(*this, wf, rj_internal_arith_v_sqrt_f32_w32,
+                                      rj_internal_arith_v_sqrt_f32_w64, vdst, src0, true);
 }
 
 void VSqrtF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_sqrt_f64_w32, rj_arith_v_sqrt_f64_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true);
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_sqrt_f64_w32,
+                                       rj_internal_arith_v_sqrt_f64_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true);
 }
 
 void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1060,14 +821,14 @@ void VSinF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_sin_f32_w32, rj_arith_v_sin_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_sin_f32_w32,
+                                       rj_internal_arith_v_sin_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VSinF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_arith_v_sin_f32_w32, rj_arith_v_sin_f32_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_internal_arith_v_sin_f32_w32,
+                                     rj_internal_arith_v_sin_f32_w64, vdst, src0, true);
 }
 
 void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1075,14 +836,14 @@ void VCosF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_cos_f32_w32, rj_arith_v_cos_f32_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_cos_f32_w32,
+                                       rj_internal_arith_v_cos_f32_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VCosF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_arith_v_cos_f32_w32, rj_arith_v_cos_f32_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<32>(*this, wf, rj_internal_arith_v_cos_f32_w32,
+                                     rj_internal_arith_v_cos_f32_w64, vdst, src0, true);
 }
 
 void VNotB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1090,8 +851,9 @@ void VNotB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_not_b32_w32, rj_arith_v_not_b32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_not_b32_w32,
+                                 rj_internal_arith_v_not_b32_w64, wf.cu().arithmetic_flags(), 0u,
+                                 vdst, src0);
 }
 
 RJ_NOINLINE void VNotB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1114,8 +876,9 @@ RJ_NOINLINE void VNotB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_not_b32_w32, rj_arith_v_not_b32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_not_b32_w32,
+                                 rj_internal_arith_v_not_b32_w64, wf.cu().arithmetic_flags(), 0u,
+                                 vdst, src0);
   dpp_write_mask_scope_.restore();
 }
 
@@ -1124,8 +887,9 @@ void VBfrevB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_bfrev_b32_w32, rj_arith_v_bfrev_b32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_bfrev_b32_w32,
+                                 rj_internal_arith_v_bfrev_b32_w64, wf.cu().arithmetic_flags(), 0u,
+                                 vdst, src0);
 }
 
 RJ_NOINLINE void VBfrevB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1148,8 +912,9 @@ RJ_NOINLINE void VBfrevB32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_bfrev_b32_w32, rj_arith_v_bfrev_b32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_bfrev_b32_w32,
+                                 rj_internal_arith_v_bfrev_b32_w64, wf.cu().arithmetic_flags(), 0u,
+                                 vdst, src0);
   dpp_write_mask_scope_.restore();
 }
 
@@ -1158,8 +923,9 @@ void VClzI32U32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_clz_i32_u32_w32, rj_arith_v_clz_i32_u32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_clz_i32_u32_w32,
+                                 rj_internal_arith_v_clz_i32_u32_w64, wf.cu().arithmetic_flags(),
+                                 0u, vdst, src0);
 }
 
 RJ_NOINLINE void VClzI32U32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1182,8 +948,9 @@ RJ_NOINLINE void VClzI32U32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_clz_i32_u32_w32, rj_arith_v_clz_i32_u32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_clz_i32_u32_w32,
+                                 rj_internal_arith_v_clz_i32_u32_w64, wf.cu().arithmetic_flags(),
+                                 0u, vdst, src0);
   dpp_write_mask_scope_.restore();
 }
 
@@ -1192,8 +959,9 @@ void VCtzI32B32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_ctz_i32_b32_w32, rj_arith_v_ctz_i32_b32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_ctz_i32_b32_w32,
+                                 rj_internal_arith_v_ctz_i32_b32_w64, wf.cu().arithmetic_flags(),
+                                 0u, vdst, src0);
 }
 
 RJ_NOINLINE void VCtzI32B32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1216,8 +984,9 @@ RJ_NOINLINE void VCtzI32B32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_ctz_i32_b32_w32, rj_arith_v_ctz_i32_b32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_ctz_i32_b32_w32,
+                                 rj_internal_arith_v_ctz_i32_b32_w64, wf.cu().arithmetic_flags(),
+                                 0u, vdst, src0);
   dpp_write_mask_scope_.restore();
 }
 
@@ -1226,8 +995,9 @@ void VClsI32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cls_i32_w32, rj_arith_v_cls_i32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cls_i32_w32,
+                                 rj_internal_arith_v_cls_i32_w64, wf.cu().arithmetic_flags(), 0u,
+                                 vdst, src0);
 }
 
 RJ_NOINLINE void VClsI32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1250,25 +1020,27 @@ RJ_NOINLINE void VClsI32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cls_i32_w32, rj_arith_v_cls_i32_w64,
-                                 wf.cu().arithmetic_flags(), 0u, vdst, src0);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cls_i32_w32,
+                                 rj_internal_arith_v_cls_i32_w64, wf.cu().arithmetic_flags(), 0u,
+                                 vdst, src0);
   dpp_write_mask_scope_.restore();
 }
 
 void VFrexpExpI32F64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(
-      wf, rj_arith_v_frexp_exp_i32_f64_w32_gfx10, rj_arith_v_frexp_exp_i32_f64_w64_gfx10,
-      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*integer_result=*/true);
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_frexp_exp_i32_f64_w32_gfx10,
+                                       rj_internal_arith_v_frexp_exp_i32_f64_w64_gfx10,
+                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true);
 }
 
 void VFrexpMantF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_frexp_mant_f64_w32,
-                                       rj_arith_v_frexp_mant_f64_w64, wf.cu().arithmetic_flags(), 0,
-                                       vdst, src0, true);
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_frexp_mant_f64_w32,
+                                       rj_internal_arith_v_frexp_mant_f64_w64,
+                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true);
 }
 
 void VFractF64Vop1::execute_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_fract_f64_w32, rj_arith_v_fract_f64_w64,
+  amdgpu::arith::execute_float_unary64(wf, rj_internal_arith_v_fract_f64_w32,
+                                       rj_internal_arith_v_fract_f64_w64,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true);
 }
 
@@ -1277,15 +1049,16 @@ void VFrexpExpI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(
-      wf, rj_arith_v_frexp_exp_i32_f32_w32_gfx10, rj_arith_v_frexp_exp_i32_f32_w64_gfx10,
-      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_frexp_exp_i32_f32_w32_gfx10,
+                                       rj_internal_arith_v_frexp_exp_i32_f32_w64_gfx10,
+                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
+                                       /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VFrexpExpI32F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<32, false>(*this, wf, rj_arith_v_frexp_exp_i32_f32_w32_gfx10,
-                                                  rj_arith_v_frexp_exp_i32_f32_w64_gfx10, true,
-                                                  vdst, src0);
+  amdgpu::arith::execute_dpp_selection<32, false>(
+      *this, wf, rj_internal_arith_v_frexp_exp_i32_f32_w32_gfx10,
+      rj_internal_arith_v_frexp_exp_i32_f32_w64_gfx10, true, vdst, src0);
 }
 
 void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1293,15 +1066,16 @@ void VFrexpMantF32Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary32(
-      wf, rj_arith_v_frexp_mant_f32_w32_gfx11, rj_arith_v_frexp_mant_f32_w64_gfx11,
-      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/false);
+  amdgpu::arith::execute_float_unary32(wf, rj_internal_arith_v_frexp_mant_f32_w32_gfx11,
+                                       rj_internal_arith_v_frexp_mant_f32_w64_gfx11,
+                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
+                                       /*guest_rounding=*/false);
 }
 
 RJ_NOINLINE void VFrexpMantF32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<32, true>(*this, wf, rj_arith_v_frexp_mant_f32_w32_gfx11,
-                                                 rj_arith_v_frexp_mant_f32_w64_gfx11, true, vdst,
-                                                 src0);
+  amdgpu::arith::execute_dpp_selection<32, true>(
+      *this, wf, rj_internal_arith_v_frexp_mant_f32_w32_gfx11,
+      rj_internal_arith_v_frexp_mant_f32_w64_gfx11, true, vdst, src0);
 }
 
 void VMovreldB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1631,16 +1405,16 @@ void VCvtF16U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (wf.fp16_ovfl()) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -1648,51 +1422,31 @@ void VCvtF16U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f16_u16_w32,
-                                          rj_arith_v_cvt_f16_u16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_f16_u16_w32, rj_internal_arith_v_cvt_f16_u16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF16U16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (wf.fp16_ovfl()) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -1700,18 +1454,16 @@ RJ_NOINLINE void VCvtF16U16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f16_u16_w32,
-                                          rj_arith_v_cvt_f16_u16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_dpp_conversion<false>(
+      *this, wf, rj_internal_arith_v_cvt_f16_u16_w32, rj_internal_arith_v_cvt_f16_u16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1721,16 +1473,16 @@ void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (wf.fp16_ovfl()) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -1738,51 +1490,31 @@ void VCvtF16I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f16_i16_w32,
-                                          rj_arith_v_cvt_f16_i16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_f16_i16_w32, rj_internal_arith_v_cvt_f16_i16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtF16I16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
   }
   if (!wf.dx10_clamp()) {
-    flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (wf.fp16_ovfl()) {
-    flags |= RJ_ARITH_FP16_OVFL;
+    flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 2)) {
-    flags |= RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   }
   flags |= uint64_t(wf.fp_round_mode_f16_f64()) << 24;
   // Keep packed E32 halves on the bulk register-access path.
@@ -1790,18 +1522,16 @@ RJ_NOINLINE void VCvtF16I16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_f16_i16_w32,
-                                          rj_arith_v_cvt_f16_i16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_dpp_conversion<false>(
+      *this, wf, rj_internal_arith_v_cvt_f16_i16_w32, rj_internal_arith_v_cvt_f16_i16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1811,74 +1541,57 @@ void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   // Keep packed E32 halves on the bulk register-access path.
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_u16_f16_w32,
-                                          rj_arith_v_cvt_u16_f16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_u16_f16_w32, rj_internal_arith_v_cvt_u16_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtU16F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 32768ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   // Keep packed E32 halves on the bulk register-access path.
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_u16_f16_w32,
-                                          rj_arith_v_cvt_u16_f16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_dpp_conversion<true>(
+      *this, wf, rj_internal_arith_v_cvt_u16_f16_w32, rj_internal_arith_v_cvt_u16_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1888,74 +1601,57 @@ void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   // Keep packed E32 halves on the bulk register-access path.
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_i16_f16_w32,
-                                          rj_arith_v_cvt_i16_f16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_i16_f16_w32, rj_internal_arith_v_cvt_i16_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtI16F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 32768ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (wf.ieee_mode()) {
-    flags |= RJ_ARITH_FP_IEEE_MODE;
+    flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   // Keep packed E32 halves on the bulk register-access path.
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_conversion(wf, rj_arith_v_cvt_i16_f16_w32,
-                                          rj_arith_v_cvt_i16_f16_w64, flags, modifiers,
-                                          word_destination, word_source, /*from_double=*/false,
-                                          /*to_double=*/false, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_dpp_conversion<true>(
+      *this, wf, rj_internal_arith_v_cvt_i16_f16_w32, rj_internal_arith_v_cvt_i16_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1963,14 +1659,15 @@ void VRcpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_rcp_f16_w32, rj_arith_v_rcp_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_rcp_f16_w32,
+                                       rj_internal_arith_v_rcp_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VRcpF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_arith_v_rcp_f16_w32, rj_arith_v_rcp_f16_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_internal_arith_v_rcp_f16_w32,
+                                     rj_internal_arith_v_rcp_f16_w64, vdst, src0, true);
 }
 
 void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1978,14 +1675,15 @@ void VSqrtF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_sqrt_f16_w32, rj_arith_v_sqrt_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_sqrt_f16_w32,
+                                       rj_internal_arith_v_sqrt_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VSqrtF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_arith_v_sqrt_f16_w32, rj_arith_v_sqrt_f16_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_internal_arith_v_sqrt_f16_w32,
+                                     rj_internal_arith_v_sqrt_f16_w64, vdst, src0, true);
 }
 
 void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -1993,14 +1691,15 @@ void VRsqF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_rsq_f16_w32, rj_arith_v_rsq_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_rsq_f16_w32,
+                                       rj_internal_arith_v_rsq_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VRsqF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_arith_v_rsq_f16_w32, rj_arith_v_rsq_f16_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_internal_arith_v_rsq_f16_w32,
+                                     rj_internal_arith_v_rsq_f16_w64, vdst, src0, true);
 }
 
 void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2008,14 +1707,15 @@ void VLogF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_log_f16_w32, rj_arith_v_log_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_log_f16_w32,
+                                       rj_internal_arith_v_log_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VLogF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_arith_v_log_f16_w32, rj_arith_v_log_f16_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_internal_arith_v_log_f16_w32,
+                                     rj_internal_arith_v_log_f16_w64, vdst, src0, true);
 }
 
 void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2023,14 +1723,15 @@ void VExpF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_exp_f16_w32, rj_arith_v_exp_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_exp_f16_w32,
+                                       rj_internal_arith_v_exp_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VExpF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_arith_v_exp_f16_w32, rj_arith_v_exp_f16_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_internal_arith_v_exp_f16_w32,
+                                     rj_internal_arith_v_exp_f16_w64, vdst, src0, true);
 }
 
 void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2038,14 +1739,16 @@ void VFrexpMantF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(
-      wf, rj_arith_v_frexp_mant_f16_w32, rj_arith_v_frexp_mant_f16_w64, wf.cu().arithmetic_flags(),
-      0, vdst, src0, true, /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_frexp_mant_f16_w32,
+                                       rj_internal_arith_v_frexp_mant_f16_w64,
+                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
+                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VFrexpMantF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<16, false>(*this, wf, rj_arith_v_frexp_mant_f16_w32,
-                                                  rj_arith_v_frexp_mant_f16_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<16, false>(*this, wf, rj_internal_arith_v_frexp_mant_f16_w32,
+                                                  rj_internal_arith_v_frexp_mant_f16_w64, true,
+                                                  vdst, src0);
 }
 
 void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2053,16 +1756,16 @@ void VFrexpExpI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_frexp_exp_i16_f16_w32_gfx10,
-                                       rj_arith_v_frexp_exp_i16_f16_w64_gfx10,
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_frexp_exp_i16_f16_w32_gfx10,
+                                       rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx10,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true,
                                        /*guest_rounding=*/false, /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VFrexpExpI16F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<16, false>(*this, wf, rj_arith_v_frexp_exp_i16_f16_w32_gfx10,
-                                                  rj_arith_v_frexp_exp_i16_f16_w64_gfx10, true,
-                                                  vdst, src0);
+  amdgpu::arith::execute_dpp_selection<16, false>(
+      *this, wf, rj_internal_arith_v_frexp_exp_i16_f16_w32_gfx10,
+      rj_internal_arith_v_frexp_exp_i16_f16_w64_gfx10, true, vdst, src0);
 }
 
 void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2070,14 +1773,16 @@ void VFloorF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_floor_f16_w32, rj_arith_v_floor_f16_w64,
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_floor_f16_w32,
+                                       rj_internal_arith_v_floor_f16_w64,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true,
                                        /*guest_rounding=*/true, /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VFloorF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_arith_v_floor_f16_w32,
-                                                 rj_arith_v_floor_f16_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_internal_arith_v_floor_f16_w32,
+                                                 rj_internal_arith_v_floor_f16_w64, true, vdst,
+                                                 src0);
 }
 
 void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2085,14 +1790,16 @@ void VCeilF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_ceil_f16_w32, rj_arith_v_ceil_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/true, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_ceil_f16_w32,
+                                       rj_internal_arith_v_ceil_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/true,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VCeilF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_arith_v_ceil_f16_w32,
-                                                 rj_arith_v_ceil_f16_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_internal_arith_v_ceil_f16_w32,
+                                                 rj_internal_arith_v_ceil_f16_w64, true, vdst,
+                                                 src0);
 }
 
 void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2100,14 +1807,16 @@ void VTruncF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_trunc_f16_w32, rj_arith_v_trunc_f16_w64,
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_trunc_f16_w32,
+                                       rj_internal_arith_v_trunc_f16_w64,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true,
                                        /*guest_rounding=*/true, /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VTruncF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_arith_v_trunc_f16_w32,
-                                                 rj_arith_v_trunc_f16_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_internal_arith_v_trunc_f16_w32,
+                                                 rj_internal_arith_v_trunc_f16_w64, true, vdst,
+                                                 src0);
 }
 
 void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2115,14 +1824,16 @@ void VRndneF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_rndne_f16_w32, rj_arith_v_rndne_f16_w64,
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_rndne_f16_w32,
+                                       rj_internal_arith_v_rndne_f16_w64,
                                        wf.cu().arithmetic_flags(), 0, vdst, src0, true,
                                        /*guest_rounding=*/true, /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VRndneF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_arith_v_rndne_f16_w32,
-                                                 rj_arith_v_rndne_f16_w64, true, vdst, src0);
+  amdgpu::arith::execute_dpp_selection<16, true>(*this, wf, rj_internal_arith_v_rndne_f16_w32,
+                                                 rj_internal_arith_v_rndne_f16_w64, true, vdst,
+                                                 src0);
 }
 
 void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2130,14 +1841,15 @@ void VFractF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_fract_f16_w32_gfx11,
-                                       rj_arith_v_fract_f16_w64_gfx11, wf.cu().arithmetic_flags(),
-                                       0, vdst, src0, true, /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary16(
+      wf, rj_internal_arith_v_fract_f16_w32_gfx11, rj_internal_arith_v_fract_f16_w64_gfx11,
+      wf.cu().arithmetic_flags(), 0, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 RJ_NOINLINE void VFractF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16, true>(*this, wf, rj_arith_v_fract_f16_w32_gfx11,
-                                           rj_arith_v_fract_f16_w64_gfx11, vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16, true>(*this, wf, rj_internal_arith_v_fract_f16_w32_gfx11,
+                                           rj_internal_arith_v_fract_f16_w64_gfx11, vdst, src0,
+                                           true);
 }
 
 void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2145,14 +1857,15 @@ void VSinF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_sin_f16_w32, rj_arith_v_sin_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_sin_f16_w32,
+                                       rj_internal_arith_v_sin_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VSinF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_arith_v_sin_f16_w32, rj_arith_v_sin_f16_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_internal_arith_v_sin_f16_w32,
+                                     rj_internal_arith_v_sin_f16_w64, vdst, src0, true);
 }
 
 void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2160,14 +1873,15 @@ void VCosF16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_cos_f16_w32, rj_arith_v_cos_f16_w64,
-                                       wf.cu().arithmetic_flags(), 0, vdst, src0, true,
-                                       /*guest_rounding=*/false, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(wf, rj_internal_arith_v_cos_f16_w32,
+                                       rj_internal_arith_v_cos_f16_w64, wf.cu().arithmetic_flags(),
+                                       0, vdst, src0, true, /*guest_rounding=*/false,
+                                       /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VCosF16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_arith_v_cos_f16_w32, rj_arith_v_cos_f16_w64,
-                                     vdst, src0, true);
+  amdgpu::arith::execute_dpp_sfu<16>(*this, wf, rj_internal_arith_v_cos_f16_w32,
+                                     rj_internal_arith_v_cos_f16_w64, vdst, src0, true);
 }
 
 void VSatPkU8I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2178,11 +1892,12 @@ void VSatPkU8I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_sat_pk_u8_i16_w32, rj_arith_v_sat_pk_u8_i16_w64,
-                                 wf.cu().arithmetic_flags(), modifiers, word_destination, src0, 0xF,
-                                 modifiers & RJ_ARITH_ALU_HIGH_D ? 0xC : 0x3);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_sat_pk_u8_i16_w32,
+                                 rj_internal_arith_v_sat_pk_u8_i16_w64, wf.cu().arithmetic_flags(),
+                                 modifiers, word_destination, src0, 0xF,
+                                 modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xC : 0x3);
 }
 
 RJ_NOINLINE void VSatPkU8I16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -2208,11 +1923,12 @@ RJ_NOINLINE void VSatPkU8I16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_sat_pk_u8_i16_w32, rj_arith_v_sat_pk_u8_i16_w64,
-                                 wf.cu().arithmetic_flags(), modifiers, word_destination, src0, 0xF,
-                                 modifiers & RJ_ARITH_ALU_HIGH_D ? 0xC : 0x3);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_sat_pk_u8_i16_w32,
+                                 rj_internal_arith_v_sat_pk_u8_i16_w64, wf.cu().arithmetic_flags(),
+                                 modifiers, word_destination, src0, 0xF,
+                                 modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xC : 0x3);
   dpp_write_mask_scope_.restore();
 }
 
@@ -2223,64 +1939,49 @@ void VCvtNormI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_norm_i16_f16_w32,
-                                 rj_arith_v_cvt_norm_i16_f16_w64, flags, modifiers,
-                                 word_destination, word_source, source_bytes, destination_bytes);
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_norm_i16_f16_w32, rj_internal_arith_v_cvt_norm_i16_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtNormI16F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 32768ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_norm_i16_f16_w32,
-                                 rj_arith_v_cvt_norm_i16_f16_w64, flags, modifiers,
-                                 word_destination, word_source, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_dpp_conversion<true>(
+      *this, wf, rj_internal_arith_v_cvt_norm_i16_f16_w32, rj_internal_arith_v_cvt_norm_i16_f16_w64,
+      flags, modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2290,64 +1991,49 @@ void VCvtNormU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_norm_u16_f16_w32,
-                                 rj_arith_v_cvt_norm_u16_f16_w64, flags, modifiers,
-                                 word_destination, word_source, source_bytes, destination_bytes);
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_float_conversion(
+      wf, rj_internal_arith_v_cvt_norm_u16_f16_w32, rj_internal_arith_v_cvt_norm_u16_f16_w64, flags,
+      modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 RJ_NOINLINE void VCvtNormU16F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  std::optional<StagedOperand> dpp_src0_;
-  amdgpu::dpp::DppPlan dpp_plan_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_plan_ = amdgpu::dpp::make_dpp_plan(wf.wf_size(), dpp_ctrl_, dpp_row_mask_, dpp_bank_mask_,
-                                           dpp_bound_ctrl_, dpp_fi_, wf.exec(), true);
-  }
-  [[maybe_unused]] uint64_t dpp_old_exec_ = wf.exec();
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    amdgpu::dpp::apply_dpp(src0, dpp_plan_, dpp_old_exec_, dpp_src0_, wf);
-  }
-  if (amdgpu::dpp::is_src_dpp8(inst_.src0)) {
-    amdgpu::dpp::apply_dpp8(src0, dpp8_lane_sel_, dpp_fi_, dpp_src0_, wf);
-  }
-  amdgpu::dpp::apply_source_modifiers(src0, dpp_src0_, wf, 32768ull, dpp_modifiers_, 0);
-  ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
-  amdgpu::dpp::ScopedVgprWriteMask dpp_write_mask_scope_;
-  if (inst_.src0 == amdgpu::SRC_DPP) {
-    dpp_write_mask_scope_.bind(wf,
-                               wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
-  }
   uint64_t flags = wf.cu().arithmetic_flags();
   if (!(wf.fp_denorm_mode_f16_f64() & 1)) {
-    flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+    flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+  }
+  if (!wf.dx10_clamp()) {
+    flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   }
   auto word_source = amdgpu::e32_word_operand(src0);
   auto word_destination = amdgpu::e32_word_operand(vdst);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u) |
       ((amdgpu::e32_packed_vgpr_operand(vdst) && (vdst.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_D
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_D
            : 0u);
-  const uint8_t source_bytes = (modifiers & RJ_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
-  const uint8_t destination_bytes = (modifiers & RJ_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_norm_u16_f16_w32,
-                                 rj_arith_v_cvt_norm_u16_f16_w64, flags, modifiers,
-                                 word_destination, word_source, source_bytes, destination_bytes);
-  dpp_write_mask_scope_.restore();
+  const uint8_t source_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 0xC : 0x3;
+  const uint8_t destination_bytes = (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 0xC : 0x3;
+  amdgpu::arith::execute_dpp_conversion<true>(
+      *this, wf, rj_internal_arith_v_cvt_norm_u16_f16_w32, rj_internal_arith_v_cvt_norm_u16_f16_w64,
+      flags, modifiers, word_destination, word_source, source_bytes, destination_bytes);
 }
 
 void VSwapB32Vop1::execute_impl(amdgpu::Wavefront &wf) {
@@ -2392,8 +2078,9 @@ void VNotB16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const uint64_t modifiers = 0;
-  amdgpu::arith::execute_integer16<1>(wf, rj_arith_v_not_b16_w32, rj_arith_v_not_b16_w64,
-                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+  amdgpu::arith::execute_integer16<1>(wf, rj_internal_arith_v_not_b16_w32,
+                                      rj_internal_arith_v_not_b16_w64, wf.cu().arithmetic_flags(),
+                                      modifiers, vdst, src0);
 }
 
 RJ_NOINLINE void VNotB16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -2417,8 +2104,9 @@ RJ_NOINLINE void VNotB16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
   const uint64_t modifiers = 0;
-  amdgpu::arith::execute_integer16<1>(wf, rj_arith_v_not_b16_w32, rj_arith_v_not_b16_w64,
-                                      wf.cu().arithmetic_flags(), modifiers, vdst, src0);
+  amdgpu::arith::execute_integer16<1>(wf, rj_internal_arith_v_not_b16_w32,
+                                      rj_internal_arith_v_not_b16_w64, wf.cu().arithmetic_flags(),
+                                      modifiers, vdst, src0);
   dpp_write_mask_scope_.restore();
 }
 
@@ -2430,11 +2118,12 @@ void VCvtI32I16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   auto word_source = amdgpu::e32_word_operand(src0);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u);
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_i32_i16_w32, rj_arith_v_cvt_i32_i16_w64,
-                                 wf.cu().arithmetic_flags(), modifiers, vdst, word_source,
-                                 modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_i32_i16_w32,
+                                 rj_internal_arith_v_cvt_i32_i16_w64, wf.cu().arithmetic_flags(),
+                                 modifiers, vdst, word_source,
+                                 modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 0xC : 0x3);
 }
 
 RJ_NOINLINE void VCvtI32I16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -2460,11 +2149,12 @@ RJ_NOINLINE void VCvtI32I16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   auto word_source = amdgpu::e32_word_operand(src0);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u);
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_i32_i16_w32, rj_arith_v_cvt_i32_i16_w64,
-                                 wf.cu().arithmetic_flags(), modifiers, vdst, word_source,
-                                 modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_i32_i16_w32,
+                                 rj_internal_arith_v_cvt_i32_i16_w64, wf.cu().arithmetic_flags(),
+                                 modifiers, vdst, word_source,
+                                 modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 0xC : 0x3);
   dpp_write_mask_scope_.restore();
 }
 
@@ -2476,11 +2166,12 @@ void VCvtU32U16Vop1::execute_impl(amdgpu::Wavefront &wf) {
   auto word_source = amdgpu::e32_word_operand(src0);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u);
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_u32_u16_w32, rj_arith_v_cvt_u32_u16_w64,
-                                 wf.cu().arithmetic_flags(), modifiers, vdst, word_source,
-                                 modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_u32_u16_w32,
+                                 rj_internal_arith_v_cvt_u32_u16_w64, wf.cu().arithmetic_flags(),
+                                 modifiers, vdst, word_source,
+                                 modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 0xC : 0x3);
 }
 
 RJ_NOINLINE void VCvtU32U16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -2506,11 +2197,12 @@ RJ_NOINLINE void VCvtU32U16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
   auto word_source = amdgpu::e32_word_operand(src0);
   const uint64_t modifiers =
       ((amdgpu::e32_packed_vgpr_operand(src0) && (src0.encoding_value() & 0x80))
-           ? RJ_ARITH_ALU_HIGH_A
+           ? RJ_INTERNAL_ARITH_ALU_HIGH_A
            : 0u);
-  amdgpu::arith::execute_unary32(wf, rj_arith_v_cvt_u32_u16_w32, rj_arith_v_cvt_u32_u16_w64,
-                                 wf.cu().arithmetic_flags(), modifiers, vdst, word_source,
-                                 modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3);
+  amdgpu::arith::execute_unary32(wf, rj_internal_arith_v_cvt_u32_u16_w32,
+                                 rj_internal_arith_v_cvt_u32_u16_w64, wf.cu().arithmetic_flags(),
+                                 modifiers, vdst, word_source,
+                                 modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 0xC : 0x3);
   dpp_write_mask_scope_.restore();
 }
 

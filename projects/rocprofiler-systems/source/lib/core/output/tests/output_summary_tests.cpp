@@ -113,6 +113,14 @@ TEST(format_summary, multiple_formats_render_both_legend_entries)
     EXPECT_NE(out.find("text → cat"), std::string::npos);
 }
 
+TEST(format_summary, causal_coz_file_renders_badge_and_legend)
+{
+    const std::string out = render(
+        { { "/tmp/rocprofsys-test/experiments.coz", getpid() } }, { self_process() });
+    EXPECT_NE(out.find("─ coz "), std::string::npos) << out;
+    EXPECT_NE(out.find("coz → "), std::string::npos) << out;
+}
+
 TEST(format_summary, peer_controlled_path_control_chars_are_stripped)
 {
     const std::string out =

@@ -10,6 +10,7 @@
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/sysfs.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
@@ -155,7 +156,7 @@ struct IpcHandleKeyHash {
 /// @brief Exported IPC object stored in the driver's global IPC store.
 struct IpcObject {
   uint32_t share_handle[4];
-  int backing_fd = -1;
+  PrivateKfdFd backing;
   std::shared_ptr<GemObject> bo_state;
   std::shared_ptr<const KfdProcess::GpuBacking> backing_owner;
   uint64_t allocation_size = 0;
@@ -427,6 +428,20 @@ public:
   void report_memory_fault(const std::shared_ptr<KfdProcess> &process, uint64_t addr,
                            uint32_t gpu_id, amdgpu::MemoryFaultCause cause);
 
+  /// Called by the socket daemon before serving clients. Embedded VM
+  /// callers receive their handles directly and commit inside the ioctl.
+  void stage_daemon_allocations() { stage_allocations_ = true; }
+  /// Return a RenderOffer or a negative errno.
+  int begin_render_view(uint32_t process_id, uint64_t handle, uint64_t pages, uint64_t fixed,
+                        uint64_t &first_new_page,
+                        const std::shared_ptr<AllocationSession> &session);
+  int finish_render_view(uint32_t process_id, uint64_t handle, uint64_t pages, bool abort);
+  /// Duplicate the exact staged handle for the delivering connection.
+  [[nodiscard]] int dup_pending_backing(uint32_t process_id, uint64_t handle) const;
+  int finish_allocation_delivery(uint32_t process_id, uint64_t handle, bool abort,
+                                 const std::shared_ptr<AllocationSession> &session = {});
+  /// Commit policy on the exact descriptor retained by the delivering session.
+  int accept_dmabuf_export(uint32_t process_id, uint64_t handle, int fd, uint32_t &flags);
   int ioctl(uint32_t process_id, unsigned long request, void *arg, int *target_mem_fd = nullptr,
             int target_proc_fd = -1);
   void *mmap(uint32_t process_id, void *addr, size_t length, int prot, int flags, off_t offset,
@@ -471,8 +486,8 @@ public:
   bool setup_topology(const config::KfdDeviceConfig &dev, uint32_t num_xcc,
                       const config::PciDeviceConfig &pci = {});
   bool setup_topology(const std::vector<config::KfdDeviceConfig> &devs, uint32_t num_xcc,
-                      bool publish_peer_links = true, bool strict_render_minor = false,
-                      const config::PciDeviceConfig &pci = {});
+                      Sysfs::PeerLinks peers = Sysfs::PeerLinks::LegacyXgmi,
+                      bool strict_render_minor = false, const config::PciDeviceConfig &pci = {});
   /// @brief Whether render-node opens must match a configured minor exactly.
   /// @details False preserves the legacy single-GPU fallback that claims other
   /// render minors; manifests and multi-GPU sessions use exact matching.
@@ -498,25 +513,11 @@ public:
   const Sysfs &topology() const { return topology_; }
   std::string topology_path() const override { return topology_.path(); }
   std::string drm_path() const override { return topology_.drm_path(); }
-  [[nodiscard]] int fd() const override { return fd_.load(std::memory_order_acquire); }
+  [[nodiscard]] int fd() const override { return fd_.get(); }
   [[nodiscard]] uint32_t local_process_id() const { return local_process_id_; }
 
-  /// @brief Forget the primary KFD fd number without touching the process.
-  /// @details Used by the interposer when dup2/dup3 atomically overwrites the
-  /// primary KFD fd number: the number no longer refers to this driver, so stop
-  /// classifying it as the local primary (fd() must no longer match it). Only
-  /// clears if @p fd matches the current primary, so a stale call is a no-op.
-  /// @returns kClearedDropRef if @p fd matched and was cleared (the local primary
-  ///          holds one counted open reference, so the caller drops it via
-  ///          close()); kNotPrimary if it did not match (a concurrent overwrite
-  ///          won the race), so the caller must not release a reference.
-  /// @details Runs under process_mutex_ so the CAS on fd_ is serialized with
-  /// open()'s fd creation/selection/return: a racing dup2 can no longer clear
-  /// fd_ in the window between open() publishing it and open() returning it, so
-  /// open() never hands back -1 or an already-overwritten descriptor. Lock-free
-  /// readers (driver_fd()/kfd_backend_of()/is_kfd_primary()) still observe fd_
-  /// atomically.
-  [[nodiscard]] PrimaryInvalidation invalidate_primary_fd(int fd) override;
+  [[nodiscard]] bool open_local_process() override;
+  [[nodiscard]] int ensure_app_backing() override;
 
   /// @brief Open-reference count of the local process, or 0 if none is alive.
   /// @details Each live KFD fd (the primary plus every dup) holds one reference;
@@ -545,11 +546,11 @@ public:
   }
 
   [[nodiscard]] bool owns_fd(int fd) const override;
+  /// Relocate a local backing and all its numeric indexes as one operation.
+  std::optional<int> replace_backing_fd(int target, const std::function<int(int)> &invoke);
   std::string redirect_sysfs_path(const char *path) const override;
   [[nodiscard]] bool handles_drm_render_minor(uint32_t minor) const override;
   [[nodiscard]] const Sysfs::GpuInfo *gpu_info_for_render_minor(uint32_t minor) const override;
-  [[nodiscard]] int claim_fd(int real_fd);
-  [[nodiscard]] bool owns_reserved_fd(int fd) const;
 
   /// @brief Derive PTE MTYPE from KFD allocation flags and simulator sharing policy.
   /// @details @p shared retains coherence across remapping without modifying the
@@ -572,7 +573,7 @@ public:
   /// be waited for while this transaction or the interposer fd lock is held.
   class GemVaTransaction {
   public:
-    explicit GemVaTransaction(std::shared_ptr<KfdProcess> process);
+    GemVaTransaction(std::shared_ptr<KfdProcess> process, bool staged);
     GemVaTransaction(const GemVaTransaction &) = delete;
     GemVaTransaction &operator=(const GemVaTransaction &) = delete;
 
@@ -585,6 +586,7 @@ public:
     void release_backing(void *host_ptr);
 
   private:
+    bool staged_;
     std::shared_ptr<KfdProcess> process_;
     // Match the lock order of KFD allocation and grant updates.
     std::unique_lock<std::mutex> alloc_lock_;
@@ -606,6 +608,8 @@ public:
   /// follows alloc_mutex_ < ipc_mutex_, as allocation teardown does.
   [[nodiscard]] std::shared_ptr<GemObject> retain_bo_state(const struct stat &st,
                                                            std::shared_ptr<GemObject> state);
+  [[nodiscard]] std::shared_ptr<GemObject> bo_state_for_handle(uint64_t handle) const;
+  [[nodiscard]] bool stat_import(uint64_t handle, struct stat &st) const;
 
   /// @brief Look up a KfdProcess by ID. Returns nullptr if not found.
   std::shared_ptr<KfdProcess> find_process(uint32_t process_id) const;
@@ -1024,15 +1028,10 @@ private:
   unmap_from_gpu(KfdProcess &proc, uint64_t gpu_va, size_t size,
                  KfdProcess::PageTableTransaction *transaction = nullptr);
 
-  /// @brief Export existing backing with its public mode and coherent sharing policy.
-  /// @details Retains the policy for future mappings and imports as well as
-  /// current PTEs. Returns the new fd or a negative errno; failure leaves the
-  /// policy unchanged. Caller holds proc.alloc_mutex_.
-  int share_allocation_locked(KfdProcess &proc, KfdProcess::GpuAllocation &alloc,
-                              uint32_t &mapping_flags);
   /// @brief Duplicate the public backing while preserving an imported fd's mode.
   /// @returns A new fd or negative errno. Caller holds proc.alloc_mutex_.
-  int retain_export_descriptor_locked(const KfdProcess::GpuAllocation &alloc);
+  int retain_export_descriptor_locked(const KfdProcess::GpuAllocation &alloc,
+                                      PrivateKfdFd *owner = nullptr, int new_backing = -1);
 
   struct PendingDoorbellBacking;
   /// Prepare one process/GPU backing and private alias. The caller holds alloc_mutex_.
@@ -1082,8 +1081,8 @@ private:
   int reset_event_ioctl(KfdProcess &proc, void *arg);
   int wait_events_ioctl(KfdProcess &proc, void *arg);
   int import_dmabuf_ioctl(KfdProcess &proc, void *arg);
-  int export_dmabuf_ioctl(KfdProcess &proc, void *arg);
-  int get_dmabuf_info_ioctl(KfdProcess &proc, void *arg);
+  int export_dmabuf_ioctl(KfdProcess &proc, void *arg, uint32_t *delivered_flags = nullptr);
+  int get_dmabuf_info_ioctl(void *arg);
   int ipc_export_handle_ioctl(KfdProcess &proc, void *arg, std::unique_lock<std::mutex> &op_lock);
   int promote_local_alias_for_ipc(KfdProcess &proc, uint64_t handle,
                                   const KfdProcess::GpuAliasRecord &alias,
@@ -1124,7 +1123,7 @@ private:
   void complete_runtime_queue_exception(uint32_t process_id, uint32_t queue_id,
                                         uint64_t exception_mask, bool delivered,
                                         bool retain_failure = true);
-  int duplicate_debug_notifier(int fd);
+  int duplicate_debug_notifier(PrivateKfdFd &pin, const PrivateKfdFd &source);
   int retry_debug_notifications(pid_t target_pid, bool invoke_result_hook = false);
   bool signal_runtime_queue_exception(uint32_t gpu_id, uint32_t queue_id, uint32_t process_id,
                                       uint64_t exception_mask, bool wait_for_ack = true);
@@ -1256,12 +1255,6 @@ private:
   /// @brief Back scratch for test-registered queues without the KFD queue ABI.
   bool allocate_scratch_backing(uint32_t process_id, uint64_t gpu_va, size_t size);
 
-  /// @brief Lazily create the pollable KFD event descriptor across racing opens.
-  /// @details CAS-publishes fd_ so concurrent open()/open_process() callers agree
-  /// on a single eventfd; losers close their own and adopt the winner's.
-  /// @retval true fd_ holds a valid descriptor. @retval false eventfd failed.
-  [[nodiscard]] bool ensure_fd_created();
-
   /// @brief One-time per-GPU CP setup: apertures + interrupt/scratch callbacks.
   /// @details Idempotent per GpuDevice via the cps_initialized flag. The caller
   /// MUST hold process_mutex_ so the check-and-set of cps_initialized is atomic
@@ -1273,7 +1266,8 @@ private:
   /// @brief Serializes each per-GPU unsupported-CWSR warning latch and log.
   std::mutex cwsr_layout_warning_mutex_;
   bool daemon_mode_ = false;
-  std::atomic<int> fd_{-1};
+  bool stage_allocations_ = false;
+  PrivateKfdFd fd_;
   std::atomic<bool> fail_next_doorbell_monitor_mmap_{false};
   mutable std::atomic<bool> fail_next_mmap_memfd_dup_{false};
   std::atomic<void *> next_doorbell_monitor_mmap_addr_{nullptr};
@@ -1432,21 +1426,19 @@ private:
   std::unordered_map<IpcHandleKey, IpcObject, IpcHandleKeyHash> ipc_store_;
 
   mutable std::mutex owned_fds_mutex_;
-  std::unordered_set<int> owned_fds_;
+  void close_allocation_fd(int fd);
+  std::unordered_map<int, PrivateKfdFd> allocation_fds_;
+  std::unordered_map<int, PrivateKfdFd> doorbell_fds_;
 
   Sysfs topology_;
 
   /// @brief Per-GPU topology info captured at setup_topology, indexed to match
   /// gpus_. Feeds the AMDKFD_IOC_DBG_TRAP device snapshot.
   std::vector<Sysfs::GpuInfo> gpu_infos_;
+  /// Ordinary peer discovery makes libhsakmt include peers in its default MAP.
+  bool map_uncached_peers_ = false;
   /// Exact configured-minor matching; false permits legacy single-GPU fallback.
   bool strict_render_minor_ = false;
-
-  static constexpr int kReservedFdCount = 256;
-  int reserved_fd_base_ = 0;
-  int next_reserved_fd_ = 0;
-
-  void init_reserved_fd_range();
 };
 
 } // namespace rocjitsu

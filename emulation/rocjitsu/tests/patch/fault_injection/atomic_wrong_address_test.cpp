@@ -122,8 +122,9 @@ TEST_P(FaultAtomicWrongAddress, DeltaPreservesAtomicAccessAlignment) {
       {.opcode = rdna4::kFlatAtomicPkAddF16Vflat, .alignment = 4},
       {.opcode = rdna4::kFlatAtomicAddU64Vflat, .alignment = 8},
       {.opcode = rdna4::kFlatAtomicCmpswapB64Vflat, .alignment = 8}};
-  if (fixture.arch == IsaFamily::Cdna5)
+  if (fixture.arch == IsaFamily::Cdna5) {
     cases.push_back({.opcode = cdna5::kFlatAtomicAddF64Vflat, .alignment = 8});
+  }
   for (const AlignmentCase &sample : cases) {
     SCOPED_TRACE(sample.opcode);
     for (bool global : {false, true}) {
@@ -279,6 +280,8 @@ TEST_P(FaultAtomicWrongAddress, InvalidExactForeignContextAndExpiredHandlesFailC
                   .failed());
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
   EXPECT_TRUE(apply_atomic_wrong_address(foreign, selected.value(), 4, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_TRUE(apply_atomic_wrong_address(foreign, selected.value(), std::nullopt, error).failed());
   EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
   const FailureOr<AtomicInventory> foreign_inventory =
       discover_atomic_wrong_address(foreign, "test_kernel", error);
@@ -466,6 +469,9 @@ TEST_P(FaultNativeCdnaAtomicInventory,
     if (form != test::NativeCdnaExchangeForm::ExchangeB32 &&
         form != test::NativeCdnaExchangeForm::Exchange2B32) {
       EXPECT_FALSE(site.address_supported);
+      EXPECT_TRUE(apply_atomic_wrong_address(source, exact.value(), std::nullopt, error).failed());
+      EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+      EXPECT_EQ(error.offset, site.offset);
       EXPECT_TRUE(apply_atomic_wrong_address(source, exact.value(), 8, error).failed());
       EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
     }

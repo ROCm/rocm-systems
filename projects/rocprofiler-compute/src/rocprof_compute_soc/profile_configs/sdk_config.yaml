@@ -348,11 +348,6 @@ rocprofiler-sdk:
       block: GL1C
       event: 22
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL1C
-      event: 30
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -425,11 +420,6 @@ rocprofiler-sdk:
       block: GL2C
       event: 84
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 41
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -445,11 +435,6 @@ rocprofiler-sdk:
       block: GL2C
       event: 85
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 42
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -464,11 +449,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 75
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 9
     - architectures:
       - gfx1100
       - gfx1101
@@ -515,11 +495,6 @@ rocprofiler-sdk:
       block: GL2C
       event: 130
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 165
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -534,11 +509,6 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 131
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 166
     - architectures:
       - gfx1100
       - gfx1101
@@ -600,11 +570,6 @@ rocprofiler-sdk:
       block: GL2C
       event: 73
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 5
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -616,8 +581,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -637,11 +600,6 @@ rocprofiler-sdk:
       block: GL2C
       event: 74
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 6
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -657,8 +615,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -737,8 +693,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -1118,8 +1072,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -1167,11 +1119,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 161
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 44
     - architectures:
       - gfx1100
       - gfx1101
@@ -1231,11 +1178,6 @@ rocprofiler-sdk:
       block: SQ
       event: 162
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 45
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -1266,11 +1208,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 67
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 46
     - architectures:
       - gfx1100
       - gfx1101
@@ -1303,11 +1240,6 @@ rocprofiler-sdk:
       block: SQ
       event: 68
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 47
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -1323,11 +1255,6 @@ rocprofiler-sdk:
       block: SQ
       event: 164
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 54
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -1342,11 +1269,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 165
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 55
     - architectures:
       - gfx1100
       - gfx1101
@@ -1369,11 +1291,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 128
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 50
     - architectures:
       - gfx1100
       - gfx1101
@@ -1688,8 +1605,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -1702,8 +1617,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -1765,11 +1678,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 99
-    - architectures:
       - gfx1250
       block: SQ
       event: 330
@@ -1788,11 +1696,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 64
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 39
     - architectures:
       - gfx1100
       - gfx1101
@@ -1878,11 +1781,6 @@ rocprofiler-sdk:
       block: SQ
       event: 175
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 183
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -1897,11 +1795,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 176
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 184
     - architectures:
       - gfx1100
       - gfx1101
@@ -1918,11 +1811,6 @@ rocprofiler-sdk:
       block: SQ
       event: 72
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 57
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -1934,11 +1822,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 165
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -1949,11 +1832,6 @@ rocprofiler-sdk:
     description: ''
     properties: []
     definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 166
     - architectures:
       - gfx1100
       - gfx1101
@@ -2029,11 +1907,6 @@ rocprofiler-sdk:
       block: SQ
       event: 163
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 53
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2048,11 +1921,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 139
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 176
     - architectures:
       - gfx1100
       - gfx1101
@@ -2069,11 +1937,6 @@ rocprofiler-sdk:
       block: SQ
       event: 135
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 164
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2085,8 +1948,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2326,11 +2187,6 @@ rocprofiler-sdk:
       block: SQ
       event: 663
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 326
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2547,11 +2403,6 @@ rocprofiler-sdk:
       block: SQ
       event: 662
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 325
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2593,11 +2444,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 642
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 302
     - architectures:
       - gfx1100
       - gfx1101
@@ -2707,11 +2553,6 @@ rocprofiler-sdk:
       block: SQ
       event: 641
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 301
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2723,11 +2564,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 288
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2738,11 +2574,6 @@ rocprofiler-sdk:
     description: Number of cycles LDS is used for indexed (non-direct,non-interpolation) operations. {per-simd, emulated, C1}
     properties: []
     definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 293
     - architectures:
       - gfx1100
       - gfx1101
@@ -2891,8 +2722,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2904,8 +2733,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2926,11 +2753,6 @@ rocprofiler-sdk:
       block: TCP
       event: 64
     - architectures:
-      - gfx1200
-      - gfx1201
-      block: TCP
-      event: 38
-    - architectures:
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2942,8 +2764,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2955,8 +2775,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -2968,8 +2786,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -2981,8 +2797,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -2993,8 +2807,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3006,8 +2818,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3019,8 +2829,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3032,8 +2840,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3045,8 +2851,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3058,8 +2862,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3071,8 +2873,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3084,8 +2884,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3218,8 +3016,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3242,8 +3038,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3277,8 +3071,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3290,8 +3082,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3336,8 +3126,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3349,8 +3137,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3362,8 +3148,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3376,10 +3160,6 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
-      - gfx1100
-      - gfx1101
-      - gfx1102
-      - gfx1103
       expression: reduce(SPI_CSN_WAVE,sum)
   - name: SQ_INST_CYCLES_LDS_sum
     description: ''
@@ -3397,8 +3177,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3410,8 +3188,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3423,8 +3199,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3436,8 +3210,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3449,8 +3221,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -3461,8 +3231,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -3473,8 +3241,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3486,8 +3252,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3499,8 +3263,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3512,8 +3274,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3536,8 +3296,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3571,8 +3329,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3595,8 +3351,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3630,8 +3384,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3643,8 +3395,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -3655,8 +3405,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -3689,8 +3437,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -3701,8 +3447,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -3713,8 +3457,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -3725,8 +3467,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3738,8 +3478,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -3755,8 +3493,6 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
-      - gfx1200
-      - gfx1201
       - gfx1250
       - gfx1100
       - gfx1101
@@ -10226,8 +9962,6 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
-      - gfx1200
-      - gfx1201
       - gfx1100
       - gfx1101
       - gfx1102
@@ -14604,11 +14338,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 359
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 256
   - name: SQ_INST_ISSUE_TDM_STALL
     description: Cycles where one or more wave wants to issue a tendor DMA instruction, but fails to win arbitration. {nondeterministic}
     properties: []
@@ -15257,11 +14986,6 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 682
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 370
   - name: UTCL1_HITS
     description: ''
     properties: []
@@ -20730,8 +20454,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INST_CYCLES_VALU,sum)
   - name: SQ_INST_CYCLES_VALU_TRANS32_sum
@@ -20767,8 +20489,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQ_INST_CYCLES_VALU_WMMA,sum)
   - name: SQ_INST_ISSUE_TDM_STALL_sum
@@ -21287,8 +21007,6 @@ rocprofiler-sdk:
     properties: []
     definitions:
     - architectures:
-      - gfx1200
-      - gfx1201
       - gfx1250
       expression: reduce(SQC_SMEM_LOAD_DWORDS,sum)
   - name: UTCL1_HITS_sum
@@ -22656,108 +22374,6 @@ rocprofiler-sdk:
     - architectures:
       - gfx1250
       expression: reduce(UTCL1_UTCL2_REQS_OUTSTANDING,sum)
-  - name: GL2C_EA_RDREQ_DRAM_32B
-    description: 32-byte-granule GL2C/EA read requests destined for DRAM. HW PERF_SEL 0xa7.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 167
-  - name: GL2C_EA_WRREQ_DRAM_32B
-    description: 32-byte-granule GL2C/EA write requests destined for DRAM. HW PERF_SEL 0xa8.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: GL2C
-      event: 168
-  - name: SQ_WMMA_VALU_INSTS
-    description: Number of WMMA VALU instructions issued per vec32.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 233
-  - name: SQ_WMMA_VALU_INSTS_sum
-    description: Per-SE sum of SQ_WMMA_VALU_INSTS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQ_WMMA_VALU_INSTS,sum)
-  - name: GL2C_EA_RDREQ_DRAM_32B_sum
-    description: Sum of GL2C/EA DRAM-destined read requests in 32-byte units across counter instances. Infinity Cache may serve this traffic before VRAM.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(GL2C_EA_RDREQ_DRAM_32B,sum)
-  - name: GL2C_EA_WRREQ_DRAM_32B_sum
-    description: Sum of GL2C/EA DRAM-destined write requests in 32-byte units across counter instances. Infinity Cache may absorb this traffic before VRAM.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(GL2C_EA_WRREQ_DRAM_32B,sum)
-  - name: SQC_LDS_STORE_DWORDS
-    description: Number of dwords LDS accessed for only store instructions.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 366
-  - name: SQC_LDS_STORE_DWORDS_sum
-    description: Per-instance sum of SQC_LDS_STORE_DWORDS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_STORE_DWORDS,sum)
-  - name: SQC_LDS_LOAD_DWORDS
-    description: Number of dwords LDS accessed for only load instructions.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 367
-  - name: SQC_LDS_LOAD_DWORDS_sum
-    description: Per-instance sum of SQC_LDS_LOAD_DWORDS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_LOAD_DWORDS,sum)
-  - name: SQC_LDS_ATOMIC_DWORDS
-    description: Number of dwords LDS accessed for only atomics instructions (with and without return).
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      block: SQ
-      event: 368
-  - name: SQC_LDS_ATOMIC_DWORDS_sum
-    description: Per-instance sum of SQC_LDS_ATOMIC_DWORDS.
-    properties: []
-    definitions:
-    - architectures:
-      - gfx1200
-      - gfx1201
-      expression: reduce(SQC_LDS_ATOMIC_DWORDS,sum)
   - name: CPC_STAT_BUSY
     description: CPC Busy.
     properties: []

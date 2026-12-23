@@ -921,16 +921,51 @@ results with ``--list-operators`` and ``--operator`` (see
 :doc:`../analyze/cli`). To select a user ROCTx region and the GPU work inside
 it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
 
-.. note::
+Workloads that behave differently on each profiling run
+-------------------------------------------------------
 
-   * JAX and ``torch.compile`` compile a function on its first call. While
-     compiling, they try several candidate kernels to pick the fastest.
-   * The candidate kernels differ between profiling passes, so analyze can
-     stop with a "Pass marker mismatch" error.
-   * To avoid this, run the workload once without the profiler to fill its
-     compilation cache, then profile it. For JAX, first turn on the
-     `persistent compilation cache
-     <https://docs.jax.dev/en/latest/persistent_compilation_cache.html>`_.
+By default, ROCm Compute Profiler runs the workload once for each group of
+counters. ML API trace needs every run to launch the same operators and
+kernels.
+
+Non-deterministic workloads
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Problem:** The workload does different work on each run, for example with
+random input sizes. Analyze stops with this error:
+
+.. code-block:: text
+
+   ERROR [analysis] Every profiling run must launch the same operators and kernels, but these runs differ.
+       Profile again with --iteration-multiplexing, which collects all counters in one run.
+       See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#ml-api-trace
+
+**Solution:** Profile again with ``--iteration-multiplexing``. It runs the
+workload once, so there are no runs to compare. See
+:ref:`iteration-multiplexing`.
+
+Kernel compilation and autotuning
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Problem:** JAX and ``torch.compile`` compile kernels on the first call. They
+can also try several candidate kernels to pick the fastest. They keep the
+result in a compilation cache. When that cache starts empty, only the first
+run does this work, so it launches extra operators and kernels. Analyze stops
+with this error:
+
+.. code-block:: text
+
+   ERROR [analysis] Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
+       A cold compilation cache can cause this, for example on the first torch.compile or JAX call.
+       Run the workload once, then profile it again.
+       Or profile again with --iteration-multiplexing, which collects all counters in one run.
+       See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#ml-api-trace
+
+**Solution:** Run the workload once without the profiler to fill the cache,
+then profile it again. JAX keeps its cache between runs only with the
+`persistent compilation cache
+<https://docs.jax.dev/en/latest/persistent_compilation_cache.html>`_, so turn
+it on first. You can also profile again with ``--iteration-multiplexing``.
 
 .. _torch-operator-mapping:
 
@@ -1229,7 +1264,7 @@ To enable JAX mapping, use ``--experimental`` with the
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile --experimental --trace-ml-api jax --name jax_workload -- python jax_workload.py
+   $ rocprof-compute profile --experimental --trace-ml-api jax --iteration-multiplexing --speed-of-light --name jax_workload -- python jax_workload.py
 
 To analyze the captured JAX operators, use ``--list-operators jax`` and
 ``--operator 'jax:PATTERN'`` in analyze mode (see :doc:`../analyze/cli`).
@@ -1237,17 +1272,17 @@ To analyze the captured JAX operators, use ``--list-operators jax`` and
 
 .. code-block:: text
 
-   jax.jit.train_step jax_workload.py:40 (calls: 1, dispatches: 3, total: 0.01 ms, dispatch_mean: 4.99 us,
-   dispatch_min: 2.36 us, dispatch_max: 9.84 us)
-   ├─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 93) (dispatches: 1, total: 9.84 us)
-   ├─ input_reduce_fusion (id 137) (dispatches: 1, total: 2.76 us)
-   └─ input_reduce_fusion_1 (id 138) (dispatches: 1, total: 2.36 us)
+   jax.jit.train_step jax_workload.py:45 (calls: 10, dispatches: 30, total: 0.23 ms, dispatch_mean: 7.80 us,
+   dispatch_min: 2.28 us, dispatch_max: 0.01 ms)
+   ├─ gemm_fusion_dot (id 4) (dispatches: 10, total: 0.11 ms)
+   ├─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 7) (dispatches: 10, total: 0.10 ms)
+   └─ loop_multiply_fusion (id 235) (dispatches: 10, total: 0.03 ms)
 
-   jax.pmap.pmap_matmul jax_workload.py:44 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
-   └─ gemm_fusion_dot_general_1 (id 3) (dispatches: 1, total: 0.01 ms)
+   jax.dot_general jax_workload.py:43 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
+   └─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 7) (dispatches: 1, total: 0.01 ms)
 
-   jax.dot_general jax_workload.py:39 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
-   └─ gemm_fusion_dot_general_1 (id 3) (dispatches: 1, total: 0.01 ms)
+   jax.pmap.pmap_matmul jax_workload.py:49 (calls: 1, dispatches: 1, total: 9.40 us, ...)
+   └─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 7) (dispatches: 1, total: 9.40 us)
 
 * Each top-level operator is one ``jax.jit``, ``jax.pmap``, or
   ``jax.shard_map`` call, or one eager operation such as ``jax.dot_general``.

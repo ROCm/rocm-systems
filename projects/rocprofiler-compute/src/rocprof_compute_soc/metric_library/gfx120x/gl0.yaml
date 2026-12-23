@@ -1,6 +1,6 @@
 gl0.ai:
   name: GL0 Arithmetic Intensity
-  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum) + 8192 * SQ_WMMA_VALU_INSTS_sum) / (128 * SUM(TCP_REQ_sum))
+  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_INSTS_VEC32_VALU_WMMA_sum) + 8192 * SQ_INSTS_VEC32_VALU_WMMA_sum) / (128 * SUM(TCP_REQ_sum))
   unit: FLOPs/Byte
   description: >-
     Floating-point operations per byte requested between the WGP and GL0.

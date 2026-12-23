@@ -291,10 +291,10 @@ public:
   friend bool operator==(const VmPermissions &, const VmPermissions &) = default;
 };
 
-/// @brief Exact memory-type field of a terminal GFX12 PTE.
+/// @brief Decoded memory type of a terminal GPU PTE.
 /// @details The cache model currently treats NC and RW alike, but a peer
-/// admission must still distinguish their raw encodings across a rewalk.
-enum class Gfx12PteMtype : uint8_t { NC = 0, CC = 1, RW = 2, UC = 3 };
+/// admission must still distinguish the two across a rewalk.
+enum class GfxPteMtype : uint8_t { NC = 0, CC = 1, RW = 2, UC = 3 };
 
 /// @brief One bounded virtual-to-physical translation.
 class VmTranslation {
@@ -303,7 +303,7 @@ public:
   uint64_t address = 0;
   uint64_t contiguous_bytes = 0;
   Mtype mtype = Mtype::RW;
-  std::optional<Gfx12PteMtype> gfx12_pte_mtype = std::nullopt;
+  std::optional<GfxPteMtype> gfx_pte_mtype = std::nullopt;
   VmPermissions permissions;
 };
 
@@ -467,6 +467,7 @@ struct AtomicCompareExchangeResult {
 /// @brief Result of one indivisible 2-, 4-, or 8-byte backing load.
 struct AtomicLoadResult {
   VmAccessOutcome outcome = VmAccessOutcome::Faulted;
+  bool peer = false; ///< The word belongs to a peer BAR rather than ordinary signal storage.
   uint64_t value = 0;
 };
 
@@ -993,6 +994,11 @@ public:
                                       std::size_t &completed_bytes, VmTransferToken &token,
                                       bool allow_deferred, const VmTransferMaintenance &maintenance,
                                       const VmTransferIngress &ingress = {}) const;
+  /// @brief Try a complete local execute read under a previously acquired grant.
+  /// Refusal has no effects. The caller must still probe before reading a
+  /// wider span than the instruction itself through the ordinary path.
+  [[nodiscard]] bool try_fetch_granted(VmLocalGrantView grant, uint64_t address,
+                                       std::span<std::byte> bytes) const;
   /// @brief Try one translated span with all-or-nothing refusal.
   /// @details Refusal leaves both bytes and backing untouched. It does not
   /// report a guest fault; the caller must issue its original smaller accesses.
@@ -1024,6 +1030,9 @@ public:
   [[nodiscard]] std::optional<Mtype> cached_private_ram_mtype(uint64_t address,
                                                               const VmMtypeCache &cache) const;
   [[nodiscard]] bool try_write_contiguous(uint64_t address, std::span<const std::byte> bytes) const;
+  /// Validate the atomic operand and translation before ingress, reporting
+  /// the same terminal faults as an atomic load without reading memory.
+  [[nodiscard]] VmAccessOutcome probe_atomic_load(uint64_t address, std::size_t width) const;
   [[nodiscard]] AtomicLoadResult atomic_load(uint64_t address, uint32_t width) const;
   [[nodiscard]] VmAccessOutcome atomic_store(uint64_t address, uint32_t width,
                                              uint64_t value) const;
@@ -1059,6 +1068,7 @@ private:
 
   friend class GpuVmTransferBatch;
   void report_terminal_fault(uint64_t address, VmAccessKind access, VmAccessOutcome outcome) const;
+  [[nodiscard]] bool check_atomic_load_operand(uint64_t address, std::size_t width) const;
   [[nodiscard]] VmAccessOutcome probe_impl(uint64_t address, std::size_t size, VmAccessKind access,
                                            bool report_fault) const;
   template <typename Span>
