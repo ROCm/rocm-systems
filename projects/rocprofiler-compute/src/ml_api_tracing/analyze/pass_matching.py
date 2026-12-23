@@ -221,7 +221,7 @@ def _collapse_multiple_marker_passes(
     """Validate corresponding calls across passes and retain first-pass rows."""
     pass_counts = [len(frame) for frame in pass_frames]
     if len(set(pass_counts)) != 1:
-        raise PassMarkerMismatchError(_only_first_pass_has_extra(pass_counts))
+        raise PassMarkerMismatchError(pass_counts=pass_counts)
     expected_passes = set(range(len(pass_frames)))
     records: List[Dict[str, Any]] = []
     grouped = concatenated.groupby(
@@ -230,7 +230,11 @@ def _collapse_multiple_marker_passes(
     for _, group in grouped:
         present_passes = set(group["_pass_id"].tolist())
         if present_passes != expected_passes:
-            raise PassMarkerMismatchError(first_pass_launched_extra=False)
+            raise PassMarkerMismatchError(
+                missing_passes=sorted(
+                    int(pass_id) for pass_id in expected_passes - present_passes
+                ),
+            )
         present_ids = sorted(present_passes)
         if len(present_ids) > 1:
             _check_kernel_names_match_across_passes(group, present_ids)
@@ -260,21 +264,7 @@ def _check_kernel_names_match_across_passes(
         for pass_id in present_ids
     ]
     if len(set(kernel_name_sets)) != 1:
-        raise PassMarkerMismatchError(_only_first_pass_has_extra(kernel_name_sets))
-
-
-def _only_first_pass_has_extra(per_pass_values: List[Any]) -> bool:
-    """Tell whether the first pass has more than the later passes, which all agree.
-
-    More is a larger marker count or a proper superset of kernel names. Telling
-    the odd pass apart needs at least two later passes.
-    """
-    first_pass_value, *later_pass_values = per_pass_values
-    return (
-        len(later_pass_values) >= 2
-        and len(set(later_pass_values)) == 1
-        and later_pass_values[0] < first_pass_value
-    )
+        raise PassMarkerMismatchError(kernel_name_sets=kernel_name_sets)
 
 
 def _kernel_names_as_set(names: object) -> FrozenSet[str]:
