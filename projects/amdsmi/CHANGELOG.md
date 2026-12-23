@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amd-smi version` showing `N/A` before the AI NIC driver versions**.  
+  - The NIC driver version read `N/A, ionic.<version>`. It now lists only the NICs' driver versions, and a NIC whose read fails shows its error without hiding the others.
+
 - **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
   - Documentation only; returned values and CLI output are unchanged.
 
