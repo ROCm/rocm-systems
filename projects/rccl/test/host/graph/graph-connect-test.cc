@@ -1479,6 +1479,8 @@ TEST_F(GraphConnectPostsetMicrotest, Postset_RaisedChannelLimitKeepsEveryTreeCon
     EXPECT_EQ(80, CheckTreeReach(gcn, false, 40, unreached)) << gcn;
     EXPECT_TRUE(unreached.empty()) << gcn;
   }
+  EXPECT_EQ(100, CheckTreeReach("gfx950", false, 50, unreached));
+  EXPECT_TRUE(unreached.empty());
   EXPECT_EQ(52, CheckTreeReach("gfx950", false, 52, unreached));
   EXPECT_TRUE(unreached.empty());
 }
