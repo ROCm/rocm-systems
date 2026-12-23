@@ -334,6 +334,20 @@ races. Some examples:
    the same address without an intervening `s_barrier`. The read may see stale
    data because the write may not have completed from the reader's perspective.
 
+On CDNA5, the detector excludes the following naturally aligned atomic
+accesses from LDS data conflicts (CDNA5 ISA 11.2.1):
+
+- `ds_or_b32`, `ds_xor_b32` and `ds_add_u32` with zero
+- `ds_and_b32` with `0xffffffff` (all bits set)
+
+These operations leave every possible LDS word unchanged and return no value.
+The detector checks each lane's operand at issue, not the current contents of
+LDS. For example, AND with 1 leaves 1 unchanged but would change 3 to 1, so
+it still participates in race checks. Returning atomics also participate
+because they expose the old value. The LDS trace includes the addresses of
+all accessed lanes. The instruction still counts on `DScnt` and does not
+synchronize waves.
+
 ## LDS write-after-write reporting
 
 LDS write-after-write checking is off by default because the current check
@@ -366,9 +380,9 @@ each such access under the subtarget feature
 ([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
 LLVM emits the flush as a `ds_or_b32` of zero from lanes 0 to 5 to one dword,
 followed by `s_wait_dscnt 0`. The plugin recognizes the OR and tracks its
-completion separately. It does not add up active lanes across instructions,
-even when all the ORs target the same dword. An OR from other lanes, an OR of
-a nonzero value or a FLAT atomic counts as a write, not a flush.
+completion separately. The six lanes must execute the same OR instruction.
+A value-preserving atomic outside this pattern leaves any previous write to
+its word tracked by the flush check.
 
 With `lds_flush` enabled, the plugin reports a tensor or asynchronous store
 from LDS to global memory if it reads bytes written by a DS or FLAT instruction
@@ -411,12 +425,10 @@ header gives the copy's `pc` and `offset` from the kernel entry, the write's
 bytes shared by the copy and the write. The plugin reports each pair of copy and
 write instructions once per dispatch. Its summary counts the blocks.
 
-The race checks treat a flush's `ds_or_b32` as an atomic update of LDS, whether
-or not `lds_flush` is enabled. A copy that accesses the flush's dword and is not
-ordered after the flush is reported as a `RACE` with the flush. The race checks
-report an LDS race only if neither of its PCs has been reported in the dispatch.
-After a copy's race with a flush, a later race of the copy with an unordered
-store to other bytes is therefore not reported.
+The OR of zero leaves its dword unchanged, so the data race checks ignore
+the OR with `lds_flush` on or off. With the check enabled, an earlier DS or
+FLAT write still needs a completed, ordered flush before a copy can access
+the bytes it wrote.
 
 ## What this plugin detects
 
