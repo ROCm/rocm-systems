@@ -142,7 +142,10 @@ class UnaccountedKernelError(MlApiTraceError):
         self.unmatched_count = unmatched_count
         self.kernel_names = kernel_names
         super().__init__(
-            _format_unmatched_kernel_message(unmatched_count, kernel_names)
+            _exception_detail(
+                unmatched_count=unmatched_count,
+                kernel_names=kernel_names,
+            )
         )
 
 
@@ -191,10 +194,12 @@ class LauncherThreadNotFoundError(MlApiTraceError):
         self.start_timestamp = start_timestamp
         self.launcher_thread_id = launcher_thread_id
         super().__init__(
-            "Launcher thread not found for "
-            f"Operator_Name={operator_name} Thread_Id={thread_id} "
-            f"Start_Timestamp={start_timestamp} "
-            f"launcher_thread_id={launcher_thread_id}"
+            _exception_detail(
+                operator_name=operator_name,
+                thread_id=thread_id,
+                start_timestamp=start_timestamp,
+                launcher_thread_id=launcher_thread_id,
+            )
         )
 
 
@@ -215,11 +220,13 @@ class UncorrelatedLauncherIntervalError(MlApiTraceError):
         self.end_timestamp = end_timestamp
         self.launcher_thread_id = launcher_thread_id
         super().__init__(
-            "Uncorrelated launcher interval for "
-            f"Operator_Name={operator_name} Thread_Id={thread_id} "
-            f"Start_Timestamp={start_timestamp} "
-            f"End_Timestamp={end_timestamp} "
-            f"launcher_thread_id={launcher_thread_id}"
+            _exception_detail(
+                operator_name=operator_name,
+                thread_id=thread_id,
+                start_timestamp=start_timestamp,
+                end_timestamp=end_timestamp,
+                launcher_thread_id=launcher_thread_id,
+            )
         )
 
 
@@ -269,9 +276,11 @@ class MissingSourceLocationError(MlApiTraceError):
         self.thread_id = thread_id
         self.start_timestamp = start_timestamp
         super().__init__(
-            "Missing source location for "
-            f"Operator_Name={operator_name} Thread_Id={thread_id} "
-            f"Start_Timestamp={start_timestamp}"
+            _exception_detail(
+                operator_name=operator_name,
+                thread_id=thread_id,
+                start_timestamp=start_timestamp,
+            )
         )
 
 
@@ -353,4 +362,29 @@ def analysis_message(error: MlApiTraceError) -> str:
             f"Marker was not nested for Operator_Name={error.operator_name} "
             f"Thread_Id={error.thread_id} Start_Timestamp={error.start_timestamp}"
         )
-    return str(error)
+    if isinstance(error, UnaccountedKernelError):
+        return _format_unmatched_kernel_message(
+            error.unmatched_count, error.kernel_names
+        )
+    if isinstance(error, LauncherThreadNotFoundError):
+        return (
+            "Launcher thread not found for "
+            f"Operator_Name={error.operator_name} Thread_Id={error.thread_id} "
+            f"Start_Timestamp={error.start_timestamp} "
+            f"launcher_thread_id={error.launcher_thread_id}"
+        )
+    if isinstance(error, UncorrelatedLauncherIntervalError):
+        return (
+            "Uncorrelated launcher interval for "
+            f"Operator_Name={error.operator_name} Thread_Id={error.thread_id} "
+            f"Start_Timestamp={error.start_timestamp} "
+            f"End_Timestamp={error.end_timestamp} "
+            f"launcher_thread_id={error.launcher_thread_id}"
+        )
+    if isinstance(error, MissingSourceLocationError):
+        return (
+            "Missing source location for "
+            f"Operator_Name={error.operator_name} Thread_Id={error.thread_id} "
+            f"Start_Timestamp={error.start_timestamp}"
+        )
+    raise TypeError(f"no analysis message for {type(error).__name__}")
