@@ -354,9 +354,7 @@ NCCL_DEVICE_INLINE int nccl_lane_id() {
 // upper half zero. Same width as ncclCoopMask_t.
 typedef unsigned long long nccl_lanemask_t;
 
-// Lane mask less than - mask of the lanes below the current one, like PTX
-// %lanemask_lt. Unlike HIP's __lanemask_lt() it is not ANDed with the active
-// lanes, so ncclCoopLanes::thread_rank() matches CUDA for any lane mask.
+// Lanes below this one, like PTX %lanemask_lt; unlike HIP's __lanemask_lt() it is not ANDed with active lanes.
 NCCL_DEVICE_INLINE nccl_lanemask_t nccl_lanemask_lt() {
   return (1ull << __lane_id()) - 1;
 }
