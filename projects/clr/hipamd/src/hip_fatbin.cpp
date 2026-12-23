@@ -813,6 +813,25 @@ hipError_t FatBinaryInfo::ExtractKpackBinary(const std::vector<hip::Device*>& de
     devices_by_isa[device->devices()[0]->isa().isaName()].push_back(device);
   }
 
+  std::vector<int> registered_device_ids;
+  registered_device_ids.reserve(devices.size());
+  std::vector<void*> loaded_code_objects;
+  loaded_code_objects.reserve(devices_by_isa.size());
+
+  // Device and kpack code object cleanup method for error cases
+  auto rollback_kpack_state = [&]() {
+    for (int device_id : registered_device_ids) {
+      if (dev_programs_[device_id] != nullptr) {
+        dev_programs_[device_id]->release();
+        dev_programs_[device_id] = nullptr;
+      }
+    }
+    for (void* code_object : loaded_code_objects) {
+      code_obj_allocations_.erase(code_object);
+      kpack_free_code_object(code_object);
+    }
+  };
+
   for (const auto& [device_name, matching_devices] : devices_by_isa) {
     std::vector<std::string> arch_list;
     // Architecture names
@@ -861,27 +880,31 @@ hipError_t FatBinaryInfo::ExtractKpackBinary(const std::vector<hip::Device*>& de
           "Failed to load device type specific kpack object for ISA %s, err: %d, "
           "host binary: %s",
           device_name.c_str(), err, params.binary_path.c_str());
+      rollback_kpack_state();
       return hipErrorInvalidImage;
     }
 
+    loaded_code_objects.push_back(code_object);
     code_obj_allocations_.insert(code_object);
 
     // Add device type specific kpack code object buffer for each similar type of device.
     // The kpack buffer is shared by devices with the same ISA and is not
     // backed by a file on disk, so no fd is passed.
     for (auto device : matching_devices) {
+      registered_device_ids.push_back(device->deviceId());
       hipError_t hip_err =
           AddDevProgram(device, code_object, code_object_size, amd::Os::FDescInit());
       if (hip_err != hipSuccess) {
         LogPrintfError(
             "Could not add device type specific kpack object for %s, device id: %d, err: %d",
             device_name.c_str(), device->deviceId(), hip_err);
+        rollback_kpack_state();
         return hip_err;
       }
     }
   }
 
-  if (code_obj_allocations_.empty()) {
+  if (loaded_code_objects.empty()) {
     // Return an error if no device-specific kpack code object was found for any device.
     LogPrintfError(
         "Could not find device type specific kpack code objects for any available device from "
@@ -899,6 +922,7 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
   int devID = device->deviceId();
   amd::Context* ctx = device->asContext();
   amd::Program* program = new amd::Program(*ctx);
+  dev_programs_[devID] = program;
   if (program == nullptr) {
     return hipErrorOutOfMemory;
   }
@@ -924,10 +948,8 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
       program->addDeviceProgram(*ctx->devices()[0], binary_image, binary_size, false, nullptr,
                                 nullptr, out_fdesc, out_foffset, uri_)) {
     if (out_fdesc != amd::Os::FDescInit()) amd::Os::CloseFileHandle(out_fdesc);
-    program->release();
     return hipErrorInvalidKernelFile;
   }
-  dev_programs_[devID] = program;
   return hipSuccess;
 }
 

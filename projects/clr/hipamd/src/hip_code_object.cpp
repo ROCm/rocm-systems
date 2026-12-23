@@ -340,7 +340,6 @@ hipError_t StatCO::DigestFatBinary(const void* data, FatBinaryInfo*& programs) {
 
   // Check if this is a kpack'd binary (HIPK magic)
   const auto* wrapper = reinterpret_cast<const __CudaFatBinaryWrapper*>(data);
-  std::unique_ptr<FatBinaryInfo> fat_binary;
   if (wrapper->magic == symbols::kHipkMagic && wrapper->version == 1) {
     // Discover binary path from the wrapper address using existing CLR utility
     std::string binary_path;
@@ -356,43 +355,53 @@ hipError_t StatCO::DigestFatBinary(const void* data, FatBinaryInfo*& programs) {
 
     // wrapper->binary points to msgpack metadata
     // ExtractKpackBinary will error if ROCM_KPACK_ENABLED=OFF
-    fat_binary = std::make_unique<FatBinaryInfo>(
+    FatBinaryInfo* fatBinaryInfo = new FatBinaryInfo(
         FatBinaryInfo::KpackParams{wrapper->binary, std::move(binary_path), bundle_index});
-    IHIP_RETURN_ONFAIL(fat_binary->ExtractKpackBinary(g_devices));
-  } else {
-    fat_binary = std::make_unique<FatBinaryInfo>(nullptr, data);
-    IHIP_RETURN_ONFAIL(fat_binary->ExtractFatBinaryUsingCOMGR(g_devices));
+    hipError_t err = fatBinaryInfo->ExtractKpackBinary(g_devices);
+    programs = fatBinaryInfo;
+    return err;
   }
 
-  programs = fat_binary.release();
-  return hipSuccess;
+  // Create a new fat binary object and extract the fat binary for all devices.
+  FatBinaryInfo* fatBinaryInfo = new FatBinaryInfo(nullptr, data);
+  hipError_t err = fatBinaryInfo->ExtractFatBinaryUsingCOMGR(g_devices);
+  programs = fatBinaryInfo;
+  return err;
 }
 
-FatBinaryInfo** StatCO::AddFatBinary(const void* data) {
+FatBinaryInfo** StatCO::AddFatBinary(const void* data, bool& success) {
   std::scoped_lock lock(sclock_);
-  auto [it, inserted] = modules_.try_emplace(data, nullptr);
-  auto& slot = it->second;
-  if (owner_.IsInitialized() && DigestFatBinary(data, slot) != hipSuccess) {
-    if (inserted) {
-      modules_.erase(it);
-    }
-    return nullptr;
+  module_to_hostModule_.insert(std::make_pair(&modules_[data], data));
+
+  if (!owner_.IsInitialized()) {
+    success = true;
+    return &modules_[data];
   }
-  module_to_hostModule_.try_emplace(&slot, data);
-  return &slot;
+
+  hipError_t err = DigestFatBinary(data, modules_[data]);
+
+  success = (err == hipSuccess);
+  return &modules_[data];
 }
 
-hipError_t StatCO::GetFatBinary(FatBinaryInfo** module, FatBinaryInfo*& fat_binary) {
-  if (module == nullptr) {
-    return hipErrorInvalidDeviceFunction;
+FatBinaryInfo** StatCO::AddKpackBinary(const void* hipk_metadata, const void* wrapper_addr,
+                                       bool& success) {
+  std::scoped_lock lock(sclock_);
+
+  // Use wrapper_addr as the key (same as data pointer for normal path)
+  // This allows DigestFatBinary to access the wrapper and detect HIPK magic
+  module_to_hostModule_.insert(std::make_pair(&modules_[wrapper_addr], wrapper_addr));
+
+  if (!owner_.IsInitialized()) {
+    // Deferred loading: modules_[wrapper_addr] is nullptr, DigestFatBinary will handle it later
+    success = true;
+    return &modules_[wrapper_addr];
   }
 
-  std::scoped_lock lock(sclock_);
-  if (*module == nullptr) {
-    IHIP_RETURN_ONFAIL(DigestFatBinary(module_to_hostModule_[module], *module));
-  }
-  fat_binary = *module;
-  return hipSuccess;
+  // Immediate loading: call DigestFatBinary which handles kpack detection
+  hipError_t err = DigestFatBinary(wrapper_addr, modules_[wrapper_addr]);
+  success = (err == hipSuccess);
+  return &modules_[wrapper_addr];
 }
 
 hipError_t StatCO::RemoveFatBinary(FatBinaryInfo** module) {
@@ -545,6 +554,21 @@ hipError_t StatCO::GetFunc(hipFunction_t* hfunc, const void* hostFunction, int d
     return hipErrorInvalidSymbol;
   }
 
+  // Lazy load
+  FatBinaryInfo** module = it->second->ModuleInfo();
+  if (module == nullptr) {
+    return hipErrorInvalidDeviceFunction;
+  }
+
+  // Only take sclock_ when the module has not been loaded yet. Once loaded the
+  // fast path avoids the lock entirely.
+  if (*(module) == nullptr) {
+    std::scoped_lock lock(sclock_);
+    if (*(module) == nullptr) {
+     IHIP_RETURN_ONFAIL(DigestFatBinary(module_to_hostModule_[module], *module));
+    }
+  }
+
   return it->second->GetStatFunc(hfunc, deviceId);
 }
 
@@ -555,6 +579,12 @@ hipError_t StatCO::GetFuncAttr(hipFuncAttributes* func_attr, const void* hostFun
   const auto it = functions_.find(hostFunction);
   if (it == functions_.end()) {
     return hipErrorInvalidSymbol;
+  }
+
+  // Lazy load
+  FatBinaryInfo** module = it->second->ModuleInfo();
+  if (*(module) == nullptr) {
+    IHIP_RETURN_ONFAIL(DigestFatBinary(module_to_hostModule_[module], *module));
   }
 
   return it->second->GetStatFuncAttr(func_attr, deviceId);

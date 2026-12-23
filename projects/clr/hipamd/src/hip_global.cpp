@@ -50,22 +50,13 @@ namespace hip {
 // ================================================================================================
 Function::Function(const std::string& name, FatBinaryInfo** modules)
     : name_(name), modules_(modules) {
-  ResizeDFunc(g_devices.size());
-}
-
-// ================================================================================================
-void Function::ResizeDFunc(size_t size) {
-  // Device enumeration finishes before any kernel is published. Atomic slots cannot be moved.
-  dFunc_ = std::vector<std::atomic<amd::Kernel*>>(size);
-  for (auto& slot : dFunc_) {
-    slot.store(nullptr, std::memory_order_relaxed);
-  }
+  dFunc_.resize(g_devices.size());
 }
 
 // ================================================================================================
 Function::~Function() {
-  for (const auto& slot : dFunc_) {
-    if (auto* kernel = slot.load(std::memory_order_relaxed)) {
+  for (auto& kernel : dFunc_) {
+    if (kernel != nullptr) {
       PlatformState::Instance().UnregisterFuncHandle(asHipFunction(kernel));
       kernel->release();
     }
@@ -73,25 +64,25 @@ Function::~Function() {
 }
 
 // ================================================================================================
-amd::Kernel* Function::GetOrCreateKernelLocked(hipModule_t hmod, int deviceId) {
-  auto& slot = dFunc_[deviceId];
-  if (auto* kernel = slot.load(std::memory_order_relaxed)) {
-    return kernel;
-  }
-
+amd::Kernel* Function::BuildKernel(hipModule_t hmod) const {
   amd::Program* program = as_amd(reinterpret_cast<cl_program>(hmod));
   const amd::Symbol* symbol = program->findSymbol(name_.c_str());
   guarantee(symbol != nullptr, "Cannot find Symbol with name: %s", name_.c_str());
   auto* kernel = new amd::Kernel(*program, *symbol, name_);
   PlatformState::Instance().RegisterFuncHandle(asHipFunction(kernel));
-  slot.store(kernel, std::memory_order_release);
   return kernel;
 }
 
 // ================================================================================================
 hipError_t Function::GetDynFunc(hipFunction_t* hfunc, hipModule_t hmod, int deviceId) {
   guarantee((dFunc_.size() == g_devices.size()), "dFunc Size mismatch");
-  *hfunc = asHipFunction(GetOrCreateKernelLocked(hmod, deviceId));
+
+  if (dFunc_[deviceId] == nullptr) {
+    dFunc_[deviceId] = BuildKernel(hmod);
+  }
+
+  *hfunc = asHipFunction(dFunc_[deviceId]);
+
   return hipSuccess;
 }
 
@@ -100,25 +91,35 @@ hipError_t Function::GetStatFunc(hipFunction_t* hfunc, int deviceId) {
   if (deviceId >= static_cast<int>(dFunc_.size())) {
     return hipErrorNoBinaryForGpu;
   }
-  auto* kernel = dFunc_[deviceId].load(std::memory_order_acquire);
-  if (kernel == nullptr) {
-    FatBinaryInfo* fat_binary = nullptr;
-    IHIP_RETURN_ONFAIL(PlatformState::Instance().StatCO().GetFatBinary(modules_, fat_binary));
-    std::scoped_lock lock(fat_binary->FatBinaryLock());
-    IHIP_RETURN_ONFAIL(fat_binary->BuildProgram(deviceId));
-    kernel = GetOrCreateKernelLocked(fat_binary->Module(deviceId), deviceId);
+  if (dFunc_[deviceId] != nullptr) {
+    *hfunc = asHipFunction(dFunc_[deviceId]);
+    return hipSuccess;
   }
-  *hfunc = asHipFunction(kernel);
+  std::scoped_lock lock((*modules_)->FatBinaryLock());
+  // Check again after acquiring lock — another thread may have built it
+  if (dFunc_[deviceId] != nullptr) {
+    *hfunc = asHipFunction(dFunc_[deviceId]);
+    return hipSuccess;
+  }
+  hipModule_t hmod = nullptr;
+  IHIP_RETURN_ONFAIL((*modules_)->BuildProgram(deviceId));
+  IHIP_RETURN_ONFAIL((*modules_)->GetModule(deviceId, &hmod));
+  dFunc_[deviceId] = BuildKernel(hmod);
+  *hfunc = asHipFunction(dFunc_[deviceId]);
   return hipSuccess;
 }
 
 // ================================================================================================
 hipError_t Function::GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId) {
+  if (modules_ == nullptr || *modules_ == nullptr) {
+    return hipErrorInvalidDeviceFunction;
+  }
+  // Ensure kernel is built for this device (reuses getStatFunc path)
   hipFunction_t hfunc = nullptr;
   IHIP_RETURN_ONFAIL(GetStatFunc(&hfunc, deviceId));
 
   const std::vector<amd::Device*>& devices = amd::Device::getDevices(CL_DEVICE_TYPE_GPU, false);
-  auto* kernel = asKernel(hfunc);
+  amd::Kernel* kernel = dFunc_[deviceId];
   auto* device_handle = devices[deviceId];
   auto* device_kernel = kernel->getDeviceKernel(*device_handle);
   if (device_kernel == nullptr) {
@@ -248,8 +249,9 @@ hipError_t Var::GetStatDeviceVar(amd::Memory** mem, int deviceId) {
   guarantee((static_cast<size_t>(deviceId) < g_devices.size()),
             "Invalid DeviceId, greater than no of code objects");
   if (dMem_[deviceId] == nullptr) {
+    hipModule_t hmod = nullptr;
     IHIP_RETURN_ONFAIL((*modules_)->BuildProgram(deviceId));
-    hipModule_t hmod = (*modules_)->Module(deviceId);
+    IHIP_RETURN_ONFAIL((*modules_)->GetModule(deviceId, &hmod));
     IHIP_RETURN_ONFAIL(createVarMem(&dMem_[deviceId], name_, hmod, deviceId));
   }
   *mem = dMem_[deviceId];

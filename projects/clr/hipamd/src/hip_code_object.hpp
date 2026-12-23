@@ -167,8 +167,9 @@ class StatCO : public CodeObject {
   virtual ~StatCO();
 
   // Add/Remove/Digest Fat Binaries passed to us from "__hipRegisterFatBinary"
-  FatBinaryInfo** AddFatBinary(const void* data);
-  hipError_t GetFatBinary(FatBinaryInfo** module, FatBinaryInfo*& fat_binary);
+  FatBinaryInfo** AddFatBinary(const void* data, bool& success);
+  FatBinaryInfo** AddKpackBinary(const void* hipk_metadata, const void* wrapper_addr,
+                                 bool& success);
   hipError_t RemoveFatBinary(FatBinaryInfo** module);
   hipError_t DigestFatBinary(const void* data, FatBinaryInfo*& programs);
   void RemoveAllFatBinaries();

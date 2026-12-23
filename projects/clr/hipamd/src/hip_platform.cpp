@@ -202,27 +202,29 @@ void** __hipRegisterFatBinary(const void* data) {
     return nullptr;
   }
 
-  const void* fat_binary_data{};
+  bool success = false;
+  hip::FatBinaryInfo** fat_binary_info = nullptr;
+
+  // Check for HIPK magic (kpack'd binary with external device code)
   if (fbwrapper->magic == symbols::kHipkMagic) {
-    // The HIPK wrapper identifies the bundle in the file; the metadata alone does not.
-    fat_binary_data = data;
+    // For HIPK binaries, fbwrapper->binary points to msgpack metadata
+    // Route through AddKpackBinary which will error if ROCM_KPACK_ENABLED=OFF
+    fat_binary_info = PlatformState::Instance().StatCO().AddKpackBinary(fbwrapper->binary, data, success);
   } else if (fbwrapper->magic == __hipFatMAGIC2) {
-    fat_binary_data = fbwrapper->binary;
+    // Normal HIPF path
+    fat_binary_info = PlatformState::Instance().StatCO().AddFatBinary(fbwrapper->binary, success);
   } else {
     LogPrintfError("Cannot Register fat binary. Invalid FatMagic: 0x%x", fbwrapper->magic);
     return nullptr;
   }
 
-  return reinterpret_cast<void**>(PlatformState::Instance().StatCO().AddFatBinary(fat_binary_data));
+  return success ? reinterpret_cast<void**>(fat_binary_info) : nullptr;
 }
 
 // ================================================================================================
 void __hipRegisterFunction(void** modules, const void* hostFunction, char* deviceFunction,
                            const char* deviceName, unsigned int threadLimit, uint3* tid, uint3* bid,
                            dim3* blockDim, dim3* gridDim, int* wSize) {
-  if (modules == nullptr) {
-    return;
-  }
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
 
   static const bool enable_deferred_loading = []() {
@@ -261,9 +263,6 @@ void __hipRegisterVar(void** modules,       // The device modules containing cod
                       size_t size,          // Size of the variable
                       int constant,         // Whether this variable is constant
                       int global) {         // Unknown, always 0
-  if (modules == nullptr) {
-    return;
-  }
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Variable,
                                    size, fat_binary_modules);
@@ -278,9 +277,6 @@ void __hipRegisterSurface(
     char* hostVar,        // Variable name in host code
     char* deviceVar,      // Variable name in device code
     int type, int ext) {
-  if (modules == nullptr) {
-    return;
-  }
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Surface,
                                    sizeof(surfaceReference), fat_binary_modules);
@@ -290,16 +286,12 @@ void __hipRegisterSurface(
 
 // ================================================================================================
 void __hipRegisterManagedVar(
-    void* hipModule,   // Pointer to hip module returned from __hipRegisterFatbinary
-    void** pointer,    // Host accesses to the variable go through this pointer.
-    void* init_value,  // The compiler's initialized host variable.
+    void* hipModule,  // Pointer to hip module returned from __hipRegisterFatbinary
+    void** pointer,   // Pointer to a chunk of managed memory with size \p size and alignment \p
+                      // align HIP runtime allocates such managed memory and assign it to \p pointer
+    void* init_value,  // Initial value to be copied into \p pointer
     const char* name,  // Name of the variable in code object
     size_t size, unsigned align) {
-  if (hipModule == nullptr) {
-    // No device image was registered. The original storage lives until the library unloads.
-    *pointer = init_value;
-    return;
-  }
   static const bool enable_deferred_loading = []() {
 #ifdef _WIN32  // Don't defer loading for windows
     return false;
@@ -345,9 +337,6 @@ void __hipRegisterTexture(
     char* hostVar,        // Variable name in host code
     char* deviceVar,      // Variable name in device code
     int type, int norm, int ext) {
-  if (modules == nullptr) {
-    return;
-  }
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Texture,
                                    sizeof(textureReference), fat_binary_modules);
@@ -357,9 +346,6 @@ void __hipRegisterTexture(
 
 // ================================================================================================
 void __hipUnregisterFatBinary(void** modules) {
-  if (modules == nullptr) {
-    return;
-  }
   auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   static std::once_flag unregister_device_sync;
   // If SKIP ABORT is set and GPU is in error, dont need to sync streams.

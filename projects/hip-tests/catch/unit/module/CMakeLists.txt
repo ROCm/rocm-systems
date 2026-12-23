@@ -59,10 +59,9 @@ endif()
 # never matches a modern (non-Vega) runner and drives ExtractFatBinaryUsingCOMGR
 # into its "no compatible code object" path.
 if (HIP_PLATFORM MATCHES "amd")
-  set(fatbin_mismatch_archs --offload-arch=gfx900 --offload-arch=gfx906)
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/fatbin_mismatch_module.code
                    COMMAND ${CMAKE_HIP_COMPILER} ${HIP_DEVICE_BUILD_FLAGS_NO_ARCH}
-                   ${fatbin_mismatch_archs} --cuda-device-only
+                   --offload-arch=gfx900 --offload-arch=gfx906 --cuda-device-only
                    -x hip ${CMAKE_CURRENT_SOURCE_DIR}/fatbin_mismatch_module.cc
                    -I${HIP_INCLUDE_DIR} ${HIP_PATH_OPT}
                    -o fatbin_mismatch_module.code
@@ -474,31 +473,16 @@ if(HIP_PLATFORM MATCHES "amd")
   # These are loaded at runtime by tests in the ModuleTest binary.
   add_dependencies(ModuleTest copyKernel_code copyKernel_s)
   add_dependencies(ModuleTest addKernel_code)
+  add_dependencies(ModuleTest fatbin_mismatch_module)
+  # Application whose own kernels are built for gfx900+gfx906 only, like fatbin_mismatch_module:
   # --no-offload-arch=all drops the archs the build passes to every source
   add_executable(hipFatBinMismatch_exe EXCLUDE_FROM_ALL hipFatBinMismatch_exe.cc)
-  set_source_files_properties(hipFatBinMismatch_exe.cc fatbin_mismatch_module.cc PROPERTIES
+  set_source_files_properties(hipFatBinMismatch_exe.cc PROPERTIES
                               LANGUAGE ${GPGPU_LANGUAGE}
-                              COMPILE_OPTIONS "--no-offload-arch=all;${fatbin_mismatch_archs}")
+                              COMPILE_OPTIONS "--no-offload-arch=all;--offload-arch=gfx900;--offload-arch=gfx906")
   target_link_libraries(hipFatBinMismatch_exe ${GPGPU_LINKER_LIBRARIES})
+  add_dependencies(ModuleTest hipFatBinMismatch_exe)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipFatBinMismatch_exe)
-  set(fatbin_test_deps fatbin_mismatch_module hipFatBinMismatch_exe)
-
-  if(UNIX AND BUILD_SHARED_LIBS)
-    set_property(SOURCE test_fatbin_mixed_arch.cc APPEND PROPERTY
-                 COMPILE_DEFINITIONS HIP_TESTS_SHARED_FATBIN)
-    add_library(hipFatBinMismatch SHARED EXCLUDE_FROM_ALL fatbin_mismatch_module.cc)
-    target_link_libraries(hipFatBinMismatch ${GPGPU_LINKER_LIBRARIES})
-    set_target_properties(hipFatBinMismatch PROPERTIES LIBRARY_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    set_property(GLOBAL APPEND PROPERTY G_INSTALL_CUSTOM_TARGETS
-                 ${CMAKE_CURRENT_BINARY_DIR}/libhipFatBinMismatch.so)
-    list(APPEND fatbin_test_deps hipFatBinMismatch)
-  endif()
-
-  add_dependencies(ModuleTest ${fatbin_test_deps})
-  if(TARGET test_fatbin_mixed_arch)
-    add_dependencies(test_fatbin_mixed_arch ${fatbin_test_deps})
-  endif()
-
   # TODO - Rock build failure from clang
   if(NOT WIN32)
     add_dependencies(ModuleTest addKernel_spv)

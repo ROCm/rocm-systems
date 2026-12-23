@@ -217,11 +217,10 @@ class SpawnProc {
     }
 
 #if HT_WIN
-    // The CRT parses argv[0] from the command line even when CreateProcess has an application name.
-    std::string cmdLine = '"' + argStorage.front() + '"';
-    for (size_t i = 1; i < argStorage.size(); ++i) {
-      cmdLine += ' ';
-      cmdLine += argStorage[i];
+    std::string cmdLine;
+    for (const auto& arg : argStorage) {
+      if (!cmdLine.empty()) cmdLine += ' ';
+      cmdLine += arg;
     }
     std::vector<char> cmdLineInput(cmdLine.begin(), cmdLine.end());
     cmdLineInput.push_back('\0');

@@ -1890,11 +1890,10 @@ class GraphKernelNode : public GraphNode {
 
   static hipFunction_t getFunc(const hipKernelNodeParams& params, unsigned int device) {
     hipFunction_t func = nullptr;
-    auto& platform = PlatformState::Instance();
-    const hipError_t status = platform.StatCO().GetFunc(&func, params.func, device);
-    // Captured module launches pass a hipFunction_t, but an unregistered host stub can also
-    // miss the static lookup.
-    if (status == hipErrorInvalidSymbol && platform.IsValidFuncHandle(params.func)) {
+    hipError_t status = PlatformState::Instance().StatCO().GetFunc(&func, params.func, device);
+    if (status == hipErrorInvalidSymbol) {
+      // capturehipExtModuleLaunchKernel() mixes host function with hipFunction_t, so we convert
+      // here. If it's wrong, later functions will fail
       func = static_cast<hipFunction_t>(params.func);
     } else if (status != hipSuccess) {
       ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] getStatFunc() failed with err %d", status);
