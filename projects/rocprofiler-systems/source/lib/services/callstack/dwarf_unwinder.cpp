@@ -3,8 +3,8 @@
 
 // libdwfl-based DWARF stack unwinder; see header for the contract.
 // The class body lives in `impl` here so that the public header does not
-// pull <elfutils/libdw.h>, <elfutils/libdwfl.h>, or <sys/uio.h> into
-// every sampler.hpp consumer.
+// pull <elfutils/libdw.h> or <elfutils/libdwfl.h> into the files that
+// include it.
 
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/machine_snapshot.hpp"
@@ -579,8 +579,8 @@ private:
     Dwfl*          m_dwfl = nullptr;
 
     // Thread state bound once by dwfl_attach_state and reused for every
-    // unwind() (see the comment in unwind). cb_next_thread reads/clears
-    // m_ts.iterated; the other callbacks read m_ts.snap/out/cap/n.
+    // unwind() (see the comment in walk). cb_next_thread reads and sets
+    // m_ts.iterated; the other callbacks use m_ts.snap/out/cap/n.
     thread_state m_ts{};
     bool         m_attached = false;
 };

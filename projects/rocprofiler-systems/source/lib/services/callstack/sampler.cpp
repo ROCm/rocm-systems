@@ -76,8 +76,7 @@ sampler::sampler(config cfg)
 sampler::~sampler()
 {
     // Dtor must not throw; stop() may throw on worker.join() if the
-    // worker was already joined out-of-band, or from a host-supplied
-    // streaming sink that escapes the framer.
+    // worker was already joined out-of-band, or with what the sink throws.
     try
     {
         stop();

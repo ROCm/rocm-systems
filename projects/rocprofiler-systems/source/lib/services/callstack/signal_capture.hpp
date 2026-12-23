@@ -11,13 +11,13 @@
  * delivers a realtime signal to the target tid. A single process-wide signal
  * handler captures, async-signal-safely, the interrupted register state plus a
  * bounded copy of the user stack into a preallocated per-thread lock-free ring,
- * and wakes the worker via an eventfd when the ring fills up. The worker drains
+ * and wakes the worker via an eventfd when the ring is a quarter full. The worker drains
  * the rings off-handler.
  *
  * Clock: the timers run on CLOCK_MONOTONIC (wall time), so a sampled thread is
- * interrupted at the sample rate even while it sleeps. A blocking host syscall
+ * interrupted at the sample rate even while it sleeps. A blocking system call
  * (poll, epoll_wait, nanosleep, ...) in such a thread returns EINTR once per
- * tick, because SA_RESTART does not cover them; hosts must retry on EINTR (as
+ * tick, because SA_RESTART does not cover them; applications must retry on EINTR (as
  * robust code does anyway). The handler stamps the samples with
  * CLOCK_BOOTTIME.
  *
@@ -52,8 +52,8 @@ namespace rocprofsys::services::callstack
  * handler posts to wake wait(). The process-wide signal handler is installed once
  * on first construction.
  *
- * @note Not movable/copyable: it owns the per-tid ring registry the handler
- *       reads by raw pointer, and kernel timer handles.
+ * @note Not movable/copyable: it owns the rings that the handler reaches by raw
+ *       pointer through the ring table, and kernel timer handles.
  */
 class signal_capture
 {
@@ -61,13 +61,13 @@ public:
     /**
      * @brief Installs the signal handler; samples nothing until attach_tid().
      *
-     * Installs the process-wide signal handler, opens the wake eventfd, and
-     * registers this object as the active sink the handler publishes into. The
-     * previous disposition of the signal is restored by the destructor.
+     * Installs the process-wide signal handler, opens the wake eventfd, and marks
+     * this object as the one active capture. The previous disposition of the signal
+     * is restored by the destructor.
      *
      * @param freq_hz Per-thread sample frequency in Hz, > 0. Timer period = 1 / freq_hz.
      * @throws std::system_error If the eventfd cannot be created, the signal
-     *         handler cannot be installed, or the host already installed its own
+     *         handler cannot be installed, or the application already installed its own
      *         handler (or SIG_IGN) for the capture signal (EBUSY).
      * @throws std::logic_error If another signal_capture is already active
      *         (the process-wide handler routes to one of them at a time).
@@ -128,7 +128,7 @@ public:
      * Writes each snapshot, after the modules loaded up to its time. Per-ring lost
      * (overflow) deltas are forwarded via pipeline.on_lost.
      *
-     * @param pipeline  Concrete per-sample sink owned by the driver.
+     * @param pipeline  Takes each sample; owned by the sampler.
      */
     void drain_into(streaming_pipeline& pipeline);
 
@@ -139,7 +139,7 @@ public:
     void enable_all() noexcept;
 
     /**
-     * @brief Disarm + delete every timer, retire every ring, drop the registry.
+     * @brief Disarm + delete every timer and retire every ring.
      *
      * Waits for handlers still inside a retired ring before freeing it. The
      * object stays usable afterwards: a later attach_tid arms again and the
@@ -158,7 +158,7 @@ public:
     /**
      * @brief Whether @p tid is currently attached.
      * @param tid Linux thread id to query.
-     * @return True if a timer is armed for @p tid.
+     * @return True if @p tid has a timer.
      * @note Reads m_timers directly; call only from the sampler worker thread
      *       (the map's sole mutator), never concurrently with it.
      */

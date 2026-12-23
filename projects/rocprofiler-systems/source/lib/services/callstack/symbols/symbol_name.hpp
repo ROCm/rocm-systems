@@ -18,6 +18,7 @@
 namespace rocprofsys::services::callstack::symbols
 {
 
+/** @brief Makes the name shown to users from the raw name of a symbol. */
 class symbol_name
 {
 public:

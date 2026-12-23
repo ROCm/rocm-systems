@@ -28,6 +28,7 @@
 namespace rocprofsys::services::callstack
 {
 
+/** @brief The rings that the signal handlers can reach, one slot per sampled thread. */
 class ring_table
 {
 public:
@@ -42,12 +43,13 @@ public:
         std::uint32_t generation = 0;
     };
 
+    /** @brief The ticket as the value that the timer puts into its signal. */
     [[nodiscard]] static void* to_signal_value(ticket used) noexcept
     {
         return std::bit_cast<void*>(used);
     }
 
-    /** ASYNC-SIGNAL-SAFE. */
+    /** @brief The ticket from the value of a signal. ASYNC-SIGNAL-SAFE. */
     [[nodiscard]] static ticket from_signal_value(void* value) noexcept
     {
         return std::bit_cast<ticket>(value);

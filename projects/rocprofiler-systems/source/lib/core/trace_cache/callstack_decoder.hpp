@@ -72,7 +72,7 @@ public:
      * @param skipped_module_prefixes Frames whose module file name starts with one of
      *                                these are left out; empty keeps every frame.
      * @param sampling_resumes        Timestamps of sampling resumed in this process,
-     *                                in accending order.
+     *                                in ascending order.
      */
     callstack_decoder(on_slice_fn                on_slice,
                       std::vector<std::string>   skipped_module_prefixes,

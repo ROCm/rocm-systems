@@ -29,6 +29,7 @@ namespace rocprofsys::services::callstack::symbols
 class symbol_table
 {
 public:
+    /** @brief Reads the function symbols of the file at @p path. */
     explicit symbol_table(const std::string& path);
 
     /** @brief False if the file could not be opened as ELF. The table is then empty. */

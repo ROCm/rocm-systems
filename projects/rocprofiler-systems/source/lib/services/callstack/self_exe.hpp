@@ -28,7 +28,7 @@ namespace rocprofsys::services::callstack
 [[nodiscard]] inline std::string
 self_exe_path()
 {
-    constexpr std::size_t k_path_max = 4096;  // NOLINT(readability-identifier-naming)
+    constexpr std::size_t k_path_max = 4096;
 
     std::array<char, k_path_max> buf{};
     // NOLINTNEXTLINE(misc-include-cleaner): ssize_t from <sys/types.h>

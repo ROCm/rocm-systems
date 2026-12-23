@@ -5,7 +5,7 @@
 
 /**
  * @file clock_kind.hpp
- * @brief Selector of the single clock every library timestamp is read from.
+ * @brief Selector of a POSIX clock for timestamps.
  */
 
 #include <cstdint>
@@ -14,8 +14,8 @@ namespace rocprofsys::services::callstack
 {
 
 /**
- * @brief Clock of every timestamp the library produces (samples, module
- *        records, log records).
+ * @brief Clocks that the module records can be stamped with. The sampler uses
+ *        boottime, the clock of the sample timestamps.
  */
 enum class clock_kind : std::uint8_t
 {

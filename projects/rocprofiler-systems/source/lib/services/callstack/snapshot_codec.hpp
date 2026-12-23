@@ -48,6 +48,7 @@ inline constexpr std::uint32_t k_snapshot_stack_bytes = (64 * 1024) - 256;
 inline constexpr std::uint32_t k_snapshot_window_bytes =
     std::bit_ceil(k_snapshot_stack_bytes);
 
+/// Registers in a snapshot.
 inline constexpr std::size_t k_snapshot_reg_count = k_perf_dwarf_n_regs_x86_64;
 
 /// One snapshot as the reader rebuilds it. @ref stack is valid during the handler call.
@@ -93,11 +94,13 @@ public:
     : m_bytes{ std::make_unique_for_overwrite<buffer>() }
     {}
 
+    /// Where the byte of address @p addr is kept.
     [[nodiscard]] std::byte* at(std::uint64_t addr) noexcept
     {
         return m_bytes->data() + (addr & (k_snapshot_window_bytes - 1));
     }
 
+    /// Keeps the @p count bytes at @p src as those from address @p addr on.
     void put(std::uint64_t addr, const std::byte* src, std::size_t count) noexcept
     {
         const std::size_t first = until_wrap(addr, count);
@@ -105,6 +108,7 @@ public:
         std::memcpy(m_bytes->data(), src + first, count - first);
     }
 
+    /// Copies the @p count bytes from address @p addr on to @p dst.
     void get(std::uint64_t addr, std::byte* dst, std::size_t count) noexcept
     {
         const std::size_t first = until_wrap(addr, count);
@@ -112,6 +116,7 @@ public:
         std::memcpy(dst + first, m_bytes->data(), count - first);
     }
 
+    /// Whether the window holds a snapshot.
     bool                                            is_set = false;
     std::array<std::uint64_t, k_snapshot_reg_count> regs{};
     std::uint32_t                                   stack_size = 0;
@@ -138,6 +143,7 @@ private:
 class snapshot_encoder
 {
 public:
+    /// One encoded record.
     struct result
     {
         record_type                type = record_type::invalid;
@@ -201,7 +207,9 @@ public:
         return { .type = record_type::snapshot_delta, .body = { m_body.data(), size } };
     }
 
+    /// Body size of a repeat record.
     static constexpr std::size_t k_repeat_body_bytes = 12;
+    /// Body size of a full record without its stack.
     static constexpr std::size_t k_full_prefix_bytes =
         16 + (k_snapshot_reg_count * sizeof(std::uint64_t));
 

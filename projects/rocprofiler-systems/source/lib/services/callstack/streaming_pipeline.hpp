@@ -5,10 +5,10 @@
 
 /**
  * @file streaming_pipeline.hpp
- * @brief Facade that composes the v1 sampling collector pipeline.
+ * @brief Turns raw snapshots into the sampler's byte stream.
  *
  * A snapshot_encoder turns each raw snapshot into a record, a chunk_framer
- * emits framed chunks via the host sink, and a dl_module_watcher tells which
+ * passes framed chunks to the sink, and a dl_module_watcher tells which
  * modules are loaded.
  *
  * The contract is:
@@ -34,16 +34,16 @@ namespace rocprofsys::services::callstack
 {
 
 /**
- * @brief Single-thread streaming pipeline that turns raw snapshots into the
- *        v1 wire byte-stream and feeds it to a host sink.
+ * @brief Single-thread pipeline that turns raw snapshots into the wire byte stream and
+ *        feeds it to a sink.
  *
- * Owns one snapshot_encoder, one chunk_framer, one dl_module_watcher; the host
- * only sees the sink callback + the on_* methods.
+ * Owns one snapshot_encoder, one chunk_framer and one dl_module_watcher; its user only
+ * sees the sink callback and the on_* methods.
  *
  * Lifetime:
  *   1. Construct with a non-null sink in config.
- *   2. Construction emits an initial MAPS_INIT.
- *   3. Drive on_snapshot / poll_modules / on_lost from the collector
+ *   2. Construction writes an initial MAPS_INIT into the first chunk.
+ *   3. Drive on_snapshot / poll_modules / on_lost from the sampler's
  *      worker thread, one call at a time (never reentrant).
  *   4. Call finalize() to emit the last MAPS_DELTA records and flush
  *      any partial chunk, or abandon() to write nothing more.
@@ -112,7 +112,7 @@ public:
      * @brief Count samples lost before they reached the pipeline.
      *
      * Emits no record; the sampler's run summary reports the count.
-     * @param lost_count Number of samples reported lost by the kernel.
+     * @param lost_count Number of samples lost to a full signal ring.
      */
     void on_lost(std::uint64_t lost_count) noexcept;
 

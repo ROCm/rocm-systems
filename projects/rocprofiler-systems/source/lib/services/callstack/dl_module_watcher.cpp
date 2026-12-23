@@ -78,11 +78,8 @@ dl_iterate_callback(struct dl_phdr_info* info, std::size_t /*size*/, void* data)
     const bool  name_empty = info->dlpi_name == nullptr || info->dlpi_name[0] == '\0';
     if(name_empty)
     {
-        // dl_iterate_phdr reports the main executable with an empty
-        // name on the very first callback. vDSO and other anonymous
-        // mappings also arrive nameless; the main exe is the one whose
-        // base_va matches dlpi_addr of the first iteration, which is
-        // also the one we have not yet labelled.
+        // dl_iterate_phdr reports the main executable first, with an empty name. A
+        // later object without a name is taken to be the vDSO.
         if(!ctx->saw_main_executable)
         {
             path_override = ctx->main_exe_path != nullptr && !ctx->main_exe_path->empty()
@@ -276,17 +273,14 @@ dl_module_watcher::poll()
 
     auto current = collect_current_modules();
 
-    // Identity is (base_va, path); fold both into one hash key so the
-    // diff runs in O(N) instead of the two O(N^2) any_of scans this
-    // function used to do.
+    // Identity is (base_va, path). Hashed sets keep the diff linear.
     const auto current_keys = keys_of(current);
     const auto known_keys   = keys_of(m_known);
 
     std::vector<maps_delta_record> deltas;
     const std::uint64_t            wall = now_wall_ns();
 
-    // Removes first, then adds: preserves the emit order of the old
-    // any_of-pair implementation for callers that read deltas in order.
+    // Removes first, then adds: a reader applies the deltas in this order.
     append_removed(m_known, current_keys, wall, deltas);
     append_added(current, known_keys,
                  { .previous_ns = previous_observed_ns, .now_ns = wall }, deltas);

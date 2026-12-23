@@ -5,9 +5,8 @@
 
 /**
  * @file chunk_framer.hpp
- * @brief Serializes record_variant values into 1-MiB-target chunks per
- *        the v1 wire format and hands each completed chunk
- *        to a host-supplied sink_fn.
+ * @brief Serializes records into 1-MiB-target chunks per the wire format
+ *        and hands each completed chunk to a sink_fn.
  *
  * Each emission is one chunk of [chunk_header | records body] (no
  * footer, no checksum).
@@ -49,14 +48,13 @@ static_assert(std::endian::native == std::endian::little,
               "sampling wire format is little-endian; this build assumes a "
               "little-endian host");
 
-// k_default_chunk_bytes lives in types.hpp so that public headers
-// (sampling) can default their configs to it without pulling this
-// header's heavy transitive include set.
+// k_default_chunk_bytes is in types.hpp, so that a user of the constant does not have
+// to include this header.
 
 /** @brief Wire size of a record header: u8 type, u16 body_size. */
 inline constexpr std::uint32_t k_record_header_bytes = 3;
 
-/** @brief Tightest body the framer can accommodate (must hold one record header). */
+/** @brief Smallest chunk_bytes: a chunk header and one record header. */
 inline constexpr std::uint32_t k_min_chunk_bytes =
     sizeof(chunk_header) + k_record_header_bytes;
 
@@ -65,7 +63,7 @@ inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
 
 /**
  * @brief Serializes records into framed chunks and emits each completed
- *        chunk via a host-supplied sink callback.
+ *        chunk via a sink callback.
  *
  * See file header for invariants.
  *
@@ -95,7 +93,7 @@ public:
      *             closed range [k_min_chunk_bytes, k_default_chunk_bytes];
      *             the underlying buffer is always sized at
      *             k_default_chunk_bytes (1 MiB).
-     * @param sink Host callback invoked once per completed chunk. Must
+     * @param sink Callback invoked once per completed chunk. Must
      *             not be null.
      * @throws std::invalid_argument if sink is null, chunk_bytes is
      *         below k_min_chunk_bytes, or chunk_bytes exceeds
@@ -149,8 +147,7 @@ public:
      *
      * Flushes the current chunk first if the encoded record would not fit.
      * @param rec Record to append.
-     * @throws std::logic_error if called before start() or after a
-     *         second start().
+     * @throws std::logic_error if called before start().
      * @throws std::runtime_error if the encoded record body exceeds
      *         k_max_record_body_bytes (u16 limit) or, somehow, exceeds
      *         the configured chunk capacity.
@@ -291,9 +288,8 @@ private:
         m_chunk_pos += body_size;
     }
 
-    // std::visit can theoretically throw bad_variant_access; record_variant is
-    // constructed only by the framer and never reaches a valueless_by_exception
-    // state on the hot path, so the noexcept declaration is sound.
+    // std::visit can throw only for a valueless_by_exception variant. A record_variant
+    // never is one here, so noexcept is safe.
     // NOLINTNEXTLINE(bugprone-exception-escape)
     static std::uint32_t encoded_body_size(const record_variant& rec) noexcept
     {

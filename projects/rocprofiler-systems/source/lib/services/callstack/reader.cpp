@@ -44,7 +44,7 @@ constexpr std::size_t k_chunk_header_bytes  = sizeof(chunk_header);
 constexpr std::size_t k_record_header_bytes = 3;  // u8 type, u16 body_size
 
 /**
- * @brief Throws for a malformed unit (decision 1). Post-processing logs the message and
+ * @brief Throws for a malformed unit. Post-processing logs the message and
  *        stops reading that process's cache file.
  */
 template <typename... Args>

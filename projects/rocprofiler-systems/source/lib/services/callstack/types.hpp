@@ -5,10 +5,7 @@
 
 /**
  * @file types.hpp
- * @brief Public function-alias type and default chunk size of the v1 wire pipeline.
- *
- * The host-supplied byte sink is type-erased via std::function so the public ABI does
- * not bind callers to a specific concrete callable.
+ * @brief The sink that takes the sampler's byte stream, and the default chunk size.
  */
 
 #include <cstddef>
@@ -22,20 +19,17 @@ namespace rocprofsys::services::callstack
 /**
  * @brief Default target chunk size (1 MiB) used by chunk_framer.
  *
- * Lives in types.hpp (not chunk_framer.hpp) so that sampling's public
- * headers can use it as a config default without pulling chunk_framer's
- * heavy transitive include set.
+ * It is here, so that a user of the constant does not have to include
+ * chunk_framer.hpp.
  */
 inline constexpr std::uint32_t k_default_chunk_bytes = 1U << 20;
 
 /**
- * Host-supplied sink for the compressed byte stream produced by the
- * streaming pipeline.
+ * Sink for the encoded byte stream that the streaming pipeline produces.
  *
- * @note Invoked from the collector worker thread. Calls are serialized
- *       (never reentrant). The callback MUST NOT block; the span is
- *       valid only inside the call - copy out if the host needs it
- *       longer.
+ * @note Invoked from the sampler's worker thread, and from the thread that stops the
+ *       sampler. Calls are serialized (never reentrant). The callback MUST NOT block;
+ *       the span is valid only inside the call - copy out what is needed longer.
  */
 using sink_fn = std::function<void(std::span<const std::byte>)>;
 

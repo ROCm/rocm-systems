@@ -5,30 +5,14 @@
 
 /**
  * @file dwarf_unwinder.hpp
- * @brief libdwfl-based DWARF stack unwinder for perf_event_open
- *        PERF_SAMPLE_REGS_USER + PERF_SAMPLE_STACK_USER snapshots.
+ * @brief Unwinds a copy of a thread's registers and stack with elfutils libdwfl.
  *
- * The earlier libunwind custom-accessor approach aborted inside
- * libunwind because tdep_find_proc_info requires
- * `identity == unw_local_addr_space`. We switched to elfutils libdwfl,
- * which exposes a dedicated remote-thread API:
- *
- *   1. dwfl_begin + dwfl_report_elf (one call per module loaded at the
- *      snapshot's time) populate the Dwfl with the modules / .eh_frame; the
- *      Dwfl is rebuilt when the set of loaded modules changes.
- *   2. dwfl_attach_state(... Dwfl_Thread_Callbacks ...) plugs in our
- *      register source (saved snapshot) and memory source (saved stack
- *      slab).
- *   3. dwfl_getthread_frames drives the unwind; each frame's IP is
- *      extracted with dwfl_frame_pc.
- *
- * Tested against libdw / elfutils 0.190 on Ubuntu (libdw-dev).
- *
- * Use:
- *   dwarf_unwinder dw{ modules };
- *   dw.set_time(timestamp_ns);
- *   std::array<std::uint64_t, N> out_frames{};
- *   std::size_t n = dw.unwind(snap, out_frames);
+ *   1. dwfl_report_elf, one call per module that was loaded at the snapshot's time,
+ *      gives libdwfl the modules and their unwind tables. The Dwfl is rebuilt when that
+ *      set of modules changes.
+ *   2. dwfl_attach_state with Dwfl_Thread_Callbacks gives it the registers and the
+ *      stack of the snapshot.
+ *   3. dwfl_getthread_frames walks the frames, dwfl_frame_pc gives each address.
  *
  * @note x86_64 only.
  */
@@ -72,8 +56,8 @@ snapshot_word_offset(const machine_snapshot& snap, std::uint64_t addr) noexcept
  * @brief RAII wrapper around a libdwfl session for the modules of a recorded
  *        process.
  *
- * Each `unwind()` call attaches a fresh thread state pointing at the
- * caller's snapshot, walks the frames, and returns.
+ * The thread state is attached once per session and reused: each unwind() call points it
+ * at the caller's snapshot.
  *
  * Not thread-safe: each thread that needs to unwind must own its own
  * instance.
@@ -105,10 +89,9 @@ public:
     /**
      * @brief Unwind from @p snap.
      *
-     * Writes IPs to @p out (innermost-first, matching the perf_event CALLCHAIN order)
-     * until it is full.
+     * Writes IPs to @p out, the innermost first, until it is full.
      *
-     * @param snap Snapshot of caller-saved regs + stack bytes.
+     * @param snap Registers and stack bytes of the thread.
      * @param out  Destination buffer.
      * @return Number of frames written. Zero on any failure.
      */

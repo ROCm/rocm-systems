@@ -5,7 +5,7 @@
 
 /**
  * @file frame_limits.hpp
- * @brief Leaf header with the callchain depth.
+ * @brief Leaf header with the depth of a call stack.
  */
 
 #include <cstdint>

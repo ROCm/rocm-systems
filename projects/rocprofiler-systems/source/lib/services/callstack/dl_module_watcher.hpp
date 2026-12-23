@@ -5,16 +5,12 @@
 
 /**
  * @file dl_module_watcher.hpp
- * @brief Streaming-time module observer for the v1 sampling pipeline.
+ * @brief Tells which modules the process has loaded, and what changes.
  *
- * Walks dl_iterate_phdr to enumerate currently-loaded shared objects
- * (plus the main executable and the vDSO) and reads .note.gnu.build-id
- * out of each ELF image. snapshot() emits the full initial module set;
- * poll() diffs against the last-seen set and emits add/remove deltas.
- *
- * Offline symbolization can then pin every IP timestamp to the binary
- * that was mapped at that time, even when dlopen/dlclose races the
- * recording.
+ * Walks dl_iterate_phdr for the shared objects, the main executable and the vDSO.
+ * snapshot() returns the whole list, poll() the modules added and removed since the
+ * last walk. With these records post-processing resolves an address against the module
+ * that was mapped at the sample's time, also after a dlopen or dlclose.
  */
 
 #include "services/callstack/clock_kind.hpp"
@@ -42,8 +38,8 @@ namespace rocprofsys::services::callstack
 class dl_module_watcher
 {
 public:
-    /** @param clock Clock all record timestamps are read from (sampler::config::clock).
-     */
+    /** @param clock Clock of the record timestamps. It must be the clock of the sample
+     *  timestamps. */
     explicit dl_module_watcher(clock_kind clock = clock_kind::monotonic) noexcept;
     ~dl_module_watcher();
 
@@ -65,8 +61,7 @@ public:
      *
      * Modules with the same path but a different base_va are reported
      * as a remove of the old entry followed by an add of the new one.
-     * Same-key updates to size / file_offset emit no delta
-     * (v1 simplification).
+     * A changed size or file_offset alone gives no delta.
      *
      * When the dynamic linker's load/unload counters (dlpi_adds/dlpi_subs)
      * are unchanged since the last walk, poll() returns without walking.

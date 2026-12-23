@@ -14,7 +14,7 @@
 //     atomics on the per-thread ring                                  -- AS-safe
 //   * process_vm_readv() of the user stack into a PREALLOCATED ring slot
 //     (syscall, AS-safe; short-reads on EFAULT instead of faulting)   -- AS-safe
-//   * write()/eventfd write of a u64 (once per ring fill-up) -- AS-safe
+//   * write() of a u64 to the eventfd, at the ring's wake depth       -- AS-safe
 //   * errno is saved on entry and restored on every exit path
 // It performs NO malloc/new, NO locks, NO std::vector growth, NO std::function,
 // NO libdw, NO stdio, and never throws. All such work is deferred to the worker
@@ -93,14 +93,14 @@ std::atomic<pid_t> g_own_pid{ 0 };
 // libraries that are dlopen()ed (librocprof-sys.so). There a general-dynamic
 // thread_local read goes through __tls_get_addr, which can malloc (first touch,
 // DTV growth after a later dlopen) and self-deadlock if the signal interrupted
-// malloc. An initial-exec one marks the whole host library STATIC_TLS, and
-// dlopen fails once the host's TLS block exceeds glibc's static-TLS spare.
+// malloc. An initial-exec one marks the whole library that links this code
+// STATIC_TLS, and its dlopen fails once its TLS block exceeds glibc's static-TLS spare.
 // Per-thread state is reached through g_ring_table instead, by the signal's ticket.
 // The ring is looked up on every delivery, never cached: a thread can outlive the
 // signal_capture that sampled it, and a cached ring* would dangle.
 
-// glibc greg indices in the PERF_REG_X86_* output-slot order every
-// regs_and_stack unwinder (dwarf_unwinder) consumes
+// glibc greg indices in the PERF_REG_X86_* output-slot order that
+// dwarf_unwinder consumes
 // (output slot i <- gregs[k_greg_order[i]]). RSP lands at output slot 7, RIP
 // at slot 8.
 constexpr std::array<int, k_perf_dwarf_n_regs_x86_64> k_greg_order = {
@@ -124,7 +124,7 @@ pack_regs(const ucontext_t*                                      context,
     }
 }
 
-// The handler interrupts arbitrary host code, possibly between a failing
+// The handler interrupts arbitrary application code, possibly between a failing
 // syscall and its errno check, so errno must be restored on every exit path.
 class errno_guard
 {
@@ -203,7 +203,7 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
 
 // =========================== THE SIGNAL HANDLER ===========================
 // SA_SIGINFO | SA_RESTART | SA_ONSTACK. See the async-signal-safety audit at
-// the top of this file. NOLINT: this function is the documented AS-safe path.
+// the top of this file.
 void
 signal_handler(int /*signo*/, siginfo_t* info, void* ucontext) noexcept
 {
@@ -227,7 +227,7 @@ signal_handler(int /*signo*/, siginfo_t* info, void* ucontext) noexcept
     g_ring_table.leave(ticket);
 }
 
-// Disposition the host had for the capture signal before we claimed it; restored
+// Disposition the application had for the capture signal before we claimed it; restored
 // by release_signal(). Only meaningful while the capture handler is installed.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 struct sigaction g_prev_action
@@ -258,7 +258,7 @@ is_default_action(const struct sigaction& action) noexcept
 }
 
 // Install the capture handler for @p signal_no and remember the previous
-// disposition. Returns EBUSY if the host already owns the signal.
+// disposition. Returns EBUSY if the application already owns the signal.
 int
 claim_signal(int signal_no) noexcept
 {

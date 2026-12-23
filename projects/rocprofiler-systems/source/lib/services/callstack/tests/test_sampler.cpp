@@ -83,7 +83,7 @@ struct stack_ranges : record_handler_interface
 constexpr std::uint32_t k_freq_hz = 1'000;
 constexpr std::size_t   k_samples = 5;
 
-/// Has @p UsedBytes on its stack until the recorder has some samples.
+/// Has @p UsedBytes on its stack until the sampler has some samples.
 template <std::size_t UsedBytes>
 void
 spin_until_sampled(const sampler& recorder)

@@ -5,8 +5,7 @@
 
 /**
  * @file records.hpp
- * @brief On-wire record types for the call-stack wire format
- *        (consumed by sampling).
+ * @brief Record types of the call-stack wire format.
  *
  * chunk_framer writes these; reader reconstructs them. The records are
  * serialized field-by-field, little-endian. The bodies of the snapshot
@@ -22,9 +21,6 @@
 namespace rocprofsys::services::callstack
 {
 
-// NOLINTBEGIN(readability-identifier-naming): codebase uses lowercase enum
-//   constants project-wide; the .clang-tidy EnumConstantCase rule defaults
-//   to UPPER_CASE.
 /**
  * @brief Type tag for every record body.
  *
@@ -40,7 +36,6 @@ enum class record_type : std::uint8_t
     snapshot_delta  = 0x07,
     snapshot_repeat = 0x08,
 };
-// NOLINTEND(readability-identifier-naming)
 
 // ----- variable-size record bodies ------------------------------------------
 //
@@ -78,15 +73,12 @@ struct maps_init_record
 /** @brief MAPS_DELTA: one module added or removed mid-stream. */
 struct maps_delta_record
 {
-    // NOLINTBEGIN(readability-identifier-naming): lowercase enum constants
-    //   match the project-wide convention.
     /** Wire encoding: 0 = add, 1 = remove. */
     enum class op : std::uint8_t
     {
         add    = 0,
         remove = 1,
     };
-    // NOLINTEND(readability-identifier-naming)
 
     /** Timestamp of the delta event in nanoseconds of the sampler's clock. */
     std::uint64_t wall_ns = 0;

@@ -5,25 +5,24 @@
 
 /**
  * @file sampler.hpp
- * @brief Online CPU stack recorder for the application threads of the current process.
+ * @brief CPU stack sampler for the application threads of the current process.
  *
  *   * One POSIX timer per application thread that the thread registry publishes;
  *     its signal handler copies the registers and the top of the stack into a
  *     per-thread ring.
  *   * One internal worker thread drains all rings and streams the raw
- *     snapshots, encoded on the wire format, to a host-supplied sink (see
- *     config::sink). The stacks are unwound in post-processing.
+ *     snapshots, encoded on the wire format, to the sink of config::sink. The
+ *     stacks are unwound in post-processing.
  *   * The worker attaches and detaches threads as the registry starts and ends
  *     them.
  *
- * This class is the HOT PATH. It does NO unwinding, NO symbol resolution, NO
- * user-facing filtering, and NO user callbacks during sampling.
- * All work is fixed-cost encode.
+ * This class is the HOT PATH. It does NO unwinding, NO symbol resolution and NO
+ * user-facing filtering. All work is fixed-cost encode.
  *
  * Concurrency
- *   * The worker thread is the only caller into the sink. Readers of
- *     sink-owned state MUST call stop() first; the join in stop()
- *     synchronises-with subsequent reads.
+ *   * The sink is called by the worker thread, and by stop() after it joined the
+ *     worker. Readers of sink-owned state MUST call stop() first; the join in
+ *     stop() synchronises-with subsequent reads.
  *   * Stats counters use std::atomic with relaxed ordering.
  *
  * The sampler owns the signal_capture and the streaming_pipeline (the per-sample
@@ -50,21 +49,20 @@ namespace rocprofsys::services::callstack
 {
 
 /**
- * @brief Per-thread CPU stack recorder.
+ * @brief Per-thread CPU stack sampler.
  *
  * A subscriber of the thread registry: arms one signal timer per application
  * thread the registry publishes, and releases it when the thread ends. Drains
  * the snapshot rings on an internal worker thread.
  *
- * @note The instance is the HOT PATH. It performs no symbol resolution,
- *       no user-facing filtering, and invokes no callbacks during
- *       sampling.
+ * @note The instance is the HOT PATH. It performs no symbol resolution and no
+ *       user-facing filtering.
  */
 class sampler : public threads::thread_subscriber_interface
 {
 public:
     /**
-     * @brief Recorder configuration.
+     * @brief Sampler configuration.
      *
      * Passed by value to sampler at construction. Every member is required.
      */
@@ -77,27 +75,28 @@ public:
         std::uint32_t sample_freq_hz = 0;
 
         /**
-         * Streaming sink. The recorder routes every sample through
-         * streaming_pipeline -> sink (host owns
-         * persistence and any memory bound).
+         * Streaming sink. The sampler passes every sample through
+         * streaming_pipeline to it. The caller stores the data and bounds its
+         * memory.
          */
         sink_fn sink;
     };
 
     /**
-     * @brief Construct the recorder.
+     * @brief Construct the sampler.
      *
      * Validates @p cfg. Does not arm any timer yet.
      *
      * @param cfg Configuration (see sampler::config).
      * @throws std::invalid_argument When sample_freq_hz is zero.
+     * @throws std::system_error, std::logic_error As signal_capture::signal_capture().
      */
     explicit sampler(config cfg);
 
     /**
      * @brief Destructor.
      *
-     * Stops the recorder if still running.
+     * Stops the sampler if still running.
      */
     ~sampler();
 
@@ -109,7 +108,7 @@ public:
     /**
      * @brief Tear down child-side state after fork().
      *
-     * The host calls it in the forked child, whether the recorder runs or not.
+     * To be called in the forked child, whether the sampler runs or not.
      *
      * @note Drops the inherited timers and rings and detaches the (gone) worker
      *       thread handle. Safe to call only from the child of a fork().
@@ -117,20 +116,20 @@ public:
     void on_child_fork() noexcept;
 
     /**
-     * @brief Start the recorder.
+     * @brief Start the sampler.
      *
      * Spawns the internal worker thread. From then on the thread registry's
      * callbacks attach and detach threads. Idempotent (re-entry is a no-op).
      *
      * @throws std::system_error When the worker thread cannot be created. The
-     *         recorder is rolled back to its pre-start state first: every
+     *         sampler is rolled back to its pre-start state first: every
      *         attached thread is released and nothing more is written to
      *         the sink.
      */
     void start();
 
     /**
-     * @brief Temporarily disable sample firing on every per-tid timer.
+     * @brief Temporarily disable sample firing on every thread's timer.
      *
      * The worker thread keeps running so there is no create/join cost,
      * but no new samples are taken until resume().
@@ -146,8 +145,8 @@ public:
     void resume() noexcept;
 
     /**
-     * @brief Whether the recorder is paused.
-     * @return True if the recorder is currently paused.
+     * @brief Whether the sampler is paused.
+     * @return True if the sampler is currently paused.
      */
     [[nodiscard]] bool is_paused() const noexcept
     {
@@ -155,7 +154,7 @@ public:
     }
 
     /**
-     * @brief Stop the recorder.
+     * @brief Stop the sampler.
      *
      * Disarms every timer, joins the worker thread, performs one final
      * drain, flushes the streaming pipeline, and releases all rings.
@@ -167,7 +166,7 @@ public:
      * @brief Queues an attach of @p tid; the worker arms its timer on its next turn.
      *
      * Called by the thread registry on the new thread itself. Ignored while the
-     * recorder is not running.
+     * sampler is not running.
      *
      * @param tid System TID of the calling thread.
      */
@@ -178,7 +177,7 @@ public:
      *        drain.
      *
      * Called by the thread registry on the ending thread itself. Ignored while the
-     * recorder is not running. A std::bad_alloc from the queue ends the process.
+     * sampler is not running. A std::bad_alloc from the queue ends the process.
      *
      * @param tid System TID of the calling thread.
      */
@@ -222,12 +221,12 @@ public:
      * @brief Internal failures swallowed by the streaming pipeline.
      *
      * Counts errors (a failed first module list) that the pipeline
-     * absorbs to keep the recorder alive. Distinct from
+     * absorbs to keep the sampler alive. Distinct from
      * lost_samples(), which only counts samples lost to a full signal ring.
      *
      * The final value of the last run stays readable after stop().
      *
-     * @return Cumulative internal-error count, or 0 when not in streaming mode.
+     * @return Cumulative internal-error count, 0 before the first start().
      */
     [[nodiscard]] std::uint64_t streaming_internal_errors() const noexcept
     {
@@ -239,9 +238,10 @@ public:
     /**
      * @brief Threads whose timer could not be created.
      *
-     * A failed attach (fd/mmap/timer exhaustion, a full tid table) leaves that
-     * thread unsampled; it is not retried. A thread that ended before its attach is
-     * not a failure. The worker logs the first failure and keeps running.
+     * A failed attach (no memory for the ring, a full ring table, a failed
+     * timer_create()) leaves that thread unsampled; it is not retried. A thread that
+     * ended before its attach is not a failure. The worker logs the first failure and
+     * keeps running.
      *
      * @return Cumulative failure count.
      */

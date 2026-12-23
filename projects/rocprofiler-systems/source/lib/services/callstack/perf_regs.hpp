@@ -5,7 +5,10 @@
 
 /**
  * @file perf_regs.hpp
- * @brief x86_64 PERF_SAMPLE_REGS_USER register mask and packed-slot indices.
+ * @brief Which x86_64 registers a snapshot holds, and where.
+ *
+ * The registers are numbered as in <asm/perf_regs.h>. The signal handler copies them
+ * from its ucontext into a packed array, in the order of these numbers.
  */
 
 #include <bit>
@@ -17,10 +20,9 @@ namespace rocprofsys::services::callstack
 {
 
 /**
- * @brief Subset of x86_64 registers requested via PERF_SAMPLE_REGS_USER.
+ * @brief The registers of a snapshot: all GPRs, RIP and FLAGS.
  *
- * Mask = all GPRs + RIP + FLAGS. The kernel delivers the snapshot as a
- * packed u64 array in the order of set bits (low bit first).
+ * The packed array holds them in the order of their bits, the lowest first.
  */
 inline constexpr std::uint64_t k_perf_dwarf_regs_mask_x86_64 =
     (1ULL << PERF_REG_X86_AX) | (1ULL << PERF_REG_X86_BX) | (1ULL << PERF_REG_X86_CX) |
@@ -30,7 +32,7 @@ inline constexpr std::uint64_t k_perf_dwarf_regs_mask_x86_64 =
     (1ULL << PERF_REG_X86_R10) | (1ULL << PERF_REG_X86_R11) | (1ULL << PERF_REG_X86_R12) |
     (1ULL << PERF_REG_X86_R13) | (1ULL << PERF_REG_X86_R14) | (1ULL << PERF_REG_X86_R15);
 
-/** @brief Number of u64 slots delivered by the kernel for the mask above. */
+/** @brief Number of registers in a snapshot: the slots of the packed array. */
 inline constexpr std::uint32_t k_perf_dwarf_n_regs_x86_64 =
     static_cast<std::uint32_t>(std::popcount(k_perf_dwarf_regs_mask_x86_64));
 
@@ -42,14 +44,16 @@ perf_slot_of(unsigned reg) noexcept
         std::popcount(k_perf_dwarf_regs_mask_x86_64 & ((1ULL << reg) - 1)));
 }
 
+/** @brief Slots of RIP and RSP in the packed array. */
 inline constexpr std::uint32_t k_perf_slot_rip = perf_slot_of(PERF_REG_X86_IP);
 inline constexpr std::uint32_t k_perf_slot_rsp = perf_slot_of(PERF_REG_X86_SP);
 
 inline constexpr std::uint32_t k_expected_slot_rip  = 8;
 inline constexpr std::uint32_t k_expected_reg_count = 18;
 
-static_assert(k_perf_slot_rip == k_expected_slot_rip, "kernel perf register ABI changed");
+static_assert(k_perf_slot_rip == k_expected_slot_rip,
+              "the slot of RIP is part of the stream format");
 static_assert(k_perf_dwarf_n_regs_x86_64 == k_expected_reg_count,
-              "kernel perf register ABI changed");
+              "the number of registers is part of the stream format");
 
 }  // namespace rocprofsys::services::callstack

@@ -5,7 +5,7 @@
 
 /**
  * @file time.hpp
- * @brief Wall-clock time helpers shared across the call-stack pipeline.
+ * @brief Reads the clocks of clock_kind.
  */
 
 #include "services/callstack/clock_kind.hpp"
