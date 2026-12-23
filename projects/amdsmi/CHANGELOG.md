@@ -17,6 +17,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **Fixed wrong names and values from `amdsmi_get_gpu_pm_metrics_info()` and `amdsmi_get_gpu_reg_table_info()` in C and Rust** (breaking).  
+  - Callers that followed `amdsmi.h` read wrong names and values and could read past the end of the array. From library 27.5.0 the arrays hold the records `amdsmi.h` declares, so code that read them as 72-byte records must switch. Python callers need no change.
+
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 
