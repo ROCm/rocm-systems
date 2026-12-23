@@ -596,6 +596,7 @@ reader_catalog_t::add_category_tracks(data_storage::schema_v3::read_statements& 
     auto add_agent_queue_track = [&](reader_types::track_kind_t kind,
                                      std::string                name,
                                      size_t                     nid,
+                                     std::optional<size_t>      pid,
                                      size_t                     agent_id,
                                      size_t                     queue_id,
                                      size_t                     count,
@@ -611,7 +612,7 @@ reader_catalog_t::add_category_tracks(data_storage::schema_v3::read_statements& 
         track_ptr->start_ts    = start_ts;
         track_ptr->end_ts      = end_ts;
 
-        link_owner(*track_ptr, nid);
+        link_owner(*track_ptr, nid, pid);
 
         tracks.push_back(track_ptr);
         agent_queue_track_by_key.emplace(
@@ -675,6 +676,7 @@ reader_catalog_t::add_category_tracks(data_storage::schema_v3::read_statements& 
                     kind,
                     fmt::format("{} [{}] Queue {}", label, row.agent_id, row.queue_id),
                     row.nid,
+                    row.pid,
                     row.agent_id,
                     row.queue_id,
                     row.count,

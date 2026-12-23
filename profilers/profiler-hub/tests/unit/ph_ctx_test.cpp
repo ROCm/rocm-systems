@@ -551,10 +551,13 @@ TEST(ph_ctx_schema2_test, load_exposes_node_lists_details_histogram_queries_and_
 
         const ph_node_t node = ctx.source_node(0);
         EXPECT_GE(node.agents.list_size, 1U);
-        EXPECT_GE(node.process_list.list_size, 1U);
+        ASSERT_GE(node.process_list.list_size, 1U);
         EXPECT_GE(node.thread_list.list_size, 1U);
-        EXPECT_GE(node.queue_list.list_size, 1U);
-        EXPECT_GE(node.pmc_info_list.list_size, 1U);
+        ASSERT_GE(node.queue_list.list_size, 1U);
+        ASSERT_GE(node.pmc_info_list.list_size, 1U);
+        EXPECT_EQ(node.queue_list.queues[0].pid, node.process_list.processes[0].row_id);
+        EXPECT_EQ(node.pmc_info_list.pmc_infos[0].pid,
+                  node.process_list.processes[0].row_id);
 
         const auto  tracks = ctx.get_track_list();
         const auto* thread = find_track(tracks, PH_TRACK_CATEGORY_THREAD);

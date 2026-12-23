@@ -2006,6 +2006,9 @@ ph_ctx::initialize_node_pmc_infos()
                 .is_constant      = optional_uint64(pmc_info->is_constant),
                 .is_derived       = optional_uint64(pmc_info->is_derived),
                 .id               = static_cast<uint64_t>(pmc_info->id),
+                .pid              = pmc_info->process_info
+                                        ? static_cast<uint64_t>(pmc_info->process_info->id)
+                                        : 0,
             });
         }
     }
