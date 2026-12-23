@@ -85,6 +85,13 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": ["uint64",    # ncclCoopAny* coop
                  "uint64"],   # ncclCoopMask_t lane_mask (i64 in the IR)
         "ret": "void",
+        # Wave64 limit: thread_rank() counts only the mask's low 32 bits,
+        # because nccl_lanemask_lt() (hip_compat.h) is 32-bit and gives
+        # lanes 32-63 0xFFFFFFFF. A mask with lanes 32-63 gives them wrong
+        # ranks -- all of them rank 32 under a full mask, every lane rank 0
+        # under an upper-half mask -- so the GIN puts, barriers and flush
+        # that split work by thread_rank() skip or repeat it. On wave64 keep
+        # the mask within lanes 0-31; wave32 targets are unaffected.
     },
     "coop_init_warp_span": {
         "symbol": "ncclCoopAnyInitWarpSpan",
