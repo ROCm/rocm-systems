@@ -222,12 +222,14 @@ def test_target_cpu_keeps_its_suffix(monkeypatch, cpu):
 
 def test_base_chip_bitcode_is_refused_for_a_suffixed_chip(monkeypatch):
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx1250")
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError, match="built for gfx1250"):
         B.check_target("x.bc", "gfx1250-strict")
 
 
 def test_target_mismatch_raises(monkeypatch):
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError, match="built for gfx950.*compiles\\s+for gfx942"):
         B.check_target("x.bc", "gfx942")
     assert B.check_target("x.bc", "gfx942", strict=False) == ("gfx950", "gfx942")
@@ -243,8 +245,10 @@ def test_target_match_or_unknown_passes(monkeypatch, bc_chip, chip):
 def test_resolve_checks_the_target_of_the_chosen_file(no_bc_env, tmp_path, monkeypatch):
     _touch(tmp_path / "librccl_device.bc")
     no_bc_env.setenv("RCCL_DEVICE_BC", str(tmp_path))
-    monkeypatch.setattr(B, "check_abi", lambda bc: (600, 600))
-    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
+    # resolve() disassembles the chosen file once and checks that IR.
+    monkeypatch.setattr(B, "_disassemble", lambda bc: 'attributes #0 = { "target-cpu"="gfx950" }\n')
+    monkeypatch.setattr(B, "check_abi", lambda bc, **kw: (600, 600))
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
         B.resolve(["ncclCoopSize"], chip="gfx942")
 
