@@ -2,9 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 #include "services/callstack/module_map.hpp"
+#include "services/callstack/records.hpp"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <iterator>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace rocprofsys::services::callstack
 {
@@ -34,18 +40,18 @@ module_map::apply(const maps_delta_record& rec)
 void
 module_map::add_module(const module_info& mod, std::uint64_t load_ts)
 {
-    interval iv;
-    iv.mod.base_va     = mod.base_va;
-    iv.mod.size        = mod.size;
-    iv.mod.file_offset = mod.file_offset;
-    iv.mod.path        = mod.path;
-    iv.load_ts         = load_ts;
-    m_max_size         = std::max(m_max_size, mod.size);
+    interval entry;
+    entry.mod.base_va     = mod.base_va;
+    entry.mod.size        = mod.size;
+    entry.mod.file_offset = mod.file_offset;
+    entry.mod.path        = mod.path;
+    entry.load_ts         = load_ts;
+    m_max_size            = std::max(m_max_size, mod.size);
 
-    const auto pos = std::upper_bound(
-        m_intervals.begin(), m_intervals.end(), mod.base_va,
-        [](std::uint64_t va, const interval& other) { return va < other.mod.base_va; });
-    m_intervals.insert(pos, std::move(iv));
+    const auto pos =
+        std::ranges::upper_bound(m_intervals, mod.base_va, {},
+                                 [](const interval& other) { return other.mod.base_va; });
+    m_intervals.insert(pos, std::move(entry));
     m_event_timestamps.insert(std::ranges::upper_bound(m_event_timestamps, load_ts),
                               load_ts);
 }
@@ -55,46 +61,47 @@ module_map::remove_module(const module_info& mod, std::uint64_t unload_ts)
 {
     // Intervals sharing a base_va stay in insertion order, so the last
     // open match is the most recent load at that address.
-    const auto last = std::upper_bound(
-        m_intervals.begin(), m_intervals.end(), mod.base_va,
-        [](std::uint64_t va, const interval& other) { return va < other.mod.base_va; });
+    const auto last =
+        std::ranges::upper_bound(m_intervals, mod.base_va, {},
+                                 [](const interval& other) { return other.mod.base_va; });
     const std::reverse_iterator rbegin{ last };
-    const auto it = std::find_if(rbegin, m_intervals.rend(), [&](const interval& iv) {
-        return iv.mod.base_va == mod.base_va && !iv.unload_ts.has_value() &&
-               iv.mod.path == mod.path;
-    });
-    if(it == m_intervals.rend())
+    const auto                  found =
+        std::ranges::find_if(rbegin, m_intervals.rend(), [&](const interval& entry) {
+            return entry.mod.base_va == mod.base_va && !entry.unload_ts.has_value() &&
+                   entry.mod.path == mod.path;
+        });
+    if(found == m_intervals.rend())
     {
         return;
     }
-    it->unload_ts = unload_ts;
+    found->unload_ts = unload_ts;
     m_event_timestamps.insert(std::ranges::upper_bound(m_event_timestamps, unload_ts),
                               unload_ts);
 }
 
 std::optional<module_map::module_ref>
-module_map::resolve(std::uint64_t ip, std::uint64_t timestamp_ns) const
+module_map::resolve(std::uint64_t instruction_pointer, std::uint64_t timestamp_ns) const
 {
-    const auto last = std::upper_bound(
-        m_intervals.begin(), m_intervals.end(), ip,
-        [](std::uint64_t va, const interval& iv) { return va < iv.mod.base_va; });
-    for(auto it = last; it != m_intervals.begin();)
+    const auto last =
+        std::ranges::upper_bound(m_intervals, instruction_pointer, {},
+                                 [](const interval& entry) { return entry.mod.base_va; });
+    for(auto entry = last; entry != m_intervals.begin();)
     {
-        --it;
-        const std::uint64_t offset = ip - it->mod.base_va;
+        --entry;
+        const std::uint64_t offset = instruction_pointer - entry->mod.base_va;
         if(offset >= m_max_size)
         {
             break;
         }
-        if(offset >= it->mod.size || timestamp_ns < it->load_ts)
+        if(offset >= entry->mod.size || timestamp_ns < entry->load_ts)
         {
             continue;
         }
-        if(it->unload_ts.has_value() && timestamp_ns >= *it->unload_ts)
+        if(entry->unload_ts.has_value() && timestamp_ns >= *entry->unload_ts)
         {
             continue;
         }
-        return it->mod;
+        return entry->mod;
     }
     return std::nullopt;
 }

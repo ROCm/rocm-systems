@@ -5,12 +5,11 @@
 // for the contract.
 
 #include "services/callstack/dl_module_watcher.hpp"
+#include "services/callstack/clock_kind.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/self_exe.hpp"
 #include "services/callstack/time.hpp"
 
-#include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -23,7 +22,6 @@
 
 #include <elf.h>
 #include <link.h>
-#include <sys/types.h>
 #include <unistd.h>
 
 namespace rocprofsys::services::callstack
@@ -32,10 +30,8 @@ namespace rocprofsys::services::callstack
 namespace
 {
 
-// NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
 constexpr const char* k_vdso_path     = "[vdso]";
 constexpr const char* k_main_exe_path = "[main-exe]";
-// NOLINTEND(readability-identifier-naming)
 
 struct phdr_collect_ctx
 {
@@ -155,7 +151,9 @@ dl_module_watcher::collect_current_modules() const
     std::vector<module_info> out;
 
     const std::string main_exe = self_exe_path();
-    phdr_collect_ctx  ctx{ &out, &main_exe, false };
+    phdr_collect_ctx  ctx{ .out                 = &out,
+                           .main_exe_path       = &main_exe,
+                           .saw_main_executable = false };
     dl_iterate_phdr(&dl_iterate_callback, &ctx);
     return out;
 }
@@ -203,11 +201,15 @@ dl_module_watcher::poll()
     };
     struct module_key_hash
     {
-        std::size_t operator()(const module_key& k) const noexcept
+        std::size_t operator()(const module_key& key) const noexcept
         {
-            const std::size_t h1 = std::hash<std::uint64_t>{}(k.base_va);
-            const std::size_t h2 = std::hash<std::string>{}(k.path);
-            return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+            // The mixing step of boost::hash_combine.
+            constexpr std::size_t k_golden_ratio = 0x9e3779b97f4a7c15ULL;
+            constexpr std::size_t k_left_shift   = 6;
+            const std::size_t     base_hash = std::hash<std::uint64_t>{}(key.base_va);
+            const std::size_t     path_hash = std::hash<std::string>{}(key.path);
+            return base_hash ^ (path_hash + k_golden_ratio + (base_hash << k_left_shift) +
+                                (base_hash >> 2));
         }
     };
 
@@ -215,14 +217,14 @@ dl_module_watcher::poll()
     current_keys.reserve(current.size());
     for(const auto& cur : current)
     {
-        current_keys.insert(module_key{ cur.base_va, cur.path });
+        current_keys.insert(module_key{ .base_va = cur.base_va, .path = cur.path });
     }
 
     std::unordered_set<module_key, module_key_hash> known_keys;
     known_keys.reserve(m_known.size());
     for(const auto& prev : m_known)
     {
-        known_keys.insert(module_key{ prev.base_va, prev.path });
+        known_keys.insert(module_key{ .base_va = prev.base_va, .path = prev.path });
     }
 
     std::vector<maps_delta_record>    deltas;
@@ -233,7 +235,8 @@ dl_module_watcher::poll()
     // any_of-pair implementation for callers that read deltas in order.
     for(const auto& prev : m_known)
     {
-        if(current_keys.find(module_key{ prev.base_va, prev.path }) == current_keys.end())
+        if(!current_keys.contains(
+               module_key{ .base_va = prev.base_va, .path = prev.path }))
         {
             maps_delta_record delta;
             delta.wall_ns   = wall;
@@ -246,7 +249,7 @@ dl_module_watcher::poll()
 
     for(const auto& cur : current)
     {
-        if(known_keys.find(module_key{ cur.base_va, cur.path }) == known_keys.end())
+        if(!known_keys.contains(module_key{ .base_va = cur.base_va, .path = cur.path }))
         {
             maps_delta_record delta;
             delta.wall_ns =

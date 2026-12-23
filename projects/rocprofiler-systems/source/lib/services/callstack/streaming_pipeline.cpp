@@ -9,12 +9,10 @@
 #include "services/callstack/dl_module_watcher.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/snapshot_codec.hpp"
-#include "services/callstack/time.hpp"
+#include "services/callstack/snapshot_ring.hpp"
 
-#include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <limits>
 #include <stdexcept>
 #include <sys/types.h>
 #include <utility>
@@ -70,15 +68,24 @@ streaming_pipeline::on_snapshot(pid_t tid, snapshot_window& previous,
     {
         m_cfg.total_counter->fetch_add(1, std::memory_order_relaxed);
     }
-    if(m_finalized) return;
+    if(m_finalized)
+    {
+        return;
+    }
 
     const auto record = m_encoder.encode(previous, static_cast<std::uint32_t>(tid), now);
     m_framer.write_encoded(record.type, record.body);
 
-    auto& records = record.type == record_type::snapshot_full    ? m_full_snapshots
-                    : record.type == record_type::snapshot_delta ? m_delta_snapshots
-                                                                 : m_repeat_snapshots;
-    records.fetch_add(1, std::memory_order_relaxed);
+    auto* records = &m_repeat_snapshots;
+    if(record.type == record_type::snapshot_full)
+    {
+        records = &m_full_snapshots;
+    }
+    else if(record.type == record_type::snapshot_delta)
+    {
+        records = &m_delta_snapshots;
+    }
+    records->fetch_add(1, std::memory_order_relaxed);
     m_snapshot_bytes.fetch_add(k_record_header_bytes + record.body.size(),
                                std::memory_order_relaxed);
 }
@@ -97,13 +104,18 @@ void
 streaming_pipeline::on_lost(std::uint64_t lost_count) noexcept
 {
     if(m_cfg.lost_counter)
+    {
         m_cfg.lost_counter->fetch_add(lost_count, std::memory_order_relaxed);
+    }
 }
 
 void
 streaming_pipeline::finalize()
 {
-    if(m_finalized) return;
+    if(m_finalized)
+    {
+        return;
+    }
     m_finalized = true;
 
     auto deltas = m_maps.poll();
@@ -130,11 +142,11 @@ streaming_pipeline::internal_errors() const noexcept
 streaming_pipeline::stats
 streaming_pipeline::snapshot() const noexcept
 {
-    return { m_internal_errors.load(std::memory_order_relaxed),
-             m_full_snapshots.load(std::memory_order_relaxed),
-             m_delta_snapshots.load(std::memory_order_relaxed),
-             m_repeat_snapshots.load(std::memory_order_relaxed),
-             m_snapshot_bytes.load(std::memory_order_relaxed) };
+    return { .internal_errors  = m_internal_errors.load(std::memory_order_relaxed),
+             .full_snapshots   = m_full_snapshots.load(std::memory_order_relaxed),
+             .delta_snapshots  = m_delta_snapshots.load(std::memory_order_relaxed),
+             .repeat_snapshots = m_repeat_snapshots.load(std::memory_order_relaxed),
+             .snapshot_bytes   = m_snapshot_bytes.load(std::memory_order_relaxed) };
 }
 
 }  // namespace rocprofsys::services::callstack

@@ -7,6 +7,7 @@
 #include "logger/debug.hpp"
 #include "services/callstack/display_name.hpp"
 #include "services/callstack/sampler.hpp"
+#include "services/callstack/types.hpp"
 #include "services/threads/thread_registry.hpp"
 
 #include <fmt/format.h>

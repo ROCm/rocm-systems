@@ -13,6 +13,7 @@
 #include "core/trace_cache/counter_schema_table.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
+#include "core/trace_cache/sample_type.hpp"
 #include <cstdint>
 
 #include "core/perfetto/category_registry.hpp"

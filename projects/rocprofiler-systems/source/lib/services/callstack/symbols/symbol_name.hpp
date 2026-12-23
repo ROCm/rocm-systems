@@ -39,18 +39,18 @@ public:
 private:
     /** Keeps the parameter list intact (callers want signatures); only
      *  strips clone tags and "(anonymous namespace)::" noise. */
-    static void clean(std::string& fn)
+    static void clean(std::string& name)
     {
-        if(const auto pos = fn.find(" [clone "); pos != std::string::npos)
+        if(const auto pos = name.find(" [clone "); pos != std::string::npos)
         {
-            fn.erase(pos);
+            name.erase(pos);
         }
 
         const std::string anon = "(anonymous namespace)::";
-        for(std::size_t pos = fn.find(anon); pos != std::string::npos;
-            pos             = fn.find(anon, pos))
+        for(std::size_t pos = name.find(anon); pos != std::string::npos;
+            pos             = name.find(anon, pos))
         {
-            fn.erase(pos, anon.size());
+            name.erase(pos, anon.size());
         }
     }
 

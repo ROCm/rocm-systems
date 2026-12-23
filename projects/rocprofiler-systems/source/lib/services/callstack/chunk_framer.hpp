@@ -31,7 +31,6 @@
 #include "services/callstack/records.hpp"
 #include "services/callstack/types.hpp"
 
-#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -50,7 +49,6 @@ static_assert(std::endian::native == std::endian::little,
               "sampling wire format is little-endian; this build assumes a "
               "little-endian host");
 
-// NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
 // k_default_chunk_bytes lives in types.hpp so that public headers
 // (sampling) can default their configs to it without pulling this
 // header's heavy transitive include set.
@@ -64,7 +62,6 @@ inline constexpr std::uint32_t k_min_chunk_bytes =
 
 /** @brief u16 record body_size limit. */
 inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
-// NOLINTEND(readability-identifier-naming)
 
 /**
  * @brief Serializes records into framed chunks and emits each completed
@@ -72,7 +69,7 @@ inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
  *
  * See file header for invariants.
  *
- * @note The chunk buffer is held inline as an alignas(64) std::array of
+ * @note The chunk buffer is held inline as a cache-line aligned std::array of
  *       k_default_chunk_bytes (1 MiB), so a chunk_framer instance is
  *       roughly 1 MiB in size. The class is one-per-streaming_pipeline
  *       (i.e. one-per-sampler), so total footprint at the design
@@ -105,7 +102,7 @@ public:
      *         k_default_chunk_bytes.
      */
     chunk_framer(config cfg, sink_fn sink)
-    : m_cfg(std::move(cfg))
+    : m_cfg(cfg)
     , m_sink(std::move(sink))
     {
         if(!m_sink)
@@ -223,11 +220,12 @@ public:
      */
     void write_split(const maps_init_record& rec)
     {
-        constexpr std::uint32_t fixed = sizeof(std::uint64_t) + sizeof(std::uint32_t);
+        constexpr std::uint32_t k_prefix_bytes =
+            sizeof(std::uint64_t) + sizeof(std::uint32_t);
 
         maps_init_record part;
         part.wall_ns       = rec.wall_ns;
-        std::uint32_t size = fixed;
+        std::uint32_t size = k_prefix_bytes;
         for(const auto& mod : rec.modules)
         {
             const std::uint32_t mod_size = module_size_on_wire(mod);
@@ -235,7 +233,7 @@ public:
             {
                 write(part);
                 part.modules.clear();
-                size = fixed;
+                size = k_prefix_bytes;
             }
             part.modules.push_back(mod);
             size += mod_size;
@@ -376,6 +374,9 @@ private:
 
     // ---- state -------------------------------------------------------------
 
+    static constexpr std::size_t k_cache_line_bytes = 64;
+    using chunk_buffer = std::array<std::byte, k_default_chunk_bytes>;
+
     config        m_cfg;
     sink_fn       m_sink;
     std::uint64_t m_chunk_seq = 0;
@@ -387,7 +388,7 @@ private:
      * cursor m_chunk_pos tracks the current write offset; it resets to
      * sizeof(chunk_header) after each sink flush via open_chunk().
      */
-    alignas(64) std::array<std::byte, k_default_chunk_bytes> m_chunk_buf{};
+    alignas(k_cache_line_bytes) chunk_buffer m_chunk_buf{};
 };
 
 }  // namespace rocprofsys::services::callstack

@@ -14,7 +14,6 @@
  */
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <variant>
@@ -127,7 +126,8 @@ struct chunk_header
     /** Chunk sequence number: 0, 1, 2, ... in the order the writer emits chunks. */
     std::uint64_t chunk_seq;
 };
-static_assert(sizeof(chunk_header) == 8, "chunk_header must be 8 bytes");
+static_assert(sizeof(chunk_header) == sizeof(std::uint64_t),
+              "chunk_header must be 8 bytes");
 
 #pragma pack(pop)
 

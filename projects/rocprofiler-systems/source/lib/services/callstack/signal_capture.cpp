@@ -50,14 +50,14 @@
 #include <utility>
 #include <vector>
 
-#include <poll.h>
 #include <signal.h>
 #include <sys/eventfd.h>
+#include <sys/poll.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
 #include <sys/ucontext.h>
 #include <sys/uio.h>
 #include <time.h>
-#include <ucontext.h>
 #include <unistd.h>
 
 namespace rocprofsys::services::callstack
@@ -114,10 +114,10 @@ constexpr std::size_t k_rsp_slot = 7;
 // Pack glibc ucontext gregs into the output-slot order above. Plain memory
 // reads of a fixed table -- async-signal-safe.
 void
-pack_regs(const ucontext_t*                                      uc,
+pack_regs(const ucontext_t*                                      context,
           std::array<std::uint64_t, k_perf_dwarf_n_regs_x86_64>& out) noexcept
 {
-    const auto& gregs = uc->uc_mcontext.gregs;
+    const auto& gregs = context->uc_mcontext.gregs;
     for(std::size_t i = 0; i < k_greg_order.size(); ++i)
     {
         out[i] = static_cast<std::uint64_t>(gregs[k_greg_order[i]]);
@@ -156,8 +156,8 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
 
     slot->ts_ns = clocks::timeline::now_ns();
 
-    const auto* uc = static_cast<const ucontext_t*>(ucontext);
-    pack_regs(uc, slot->regs);
+    const auto* context = static_cast<const ucontext_t*>(ucontext);
+    pack_regs(context, slot->regs);
     const std::uint64_t rsp = slot->regs[k_rsp_slot];
     slot->stack_base_addr   = rsp;
 
@@ -191,13 +191,13 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
     {
         return;
     }
-    const int fd = g_wake_fd.load(std::memory_order_acquire);
-    if(fd >= 0)
+    const int wake_fd = g_wake_fd.load(std::memory_order_acquire);
+    if(wake_fd >= 0)
     {
         const std::uint64_t one = 1;
         // Best-effort; EAGAIN on a saturated counter is fine (worker will drain).
-        const ssize_t wr = ::write(fd, &one, sizeof(one));
-        (void) wr;
+        const ssize_t written = ::write(wake_fd, &one, sizeof(one));
+        (void) written;
     }
 }
 
@@ -236,25 +236,25 @@ struct sigaction g_prev_action
 struct sigaction
 make_capture_action() noexcept
 {
-    struct sigaction sa
+    struct sigaction action
     {};
-    sa.sa_sigaction = &signal_handler;
-    sa.sa_flags     = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
-    ::sigemptyset(&sa.sa_mask);
-    return sa;
+    action.sa_sigaction = &signal_handler;
+    action.sa_flags     = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+    ::sigemptyset(&action.sa_mask);
+    return action;
 }
 
 bool
-is_capture_action(const struct sigaction& sa) noexcept
+is_capture_action(const struct sigaction& action) noexcept
 {
-    return (sa.sa_flags & SA_SIGINFO) != 0 && sa.sa_sigaction == &signal_handler;
+    return (action.sa_flags & SA_SIGINFO) != 0 && action.sa_sigaction == &signal_handler;
 }
 
 bool
-is_default_action(const struct sigaction& sa) noexcept
+is_default_action(const struct sigaction& action) noexcept
 {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast): SIG_DFL is a libc macro
-    return (sa.sa_flags & SA_SIGINFO) == 0 && sa.sa_handler == SIG_DFL;
+    return (action.sa_flags & SA_SIGINFO) == 0 && action.sa_handler == SIG_DFL;
 }
 
 // Install the capture handler for @p signal_no and remember the previous
@@ -413,36 +413,37 @@ signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
 
     // Reserve the map node first: nothing that can throw may run after the ring
     // is published or the timer is armed, or the handler would outlive its ring.
-    const auto    it = m_timers.try_emplace(tid).first;
-    thread_state& st = it->second;
+    const auto    entry  = m_timers.try_emplace(tid).first;
+    thread_state& thread = entry->second;
     try
     {
         // Allocate the per-thread ring OFF the signal path, then publish it before
         // arming the timer so the first tick already has a ring to fill.
-        st.ring = std::make_unique<snapshot_ring>(k_ring_capacity, k_slot_stack_bytes);
-        const auto ticket = g_ring_table.publish(*st.ring, stack_end);
+        thread.ring =
+            std::make_unique<snapshot_ring>(k_ring_capacity, k_slot_stack_bytes);
+        const auto ticket = g_ring_table.publish(*thread.ring, stack_end);
         if(!ticket.has_value())
         {
             throw std::runtime_error("signal_capture: ring table full");
         }
-        st.ticket = *ticket;
+        thread.ticket = *ticket;
 
         sigevent sev{};
         sev.sigev_notify          = SIGEV_THREAD_ID;
         sev.sigev_signo           = capture_signal();
         sev._sigev_un._tid        = tid;  // deliver to this specific kernel tid
-        sev.sigev_value.sival_ptr = ring_table::to_signal_value(st.ticket);
+        sev.sigev_value.sival_ptr = ring_table::to_signal_value(thread.ticket);
 
-        if(::timer_create(CLOCK_MONOTONIC, &sev, &st.timer) != 0)
+        if(::timer_create(CLOCK_MONOTONIC, &sev, &thread.timer) != 0)
         {
             const int err = errno;
-            retire_ring(st.ticket, std::move(st.ring));
+            retire_ring(thread.ticket, std::move(thread.ring));
             // The thread ended before its timer was armed -- silent. The kernel rejects
             // a SIGEV_THREAD_ID target that vanished with EINVAL; an EINVAL for a live
             // thread (bad signal) still throws.
             if(err == ESRCH || (err == EINVAL && thread_has_exited(tid)))
             {
-                m_timers.erase(it);
+                m_timers.erase(entry);
                 return;
             }
             throw std::system_error(err, std::generic_category(),
@@ -450,27 +451,27 @@ signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
         }
     } catch(...)
     {
-        m_timers.erase(it);
+        m_timers.erase(entry);
         throw;
     }
 
     if(m_armed)
     {
-        arm_timer(st.timer);
+        arm_timer(thread.timer);
     }
 }
 
 void
 signal_capture::detach_tid(pid_t tid) noexcept
 {
-    auto it = m_timers.find(tid);
-    if(it == m_timers.end())
+    const auto entry = m_timers.find(tid);
+    if(entry == m_timers.end())
     {
         return;
     }
-    (void) ::timer_delete(it->second.timer);
-    retire_ring(it->second.ticket, std::move(it->second.ring));
-    m_timers.erase(it);
+    (void) ::timer_delete(entry->second.timer);
+    retire_ring(entry->second.ticket, std::move(entry->second.ring));
+    m_timers.erase(entry);
     reclaim_retired();
 }
 
@@ -516,8 +517,8 @@ signal_capture::wait(int timeout_ms) noexcept
     }
     // Drain the eventfd counter so the next poll blocks until the next tick.
     std::uint64_t drain_val = 0;
-    const ssize_t rd        = ::read(m_wake_fd, &drain_val, sizeof(drain_val));
-    (void) rd;
+    const ssize_t got       = ::read(m_wake_fd, &drain_val, sizeof(drain_val));
+    (void) got;
     return 1;
 }
 
@@ -526,20 +527,20 @@ signal_capture::wake() noexcept
 {
     const std::uint64_t one = 1;
     // Non-blocking; EAGAIN only on a saturated counter, when a wake is pending anyway.
-    const ssize_t wr = ::write(m_wake_fd, &one, sizeof(one));
-    (void) wr;
+    const ssize_t written = ::write(m_wake_fd, &one, sizeof(one));
+    (void) written;
 }
 
 void
 signal_capture::drain_into(streaming_pipeline& pipeline)
 {
     std::uint64_t modules_known_at = 0;
-    for(auto& [tid, st] : m_timers)
+    for(auto& [tid, thread] : m_timers)
     {
-        snapshot_ring& ring = *st.ring;
-        if(st.window == nullptr)
+        snapshot_ring& ring = *thread.ring;
+        if(thread.window == nullptr)
         {
-            st.window = std::make_unique<snapshot_window>();
+            thread.window = std::make_unique<snapshot_window>();
         }
         for(const snapshot* snap = ring.pop(); snap != nullptr; snap = ring.pop())
         {
@@ -548,17 +549,17 @@ signal_capture::drain_into(streaming_pipeline& pipeline)
                 // The reader unwinds this snapshot with the modules it has read so far.
                 modules_known_at = pipeline.poll_modules();
             }
-            pipeline.on_snapshot(tid, *st.window, *snap);
+            pipeline.on_snapshot(tid, *thread.window, *snap);
             ring.consume();
         }
 
         // Surface ring overflow as lost. Only the delta since the last drain is
         // forwarded.
         const std::uint64_t total_lost = ring.lost();
-        if(total_lost > st.forwarded_lost)
+        if(total_lost > thread.forwarded_lost)
         {
-            pipeline.on_lost(total_lost - st.forwarded_lost);
-            st.forwarded_lost = total_lost;
+            pipeline.on_lost(total_lost - thread.forwarded_lost);
+            thread.forwarded_lost = total_lost;
         }
     }
 }
@@ -568,9 +569,9 @@ signal_capture::disable_all() noexcept
 {
     m_armed = false;
     const itimerspec disarm{};  // all-zero it_value disarms the timer
-    for(auto& [tid, st] : m_timers)
+    for(auto& [tid, thread] : m_timers)
     {
-        (void) ::timer_settime(st.timer, 0, &disarm, nullptr);
+        (void) ::timer_settime(thread.timer, 0, &disarm, nullptr);
     }
 }
 
@@ -578,19 +579,19 @@ void
 signal_capture::enable_all() noexcept
 {
     m_armed = true;
-    for(auto& [tid, st] : m_timers)
+    for(auto& [tid, thread] : m_timers)
     {
-        arm_timer(st.timer);
+        arm_timer(thread.timer);
     }
 }
 
 void
 signal_capture::close_all() noexcept
 {
-    for(auto& [tid, st] : m_timers)
+    for(auto& [tid, thread] : m_timers)
     {
-        (void) ::timer_delete(st.timer);
-        retire_ring(st.ticket, std::move(st.ring));
+        (void) ::timer_delete(thread.timer);
+        retire_ring(thread.ticket, std::move(thread.ring));
     }
     m_timers.clear();
 

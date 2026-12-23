@@ -9,6 +9,7 @@
 
 #include <condition_variable>
 #include <fcntl.h>
+#include <ios>
 #include <memory>
 #include <mutex>
 #include <sstream>

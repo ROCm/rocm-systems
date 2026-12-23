@@ -35,7 +35,6 @@
 
 #include "services/callstack/machine_snapshot.hpp"
 #include "services/callstack/module_map.hpp"
-#include "services/callstack/perf_regs.hpp"
 
 #include <cstddef>
 #include <cstdint>

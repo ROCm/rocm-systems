@@ -10,7 +10,6 @@
 
 #include "services/callstack/clock_kind.hpp"
 
-#include <chrono>
 #include <cstdint>
 
 #include <time.h>
@@ -36,10 +35,11 @@ clock_id_of(clock_kind kind) noexcept
 [[nodiscard]] inline std::uint64_t
 clock_now_ns(clock_kind kind) noexcept
 {
-    timespec ts{};
-    ::clock_gettime(clock_id_of(kind), &ts);
-    return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
-           static_cast<std::uint64_t>(ts.tv_nsec);
+    constexpr std::uint64_t k_ns_per_sec = 1'000'000'000ULL;
+    timespec                now{};
+    ::clock_gettime(clock_id_of(kind), &now);
+    return static_cast<std::uint64_t>(now.tv_sec) * k_ns_per_sec +
+           static_cast<std::uint64_t>(now.tv_nsec);
 }
 
 }  // namespace rocprofsys::services::callstack

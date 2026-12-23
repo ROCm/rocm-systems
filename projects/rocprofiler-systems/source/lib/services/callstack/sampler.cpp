@@ -6,16 +6,21 @@
 // the heavy bodies.
 
 #include "services/callstack/sampler.hpp"
+#include "common/spin_mutex.hpp"
 #include "logger/debug.hpp"
 #include "services/callstack/clock_kind.hpp"
+#include "services/callstack/display_name.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 #include "services/callstack/types.hpp"
+#include "services/threads/types.hpp"
 
 #include <fmt/format.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <stdexcept>
@@ -25,7 +30,6 @@
 #include <vector>
 
 #include <pthread.h>
-#include <sys/types.h>
 
 namespace rocprofsys::services::callstack
 {
@@ -91,9 +95,15 @@ sampler::on_child_fork() noexcept
 {
     // Worker thread does not exist in the child (fork copies only
     // the calling thread). Detach to avoid std::terminate at dtor.
-    if(m_worker.joinable()) m_worker.detach();
+    if(m_worker.joinable())
+    {
+        m_worker.detach();
+    }
     m_capture.on_child_fork();
-    if(m_streaming) m_streaming->abandon();
+    if(m_streaming)
+    {
+        m_streaming->abandon();
+    }
     m_streaming.reset();
     // The worker may have held the mutex at fork time; it can never unlock it here.
     std::construct_at(&m_state_mutex);
@@ -104,13 +114,16 @@ sampler::on_child_fork() noexcept
 void
 sampler::start()
 {
-    if(m_running.load(std::memory_order_acquire)) return;
+    if(m_running.load(std::memory_order_acquire))
+    {
+        return;
+    }
 
     try
     {
         m_paused.store(false, std::memory_order_release);
         {
-            const std::lock_guard<std::mutex> lk(m_state_mutex);
+            const std::lock_guard<std::mutex> lock(m_state_mutex);
             m_streaming.emplace(build_streaming_config());
             m_final_stream_stats = {};
         }
@@ -137,9 +150,12 @@ void
 sampler::rollback_start() noexcept
 {
     m_shutdown.store(true, std::memory_order_release);
-    if(m_worker.joinable()) m_worker.join();
+    if(m_worker.joinable())
+    {
+        m_worker.join();
+    }
 
-    const std::lock_guard<std::mutex> lk(m_state_mutex);
+    const std::lock_guard<std::mutex> lock(m_state_mutex);
     m_capture.close_all();
     if(m_streaming)
     {
@@ -151,25 +167,40 @@ sampler::rollback_start() noexcept
 void
 sampler::pause() noexcept
 {
-    if(!m_running.load(std::memory_order_acquire)) return;
-    if(m_paused.exchange(true, std::memory_order_acq_rel)) return;
-    const std::lock_guard<std::mutex> lk(m_state_mutex);
+    if(!m_running.load(std::memory_order_acquire))
+    {
+        return;
+    }
+    if(m_paused.exchange(true, std::memory_order_acq_rel))
+    {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(m_state_mutex);
     m_capture.disable_all();
 }
 
 void
 sampler::resume() noexcept
 {
-    if(!m_running.load(std::memory_order_acquire)) return;
-    if(!m_paused.exchange(false, std::memory_order_acq_rel)) return;
-    const std::lock_guard<std::mutex> lk(m_state_mutex);
+    if(!m_running.load(std::memory_order_acquire))
+    {
+        return;
+    }
+    if(!m_paused.exchange(false, std::memory_order_acq_rel))
+    {
+        return;
+    }
+    const std::lock_guard<std::mutex> lock(m_state_mutex);
     m_capture.enable_all();
 }
 
 void
 sampler::stop()
 {
-    if(!m_running.exchange(false, std::memory_order_acq_rel)) return;
+    if(!m_running.exchange(false, std::memory_order_acq_rel))
+    {
+        return;
+    }
     {
         // From here no callback queues a request: push_request() checks m_running under
         // this lock. The threads that still run lose their timers in close_all() below.
@@ -177,10 +208,13 @@ sampler::stop()
         m_requests.clear();
     }
     m_shutdown.store(true, std::memory_order_release);
-    if(m_worker.joinable()) m_worker.join();
+    if(m_worker.joinable())
+    {
+        m_worker.join();
+    }
 
     {
-        const std::lock_guard<std::mutex> lk(m_state_mutex);
+        const std::lock_guard<std::mutex> lock(m_state_mutex);
         // A failed worker may have left a sink error behind: the stream ends where the
         // worker stopped, and nothing more is written to it.
         const bool worker_failed = m_worker_failed.load(std::memory_order_acquire);
@@ -209,6 +243,11 @@ sampler::stop()
 void
 sampler::drain_once()
 {
+    // Both callers run only while a stream is open.
+    if(!m_streaming)
+    {
+        throw std::logic_error("sampler: drain without a streaming pipeline");
+    }
     m_capture.drain_into(*m_streaming);
 }
 
@@ -274,7 +313,7 @@ sampler::apply_thread_requests()
     // An attach whose detach is in the same batch: the thread has already ended, and
     // timer_create() would fail for it. Neither is applied.
     auto skipped        = std::vector<bool>(requests.size(), false);
-    auto pending_attach = std::unordered_map<pid_t, std::size_t>{};
+    auto pending_attach = std::unordered_map<threads::pid_type, std::size_t>{};
     for(std::size_t i = 0; i < requests.size(); ++i)
     {
         const auto& request = requests[i];
@@ -314,7 +353,7 @@ sampler::apply_thread_requests()
 void
 sampler::attach_thread(const thread_request& request)
 {
-    const pid_t tid = request.tid;
+    const threads::pid_type tid = request.tid;
     // A failed attach costs only this thread's samples: it runs unsampled.
     try
     {
@@ -340,7 +379,7 @@ sampler::attach_thread(const thread_request& request)
 }
 
 void
-sampler::on_attach_failure(pid_t tid, const std::exception& error)
+sampler::on_attach_failure(threads::pid_type tid, const std::exception& error)
 {
     m_failed_attaches.fetch_add(1, std::memory_order_relaxed);
     if(!std::exchange(m_attach_failure_logged, true))

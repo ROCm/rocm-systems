@@ -9,6 +9,7 @@
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/machine_snapshot.hpp"
 #include "services/callstack/module_map.hpp"
+#include "services/callstack/perf_regs.hpp"
 
 #include <algorithm>
 #include <array>
@@ -26,8 +27,9 @@
 #include <gelf.h>
 #include <libelf.h>
 
+#include <asm/perf_regs.h>
+#include <elf.h>
 #include <fcntl.h>
-#include <link.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -39,7 +41,6 @@ namespace
 
 namespace detail
 {
-// NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
 /** Number of registers libdwfl needs from us (RAX..R15 + RIP per SysV). */
 inline constexpr std::uint32_t k_dwarf_n_regs_x86_64 = 17;
 
@@ -51,26 +52,25 @@ struct reg_pair
 };
 
 inline constexpr std::array<reg_pair, k_dwarf_n_regs_x86_64> k_reg_map = { {
-    { 0, perf_slot_of(PERF_REG_X86_AX) },
-    { 1, perf_slot_of(PERF_REG_X86_DX) },
-    { 2, perf_slot_of(PERF_REG_X86_CX) },
-    { 3, perf_slot_of(PERF_REG_X86_BX) },
-    { 4, perf_slot_of(PERF_REG_X86_SI) },
-    { 5, perf_slot_of(PERF_REG_X86_DI) },
-    { 6, perf_slot_of(PERF_REG_X86_BP) },
-    { 7, perf_slot_of(PERF_REG_X86_SP) },
-    { 8, perf_slot_of(PERF_REG_X86_R8) },
-    { 9, perf_slot_of(PERF_REG_X86_R9) },
-    { 10, perf_slot_of(PERF_REG_X86_R10) },
-    { 11, perf_slot_of(PERF_REG_X86_R11) },
-    { 12, perf_slot_of(PERF_REG_X86_R12) },
-    { 13, perf_slot_of(PERF_REG_X86_R13) },
-    { 14, perf_slot_of(PERF_REG_X86_R14) },
-    { 15, perf_slot_of(PERF_REG_X86_R15) },
-    { 16, perf_slot_of(PERF_REG_X86_IP) },
+    { .dwarf = 0, .slot = perf_slot_of(PERF_REG_X86_AX) },
+    { .dwarf = 1, .slot = perf_slot_of(PERF_REG_X86_DX) },
+    { .dwarf = 2, .slot = perf_slot_of(PERF_REG_X86_CX) },
+    { .dwarf = 3, .slot = perf_slot_of(PERF_REG_X86_BX) },
+    { .dwarf = 4, .slot = perf_slot_of(PERF_REG_X86_SI) },
+    { .dwarf = 5, .slot = perf_slot_of(PERF_REG_X86_DI) },
+    { .dwarf = 6, .slot = perf_slot_of(PERF_REG_X86_BP) },
+    { .dwarf = 7, .slot = perf_slot_of(PERF_REG_X86_SP) },
+    { .dwarf = 8, .slot = perf_slot_of(PERF_REG_X86_R8) },
+    { .dwarf = 9, .slot = perf_slot_of(PERF_REG_X86_R9) },
+    { .dwarf = 10, .slot = perf_slot_of(PERF_REG_X86_R10) },
+    { .dwarf = 11, .slot = perf_slot_of(PERF_REG_X86_R11) },
+    { .dwarf = 12, .slot = perf_slot_of(PERF_REG_X86_R12) },
+    { .dwarf = 13, .slot = perf_slot_of(PERF_REG_X86_R13) },
+    { .dwarf = 14, .slot = perf_slot_of(PERF_REG_X86_R14) },
+    { .dwarf = 15, .slot = perf_slot_of(PERF_REG_X86_R15) },
+    { .dwarf = 16, .slot = perf_slot_of(PERF_REG_X86_IP) },
 } };
 
-// NOLINTEND(readability-identifier-naming)
 }  // namespace detail
 
 }  // namespace
@@ -122,9 +122,10 @@ private:
         // on the next frame, so unwind from the state after the return.
         if(max_frames > 1 && is_return_instruction(snap.regs[k_perf_slot_rip]))
         {
-            if(const std::uint32_t n = unwind_from_return(snap, out, max_frames); n != 0)
+            if(const std::uint32_t written = unwind_from_return(snap, out, max_frames);
+               written != 0)
             {
-                return n;
+                return written;
             }
         }
         // Code without CFI (PLT stub, ld.so, hand-written asm) cannot be unwound
@@ -135,10 +136,11 @@ private:
         const std::uint32_t walked = walk(snap, out, max_frames);
         if(max_frames > 1 && !has_cfi(snap.regs[k_perf_slot_rip]))
         {
-            if(const std::uint32_t n = unwind_from_return(snap, out, max_frames, true);
-               n > 1)
+            if(const std::uint32_t written =
+                   unwind_from_return(snap, out, max_frames, true);
+               written > 1)
             {
-                return n;
+                return written;
             }
         }
         return walked;
@@ -183,35 +185,34 @@ private:
                                             .stack_addr = snap.stack_addr,
                                             .stack      = snap.stack };
 
-        out[0]                = snap.regs[k_perf_slot_rip];
-        const std::uint32_t n = walk(caller_snap, out + 1, max_frames - 1);
-        if(n == 0)
+        out[0]                      = snap.regs[k_perf_slot_rip];
+        const std::uint32_t written = walk(caller_snap, out + 1, max_frames - 1);
+        if(written == 0)
         {
             return 0;
         }
-        return n + 1;
+        return written + 1;
     }
 
-    /** True when the eh_frame or DWARF CFI of the module holding @p pc has a row for it.
-     */
-    bool has_cfi(std::uint64_t pc) const noexcept
+    /** True when the eh_frame or DWARF CFI of the module has a row for @p address. */
+    bool has_cfi(std::uint64_t address) const noexcept
     {
-        Dwfl_Module* const module = dwfl_addrmodule(m_dwfl, pc);
+        Dwfl_Module* const module = dwfl_addrmodule(m_dwfl, address);
         if(module == nullptr)
         {
             return false;
         }
-        const auto covers = [pc](Dwarf_CFI* cfi, Dwarf_Addr bias) {
+        const auto covers = [address](Dwarf_CFI* cfi, Dwarf_Addr bias) {
             if(cfi == nullptr)
             {
                 return false;
             }
             Dwarf_Frame* frame = nullptr;
-            if(dwarf_cfi_addrframe(cfi, pc - bias, &frame) != 0)
+            if(dwarf_cfi_addrframe(cfi, address - bias, &frame) != 0)
             {
                 return false;
             }
-            std::free(frame);
+            const std::unique_ptr<Dwarf_Frame, decltype(&::free)> owner{ frame, &::free };
             return true;
         };
         // libdwfl sets `bias`, so it is read only after the call has returned: as two
@@ -234,8 +235,10 @@ private:
         constexpr std::uint8_t k_modrm_rip_rel  = 0x15;
         constexpr std::uint8_t k_modrm_reg_mask = 0xF8;
         constexpr std::uint8_t k_modrm_call_reg = 0xD0;
+        // The longest of the call forms below.
+        constexpr std::size_t k_call_window_bytes = 6;
 
-        std::array<std::uint8_t, 6> code{};
+        std::array<std::uint8_t, k_call_window_bytes> code{};
         if(!read_code(return_addr - code.size(), code))
         {
             return false;
@@ -248,7 +251,7 @@ private:
     }
 
     /** True for ret, ret imm16 and their rep/bnd-prefixed forms. */
-    bool is_return_instruction(std::uint64_t pc) const noexcept
+    bool is_return_instruction(std::uint64_t address) const noexcept
     {
         constexpr std::uint8_t k_ret_near     = 0xC3;
         constexpr std::uint8_t k_ret_near_imm = 0xC2;
@@ -256,7 +259,7 @@ private:
         constexpr std::uint8_t k_prefix_bnd   = 0xF2;
 
         std::array<std::uint8_t, 2> code{};
-        if(!read_code(pc, code))
+        if(!read_code(address, code))
         {
             return false;
         }
@@ -430,9 +433,7 @@ private:
     // The kernel never assigns tid 0 to userspace; we pass 1 as a
     // synthetic id so libdwfl's per-thread iteration terminates after
     // the single snapshot we want to unwind.
-    // NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
     static constexpr pid_t k_synthetic_tid = 1;
-    // NOLINTEND(readability-identifier-naming)
 
     struct thread_state
     {
@@ -445,12 +446,12 @@ private:
 
     static Dwfl_Callbacks make_callbacks() noexcept
     {
-        Dwfl_Callbacks cb{};
-        cb.find_elf        = &dwfl_linux_proc_find_elf;
-        cb.find_debuginfo  = &dwfl_standard_find_debuginfo;
-        cb.section_address = &dwfl_offline_section_address;
-        cb.debuginfo_path  = nullptr;
-        return cb;
+        Dwfl_Callbacks callbacks{};
+        callbacks.find_elf        = &dwfl_linux_proc_find_elf;
+        callbacks.find_debuginfo  = &dwfl_standard_find_debuginfo;
+        callbacks.section_address = &dwfl_offline_section_address;
+        callbacks.debuginfo_path  = nullptr;
+        return callbacks;
     }
 
     Dwfl* build_dwfl() noexcept
@@ -471,8 +472,8 @@ private:
 
     static int frame_cb(Dwfl_Frame* state, void* arg) noexcept
     {
-        auto* ts = static_cast<thread_state*>(arg);
-        if(ts->n >= ts->cap)
+        auto* thread = static_cast<thread_state*>(arg);
+        if(thread->n >= thread->cap)
         {
             return DWARF_CB_ABORT;
         }
@@ -485,26 +486,26 @@ private:
         }
 
         // A caller frame's pc is a return address; report the call site.
-        auto ip = static_cast<std::uint64_t>(program_counter);
-        if(!is_activation && ip != 0)
+        auto frame_address = static_cast<std::uint64_t>(program_counter);
+        if(!is_activation && frame_address != 0)
         {
-            --ip;
+            --frame_address;
         }
-        ts->out[ts->n++] = ip;
-        return (ts->n >= ts->cap) ? DWARF_CB_ABORT : DWARF_CB_OK;
+        thread->out[thread->n++] = frame_address;
+        return (thread->n >= thread->cap) ? DWARF_CB_ABORT : DWARF_CB_OK;
     }
 
     static pid_t cb_next_thread(Dwfl* /*dwfl*/, void* dwfl_arg,
                                 void** thread_argp) noexcept
     {
-        auto* ts = static_cast<thread_state*>(dwfl_arg);
-        if(ts->iterated)
+        auto* thread = static_cast<thread_state*>(dwfl_arg);
+        if(thread->iterated)
         {
             *thread_argp = nullptr;
             return 0;
         }
-        ts->iterated = true;
-        *thread_argp = ts;
+        thread->iterated = true;
+        *thread_argp     = thread;
         return k_synthetic_tid;
     }
 
@@ -538,32 +539,32 @@ private:
 
     static bool cb_set_initial_registers(Dwfl_Thread* thread, void* thread_arg) noexcept
     {
-        auto*                   ts = static_cast<thread_state*>(thread_arg);
-        const machine_snapshot* sn = ts->snap;
+        const auto*             current = static_cast<const thread_state*>(thread_arg);
+        const machine_snapshot* snap    = current->snap;
 
         std::array<Dwarf_Word, detail::k_dwarf_n_regs_x86_64> dwarf_regs{};
         for(const auto& [dwarf, slot] : detail::k_reg_map)
-            dwarf_regs[dwarf] = sn->regs[slot];
+        {
+            dwarf_regs[dwarf] = snap->regs[slot];
+        }
 
         return dwfl_thread_state_registers(thread, /*firstreg=*/0,
                                            /*nregs=*/detail::k_dwarf_n_regs_x86_64,
                                            dwarf_regs.data());
     }
 
-    // NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
     static inline const Dwfl_Thread_Callbacks k_thread_callbacks = {
-        &cb_next_thread,            //
-        &cb_get_thread,             //
-        &cb_memory_read,            //
-        &cb_set_initial_registers,  //
-        /*detach=*/nullptr,         //
-        /*thread_detach=*/nullptr   //
+        .next_thread           = &cb_next_thread,
+        .get_thread            = &cb_get_thread,
+        .memory_read           = &cb_memory_read,
+        .set_initial_registers = &cb_set_initial_registers,
+        .detach                = nullptr,
+        .thread_detach         = nullptr
     };
-    // NOLINTEND(readability-identifier-naming)
 
     const module_map&                                             m_modules;
     std::uint64_t                                                 m_time_ns = 0;
-    module_map::set_id                                            m_set_id{};
+    module_map::set_id                                            m_set_id;
     std::unordered_map<std::string, std::optional<std::uint64_t>> m_exec_vaddr;
 
     Dwfl_Callbacks m_dwfl_callbacks;

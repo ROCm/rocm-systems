@@ -16,7 +16,6 @@
 namespace rocprofsys::services::callstack
 {
 
-// NOLINTBEGIN(readability-identifier-naming): project-wide k_* constant naming.
 /**
  * @brief Subset of x86_64 registers requested via PERF_SAMPLE_REGS_USER.
  *
@@ -45,9 +44,12 @@ perf_slot_of(unsigned reg) noexcept
 
 inline constexpr std::uint32_t k_perf_slot_rip = perf_slot_of(PERF_REG_X86_IP);
 inline constexpr std::uint32_t k_perf_slot_rsp = perf_slot_of(PERF_REG_X86_SP);
-// NOLINTEND(readability-identifier-naming)
 
-static_assert(k_perf_slot_rip == 8, "kernel perf register ABI changed");
-static_assert(k_perf_dwarf_n_regs_x86_64 == 18, "kernel perf register ABI changed");
+inline constexpr std::uint32_t k_expected_slot_rip  = 8;
+inline constexpr std::uint32_t k_expected_reg_count = 18;
+
+static_assert(k_perf_slot_rip == k_expected_slot_rip, "kernel perf register ABI changed");
+static_assert(k_perf_dwarf_n_regs_x86_64 == k_expected_reg_count,
+              "kernel perf register ABI changed");
 
 }  // namespace rocprofsys::services::callstack

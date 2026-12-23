@@ -31,7 +31,6 @@
  */
 
 #include "common/spin_mutex.hpp"
-#include "services/callstack/display_name.hpp"
 #include "services/callstack/signal_capture.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 #include "services/callstack/types.hpp"
@@ -41,12 +40,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <mutex>
 #include <optional>
 #include <thread>
 #include <vector>
-
-#include <sys/types.h>
 
 namespace rocprofsys::services::callstack
 {
@@ -233,7 +231,7 @@ public:
      */
     [[nodiscard]] std::uint64_t streaming_internal_errors() const noexcept
     {
-        const std::lock_guard<std::mutex> lk(m_state_mutex);
+        const std::lock_guard<std::mutex> lock(m_state_mutex);
         return m_streaming ? m_streaming->internal_errors()
                            : m_final_stream_stats.internal_errors;
     }
@@ -294,8 +292,8 @@ private:
     /// A thread start or end, queued by the registry's callbacks for the worker.
     struct thread_request
     {
-        pid_t        tid  = 0;
-        request_kind kind = request_kind::attach;
+        threads::pid_type tid  = 0;
+        request_kind      kind = request_kind::attach;
         // Attach only: see signal_capture::attach_tid().
         std::uint64_t stack_end = 0;
     };
@@ -306,7 +304,7 @@ private:
     // the samples already in the thread's ring.
     void apply_thread_requests();
     void attach_thread(const thread_request& request);
-    void on_attach_failure(pid_t tid, const std::exception& error);
+    void on_attach_failure(threads::pid_type tid, const std::exception& error);
 
     // ----- worker thread (hot path; no allocations per sample) -------------
     void worker_loop() noexcept;

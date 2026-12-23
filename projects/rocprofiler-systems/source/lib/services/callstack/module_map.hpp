@@ -20,6 +20,7 @@
 
 #include "services/callstack/records.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -64,15 +65,15 @@ public:
      *
      * A module is a candidate when `load_ts <= timestamp_ns` and, if it
      * was later removed, `timestamp_ns` is strictly before its
-     * `unload_ts`. @p ip must additionally fall inside
+     * `unload_ts`. @p instruction_pointer must additionally fall inside
      * `[base_va, base_va + size)`.
      *
-     * @param ip Instruction pointer to resolve.
+     * @param instruction_pointer Instruction pointer to resolve.
      * @param timestamp_ns Sample timestamp to resolve against.
      * @return The covering module, or std::nullopt if no module was loaded
      *         at that address at that time.
      */
-    [[nodiscard]] std::optional<module_ref> resolve(std::uint64_t ip,
+    [[nodiscard]] std::optional<module_ref> resolve(std::uint64_t instruction_pointer,
                                                     std::uint64_t timestamp_ns) const;
 
     /** @brief Modules loaded at @p timestamp_ns, by the rule of resolve(). */

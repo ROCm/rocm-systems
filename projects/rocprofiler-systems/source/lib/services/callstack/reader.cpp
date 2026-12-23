@@ -12,7 +12,9 @@
  */
 
 #include "services/callstack/reader.hpp"
+#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/records.hpp"
+#include "services/callstack/snapshot_codec.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -29,6 +31,7 @@
 static_assert(std::endian::native == std::endian::little,
               "the wire format is little-endian only");
 
+#include <fmt/base.h>
 #include <fmt/format.h>
 
 namespace rocprofsys::services::callstack
@@ -37,10 +40,8 @@ namespace rocprofsys::services::callstack
 namespace
 {
 
-// NOLINTBEGIN(readability-identifier-naming): k_*-lowercase project convention
 constexpr std::size_t k_chunk_header_bytes  = sizeof(chunk_header);
 constexpr std::size_t k_record_header_bytes = 3;  // u8 type, u16 body_size
-// NOLINTEND(readability-identifier-naming)
 
 /**
  * @brief Throws for a malformed unit (decision 1). Post-processing logs the message and
@@ -94,10 +95,14 @@ decode_module(const std::byte*& cur, const std::byte* end, module_info& out)
         malformed("module entry needs {} bytes, {} are left", fixed, left);
     }
 
+    constexpr std::size_t k_size_at        = sizeof(std::uint64_t);
+    constexpr std::size_t k_file_offset_at = 2 * sizeof(std::uint64_t);
+    constexpr std::size_t k_path_len_at    = 3 * sizeof(std::uint64_t);
+
     out.base_va         = load_le<std::uint64_t>(cur);
-    out.size            = load_le<std::uint64_t>(cur + 8);
-    out.file_offset     = load_le<std::uint64_t>(cur + 16);
-    const auto path_len = load_le<std::uint32_t>(cur + 24);
+    out.size            = load_le<std::uint64_t>(cur + k_size_at);
+    out.file_offset     = load_le<std::uint64_t>(cur + k_file_offset_at);
+    const auto path_len = load_le<std::uint32_t>(cur + k_path_len_at);
     cur += fixed;
 
     if(static_cast<std::size_t>(end - cur) < path_len)

@@ -5,7 +5,6 @@
 #include "common/path.hpp"
 #include "core/config.hpp"
 #include "core/trace_cache/sample_type.hpp"
-#include "logger/debug.hpp"
 #include "rocprofiler-systems/categories.h"
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/frame_limits.hpp"

@@ -19,7 +19,6 @@
 namespace rocprofsys::services::callstack
 {
 
-// NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
 /**
  * @brief Default target chunk size (1 MiB) used by chunk_framer.
  *
@@ -28,7 +27,6 @@ namespace rocprofsys::services::callstack
  * heavy transitive include set.
  */
 inline constexpr std::uint32_t k_default_chunk_bytes = 1U << 20;
-// NOLINTEND(readability-identifier-naming)
 
 /**
  * Host-supplied sink for the compressed byte stream produced by the

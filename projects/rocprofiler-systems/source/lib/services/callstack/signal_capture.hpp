@@ -41,7 +41,6 @@
 #include <vector>
 
 #include <sys/types.h>
-#include <time.h>
 
 namespace rocprofsys::services::callstack
 {

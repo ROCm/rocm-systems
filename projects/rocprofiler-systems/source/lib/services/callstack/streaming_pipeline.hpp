@@ -22,12 +22,12 @@
 #include "services/callstack/clock_kind.hpp"
 #include "services/callstack/dl_module_watcher.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_ring.hpp"
 #include "services/callstack/types.hpp"
 
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <string>
 #include <sys/types.h>
 
 namespace rocprofsys::services::callstack

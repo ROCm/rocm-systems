@@ -85,28 +85,31 @@ struct word_range
  */
 class snapshot_window
 {
+    using buffer = std::array<std::byte, k_snapshot_window_bytes>;
+    static_assert(sizeof(buffer) == k_snapshot_window_bytes && alignof(buffer) == 1);
+
 public:
     snapshot_window()
-    : m_bytes{ std::make_unique_for_overwrite<std::byte[]>(k_snapshot_window_bytes) }
+    : m_bytes{ std::make_unique_for_overwrite<buffer>() }
     {}
 
     [[nodiscard]] std::byte* at(std::uint64_t addr) noexcept
     {
-        return m_bytes.get() + (addr & (k_snapshot_window_bytes - 1));
+        return m_bytes->data() + (addr & (k_snapshot_window_bytes - 1));
     }
 
     void put(std::uint64_t addr, const std::byte* src, std::size_t count) noexcept
     {
         const std::size_t first = until_wrap(addr, count);
         std::memcpy(at(addr), src, first);
-        std::memcpy(m_bytes.get(), src + first, count - first);
+        std::memcpy(m_bytes->data(), src + first, count - first);
     }
 
     void get(std::uint64_t addr, std::byte* dst, std::size_t count) noexcept
     {
         const std::size_t first = until_wrap(addr, count);
         std::memcpy(dst, at(addr), first);
-        std::memcpy(dst + first, m_bytes.get(), count - first);
+        std::memcpy(dst + first, m_bytes->data(), count - first);
     }
 
     bool                                            is_set = false;
@@ -123,7 +126,7 @@ private:
         return std::min<std::size_t>(count, k_snapshot_window_bytes - offset);
     }
 
-    std::unique_ptr<std::byte[]> m_bytes;
+    std::unique_ptr<buffer> m_bytes;
 };
 
 /**
@@ -187,15 +190,15 @@ public:
         remember(previous, now, words);
         if(is_repeat)
         {
-            return { record_type::snapshot_repeat,
-                     { m_body.data(), k_repeat_body_bytes } };
+            return { .type = record_type::snapshot_repeat,
+                     .body = { m_body.data(), k_repeat_body_bytes } };
         }
         const std::size_t size = body_size();
         if(size >= k_full_prefix_bytes + now.stack_size)
         {
             return encode_full(previous, tid, now, words);
         }
-        return { record_type::snapshot_delta, { m_body.data(), size } };
+        return { .type = record_type::snapshot_delta, .body = { m_body.data(), size } };
     }
 
     static constexpr std::size_t k_repeat_body_bytes = 12;
@@ -220,7 +223,8 @@ private:
         previous.put(words.begin, stack + (words.begin - now.stack_base_addr),
                      words.end - words.begin);
         remember(previous, now, words);
-        return { record_type::snapshot_full, { m_body.data(), body_size() } };
+        return { .type = record_type::snapshot_full,
+                 .body = { m_body.data(), body_size() } };
     }
 
     static void remember(snapshot_window& window, const snapshot& now,
