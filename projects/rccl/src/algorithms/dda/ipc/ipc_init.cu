@@ -49,6 +49,74 @@ void freeDdaIpcScratch(ncclComm* comm, void* scratch, size_t bytes) {
   CUDACHECKIGNORE(cudaFree(scratch));
 }
 
+// Allocates, zeroes and maps the store-only AllReduce's fine-grained push buffer when the push tier is on. Every rank
+// ends with it or none does; a rank-local failure only turns the push tier off. Returns an error only when a peer may
+// still map this rank's buffer, which then stays allocated.
+ncclResult_t ddaIpcPushBufferInit(ncclComm* comm, DdaIpcBarrierState* state) {
+  if (!rcclParamDdaEnable() || rcclDdaIpcArPushMinBytes(comm) == 0) {
+    return ncclSuccess;
+  }
+  constexpr size_t bytes = nccl_dda_detail::kDdaIpcPushBufferBytes;
+  void* buf = nullptr;
+  bool ok = CUDACLEARERROR(hipExtMallocWithFlags(&buf, bytes, hipDeviceMallocFinegrained)) == cudaSuccess;
+  cudaStream_t zeroStream = nullptr;
+  ok = ok && CUDACLEARERROR(cudaStreamCreateWithFlags(&zeroStream, cudaStreamNonBlocking)) == cudaSuccess;
+  ok = ok && CUDACLEARERROR(cudaMemsetAsync(buf, 0, bytes, zeroStream)) == cudaSuccess;
+  ok = ok && CUDACLEARERROR(cudaStreamSynchronize(zeroStream)) == cudaSuccess;
+  if (zeroStream != nullptr) CUDACHECKIGNORE(cudaStreamDestroy(zeroStream));
+  if (buf != nullptr) ncclAllocTrack(comm->cudaDev, bytes, "ddaIpcPushBufferInit");
+
+  // Every rank joins the exchange, even after a local failure, so the bootstrap collectives stay matched.
+  auto handler = std::make_unique<ncclIpcMemHandler>(comm->bootstrap, comm->rank, comm->nRanks);
+  ok = handler->addSelfDeviceMemPtr(buf) == ncclSuccess && ok;
+  ok = handler->exchangeMemPtrs() == ncclSuccess && ok;
+  void* peers[kDdaNranks] = {};
+  for (int peer = 0; ok && peer < kDdaNranks; ++peer) {
+    ok = handler->getPeerDeviceMemPtr(peer, &peers[peer]) == ncclSuccess;
+  }
+  void* peersDev = nullptr;
+  ok = ok && CUDACLEARERROR(cudaMalloc(&peersDev, sizeof(peers))) == cudaSuccess;
+  ok = ok && CUDACLEARERROR(cudaMemcpy(peersDev, peers, sizeof(peers), cudaMemcpyHostToDevice)) == cudaSuccess;
+
+  std::vector<int> allOk(kDdaNranks, 0);
+  allOk[comm->rank] = ok ? 1 : 0;
+  const bool gathered = bootstrapAllGather(comm->bootstrap, allOk.data(), sizeof(int)) == ncclSuccess;
+  if (gathered && *std::min_element(allOk.begin(), allOk.end()) == 1) {
+    state->pushHandler = std::move(handler);
+    state->pushBuf = buf;
+    state->pushPeerPtrsDev = peersDev;
+    INFO(NCCL_INIT, "ncclDdaIpcCommInit: AllReduce push buffer %zu bytes", bytes);
+    return ncclSuccess;
+  }
+
+  CUDACHECKIGNORE(cudaFree(peersDev));
+  std::vector<int> allClosed(kDdaNranks, 0);
+  allClosed[comm->rank] = handler->closePeerMappings() == ncclSuccess ? 1 : 0;
+  const bool closed = bootstrapAllGather(comm->bootstrap, allClosed.data(), sizeof(int)) == ncclSuccess &&
+                      *std::min_element(allClosed.begin(), allClosed.end()) == 1;
+  if (!closed) {
+    WARN("DDA IPC push buffer cleanup could not confirm peer mappings closed; retaining it");
+    return gathered ? ncclSuccess : ncclSystemError;
+  }
+  if (buf != nullptr) {
+    ncclAllocUntrack(comm->cudaDev, bytes, "ddaIpcPushBufferInit");
+    CUDACHECKIGNORE(cudaFree(buf));
+  }
+  ATTN("DDA IPC push buffer setup failed on a rank; AllReduce push tier disabled");
+  return gathered ? ncclSuccess : ncclSystemError;
+}
+
+void ddaIpcPushBufferFree(ncclComm* comm, DdaIpcBarrierState* state) {
+  CUDACHECKIGNORE(cudaFree(state->pushPeerPtrsDev));
+  state->pushPeerPtrsDev = nullptr;
+  state->pushHandler.reset();
+  if (state->pushBuf != nullptr) {
+    ncclAllocUntrack(comm->cudaDev, nccl_dda_detail::kDdaIpcPushBufferBytes, "ddaIpcPushBufferInit");
+    CUDACHECKIGNORE(cudaFree(state->pushBuf));
+    state->pushBuf = nullptr;
+  }
+}
+
 bool ddaIpcCommEligible(const ncclComm* comm) {
   if (comm == nullptr) {
     return false;
@@ -263,7 +331,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   comm->ddaLLEpochLen = epochDev != nullptr ? (int)epochLen : 0;
   INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d banked=%d, peer table on device",
        bytes, nBlocksMax, banked);
-  return ncclSuccess;
+  return ddaIpcPushBufferInit(comm, barrierState);
 }
 
 ncclResult_t ncclDdaIpcCommClosePeerMappings(ncclComm* comm) {
@@ -274,7 +342,8 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(ncclComm* comm) {
   auto* barrierState = comm->ddaIpcBarrierState;
   const bool hasBarrierMappings = barrierState != nullptr && barrierState->resources != nullptr &&
                                   barrierState->resources->ipcMemHandler != nullptr;
-  if (hasBarrierMappings || comm->ddaIpcMemHandler != nullptr) {
+  const bool hasPushMappings = barrierState != nullptr && barrierState->pushHandler != nullptr;
+  if (hasBarrierMappings || hasPushMappings || comm->ddaIpcMemHandler != nullptr) {
     // DDA kernels and CE-scratch copies run on the user stream, which the
     // hostStream/deviceStream syncs in commDestroySync do not cover. With
     // RCCL_ADDON_DONE_EVENT_ORDERING=1 (default), doneEvent is recorded after
@@ -334,6 +403,13 @@ ncclResult_t ncclDdaIpcCommClosePeerMappings(ncclComm* comm) {
            closeResult);
     }
   }
+  if (hasPushMappings) {
+    ncclResult_t closeResult = barrierState->pushHandler->closePeerMappings();
+    if (closeResult != ncclSuccess) {
+      WARN("ncclDdaIpcCommClosePeerMappings: push buffer peer mapping close failed (%d); continuing cleanup",
+           closeResult);
+    }
+  }
   return ncclSuccess;
 }
 
@@ -354,6 +430,7 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     if (comm->ddaIpcBarrierState->scratchAllocBytes != 0) {
       scratchAllocBytes = comm->ddaIpcBarrierState->scratchAllocBytes;
     }
+    ddaIpcPushBufferFree(comm, comm->ddaIpcBarrierState);
     delete comm->ddaIpcBarrierState;
     comm->ddaIpcBarrierState = nullptr;
   }

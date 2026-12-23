@@ -126,7 +126,26 @@ struct DdaIpcBarrierState {
   size_t scratchAllocBytes = 0;            // the whole IPC scratch, which fini frees
   size_t stagingBankBytes = 0;             // set with stagingBankPeerPtrsDev, which gates banking
   void* stagingBankPeerPtrsDev = nullptr;  // bank 0 then bank 1 peer bases inside ncclComm::ddaPeerPtrsDev; not owned
+  // Push buffer of the store-only AllReduce, set on every rank or none (ncclDdaIpcPushBufferInit).
+  std::unique_ptr<ncclIpcMemHandler> pushHandler;
+  void* pushBuf = nullptr;
+  void* pushPeerPtrsDev = nullptr;  // kDdaNranks peer bases of pushBuf
 };
+
+// The store-only AllReduce stores into peers' memory, which must be fine-grained: stores into uncached peer VRAM over
+// PCIe run at ~1 GB/s. The IPC scratch stays uncached because the LL tiers poll it with plain loads. Layout:
+// [0, kDdaIpcPushDataBytes) scatter then gather slots (2x the message), then the store-barrier flag area
+// (dda::common::IpcGpuBarrier::syncByStores).
+constexpr size_t kDdaIpcPushDataBytes = 32ULL * 1024 * 1024;
+constexpr size_t kDdaIpcPushFlagBytes = 4096;
+constexpr size_t kDdaIpcPushBufferBytes = kDdaIpcPushDataBytes + kDdaIpcPushFlagBytes;
+static_assert(DDA_IPC_MAXBLOCKS <= dda::common::kIpcStoreFlagMaxBlocks, "every IPC block needs store-barrier slots");
+static_assert(dda::common::kIpcStoreFlagAreaBytes <= kDdaIpcPushFlagBytes, "store-barrier area must fit its reserve");
+
+// Largest AllReduce the store-only kernel can stage: it needs scatter and gather slots for the whole message.
+inline bool ddaIpcPushFits(const DdaIpcBarrierState* state, size_t bytes) {
+  return state != nullptr && state->pushPeerPtrsDev != nullptr && 2 * bytes <= kDdaIpcPushDataBytes;
+}
 
 // RCCL_DDA_IPC_BANKED_SCRATCH: unset (-1) follows the arch table, 0 off, any other non-zero value on.
 inline bool ddaIpcBankedScratchWanted(int64_t param, bool archDefault) {

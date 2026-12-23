@@ -477,6 +477,10 @@ const struct rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* 
 // Largest DDA IPC AllReduce tree message whose kernel copies sendbuff into scratch, from the arch table, or 0.
 size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm);
 
+// Smallest DDA IPC AllReduce run by the store-only two-shot (RCCL_DDA_AR_IPC_PUSH_MIN_BYTES, else the arch table's
+// ddaArIpcPushMinBytes); 0 never, and then no push buffer is allocated.
+size_t rcclDdaIpcArPushMinBytes(const ncclComm* comm);
+
 // Cap for the DDA entry gate: the max of the LL, LL128 and VMM caps above,
 // skipping tiers turned off by RCCL_DDA_LL / RCCL_DDA_LL128. Pass this to
 // rcclDdaEnabled() so a collective whose VMM tier is tuned off (ddaVmmMax = 0)

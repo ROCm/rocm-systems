@@ -28,6 +28,9 @@
 
 // Overrides the arch table's ddaArTreeKernelCopyMaxBytes. -1 (unset) reads the table; 0 and other negatives disable.
 RCCL_PARAM(DdaArTreeKernelCopyMaxBytes, "DDA_AR_TREE_KERNEL_COPY_MAX_BYTES", kDdaThresholdUnset);
+// Override the arch table's push geometry (ddaArIpcPushBlockBytes, ddaArIpcPushMaxBlocks); <= 0 reads the table.
+RCCL_PARAM(DdaArIpcPushBlockBytes, "DDA_AR_IPC_PUSH_BLOCK_BYTES", 0);
+RCCL_PARAM(DdaArIpcPushMaxBlocks, "DDA_AR_IPC_PUSH_MAX_BLOCKS", 0);
 
 namespace {
 
@@ -50,6 +53,35 @@ static inline size_t ddaAllReduceTreeIpcKernelCopyMaxBytes(const ncclComm* comm)
     return user > 0 ? static_cast<size_t>(user) : 0;
   }
   return rcclDdaIpcArTreeKernelCopyMaxBytes(comm);
+}
+
+// The store-only two-shot runs from the push tier's minimum size up when every rank has a push buffer that fits the
+// message and each rank's slice is whole 16-byte vectors.
+static inline bool ddaAllReduceIpcUsePush(const ncclComm* comm, size_t count, size_t typeSize) {
+  if (comm == nullptr) {
+    return false;
+  }
+  const auto* state = static_cast<const DdaIpcBarrierState*>(comm->ddaIpcBarrierState);
+  const size_t minBytes = rcclDdaIpcArPushMinBytes(comm);
+  const size_t bytes = count * typeSize;
+  return minBytes != 0 && bytes >= minBytes && nccl_dda_detail::ddaIpcPushFits(state, bytes) &&
+         count % kDdaNranks == 0 && (count / kDdaNranks * typeSize) % 16 == 0;
+}
+
+// One 512-thread block per ddaArIpcPushBlockBytes of message, at most ddaArIpcPushMaxBlocks: every block adds a
+// store barrier round per call, so small messages want few blocks.
+static inline std::pair<dim3, dim3> ddaAllReduceIpcPushGeom(const ncclComm* comm, size_t bytes) {
+  const rcclArchThresholds* table = comm->archThresholds;
+  const int64_t userBlockBytes = rcclParamDdaArIpcPushBlockBytes();
+  const int64_t userMaxBlocks = rcclParamDdaArIpcPushMaxBlocks();
+  size_t blockBytes = userBlockBytes > 0 ? static_cast<size_t>(userBlockBytes)
+                                         : (table != nullptr ? table->ddaArIpcPushBlockBytes : 0);
+  size_t maxBlocks = userMaxBlocks > 0 ? static_cast<size_t>(userMaxBlocks)
+                                       : (table != nullptr ? table->ddaArIpcPushMaxBlocks : 0);
+  if (blockBytes == 0) blockBytes = bytes;
+  maxBlocks = std::min<size_t>(std::max<size_t>(maxBlocks, 1), nccl_dda_detail::ddaMaxNBlocksForScratch());
+  const size_t blocks = std::min(std::max<size_t>((bytes + blockBytes - 1) / blockBytes, 1), maxBlocks);
+  return {dim3(static_cast<unsigned>(blocks)), dim3(dda::common::kDdaSimpleThreads)};
 }
 
 template <typename T>
@@ -96,7 +128,15 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
   const bool inPlace = sendbuff == recvbuff;
   const bool treeCopyInKernel =
     treeOk && dda::common::ddaAllReduceTreeIpcStagesInKernel(sizeBytes, ddaAllReduceTreeIpcKernelCopyMaxBytes(comm));
-  if (treeCopyInKernel) {
+  if (ddaAllReduceIpcUsePush(comm, count, sizeof(T))) {
+    const auto pushGeom = ddaAllReduceIpcPushGeom(comm, sizeBytes);
+    auto* kernel = inPlace ? &dda::common::ddaAllReduceTwoShotPushIpc<T, kDdaNranks, /*kInPlace=*/true>
+                           : &dda::common::ddaAllReduceTwoShotPushIpc<T, kDdaNranks>;
+    hipExtLaunchKernelGGL(kernel, pushGeom.first, pushGeom.second, 0, stream, /*startEvent=*/nullptr, stopEvent,
+                          /*flags=*/0, static_cast<T**>(barrierState->pushPeerPtrsDev), static_cast<T*>(recvbuff),
+                          count, static_cast<const T*>(sendbuff), comm->rank, barrierHost,
+                          nccl_dda_detail::kDdaIpcPushDataBytes);
+  } else if (treeCopyInKernel) {
     if (inPlace) {
       launch(
         dda::common::ddaAllReduceTreeIpc<T, kDdaNranks, /*hasAcc=*/false, /*kCopyInKernel=*/true, /*kInPlace=*/true>);
@@ -181,8 +221,9 @@ bool ncclAllReduceDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
 }
 
 uint32_t ncclAllReduceDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  (void)comm;
-  const auto grid = ddaAllReduceIpcGeom(count, ncclTypeSize(datatype)).first;
+  const size_t typeSize = ncclTypeSize(datatype);
+  const auto grid = ddaAllReduceIpcUsePush(comm, count, typeSize) ? ddaAllReduceIpcPushGeom(comm, count * typeSize).first
+                                                                  : ddaAllReduceIpcGeom(count, typeSize).first;
   return grid.x * grid.y;
 }
 

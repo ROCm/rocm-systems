@@ -70,6 +70,12 @@ __host__ __device__ constexpr bool ipcStagingBankLastArrival(uint32_t arrivedBef
   return arrivedBefore + 1 == nBlocks;
 }
 
+// Store-barrier flag area of one rank: a uint32 slot per (block, sender rank), then a call counter per block that
+// only the owning rank touches.
+constexpr int kIpcStoreFlagMaxBlocks = 24;
+constexpr size_t kIpcStoreFlagSlots = static_cast<size_t>(kIpcStoreFlagMaxBlocks) * NRANKS;
+constexpr size_t kIpcStoreFlagAreaBytes = (kIpcStoreFlagSlots + kIpcStoreFlagMaxBlocks) * sizeof(uint32_t);
+
 class DeviceMailbox {
 public:
   using FlagType = uint32_t;
@@ -194,6 +200,39 @@ public:
       return bufs + NRANKS * ipcStagingBankOfCall(call);
     } else {
       return bufs;
+    }
+  }
+
+  // Barrier among the same block index of every rank built from plain stores, for kernels whose peers' scratch is
+  // fine-grained: a remote CAS per peer per block crosses PCIe as a non-posted atomic, which the mailbox barrier above
+  // pays on every call. flags[r] is rank r's flag area; slot (block, src) holds the latest value src stored there.
+  // Values only grow, so a wait also passes on a later value of the same sender.
+  template <bool hasPreviousMemAccess, bool hasSubsequentMemAccess>
+  __device__ __forceinline__ void syncByStores(uint32_t* const (&flags)[NRANKS], uint32_t value, bool& aborted) const {
+    if constexpr (hasPreviousMemAccess) {
+      __syncthreads();
+    }
+    if (threadIdx.x < NRANKS && !aborted) {
+      const int peerRank = threadIdx.x;
+      uint32_t* const out = flags[peerRank] + blockIdx.x * NRANKS + selfRank_;
+      __scoped_atomic_store_n(out, value, hasPreviousMemAccess ? __ATOMIC_RELEASE : __ATOMIC_RELAXED,
+                              __MEMORY_SCOPE_SYSTEM);
+      const uint32_t* const in = flags[selfRank_] + blockIdx.x * NRANKS + peerRank;
+      bool arrived = true;
+      int spins = 0;
+      while (static_cast<int32_t>(__scoped_atomic_load_n(in, hasSubsequentMemAccess ? __ATOMIC_ACQUIRE
+                                                                                     : __ATOMIC_RELAXED,
+                                                         __MEMORY_SCOPE_SYSTEM) -
+                                  value) < 0) {
+        if (params_.abortSpinTick(spins)) {
+          arrived = false;
+          break;
+        }
+      }
+      aborted = __any(!arrived);
+    }
+    if constexpr (hasSubsequentMemAccess) {
+      __syncthreads();
     }
   }
 

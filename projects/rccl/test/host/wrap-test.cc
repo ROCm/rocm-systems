@@ -12501,10 +12501,13 @@ TEST(WrapMicrotest, Gfx120xArchThresholds_TunedDdaIpcCaps) {
     EXPECT_EQ(0u, t->ddaLLMax[ncclFuncAlltoAll]);
     EXPECT_EQ(768u * kKiB, t->ddaVmmMax[ncclFuncAllGather]);
     EXPECT_EQ(768u * kKiB, t->ddaVmmMax[ncclFuncReduceScatter]);
-    EXPECT_EQ(48u * kKiB, t->ddaVmmMax[ncclFuncAllReduce]);
+    EXPECT_EQ(16u * kMiB, t->ddaVmmMax[ncclFuncAllReduce]);
     EXPECT_EQ(320u * kKiB, t->ddaVmmMax[ncclFuncAlltoAll]);
     EXPECT_EQ(0u, t->ddaVmmMax[ncclFuncBroadcast]);
     EXPECT_TRUE(t->ddaIpcBankedScratch);
+    EXPECT_EQ(16u * kKiB, t->ddaArIpcPushMinBytes);
+    EXPECT_EQ(64u * kKiB, t->ddaArIpcPushBlockBytes);
+    EXPECT_EQ(8u, t->ddaArIpcPushMaxBlocks);
     // Non-DDA entries keep pre-table (nullptr) defaults.
     EXPECT_EQ(0u, t->ceNonRegMax[ncclFuncAllReduce]);
     EXPECT_EQ(0u, t->ceRegMax[ncclFuncAllReduce]);

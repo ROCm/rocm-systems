@@ -958,7 +958,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx120x = {
     0,                    // [1] Reduce          -- not used
     768ULL*1024,          // [2] AllGather       -- beats Ring LL to 768 KiB; Ring Simple wins from 896 KiB
     768ULL*1024,          // [3] ReduceScatter   -- beats Ring LL to 768 KiB; Ring Simple wins from 896 KiB
-    48ULL*1024,           // [4] AllReduce       -- beats Tree/Ring to 48 KiB; ties at 56 KiB, loses at 64 KiB
+    16ULL*1024*1024,      // [4] AllReduce       -- store-only two-shot from 16 KiB beats Ring to 16 MiB
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
@@ -1010,6 +1010,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx120x = {
   .ddaIpcBankedScratch = true,
   // Only reached if RCCL_DDA_THRESHOLD is overridden above 256 KiB.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
+  // Store-only two-shot from 16 KiB: the one-shot and tree tiers load from peers, and concurrent peer loads over PCIe
+  // run several times slower than peer stores below a few MiB. One block per 64 KiB up to 8 blocks was fastest.
+  .ddaArIpcPushMinBytes = 16ULL*1024,
+  .ddaArIpcPushBlockBytes = 64ULL*1024,
+  .ddaArIpcPushMaxBlocks = 8,
 };
 
 bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes) {

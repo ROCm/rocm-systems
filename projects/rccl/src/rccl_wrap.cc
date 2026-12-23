@@ -1699,6 +1699,18 @@ size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm) {
   return table != nullptr ? table->ddaArTreeKernelCopyMaxBytes : 0;
 }
 
+// Overrides the arch table's ddaArIpcPushMinBytes. -1 (unset) reads the table; 0 and other negatives disable.
+RCCL_PARAM(DdaArIpcPushMinBytes, "DDA_AR_IPC_PUSH_MIN_BYTES", -1);
+
+size_t rcclDdaIpcArPushMinBytes(const ncclComm* comm) {
+  const int64_t user = rcclParamDdaArIpcPushMinBytes();
+  if (user != -1) {
+    return user > 0 ? static_cast<size_t>(user) : 0;
+  }
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return table != nullptr ? table->ddaArIpcPushMinBytes : 0;
+}
+
 // Widest window any enabled DDA tier can serve for this collective. The entry
 // gate only decides whether the per-tier checks run, so a tier tuned off (0)
 // must not hide the tiers that are still on: gfx1250 ReduceScatter has
