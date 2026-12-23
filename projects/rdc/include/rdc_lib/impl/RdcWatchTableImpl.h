@@ -76,10 +76,16 @@ class RdcWatchTableImpl : public RdcWatchTable {
                                uint64_t update_freq, double max_keep_age,
                                uint32_t max_keep_samples) override;
 
-  //!< rdc_field_unwatch() will not remove the entry from watch_table.
+  //!< rdc_field_unwatch() will not remove the entry of a live group from watch_table.
   //!< The unwatched entry is still kept until the max_keep_age of the entry
-  //!< is reached, which will be handled in the clean_up() function.
+  //!< is reached, or its group or field group is gone, which will be handled in the
+  //!< clean_up() function.
+  //!< RDC_ST_OK also for a group or field group that does not exist: its watch left the table.
   rdc_status_t rdc_field_unwatch(rdc_gpu_group_t group_id, rdc_field_grp_t field_group_id) override;
+
+  //!< For tests: the watches in watch_table_, also unwatched ones that clean_up() has not removed
+  //!< yet.
+  size_t watch_count();
 
   rdc_status_t rdc_health_set(rdc_gpu_group_t group_id, unsigned int components) override;
   rdc_status_t rdc_health_get(rdc_gpu_group_t group_id, unsigned int* components) override;
@@ -125,8 +131,8 @@ class RdcWatchTableImpl : public RdcWatchTable {
 
   //!< Sets the update frequency of each watched field from the watches that hold it, and stops
   //!< watching the fields that no watch holds, in the telemetry module too. A watch whose group
-  //!< or field group is gone holds no field and loses its event listeners, but stays in
-  //!< watch_table_ until it is unwatched. The caller holds watch_mutex_.
+  //!< or field group is gone holds no field, loses its event listeners and leaves watch_table_.
+  //!< The caller holds watch_mutex_.
   void refresh_fields_to_watch();
 
   //!< Helper function to clean up the watch table and cache
