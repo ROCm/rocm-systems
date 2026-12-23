@@ -14,13 +14,16 @@ Three jobs, in order:
    ``librccl_device.bc``, because ``EMIT_LLVM_IR`` is OFF by default and the
    artifact must be built from source.
 
-2. **Check the code object version** of both sides before anything links.  A
-   cov mismatch does not fail at link time -- it fails later, at HIP module
-   load, with an error that points nowhere near the cause.  RCCL emits cov=6
-   (``amdhsa_code_object_version 600``) and FlyDSL lowers with ``abi=600``
-   (``rocdl-attach-target`` before FlyDSL 0.5.5, the ``#rocdl.target``
-   attribute from 0.5.5); ``check_abi``, called from ``resolve``, asserts
-   they agree and raises rather than letting a doomed kernel compile.
+2. **Check the code object version and target** of both sides before
+   anything links.  A cov mismatch does not fail at link time -- it fails
+   later, at HIP module load, with an error that points nowhere near the
+   cause.  RCCL emits cov=6 (``amdhsa_code_object_version 600``) and FlyDSL
+   lowers with ``abi=600`` (``rocdl-attach-target`` before FlyDSL 0.5.5, the
+   ``#rocdl.target`` attribute from 0.5.5); ``check_abi`` and ``check_target``,
+   called from ``resolve``, assert they agree and raise rather than letting a
+   doomed kernel compile.  The same goes for the target chip: the bitcode is
+   built for one ``BITCODE_LIB_ARCH``, and a gfx950 bitcode linked into a
+   gfx942 kernel links cleanly but carries the other architecture's code.
 
 3. **Slim** it.  This is not an optimization -- it is load-bearing, and
    without it nothing in this package works.  See ``slim_bitcode`` below.
@@ -50,6 +53,9 @@ __all__ = [
     "bitcode_code_object_version",
     "flydsl_code_object_version",
     "check_abi",
+    "bitcode_target_chip",
+    "flydsl_target_chip",
+    "check_target",
     "slim_bitcode",
     "b128_store_mode",
     "resolve",
@@ -177,12 +183,31 @@ def bitcode_code_object_version(bc: Path | str) -> int:
 # ``abi=600`` in a pass-pipeline fragment (FlyDSL <= 0.5.x before 0.5.5) and
 # ``abi = "600"`` inside a ``#rocdl.target<...>`` attribute (FlyDSL >= 0.5.5).
 _ABI_RE = re.compile(r'\babi\s*=\s*"?(\d+)"?')
+# A processor name, suffix included (gfx1250-strict, gfx9-4-generic); target-ID
+# features follow a ':' and are not part of it.
+_GFX = r"gfx[0-9a-z]+(?:-[0-9a-z]+)*"
+# ``chip=gfx950`` in the pipeline fragment, ``chip = "gfx950"`` in the attribute.
+_CHIP_RE = re.compile(r'\bchip\s*=\s*"?(' + _GFX + ")")
 
 
 def _abi_from_backend(backend) -> tuple[int | None, list[str]]:
     """Find the cov FlyDSL's ROCm backend lowers to, wherever it states it.
 
-    Returns ``(cov or None, places_searched)``.  Two layouts exist:
+    Returns ``(cov or None, places_searched)``.
+    """
+    value, searched = _target_attr(backend, _ABI_RE)
+    return (int(value) if value is not None else None), searched
+
+
+def _chip_from_backend(backend) -> tuple[str | None, list[str]]:
+    """Find the target chip FlyDSL's ROCm backend compiles for."""
+    return _target_attr(backend, _CHIP_RE)
+
+
+def _target_attr(backend, pattern: re.Pattern) -> tuple[str | None, list[str]]:
+    """Read one setting of FlyDSL's ROCm target, wherever it states it.
+
+    Returns ``(value or None, places_searched)``.  Two layouts exist:
 
     * FlyDSL before 0.5.5 attaches the target in the pass pipeline:
       ``rocdl-attach-target{... abi=600 ...}`` in ``pipeline_fragments()``.
@@ -207,9 +232,9 @@ def _abi_from_backend(backend) -> tuple[int | None, list[str]]:
                 continue
             for t in targets:
                 if "rocdl.target" in t:
-                    m = _ABI_RE.search(t)
+                    m = pattern.search(t)
                     if m:
-                        return int(m.group(1)), searched
+                        return m.group(1), searched
             break
 
     frags_fn = getattr(backend, "pipeline_fragments", None)
@@ -217,9 +242,9 @@ def _abi_from_backend(backend) -> tuple[int | None, list[str]]:
         searched.append("pipeline_fragments() rocdl-attach-target")
         for frag in frags_fn(compile_hints={}):
             if "rocdl-attach-target" in frag:
-                m = _ABI_RE.search(frag)
+                m = pattern.search(frag)
                 if m:
-                    return int(m.group(1)), searched
+                    return m.group(1), searched
 
     return None, searched
 
@@ -268,6 +293,52 @@ def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
             f"{bc_cov}."
         )
     return bc_cov, fly_cov
+
+
+_TARGET_CPU_RE = re.compile(r'"target-cpu"="(' + _GFX + ')"')
+
+
+def bitcode_target_chip(bc: Path | str) -> str | None:
+    """The ``target-cpu`` the bitcode was compiled for (None if it names none)."""
+    m = _TARGET_CPU_RE.search(_disassemble(bc))
+    return m.group(1) if m else None
+
+
+def flydsl_target_chip() -> str | None:
+    """The chip FlyDSL compiles for, or None when FlyDSL cannot say.
+
+    Best effort, unlike :func:`flydsl_code_object_version`: when FlyDSL
+    cannot say, :func:`check_target` has nothing to compare and passes.
+    The same caveat applies: FlyDSL auto-detects the chip from the node it
+    runs on.
+    """
+    try:
+        from flydsl.compiler.backends import get_backend
+        chip, _ = _chip_from_backend(get_backend())
+    except Exception:  # noqa: BLE001 - no FlyDSL, or no GPU to detect
+        return None
+    return chip
+
+
+def check_target(
+    bc: Path | str, chip: str | None = None, *, strict: bool = True
+) -> tuple[str | None, str | None]:
+    """Assert the bitcode was built for the chip FlyDSL compiles for.
+
+    Returns ``(bitcode_chip, flydsl_chip)``; either is None when unknown, and
+    an unknown side is not a mismatch.  ``chip`` overrides FlyDSL's.
+    """
+    bc_chip = bitcode_target_chip(bc)
+    fly_chip = chip if chip is not None else flydsl_target_chip()
+    if strict and bc_chip and fly_chip and bc_chip != fly_chip:
+        raise RcclBitcodeError(
+            f"target mismatch: {bc} is built for {bc_chip}, FlyDSL compiles "
+            f"for {fly_chip}.\n"
+            "The device code differs per architecture, so the link would "
+            "produce a wrong kernel. Rebuild the bitcode with "
+            f"-DBITCODE_LIB_ARCH={fly_chip} and point RCCL_DEVICE_BC at it."
+        )
+    return bc_chip, fly_chip
 
 
 # --------------------------------------------------------------------------
@@ -741,12 +812,17 @@ def _params(define: str) -> list[str]:
 # --------------------------------------------------------------------------
 
 def resolve(
-    symbols: Sequence[str], *, check: bool = True, store_mode: str | None = None
+    symbols: Sequence[str], *, check: bool = True, store_mode: str | None = None,
+    chip: str | None = None,
 ) -> Path:
-    """Find, validate and slim in one call. The normal entry point."""
+    """Find, validate and slim in one call. The normal entry point.
+
+    ``chip`` defaults to FlyDSL's target (:func:`flydsl_target_chip`).
+    """
     bc = find_bitcode()
     if check:
         check_abi(bc)
+        check_target(bc, chip)
     return slim_bitcode(bc, symbols, store_mode=store_mode)
 
 
