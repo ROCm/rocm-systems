@@ -4,6 +4,7 @@
 add_library(
     callstack-service-tests
     OBJECT
+    test_ring_table.cpp
     test_sampler.cpp
     test_snapshot_codec.cpp
     test_snapshot_ring.cpp
