@@ -1,9 +1,13 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+# A library that the tests load with dlopen().
+add_library(callstack-test-module MODULE dlopen_module.c)
+
 add_library(
     callstack-service-tests
     OBJECT
+    test_dl_module_watcher.cpp
     test_module_map.cpp
     test_module_stream.cpp
     test_ring_table.cpp
@@ -20,3 +24,9 @@ target_link_libraries(
         rocprofiler-systems-googletest-library
         rocprofiler-systems::rocprofiler-systems-callstack-service
 )
+
+target_compile_definitions(
+    callstack-service-tests
+    PRIVATE CALLSTACK_TEST_MODULE_PATH="$<TARGET_FILE:callstack-test-module>"
+)
+add_dependencies(callstack-service-tests callstack-test-module)
