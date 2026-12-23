@@ -28,7 +28,7 @@
  *   dwarf_unwinder dw{ modules };
  *   dw.set_time(timestamp_ns);
  *   std::array<std::uint64_t, N> out_frames{};
- *   std::uint32_t n = dw.unwind(snap, out_frames.data(), N);
+ *   std::size_t n = dw.unwind(snap, out_frames);
  *
  * @note x86_64 only.
  */
@@ -47,39 +47,22 @@ namespace rocprofsys::services::callstack
 {
 
 /**
- * @brief One sampled snapshot: register values + slab of stack memory.
- *
- * Pointers reference scratch buffers owned by the caller; this struct
- * does not own the data.
- */
-struct dwarf_snapshot
-{
-    /** Register values, packed in PERF_REG_X86_* slot order. */
-    const std::uint64_t* regs;
-    /** Address of byte 0 of `stack_data` in the sampled thread's VAS. */
-    std::uint64_t stack_addr;
-    /** Pointer to the snapshot stack bytes. */
-    const std::uint8_t* stack_data;
-    /** Length of `stack_data`. */
-    std::uint64_t stack_size;
-};
-
-/**
  * @brief Offset of the 8-byte word at @p addr inside the snapshot stack.
  *
  * Overflow-safe: an address near the top of the address space, below the
  * snapshot base, or a word that would run past the end yields nullopt.
  */
 [[nodiscard]] constexpr std::optional<std::uint64_t>
-snapshot_word_offset(const dwarf_snapshot& snap, std::uint64_t addr) noexcept
+snapshot_word_offset(const machine_snapshot& snap, std::uint64_t addr) noexcept
 {
     constexpr std::uint64_t k_word = sizeof(std::uint64_t);
-    if(snap.stack_size < k_word || addr < snap.stack_addr)
+    const std::uint64_t     size   = snap.stack.size();
+    if(size < k_word || addr < snap.stack_addr)
     {
         return std::nullopt;
     }
     const std::uint64_t offset = addr - snap.stack_addr;
-    if(offset > snap.stack_size - k_word)
+    if(offset > size - k_word)
     {
         return std::nullopt;
     }
@@ -123,33 +106,15 @@ public:
     /**
      * @brief Unwind from @p snap.
      *
-     * Writes up to @p max_frames IPs to @p out (innermost-first,
-     * matching the perf_event CALLCHAIN order).
+     * Writes IPs to @p out (innermost-first, matching the perf_event CALLCHAIN order)
+     * until it is full.
      *
-     * @param snap       Snapshot of caller-saved regs + stack bytes.
-     * @param out        Output buffer, at least @p max_frames slots.
-     * @param max_frames Maximum number of frames to write.
-     * @return Number of frames written. Zero on any failure.
-     */
-    std::uint32_t unwind(const dwarf_snapshot& snap, std::uint64_t* out,
-                         std::uint32_t max_frames) noexcept;
-
-    /**
-     * @brief Entry point for a machine_snapshot; adapts @p snap to
-     *        @ref dwarf_snapshot and forwards to the overload above.
-     * @param snap Machine snapshot (regs / stack_addr / stack populated).
+     * @param snap Snapshot of caller-saved regs + stack bytes.
      * @param out  Destination buffer.
      * @return Number of frames written. Zero on any failure.
      */
     [[nodiscard]] std::size_t unwind(const machine_snapshot&  snap,
-                                     std::span<std::uint64_t> out) noexcept
-    {
-        const dwarf_snapshot legacy{ snap.regs, snap.stack_addr,
-                                     reinterpret_cast<const std::uint8_t*>(
-                                         snap.stack.data()),
-                                     static_cast<std::uint64_t>(snap.stack.size()) };
-        return unwind(legacy, out.data(), static_cast<std::uint32_t>(out.size()));
-    }
+                                     std::span<std::uint64_t> out) noexcept;
 
 private:
     class impl;

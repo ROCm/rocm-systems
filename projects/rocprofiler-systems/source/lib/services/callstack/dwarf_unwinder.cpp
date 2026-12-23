@@ -7,6 +7,7 @@
 // every sampler.hpp consumer.
 
 #include "services/callstack/dwarf_unwinder.hpp"
+#include "services/callstack/machine_snapshot.hpp"
 #include "services/callstack/module_map.hpp"
 
 #include <algorithm>
@@ -96,7 +97,7 @@ public:
     impl(impl&&)                 = delete;
     impl& operator=(impl&&)      = delete;
 
-    std::uint32_t unwind(const dwarf_snapshot& snap, std::uint64_t* out,
+    std::uint32_t unwind(const machine_snapshot& snap, std::uint64_t* out,
                          std::uint32_t max_frames) noexcept
     {
         refresh_modules();
@@ -106,7 +107,7 @@ public:
     void set_time(std::uint64_t timestamp_ns) noexcept { m_time_ns = timestamp_ns; }
 
 private:
-    std::uint32_t unwind_frames(const dwarf_snapshot& snap, std::uint64_t* out,
+    std::uint32_t unwind_frames(const machine_snapshot& snap, std::uint64_t* out,
                                 std::uint32_t max_frames) noexcept
     {
         if(m_dwfl == nullptr || out == nullptr || max_frames == 0 || snap.regs == nullptr)
@@ -156,19 +157,19 @@ private:
      *         be read from the snapshot or is rejected (caller falls back to a
      *         plain walk).
      */
-    std::uint32_t unwind_from_return(const dwarf_snapshot& snap, std::uint64_t* out,
+    std::uint32_t unwind_from_return(const machine_snapshot& snap, std::uint64_t* out,
                                      std::uint32_t max_frames,
                                      bool          require_call = false) noexcept
     {
         constexpr std::uint64_t k_word = sizeof(std::uint64_t);
         const std::uint64_t     rsp    = snap.regs[k_perf_slot_rsp];
-        if(snap.stack_size < k_word || rsp < snap.stack_addr ||
-           rsp - snap.stack_addr > snap.stack_size - k_word)
+        if(snap.stack.size() < k_word || rsp < snap.stack_addr ||
+           rsp - snap.stack_addr > snap.stack.size() - k_word)
         {
             return 0;
         }
         std::uint64_t return_addr = 0;
-        std::memcpy(&return_addr, snap.stack_data + (rsp - snap.stack_addr), k_word);
+        std::memcpy(&return_addr, snap.stack.data() + (rsp - snap.stack_addr), k_word);
         if(return_addr == 0 || (require_call && !follows_call(return_addr)))
         {
             return 0;
@@ -178,8 +179,9 @@ private:
         std::copy_n(snap.regs, caller_regs.size(), caller_regs.begin());
         caller_regs[k_perf_slot_rip] = return_addr - 1;
         caller_regs[k_perf_slot_rsp] = rsp + k_word;
-        const dwarf_snapshot caller_snap{ caller_regs.data(), snap.stack_addr,
-                                          snap.stack_data, snap.stack_size };
+        const machine_snapshot caller_snap{ .regs       = caller_regs.data(),
+                                            .stack_addr = snap.stack_addr,
+                                            .stack      = snap.stack };
 
         out[0]                = snap.regs[k_perf_slot_rip];
         const std::uint32_t n = walk(caller_snap, out + 1, max_frames - 1);
@@ -393,7 +395,7 @@ private:
         return m_attached;
     }
 
-    std::uint32_t walk(const dwarf_snapshot& snap, std::uint64_t* out,
+    std::uint32_t walk(const machine_snapshot& snap, std::uint64_t* out,
                        std::uint32_t max_frames) noexcept
     {
         if(m_dwfl == nullptr || out == nullptr || max_frames == 0 || snap.regs == nullptr)
@@ -434,11 +436,11 @@ private:
 
     struct thread_state
     {
-        const dwarf_snapshot* snap     = nullptr;
-        std::uint64_t*        out      = nullptr;
-        std::uint32_t         cap      = 0;
-        std::uint32_t         n        = 0;
-        bool                  iterated = false;
+        const machine_snapshot* snap     = nullptr;
+        std::uint64_t*          out      = nullptr;
+        std::uint32_t           cap      = 0;
+        std::uint32_t           n        = 0;
+        bool                    iterated = false;
     };
 
     static Dwfl_Callbacks make_callbacks() noexcept
@@ -520,7 +522,7 @@ private:
     static bool cb_memory_read(Dwfl* /*dwfl*/, Dwarf_Addr addr, Dwarf_Word* result,
                                void* dwfl_arg) noexcept
     {
-        const dwarf_snapshot* current = static_cast<thread_state*>(dwfl_arg)->snap;
+        const machine_snapshot* current = static_cast<thread_state*>(dwfl_arg)->snap;
 
         // The snapshot holds all the memory there is: a read outside it fails and ends
         // the stack.
@@ -530,14 +532,14 @@ private:
         {
             return false;
         }
-        std::memcpy(result, current->stack_data + *offset, sizeof(Dwarf_Word));
+        std::memcpy(result, current->stack.data() + *offset, sizeof(Dwarf_Word));
         return true;
     }
 
     static bool cb_set_initial_registers(Dwfl_Thread* thread, void* thread_arg) noexcept
     {
-        auto*                 ts = static_cast<thread_state*>(thread_arg);
-        const dwarf_snapshot* sn = ts->snap;
+        auto*                   ts = static_cast<thread_state*>(thread_arg);
+        const machine_snapshot* sn = ts->snap;
 
         std::array<Dwarf_Word, detail::k_dwarf_n_regs_x86_64> dwarf_regs{};
         for(const auto& [dwarf, slot] : detail::k_reg_map)
@@ -600,15 +602,15 @@ dwarf_unwinder::set_time(std::uint64_t timestamp_ns) noexcept
 
 dwarf_unwinder::~dwarf_unwinder() = default;
 
-std::uint32_t
-dwarf_unwinder::unwind(const dwarf_snapshot& snap, std::uint64_t* out,
-                       std::uint32_t max_frames) noexcept
+std::size_t
+dwarf_unwinder::unwind(const machine_snapshot&  snap,
+                       std::span<std::uint64_t> out) noexcept
 {
     if(m_impl == nullptr)
     {
         return 0;
     }
-    return m_impl->unwind(snap, out, max_frames);
+    return m_impl->unwind(snap, out.data(), static_cast<std::uint32_t>(out.size()));
 }
 
 }  // namespace rocprofsys::services::callstack
