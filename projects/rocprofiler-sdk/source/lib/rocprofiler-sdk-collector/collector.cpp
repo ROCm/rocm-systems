@@ -38,11 +38,14 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -150,6 +153,34 @@ teardown(collector_state* state)
     destroy_trace_session(&state->session);
     stop_session_daemon(&state->daemon);
     restore_lttng_home(state);
+}
+// Warn about processes the session daemon could not trace (see find_untraced_processes).
+void
+warn_untraced_processes(const std::string& log_path)
+{
+    auto input = std::ifstream{log_path};
+    if(!input) return;
+    auto text =
+        std::string{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+    auto untraced = find_untraced_processes(text);
+    if(untraced.count == 0) return;
+
+    auto msg = std::ostringstream{};
+    auto one = (untraced.count == 1);
+    msg << "[rocprofiler-sdk-collector] " << untraced.count
+        << (one ? " process was" : " processes were") << " not traced";
+    if(!untraced.pids.empty())
+    {
+        msg << " (pid";
+        for(size_t i = 0; i < untraced.pids.size(); ++i)
+            msg << ((i == 0) ? " " : ", ") << untraced.pids[i];
+        msg << ")";
+    }
+    msg << ": the session daemon could not create " << (one ? "its" : "their")
+        << " trace buffers, usually because the space for them (/dev/shm or the temporary "
+           "directory) was full; see "
+        << log_path;
+    ROCP_WARNING << msg.str();
 }
 }  // namespace
 }  // namespace collector
@@ -344,7 +375,11 @@ rocprofiler_collector_stop(rocprofiler_collector_t collector)
     if(!state) return ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_ARGUMENT;
     if(!state->session.started) return ROCPROFILER_COLLECTOR_STATUS_ERROR_INVALID_STATE;
     auto status = collector::stop_trace_session(&state->session);
-    if(status == ROCPROFILER_COLLECTOR_STATUS_SUCCESS) state->stopped = true;
+    if(status == ROCPROFILER_COLLECTOR_STATUS_SUCCESS)
+    {
+        state->stopped = true;
+        collector::warn_untraced_processes(state->daemon.log_path);
+    }
     return status;
 }
 

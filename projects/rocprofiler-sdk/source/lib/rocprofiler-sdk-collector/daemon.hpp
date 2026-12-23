@@ -26,8 +26,11 @@
 
 #include <sys/types.h>
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 namespace rocprofiler
 {
@@ -83,5 +86,19 @@ start_session_daemon(const lttng_tools& tools,
 // then SIGKILL after a timeout.
 void
 stop_session_daemon(session_daemon* daemon, bool trace_complete = false);
+
+// Processes the session daemon could not trace. A process registers by itself when it
+// starts; when the consumer daemon cannot create its trace buffers (no room for them), the
+// process runs untraced and nothing tells the collector, except the daemon's log
+// (LTTng-UST 2.13): one 'Error creating UST channel' per such process, and warnings that
+// name it ('app = ... pid = <pid>)').
+struct untraced_processes
+{
+    uint64_t              count = 0;   // processes whose trace buffers were not created
+    std::vector<uint64_t> pids  = {};  // the ones the log names, in order
+};
+
+untraced_processes
+find_untraced_processes(std::string_view daemon_log);
 }  // namespace collector
 }  // namespace rocprofiler

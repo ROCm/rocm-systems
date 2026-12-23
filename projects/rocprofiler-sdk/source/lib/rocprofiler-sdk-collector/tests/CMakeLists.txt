@@ -25,7 +25,7 @@ if(COLLECTOR_TEST_LTTNG_UST_FOUND)
         COMPONENT tests)
 endif()
 
-set(collector_test_sources buffers.cpp collector.cpp)
+set(collector_test_sources buffers.cpp collector.cpp daemon.cpp)
 
 add_executable(collector-tests)
 # c_api.c checks that the public headers compile as C.

@@ -33,14 +33,17 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <future>
 #include <sstream>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -323,6 +326,33 @@ stop_session_daemon(session_daemon* daemon, bool trace_complete)
                          << ec.message();
         daemon->home.clear();
     }
+}
+untraced_processes
+find_untraced_processes(std::string_view daemon_log)
+{
+    constexpr auto channel_error = std::string_view{"Error creating UST channel"};
+    constexpr auto pid_marker    = std::string_view{"pid = "};
+
+    auto result = untraced_processes{};
+    while(!daemon_log.empty())
+    {
+        auto end  = daemon_log.find('\n');
+        auto line = daemon_log.substr(0, end);
+        daemon_log =
+            (end == std::string_view::npos) ? std::string_view{} : daemon_log.substr(end + 1);
+
+        if(line.find(channel_error) != std::string_view::npos) ++result.count;
+        if(line.find("UST app") == std::string_view::npos) continue;
+        auto at = line.find(pid_marker);
+        if(at == std::string_view::npos) continue;
+        auto pid       = uint64_t{0};
+        auto digits    = line.substr(at + pid_marker.size());
+        auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), pid);
+        if(ec != std::errc{} || ptr == digits.data()) continue;
+        if(std::find(result.pids.begin(), result.pids.end(), pid) == result.pids.end())
+            result.pids.push_back(pid);
+    }
+    return result;
 }
 }  // namespace collector
 }  // namespace rocprofiler
