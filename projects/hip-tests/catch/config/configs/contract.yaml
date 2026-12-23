@@ -1929,6 +1929,12 @@ contract:
   Contract_JitLink_HipLinkAddFile_InvalidInputType_IsRejected:
     <<: *level_0
     tags: [jit_link, P0]
+  Contract_RtcProgramLog_HiprtcGetProgramLogSize_CleanCompile_IsNulTerminated:
+    <<: *level_0
+    tags: [rtc_program_log, P0]
+  Contract_RtcProgramLog_HiprtcGetProgramLog_FailedCompile_HasDiagnosticText:
+    <<: *level_0
+    tags: [rtc_program_log, P0]
   Contract_Library_HipLibraryLoadData_FromRtc_Succeeds:
     <<: *level_0
     tags: [library, P0]
