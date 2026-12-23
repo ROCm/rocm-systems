@@ -3,7 +3,7 @@
 
 """ML API trace analysis errors."""
 
-from typing import List
+from typing import FrozenSet, List, Optional
 
 _UNMATCHED_KERNEL_NAME_PREVIEW = 10
 _SAME_WORK_IN_EVERY_RUN = (
@@ -18,7 +18,26 @@ _ML_API_TRACE_DOCS = (
 )
 
 
-def _format_pass_mismatch_message(first_pass_launched_extra: bool) -> str:
+def _only_first_pass_has_extra(per_run_values: List[object]) -> bool:
+    """Tell whether the first run has more than the later runs, which all agree.
+
+    More is a larger operator count or a proper superset of kernel names. Telling
+    the odd run apart needs at least two later runs.
+    """
+    first_run_value, *later_run_values = per_run_values
+    return (
+        len(later_run_values) >= 2
+        and len(set(later_run_values)) == 1
+        and later_run_values[0] < first_run_value
+    )
+
+
+def _format_pass_mismatch_message(
+    first_pass_launched_extra: bool,
+    pass_counts: Optional[List[int]] = None,
+    missing_passes: Optional[List[int]] = None,
+    kernel_name_sets: Optional[List[FrozenSet[str]]] = None,
+) -> str:
     """Say that the profiling runs differ and how to profile again."""
     if first_pass_launched_extra:
         lines = [
@@ -33,6 +52,30 @@ def _format_pass_mismatch_message(first_pass_launched_extra: bool) -> str:
             f"{_SAME_WORK_IN_EVERY_RUN}, but these runs differ.",
             f"Profile again {_WITH_ITERATION_MULTIPLEXING}",
         ]
+    if pass_counts is not None:
+        launched = ", then ".join(str(count) for count in pass_counts)
+        lines.append(f"The profiling runs launched {launched} operators.")
+    if missing_passes is not None:
+        run_numbers = [pass_id + 1 for pass_id in missing_passes]
+        if len(run_numbers) == 1:
+            lines.append(f"An operator is missing from profiling run {run_numbers[0]}.")
+        else:
+            listed = ", ".join(str(number) for number in run_numbers)
+            lines.append(f"An operator is missing from profiling runs {listed}.")
+    if kernel_name_sets is not None:
+        named_runs = []
+        for names in kernel_name_sets:
+            if names:
+                named_runs.append(", ".join(sorted(names)))
+            else:
+                named_runs.append("no kernels")
+        later_runs = named_runs[1:]
+        if later_runs and len(set(later_runs)) == 1:
+            lines.append(f"The first profiling run launched {named_runs[0]}.")
+            lines.append(f"The later profiling runs launched {later_runs[0]}.")
+        else:
+            for index, launched_names in enumerate(named_runs, start=1):
+                lines.append(f"Profiling run {index} launched {launched_names}.")
     lines.append(_ML_API_TRACE_DOCS)
     return "\n\t".join(lines)
 
@@ -48,6 +91,16 @@ def _format_unmatched_kernel_message(count: int, kernel_names: List[str]) -> str
     if preview:
         return f"{count} unmatched dispatches; Kernel_Names: {preview}"
     return f"{count} unmatched dispatches"
+
+
+def _exception_detail(**fields: object) -> str:
+    """Join stored fields as name=value extra detail."""
+    parts: List[str] = []
+    for name, value in fields.items():
+        if value is None or value == "" or value == []:
+            continue
+        parts.append(f"{name}={value!r}")
+    return ", ".join(parts)
 
 
 class MlApiTraceError(Exception):
@@ -76,9 +129,31 @@ class UnaccountedKernelError(MlApiTraceError):
 class PassMarkerMismatchError(FatalMlApiTraceError):
     """Operator calls or kernel-name sets disagree across profiling passes."""
 
-    def __init__(self, first_pass_launched_extra: bool) -> None:
-        self.first_pass_launched_extra = first_pass_launched_extra
-        super().__init__(_format_pass_mismatch_message(first_pass_launched_extra))
+    def __init__(
+        self,
+        pass_counts: Optional[List[int]] = None,
+        missing_passes: Optional[List[int]] = None,
+        kernel_name_sets: Optional[List[FrozenSet[str]]] = None,
+    ) -> None:
+        self.pass_counts = pass_counts
+        self.missing_passes = missing_passes
+        self.kernel_name_sets = kernel_name_sets
+        super().__init__(
+            _exception_detail(
+                pass_counts=pass_counts,
+                missing_passes=missing_passes,
+                kernel_name_sets=kernel_name_sets,
+            )
+        )
+
+    @property
+    def first_pass_launched_extra(self) -> bool:
+        """Tell whether the first profiling run launched extra operators or kernels."""
+        if self.pass_counts is not None:
+            return _only_first_pass_has_extra(self.pass_counts)
+        if self.kernel_name_sets is not None:
+            return _only_first_pass_has_extra(self.kernel_name_sets)
+        return False
 
 
 class LauncherThreadNotFoundError(MlApiTraceError):
@@ -217,4 +292,11 @@ class MarkerNotNestedError(FatalMlApiTraceError):
 
 def analysis_message(error: MlApiTraceError) -> str:
     """Return the user-facing analysis text for an ML API trace error."""
+    if isinstance(error, PassMarkerMismatchError):
+        return _format_pass_mismatch_message(
+            error.first_pass_launched_extra,
+            pass_counts=error.pass_counts,
+            missing_passes=error.missing_passes,
+            kernel_name_sets=error.kernel_name_sets,
+        )
     return str(error)
