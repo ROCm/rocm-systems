@@ -534,7 +534,6 @@ kfd_memory_pool_t::allocate(size_t size, kfd_memory_kind_t kind, size_t alignmen
     }
     const auto allocation_size = align_up(size, KFD_PAGE_SIZE);
     // Match ROCr's large-buffer VA alignment so KFD can use large VRAM mappings.
-    // With 4 KiB mappings SQTT can lose packets even before a buffer fills.
     if(kind == kfd_memory_kind_t::device && allocation_size >= KFD_HUGE_PAGE_SIZE &&
        alignment == KFD_PAGE_SIZE)
         alignment = KFD_HUGE_PAGE_SIZE;
