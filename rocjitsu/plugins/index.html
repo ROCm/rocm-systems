@@ -1616,6 +1616,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#named-barrier-thresholds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Named barrier thresholds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#dispatch-threading" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2273,6 +2284,17 @@
     <span class="md-ellipsis">
       
         Scalar register identity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#named-barrier-thresholds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Named barrier thresholds
       
     </span>
   </a>
@@ -3374,6 +3396,13 @@ have distinct identities even though both can appear in scalar operand fields.</
 <p>The older <code>onAmdgpuReadSgpr</code> hook continues to expose physical SGPR indices for
 compatibility. New consumers that need architectural identity should use the
 typed scalar-register hooks. Scalar writes have only the typed callback.</p>
+<h3 id="named-barrier-thresholds">Named barrier thresholds<a class="headerlink" href="#named-barrier-thresholds" title="Permanent link">&para;</a></h3>
+<p>A plugin can implement <code>AmdgpuNamedBarrierThresholdObserver</code> to observe the
+threshold separately from the signal count. <code>onAmdgpuNamedBarrierThreshold</code>
+reports an absolute assignment by INIT or SIGNAL, a decrement by LEAVE, or a
+LEAVE at zero. The hook runs before the same instruction can signal or
+complete a round. An INIT or SIGNAL preserving the current threshold needs
+no threshold callback.</p>
 <h3 id="dispatch-threading">Dispatch threading<a class="headerlink" href="#dispatch-threading" title="Permanent link">&para;</a></h3>
 <p>Callback policy is derived from the plugins contained by an
 <code>ExecutionPluginGroup</code>. An empty group returns before dispatch or locking. The
@@ -3386,10 +3415,11 @@ group divides hooks by frequency and synchronization cost:</p>
   the default hot-hook policy, an infrequent callback can still overlap a
   high-frequency callback. Recursive acquisition lets a callback synchronously
   read registers and fire register-observation hooks without deadlocking.</li>
-<li>The barrier signal, state-read and wait callbacks (<code>onAmdgpuBarrierSignaled</code>,
+<li>The barrier callbacks for threshold changes, signals, state reads and waits
+  (<code>onAmdgpuNamedBarrierThreshold</code>, <code>onAmdgpuBarrierSignaled</code>,
   <code>onAmdgpuBarrierStateRead</code> and <code>onAmdgpuBarrierWaitPassed</code>) fire as
-  instructions execute. Like the
-  high-frequency callbacks below, they take the mutex only when a plugin
+  instructions execute. Like the high-frequency callbacks below, they take
+  the mutex only when a plugin
   requires serial hot hooks, and otherwise can run concurrently across
   simulation partitions, with each other and with every other callback. A
   plugin that shares state between them and the completion callbacks must
