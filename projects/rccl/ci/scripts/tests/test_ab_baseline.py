@@ -207,6 +207,21 @@ class ScoreComparisons(unittest.TestCase):
         self.assertTrue(failed)
         self.assertIn("REGRESSION DETECTED", msgs[0])
 
+    def test_a_workloads_own_threshold_replaces_the_common_one(self):
+        pair = [comparison("BF16", 100.0, 93.5)]
+        msgs, failed = tm.score_comparisons(pair, "training", threshold=0.07)
+        self.assertFalse(failed)
+        self.assertIn("threshold: -7%", msgs[0])
+        self.assertTrue(tm.score_comparisons(pair, "training")[1])
+        self.assertTrue(tm.score_comparisons(
+            [comparison("BF16", 100.0, 92.9)], "training", threshold=0.07)[1])
+
+    def test_only_gpt_oss_has_its_own_threshold(self):
+        self.assertEqual(
+            {name: c["regression_threshold"] for name, c in tm.WORKLOAD_CONFIGS.items()
+             if "regression_threshold" in c},
+            {"gpt-oss-120b-training": 0.07})
+
     def test_report_only_keeps_the_regression_but_does_not_fail(self):
         msgs, failed = tm.score_comparisons(
             [comparison("BF16", 100.0, 90.0), comparison("FP8", 100.0, 101.0)],
