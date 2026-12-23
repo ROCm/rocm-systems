@@ -5732,6 +5732,7 @@ rsmi_status_t rsmi_dev_gpu_metrics_header_info_get(uint32_t dv_ind,
   LOG_TRACE(ss);
 
   GET_DEV_FROM_INDX
+  DEVICE_MUTEX
   status_code = dev->dev_read_gpu_metrics_header_data();
   if (status_code == rsmi_status_t::RSMI_STATUS_SUCCESS) {
     auto tmp_header_info = dev->dev_get_metrics_header();

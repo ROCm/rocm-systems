@@ -400,24 +400,37 @@ class MetricCommands:
         # a split GPU.
         gpu_partition_metrics = None
         split_partition_metrics = None
+        # If a split GPU's partition metrics exist but cannot be read, its busy rows are N/A,
+        # like the library's GFX activity.
+        split_partition_metrics_unreadable = False
         if (
             self.helpers.is_baremetal()
             and self.helpers.is_linux()
             and (args.partition or args.usage)
         ):
-            partition_metrics = None
-            try:
-                partition_metrics = amdsmi_interface.amdsmi_get_gpu_partition_metrics_info(args.gpu)
-            except amdsmi_exception.AmdSmiLibraryException as e:
-                logging.debug(
-                    "Failed to get partition metrics for gpu %s | %s", gpu_id, e.get_error_info()
-                )
-            if args.partition:
-                gpu_partition_metrics = partition_metrics
-            elif partition_metrics is not None and self.helpers.is_split_compute_partition(
+            split = args.usage and self.helpers.is_split_compute_partition(
                 args.gpu, partition_metric_info["partition_id"]
-            ):
-                split_partition_metrics = partition_metrics
+            )
+            if args.partition or split:
+                partition_metrics = None
+                try:
+                    partition_metrics = amdsmi_interface.amdsmi_get_gpu_partition_metrics_info(
+                        args.gpu
+                    )
+                except amdsmi_exception.AmdSmiLibraryException as e:
+                    split_partition_metrics_unreadable = split and (
+                        e.get_error_code()
+                        != amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                    )
+                    logging.debug(
+                        "Failed to get partition metrics for gpu %s | %s",
+                        gpu_id,
+                        e.get_error_info(),
+                    )
+                if args.partition:
+                    gpu_partition_metrics = partition_metrics
+                else:
+                    split_partition_metrics = partition_metrics
 
         if self.logger.is_json_format():
             values_dict["gpu"] = int(gpu_id)
@@ -596,6 +609,8 @@ class MetricCommands:
                                 engine_usage[key] = {
                                     "xcp_0": list(own_row) if isinstance(own_row, list) else own_row
                                 }
+                    elif split_partition_metrics_unreadable:
+                        pass
                     elif num_partition != "N/A":
                         # Socket-level metrics with partition support (existing behavior)
                         new_xcp_dict = {}
@@ -635,8 +650,8 @@ class MetricCommands:
                             engine_usage["vcn_busy"] = "N/A"
 
                     logging.debug(f"After updates to engine_usage dictionary = {engine_usage}")
-                    # As before, the section is N/A as a whole when the activity read
-                    # failed, unless another read returned a value.
+                    # The section is N/A as a whole when the activity read failed and no
+                    # other read returned a value.
                     section_has_value = activity_read or _holds_a_value(engine_usage)
 
                     for key, value in engine_usage.items():

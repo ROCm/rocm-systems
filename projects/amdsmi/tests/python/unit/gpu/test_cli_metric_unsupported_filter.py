@@ -301,6 +301,10 @@ class _FakeHelpers:
     def is_linux(self):
         return True
 
+    # A GPU that is not split into compute partitions.
+    def is_split_compute_partition(self, _handle, _partition_id=None):
+        return False
+
     def check_required_groups(self):
         pass
 
@@ -311,7 +315,7 @@ class _FakeHelpers:
         return "mock-os"
 
     def _get_metric_version_and_partition_info(self, *args, **kwargs):
-        return {"num_partition": NA}
+        return {"num_partition": NA, "partition_id": 0}
 
     # Board temperatures come from a helper rather than the metrics blobs, and
     # an empty dict is how metric.py already spells "nothing to show".

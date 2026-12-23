@@ -5952,29 +5952,33 @@ amdsmi_status_t amdsmi_get_gpu_vbios_info(amdsmi_processor_handle processor_hand
 
 // The GFX activity of one compute partition of a GPU in a mode other than SPX: the rounded
 // mean busy percentage of the partition's own XCCs. gpu_metrics' average_gfx_activity is the
-// whole GPU's, and a partition other than the first has no gpu_metrics. False when the GPU
-// is not split, or its partition metrics hold no XCC reading.
-static bool get_partition_gfx_activity(amdsmi_processor_handle processor_handle,
-                                       uint32_t* gfx_activity) {
+// whole GPU's, and a partition other than the first has no gpu_metrics. Not supported when
+// the GPU is not split, has no partition metrics, or they hold no XCC reading; any other
+// status is a read that failed.
+static amdsmi_status_t get_partition_gfx_activity(amdsmi_processor_handle processor_handle,
+                                                  uint32_t* gfx_activity) {
   // Only the first partition has a mode to read; the others have a nonzero partition ID.
   char mode[AMDSMI_MAX_STRING_LENGTH] = {};
-  if (rsmi_wrapper(rsmi_dev_compute_partition_get, processor_handle, 0, mode,
-                   static_cast<uint32_t>(sizeof(mode))) == AMDSMI_STATUS_SUCCESS) {
-    if (std::string(mode) == "SPX") return false;
-  } else {
+  const amdsmi_status_t mode_status = rsmi_wrapper(rsmi_dev_compute_partition_get, processor_handle,
+                                                   0, mode, static_cast<uint32_t>(sizeof(mode)));
+  if (mode_status == AMDSMI_STATUS_SUCCESS) {
+    if (std::string(mode) == "SPX") return AMDSMI_STATUS_NOT_SUPPORTED;
+  } else if (mode_status == AMDSMI_STATUS_NOT_SUPPORTED) {
     uint32_t partition_id = 0;
     if (rsmi_wrapper(rsmi_dev_partition_id_get, processor_handle, 0, &partition_id) !=
             AMDSMI_STATUS_SUCCESS ||
         partition_id == 0) {
-      return false;
+      return AMDSMI_STATUS_NOT_SUPPORTED;
     }
+  } else {
+    // A mode that is there but cannot be read: whether the GPU is split is not known.
+    return mode_status;
   }
 
   amdsmi_gpu_metrics_t partition_metrics = {};
-  if (amdsmi_get_gpu_partition_metrics_info(processor_handle, &partition_metrics) !=
-      AMDSMI_STATUS_SUCCESS) {
-    return false;
-  }
+  const amdsmi_status_t status =
+      amdsmi_get_gpu_partition_metrics_info(processor_handle, &partition_metrics);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
   // Only 0-100 is a reading. Anything above it, such as the all-ones of an XCC the partition
   // does not have, is N/A, as the Python partition metrics report it.
   constexpr uint32_t kMaxBusyPercent = 100;
@@ -5986,9 +5990,9 @@ static bool get_partition_gfx_activity(amdsmi_processor_handle processor_handle,
       count++;
     }
   }
-  if (count == 0) return false;
+  if (count == 0) return AMDSMI_STATUS_NOT_SUPPORTED;
   *gfx_activity = static_cast<uint32_t>((sum + count / 2) / count);
-  return true;
+  return AMDSMI_STATUS_SUCCESS;
 }
 
 amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle processor_handle,
@@ -6008,15 +6012,23 @@ amdsmi_status_t amdsmi_get_gpu_activity(amdsmi_processor_handle processor_handle
     return AMDSMI_STATUS_INVAL;
   }
 
-  amdsmi_status_t status;
-  status = amdsmi_get_gpu_metrics_info(processor_handle, &metrics);
+  // A partition other than the first has no gpu_metrics; any other failure is the call's.
+  const amdsmi_status_t status = amdsmi_get_gpu_metrics_info(processor_handle, &metrics);
+  if (status != AMDSMI_STATUS_SUCCESS && status != AMDSMI_STATUS_NOT_SUPPORTED) {
+    return status;
+  }
   uint32_t partition_gfx_activity = 0;
-  if (get_partition_gfx_activity(processor_handle, &partition_gfx_activity)) {
-    // The memory and multimedia activity stay the whole GPU's, which only the first
-    // partition's gpu_metrics report.
+  const amdsmi_status_t partition_status =
+      get_partition_gfx_activity(processor_handle, &partition_gfx_activity);
+  if (partition_status != AMDSMI_STATUS_NOT_SUPPORTED) {
+    // A failed partition read leaves the GFX activity N/A instead of the whole GPU's, so that
+    // it never changes scope. The memory and multimedia activity stay the whole GPU's, which
+    // only the first partition's gpu_metrics report.
     const bool whole_gpu = status == AMDSMI_STATUS_SUCCESS;
+    if (partition_status != AMDSMI_STATUS_SUCCESS && !whole_gpu) return partition_status;
     const uint32_t not_available = std::numeric_limits<uint16_t>::max();
-    info->gfx_activity = partition_gfx_activity;
+    info->gfx_activity =
+        partition_status == AMDSMI_STATUS_SUCCESS ? partition_gfx_activity : not_available;
     info->umc_activity = whole_gpu ? metrics.average_umc_activity : not_available;
     info->mm_activity = whole_gpu ? metrics.average_mm_activity : not_available;
     return AMDSMI_STATUS_SUCCESS;

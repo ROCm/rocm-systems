@@ -43,6 +43,8 @@ LOGGER_PATH = os.path.join(_CLI_DIR, "amdsmi_logger.py") if _CLI_DIR else None
 
 _NA = "N/A"
 _NOT_SUPPORTED = 2
+# Any other status: a read that failed.
+_FAILED = 43
 
 # Handles of the fake processors.
 # The first partition of a GPU in DPX, three XCCs per partition, whose gpu_metrics list
@@ -62,6 +64,14 @@ NO_IDS = "no_ids"
 # A processor without any usage reading, and a partition whose metrics hold none.
 NO_USAGE = "no_usage"
 NO_USAGE_PARTITION = "no_usage_partition"
+# The first partition of a GPU in DPX whose partition metrics are there but cannot be read,
+# one whose driver has no partition metrics, and a GPU whose compute partition mode is there
+# but cannot be read.
+DPX_FIRST_UNREADABLE_TABLE = "dpx_first_unreadable_table"
+DPX_FIRST_NO_TABLE = "dpx_first_no_table"
+# A GPU in SPX whose partition metrics are there but cannot be read.
+SPX_UNREADABLE_TABLE = "spx_unreadable_table"
+UNREADABLE_MODE = "unreadable_mode"
 
 
 class _LibraryError(Exception):
@@ -119,6 +129,14 @@ def _gpu_metrics(average_gfx_activity, **busy):
 # makes that call fail, as on hardware without it.
 _GPU_METRICS = {
     DPX_FIRST: _gpu_metrics(50, gfx=(0, 0, 0, 100, 100, 100), jpeg=(1, 1, 2, 2), vcn=(3, 4)),
+    DPX_FIRST_UNREADABLE_TABLE: _gpu_metrics(
+        50, gfx=(0, 0, 0, 100, 100, 100), jpeg=(1, 1, 2, 2), vcn=(3, 4)
+    ),
+    DPX_FIRST_NO_TABLE: _gpu_metrics(
+        50, gfx=(0, 0, 0, 100, 100, 100), jpeg=(1, 1, 2, 2), vcn=(3, 4)
+    ),
+    UNREADABLE_MODE: _gpu_metrics(70, gfx=(40, 60, 80, 100), jpeg=(5, 6), vcn=(7, 8)),
+    SPX_UNREADABLE_TABLE: _gpu_metrics(70, gfx=(40, 60, 80, 100), jpeg=(5, 6), vcn=(7, 8)),
     DPX_ONE_ROW_PER_PARTITION: _gpu_metrics(
         50,
         gfx=(0, 0, 0),
@@ -143,9 +161,21 @@ _PARTITION_METRICS = {
     SPX_NONZERO_ID: _busy_table(gfx=(99, 99, 99, 99), jpeg=(99,), vcn=(99,)),
     NO_IDS: _busy_table(gfx=(99, 99, 99, 99), jpeg=(99,), vcn=(99,)),
     NO_USAGE_PARTITION: _busy_table(gfx=(), jpeg=(), vcn=()),
+    DPX_FIRST_UNREADABLE_TABLE: _LibraryError(_FAILED),
+    SPX_UNREADABLE_TABLE: _LibraryError(_FAILED),
+    UNREADABLE_MODE: _busy_table(gfx=(40, 60, 80, 100), jpeg=(5, 6), vcn=(7, 8)),
 }
 # The compute partition mode, which only the first partition of a GPU reports.
-_MODES = {DPX_FIRST: "DPX", DPX_ONE_ROW_PER_PARTITION: "DPX", SPX: "SPX", SPX_NONZERO_ID: "SPX"}
+_MODES = {
+    DPX_FIRST: "DPX",
+    DPX_ONE_ROW_PER_PARTITION: "DPX",
+    SPX: "SPX",
+    SPX_NONZERO_ID: "SPX",
+    DPX_FIRST_UNREADABLE_TABLE: "DPX",
+    DPX_FIRST_NO_TABLE: "DPX",
+    SPX_UNREADABLE_TABLE: "SPX",
+    UNREADABLE_MODE: _LibraryError(_FAILED),
+}
 _ACTIVITY = {
     DPX_FIRST: {"gfx_activity": 0, "umc_activity": 7, "mm_activity": 9},
     DPX_SECOND: {"gfx_activity": 100, "umc_activity": _NA, "mm_activity": _NA},
@@ -155,6 +185,11 @@ _ACTIVITY = {
     NO_MODE: {"gfx_activity": 33, "umc_activity": 7, "mm_activity": 9},
     SPX_NONZERO_ID: {"gfx_activity": 33, "umc_activity": 7, "mm_activity": 9},
     NO_IDS: {"gfx_activity": 33, "umc_activity": 7, "mm_activity": 9},
+    # The library leaves the GFX activity N/A when it cannot tell the partition's own.
+    DPX_FIRST_UNREADABLE_TABLE: {"gfx_activity": _NA, "umc_activity": 7, "mm_activity": 9},
+    UNREADABLE_MODE: {"gfx_activity": _NA, "umc_activity": 7, "mm_activity": 9},
+    DPX_FIRST_NO_TABLE: {"gfx_activity": 50, "umc_activity": 7, "mm_activity": 9},
+    SPX_UNREADABLE_TABLE: {"gfx_activity": 33, "umc_activity": 7, "mm_activity": 9},
 }
 # What the CLI helper derives for each processor: the partition ID from KFD, and the
 # partition count of its gpu_metrics (1 for the dynamic layout, N/A without a table).
@@ -168,6 +203,10 @@ _PARTITION_INFO = {
     NO_IDS: {"partition_id": _NA, "num_partition": 1},
     NO_USAGE: {"partition_id": 0, "num_partition": _NA},
     NO_USAGE_PARTITION: {"partition_id": 1, "num_partition": _NA},
+    DPX_FIRST_UNREADABLE_TABLE: {"partition_id": 0, "num_partition": 1},
+    UNREADABLE_MODE: {"partition_id": 0, "num_partition": 1},
+    DPX_FIRST_NO_TABLE: {"partition_id": 0, "num_partition": 1},
+    SPX_UNREADABLE_TABLE: {"partition_id": 0, "num_partition": 1},
 }
 # amdsmi_get_gpu_kfd_info(), where the default view finds the partition ID; it fails
 # for a processor without one.
@@ -179,10 +218,13 @@ _KFD_INFO = {
 
 
 def _lookup(table):
-    # A fresh copy per call, as from the library: the CLI formats results in place.
+    # A fresh copy per call, as from the library: the CLI formats results in place. An
+    # exception in the table is what the call raises.
     def call(handle, *_args):
         if handle not in table:
             raise _LibraryError()
+        if isinstance(table[handle], Exception):
+            raise table[handle]
         return copy.deepcopy(table[handle])
 
     return call
@@ -198,6 +240,16 @@ def _logged(call, calls):
     return logged_call
 
 
+def _deprecated(call):
+    """``call``, with the DeprecationWarning that the library's deprecated getters raise."""
+
+    def deprecated_call(handle, *args):
+        warnings.warn("deprecated getter", DeprecationWarning, stacklevel=2)
+        return call(handle, *args)
+
+    return deprecated_call
+
+
 def _accelerator_partition_profile(handle):
     if handle not in _MODES:
         raise _LibraryError()
@@ -207,14 +259,17 @@ def _accelerator_partition_profile(handle):
 def _fake_amdsmi(activity):
     """The ``amdsmi`` package, with ``activity`` as the library's per-processor activity.
 
-    Its interface's ``activity_calls`` lists the processors amdsmi_get_gpu_activity() is
-    asked about.
+    Its interface's ``activity_calls``, ``partition_metrics_calls`` and ``mode_calls`` list
+    the processors amdsmi_get_gpu_activity(), amdsmi_get_gpu_partition_metrics_info() and
+    amdsmi_get_gpu_compute_partition() are asked about.
     """
 
     def na_gpu_metrics():
         return {key: _NA for key in _gpu_metrics(0)}
 
     activity_calls = []
+    partition_metrics_calls = []
+    mode_calls = []
     interface = fake_module(
         "amdsmi.amdsmi_interface",
         AMDSMI_MAX_RAIL_INDEX=7,
@@ -222,13 +277,19 @@ def _fake_amdsmi(activity):
         _NA_amdsmi_get_gpu_metrics_info=na_gpu_metrics,
         # An unmapped version: unsupported-field filtering suppresses nothing.
         amdsmi_get_gpu_metrics_header_info=lambda _handle: {},
-        amdsmi_get_gpu_partition_metrics_info=_lookup(_PARTITION_METRICS),
+        amdsmi_get_gpu_partition_metrics_info=_logged(
+            _lookup(_PARTITION_METRICS), partition_metrics_calls
+        ),
         amdsmi_get_gpu_accelerator_partition_profile=_accelerator_partition_profile,
-        amdsmi_get_gpu_compute_partition=_lookup(_MODES),
+        amdsmi_get_gpu_compute_partition=_deprecated(_logged(_lookup(_MODES), mode_calls)),
         amdsmi_get_gpu_kfd_info=_lookup(_KFD_INFO),
         amdsmi_get_gpu_activity=_logged(_lookup(activity), activity_calls),
-        activity_calls=activity_calls,
         amdsmi_get_vcn_busy_percent=_lookup({}),
+        amdsmi_get_gpu_perf_level=_lookup({}),
+        amdsmi_wrapper=types.SimpleNamespace(AMDSMI_STATUS_NOT_SUPPORTED=_NOT_SUPPORTED),
+        activity_calls=activity_calls,
+        partition_metrics_calls=partition_metrics_calls,
+        mode_calls=mode_calls,
     )
     exception = fake_module(
         "amdsmi.amdsmi_exception",
@@ -266,25 +327,27 @@ def _real_split_rule(modules):
         "amdsmi_exception": modules["amdsmi.amdsmi_exception"],
         "warnings": warnings,
     }
-    exec(compile(ast.Module([method], []), helpers_path, "exec"), namespace)
+    tree.body = [method]
+    exec(compile(tree, helpers_path, "exec"), namespace)
     return namespace["is_split_compute_partition"]
 
 
 class _MetricLogger:
-    """Keeps the ``values`` that ``metric_gpu`` stores, in human-readable format."""
+    """Keeps the ``values`` that ``metric_gpu`` stores, in output format ``fmt``."""
 
-    def __init__(self):
+    def __init__(self, fmt="human"):
+        self.fmt = fmt
         self.values = None
         self.store_gpu_json_output = []
 
     def is_json_format(self):
-        return False
+        return self.fmt == "json"
 
     def is_csv_format(self):
-        return False
+        return self.fmt == "csv"
 
     def is_human_readable_format(self):
-        return True
+        return self.fmt == "human"
 
     def store_output(self, _gpu, key, value):
         if key == "values":
@@ -306,8 +369,10 @@ class _Helpers:
     def is_windows(self):
         return False
 
+    baremetal = True
+
     def is_baremetal(self):
-        return True
+        return self.baremetal
 
     def is_linux(self):
         return True
@@ -329,7 +394,8 @@ class _Helpers:
 
 
 def _metric_args(handle, **overrides):
-    """``amd-smi metric --usage`` for one processor."""
+    """``amd-smi metric --usage`` for one processor. ``partition=None``: no --partition option,
+    as off bare metal Linux."""
     args = dict(gpu=handle, watch=False, watch_time=None, iterations=None, loglevel="INFO")
     args.update(dict.fromkeys(("power", "clock", "temperature", "voltage", "pcie"), False))
     args.update(dict.fromkeys(("ecc", "ecc_blocks", "base_board", "gpu_board"), False))
@@ -337,17 +403,34 @@ def _metric_args(handle, **overrides):
     args.update(dict.fromkeys(("perf_level", "xgmi_err", "energy", "throttle"), False))
     args.update(usage=True, partition=False)
     args.update(overrides)
+    if args["partition"] is None:
+        del args["partition"]
     return argparse.Namespace(**args)
 
 
-def _usage_of(metric_module, split_rule, handle):
+def _metric_values(metric_module, split_rule, handle, fmt="human", baremetal=True, **overrides):
+    """The values ``amd-smi metric`` stores for ``handle``. No warning may reach the user."""
     commands = object.__new__(metric_module.MetricCommands)
-    commands.logger = _MetricLogger()
+    commands.logger = _MetricLogger(fmt)
     commands.helpers = _Helpers(split_rule)
+    commands.helpers.baremetal = baremetal
     commands.group_check_printed = True
     commands.device_handles = []
-    commands.metric_gpu(_metric_args(handle))
-    return commands.logger.values["usage"]
+    with warnings.catch_warnings(record=True) as shown:
+        warnings.simplefilter("always")
+        commands.metric_gpu(_metric_args(handle, **overrides))
+    if shown:
+        raise AssertionError(f"warnings shown: {[str(warning.message) for warning in shown]}")
+    return commands.logger.values
+
+
+def _usage_of(metric_module, split_rule, handle, fmt="human", **overrides):
+    return _metric_values(metric_module, split_rule, handle, fmt, **overrides)["usage"]
+
+
+def _json(*values):
+    """A busy row as the JSON output holds it."""
+    return [_NA if value == _NA else {"value": value, "unit": "%"} for value in _row(*values)]
 
 
 class TestMetricUsageOfAComputePartition(unittest.TestCase):
@@ -356,6 +439,7 @@ class TestMetricUsageOfAComputePartition(unittest.TestCase):
         if not METRIC_PATH or not os.path.isfile(METRIC_PATH):
             raise unittest.SkipTest(f"metric.py not found (looked in {_CLI_DIR or amdsmi_path})")
         modules = _fake_amdsmi(_ACTIVITY)
+        cls.interface = modules["amdsmi.amdsmi_interface"]
         cls.split_rule = staticmethod(_real_split_rule(modules))
         stub_modules(cls, modules)
         cls.metric = load_cli_module("metric_under_test_partition", METRIC_PATH, _CLI_DIR)
@@ -391,6 +475,82 @@ class TestMetricUsageOfAComputePartition(unittest.TestCase):
                 usage = _usage_of(self.metric, self.split_rule, handle)
                 for key, row in expected.items():
                     self.assertEqual(usage[key], {"xcp_0": row}, key)
+        # The split rule read the mode through the deprecated getter, without showing its
+        # warning (_metric_values fails on any warning shown).
+        self.assertIn(DPX_FIRST, self.interface.mode_calls)
+
+    def test_json_and_csv_list_the_partitions_own_values(self):
+        for handle, gfx_activity, gfx, jpeg, vcn in (
+            (DPX_FIRST, 0, (0, 0, 0), (1, 1), (3,)),
+            (DPX_SECOND, 100, (100, 100, 100), (2, 2), (4,)),
+        ):
+            with self.subTest(handle=handle, fmt="json"):
+                usage = _usage_of(self.metric, self.split_rule, handle, "json")
+                self.assertEqual(usage["gfx_activity"], {"value": gfx_activity, "unit": "%"})
+                self.assertEqual(usage["gfx_busy_inst"], {"xcp_0": _json(*gfx)})
+                self.assertEqual(usage["jpeg_busy"], {"xcp_0": _json(*jpeg)})
+                self.assertEqual(usage["vcn_busy"], {"xcp_0": _json(*vcn)})
+            with self.subTest(handle=handle, fmt="csv"):
+                usage = _usage_of(self.metric, self.split_rule, handle, "csv")
+                self.assertEqual(usage["gfx_activity"], gfx_activity)
+                self.assertEqual(usage["gfx_busy_inst"], {"xcp_0": _row(*gfx)})
+                self.assertEqual(usage["jpeg_busy"], {"xcp_0": _row(*jpeg)})
+                self.assertEqual(usage["vcn_busy"], {"xcp_0": _row(*vcn)})
+
+    def test_partition_option_lists_every_row_of_the_partition_metrics(self):
+        # With --partition the busy rows are those of the partition metrics under their own
+        # indexes, on a split GPU or not; GFX_ACTIVITY is the library's value.
+        for handle, gfx_activity, gfx in (
+            (DPX_FIRST, "0 %", (0, 0, 0)),
+            (DPX_SECOND, "100 %", (100, 100, 100)),
+            (SPX, "33 %", (99, 99, 99, 99)),
+        ):
+            with self.subTest(handle=handle):
+                usage = _usage_of(self.metric, self.split_rule, handle, partition=True)
+                self.assertEqual(usage["gfx_activity"], gfx_activity)
+                rows = {"xcp_0": _shown(*gfx)}
+                rows.update({f"xcp_{index}": _shown() for index in range(1, 8)})
+                self.assertEqual(usage["gfx_busy_inst"], rows)
+
+    def test_the_partition_metrics_are_read_once_and_only_where_used(self):
+        for handle, options, reads in (
+            (DPX_FIRST, {}, [DPX_FIRST]),
+            (DPX_FIRST, {"partition": True}, [DPX_FIRST]),
+            (SPX, {"partition": True}, [SPX]),
+            # A GPU that is not split, a section that does not use them, and a platform
+            # without --partition.
+            (SPX, {}, []),
+            (DPX_FIRST, {"usage": False, "perf_level": True}, []),
+            (DPX_FIRST, {"baremetal": False, "partition": None}, []),
+        ):
+            with self.subTest(handle=handle, options=options):
+                del self.interface.partition_metrics_calls[:]
+                _metric_values(self.metric, self.split_rule, handle, **options)
+                self.assertEqual(self.interface.partition_metrics_calls, reads)
+
+    def test_partition_metrics_that_cannot_be_read_leave_the_busy_rows_not_available(self):
+        # On a split GPU, with --partition or without, as the library leaves the GFX activity
+        # N/A: not the whole GPU's rows.
+        for partition in (False, True):
+            with self.subTest(partition=partition):
+                usage = _usage_of(
+                    self.metric, self.split_rule, DPX_FIRST_UNREADABLE_TABLE, partition=partition
+                )
+                self.assertEqual(usage["gfx_activity"], _NA)
+                self.assertEqual(usage["umc_activity"], "7 %")
+                for key in ("gfx_busy_inst", "jpeg_busy", "vcn_busy"):
+                    self.assertEqual(usage[key], _NA, key)
+
+        # A driver without partition metrics keeps the whole GPU's rows, and so does a GPU in
+        # SPX whose partition metrics cannot be read.
+        whole_gpu_rows = (
+            (DPX_FIRST_NO_TABLE, {}, (0, 0, 0, 100, 100, 100)),
+            (SPX_UNREADABLE_TABLE, {"partition": True}, (40, 60, 80, 100)),
+        )
+        for handle, options, gfx in whole_gpu_rows:
+            with self.subTest(handle=handle):
+                usage = _usage_of(self.metric, self.split_rule, handle, **options)
+                self.assertEqual(usage["gfx_busy_inst"], {"xcp_0": _shown(*gfx)})
 
 
 class TestMetricUsageWithoutActivity(unittest.TestCase):
@@ -411,7 +571,7 @@ class TestMetricUsageWithoutActivity(unittest.TestCase):
         self.assertIsInstance(usage, dict)
         self.assertEqual(usage["gfx_activity"], _NA)
         self.assertEqual(usage["gfx_busy_inst"], {"xcp_0": _shown(100, 100, 100)})
-        # Without any reading the section stays N/A as a whole, as it was.
+        # Without any reading, the section is N/A as a whole.
         for handle in (NO_USAGE, NO_USAGE_PARTITION):
             with self.subTest(handle=handle):
                 self.assertEqual(_usage_of(self.metric, self.split_rule, handle), _NA)
@@ -446,11 +606,14 @@ class TestMonitorGfxOfAComputePartition(unittest.TestCase):
         args.gfx, args.process, args.loglevel = True, False, "INFO"
 
         stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
+        with contextlib.redirect_stdout(stdout), warnings.catch_warnings(record=True) as shown:
+            warnings.simplefilter("always")
             commands.monitor(args)
+        self.assertEqual([str(warning.message) for warning in shown], [])
         header, row = stdout.getvalue().splitlines()
         self.assertEqual(header.split()[-1], "GFX%")
-        return " ".join(row.split()[-2:])
+        cells = row.split()
+        return cells[-1] if cells[-1] == _NA else " ".join(cells[-2:])
 
     def test_gfx_is_the_partitions_own_activity(self):
         # The library's value for each partition of a split GPU: the first, split by its
@@ -474,6 +637,13 @@ class TestMonitorGfxOfAComputePartition(unittest.TestCase):
                 self.assertEqual(self._gfx_column(handle), "70 %")
                 self.assertEqual(self.activity_calls, [])
 
+    def test_gfx_of_a_gpu_whose_mode_cannot_be_read_is_the_librarys(self):
+        # The GPU may be split, so the library is asked, and it reports N/A rather than the
+        # whole GPU's value.
+        del self.activity_calls[:]
+        self.assertEqual(self._gfx_column(UNREADABLE_MODE), _NA)
+        self.assertEqual(self.activity_calls, [UNREADABLE_MODE])
+
 
 class TestDefaultViewGfxOfAComputePartition(unittest.TestCase):
     @classmethod
@@ -486,7 +656,6 @@ class TestDefaultViewGfxOfAComputePartition(unittest.TestCase):
         cls.activity_calls = interface.activity_calls
         cls.split_rule = staticmethod(_real_split_rule(modules))
         interface.amdsmi_get_rocm_version = lambda: (True, "10.4.0")
-        interface.amdsmi_wrapper = types.SimpleNamespace(AMDSMI_STATUS_NOT_SUPPORTED=_NOT_SUPPORTED)
         # The rest of the view reads nothing.
         for name in (
             "amdsmi_get_fw_info",
@@ -534,7 +703,10 @@ class TestDefaultViewGfxOfAComputePartition(unittest.TestCase):
             is_split_compute_partition=functools.partial(self.split_rule, None),
         )
         commands.group_check_printed = True
-        commands.default(types.SimpleNamespace())
+        with warnings.catch_warnings(record=True) as shown:
+            warnings.simplefilter("always")
+            commands.default(types.SimpleNamespace())
+        self.assertEqual([str(warning.message) for warning in shown], [])
         return commands.logger.output["gpu_info_list"][0]["gfx_util"]
 
     def test_gpu_util_is_the_partitions_own_activity(self):
@@ -558,3 +730,10 @@ class TestDefaultViewGfxOfAComputePartition(unittest.TestCase):
                 del self.activity_calls[:]
                 self.assertEqual(self._gfx_util(handle), 70)
                 self.assertEqual(self.activity_calls, [])
+
+    def test_gpu_util_of_a_gpu_whose_mode_cannot_be_read_is_the_librarys(self):
+        # The GPU may be split, so the library is asked, and it reports N/A rather than the
+        # whole GPU's value.
+        del self.activity_calls[:]
+        self.assertEqual(self._gfx_util(UNREADABLE_MODE), _NA)
+        self.assertEqual(self.activity_calls, [UNREADABLE_MODE])

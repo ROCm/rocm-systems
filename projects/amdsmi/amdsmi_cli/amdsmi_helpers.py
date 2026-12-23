@@ -3561,9 +3561,10 @@ class AMDSMIHelpers:
         """Whether ``device_handle`` is a compute partition of a GPU in a mode other than SPX.
 
         The rule amdsmi_get_gpu_activity() follows to report a partition's own GFX activity:
-        the compute partition mode reads as anything but SPX or, when it cannot be read (only
-        a GPU's first partition has one), the partition ID is not 0. ``partition_id`` is
-        amdsmi_get_gpu_kfd_info()'s current_partition_id, read here if needed and not given.
+        the compute partition mode reads as anything but SPX, or is there but cannot be read;
+        without a mode (only a GPU's first partition has one), the partition ID is not 0.
+        ``partition_id`` is amdsmi_get_gpu_kfd_info()'s current_partition_id, read here if
+        needed and not given.
         """
         try:
             # The deprecated getter reads only the mode, as the library does;
@@ -3571,8 +3572,10 @@ class AMDSMIHelpers:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", DeprecationWarning)
                 return amdsmi_interface.amdsmi_get_gpu_compute_partition(device_handle) != "SPX"
-        except amdsmi_exception.AmdSmiLibraryException:
-            pass
+        except amdsmi_exception.AmdSmiLibraryException as e:
+            # Whether the GPU is split is not known: the library's GFX activity is N/A.
+            if e.get_error_code() != amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED:
+                return True
         if partition_id is None:
             try:
                 kfd_info = amdsmi_interface.amdsmi_get_gpu_kfd_info(device_handle)

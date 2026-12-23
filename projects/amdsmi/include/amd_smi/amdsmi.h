@@ -8775,15 +8775,19 @@ amdsmi_status_t amdsmi_get_temp_metric(amdsmi_processor_handle processor_handle,
  *  @note On a GPU split into compute partitions (a mode other than SPX), @p gfx_activity
  *  is the partition's own, the mean busy percentage of its XCCs, when its partition metrics
  *  hold at least one XCC busy value of 0-100; @p umc_activity and @p mm_activity then stay
- *  the whole GPU's on the first partition and are N/A on the others. Otherwise the call
- *  returns what gpu_metrics hold, as on an unsplit GPU: on the first partition it succeeds
- *  with the whole GPU's activity, not the partition's, and on the others it fails, normally
- *  with ::AMDSMI_STATUS_NOT_SUPPORTED.
+ *  the whole GPU's on the first partition and are N/A on the others. If the partition
+ *  metrics, or the compute partition mode, exist but cannot be read, @p gfx_activity is N/A
+ *  where gpu_metrics can be read, and the call returns the error elsewhere. If the driver
+ *  provides no partition metrics, or they hold no XCC reading, the call returns what
+ *  gpu_metrics hold, as on an unsplit GPU: on the first partition it succeeds with the whole
+ *  GPU's activity, not the partition's, and on the others it fails with
+ *  ::AMDSMI_STATUS_NOT_SUPPORTED. A gpu_metrics read that fails other than with
+ *  ::AMDSMI_STATUS_NOT_SUPPORTED is returned in every case.
  *
  *  @param[in] processor_handle Device which to query
  *
  *  @param[out] info Reference to the gpu engine usage structure. Must be allocated by user.
- *  When @p gfx_activity is unavailable it is reported as N/A using the sentinel
+ *  An activity field that is unavailable is reported as N/A using the sentinel
  *  0x0000FFFF (a uint16_t max value carried in the uint32_t field), not 0xFFFFFFFF.
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail

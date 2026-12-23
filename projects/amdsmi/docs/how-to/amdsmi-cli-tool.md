@@ -1836,22 +1836,25 @@ GPU  XCP  POWER   GPU_T   MEM_T   GFX_CLK   GFX%   MEM%   ENC%   DEC%       GTT_
 The final memory column is chosen dynamically per device. On APUs (such as the
 MI300A above), the tool reports the larger of the VRAM and GTT pools, so the
 column header reads `GTT_USAGE`. On discrete GPUs it reports the dedicated VRAM
-pool, so the header reads `VRAM_USAGE`. The example below is from a discrete
-MI300X in `CPX`/`NPS4` mode; only the primary XCP of each partition reports
-per-engine sensors, while the other XCPs share the physical device and report
-`N/A` for those fields:
+pool, so the header reads `VRAM_USAGE`.
+
+On a GPU split into compute partitions, each partition is listed as a GPU of its
+own, with its index within the GPU under `XCP`. Only the first partition of each
+GPU reports power, temperatures and clocks; the other partitions report `N/A`
+for those fields. When the driver provides partition metrics, `GFX%` is each
+partition's own GFX activity; without them, the first partition shows the whole
+GPU's and the others `N/A`. The example below is from an MI300A in `TPX` mode,
+with three partitions per GPU:
 
 ```bash
-~$ amd-smi monitor
-GPU  XCP  POWER   GPU_T   MEM_T   GFX_CLK   GFX%   MEM%   ENC%   DEC%      VRAM_USAGE
-  0    0  183 W   49 °C   48 °C  1427 MHz    0 %    0 %    N/A    0 %    0.3/192.0 GB
-  1    1    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  2    2    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  3    3    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  4    0  182 W   50 °C   46 °C  1423 MHz    0 %    0 %    N/A    0 %    0.3/192.0 GB
-  5    1    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  6    2    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
-  7    3    N/A     N/A     N/A       N/A    N/A    N/A    N/A    N/A    0.5/ 48.0 GB
+~$ amd-smi monitor -p -t -u
+GPU  XCP  POWER  PWR_CAP   GPU_T   MEM_T   GFX_CLK   GFX%
+  0    0  132 W    550 W   37 °C   32 °C   159 MHz    2 %
+  1    1    N/A      N/A     N/A     N/A       N/A    2 %
+  2    2    N/A      N/A     N/A     N/A       N/A    2 %
+  3    0   78 W    550 W   38 °C   33 °C   190 MHz    2 %
+  4    1    N/A      N/A     N/A     N/A       N/A    2 %
+  5    2    N/A      N/A     N/A     N/A       N/A    2 %
 ...
 ```
 

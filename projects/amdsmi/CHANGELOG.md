@@ -32,7 +32,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - On partitions whose partition metrics report XCC busy values, `amdsmi_get_gpu_activity()` now succeeds, with `umc_activity` and `mm_activity` `N/A` after the first, and `amd-smi metric --usage`, `amd-smi monitor` and the default `amd-smi` view show the partition's own GFX activity.
 
 - **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
-  - `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's, and the usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
+  - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
 ## amd_smi_lib for ROCm 10.3.0
 
