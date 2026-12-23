@@ -10,6 +10,7 @@
 #include "register/dpp.h"
 
 #include <limits>
+#include <type_traits>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
@@ -23,10 +24,10 @@ template <bool Gfx12> bool conversion_status_enabled(uint64_t flags, uint64_t mo
 // Conversion result kernels can write aliased inputs. Read causes from the incoming wave,
 // then publish them after the numeric kernel succeeds. Nonreporting modes use the existing SIMD
 // path.
-template <bool PairSource, typename Mask, typename Numeric, typename Classify>
-int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
-                           const uint32_t *const *a, uint32_t *status, bool enabled,
-                           Numeric numeric, Classify classify) {
+template <bool PairSource, typename Mask, typename Dest, typename Source, typename Numeric,
+          typename Classify>
+int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, Dest d, Source a,
+                           uint32_t *status, bool enabled, Numeric numeric, Classify classify) {
   if (exec && reports_fp_status(flags) && !status) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -43,11 +44,16 @@ int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *c
     if (!mask) {
       continue;
     }
-    const uint32_t *source = a[0] + 32 * half;
-    auto collect = [&](uint32_t active, const uint32_t *const *routed) {
+    const uint32_t *source;
+    if constexpr (std::is_same_v<Source, const uint32_t *>) {
+      source = a + 32 * half;
+    } else {
+      source = a[0] + 32 * half;
+    }
+    auto collect = [&](uint32_t active, const uint32_t *routed) {
       while (active) {
         const unsigned lane = unsigned(__builtin_ctz(active));
-        uint64_t raw = routed[0][lane];
+        uint64_t raw = routed[lane];
         if constexpr (PairSource) {
           raw |= uint64_t(a[1][32 * half + lane]) << 32;
         }
@@ -58,11 +64,11 @@ int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *c
     };
     if (mode >> 32) {
       if (int error = execute_dpp(numbers, mask, dpp_half_wave_instruction_flags(mode, half),
-                                  &source, collect)) {
+                                  source, collect)) {
         return error;
       }
     } else {
-      collect(mask, &source);
+      collect(mask, source);
     }
   }
   if (int error = numeric(numbers, exec, mode, d, a)) {

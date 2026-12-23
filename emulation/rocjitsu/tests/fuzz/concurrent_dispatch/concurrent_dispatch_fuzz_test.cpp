@@ -49,6 +49,13 @@ void append_xcc_zero_test(std::vector<uint8_t> &input) {
                                         {.ssrc0 = 4, .ssrc1 = cdna3::OPR_SSRC_POS_INT_MIN}));
 }
 
+void append_countdown(std::vector<uint8_t> &input, uint16_t iterations) {
+  append_words(input, cdna3::build_sopk(cdna3::kSMovkI32Sopk, {.simm16 = iterations, .sdst = 4}));
+  append_words(input, cdna3::build_sopk(cdna3::kSAddkI32Sopk, {.simm16 = 0xffff, .sdst = 4}));
+  append_words(input, cdna3::build_sopc(cdna3::kSCmpGtU32Sopc, {.ssrc0 = 4, .ssrc1 = kInlineZero}));
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchScc1Sopp, {.simm16 = 0xfffd}));
+}
+
 std::vector<uint8_t> flat_store_input(uint32_t address, uint8_t control = 0,
                                       uint8_t packet_count_selector = 0) {
   std::vector<uint8_t> input(kHeaderSize);
@@ -472,6 +479,101 @@ TEST(ConcurrentDispatchFuzzTest, BudgetCountersRequireNonFaultTickExhaustion) {
   EXPECT_EQ(stats.completed_modes, 0u);
   EXPECT_EQ(stats.budget_limited_modes, stats.modes);
   EXPECT_EQ(stats.budget_limited_inputs, 1u);
+}
+
+TEST(ConcurrentDispatchFuzzTest, BoundsAtomicLoopAcrossAllResidentWaves) {
+  std::vector<uint8_t> input(kHeaderSize);
+  input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+  input[1] = kXcdFanoutBit;
+  input[2] = 2;  // Five workgroups per packet.
+  input[3] = 31; // 32 lanes per workgroup.
+  input[4] = 1;  // Two concurrent packets.
+  // Enable all 64 lanes. SCC stays clear, so the branch repeats the atomic.
+  append_words(input, cdna3::build_sop1(cdna3::kSMovB64Sop1, {.ssrc0 = cdna3::OPR_SSRC_NEG_INT_MIN,
+                                                              .sdst = cdna3::OPR_SDST_EXEC_LO}));
+  append_words(input, cdna3::build_flat(cdna3::kFlatAtomicAddFlat,
+                                        {.addr = 0, .data = 2, .saddr = kCdnaFlatSaddrOff}));
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchScc0Sopp, {.simm16 = 0xfffd}));
+
+  const RunStats stats = run_input(input).value();
+  EXPECT_EQ(stats.modes, 4u);
+  EXPECT_EQ(stats.workgroups, 10u);
+  EXPECT_EQ(stats.budget_limited_modes, stats.modes);
+  EXPECT_EQ(stats.published_completions, 0u);
+  EXPECT_GT(stats.instructions, 0u);
+  EXPECT_LE(stats.instructions, 640u * stats.modes * stats.workgroups);
+}
+
+TEST(ConcurrentDispatchFuzzTest, PollingWaveYieldsToPeerWithinBudget) {
+  std::vector<uint8_t> input(kHeaderSize);
+  input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+  input[1] = kXcdFanoutBit;
+  // Each wave has one active lane. XCD 0 polls the shared address until XCD 1 writes -1.
+  constexpr uint16_t kSentinel = cdna3::OPR_SRC_NEG_INT_MIN;
+  append_xcc_zero_test(input);
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchScc0Sopp, {.simm16 = 6}));
+  append_words(input, cdna3::build_flat(
+                          cdna3::kFlatLoadDwordFlat,
+                          {.sc0 = 1, .sc1 = 1, .addr = 0, .saddr = kCdnaFlatSaddrOff, .vdst = 3}));
+  append_words(input, cdna3::build_sopp(cdna3::kSWaitcntSopp));
+  append_words(input, cdna3::build_vopc(cdna3::kVCmpEqU32Vopc, {.src0 = kSentinel, .vsrc1 = 3}));
+  append_words(input, cdna3::build_sopp(cdna3::kSCbranchVcczSopp, {.simm16 = 0xfffb}));
+  append_words(input, cdna3::build_sopp(cdna3::kSEndpgmSopp));
+  append_words(input, cdna3::build_vop1(cdna3::kVMovB32Vop1, {.src0 = kSentinel, .vdst = 2}));
+  append_words(input, cdna3::build_flat(
+                          cdna3::kFlatStoreDwordFlat,
+                          {.sc0 = 1, .sc1 = 1, .addr = 0, .data = 2, .saddr = kCdnaFlatSaddrOff}));
+  append_words(input, cdna3::build_sopp(cdna3::kSWaitcntSopp));
+
+  const RunStats stats = run_input(input).value();
+  EXPECT_EQ(stats.modes, 4u);
+  EXPECT_EQ(stats.completed_modes, stats.modes);
+  EXPECT_EQ(stats.published_completions, stats.modes);
+}
+
+TEST(ConcurrentDispatchFuzzTest, FaultAtTickLimitAgreesAcrossEngines) {
+  for (bool delay : {false, true}) {
+    SCOPED_TRACE(delay);
+    std::vector<uint8_t> input(kHeaderSize);
+    input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+    // After 1 + 3 * 212 instructions, yield and jump into non-executable data.
+    // One extra NOP moves the wakeup from tick 639 to the first excluded tick.
+    append_countdown(input, 212);
+    if (delay) {
+      append_words(input, cdna3::build_sopp(cdna3::kSNopSopp));
+    }
+    append_words(input, cdna3::build_sopp(cdna3::kSSleepSopp));
+    append_words(input, cdna3::build_sop1(cdna3::kSSetPcB64Sop1, {.ssrc0 = 0}));
+
+    const RunStats stats = run_input(input).value();
+    EXPECT_EQ(stats.modes, 4u);
+    EXPECT_EQ(stats.terminal_faulted_modes, delay ? 0u : stats.modes);
+    EXPECT_EQ(stats.budget_limited_modes, delay ? stats.modes : 0u);
+    EXPECT_EQ(stats.published_completions, 0u);
+  }
+}
+
+TEST(ConcurrentDispatchFuzzTest, FullSizeKernelWithFiniteLoopCompletesBothPackets) {
+  std::vector<uint8_t> input(kHeaderSize);
+  input[0] = static_cast<uint8_t>(execution_fuzz::FuzzTarget::Gfx942);
+  input[1] = kBarrierBit;
+  input[2] = 2;  // Five workgroups per packet.
+  input[3] = 31; // 32 lanes per workgroup.
+  input[4] = 1;  // Two packets.
+  // Count down in s4, then run through the rest of the body to s_endpgm.
+  constexpr uint16_t kIterations = 16;
+  append_countdown(input, kIterations);
+  while (input.size() < kMaxInputSize) {
+    append_words(input, cdna3::build_sopp(cdna3::kSNopSopp));
+  }
+
+  const RunStats stats = run_input(input).value();
+  EXPECT_EQ(stats.modes, 4u);
+  EXPECT_EQ(stats.completed_modes, stats.modes);
+  EXPECT_EQ(stats.published_completions, 2u * stats.modes);
+  constexpr uint64_t kBodyWords = (kMaxInputSize - kHeaderSize) / sizeof(uint32_t);
+  constexpr uint64_t kInstructionsPerWave = kBodyWords + 3 * (kIterations - 1) + 1;
+  EXPECT_EQ(stats.instructions, kInstructionsPerWave * stats.modes * stats.workgroups);
 }
 
 TEST(ConcurrentDispatchFuzzTest, TerminalFaultDropsBlockedSuccessorAndReleasesPrimary) {

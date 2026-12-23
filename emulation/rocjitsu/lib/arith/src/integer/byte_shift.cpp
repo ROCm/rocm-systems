@@ -18,11 +18,11 @@ namespace {
 // Shift signed inputs and pack saturated bytes for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <bool Signed>
-int pack(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int pack(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         const uint32_t *b, const uint32_t *c) {
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return pack<Signed>(flags, exec_mask, uint32_t(mode), d, source, b, c);
         });
   }
@@ -36,29 +36,29 @@ int pack(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::byte_shift_x86_64_v4<Signed>(exec_mask, mode, d[0], a[0], b[0], c[0]);
+    rocjitsu::arith::byte_shift_x86_64_v4<Signed>(exec_mask, mode, d, a, b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::byte_shift_x86_64_v3<Signed>(exec_mask, mode, d[0], a[0], b[0], c[0]);
+    rocjitsu::arith::byte_shift_x86_64_v3<Signed>(exec_mask, mode, d, a, b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
-    int count = c[0][lane] & 31;
-    int32_t x = int32_t(a[0][lane]) >> count, y = int32_t(b[0][lane]) >> count;
+    int count = c[lane] & 31;
+    int32_t x = int32_t(a[lane]) >> count, y = int32_t(b[lane]) >> count;
     x = rocjitsu::arith::clamp(x, Signed ? -128 : 0, Signed ? 127 : 255);
     y = rocjitsu::arith::clamp(y, Signed ? -128 : 0, Signed ? 127 : 255);
     uint32_t packed = uint8_t(x) | (uint32_t(uint8_t(y)) << 8);
-    result[lane] = (d[0][lane] & ~(0xffffU << shift)) | (packed << shift);
+    result[lane] = (d[lane] & ~(0xffffU << shift)) | (packed << shift);
   }
   for (int lane = 0; lane < 32; ++lane) {
     if (exec_mask >> lane & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -67,8 +67,8 @@ int pack(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 // Shift signed inputs and pack saturated bytes for Wave64. Reject invalid controls before changing
 // outputs.
 template <bool Signed>
-int pack_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int pack_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                const uint32_t *b, const uint32_t *c) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = pack<Signed>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
@@ -84,11 +84,10 @@ int pack_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
       half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
                                (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source_a = a[0] + half * 32, *source_b = b[0] + half * 32,
-                   *source_c = c[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source_a = a + half * 32, *source_b = b + half * 32, *source_c = c + half * 32;
     if (int error = pack<Signed>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                                 &dest, &source_a, &source_b, &source_c)) {
+                                 dest, source_a, source_b, source_c)) {
       return error;
     }
   }
@@ -98,9 +97,9 @@ int pack_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
 
 // Shift both signed inputs, saturate to bytes, and replace the selected destination half.
 int rj_internal_arith_v_ashr_pk_u8_i32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           const uint32_t *const *c) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -109,9 +108,9 @@ int rj_internal_arith_v_ashr_pk_u8_i32_w32(uint64_t flags, uint32_t exec_mask,
 
 // Shift both signed inputs, saturate to bytes, and replace the selected destination half.
 int rj_internal_arith_v_ashr_pk_i8_i32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           const uint32_t *const *c) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -120,9 +119,9 @@ int rj_internal_arith_v_ashr_pk_i8_i32_w32(uint64_t flags, uint32_t exec_mask,
 
 // Shift both signed inputs, saturate to bytes, and replace the selected destination half.
 int rj_internal_arith_v_ashr_pk_u8_i32_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           const uint32_t *const *c) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -131,9 +130,9 @@ int rj_internal_arith_v_ashr_pk_u8_i32_w64(uint64_t flags, uint64_t exec_mask,
 
 // Shift both signed inputs, saturate to bytes, and replace the selected destination half.
 int rj_internal_arith_v_ashr_pk_i8_i32_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           const uint32_t *const *c) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

@@ -766,7 +766,8 @@ public:
   }
 
   /// Whether all decoded VGPR result tuples fit the wave's logical allocation.
-  [[nodiscard]] bool vgpr_results_fit_allocation(const Instruction &inst) const {
+  [[nodiscard]] bool vgpr_results_fit_allocation(const Instruction &inst,
+                                                 unsigned extra_words = 0) const {
     const auto &allocation = wavefront().vgpr_alloc();
     for (int i = 0; i < inst.num_dst_operands(); ++i) {
       const auto &operand = *inst.dst_operand(i);
@@ -774,8 +775,17 @@ public:
           cu_->arch() == rocjitsu::IsaFamily::Rdna3_5 && (inst.flags() & MATRIX_REGISTER_ACCESSES)
               ? gfx115_wmma_register(operand, true)
               : operand.decoded_vgpr();
-      if (reg && operand.size_bits() &&
-          !allocation.contains(allocation.base + reg->index, reg->width)) {
+      if (!reg || !operand.size_bits()) {
+        continue;
+      }
+      const uint32_t bank = cu_->arch() == rocjitsu::IsaFamily::Cdna5
+                                ? wavefront().vgpr_msb_for_role(operand.vgpr_msb_role()) << 8
+                                : 0;
+      const auto width =
+          (inst.flags() & COMPACT_WAVE64_MEMORY_RESULT) && wavefront().wf_size() == 64
+              ? reg->width / 2
+              : reg->width;
+      if (!allocation.contains(allocation.base + bank + reg->index, width + extra_words)) {
         return false;
       }
     }

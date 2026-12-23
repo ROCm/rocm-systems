@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/cpu.h"
+#include "common/registers.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include <array>
 #include <bit>
@@ -15,8 +16,7 @@ namespace rocjitsu::arith::test {
 // MI300X and MI355X captures from tests/kernels/mfma_broadcast.hip: A[lane] = lane + 1,
 // B = 1, C = 0. All legal CBSZ/ABID combinations were captured for these batched forms.
 template <int M, int K, int Bits, bool Integer = false>
-void expect_hardware_broadcast(decltype(&rj_internal_arith_v_mfma_f32_4x4x1_16b_f32_w64) entry,
-                               auto encode) {
+void expect_hardware_broadcast(auto entry, auto encode) {
   constexpr int inputs = K * Bits / 32;
   constexpr int outputs = M;
   std::array<std::array<uint32_t, 64>, inputs> a{}, b{};
@@ -46,7 +46,7 @@ void expect_hardware_broadcast(decltype(&rj_internal_arith_v_mfma_f32_4x4x1_16b_
         }
         const uint64_t controls = uint64_t(cbsz | (abid << 3));
         ASSERT_EQ(entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, controls, d_ptr.data(),
-                        a_ptr.data(), b_ptr.data(), c_ptr.data()),
+                        RegisterOperand{a_ptr.data()}, RegisterOperand{b_ptr.data()}, c_ptr.data()),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           for (int reg = 0; reg < outputs; ++reg) {

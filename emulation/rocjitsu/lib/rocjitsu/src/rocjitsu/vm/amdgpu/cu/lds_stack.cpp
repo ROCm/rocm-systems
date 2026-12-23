@@ -34,7 +34,7 @@ struct Stack {
     to_parent = std::min(to_parent + 1, size);
     valid = std::min(valid + 1, size);
   }
-  uint32_t pop(bool second = false) {
+  uint32_t pop(bool second = false, uint32_t first = 0, bool pairs = false) {
     if (second && (!valid || (parent && to_parent == 0))) {
       return invalid;
     }
@@ -51,8 +51,15 @@ struct Stack {
     const uint32_t next = ring ? ring - 1 : size - 1;
     const uint64_t address = uint64_t{allocation} + base + next * stack_slot_bytes;
     const uint32_t node = wave.contains_lds_range(address, 4) ? wave.lds().read32(address) : 0;
-    if (second && (node & 7) == 6) {
-      return invalid;
+    if (second) {
+      // A box cannot share a traversal step with a following triangle.
+      // Instances and triangles that expand into a pair also need their
+      // own step. Leave the next pointer on the stack in all three cases.
+      const uint32_t tag = node & 7;
+      const bool box = (first & 6) == 4;
+      if (tag == 6 || (box && tag <= 3) || (pairs && tag == 1)) {
+        return invalid;
+      }
     }
     ring = next;
     to_parent -= to_parent != 0;
@@ -138,37 +145,32 @@ void execute_lds_stack(Wavefront &wf, VectorMemState &d) {
     }
     std::array<uint32_t, 2> result{invalid, invalid};
     if (!modern) {
-      uint32_t index = ptr & 0xffff;
-      // RDNA3 returns the first eligible child directly, leaving all ring slots available.
-      uint32_t first = count;
-      if (found) {
-        uint32_t after = 0;
-        if (walkback) {
-          for (uint32_t i = 0; i < count; ++i) {
-            if (data[i + 2] == last) {
-              after = i + 1;
-            }
-          }
-        }
-        for (uint32_t i = after; i < count; ++i) {
-          if (data[i + 2] != invalid) {
-            first = i;
-            break;
+      constexpr uint32_t index_mask = (1u << 18) - 1;
+      uint32_t index = ptr & index_mask;
+      // On walkback, keep only children after the last matching pointer.
+      uint32_t begin = found ? 0 : count;
+      if (walkback && found) {
+        for (uint32_t i = 0; i < count; ++i) {
+          if (data[i + 2] == last) {
+            begin = i + 1;
           }
         }
       }
-      if (first != count) {
-        for (uint32_t i = count; i-- > first + 1;) {
-          if (data[i + 2] != invalid) {
-            const uint32_t address =
-                static_cast<uint32_t>(d.per_lane_addr[lane]) + (index % size) * stack_slot_bytes;
-            if (wf.contains_lds_range(address, 4)) {
-              wf.lds().write32(address, data[i + 2]);
-            }
-            index = (index + 1) & 0xffff;
-          }
+      // Only slot zero bypasses LDS. Every other child visits the ring,
+      // even if the same instruction immediately pops and clears it.
+      for (uint32_t i = count; i-- > std::max(begin, 1u);) {
+        if (data[i + 2] == invalid) {
+          continue;
         }
-        result[0] = data[first + 2];
+        const uint32_t address =
+            static_cast<uint32_t>(d.per_lane_addr[lane]) + (index % size) * stack_slot_bytes;
+        if (wf.contains_lds_range(address, 4)) {
+          wf.lds().write32(address, data[i + 2]);
+        }
+        index = std::min(index + 1, index_mask);
+      }
+      if (!begin && data[2] != invalid) {
+        result[0] = data[2];
       } else if (index) {
         --index;
         const uint32_t address =
@@ -182,7 +184,7 @@ void execute_lds_stack(Wavefront &wf, VectorMemState &d) {
       } else {
         result[0] = terminal;
       }
-      ptr = (ptr & 0xffff0000u) | index;
+      ptr = (ptr & ~index_mask) | index;
     } else {
       Stack s{wf,
               wf.lds_base(),
@@ -224,7 +226,7 @@ void execute_lds_stack(Wavefront &wf, VectorMemState &d) {
       }
       result[0] = s.pop();
       if (d.num_elems == 2) {
-        result[1] = pairs && (result[0] & 7) == 1 ? result[0] & ~7u : s.pop(true);
+        result[1] = pairs && (result[0] & 7) == 1 ? result[0] & ~7u : s.pop(true, result[0], pairs);
       }
       ptr = s.pack();
     }

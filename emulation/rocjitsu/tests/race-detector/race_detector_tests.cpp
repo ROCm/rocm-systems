@@ -25,6 +25,7 @@
 //   DualAddress_*   — LDS events with two address sets per lane
 //   TensorDma_*     — tensor load/store LDS races and tensorcnt waits
 //   SplitBarrier_*  — ordering at each wave's barrier signal and wait
+//   BarrierState_*  — ordering through a read of a round's signal count
 //   BarrierCell_*   — ordering through LDS barrier cells
 
 #include "race_test_builder.h"
@@ -580,6 +581,23 @@ TEST(RaceDetector, LdsCrossWave_WawNoOverlap) {
   EXPECT_FALSE(builder.hasRace());
 }
 
+TEST(RaceDetector, LdsViolationsNameTheirHazard) {
+  RaceTestBuilder builder(/*numWaves=*/2);
+  builder.ldsWrite(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.ldsRead(/*wave=*/0, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
+  builder.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/8, /*bytes=*/4);
+  builder.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
+  ASSERT_EQ(builder.raceCount(), 3);
+  const auto &violations = builder.violations();
+  EXPECT_EQ(violations[0].hazard, LdsHazard::ReadAfterWrite);
+  EXPECT_FALSE(violations[0].isWrite);
+  EXPECT_EQ(violations[1].hazard, LdsHazard::WriteAfterRead);
+  EXPECT_TRUE(violations[1].isWrite);
+  EXPECT_EQ(violations[2].hazard, LdsHazard::WriteAfterWrite);
+  EXPECT_TRUE(violations[2].isWrite);
+}
+
 TEST(RaceDetector, LdsWawDisabledPreservesReadWriteChecks) {
   RaceTestBuilder builder(2, 64, Dim3d(0), counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna4),
                           /*checkLdsWaw=*/false);
@@ -615,8 +633,9 @@ TEST(RaceDetector, LdsCrossWave_WawGlobalToLdsMissingBarrier) {
     RaceTestBuilder builder(/*numWaves=*/2, /*waveSize=*/4);
     builder.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
     builder.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/-1);
-    if (barrier)
+    if (barrier) {
       builder.barrier();
+    }
     builder.globalToLds(/*wave=*/1, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
     EXPECT_EQ(builder.hasLdsRace(0), !barrier);
   }
@@ -1767,8 +1786,9 @@ TEST(RaceDetector, DualAddress_CrossWaveRace) {
 TEST(RaceDetector, EventRegistry_NarrowWindow) {
   constexpr int window = 10;
   RaceTestBuilder b(1);
-  for (int i = 0; i < window; ++i)
+  for (int i = 0; i < window; ++i) {
     b.counterIssue(0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
+  }
 
   for (int i = 0; i < 1000; ++i) {
     SCOPED_TRACE(i);
@@ -2789,6 +2809,119 @@ TEST(RaceDetector, SplitBarrier_HistoryBoundsKeepNewRangesAndBoundaryBytes) {
   b.ldsOperandRead(/*wave=*/0, /*lane=*/0, /*addr=*/0, /*bytes=*/4);
   b.checkLdsWrite(/*wave=*/1, /*lane=*/0, /*addr=*/3, /*bytes=*/1);
   expectOneLdsRace(b, /*wave=*/1, /*addr=*/3, /*isWrite=*/true);
+}
+
+// ===== Reads of a barrier's signal count =====
+//
+// s_get_barrier_state returns how many signals the round in progress has
+// counted (CDNA5 ISA 5.6, Table 22). A wave that reads the count has observed
+// those signals, so it acquires what they released, as a wait acquires a
+// completed round. In these tests named barrier 1 has member count two:
+// wave 0 produces and signals, and wave 1 polls the count before supplying
+// the second signal.
+
+TEST(RaceDetector, BarrierState_ReadOfCountedSignalOrdersCompletedWrite) {
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(b, 0);
+  b.waitDscnt(0, 0);
+  b.signal(0, round);
+  b.stateRead(1, round);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+// The write completed after the signal, so the signal did not release it.
+TEST(RaceDetector, BarrierState_WriteCompletedAfterTheSignalRaces) {
+  RaceTestBuilder b(/*numWaves=*/2, kWave32);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(b, 0);
+  b.signal(0, round);
+  b.waitDscnt(0, 0);
+  b.stateRead(1, round);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/1, kX, /*isWrite=*/false);
+}
+
+// Waves 0 and 2 can each supply the signal wave 1 polls for. The count
+// identifies only the one counted before the read: its write is ordered,
+// and the other producer's, signalled after the read, is not.
+TEST(RaceDetector, BarrierState_ReadAcquiresOnlySignalsCountedBeforeIt) {
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(b, 0, kX);
+  dsWrite(b, 2, kY);
+  b.waitDscnt(0, 0);
+  b.waitDscnt(2, 0);
+  b.signal(0, round);
+  b.stateRead(1, round);
+  b.signal(2, round);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, kY, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/1, kY, /*isWrite=*/false);
+}
+
+// Only the wave that read the count acquires the signal.
+TEST(RaceDetector, BarrierState_ReadOrdersOnlyTheReadingWave) {
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(b, 0);
+  b.waitDscnt(0, 0);
+  b.signal(0, round);
+  b.stateRead(1, round);
+  b.checkLdsRead(/*wave=*/2, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/2, kX, /*isWrite=*/false);
+}
+
+// Wave 0 signalled the completed round 0, which wave 1 has not waited for.
+// Reading round 1's count, which wave 2 signalled, does not acquire round 0.
+TEST(RaceDetector, BarrierState_ReadDoesNotAcquireAnEarlierRound) {
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
+  const BarrierRoundId round0 = RaceTestBuilder::namedRound(1, 0);
+  const BarrierRoundId round1 = RaceTestBuilder::namedRound(1, 1);
+  dsWrite(b, 0);
+  b.waitDscnt(0, 0);
+  b.signal(0, round0);
+  b.signal(2, round0);
+  b.completeRound(round0, {0, 1, 2});
+  b.signal(2, round1);
+  b.stateRead(1, round1);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/1, kX, /*isWrite=*/false);
+}
+
+// A read acquires transitively: wave 0's write reached the round through the
+// earlier round that wave 2 waited for before signalling.
+TEST(RaceDetector, BarrierState_ReadAcquiresWhatTheSignallerAcquired) {
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
+  const BarrierRoundId first = RaceTestBuilder::namedRound(2, 0);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(b, 0);
+  b.waitDscnt(0, 0);
+  signalAndComplete(b, first, {0, 2});
+  b.waitPassed(2, first);
+  b.signal(2, round);
+  b.stateRead(1, round);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+// The completed write retires once every other live wave has acquired it,
+// here wave 1 through the count and wave 2 through the completed round.
+TEST(RaceDetector, BarrierState_ReadCountsTowardRetirement) {
+  RaceTestBuilder b(/*numWaves=*/3, kWave32);
+  const BarrierRoundId round = RaceTestBuilder::namedRound(1, 0);
+  dsWrite(b, 0);
+  b.waitDscnt(0, 0);
+  b.signal(0, round);
+  b.stateRead(1, round);
+  EXPECT_EQ(b.ldsWriteEventCount(), 1u);
+  b.signal(2, round);
+  b.completeRound(round, {0, 1, 2});
+  b.waitPassed(2, round);
+  EXPECT_EQ(b.ldsWriteEventCount(), 0u);
+  EXPECT_EQ(b.raceCount(), 0);
 }
 
 // ===== LDS barrier cells =====

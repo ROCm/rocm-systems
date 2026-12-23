@@ -187,7 +187,9 @@ typedef struct _RocDecoderCreateInfo {
                                                 bit_depth_minus_8 */
     uint32_t height;                       /**< IN: Coded sequence height in pixels. Same rule as width, against
                                                 RocdecDecodeCaps::min_height and max_height */
-    uint32_t num_decode_surfaces;          /**< IN: Maximum number of internal decode surfaces */
+    uint32_t num_decode_surfaces;          /**< IN: Maximum number of internal decode surfaces, 1 to 255 (the largest value of
+                                                RocdecVideoFormat::min_num_decode_surfaces). rocDecCreateDecoder returns
+                                                ROCDEC_INVALID_PARAMETER for any other value */
     rocDecVideoCodec codec_type;           /**< IN: rocDecVideoCodec_XXX */
     rocDecVideoChromaFormat chroma_format; /**< IN: rocDecVideoChromaFormat_XXX */
     uint32_t bit_depth_minus_8;            /**< IN: The value "BitDepth minus 8" */
@@ -247,7 +249,9 @@ typedef struct _RocdecReconfigureDecoderInfo {
     uint32_t target_width;        /**< IN: Post processed output width. Same rule as RocDecoderCreateInfo::target_width,
                                        otherwise rocDecReconfigureDecoder returns ROCDEC_NOT_SUPPORTED */
     uint32_t target_height;       /**< IN: Post Processed output height. Same rule as RocDecoderCreateInfo::target_height */
-    uint32_t num_decode_surfaces; /**< IN: Maximum number of internal decode surfaces */
+    uint32_t num_decode_surfaces; /**< IN: Maximum number of internal decode surfaces. Same rule as
+                                       RocDecoderCreateInfo::num_decode_surfaces, otherwise rocDecReconfigureDecoder
+                                       returns ROCDEC_INVALID_PARAMETER */
     uint32_t bit_depth_minus_8;   /**< IN: The Value "BitDepth minus 8" */
     uint32_t reserved_1[11];      /**< Reserved for future use. Set to Zero */
     struct {
@@ -1704,7 +1708,8 @@ typedef struct _RocdecProcParams {
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info)
 //! \ingroup group_amd_rocdecode
-//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned
+//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned in
+//! *decoder_handle; if the call fails and decoder_handle isn't NULL, *decoder_handle is set to NULL instead.
 //! Returns ROCDEC_NOT_SUPPORTED if target_width/target_height request scaling, which is not supported yet. Otherwise,
 //! if querying the decode capabilities of device_id fails, for example because device_id doesn't exist or no GPU is
 //! visible, returns the error status that rocDecGetDecoderCaps returns rather than ROCDEC_NOT_SUPPORTED.
@@ -1714,7 +1719,8 @@ extern rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_h
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecDestroyDecoder(rocDecDecoderHandle decoder_handle)
 //! \ingroup group_amd_rocdecode
-//! Destroy the decoder object
+//! Destroy the decoder object. Only a successful rocDecCreateDecoder call returns one: a failed call sets the
+//! caller's handle variable to NULL, so there is nothing to destroy.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecDestroyDecoder(rocDecDecoderHandle decoder_handle);
 
@@ -1781,7 +1787,8 @@ extern rocDecStatus ROCDECAPI rocDecGetVideoFrame(rocDecDecoderHandle decoder_ha
 /*****************************************************************************************************/
 //! \fn const char* ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status)
 //! \ingroup group_amd_rocdecode
-//! Return name of the specified error code in text form.
+//! Return name of the specified status code in text form, for example "ROCDEC_SUCCESS" for ROCDEC_SUCCESS.
+//! Returns "UNKNOWN_ERROR" for a value that isn't a rocDecStatus code.
 /*****************************************************************************************************/
 extern const char *ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status);
 

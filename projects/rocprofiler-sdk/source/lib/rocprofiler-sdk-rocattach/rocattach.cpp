@@ -196,6 +196,13 @@ build_environment_buffer()
             // let rocprofiler-register resolve the SDK in the target environment.
             continue;
         }
+        constexpr auto startup_tools_env = "ROCP_TOOL_LIBRARIES=";
+        if(std::string_view{var}.find(startup_tools_env) == 0)
+        {
+            // The explicit attach tool path is passed separately and is authoritative.
+            // A host startup-tool list must not replace target-side startup state.
+            continue;
+        }
 
         var_count++;
         ROCP_TRACE << "[rocprofiler-sdk-rocattach] Adding to environment buffer: " << var;
@@ -395,6 +402,13 @@ setup(int pid)
         sessions->emplace(pid, target_tid);
         session = &(sessions->at(pid).session);
     }
+    auto setup_complete = false;
+    auto rollback_setup = common::scope_destructor{[&]() {
+        if(setup_complete) return;
+        session->detach();
+        auto lg = get_sessions_lock_guard();
+        sessions->erase(pid);
+    }};
 
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attempting attachment to pid " << pid;
     status = session->attach();
@@ -477,6 +491,7 @@ setup(int pid)
         return ROCATTACH_STATUS_ERROR;
     }
 
+    setup_complete = true;
     return ROCATTACH_STATUS_SUCCESS;
 }
 

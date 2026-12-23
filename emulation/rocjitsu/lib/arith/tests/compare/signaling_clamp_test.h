@@ -72,9 +72,10 @@ void check_signaling_clamp_compare(Call call, Call numeric) {
                   ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
                   : flags;
-          ASSERT_EQ(
-              numeric(numeric_flags, exec_mask, mode, &expected, input.v, input.v + 2, nullptr),
-              RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected,
+                            input.template operand < Bits == 64 ? 2 : 1 > (0),
+                            input.template operand < Bits == 64 ? 2 : 1 > (2), nullptr),
+                    RJ_INTERNAL_ARITH_SUCCESS);
         }
         uint32_t expected_status = 0x100;
         if (!rejected &&
@@ -98,8 +99,10 @@ void check_signaling_clamp_compare(Call call, Call numeric) {
               rejected ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_INTERNAL_ARITH_SUCCESS,
               aliasing_register, [&](auto &r, Mask *result) {
                 uint32_t status = 0x100;
-                int error = call(flags, exec_mask, mode, result, exec_mask ? r.v : nullptr,
-                                 exec_mask ? r.v + 2 : nullptr, &status);
+                int error = call(
+                    flags, exec_mask, mode, result,
+                    exec_mask ? r.template operand < Bits == 64 ? 2 : 1 > (0) : nullptr,
+                    exec_mask ? r.template operand < Bits == 64 ? 2 : 1 > (2) : nullptr, &status);
                 EXPECT_EQ(status, expected_status);
                 return error;
               });

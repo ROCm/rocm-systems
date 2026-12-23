@@ -50,13 +50,14 @@ struct NativeAtomicInventorySample {
 
 inline std::vector<NativeAtomicInventorySample>
 native_atomic_inventory_samples(const AtomicTargetCase &target) {
-  if (target.arch == IsaFamily::Cdna3 || target.arch == IsaFamily::Cdna4)
+  if (target.arch == IsaFamily::Cdna3 || target.arch == IsaFamily::Cdna4) {
     return {{.words = {0xd97a0000u, 0u}, .form = "ds_consume"},
             {.words = {0xd97c0000u, 0u}, .form = "ds_append"},
             {.words = {0xd8680000u, 0u}, .form = "ds_wrap_rtn_b32"},
             {.words = {0xc1080000u, 0u}, .form = "s_buffer_atomic_add"},
             {.words = {0xd8800000u, 0u}, .form = "ds_add_u64"}};
-  if (target.arch == IsaFamily::Rdna3)
+  }
+  if (target.arch == IsaFamily::Rdna3) {
     return {{.words = {0xd8f40000u, 0u}, .form = "ds_consume"},
             {.words = {0xd8f80000u, 0u}, .form = "ds_append"},
             {.words = {0xd8d00000u, 0u}, .form = "ds_wrap_rtn_b32"},
@@ -71,12 +72,14 @@ native_atomic_inventory_samples(const AtomicTargetCase &target) {
             {.words = {0xd9ec0000u, 0u},
              .form = "ds_sub_gs_reg_rtn",
              .memory_kind = amdgpu::MemoryKind::Other}};
-  if (target.arch == IsaFamily::Rdna4)
+  }
+  if (target.arch == IsaFamily::Rdna4) {
     // Native image atomics need dmask=1 and the complete three-word VIMAGE.
     return {{.words = {0xd8f40000u, 0u}, .form = "ds_consume"},
             {.words = {0xd8f80000u, 0u}, .form = "ds_append"},
             {.words = {0xd0430000u, 0u, 0u}, .form = "image_atomic_add_uint"},
             {.words = {0xd9000000u, 0u}, .form = "ds_add_u64"}};
+  }
   return {{.words = {0xd8f40000u, 0u}, .form = "ds_consume"},
           {.words = {0xd8f80000u, 0u}, .form = "ds_append"},
           {.words = {0xd9580000u, 0u}, .form = "ds_atomic_async_barrier_arrive_b64"},
@@ -90,8 +93,9 @@ inline bool native_atomic_inventory_has_flat(const AtomicTargetCase &target) {
 
 inline std::vector<uint8_t> make_native_atomic_inventory_elf(const AtomicTargetCase &target) {
   std::vector<uint32_t> words;
-  for (const NativeAtomicInventorySample &sample : native_atomic_inventory_samples(target))
+  for (const NativeAtomicInventorySample &sample : native_atomic_inventory_samples(target)) {
     words.insert(words.end(), sample.words.begin(), sample.words.end());
+  }
   words.push_back(build_s_nop(0, target.arch).value());
   if (native_atomic_inventory_has_flat(target)) {
     const std::array<uint32_t, 3> flat = atomic_test_words(target);

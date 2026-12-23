@@ -18,7 +18,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 template <int Bits, int K, int WaveSize = 32>
 inline void swmmac_integer_prepare(SwmmacIntegerInputs &input, uint32_t mode, uint32_t *const *d,
                                    const uint32_t *const *a, const uint32_t *const *b,
-                                   const uint32_t *const *index) {
+                                   const uint32_t *index) {
   // Interpret one extracted Bits-wide value with the operand's signedness.
   auto extend = [](uint32_t x, bool sign) {
     return int32_t(x) - (sign && (x & (1u << (Bits - 1))) ? int32_t(1u << Bits) : 0);
@@ -36,7 +36,7 @@ inline void swmmac_integer_prepare(SwmmacIntegerInputs &input, uint32_t mode, ui
         int position = swmmac4_position<K, WaveSize>(ck);
         int local = swmmac4_index_slot<K, WaveSize>(ck);
         input.selected[row][ck] =
-            uint8_t(4 * (position / 2) + ((index[0][field.lane] >> (key + 2 * local)) & 3));
+            uint8_t(4 * (position / 2) + ((index[field.lane] >> (key + 2 * local)) & 3));
       }
     }
   }
