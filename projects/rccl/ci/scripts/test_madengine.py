@@ -80,7 +80,7 @@ _METRIC_ALIASES: dict[str, set[str]] = {
 _TFLOPS_METRICS = {"TFLOPS_per_gpu_avg"}
 
 # Applied to the candidate/baseline ratio of one same-node A/B pair, unless the
-# workload sets its own regression_threshold.
+# workload sets its own for that precision (regression_thresholds).
 REGRESSION_THRESHOLD_TRAINING = 0.03  # 3%
 REGRESSION_THRESHOLD_INFERENCE = 0.05  # 5%
 
@@ -190,9 +190,9 @@ WORKLOAD_CONFIGS = {
         "metric_key": "tokens_per_second_per_gpu",
         "multiple_results": "perf_primus-megatron-GPT-OSS-120B.csv",
         # BF16 moved by up to 3.9% between two phases of the same build at this
-        # layout (4 pairs), as a whole-phase shift that no per-iteration
-        # statistic removes, so the common 3% would fail runs with no change.
-        "regression_threshold": 0.07,
+        # layout (4 pairs), and the iteration median moved with the mean, so the
+        # common 3% would fail runs with no change. FP8 stayed within 1%.
+        "regression_thresholds": {"BF16": 0.07},
         "precisions": ["BF16", "FP8"],  # what MAD's run.sh trains on gfx950
         # The shipped config profiles iterations 6-7, which at 2 nodes cost
         # 3.2x (BF16) and 3.7x (FP8) a steady iteration and leave the next two
@@ -2740,26 +2740,28 @@ def collect_phase_results(
     return results
 
 
+def regression_threshold(workload_config: dict, precision: str) -> float:
+    """The loss that fails *precision*: the workload's own, else its type's."""
+    common = (
+        REGRESSION_THRESHOLD_TRAINING
+        if workload_config["type"] == "training"
+        else REGRESSION_THRESHOLD_INFERENCE
+    )
+    return workload_config.get("regression_thresholds", {}).get(precision, common)
+
+
 def check_ab_regression(
     baseline: float,
     candidate: float,
-    workload_type: str,
-    threshold: float | None = None,
+    threshold: float,
 ) -> tuple[bool, str]:
     """Score the candidate against the baseline measured on the same nodes.
 
-    *threshold* replaces the one of *workload_type*.
     Returns (is_regression, message).
     """
     if baseline <= 0:
         return False, "Baseline is not a positive number — cannot compare"
 
-    if threshold is None:
-        threshold = (
-            REGRESSION_THRESHOLD_TRAINING
-            if workload_type == "training"
-            else REGRESSION_THRESHOLD_INFERENCE
-        )
     ratio = candidate / baseline
     msg = (
         f"candidate {candidate:.1f} vs baseline {baseline:.1f} = "
@@ -2964,9 +2966,8 @@ def pair_by_precision(
 
 def score_comparisons(
     comparisons: list[dict],
-    workload_type: str,
+    workload_config: dict,
     report_only: bool = False,
-    threshold: float | None = None,
 ) -> tuple[list[str], bool]:
     """One regression line per precision, and whether they fail the run.
 
@@ -2987,7 +2988,8 @@ def score_comparisons(
             failed = True
             continue
         reg, msg = check_ab_regression(
-            base["metric_value"], cand["metric_value"], workload_type, threshold,
+            base["metric_value"], cand["metric_value"],
+            regression_threshold(workload_config, c["precision"]),
         )
         msgs.append(f"[{prec}] {msg}")
         if reg:
@@ -3538,8 +3540,7 @@ def main() -> None:
         expected=workload_config.get("precisions", []),
     )
     regression_msgs, regression_failed = score_comparisons(
-        comparisons, workload_config["type"], report_only=args.report_only,
-        threshold=workload_config.get("regression_threshold"),
+        comparisons, workload_config, report_only=args.report_only,
     )
     if regression_failed:
         exit_code = max(exit_code, 1)
