@@ -2435,6 +2435,49 @@ void InstallFakeTuningTables() {
 }
 }  // namespace
 
+TEST_F(InitMicrotest, IsGfx1250Strict_FollowsTheSiliconRevisionNotTheIsaName) {
+  EXPECT_TRUE(rcclIsGfx1250Strict("gfx1250-strict:sramecc+:xnack-", 0));
+  EXPECT_TRUE(rcclIsGfx1250Strict("gfx1250:sramecc+:xnack-", 0)) << "under HSA_DISABLE_GFX12_STRICT=1";
+  EXPECT_FALSE(rcclIsGfx1250Strict("gfx1250:sramecc+:xnack-", 1));
+  EXPECT_FALSE(rcclIsGfx1250Strict("gfx950:sramecc+:xnack-", 0));
+  EXPECT_FALSE(rcclIsGfx1250Strict(nullptr, 0));
+}
+
+TEST_F(InitMicrotest, SetGfx1250Strict_IsTrueWhenAnyRankIsStrict) {
+  FillInfoComm c;
+  std::vector<ncclPeerInfo> peers(3);
+  c.get()->peerInfo = peers.data();
+  c.get()->nRanks = 3;
+  c.get()->gfx1250Strict = true;
+  rcclSetGfx1250Strict(c.get());
+  EXPECT_FALSE(c.get()->gfx1250Strict) << "a stale value must be cleared";
+  peers[2].gfx1250Strict = true;
+  rcclSetGfx1250Strict(c.get());
+  EXPECT_TRUE(c.get()->gfx1250Strict);
+  c.get()->peerInfo = nullptr;
+}
+
+TEST_F(InitMicrotest, FillInfo_StampsGfx1250StrictFromTheSiliconRevision) {
+  struct Case {
+    const char* arch;
+    int revision;
+    bool want;
+  };
+  for (const Case& tc : {Case{"gfx1250", 0, true}, Case{"gfx1250", 1, false}, Case{"gfx950", 0, false}}) {
+    ScopedHook props(g_hipGetDeviceProperties, [&tc](hipDeviceProp_t* prop, int) {
+      *prop = hipDeviceProp_t{};
+      std::snprintf(prop->gcnArchName, sizeof(prop->gcnArchName), "%s:sramecc+:xnack-", tc.arch);
+      prop->asicRevision = tc.revision;
+      return hipSuccess;
+    });
+    FillInfoComm c;
+    ncclPeerInfo info{};
+    info.gfx1250Strict = !tc.want;
+    EXPECT_EQ(ncclSuccess, fillInfo(c.get(), &info, 0));
+    EXPECT_EQ(tc.want, info.gfx1250Strict) << tc.arch << " revision " << tc.revision;
+  }
+}
+
 // Every rank must read the same table, so the comm is DPX only when all ranks ask for DPX.
 TEST_F(InitMicrotest, TuningPartitionForComm_DpxOnlyWhenEveryRankAsks) {
   constexpr int kSpx = RCCL_TUNING_PARTITION_SPX;
@@ -3608,6 +3651,7 @@ struct PeerSpec {
   int64_t busId = 0;    // equal values are the same PCI function, i.e. the same partition
   int compCap = -1;     // -1 = same as self
   int tuningPartition = -1;  // -1 = same as self
+  bool gfx1250Strict = false;
   int ipcExport = -1;   // -1 = same as self; else hasIpcExport
   ncclComm* comm = nullptr;  // only read for same-process peers (:1527, :1549)
   const ncclPeerInfo* base = nullptr;  // non-null: start from this slot instead of zeros; the knobs above still apply
@@ -3654,6 +3698,7 @@ void InstallPeerInfoAllGather(TransportsRankComm& c, std::vector<PeerSpec> specs
           static_cast<unsigned char>(s.uuidTag < 0 ? i + 1 : s.uuidTag);  // 1-based: never matches self's zeros
       info[i].cudaCompCap = s.compCap < 0 ? self.cudaCompCap : s.compCap;
       info[i].tuningPartition = s.tuningPartition < 0 ? self.tuningPartition : s.tuningPartition;
+      info[i].gfx1250Strict = s.gfx1250Strict;
       info[i].shmDev = self.shmDev;
       info[i].hasIpcExport = s.ipcExport < 0 ? self.hasIpcExport : s.ipcExport != 0;
       info[i].nPeerAccessBusIds = 0;
@@ -3776,6 +3821,18 @@ TEST_F(InitMicrotest, InitTransportsRank_OnePeerAsksSpx_PicksTheSpxTable) {
   c.get()->archThresholds = &kFakeDpxTable;
   EXPECT_EQ(ncclRemoteError, initTransportsRank(c.get(), nullptr, c.timers()));
   EXPECT_EQ(&kFakeSpxTable, c.get()->archThresholds);
+}
+
+TEST_F(InitMicrotest, InitTransportsRank_OnePeerIsGfx1250Strict_SetsTheCommFlag) {
+  for (bool strict : {false, true}) {
+    TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+    std::vector<PeerSpec> specs(4);
+    specs[2].gfx1250Strict = strict;
+    InstallPeerInfoAllGather(c, specs);
+    c.get()->gfx1250Strict = !strict;
+    EXPECT_EQ(ncclRemoteError, initTransportsRank(c.get(), nullptr, c.timers()));
+    EXPECT_EQ(strict, c.get()->gfx1250Strict);
+  }
 }
 
 TEST_F(InitMicrotest, InitTransportsRank_NoPeerWithMloPart_LeavesHasMloPartUnset) {
