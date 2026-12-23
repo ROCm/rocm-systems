@@ -22,16 +22,18 @@ on:
     paths:
       - 'projects/rccl/**'
       - '.github/workflows/rccl-host-unit-tests.yml'
-      # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
-      - '.github/workflows/therock-rccl-test-pytorch-distributed.yml'
+      # The CI script tests check these workflows' suites, job and artifact
+      # names, and the nccl-m2n tests assert their contents.
+      - '.github/workflows/therock-rccl-*.yml'
   pull_request:
     branches:
       - develop
     paths:
       - 'projects/rccl/**'
       - '.github/workflows/rccl-host-unit-tests.yml'
-      # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
-      - '.github/workflows/therock-rccl-test-pytorch-distributed.yml'
+      # The CI script tests check these workflows' suites, job and artifact
+      # names, and the nccl-m2n tests assert their contents.
+      - '.github/workflows/therock-rccl-*.yml'
 
 permissions:
   contents: read
@@ -61,6 +63,7 @@ jobs:
           "$RUNNER_TEMP/rccl-ci-tests-venv/bin/python" -m pytest -q \
             projects/rccl/test/test_accl_profiler_ci.py \
             projects/rccl/test/test_plan_rccl_ci.py \
+            projects/rccl/test/test_nccl_m2n_ci.py \
             projects/rccl/ci/scripts/tests
 
   rccl-host-unit-tests:
