@@ -746,14 +746,18 @@ __device__ __forceinline__ bool copy_one_pass(uint8_t* dst, uint8_t* src, size_t
   if ((align & 15) == 0) {
     return copy_one_pass_as<__uint128_t, LP, SP>(dst, src, size, tid, stride);
   }
-  if ((align & 7) == 0) {
-    return copy_one_pass_as<uint64_t, LP, SP>(dst, src, size, tid, stride);
-  }
-  if ((align & 3) == 0) {
-    return copy_one_pass_as<uint32_t, LP, SP>(dst, src, size, tid, stride);
-  }
-  if ((align & 1) == 0) {
-    return copy_one_pass_as<uint16_t, LP, SP>(dst, src, size, tid, stride);
+  // Up to one byte per thread gains nothing from a wider access: skip the
+  // remaining width tests.
+  if (size > static_cast<size_t>(stride)) {
+    if ((align & 7) == 0) {
+      return copy_one_pass_as<uint64_t, LP, SP>(dst, src, size, tid, stride);
+    }
+    if ((align & 3) == 0) {
+      return copy_one_pass_as<uint32_t, LP, SP>(dst, src, size, tid, stride);
+    }
+    if ((align & 1) == 0) {
+      return copy_one_pass_as<uint16_t, LP, SP>(dst, src, size, tid, stride);
+    }
   }
   return copy_one_pass_as<uint8_t, LP, SP>(dst, src, size, tid, stride);
 }
