@@ -57,6 +57,8 @@ common = [
     ".github/workflows/rccl-*.yml",
     ".github/workflows/rdc-*.yml",
     ".github/workflows/rocjitsu-*.yml",
+    # rocjitsu's CI scripts and their tests: only the rocjitsu-* workflows run them.
+    ".github/scripts/*rocjitsu*",
     ".github/workflows/rocm_ci_caller.yml",
     ".github/workflows/rocprof-trace-decoder-*.yml",
     ".github/workflows/rocprofiler-*.yml",
