@@ -19,6 +19,7 @@ from ml_api_tracing.analyze.call_tree import (
 )
 from ml_api_tracing.analyze.definitions import CallTreeForest, MlApiTracePair
 from ml_api_tracing.analyze.errors import (
+    FatalMlApiTraceError,
     MlApiTraceError,
     UnaccountedKernelError,
     analysis_message,
@@ -47,6 +48,36 @@ from ml_api_tracing.analyze.trace_csv import load_ml_api_trace_pairs
 from utils import file_io, schema
 from utils.logger import console_error, console_log, console_warning, demarcate
 
+ML_API_TRACE_DIAGNOSTICS_NAME = "ml_api_trace_diagnostics.txt"
+
+
+class _MlApiTraceDiagnostics:
+    """Write ML API trace issues to the cwd file and print them on the CLI."""
+
+    def __init__(self) -> None:
+        self.path = Path.cwd().resolve() / ML_API_TRACE_DIAGNOSTICS_NAME
+        self._blocks: List[str] = []
+        self._next_id = 0
+
+    def clear(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+    def _write(self) -> None:
+        self.path.write_text("\n\n".join(self._blocks) + "\n", encoding="utf-8")
+
+    def report(self, error: MlApiTraceError) -> None:
+        self._next_id += 1
+        kind = "error" if isinstance(error, FatalMlApiTraceError) else "warning"
+        name = type(error).__name__
+        message = analysis_message(error)
+        self._blocks.append(f"({self._next_id}) {kind} {name}\n{message}")
+        self._write()
+        cli_text = f"{name} ({self._next_id}): {message}\nSee {self.path}."
+        if isinstance(error, FatalMlApiTraceError):
+            console_error("analysis", cli_text)
+        else:
+            console_warning("analysis", cli_text)
+
 
 @demarcate
 def process_ml_api_trace_output(
@@ -58,6 +89,8 @@ def process_ml_api_trace_output(
     Integrity failures abort analyze; coverage issues are reported as warnings.
     """
     console_log(f"Looking for marker and counter csv files in {workload_dir}")
+    diagnostics = _MlApiTraceDiagnostics()
+    diagnostics.clear()
     try:
         pairs = load_ml_api_trace_pairs(Path(workload_dir))
         if not pairs:
@@ -66,19 +99,21 @@ def process_ml_api_trace_output(
                 "ROCTX ranges or runs an ML framework named in '--trace-ml-api'."
             )
             return
-        _build_ml_api_call_trees(workload, pairs)
+        _build_ml_api_call_trees(workload, pairs, diagnostics)
     except MlApiTraceError as error:
-        console_error("analysis", analysis_message(error))
+        diagnostics.report(error)
 
 
 def _build_ml_api_call_trees(
-    workload: schema.Workload, pairs: List[MlApiTracePair]
+    workload: schema.Workload,
+    pairs: List[MlApiTracePair],
+    diagnostics: _MlApiTraceDiagnostics,
 ) -> None:
     """Match the passes, nest the markers and roll up the kernel stats."""
     joined_passes = [
         join_marker_counter_pass(pair.marker_df, pair.counter_df) for pair in pairs
     ]
-    _warn_unmatched_kernels(joined_passes)
+    _warn_unmatched_kernels(joined_passes, diagnostics)
     workload.ml_api_trace_df = apply_parsed_function_columns(
         collapse_matching_markers_across_passes([
             group_marker_pass(joined) for joined in joined_passes
@@ -86,16 +121,19 @@ def _build_ml_api_call_trees(
     )
     forest = nest_marker_intervals(workload.ml_api_trace_df)
     workload.ml_api_call_trees = forest
-    _warn_about(forest, attach_unlocated_trees_by_launcher_thread)
+    _warn_about(forest, attach_unlocated_trees_by_launcher_thread, diagnostics)
     validate_all_markers_nested(workload.ml_api_trace_df, forest)
     prune_cpu_only_call_trees(forest)
     for roots in forest.values():
         for node in roots:
             rollup_node_stats(node)
-    _warn_about(forest, record_missing_source_location_errors)
+    _warn_about(forest, record_missing_source_location_errors, diagnostics)
 
 
-def _warn_unmatched_kernels(joined_passes: List[pd.DataFrame]) -> None:
+def _warn_unmatched_kernels(
+    joined_passes: List[pd.DataFrame],
+    diagnostics: _MlApiTraceDiagnostics,
+) -> None:
     """Warn once about dispatches with no marker in any pass."""
     unmatched = [unmatched_kernel_rows(joined) for joined in joined_passes]
     unmatched = [rows for rows in unmatched if not rows.empty]
@@ -103,20 +141,19 @@ def _warn_unmatched_kernels(joined_passes: List[pd.DataFrame]) -> None:
         return
     rows = pd.concat(unmatched, ignore_index=True)
     names = list(dict.fromkeys(str(name) for name in rows["Kernel_Name"]))
-    console_warning(
-        "analysis", analysis_message(UnaccountedKernelError(len(rows), names))
-    )
+    diagnostics.report(UnaccountedKernelError(len(rows), names))
 
 
 def _warn_about(
     forest: CallTreeForest,
     collect_issues: Callable[[CallTreeForest, List[MlApiTraceError]], None],
+    diagnostics: _MlApiTraceDiagnostics,
 ) -> None:
     """Run a call_tree step that collects coverage issues, then warn about them."""
     issues: List[MlApiTraceError] = []
     collect_issues(forest, issues)
     for issue in issues:
-        console_warning("analysis", analysis_message(issue))
+        diagnostics.report(issue)
 
 
 def validate_operator_trace_options(
