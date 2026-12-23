@@ -38,6 +38,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <sys/resource.h>
@@ -198,6 +199,31 @@ protected:
 class FaultMutationCliFamily : public FaultMutationCli,
                                public ::testing::WithParamInterface<test::DropTargetRow> {};
 
+TEST_F(FaultMutationCli, PhysicalOrdinalsSpanBothBarrierPairs) {
+  const test::DropTargetRow &row = test::kDropRows[2];
+  write(input_, test::make_barrier_elf_for_target(row, test::make_barrier_words(row)));
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--physical", "--list"}),
+            0)
+      << stderr_;
+  std::istringstream listing(stdout_);
+  std::string line;
+  for (const std::string_view prefix : {"ordinal=0 exact=4 ", "ordinal=1 exact=12 ",
+                                        "ordinal=2 exact=20 ", "ordinal=3 exact=28 "}) {
+    ASSERT_TRUE(std::getline(listing, line)) << "Missing " << prefix << "in " << stdout_;
+    EXPECT_TRUE(line.starts_with(prefix)) << line;
+  }
+  EXPECT_FALSE(std::getline(listing, line)) << line;
+
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--physical",
+                    "--ordinal", "3", "--allow-destructive", "--dry-run"}),
+            0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("physical=true exact=28 planned=1 members=1"), std::string::npos);
+  EXPECT_NE(stderr_.find("may hang"), std::string::npos);
+  EXPECT_EQ(stderr_.find("no workgroup synchronization"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(output_));
+}
+
 TEST_F(FaultMutationCli, PhysicalDropChecksOptInBeforePreviewAndEmission) {
   const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
       test::kDropRows[2], {test::kSignal, test::kWait, 0xbfb00000u});
@@ -271,8 +297,16 @@ TEST_F(FaultMutationCli, PhysicalStandaloneWaitDoesNotChangeLogicalDrop) {
                                                   {0xbf940000u, 0xbf940000u, 0xbfb00000u}));
   expect_rejected(args({"--exact", "4"}));
   expect_rejected(args({"--physical", "--ordinal", "2"}));
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--physical", "--exact",
+                    "4", "--dry-run"}),
+            0)
+      << stderr_;
+  EXPECT_NE(stderr_.find("removes no workgroup synchronization"), std::string::npos);
+  EXPECT_EQ(stderr_.find("may hang"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(output_));
   ASSERT_EQ(invoke(args({"--physical", "--ordinal", "0", "--exact", "4"})), 0) << stderr_;
   EXPECT_NE(stdout_.find("physical=true exact=4 logical_mutations=1 members=1"), std::string::npos);
+  EXPECT_NE(stderr_.find("removes no workgroup synchronization"), std::string::npos);
   EXPECT_TRUE(std::filesystem::exists(output_));
 }
 

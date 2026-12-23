@@ -143,6 +143,9 @@ For a physical Drop, pass `DropProfile::Physical` as the fourth argument to
 each qualified same-block builtin pair contributes two sites in source order.
 Each site records the offset of its peer. RDNA4 also supports kernels whose
 only barrier instructions are standalone `s_barrier_wait 0` instructions.
+This profile excludes named barrier joins, so rocJitsu returns immediately
+at each standalone wait. Dropping one counts as a mutation but removes no
+workgroup synchronization in the simulator.
 Mixed forms, incomplete pairs, named lifecycles and `__amd_rocclr_` runtime
 helpers are excluded from this physical profile.
 

@@ -1067,6 +1067,8 @@ int run(int argc, char **argv) {
   if (dry_run) {
     if (site->peer_offset) {
       std::cerr << kDestructiveDropWarning << '\n';
+    } else if (site->form == PhysicalDropForm::StandaloneWait) {
+      std::cerr << kStandaloneWaitAssumption << '\n';
     }
     if (site->barrier_id == -3) {
       std::cerr << kClusterBarrierAssumption << '\n';

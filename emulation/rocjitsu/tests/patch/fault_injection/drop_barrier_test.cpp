@@ -52,6 +52,7 @@ using test::kSignal;
 using test::kWait;
 using test::kWaitDscnt;
 constexpr uint32_t kEnd = 0xbfb00000u;
+constexpr uint32_t kWaitZero = 0xbf940000u;
 
 using test::checked_encoding;
 
@@ -213,6 +214,12 @@ void expect_physical_drop(const FaultMutationContext &context, const DropBarrier
   ASSERT_TRUE(result.succeeded()) << error.message;
   EXPECT_EQ(result.value().logical_mutation_count, 1u);
   EXPECT_EQ(result.value().physical_edit_count, 1u);
+  EXPECT_EQ(std::ranges::any_of(result.value().assumptions,
+                                [](const std::string &message) {
+                                  return message.find("removes no workgroup synchronization") !=
+                                         std::string::npos;
+                                }),
+            original == kWaitZero);
   EXPECT_EQ(result.value().image, *expected);
   const AmdGpuCodeObject mutant(result.value().image.data(), result.value().image.size());
   ASSERT_TRUE(mutant.is_valid());
@@ -235,9 +242,8 @@ void expect_physical_drop(const FaultMutationContext &context, const DropBarrier
 }
 
 TEST(FaultDropBarrier, PhysicalWaitZeroUsesIndependentSourceOrderAndExactPrecedence) {
-  constexpr uint32_t wait_zero = 0xbf940000u;
   const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
-      test::kDropRows[2], {wait_zero, 0xd8340000u, 0, wait_zero, kEnd});
+      test::kDropRows[2], {kWaitZero, 0xd8340000u, 0, kWaitZero, kEnd});
   const FaultMutationContext context(image);
   FaultMutationError error;
   EXPECT_TRUE(discover_drop_barriers(context, "test_kernel", error).failed());
@@ -253,7 +259,7 @@ TEST(FaultDropBarrier, PhysicalWaitZeroUsesIndependentSourceOrderAndExactPrecede
   const FailureOr<DropBarrierSelection> exact =
       select_physical_drop(inventory.value(), {.exact = second.value(), .ordinal = 0}, error);
   ASSERT_TRUE(exact.succeeded());
-  expect_physical_drop(context, exact.value(), 12, wait_zero, IsaFamily::Rdna4);
+  expect_physical_drop(context, exact.value(), 12, kWaitZero, IsaFamily::Rdna4);
   EXPECT_TRUE(select_physical_drop(inventory.value(), {.exact = std::nullopt, .ordinal = 2}, error)
                   .failed());
   EXPECT_TRUE(
@@ -361,14 +367,13 @@ TEST(FaultDropBarrier, PhysicalEmissionFailureLeavesSourceAvailableForPeer) {
 }
 
 TEST(FaultDropBarrier, PhysicalRejectsUnqualifiedBarriersAndRuntimeKernels) {
-  constexpr uint32_t wait_zero = 0xbf940000u;
   FaultMutationError error;
   for (const std::vector<uint32_t> &words :
        std::vector<std::vector<uint32_t>>{{kSignal, kEnd},
                                           {kWait, kEnd},
-                                          {kSignal, wait_zero, kEnd},
-                                          {0xbf850000u, wait_zero, kEnd},
-                                          {wait_zero, kSignal, kWait, kEnd},
+                                          {kSignal, kWaitZero, kEnd},
+                                          {0xbf850000u, kWaitZero, kEnd},
+                                          {kWaitZero, kSignal, kWait, kEnd},
                                           {0xbe814ec1u, kWait, kEnd},
                                           {0xbe804e81u, 0xbf940001u, kEnd},
                                           {0xbe804e7du, kWait, kEnd},
@@ -380,11 +385,11 @@ TEST(FaultDropBarrier, PhysicalRejectsUnqualifiedBarriersAndRuntimeKernels) {
         discover_drop_barriers(context, "test_kernel", error, DropProfile::Physical).failed())
         << std::hex << words[0];
   }
-  const FaultMutationContext cdna(make_gfx1250_barrier_elf({wait_zero, kEnd}));
+  const FaultMutationContext cdna(make_gfx1250_barrier_elf({kWaitZero, kEnd}));
   EXPECT_TRUE(discover_drop_barriers(cdna, "test_kernel", error, DropProfile::Physical).failed());
 
   std::vector<uint8_t> image =
-      test::make_barrier_elf_for_target(test::kDropRows[2], {wait_zero, kEnd});
+      test::make_barrier_elf_for_target(test::kDropRows[2], {kWaitZero, kEnd});
   constexpr char name[] = "\0__amd_rocclr_fillBufferAligned.kd";
   Elf64_Ehdr header{};
   std::memcpy(&header, image.data(), sizeof(header));

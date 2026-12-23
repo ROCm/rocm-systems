@@ -457,6 +457,8 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
   }
   if (site && site->peer_offset) {
     result.assumptions.emplace_back(kDestructiveDropWarning);
+  } else if (site && site->form == PhysicalDropForm::StandaloneWait) {
+    result.assumptions.emplace_back(kStandaloneWaitAssumption);
   }
   if ((site && site->barrier_id == -3) ||
       (barrier && barrier->scope == StaticBarrierScope::Cluster) ||

@@ -23,6 +23,9 @@ struct FaultBarrierRecord;
 // Shared by selection previews and emitted mutant diagnostics.
 inline constexpr std::string_view kDestructiveDropWarning =
     "Destructive partial Drop may hang the workload.";
+inline constexpr std::string_view kStandaloneWaitAssumption =
+    "In rocJitsu, standalone RDNA4 s_barrier_wait 0 returns immediately because no wave joins "
+    "a named barrier. Dropping it removes no workgroup synchronization.";
 inline constexpr std::string_view kClusterBarrierAssumption =
     "Cluster barrier -3 assumes a clustered dispatch with multiple workgroups per cluster; "
     "it is inert otherwise. A valid pristine barrier requires exactly one signal per workgroup "
