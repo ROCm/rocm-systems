@@ -216,13 +216,11 @@ streaming_pipeline::config
 sampler::build_streaming_config()
 {
     return streaming_pipeline::config{
-        .sink               = m_cfg.sink,
-        .chunk_bytes        = k_default_chunk_bytes,
-        .maps_poll_interval = k_default_pipeline_interval,
-        .trie_max_nodes     = k_default_trie_max_nodes,
-        .total_counter      = &m_total,
-        .lost_counter       = &m_lost,
-        .clock              = k_clock,
+        .sink          = m_cfg.sink,
+        .chunk_bytes   = k_default_chunk_bytes,
+        .total_counter = &m_total,
+        .lost_counter  = &m_lost,
+        .clock         = k_clock,
     };
 }
 
@@ -305,10 +303,7 @@ sampler::apply_thread_requests()
         switch(request.kind)
         {
             case request_kind::attach: attach_thread(request); break;
-            case request_kind::detach:
-                m_streaming->on_tid_exit(request.tid);
-                m_capture.detach_tid(request.tid);
-                break;
+            case request_kind::detach: m_capture.detach_tid(request.tid); break;
             default:
                 throw std::logic_error(fmt::format("request_kind {} not handled",
                                                    static_cast<int>(request.kind)));

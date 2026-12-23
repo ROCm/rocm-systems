@@ -8,10 +8,9 @@
  * @brief On-wire record types for the call-stack wire format
  *        (consumed by sampling).
  *
- * chunk_framer writes these; reader reconstructs them. Variable-size
- * records are serialized field-by-field; fixed-size POD records may
- * be emitted by direct memcpy (still subject to little-endian wire
- * order).
+ * chunk_framer writes these; reader reconstructs them. The records are
+ * serialized field-by-field, little-endian. The bodies of the snapshot
+ * records are in snapshot_codec.hpp.
  */
 
 #include <array>
@@ -35,8 +34,6 @@ namespace rocprofsys::services::callstack
 enum class record_type : std::uint8_t
 {
     invalid    = 0x00,
-    new_node   = 0x01,
-    sample     = 0x02,
     maps_init  = 0x04,
     maps_delta = 0x05,
     // Raw snapshots, unwound in post-processing (snapshot_codec.hpp).
@@ -45,47 +42,6 @@ enum class record_type : std::uint8_t
     snapshot_repeat = 0x08,
 };
 // NOLINTEND(readability-identifier-naming)
-
-// ----- fixed-size record bodies (16 B each, natural alignment) --------------
-//
-// These are POD with natural alignment. They are NOT packed: chunk_framer
-// emits them field-by-field so on-disk layout is independent of struct
-// padding. static_assert on sizeof guards against an accidental field
-// reorder that would silently change the in-memory layout assumed by
-// downstream component tests.
-
-/**
- * @brief NEW_NODE: declares a trie node before any SAMPLE references it.
- *
- * @note `node_id` 0 is reserved for the trie root; the first emitted
- *       node has id 1. `parent_id == 0` means the node is a child of
- *       the root.
- */
-struct new_node_record
-{
-    /** Id assigned to the new trie node. Strictly positive (0 = root). */
-    std::uint32_t node_id = 0;
-    /** Id of the parent trie node. 0 = root. */
-    std::uint32_t parent_id = 0;
-    /** Instruction pointer represented by this frame. */
-    std::uint64_t ip = 0;
-};
-static_assert(sizeof(new_node_record) == 16, "new_node_record body must be 16 bytes");
-
-/**
- * @brief SAMPLE: one captured stack collapsed to its leaf trie node.
- */
-struct sample_record
-{
-    /** Sample timestamp in nanoseconds of the sampler's clock (sampler::config::clock).
-     */
-    std::uint64_t timestamp_ns = 0;
-    /** Linux tid of the sampled thread. */
-    std::uint32_t tid = 0;
-    /** Trie node id of the innermost (leaf) frame of the captured stack. */
-    std::uint32_t leaf_node_id = 0;
-};
-static_assert(sizeof(sample_record) == 16, "sample_record body must be 16 bytes");
 
 // ----- variable-size record bodies ------------------------------------------
 //
@@ -142,8 +98,7 @@ struct maps_delta_record
 };
 
 /** @brief Sum type holding any record body. */
-using record_variant =
-    std::variant<new_node_record, sample_record, maps_init_record, maps_delta_record>;
+using record_variant = std::variant<maps_init_record, maps_delta_record>;
 
 /**
  * @brief Return the type tag for the active alternative of @p variant.
@@ -154,9 +109,7 @@ using record_variant =
 type_of(const record_variant& variant) noexcept
 {
     // Indexed by variant index in declaration order of `record_variant`.
-    constexpr std::array<record_type, 4> tags = {
-        record_type::new_node,
-        record_type::sample,
+    constexpr std::array<record_type, 2> tags = {
         record_type::maps_init,
         record_type::maps_delta,
     };

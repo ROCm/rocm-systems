@@ -82,8 +82,6 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
         modules.apply(record);
     }
 
-    void on_sample(const services::callstack::sample_record& /*unused*/) override {}
-
     // Unwinds a raw snapshot.
     void on_snapshot(const services::callstack::snapshot_record& snapshot) override
     {

@@ -306,14 +306,6 @@ private:
 
     // ---- body sizes --------------------------------------------------------
 
-    static std::uint32_t body_size_of(const new_node_record& /*unused*/) noexcept
-    {
-        return 16;
-    }
-    static std::uint32_t body_size_of(const sample_record& /*unused*/) noexcept
-    {
-        return 16;
-    }
     static std::uint32_t module_size_on_wire(const module_info& mod) noexcept
     {
         const std::uint32_t fixed = 3 * sizeof(std::uint64_t) + sizeof(std::uint32_t);
@@ -354,20 +346,6 @@ private:
             std::memcpy(cur, src, n);
             cur += n;
         }
-    }
-
-    static void encode_body(std::byte* body, const new_node_record& rec) noexcept
-    {
-        put(body, rec.node_id);
-        put(body, rec.parent_id);
-        put(body, rec.ip);
-    }
-
-    static void encode_body(std::byte* body, const sample_record& rec) noexcept
-    {
-        put(body, rec.timestamp_ns);
-        put(body, rec.tid);
-        put(body, rec.leaf_node_id);
     }
 
     static void encode_module(std::byte*& body, const module_info& mod) noexcept

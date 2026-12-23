@@ -190,7 +190,7 @@ public:
     // Each counts the current run, or the last one after stop(); start() resets them.
 
     /**
-     * @brief Total samples the worker drained (including dropped).
+     * @brief Total samples the worker drained.
      * @return Cumulative sample count.
      */
     [[nodiscard]] std::size_t total_samples() const noexcept
@@ -223,8 +223,8 @@ public:
     /**
      * @brief Internal failures swallowed by the streaming pipeline.
      *
-     * Counts streaming-mode errors (bad_alloc, frame_trie cap) that the
-     * pipeline absorbs to keep the recorder alive. Distinct from
+     * Counts errors (a failed first module list) that the pipeline
+     * absorbs to keep the recorder alive. Distinct from
      * lost_samples(), which only counts samples lost to a full signal ring.
      *
      * The final value of the last run stays readable after stop().
@@ -236,22 +236,6 @@ public:
         const std::lock_guard<std::mutex> lk(m_state_mutex);
         return m_streaming ? m_streaming->internal_errors()
                            : m_final_stream_stats.internal_errors;
-    }
-
-    /**
-     * @brief Samples dropped by the streaming pipeline.
-     *
-     * Counts samples the pipeline discarded itself (frame_trie cap, internal
-     * error). Cumulative for the run and still readable after stop().
-     *
-     * @return Cumulative dropped-sample count, or 0 when not in streaming mode
-     *         or never started.
-     */
-    [[nodiscard]] std::uint64_t streaming_dropped_samples() const noexcept
-    {
-        const std::lock_guard<std::mutex> lk(m_state_mutex);
-        return m_streaming ? m_streaming->dropped_samples()
-                           : m_final_stream_stats.dropped_samples;
     }
 
     /**

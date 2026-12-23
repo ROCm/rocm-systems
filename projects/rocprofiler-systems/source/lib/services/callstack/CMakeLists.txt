@@ -25,9 +25,7 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/flat_tid_map.hpp
         ${CMAKE_CURRENT_LIST_DIR}/frame_limits.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/frame_trie.hpp
         ${CMAKE_CURRENT_LIST_DIR}/machine_snapshot.hpp
         ${CMAKE_CURRENT_LIST_DIR}/module_map.hpp
         ${CMAKE_CURRENT_LIST_DIR}/perf_regs.hpp
@@ -43,7 +41,6 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_table.hpp
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbolizer.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/temporal_diff_filter.hpp
         ${CMAKE_CURRENT_LIST_DIR}/time.hpp
         ${CMAKE_CURRENT_LIST_DIR}/types.hpp
 )

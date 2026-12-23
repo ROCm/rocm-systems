@@ -39,8 +39,7 @@ namespace
 
 // NOLINTBEGIN(readability-identifier-naming): k_*-lowercase project convention
 constexpr std::size_t k_chunk_header_bytes  = sizeof(chunk_header);
-constexpr std::size_t k_record_header_bytes = 3;   // u8 type, u16 body_size
-constexpr std::size_t k_fixed_body_bytes    = 16;  // NEW_NODE, SAMPLE
+constexpr std::size_t k_record_header_bytes = 3;  // u8 type, u16 body_size
 // NOLINTEND(readability-identifier-naming)
 
 /**
@@ -73,40 +72,6 @@ load_le(const std::byte* src) noexcept
     T value{};
     std::memcpy(&value, src, sizeof(T));
     return value;
-}
-
-void
-check_fixed_size(std::string_view name, std::span<const std::byte> body)
-{
-    if(body.size() != k_fixed_body_bytes)
-    {
-        malformed("{} body is {} bytes, expected {}", name, body.size(),
-                  k_fixed_body_bytes);
-    }
-}
-
-/** @brief Decode a NEW_NODE record body (16 bytes). */
-[[nodiscard]] new_node_record
-decode_new_node(std::span<const std::byte> body)
-{
-    check_fixed_size("NEW_NODE", body);
-    new_node_record out{};
-    out.node_id   = load_le<std::uint32_t>(body.data());
-    out.parent_id = load_le<std::uint32_t>(body.data() + 4);
-    out.ip        = load_le<std::uint64_t>(body.data() + 8);
-    return out;
-}
-
-/** @brief Decode a SAMPLE record body (16 bytes). */
-[[nodiscard]] sample_record
-decode_sample(std::span<const std::byte> body)
-{
-    check_fixed_size("SAMPLE", body);
-    sample_record out{};
-    out.timestamp_ns = load_le<std::uint64_t>(body.data());
-    out.tid          = load_le<std::uint32_t>(body.data() + 8);
-    out.leaf_node_id = load_le<std::uint32_t>(body.data() + 12);
-    return out;
 }
 
 /**
@@ -332,34 +297,6 @@ reader::dispatch(std::uint8_t type_byte, std::span<const std::byte> body,
 {
     switch(static_cast<record_type>(type_byte))
     {
-        case record_type::new_node:
-        {
-            const auto rec      = decode_new_node(body);
-            const auto expected = static_cast<std::uint64_t>(m_nodes.size()) + 1;
-            if(rec.node_id != expected)
-            {
-                malformed("NEW_NODE id {} out of sequence, expected {}", rec.node_id,
-                          expected);
-            }
-            if(rec.parent_id >= rec.node_id)
-            {
-                malformed("NEW_NODE id {} has parent {}, which is not below it",
-                          rec.node_id, rec.parent_id);
-            }
-            m_nodes.push_back(node{ .parent_id = rec.parent_id, .ip = rec.ip });
-            return;
-        }
-        case record_type::sample:
-        {
-            const auto rec = decode_sample(body);
-            if(!is_node(rec.leaf_node_id))
-            {
-                malformed("SAMPLE leaf {} is not a known node (nodes 1 to {})",
-                          rec.leaf_node_id, m_nodes.size());
-            }
-            handler.on_sample(rec);
-            return;
-        }
         case record_type::maps_init: handler.on_maps_init(decode_maps_init(body)); return;
         case record_type::maps_delta:
             handler.on_maps_delta(decode_maps_delta(body));
@@ -498,33 +435,6 @@ reader::hand_over(snapshot_window& window, std::uint64_t timestamp_ns, std::uint
                                          .regs         = window.regs,
                                          .stack_addr   = window.regs[k_perf_slot_rsp],
                                          .stack        = m_stack });
-}
-
-bool
-reader::is_node(std::uint32_t node_id) const noexcept
-{
-    return node_id >= 1 && node_id <= m_nodes.size();
-}
-
-std::vector<std::uint64_t>
-reader::resolve_stack(std::uint32_t leaf_id) const
-{
-    if(!is_node(leaf_id))
-    {
-        throw std::logic_error(
-            fmt::format("call-stack reader: resolve_stack({}) with {} known nodes",
-                        leaf_id, m_nodes.size()));
-    }
-
-    // Every parent id is below its node's id, so the walk reaches the root.
-    std::vector<std::uint64_t> out;
-    for(std::uint32_t cur = leaf_id; cur != 0;)
-    {
-        const auto& current = m_nodes[cur - 1];
-        out.push_back(current.ip);
-        cur = current.parent_id;
-    }
-    return out;
 }
 
 }  // namespace rocprofsys::services::callstack

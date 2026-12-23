@@ -39,7 +39,6 @@ struct rebuilt_snapshot
 
 struct recording_handler : record_handler_interface
 {
-    void on_sample(const sample_record&) override {}
     void on_maps_init(const maps_init_record&) override {}
     void on_maps_delta(const maps_delta_record&) override {}
     void on_snapshot(const snapshot_record& record) override
