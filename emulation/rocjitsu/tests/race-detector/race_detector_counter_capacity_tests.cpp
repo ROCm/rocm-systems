@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "race_test_builder.h"
+#include "rocjitsu/isa/instruction.h"
 
 #include <gtest/gtest.h>
 
@@ -96,6 +97,67 @@ TEST(RaceDetector, CounterCapacity_MissingConfiguredCapacityFailsLoudly) {
                   .prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT)
                   .failed());
   EXPECT_TRUE(detector.getWaveRaceState(0).getWaveMemoryEvents().empty());
+}
+
+TEST(RaceDetector, CounterCapacity_FullWaitClearsSaturatedCounterOnlyDistance) {
+  RaceDetector detector(
+      1, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna2),
+      64 * 1024);
+  WaveRaceState &wave = detector.getWaveRaceState(0);
+  constexpr auto counter = amdgpu::WaitCounterType::VSCNT;
+  constexpr auto order = MemoryOrderClass::VMEM;
+  constexpr std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
+  constexpr std::array ranges{LdsByteRange{0, kDwordBytes}};
+  wave.registerLdsRangeEvent(testInstruction(0), MemoryEventType::VGPR_TO_LDS, ranges, obligations,
+                             order);
+
+  // The race model does not apply legacy VSCNT backpressure. Fold enough
+  // counter-only positions into the tracked event to saturate its distance.
+  for (int issue = 0; issue < 256; ++issue) {
+    ASSERT_TRUE(wave.prepareForCounterIncrement(counter).succeeded());
+    wave.registerEvent(testInstruction(4), MemoryEventType::VGPR_TO_GLOBAL, obligations, order);
+  }
+  ASSERT_TRUE(wave.hasPendingCounter(counter));
+
+  PendingWaitCount wait;
+  wait.add(counter, 0);
+  wave.dispatch(wait);
+  EXPECT_TRUE(wave.getWaveMemoryEvents().empty());
+  EXPECT_FALSE(wave.hasPendingCounter(counter));
+}
+
+TEST(RaceDetector, CounterCapacity_Rdna2CancelledCompactedLoadDoesNotAdvanceVmcnt) {
+  constexpr auto counter = amdgpu::WaitCounterType::VMCNT;
+  constexpr auto order = MemoryOrderClass::VMEM;
+  constexpr std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
+  constexpr std::array ranges{LdsByteRange{0, kDwordBytes}};
+  const rocjitsu::Instruction load("buffer_load_dword", nullptr);
+
+  for (const bool cancel : {false, true}) {
+    SCOPED_TRACE(cancel ? "cancelled VGPR issue" : "committed VGPR issue");
+    bool hasRace = false;
+    RaceDetector detector(
+        1, Dim3d(0), [&](RaceViolation) { hasRace = true; },
+        counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna2), /*ldsSizeBytes=*/64 * 1024);
+    WaveRaceState &wave = detector.getWaveRaceState(kWave);
+    wave.registerLdsRangeEvent(testInstruction(0), MemoryEventType::GLOBAL_TO_LDS, ranges,
+                               obligations, order);
+
+    wave.beginRoutedIssue(load);
+    wave.registerEvent(testInstruction(4), MemoryEventType::GLOBAL_TO_VGPR, obligations, order);
+    ASSERT_EQ(wave.getWaveMemoryEvents().size(), 1u);
+    if (cancel) {
+      wave.cancelRoutedIssue(load);
+    } else {
+      wave.finishRoutedIssue();
+    }
+
+    PendingWaitCount wait;
+    wait.add(counter, 1);
+    wave.dispatch(wait);
+    detector.validateRead(0, WaveId{kWave}, kLane, kDwordBytes);
+    EXPECT_EQ(hasRace, cancel);
+  }
 }
 
 TEST(RaceDetector, CounterCapacity_LgkmcntOverflowRetiresOldestOrderedReads) {

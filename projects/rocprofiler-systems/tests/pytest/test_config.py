@@ -61,6 +61,21 @@ INVALID_TYPED_VALUE_CASES = [
         id="numeric-range",
     ),
     pytest.param(
+        {"ROCPROFSYS_TRACE_DELAY": "-1"},
+        r"[Ii]nvalid value.*ROCPROFSYS_TRACE_DELAY",
+        id="trace-delay-negative",
+    ),
+    pytest.param(
+        {"ROCPROFSYS_TRACE_DURATION": "-1"},
+        r"[Ii]nvalid value.*ROCPROFSYS_TRACE_DURATION",
+        id="trace-duration-negative",
+    ),
+    pytest.param(
+        {"ROCPROFSYS_SAMPLING_DELAY": "-1"},
+        r"[Ii]nvalid value.*ROCPROFSYS_SAMPLING_DELAY",
+        id="sampling-delay-negative",
+    ),
+    pytest.param(
         {"ROCPROFSYS_TRACE_PERIOD_CLOCK_ID": "boottime"},
         r"[Ii]nvalid value.*ROCPROFSYS_TRACE_PERIOD_CLOCK_ID",
         id="trace-period-clock-id",
@@ -96,6 +111,21 @@ VALID_NON_BOOLEAN_TYPED_VALUE_CASES = [
         {"ROCPROFSYS_USE_SAMPLING": "ON", "ROCPROFSYS_SAMPLING_FREQ": "50"},
         r"[Ii]nvalid value.*ROCPROFSYS_SAMPLING_FREQ",
         id="numeric-range",
+    ),
+    pytest.param(
+        {"ROCPROFSYS_TRACE_DELAY": "0"},
+        r"[Ii]nvalid value.*ROCPROFSYS_TRACE_DELAY",
+        id="trace-delay-zero",
+    ),
+    pytest.param(
+        {"ROCPROFSYS_TRACE_DURATION": "0"},
+        r"[Ii]nvalid value.*ROCPROFSYS_TRACE_DURATION",
+        id="trace-duration-zero",
+    ),
+    pytest.param(
+        {"ROCPROFSYS_SAMPLING_DELAY": "0"},
+        r"[Ii]nvalid value.*ROCPROFSYS_SAMPLING_DELAY",
+        id="sampling-delay-zero",
     ),
     pytest.param(
         {"ROCPROFSYS_TRACE_PERIOD_CLOCK_ID": "cputime"},
