@@ -124,7 +124,7 @@ TEST(FpMinNumF32, Gfx12SignalingNaNTakesPriorityOverOmodOverflow) {
       b[63] = nan;
       uint32_t status = 0x80;
       ASSERT_EQ(rj_internal_arith_v_min_num_f32_w64(
-                    cpu | policy, 1ULL << 63, RJ_INTERNAL_ARITH_ALU_OMOD_2, &d, &ap, &bp, &status),
+                    cpu | policy, 1ULL << 63, RJ_INTERNAL_ARITH_ALU_OMOD_2, d, ap, bp, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(a[63], 0x7f800000u);
       EXPECT_EQ(status, 0x80u | (nan == 0x7f800001u ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
@@ -150,7 +150,7 @@ TEST(FpMaxNumF32, Gfx12Wave64Dpp8ReportsFetchedInactiveSignalingNaN) {
       uint32_t status = 0x100;
       ASSERT_EQ(rj_internal_arith_v_max_num_f32_w64(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL << 63,
-                    reverse | fi, &d, &ap, &bp, &status),
+                    reverse | fi, d, ap, bp, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result[63], 0x3f800000u) << fi;
       EXPECT_EQ(status, fi ? 0x101u : 0x100u);

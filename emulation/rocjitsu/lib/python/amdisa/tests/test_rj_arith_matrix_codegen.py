@@ -53,7 +53,8 @@ def test_shared_dense_forms_bind_both_public_wave_widths(arch, result, factors):
     body = gen_dense_wmma(context(name, arch))
     suffix = '_gfx12' if arch == 'rdna4' else ''
     func = 'rj_internal_arith_' + name.lower()
-    assert f'lanes == 32 ? {func}_w32{suffix} : {func}_w64{suffix}' in body
+    assert f'if (lanes == 32) execute({func}_w32{suffix});' in body
+    assert f'else execute({func}_w64{suffix});' in body
     assert_routes_to(body, func, suffix)
     declarations = public_headers()
     for function in (func + '_w32' + suffix, func + '_w64' + suffix):

@@ -18,12 +18,12 @@ namespace {
 // Multiply integers and select result halves for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <int Bits, bool Signed, bool High>
-int multiply(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-             const uint32_t *const *a, const uint32_t *const *b) {
+int multiply(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+             const uint32_t *b) {
   if (mode >> 32) {
     if constexpr (Bits == 24) {
       return rocjitsu::arith::execute_dpp(
-          flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+          flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
             return multiply<Bits, Signed, High>(flags, exec_mask, uint32_t(mode), d, source, b);
           });
     } else {
@@ -40,16 +40,16 @@ int multiply(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
   }
   [[maybe_unused]] const auto level = rocjitsu::arith::wave_cpu_level(
       flags, (Bits != 32 && (Bits != 24 || Signed || High)) ||
-                 (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || rocjitsu::arith::aligned_for_512(a[0]));
+                 (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) || rocjitsu::arith::aligned_for_512(a));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
-    rocjitsu::arith::integer_mul_x86_64_v4<Bits, Signed, High>(exec_mask, mode, d[0], a[0], b[0]);
+    rocjitsu::arith::integer_mul_x86_64_v4<Bits, Signed, High>(exec_mask, mode, d, a, b);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
-    rocjitsu::arith::integer_mul_x86_64_v3<Bits, Signed, High>(exec_mask, mode, d[0], a[0], b[0]);
+    rocjitsu::arith::integer_mul_x86_64_v3<Bits, Signed, High>(exec_mask, mode, d, a, b);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -57,15 +57,15 @@ int multiply(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
   for (int lane = 0; lane < 32; ++lane) {
     uint64_t product;
     if constexpr (Signed) {
-      int64_t value = rocjitsu::arith::extend_integer<Bits, true>(a[0][lane]) *
-                      rocjitsu::arith::extend_integer<Bits, true>(b[0][lane]);
+      int64_t value = rocjitsu::arith::extend_integer<Bits, true>(a[lane]) *
+                      rocjitsu::arith::extend_integer<Bits, true>(b[lane]);
       if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         value = rocjitsu::arith::clamp(value, int64_t(INT32_MIN), int64_t(INT32_MAX));
       }
       product = uint64_t(value);
     } else {
       const uint32_t input_mask = Bits == 24 ? 0x00ffffffU : UINT32_MAX;
-      product = uint64_t(a[0][lane] & input_mask) * (b[0][lane] & input_mask);
+      product = uint64_t(a[lane] & input_mask) * (b[lane] & input_mask);
       if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
         product = rocjitsu::arith::minimum(product, uint64_t(UINT32_MAX));
       }
@@ -76,7 +76,7 @@ int multiply(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
   }
   for (int lane = 0; lane < 32; ++lane) {
     if (exec_mask >> lane & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -85,8 +85,8 @@ int multiply(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const 
 // Multiply integers and select result halves for Wave64. Reject invalid controls before
 // changing outputs.
 template <int Bits, bool Signed, bool High>
-int multiply_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b) {
+int multiply_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                    const uint32_t *a, const uint32_t *b) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = multiply<Bits, Signed, High>(flags, 0, mode, nullptr, nullptr, nullptr)) {
     return error;
@@ -102,11 +102,11 @@ int multiply_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t 
       half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
                                (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source_a = a[0] + half * 32, *source_b = b[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source_a = a + half * 32, *source_b = b + half * 32;
     if (int error =
             multiply<Bits, Signed, High>(flags, uint32_t(exec_mask >> (half * 32)),
-                                         half_instruction_flags, &dest, &source_a, &source_b)) {
+                                         half_instruction_flags, dest, source_a, source_b)) {
       return error;
     }
   }
@@ -117,8 +117,8 @@ int multiply_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t 
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_lo_u32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b) {
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -131,8 +131,8 @@ int rj_internal_arith_v_mul_lo_u32_w32(uint64_t flags, uint32_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_u32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b) {
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -145,8 +145,8 @@ int rj_internal_arith_v_mul_hi_u32_w32(uint64_t flags, uint32_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_i32_w32(uint64_t flags, uint32_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b) {
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -159,8 +159,8 @@ int rj_internal_arith_v_mul_hi_i32_w32(uint64_t flags, uint32_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_i32_i24_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -170,8 +170,8 @@ int rj_internal_arith_v_mul_i32_i24_w32(uint64_t flags, uint32_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_i32_i24_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -181,8 +181,8 @@ int rj_internal_arith_v_mul_hi_i32_i24_w32(uint64_t flags, uint32_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_u32_u24_w32(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -192,8 +192,8 @@ int rj_internal_arith_v_mul_u32_u24_w32(uint64_t flags, uint32_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_u32_u24_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -203,8 +203,8 @@ int rj_internal_arith_v_mul_hi_u32_u24_w32(uint64_t flags, uint32_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_lo_u32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b) {
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -217,8 +217,8 @@ int rj_internal_arith_v_mul_lo_u32_w64(uint64_t flags, uint64_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_u32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b) {
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -231,8 +231,8 @@ int rj_internal_arith_v_mul_hi_u32_w64(uint64_t flags, uint64_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_i32_w64(uint64_t flags, uint64_t exec_mask,
-                                       uint64_t instruction_flags, uint32_t *const *d,
-                                       const uint32_t *const *a, const uint32_t *const *b) {
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -245,8 +245,8 @@ int rj_internal_arith_v_mul_hi_i32_w64(uint64_t flags, uint64_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_i32_i24_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -256,8 +256,8 @@ int rj_internal_arith_v_mul_i32_i24_w64(uint64_t flags, uint64_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_i32_i24_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -267,8 +267,8 @@ int rj_internal_arith_v_mul_hi_i32_i24_w64(uint64_t flags, uint64_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_u32_u24_w64(uint64_t flags, uint64_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b) {
+                                        uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                        const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -278,8 +278,8 @@ int rj_internal_arith_v_mul_u32_u24_w64(uint64_t flags, uint64_t exec_mask,
 // Multiply the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mul_hi_u32_u24_w64(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

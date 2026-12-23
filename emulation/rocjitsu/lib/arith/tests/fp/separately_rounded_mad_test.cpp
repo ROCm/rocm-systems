@@ -61,7 +61,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
           const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
           uint32_t state = 0x80000000;
           const int status =
-              call(cpu | semantics, exec_mask, 0, r.v + aliasing_offset, &a, &b, &c, &state);
+              call(cpu | semantics, exec_mask, 0, r.v[aliasing_offset], a, b, c, &state);
           if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             r.expect_preserved(input, 0, 0);
@@ -92,7 +92,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1),
                      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
                          RJ_INTERNAL_ARITH_ALU_NEG_C,
-                     r.v + 3, &a, &b, &c, nullptr),
+                     r.v[3], a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], 0xbe800000U);
     }
@@ -101,7 +101,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                          (preserve_nan ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
-                     Mask(1) << 4, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 3, &a, &b, &c, nullptr),
+                     Mask(1) << 4, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[3], a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][4], preserve_nan ? 0x7fc00123U : 0U);
     }
@@ -115,7 +115,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
-                     Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 3, &a, &b, &c, nullptr),
+                     Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], rounding == 0 ? 0x7f800000U : 0x7f7fffffU);
     }
@@ -127,7 +127,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
       ASSERT_EQ(
           call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24),
-               Mask(1), 0, r.v + 3, &a, &b, &c, nullptr),
+               Mask(1), 0, r.v[3], a, b, c, nullptr),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], rounding == 1 ? 0x34c00000U : 0x34800000U);
     }
@@ -141,7 +141,7 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       ASSERT_EQ(
           call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                    (negative ? RJ_INTERNAL_ARITH_FP_ROUND_DOWN : RJ_INTERNAL_ARITH_FP_ROUND_UP),
-               Mask(1), 0, r.v + 3, &a, &b, &c, nullptr),
+               Mask(1), 0, r.v[3], a, b, c, nullptr),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], negative ? 0x80800000U : 0x00800000U);
     }
@@ -156,8 +156,8 @@ template <int Lanes, bool Legacy, typename Call> void check(Call call) {
       r.v[2][0] = 0;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | mode, Mask(1),
-                     RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 3, &a, &b,
-                     &c, nullptr),
+                     RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], a, b, c,
+                     nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0],
                 mode == RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS ? 0x3f800000U : 0x3f000000U);
@@ -263,8 +263,8 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
             auto r = input;
             const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
             uint32_t state = 0x80000055U;
-            const int status = call(cpu | semantics | ieee_flag, exec_mask, 0,
-                                    r.v + aliasing_offset, &a, &b, &c, &state);
+            const int status = call(cpu | semantics | ieee_flag, exec_mask, 0, r.v[aliasing_offset],
+                                    a, b, c, &state);
             ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
             r.expect_preserved(input, aliasing_offset, 1);
             for (int lane = 0; lane < Lanes; ++lane) {
@@ -303,7 +303,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
         const Mask mask = Mask(1) | (Mask(1) << (Lanes - 1));
         ASSERT_EQ(
             call(mode2 | (uint64_t(rounding) << 24) | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0),
-                 mask, 0, r.v + 3, &a, &b, &c, nullptr),
+                 mask, 0, r.v[3], a, b, c, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[3][0], 0x40490fdbU);
         EXPECT_EQ(r.v[3][Lanes - 1], 0x40490fdbU);
@@ -328,7 +328,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                              (uint64_t(rounding) << 24) |
                              (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0),
-                         mask, 0, r.v + 3, &a, &b, &c, nullptr),
+                         mask, 0, r.v[3], a, b, c, nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[3][0], rounding < 2 ? 0x00800000U : 0U);
           EXPECT_EQ(r.v[3][Lanes - 1], rounding == 1 ? 0x40490fdcU : 0x40490fdbU);
@@ -349,7 +349,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
       r.v[0][1] = r.v[1][1] = 0x3f800000U;
       r.v[2][1] = 0xbf800000U;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
-      ASSERT_EQ(call(mode2 | (uint64_t(rounding) << 24), Mask(3), 0, r.v + 3, &a, &b, &c, nullptr),
+      ASSERT_EQ(call(mode2 | (uint64_t(rounding) << 24), Mask(3), 0, r.v[3], a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], rounding == 1 ? 0x34c00000U : 0x34800000U);
       EXPECT_EQ(r.v[3][1], rounding == 2 ? 0x80000000U : 0x00000000U);
@@ -385,7 +385,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
             const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
             ASSERT_EQ(call(mode2 | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) | denorm_flag |
                                (uint64_t(rounding) << 24),
-                           Mask(0x1f), omod, r.v + 3, &a, &b, &c, nullptr),
+                           Mask(0x1f), omod, r.v[3], a, b, c, nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
             const uint32_t exp_min = ieee                                   ? 0x00800000U
                                      : omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 ? 0x01000000U
@@ -421,7 +421,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
       r.v[2][0] = 0xc3064000U;
       const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
       ASSERT_EQ(call(mode2 | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0), Mask(1),
-                     RJ_INTERNAL_ARITH_ALU_NEG_A, r.v + 3, &a, &b, &c, nullptr),
+                     RJ_INTERNAL_ARITH_ALU_NEG_A, r.v[3], a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], ieee ? 0x7ff983cbU : 0x7fb983cbU);
     }
@@ -442,7 +442,7 @@ template <int Lanes, bool Legacy, typename Call> void check_gfx1010(Call call) {
         const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
         ASSERT_EQ(call(mode2 | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
                            (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
-                       Mask(7), RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 3, &a, &b, &c, nullptr),
+                       Mask(7), RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[3], a, b, c, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[3][0], !dx10_off ? 0x00000000U : ieee ? 0x7fc00001U : 0x7f800001U);
         EXPECT_EQ(r.v[3][1], 0x00000000U);
@@ -499,14 +499,14 @@ template <int Lanes, typename Op> void check_routed_mac(Op op) {
           const uint64_t mods = shift | (route == 1   ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL
                                          : route == 2 ? RJ_INTERNAL_ARITH_DPP_FI
                                                       : 0);
-          ASSERT_EQ(op(cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE, exec, mods, &dst, &src,
-                       &rhs, &acc, missing ? nullptr : &sticky),
+          ASSERT_EQ(op(cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE, exec, mods, dst, src, rhs,
+                       acc, missing ? nullptr : &sticky),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (uint64_t invalid :
                {shift | RJ_INTERNAL_ARITH_ALU_NEG_C, shift | RJ_INTERNAL_ARITH_ALU_OMOD_2,
                 uint64_t(RJ_INTERNAL_ARITH_DPP8) | RJ_INTERNAL_ARITH_ALU_NEG_A}) {
             const uint32_t saved = output[last];
-            EXPECT_EQ(op(cpu | semantics, exec, invalid, &dst, &src, &rhs, &acc, &sticky),
+            EXPECT_EQ(op(cpu | semantics, exec, invalid, dst, src, rhs, acc, &sticky),
                       RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
             EXPECT_EQ(output[last], saved);
           }

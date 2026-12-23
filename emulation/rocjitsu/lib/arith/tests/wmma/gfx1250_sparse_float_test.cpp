@@ -20,7 +20,7 @@ using namespace rocjitsu::arith::test;
 using Entry = decltype(&rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32);
 
 // Compare every CPU path to the inherited scalar FMA sequence, with aliased tied inputs.
-template <int Bits, int Form> void arithmetic(Entry entry) {
+template <int Bits, int Form> void arithmetic(auto entry) {
   constexpr int A = 8, B = 16, D = (Form == 0 || Form == 3) ? 8 : 4, Index = A + B,
                 Dest = Index + 2, Count = Dest + D;
   std::array<std::array<uint32_t, 32>, Count> input;
@@ -51,7 +51,7 @@ template <int Bits, int Form> void arithmetic(Entry entry) {
     for (int i = 0; i < D; ++i) {
       d[i] = storage[offset + i].data();
     }
-    return entry(flags, 0, d, a, b, index);
+    return entry(flags, 0, d, a, b, RegisterOperand{index});
   };
   const auto levels = supported_cpu_levels();
   for (uint64_t fp : std::array<uint64_t, 2>{0, RJ_INTERNAL_ARITH_FP16_OVFL}) {
@@ -174,7 +174,7 @@ TEST(SwmmacGfx1250Float, SelectedNanPriorityAndPackedPayload) {
       auto full = initial;
       ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, full.v + D, full.v + A, full.v + B,
-                    full.v + Index),
+                    full.v[Index]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       expect_nan_word(full.v[D][0], 0xffd10000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
       expect_nan_word(full.v[D + 1][0], 0xffe20000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
@@ -185,7 +185,7 @@ TEST(SwmmacGfx1250Float, SelectedNanPriorityAndPackedPayload) {
       auto packed = initial;
       ASSERT_EQ(rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, packed.v + D, packed.v + A,
-                    packed.v + B, packed.v + Index),
+                    packed.v + B, packed.v[Index]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       expect_nan_word(packed.v[D][0], 0xffe2ffd1U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, true);
       expect_nan_word(packed.v[D + 1][0], 0xffe27fc1U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, true);
@@ -246,7 +246,7 @@ TEST(SwmmacGfx1250Float, PackedHalfwayProducts) {
     input.v[B][0] = 0x3f40u;
     input.v[D][0] = 0u;
     ASSERT_EQ(rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32(flags, 0, input.v + D, input.v + A,
-                                                                input.v + B, input.v + Index),
+                                                                input.v + B, input.v[Index]),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(input.v[D][0], 0x3ec23ec2u);
   }
@@ -274,7 +274,7 @@ TEST(SwmmacGfx1250Float, FusedBf16Product) {
       input.v[A][0] = input.v[B][0] = 0x5f80u;
       input.v[D][0] = test.accumulator;
       ASSERT_EQ(test.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
-                           input.v + A, input.v + B, input.v + Index),
+                           input.v + A, input.v + B, input.v[Index]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(input.v[D][0], test.expected);
     }
@@ -293,7 +293,7 @@ TEST(SwmmacGfx1250Float, ZeroBPreservesNonfiniteProducts) {
       input.v[A][0] = a;
       ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
-                    input.v + A, input.v + B, input.v + Index),
+                    input.v + A, input.v + B, input.v[Index]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_TRUE(std::isnan(std::bit_cast<float>(input.v[D][0])));
       EXPECT_EQ(input.v[D + 1][0], 0u);

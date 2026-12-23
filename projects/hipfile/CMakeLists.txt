@@ -80,10 +80,11 @@ set(HIPFILE_TEST_COMMON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test/common")
 set(HIPFILE_AMD_TEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test/amd_detail")
 set(HIPFILE_THIRD_PARTY_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third-party")
 
-# Map the deprecated AIS_* options to their HIPFILE_* replacements
+# Map the deprecated AIS_* options to their HIPFILE_* replacements, and warn
+# about removed options
 #
 # NOTE: This has to be done BEFORE any of the HIPFILE_* options are declared!
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedAISOptions.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedOptions.cmake")
 
 set(HIPFILE_CXX_STANDARD "20" CACHE STRING "C++ standard to build with")
 set_property(CACHE HIPFILE_CXX_STANDARD PROPERTY STRINGS "20" "23" "26")
@@ -302,11 +303,6 @@ if(HIPFILE_USE_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR
         "HIPFILE_USE_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
 endif()
-
-#----------------------------------------------
-# Clang "safe buffer" warnings and suggestions
-#----------------------------------------------
-include(HipFileClangSafeBuffers)
 
 #----------------
 # Run clang-tidy

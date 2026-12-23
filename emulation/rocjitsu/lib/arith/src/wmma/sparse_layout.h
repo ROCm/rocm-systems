@@ -58,10 +58,10 @@ template <int Bits, int WaveSize> constexpr int swmmac_index_slot(int ck) {
 // Decode the dense B coordinate selected by A's compressed slot and metadata key.
 // Metadata pair ordering is a caller precondition, not validated here.
 template <int Bits, int WaveSize>
-inline int swmmac_selected_k(const uint32_t *const *index, int row, int ck, int key) {
+inline int swmmac_selected_k(const uint32_t *index, int row, int ck, int key) {
   auto field = swmmac_a_field<Bits, WaveSize>(row, ck);
   int slot = swmmac_index_slot<Bits, WaveSize>(ck);
-  return 4 * (ck / 2) + ((index[0][field.lane] >> (key + 2 * slot)) & 3);
+  return 4 * (ck / 2) + ((index[field.lane] >> (key + 2 * slot)) & 3);
 }
 
 // Locate one packed dense B field at k in [0,32), before source modifiers.
