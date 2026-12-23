@@ -53,11 +53,14 @@ __global__ void WorkGroupPrimitiveTest(int loop, int skip, long long int* start_
   source += size * batch * wg_id;
   dest += size * batch * wg_id;
 
-  // Choose start_slot so that after `skip` iterations slot wraps to 0.
-  int start_slot = (batch - (skip % batch)) % batch;
+  // Start so that after `skip` iterations slot wraps to 0. The slot rotates
+  // with a compare instead of (start + i) % batch: a signed modulo is about
+  // 25 scalar instructions per iteration of the timed loop.
+  int slot = (batch - (skip % batch)) % batch;
 
   for (int i = 0; i < loop + skip; i++) {
-    size_t offset = ((start_slot + i) % batch) * size;
+    size_t offset = static_cast<size_t>(slot) * size;
+    slot          = (slot + 1 == batch) ? 0 : slot + 1;
 
     // Quiet at batch boundaries to allow safe buffer reuse
     if (offset == 0) {
