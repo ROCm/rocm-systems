@@ -2034,16 +2034,15 @@ bool GraphExecBase::TopologicalOrder() {
     if (node->GetType() == hipGraphNodeTypeMemAlloc) {
       auto* allocNode = static_cast<GraphMemAllocNode*>(node);
       auto* graph = allocNode->GetParentGraph();
-      // memAllocNodes_ is an instantiation-time snapshot; re-instantiate after structural
-      // changes to the graph. Stale entries (e.g., after trimming) are safely skipped by
-      // the IsBusyMemory guard in FreeNodeAllocations.
+      // memAllocNodes_ is a snapshot taken at instantiation; re-instantiate after
+      // structural changes. Stale entries are safely skipped by the IsBusyMemory guard
+      // in FreeNodeAllocations.
       //
-      // Alloc+free pairs are excluded intentionally to preserve the remap-skip
-      // optimization: VirtualMemFreeNode::submit() keeps the MemObjMap entry alive so
-      // the next launch's VirtualMemAllocNode::submit() can reuse the same VA→physical
-      // mapping without remapping. AutoFreeOnLaunch must not call ReleaseCachedMapping
-      // on these nodes; doing so would destroy the cached mapping and force a full remap
-      // on every relaunch.
+      // Alloc+free pairs are excluded to preserve the remap-skip optimization:
+      // VirtualMemFreeNode::submit() keeps the MemObjMap entry alive so the next
+      // VirtualMemAllocNode::submit() can reuse the VA→physical mapping without
+      // remapping. Calling ReleaseCachedMapping here would destroy that cached mapping
+      // and force a full remap on every relaunch.
       if (graph == nullptr || graph->IsUnmatchedAlloc(allocNode->GetDptr())) {
         memAllocNodes_.push_back(allocNode);
       }
@@ -2065,8 +2064,8 @@ static void FreeNodeAllocations(const std::vector<GraphMemAllocNode*>& nodes,
   for (auto* node : nodes) {
     mapped.push_back(node->MappedPhysMemory());
   }
-  // Use each physical's owning pool — multi-device graphs may have nodes on different
-  // devices, so the parent graph's pool is not always the right one.
+  // Each physical's owning pool may differ from the parent graph's pool on multi-device
+  // graphs; look it up per entry so DecrementRefCount/IsBusyMemory target the right pool.
   for (size_t i = 0; i < nodes.size(); ++i) {
     auto* phys = mapped[i];
     auto* owning_pool =
@@ -2102,12 +2101,13 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
       auto* parentGraph = firstNode->GetParentGraph();
       FreeNodeAllocations(memAllocNodes_, launch_stream);
       if (!AMD_DIRECT_DISPATCH) {
+        // ReleaseCachedMapping queues an async unmap on !AMD_DIRECT_DISPATCH; drain
+        // before creating new commands to prevent MemObjMap races.
         launch_stream->finish();
       }
-      // Reset only after finish() so any pending VirtualMemAllocNode::submit() callbacks
-      // from the previous launch have already called IncrementMemAllocNodeCount().
-      // With AMD_DIRECT_DISPATCH, submit() runs synchronously, so the count is already
-      // final before we reach this point.
+      // Reset only after finish(): on !AMD_DIRECT_DISPATCH, pending submit() callbacks
+      // may still be calling IncrementMemAllocNodeCount(); on AMD_DIRECT_DISPATCH,
+      // submit() is synchronous so the count is already final.
       parentGraph->memalloc_nodes_ = 0;
     }
   }
@@ -3963,15 +3963,13 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
       auto* parentGraph = firstNode->GetParentGraph();
       FreeNodeAllocations(memAllocNodes_, launch_stream);
       if (!AMD_DIRECT_DISPATCH) {
-        // FreeNodeAllocations queues a memory unmap command that for !AMD_DIRECT_DISPATCH
-        // runs asynchronously. Make sure that it is complete before creating new commands
-        // to prevent races to the MemObjMap.
+        // ReleaseCachedMapping queues an async unmap on !AMD_DIRECT_DISPATCH; drain
+        // before creating new commands to prevent MemObjMap races.
         launch_stream->finish();
       }
-      // Reset only after finish() so any pending VirtualMemAllocNode::submit() callbacks
-      // from the previous launch have already called IncrementMemAllocNodeCount().
-      // With AMD_DIRECT_DISPATCH, submit() runs synchronously, so the count is already
-      // final before we reach this point.
+      // Reset only after finish(): on !AMD_DIRECT_DISPATCH, pending submit() callbacks
+      // may still be calling IncrementMemAllocNodeCount(); on AMD_DIRECT_DISPATCH,
+      // submit() is synchronous so the count is already final.
       parentGraph->memalloc_nodes_ = 0;
     }
   }
