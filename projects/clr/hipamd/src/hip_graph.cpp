@@ -1559,11 +1559,8 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
     amd::ScopedLock lock(g_captureStreamsLock);
     g_captureStreams.erase(std::find(g_captureStreams.begin(), g_captureStreams.end(), s));
   }
-  {
-    amd::ScopedLock lock(g_streamSetLock);
-    g_allCapturingStreams.erase(
-        std::find(g_allCapturingStreams.begin(), g_allCapturingStreams.end(), s));
-  }
+  // The stream stays in g_allCapturingStreams until EndCapture, so the teardown of a capture
+  // graph that contains this one keeps treating this graph as in use while it is ended here.
   // If capture was invalidated, due to a violation of the rules of stream capture
   if (s->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
     // Reset capture state to None so the stream is usable after a failed capture. An
@@ -1616,9 +1613,9 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
   }
 
   // end capture on all streams/events part of graph capture, which yields the graph the caller
-  // now owns
+  // now owns. A capture invalidated while it was being ended yields no graph.
   *pGraph = s->EndCapture();
-  return hipSuccess;
+  return (*pGraph != nullptr) ? hipSuccess : hipErrorStreamCaptureInvalidated;
 }
 
 hipError_t hipStreamEndCapture(hipStream_t stream, hipGraph_t* pGraph) {
