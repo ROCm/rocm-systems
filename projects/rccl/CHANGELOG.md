@@ -5,6 +5,7 @@ Full documentation for RCCL is available at [https://rccl.readthedocs.io](https:
 ## RCCL 2.32.3 for ROCm 10.3.0 (Unreleased)
 
 ### Added
+* Experimental armed puts on the GIN Anvil SDMA backend, gfx1250 only (`nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h`): `ncclGinAnvilArmedChannelCreate` gives a channel to a same-host peer, a device thread posts puts on it ahead of time with `rcclGinArmedPost` and sends each with one store (`rcclGinArmedSend`). `RCCL_GIN_ARMED_MAX_QUEUES` (default `8`) caps channels per GPU.
 * Documentation for the unified cost model (`docs/how-to/rccl-cost-model.rst`), covering the candidate ID space, the `NCCL_DEBUG_SUBSYS=TUNING` log records, which selections it drives today, and the tuner plugin boundary.
 * gfx1250 DDA fabric (VMM) `ncclAlltoAll` push kernels, selected by `RCCL_DDA_A2A_PUSH` (default `1`; `0` restores the previous pull kernel): each rank writes its chunks straight into its peers' DDA scratch buffers and syncs all ranks before finishing, so a following LL or LL128 collective cannot reuse the scratch early. `RCCL_DDA_A2A_TDM` (default `1`) moves the data through the tensor data mover; `0`, like in-place calls, uses vector loads and stores. The gfx1250 SPX and DPX tables enable the AlltoAll VMM tier up to 256 MiB, above each table's LL128 ceiling.
 * `RCCL_P2P_CE_CHANNELS_PER_PEER` (default `16`): caps gfx1250 Copy Engine P2P channels per peer to avoid per-channel VMM resource exhaustion. The channels share one non-blocking stream per proxy thread to avoid SDMA completion stalls.

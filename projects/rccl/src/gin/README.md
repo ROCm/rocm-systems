@@ -52,6 +52,7 @@ enable GIN plugins.
 | `RCCL_GIN_TYPE_LIST` | (unset) | RCCL-only. Comma-separated backend types that may be active together, e.g. `6,7` (GDA and SDMA) or `6,2` (GDA and IB proxy). Ignored when `NCCL_GIN_TYPE` is set. See [Mixing backends](#mixing-backends). |
 | `NCCL_GIN_ANVIL_SDMA_THRESHOLD` | `128` | Minimum message size (bytes) to use SDMA; smaller messages fall back to the IB proxy |
 | `NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL` | `0` | Enable fused signal mode for SDMA (experimental) |
+| `RCCL_GIN_ARMED_MAX_QUEUES` | `8` | Most armed channels (see [Armed puts](#armed-puts-experimental-gfx1250)) per GPU. Each takes an SDMA queue of its own, and a gfx1250 GPU time-slices all its SDMA queues once it has more than about 12 |
 | `NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES` | `4194304` | Once ranks share SDMA queues (more peers than engines, e.g. 4P16G), split SDMA puts of at least this many bytes across the shared queues; `0` disables. Fused-signal puts stay on one queue: like every put over 128 MiB, they are still cut into segments, posted in order on that queue |
 | `NCCL_GIN_ANVIL_SDMA_CONN_CHECK` | `1` | Validate LSA signal connectivity on first bind (LSA team only; skipped under `NCCL_GIN_CONNECTION_RAIL`); set exactly `0` to bypass |
 | `RCCL_GIN_ALLREDUCE_FORCE_ENABLE` | `0` | GIN AllReduce is used only for messages >= 256 MiB by default on gfx950 (smaller sizes use DDA). Set to `1` to also use GIN AllReduce for smaller messages (LSA one-shot / LSA two-shot). |
@@ -121,6 +122,22 @@ platform supports.
 Entries must be backend types `2` through `7`; any other entry is dropped with a
 warning, and a list that leaves no backend registered also logs a warning. An
 empty `NCCL_GIN_TYPE` counts as unset, so it does not override the list.
+
+### Armed puts (experimental, gfx1250)
+
+With the Anvil SDMA backend on gfx1250, a put can be posted ahead of time and
+sent later with a single store, which takes building and submitting the SDMA
+packet off the latency path (`nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h`):
+
+- Host: `ncclGinAnvilArmedChannelCreate(comm, peer, depth, &ch)` makes a channel
+  to a peer on the same host: an SDMA queue of its own and a trigger word in host
+  memory. `ncclGinAnvilArmedChannelDestroy` releases and drains it.
+- Device: `rcclGinArmedPost(gin, ch, dstWin, dstOff, srcWin, srcOff, bytes,
+  ncclGin_SignalInc{sig})` posts a put (same window arguments as `gin.put`);
+  `rcclGinArmedSend(ch)` sends the next posted put; `rcclGinArmedDone(ch, seq)`
+  reports local completion. The receiver uses `gin.waitSignal` as usual.
+- Puts are sent in the order they were posted, and their source, destination
+  and size are fixed when posted. Other GPUs refuse channel creation.
 
 ### Platform requirements
 
