@@ -51,7 +51,7 @@ setup(std::uint32_t sample_freq_hz, sink_fn sink, on_resume_fn on_resume)
         threads::get_thread_registry().subscribe(*instance);
     }
     instance->start();
-    LOG_INFO("{}: sampling wall time (signal trigger) at {} Hz", k_cpu_snap_display_name,
+    LOG_INFO("{}: sampling wall time (signal trigger) at {} Hz", k_display_name,
              sample_freq_hz);
 }
 
@@ -98,11 +98,11 @@ stop()
     } catch(const std::runtime_error& e)
     {
         LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
-                  k_cpu_snap_display_name, e.what());
+                  k_display_name, e.what());
     } catch(const std::bad_alloc& e)
     {
         LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
-                  k_cpu_snap_display_name, e.what());
+                  k_display_name, e.what());
     }
 }
 
@@ -119,8 +119,8 @@ post_process()
     auto const summary = fmt::format(
         "{}: {} samples on {} threads; {} lost to a full signal ring, "
         "{} internal errors, {} failed attaches",
-        k_cpu_snap_display_name, instance->total_samples(), instance->attached_threads(),
-        lost, instance->streaming_internal_errors(), instance->failed_attaches());
+        k_display_name, instance->total_samples(), instance->attached_threads(), lost,
+        instance->streaming_internal_errors(), instance->failed_attaches());
     // This line is the only report of lost samples.
     if(lost > 0)
     {
@@ -139,15 +139,15 @@ post_process()
         LOG_INFO(
             "{}: {} raw snapshots for post-processing: {} full, {} delta, {} repeat; "
             "{} bytes, {:.1f} per snapshot",
-            k_cpu_snap_display_name, snapshots, stats.full_snapshots,
-            stats.delta_snapshots, stats.repeat_snapshots, stats.snapshot_bytes,
+            k_display_name, snapshots, stats.full_snapshots, stats.delta_snapshots,
+            stats.repeat_snapshots, stats.snapshot_bytes,
             static_cast<double>(stats.snapshot_bytes) / static_cast<double>(snapshots));
     }
 
     if(instance->worker_failed())
     {
         LOG_WARNING("{}: the sampler's worker thread failed; later samples are missing",
-                    k_cpu_snap_display_name);
+                    k_display_name);
     }
 }
 

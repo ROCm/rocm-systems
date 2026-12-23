@@ -153,7 +153,7 @@ public:
     void handle(const backtrace_region_sample&) override {}
     void handle(const parsed_counter_sample&) override {}
     void handle(const gap_marker&) override {}
-    void handle(const cpu_snap_sample&) override {}
+    void handle(const callstack_chunk&) override {}
 
 private:
     void handle_page_migrate(const kfd_sample& sample);

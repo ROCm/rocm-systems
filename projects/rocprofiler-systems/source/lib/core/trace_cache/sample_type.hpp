@@ -31,7 +31,7 @@ enum class type_identifier_t : std::uint32_t
     kfd_sample              = 0x000B,
     counter_sample          = 0x000E,
     gap_marker              = 0x000F,
-    cpu_snap_sample         = 0x0010,
+    callstack_chunk         = 0x0010,
     fragmented_space        = 0xFFFF
 };
 
@@ -459,15 +459,15 @@ struct kfd_sample
     }
 };
 
-/// One chunk of cpu-snap's encoded call-stack stream, stored unchanged. A process's
+/// One chunk of the call-stack sampler's encoded stream, stored unchanged. A process's
 /// chunks decode only in store order from the first one: the stream is stateful.
-struct cpu_snap_sample
+struct callstack_chunk
 {
     static constexpr type_identifier_t type_identifier =
-        type_identifier_t::cpu_snap_sample;
+        type_identifier_t::callstack_chunk;
 
-    cpu_snap_sample() = default;
-    explicit cpu_snap_sample(std::vector<std::uint8_t> bytes_in)
+    callstack_chunk() = default;
+    explicit callstack_chunk(std::vector<std::uint8_t> bytes_in)
     : bytes(std::move(bytes_in))
     {}
 

@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "core/trace_cache/cpu_snap_decoder.hpp"
+#include "core/trace_cache/callstack_decoder.hpp"
 
 #include <gtest/gtest.h>
 

@@ -40,28 +40,28 @@ slice_start(std::span<const std::uint64_t> resumes, std::uint64_t previous_ns,
 }
 
 /**
- * @brief Module prefixes whose frames every processor's cpu_snap_decoder leaves out.
+ * @brief Module prefixes whose frames every processor's callstack_decoder leaves out.
  *
  * Empty when ROCPROFSYS_SAMPLING_KEEP_INTERNAL is ON, otherwise rocprof-sys's own
  * libraries. All outputs use this list, so they show the same call stacks.
  */
 [[nodiscard]] std::vector<std::string>
-get_cpu_snap_skipped_module_prefixes();
+get_callstack_skipped_module_prefixes();
 
 /**
- * @brief Turns one process's cpu-snap chunks into backtrace_region_sample records.
+ * @brief Turns one process's call-stack chunks into backtrace_region_sample records.
  *
  * Feed the chunks of a single process in store order, starting with the first one.
  * The chunks hold raw snapshots; each is unwound here (dwarf_unwinder). Every sample
  * becomes one slice per frame, outermost frame first, from slice_start() to this sample;
  * a pause stays empty; a thread's first sample draws no slice; it only marks where the
- * thread's first slice starts. Frames are named by cpu-snap's symbolizer (in-process,
- * libdwfl), resolved against the modules loaded when the sample was taken; an address it
- * cannot name keeps "0x<address>". The call_stack JSON carries name, pc and binary path,
- * as the old sampler writes it. Frames whose module file name starts with one of the
- * given prefixes are left out; the frames around them stay.
+ * thread's first slice starts. Frames are named by the call-stack sampler's symbolizer
+ * (in-process, libdwfl), resolved against the modules loaded when the sample was taken;
+ * an address it cannot name keeps "0x<address>". The call_stack JSON carries name, pc and
+ * binary path, as the old sampler writes it. Frames whose module file name starts with
+ * one of the given prefixes are left out; the frames around them stay.
  */
-class cpu_snap_decoder
+class callstack_decoder
 {
 public:
     /// Receives each slice. The sample's string views are valid only during the call.
@@ -74,20 +74,20 @@ public:
      * @param sampling_resumes        Timestamps of sampling resumed in this process,
      *                                in accending order.
      */
-    cpu_snap_decoder(on_slice_fn                on_slice,
-                     std::vector<std::string>   skipped_module_prefixes,
-                     std::vector<std::uint64_t> sampling_resumes);
-    ~cpu_snap_decoder();
+    callstack_decoder(on_slice_fn                on_slice,
+                      std::vector<std::string>   skipped_module_prefixes,
+                      std::vector<std::uint64_t> sampling_resumes);
+    ~callstack_decoder();
 
-    cpu_snap_decoder(const cpu_snap_decoder&)            = delete;
-    cpu_snap_decoder& operator=(const cpu_snap_decoder&) = delete;
-    cpu_snap_decoder(cpu_snap_decoder&&)                 = delete;
-    cpu_snap_decoder& operator=(cpu_snap_decoder&&)      = delete;
+    callstack_decoder(const callstack_decoder&)            = delete;
+    callstack_decoder& operator=(const callstack_decoder&) = delete;
+    callstack_decoder(callstack_decoder&&)                 = delete;
+    callstack_decoder& operator=(callstack_decoder&&)      = delete;
 
     /// Decodes @p chunk and emits the slices it completes.
     /// @throws std::runtime_error if the chunk is malformed (see
     /// services::callstack::reader).
-    void feed(const cpu_snap_sample& chunk);
+    void feed(const callstack_chunk& chunk);
 
 private:
     struct impl;

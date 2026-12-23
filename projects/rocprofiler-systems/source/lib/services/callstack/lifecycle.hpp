@@ -7,10 +7,10 @@
 
 #include <cstdint>
 
-/// Call-stack sampling with cpu-snap (ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER). The
-/// process has one sampler. It samples wall time with the signal trigger: per-thread
-/// POSIX timers and a real-time signal. Its encoded stream goes to the sink of setup()
-/// and is unwound in post-processing.
+/// Call-stack sampling (ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER). The process has
+/// one sampler. It samples wall time with the signal trigger: per-thread POSIX timers and
+/// a real-time signal. Its encoded stream goes to the sink of setup() and is unwound in
+/// post-processing.
 namespace rocprofsys::services::callstack
 {
 /// Told the time of a resume, in clocks::timeline nanoseconds.
@@ -25,8 +25,8 @@ using on_resume_fn = void (*)(std::uint64_t resume_ns);
  * @param sample_freq_hz Samples per second and thread.
  * @param sink Takes the encoded stream, see sink_fn.
  * @param on_resume Called by resume() when the sampler was paused.
- * @throws std::runtime_error When cpu-snap cannot sample, e.g. the application already
- *         handles cpu-snap's real-time signal (a std::system_error for a failed system
+ * @throws std::runtime_error When the sampler cannot sample, e.g. the application
+ *         already handles its real-time signal (a std::system_error for a failed system
  *         call).
  * @throws std::invalid_argument When sample_freq_hz is 0.
  */

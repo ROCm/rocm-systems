@@ -142,16 +142,16 @@ get_control_session()
     return s_instance;
 }
 
-// cpu-snap's sink, called on the sampler's worker thread and in its stop(). What it
-// throws ends this process's stream: the worker logs it and stops draining, and the
-// sampler's stop() passes it on to services::callstack::stop().
+// The call-stack sampler's sink, called on the sampler's worker thread and in its stop().
+// What it throws ends this process's stream: the worker logs it and stops draining, and
+// the sampler's stop() passes it on to services::callstack::stop().
 void
-store_chunk(std::span<const std::byte> chunk)
+store_callstack_chunk(std::span<const std::byte> chunk)
 {
     auto bytes = std::vector<std::uint8_t>(chunk.size());
     std::memcpy(bytes.data(), chunk.data(), chunk.size());
     trace_cache::get_buffer_storage().store(
-        trace_cache::cpu_snap_sample{ std::move(bytes) });
+        trace_cache::callstack_chunk{ std::move(bytes) });
 }
 
 void
@@ -848,15 +848,16 @@ rocprofsys_init_tooling_hidden(void)
             trace_cache::get_buffer_storage().start(getpid());
         }
 
-        auto const use_cpu_snap = get_use_cpu_snap_sampling();
-        // After storage starts (cpu-snap stores its stream there) and before the
-        // sampling window registers, so that the window's initial pause reaches it.
-        if(use_cpu_snap)
+        auto const use_callstack_sampling = get_use_callstack_sampling();
+        // After storage starts (the call-stack sampler stores its stream there) and
+        // before the sampling window registers, so that the window's initial pause
+        // reaches it.
+        if(use_callstack_sampling)
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
             services::callstack::setup(
                 static_cast<std::uint32_t>(std::lround(config::get_sampling_freq())),
-                &store_chunk, &record_sampling_resume);
+                &store_callstack_chunk, &record_sampling_resume);
         }
 
         rocprofiler_sdk::set_session(get_control_session());
@@ -868,7 +869,7 @@ rocprofsys_init_tooling_hidden(void)
             // clang-format off
             auto subscribers = std::to_array<control::subscriber>({
                 { .on_pause = &rocprofiler_sdk::pause, .on_resume = &rocprofiler_sdk::resume, .name = "rocm", .scopes = { control::scope::global } },
-                { .on_pause = use_cpu_snap ? &services::callstack::pause : &sampling::pause, .on_resume = use_cpu_snap ? &services::callstack::resume : &sampling::resume, .name = "sampling",
+                { .on_pause = use_callstack_sampling ? &services::callstack::pause : &sampling::pause, .on_resume = use_callstack_sampling ? &services::callstack::resume : &sampling::resume, .name = "sampling",
                   .scopes = { control::scope::global, control::scope::sampling } },
                 { .on_pause = &component::pause_mpip, .on_resume = &component::resume_mpip, .name = "mpi", .scopes = { control::scope::global } },
                 { .on_pause = &ucx_t::pause, .on_resume = &ucx_t::resume, .name = "ucx", .scopes = { control::scope::global } },
@@ -931,10 +932,11 @@ rocprofsys_init_tooling_hidden(void)
                 }
             }
 
-            // The timemory sampler delays each thread's timers itself; cpu-snap starts
-            // paused for the delay through this window.
-            const auto samp_delay = use_cpu_snap ? config::get_sampling_delay() : 0.0;
-            const auto samp_dur   = config::get_sampling_duration();
+            // The timemory sampler delays each thread's timers itself; the call-stack
+            // sampler starts paused for the delay through this window.
+            const auto samp_delay =
+                use_callstack_sampling ? config::get_sampling_delay() : 0.0;
+            const auto samp_dur = config::get_sampling_duration();
             if(samp_delay > 0.0 || samp_dur > 0.0)
             {
                 g_sampling_dur_window = make_time_window(
@@ -1202,8 +1204,9 @@ finalize_session(rocprofiler_sdk::client_registration registration)
     {
         state::process::set(state::process::Finalized);
 
-        // Join cpu-snap's worker and flush its last chunk before the cache shuts down.
-        if(get_use_cpu_snap_sampling())
+        // Join the call-stack sampler's worker and flush its last chunk before the cache
+        // shuts down.
+        if(get_use_callstack_sampling())
         {
             services::callstack::stop();
         }
@@ -1233,7 +1236,7 @@ finalize_session(rocprofiler_sdk::client_registration registration)
 
     sampling::block_samples();
 
-    if(get_use_cpu_snap_sampling())
+    if(get_use_callstack_sampling())
     {
         services::callstack::stop();
     }
@@ -1483,7 +1486,7 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         sampling::post_process();
     }
 
-    if(get_use_cpu_snap_sampling())
+    if(get_use_callstack_sampling())
     {
         services::callstack::post_process();
     }

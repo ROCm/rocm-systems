@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "core/trace_cache/cpu_snap_decoder.hpp"
+#include "core/trace_cache/callstack_decoder.hpp"
 #include "common/path.hpp"
 #include "core/config.hpp"
 #include "core/trace_cache/sample_type.hpp"
@@ -54,7 +54,7 @@ struct frame_strings
 }  // namespace
 
 std::vector<std::string>
-get_cpu_snap_skipped_module_prefixes()
+get_callstack_skipped_module_prefixes()
 {
     if(config::get_sampling_keep_internal())
     {
@@ -63,7 +63,7 @@ get_cpu_snap_skipped_module_prefixes()
     return { std::string{ k_rocprof_sys_library_prefix } };
 }
 
-struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
+struct callstack_decoder::impl : services::callstack::record_handler_interface
 {
     impl(on_slice_fn on_slice_in, std::vector<std::string> skipped_module_prefixes_in,
          std::vector<std::uint64_t> sampling_resumes_in)
@@ -188,17 +188,17 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     std::unordered_map<std::uint32_t, std::uint64_t> previous_timestamp;
 };
 
-cpu_snap_decoder::cpu_snap_decoder(on_slice_fn                on_slice,
-                                   std::vector<std::string>   skipped_module_prefixes,
-                                   std::vector<std::uint64_t> sampling_resumes)
+callstack_decoder::callstack_decoder(on_slice_fn                on_slice,
+                                     std::vector<std::string>   skipped_module_prefixes,
+                                     std::vector<std::uint64_t> sampling_resumes)
 : m_impl{ std::make_unique<impl>(std::move(on_slice), std::move(skipped_module_prefixes),
                                  std::move(sampling_resumes)) }
 {}
 
-cpu_snap_decoder::~cpu_snap_decoder() = default;
+callstack_decoder::~callstack_decoder() = default;
 
 void
-cpu_snap_decoder::feed(const cpu_snap_sample& chunk)
+callstack_decoder::feed(const callstack_chunk& chunk)
 {
     m_impl->reader.feed(std::as_bytes(std::span{ chunk.bytes }), *m_impl);
 }

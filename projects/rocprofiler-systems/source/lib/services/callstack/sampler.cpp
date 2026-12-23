@@ -327,8 +327,8 @@ sampler::attach_thread(const thread_request& request)
         else
         {
             // Thread was shorter than the worker's wake-up
-            LOG_DEBUG("{}: thread {} ended before its timer was armed",
-                      k_cpu_snap_display_name, tid);
+            LOG_DEBUG("{}: thread {} ended before its timer was armed", k_display_name,
+                      tid);
         }
     } catch(const std::runtime_error& e)
     {
@@ -347,7 +347,7 @@ sampler::on_attach_failure(pid_t tid, const std::exception& error)
     {
         LOG_WARNING("{}: thread {} is not sampled: {}; the run summary counts later "
                     "failures",
-                    k_cpu_snap_display_name, tid, error.what());
+                    k_display_name, tid, error.what());
     }
 }
 
@@ -356,8 +356,8 @@ sampler::worker_loop() noexcept
 {
     const auto on_exception = [this](const std::exception& error) noexcept {
         m_worker_failed.store(true, std::memory_order_release);
-        LOG_ERROR("{}: worker thread terminated by an exception: {}",
-                  k_cpu_snap_display_name, error.what());
+        LOG_ERROR("{}: worker thread terminated by an exception: {}", k_display_name,
+                  error.what());
     };
     try
     {

@@ -666,7 +666,7 @@ configure_rocm_tracing_settings(const std::shared_ptr<settings>& _config)
     register_rocm_group_by_queue_setting(_config, rocm_domain_choices);
 }
 
-// Settings read only by the timemory sampler; the cpu-snap engine ignores them.
+// Settings read only by the timemory sampler; the call-stack sampler ignores them.
 constexpr auto k_timemory_only_sampling_settings = std::to_array<std::string_view>({
     env_vars::SAMPLING_TIDS,
     env_vars::SAMPLING_CPUTIME_FREQ,
@@ -695,7 +695,7 @@ get_setting_flag(const char* name)
 }
 
 void
-validate_cpu_snap_sampling_settings()
+validate_callstack_sampling_settings()
 {
     if(!get_setting_flag(env_vars::USE_SAMPLING) ||
        !get_setting_flag(env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER))
@@ -703,8 +703,8 @@ validate_cpu_snap_sampling_settings()
         return;
     }
 
-    // cpu-snap runs only its signal trigger here (no perf_event_open), and that trigger
-    // does not expose CPU-time sampling yet.
+    // The call-stack sampler's per-thread timers measure wall time: it has no CPU-time
+    // sampling yet.
     if(get_setting_flag(env_vars::SAMPLING_CPUTIME))
     {
         throw std::runtime_error(fmt::format(
@@ -1906,7 +1906,7 @@ configure_settings(bool _init)
     configure_mode_settings(_config);
     configure_signal_handler(_config);
     configure_disabled_settings(_config);
-    validate_cpu_snap_sampling_settings();
+    validate_callstack_sampling_settings();
 
     LOG_DEBUG("Configuration complete");
 
@@ -2182,7 +2182,7 @@ get_sampling_signals(std::int64_t)
         _v.emplace(get_sampling_cputime_signal());
         _v.emplace(get_sampling_realtime_signal());
     }
-    else if(!get_use_cpu_snap_sampling())
+    else if(!get_use_callstack_sampling())
     {
         if(get_use_sampling() && !get_use_sampling_cputime() &&
            !get_use_sampling_realtime() && !get_use_sampling_overflow())
@@ -2813,7 +2813,7 @@ get_use_timemory_sampling()
 }
 
 bool
-get_use_cpu_snap_sampling()
+get_use_callstack_sampling()
 {
     return get_use_sampling() &&
            get_setting_flag(env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER);

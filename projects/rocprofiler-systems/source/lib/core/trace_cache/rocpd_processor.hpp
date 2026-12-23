@@ -11,9 +11,9 @@
 #include "core/demangler.hpp"
 #include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
+#include "core/trace_cache/callstack_decoder.hpp"
 #include "core/trace_cache/counter_records.hpp"
 #include "core/trace_cache/counter_schema_table.hpp"
-#include "core/trace_cache/cpu_snap_decoder.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/rocpd_helpers.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
@@ -84,13 +84,13 @@ public:
      * @param agent_mngr     Agents the cached samples refer to.
      * @param output         Database file the writer flushes to.
      * @param writer         Writer bound to @p output.path; must not be null.
-     * @param cpu_snap_skipped_module_prefixes Passed to the cpu-snap decoder.
+     * @param callstack_skipped_module_prefixes Passed to the call-stack decoder.
      * @throws std::invalid_argument if @p writer is null.
      */
     rocpd_processor_t(std::shared_ptr<metadata_registry> metadata,
                       std::shared_ptr<agent_manager> agent_mngr, rocpd_output output,
                       std::unique_ptr<writer_t> writer,
-                      std::vector<std::string>  cpu_snap_skipped_module_prefixes);
+                      std::vector<std::string>  callstack_skipped_module_prefixes);
 
     void prepare_for_processing() override;
     void finalize_processing() override;
@@ -106,7 +106,7 @@ public:
     void handle(const kfd_sample& sample) override;
     void handle(const parsed_counter_sample& sample) override;
     void handle(const gap_marker& gap) override;
-    void handle(const cpu_snap_sample& sample) override;
+    void handle(const callstack_chunk& sample) override;
 
 private:
     /** One rocpd counter of a schema column, resolved once before processing. The views
@@ -154,7 +154,7 @@ private:
     // Writes one slice of the experimental call-stack sampler on its thread's track. A
     // slice of a thread missing from the metadata is dropped and counted: profiler-hub
     // throws for an unregistered thread, which would lose the whole process file.
-    void handle_cpu_snap_slice(const backtrace_region_sample& slice);
+    void handle_callstack_slice(const backtrace_region_sample& slice);
 
     std::shared_ptr<metadata_registry> m_metadata;
     std::shared_ptr<agent_manager>     m_agent_manager;
@@ -163,12 +163,12 @@ private:
     counter_schema_table<counter_slot> m_counters;
 
     // Declared after m_metadata, which its constructor reads.
-    cpu_snap_decoder m_cpu_snap_decoder;
-    // Threads registered from the metadata, by tid; true once the thread's cpu-snap
-    // track is registered too.
-    std::unordered_map<std::uint64_t, bool> m_cpu_snap_track_registered;
-    std::unordered_set<std::uint64_t>       m_cpu_snap_dropped_threads_tids;
-    std::size_t                             m_cpu_snap_dropped_slices_count = 0;
+    callstack_decoder m_callstack_decoder;
+    // Threads registered from the metadata, by tid; true once the thread's
+    // call-stack track is registered too.
+    std::unordered_map<std::uint64_t, bool> m_callstack_track_registered;
+    std::unordered_set<std::uint64_t>       m_callstack_dropped_threads_tids;
+    std::size_t                             m_callstack_dropped_slices_count = 0;
 };
 
 namespace rocpd_detail
@@ -504,20 +504,20 @@ rocpd_processor_t<Policy>::handle(const backtrace_region_sample& bts)
 
 template <typename Policy>
 void
-rocpd_processor_t<Policy>::handle(const cpu_snap_sample& sample)
+rocpd_processor_t<Policy>::handle(const callstack_chunk& sample)
 {
-    m_cpu_snap_decoder.feed(sample);
+    m_callstack_decoder.feed(sample);
 }
 
 template <typename Policy>
 void
-rocpd_processor_t<Policy>::handle_cpu_snap_slice(const backtrace_region_sample& slice)
+rocpd_processor_t<Policy>::handle_callstack_slice(const backtrace_region_sample& slice)
 {
-    auto const known_thread = m_cpu_snap_track_registered.find(slice.thread_id);
-    if(known_thread == m_cpu_snap_track_registered.end())
+    auto const known_thread = m_callstack_track_registered.find(slice.thread_id);
+    if(known_thread == m_callstack_track_registered.end())
     {
-        ++m_cpu_snap_dropped_slices_count;
-        m_cpu_snap_dropped_threads_tids.insert(slice.thread_id);
+        ++m_callstack_dropped_slices_count;
+        m_callstack_dropped_threads_tids.insert(slice.thread_id);
         return;
     }
 
@@ -748,15 +748,15 @@ rocpd_processor_t<Policy>::rocpd_processor_t(
     std::shared_ptr<metadata_registry> metadata,
     std::shared_ptr<agent_manager> agent_mngr, rocpd_output output,
     std::unique_ptr<writer_t> writer,
-    std::vector<std::string>  cpu_snap_skipped_module_prefixes)
+    std::vector<std::string>  callstack_skipped_module_prefixes)
 : sample_processor_interface()
 , m_metadata(std::move(metadata))
 , m_agent_manager(std::move(agent_mngr))
 , m_writer(std::move(writer))
 , m_output(std::move(output))
-, m_cpu_snap_decoder(
-      [this](const backtrace_region_sample& slice) { handle_cpu_snap_slice(slice); },
-      std::move(cpu_snap_skipped_module_prefixes), m_metadata->get_sampling_resumes())
+, m_callstack_decoder(
+      [this](const backtrace_region_sample& slice) { handle_callstack_slice(slice); },
+      std::move(callstack_skipped_module_prefixes), m_metadata->get_sampling_resumes())
 {
     if(!m_writer)
     {
@@ -782,12 +782,11 @@ rocpd_processor_t<Policy>::finalize_processing()
     m_writer->flush_in_memory_data_to_disk();
     output::registry::instance().register_file(m_output.path, m_output.pid);
 
-    if(m_cpu_snap_dropped_slices_count > 0)
+    if(m_callstack_dropped_slices_count > 0)
     {
         LOG_WARNING("{}: {} slice(s) of {} unregistered thread(s) left out of {}",
-                    services::callstack::k_cpu_snap_display_name,
-                    m_cpu_snap_dropped_slices_count,
-                    m_cpu_snap_dropped_threads_tids.size(), m_output.path);
+                    services::callstack::k_display_name, m_callstack_dropped_slices_count,
+                    m_callstack_dropped_threads_tids.size(), m_output.path);
     }
 
     LOG_INFO("Rocpd processor finalized successfully");
@@ -918,7 +917,7 @@ rocpd_processor_t<Policy>::register_threads(size_t               node_id,
         thread_info.node_id           = node_id;
         thread_info.process_id        = process_info.pid;
         m_writer->register_thread_info(thread_info);
-        m_cpu_snap_track_registered.emplace(t_info.thread_id, false);
+        m_callstack_track_registered.emplace(t_info.thread_id, false);
     }
 }
 

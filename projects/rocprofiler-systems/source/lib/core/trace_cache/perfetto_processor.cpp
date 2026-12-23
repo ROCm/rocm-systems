@@ -431,16 +431,16 @@ emit_grouped_event(bool group_by_queue, QueueCategory queue_cat,
 perfetto_processor_t::perfetto_processor_t(
     const std::shared_ptr<metadata_registry>& metadata,
     const std::shared_ptr<agent_manager>& agent_mngr, pid_t pid,
-    std::vector<std::string> cpu_snap_skipped_module_prefixes)
+    std::vector<std::string> callstack_skipped_module_prefixes)
 : sample_processor_interface()
 , m_metadata(*metadata)
 , m_process_id(pid)
 , m_agent_manager(*agent_mngr)
 , m_use_annotations(config::get_perfetto_annotations())
 , m_default_group_by_queue(config::get_group_by_queue())
-, m_cpu_snap_decoder([this](const backtrace_region_sample& sample) { handle(sample); },
-                     std::move(cpu_snap_skipped_module_prefixes),
-                     m_metadata.get_sampling_resumes())
+, m_callstack_decoder([this](const backtrace_region_sample& sample) { handle(sample); },
+                      std::move(callstack_skipped_module_prefixes),
+                      m_metadata.get_sampling_resumes())
 {
     for(const auto& agent_ptr : m_agent_manager.get_agents())
     {
@@ -989,9 +989,9 @@ perfetto_processor_t::handle([[maybe_unused]] const backtrace_region_sample& _bt
 }
 
 void
-perfetto_processor_t::handle(const cpu_snap_sample& sample)
+perfetto_processor_t::handle(const callstack_chunk& sample)
 {
-    m_cpu_snap_decoder.feed(sample);
+    m_callstack_decoder.feed(sample);
 }
 
 void
