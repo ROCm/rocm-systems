@@ -76,6 +76,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   function scopes leave no code eligible for experiments (for example `-m func -S <file>`
   where the file only defines `main`). The run now stops before the application starts,
   with an error that names the scopes.
+- Fixed a negative `ROCPROFSYS_TRACE_DELAY`, `ROCPROFSYS_TRACE_DURATION` or
+  `ROCPROFSYS_SAMPLING_DELAY` aborting the profiled application with `SIGABRT`.
+  `rocprof-sys-run` and `rocprof-sys-sample` now print an `Invalid value` error and exit
+  with code 1 before the application starts.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 
