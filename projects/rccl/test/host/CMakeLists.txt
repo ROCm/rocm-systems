@@ -524,7 +524,7 @@ function(rccl_add_micro_binary _name)
       set(HOST_TEST_BINARIES "${HOST_TEST_BINARIES}" PARENT_SCOPE)
     endif()
     target_compile_options(${_name} PRIVATE
-      -Wno-unused-parameter -Wno-unused-variable -ffunction-sections)
+      -Wno-unused-parameter -Wno-unused-variable -ffunction-sections -fdata-sections)
     target_include_directories(${_name} PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR} ${RCCL_INCLUDE_DIRS} ${_ramb_EXTRA_INCLUDES})
     target_compile_definitions(${_name} PRIVATE
@@ -1622,7 +1622,7 @@ if(BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_host_all.yaml")
 else()
   list(APPEND HOST_TEST_BINARIES rccl-UnitTestsHostAll)
-  target_compile_options(rccl-UnitTestsHostAll PRIVATE -ffunction-sections)
+  target_compile_options(rccl-UnitTestsHostAll PRIVATE -ffunction-sections -fdata-sections)
   set(_front_door_link_opts -no-hip-rt -Wl,--gc-sections)
   if(_MICRO_LINK_NO_PIE)
     list(APPEND _front_door_link_opts -no-pie)

@@ -73,8 +73,13 @@ endfunction()
 
 # Apply the host-only compile/link flags shared by the in-build micro targets,
 # plus the optional AddressSanitizer wiring.
+#
+# --gc-sections drops the code a test does not reach, so that code's undefined
+# references need no fakes. That needs -fdata-sections too: UBSan's check records
+# live in .data, and in a shared .data section they would keep every transport
+# table, and all the functions it points to, alive.
 function(rccl_apply_host_only_flags _tgt)
-  set(_host_only_compile_options --offload-host-only -ffunction-sections)
+  set(_host_only_compile_options --offload-host-only -ffunction-sections -fdata-sections)
   set(_host_only_link_options -no-hip-rt -Wl,--gc-sections)
   if(ENABLE_CODE_COVERAGE)
     list(APPEND _host_only_compile_options -fprofile-instr-generate -fcoverage-mapping)
