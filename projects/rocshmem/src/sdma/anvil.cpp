@@ -330,19 +330,18 @@ void SdmaQueue::dump(std::ofstream& logFile) {
     uint32_t opcode = *dwPtr & 0xFF;
     uint32_t subop  = (*dwPtr >> 8) & 0xFF;
     if (opcode == SDMA_OP_COPY) {
-      if (subop == SDMA_SUBOP_COPY_LINEAR_WAIT_SIGNAL_MI4 &&
-          sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) / sizeof(uint32_t) <= dw_enqueued - it) {
-        auto* ptr = reinterpret_cast<SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4*>(dwPtr);
-        logFile << "COPY_WAIT_SIGNAL_MI4 count=" << ptr->COPY_COUNT_UNION.copy_count
-                << " wait=" << ptr->HEADER_UNION.wait << " signal=" << ptr->HEADER_UNION.signal
+      // Header bits 30/31 are reserved (0) before OSS7, so a pre-OSS7 COPY_LINEAR decodes as
+      // wait=0, signal=0 here: the same 7 DW.
+      auto* hdr            = reinterpret_cast<SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4*>(dwPtr);
+      const size_t copy_dw = hdr->HEADER_UNION.wait ? 8 : 1;  // the wait block is 7 DW
+      const size_t dw      = copy_dw + 6 + (hdr->HEADER_UNION.signal ? 5 : 0);
+      if (subop == SDMA_SUBOP_COPY_LINEAR_WAIT_SIGNAL_MI4 && dw <= dw_enqueued - it) {
+        // Variable length: the copy block follows the header, or the wait block when present.
+        logFile << "COPY_WAIT_SIGNAL_MI4 count=" << (dwPtr[copy_dw] & 0x3FFFFFFF)
+                << " wait=" << hdr->HEADER_UNION.wait << " signal=" << hdr->HEADER_UNION.signal
                 << " src=0x" << std::hex
-                << ((uint64_t)ptr->SRC_ADDR_HI_UNION.src_addr_63_32 << 32 |
-                    ptr->SRC_ADDR_LO_UNION.src_addr_31_0)
-                << " dst=0x"
-                << ((uint64_t)ptr->DST_ADDR_HI_UNION.dst_addr_63_32 << 32 |
-                    ptr->DST_ADDR_LO_UNION.dst_addr_31_0)
-                << std::dec;
-        constexpr size_t dw = sizeof(SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4) / sizeof(uint32_t);
+                << ((uint64_t)dwPtr[copy_dw + 3] << 32 | dwPtr[copy_dw + 2]) << " dst=0x"
+                << ((uint64_t)dwPtr[copy_dw + 5] << 32 | dwPtr[copy_dw + 4]) << std::dec;
         it += dw;
         dwPtr += dw;
       } else {
