@@ -73,17 +73,28 @@ endif()
 # the code-coverage build, which has no MPI/rocSHMEM), skipping registration avoids
 # emitting an unlabeled disabled placeholder that would fail the test-label verification.
 if(TARGET rocshmem-demo)
+    # A PASS_REGULAR_EXPRESSION would ignore mpiexec's exit status: the preloaded launcher
+    # can print "Finalization complete" even if a rank timed out. Require each rank to
+    # exit successfully and produce a fresh, nonempty trace instead.
     rocprofiler_add_integration_execute_test(
         rocshmem-tracing
         COMMAND
-            ${MPIEXEC_EXECUTABLE} -np 2 bash -c
-            "ROCPROFILER_TOOL_OUTPUT_FILE='${CMAKE_CURRENT_BINARY_DIR}/rocshmem-tracing-test.rank-'\${OMPI_COMM_WORLD_RANK}.json exec timeout -k 5 30 '$<IF:$<TARGET_EXISTS:rocshmem-demo>,$<TARGET_FILE:rocshmem-demo>,rocshmem-demo>'"
+            ${MPIEXEC_EXECUTABLE} -np 2 bash -ec [=[
+                out="$1/rocshmem-tracing-test.rank-${OMPI_COMM_WORLD_RANK}.json"
+                rm -f "$out"
+                ROCPROFILER_TOOL_OUTPUT_FILE="$out" timeout -k 5 30 "$2"
+                if [[ ! -s "$out" ]]
+                then
+                    echo "Missing or empty rocSHMEM trace: $out" >&2
+                    exit 1
+                fi
+            ]=] rocshmem-tracing "${CMAKE_CURRENT_BINARY_DIR}"
+            $<TARGET_FILE:rocshmem-demo>
         DEPENDS rocshmem-demo
         TIMEOUT 45
         LABELS "integration-tests"
         ENVIRONMENT ${MPI_ENV_VARS}
         PRELOAD "${PRELOAD_ENV}"
-        PASS_REGULAR_EXPRESSION "Finalization complete"
         FIXTURES_SETUP rocshmem-tracing
         DISABLED "${IS_DISABLED}")
 
