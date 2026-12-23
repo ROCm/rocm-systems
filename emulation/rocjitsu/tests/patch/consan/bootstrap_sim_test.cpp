@@ -1189,8 +1189,9 @@ TEST_P(ConSanTargetSim, DualInstructionsPreserveAliasedAddressesAndEveryResultWo
           std::array<uint32_t, 4> words = {7u + wave, 0x89abcdefu,
                                            width == 8 ? 0x13579bdfu : 0x76543210u,
                                            width == 8 ? 0xfedcba98u : 0xa5a5a5a5u};
-          if (high && wave == 2)
+          if (high && wave == 2) {
             words.fill(0);
+          }
           expected.insert(expected.end(), words.begin(), words.end());
         }
         EXPECT_EQ(before.full_output, expected);
@@ -1202,10 +1203,11 @@ TEST_P(ConSanTargetSim, DualInstructionsPreserveAliasedAddressesAndEveryResultWo
           EXPECT_EQ(record.mask, high ? uint64_t{1} << (target.wave_size - 1) : 1u);
         }
         const uint32_t stride = static_cast<uint32_t>(report_row_bytes(2, false));
-        for (uint32_t wave = 0; wave < 3; ++wave)
+        for (uint32_t wave = 0; wave < 3; ++wave) {
           EXPECT_EQ(wire::read_u32(after.report,
                                    kReportHeaderBytes + wave * stride + wire::kRowFinalSequence),
                     high && wave == 2 ? 0u : 2u);
+        }
       }
     }
   }
@@ -1313,8 +1315,9 @@ public:
   bool requires_serial_hot_hooks() const override { return true; }
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
                                         amdgpu::Wavefront &wave) override {
-    if (instruction.mnemonic() == mnemonic_ && wave.exec())
+    if (instruction.mnemonic() == mnemonic_ && wave.exec()) {
       masks_.at(wave.wave_in_group()).push_back(wave.exec());
+    }
   }
 
 private:
@@ -1470,8 +1473,9 @@ TEST_P(ConSanGroupFlatSim, GroupFlatUsesTheOriginalPointerAndGuestBarrier) {
                                       "load-readread",      "store-overlap", "store-adjacent",
                                       "store-ordered",      "store-tail",    "load-helper",
                                       "load-helperordered", "store-helper",  "store-helperordered"};
-  if (std::string_view(target.target) == "gfx1250")
+  if (std::string_view(target.target) == "gfx1250") {
     forms.insert(forms.end(), {"load-scalar", "store-scalar", "load-backward", "store-backward"});
+  }
   for (const std::string_view form : forms) {
     const bool store = form.starts_with("store-");
     const std::string_view scenario = form.substr(form.find('-') + 1);
@@ -1740,8 +1744,9 @@ public:
   bool requires_serial_hot_hooks() const override { return true; }
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
                                         amdgpu::Wavefront &wave) override {
-    if (!wave.exec())
+    if (!wave.exec()) {
       return;
+    }
     switch (instruction.amdgpu_operation()) {
     case amdgpu::Operation::DS_STORE_B8:
     case amdgpu::Operation::DS_WRITE_B8:
@@ -1867,8 +1872,9 @@ TEST_P(ConSanTargetSim, B96PreservesThreeWordsAndRecordsThePreGuestAddressOnce) 
       EXPECT_EQ(before_counts[wave], (std::array<unsigned, 2>{count, count}));
       EXPECT_EQ(after_counts[wave], before_counts[wave]);
       std::array<uint32_t, 4> words{7 + wave, 0x89abcdefu, 0x13579bdfu, 0xa5a5a5a5u};
-      if (!count)
+      if (!count) {
         words.fill(0);
+      }
       expected.insert(expected.end(), words.begin(), words.end());
     }
     EXPECT_EQ(before.full_output, expected);
@@ -1929,13 +1935,15 @@ public:
   bool observes_memory_routing() const override { return true; }
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &inst,
                                         amdgpu::Wavefront &wave) override {
-    if (inst.mnemonic() == mnemonic_)
+    if (inst.mnemonic() == mnemonic_) {
       trace_.issued_exec.push_back(wave.exec());
+    }
   }
   void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
                                   const Instruction &, amdgpu::Wavefront &wave) override {
-    if (access.mnemonic != mnemonic_)
+    if (access.mnemonic != mnemonic_) {
       return;
+    }
     EXPECT_EQ(access.bytes_per_lane(), width_);
     EXPECT_EQ(wave.wave_in_group(), 0u);
     ASSERT_EQ(trace_.issued_exec.size(), 1u);
@@ -1943,8 +1951,9 @@ public:
     trace_.routed_masks.push_back(access.request_lane_mask);
     ASSERT_EQ(access.addresses.size(), access.wavefront_size);
     for (uint32_t lane = 0; lane < access.wavefront_size; ++lane) {
-      if ((access.request_lane_mask & (uint64_t{1} << lane)) == 0)
+      if ((access.request_lane_mask & (uint64_t{1} << lane)) == 0) {
         continue;
+      }
       const uint32_t offset = scenario_ == "overlap" || scenario_ == "adjacent" ? 32 * (lane % 4)
                               : scenario_ == "short" && lane >= 4               ? 0
                                                                                 : 16 * lane;
@@ -1971,8 +1980,9 @@ TEST_F(ConSanBootstrapSim, TransposeIssuesOnceAndRoutesPhysicalSourceLanes) {
                                          : "ds_load_tr" + std::to_string(bits) + "_" + payload;
       for (const std::string_view scenario :
            {"full", "partial", "empty", "overlap", "adjacent", "short"}) {
-        if (cdna4 && scenario == "short")
+        if (cdna4 && scenario == "short") {
           continue;
+        }
         SCOPED_TRACE(target.target);
         SCOPED_TRACE(mnemonic);
         SCOPED_TRACE(scenario);
@@ -1999,21 +2009,24 @@ TEST_F(ConSanBootstrapSim, TransposeIssuesOnceAndRoutesPhysicalSourceLanes) {
           }
         }
         expect_guest_state(before, after);
-        if (cdna4 && scenario == "partial")
+        if (cdna4 && scenario == "partial") {
           continue; // ISA result is undefined; replay checks the diagnostic.
+        }
         ASSERT_EQ(after.full_output.size(), 4 * threads);
         for (uint32_t thread = 0; thread < threads; ++thread) {
           const auto expected =
               test::transpose_output(thread % target.wave_size, bits, cdna4, scenario);
-          for (uint32_t word = 0; word < 4; ++word)
+          for (uint32_t word = 0; word < 4; ++word) {
             EXPECT_EQ(after.full_output[4 * thread + word], expected[word])
                 << thread << " word " << word;
+          }
         }
         if (scenario == "short") {
           for (uint32_t lane = threads; lane < target.wave_size; ++lane) {
             const auto expected = test::transpose_output(lane, bits, cdna4, scenario);
-            for (uint32_t word = 0; word < width / 4; ++word)
+            for (uint32_t word = 0; word < width / 4; ++word) {
               EXPECT_EQ(after.waves[0].vgpr(8 + word, lane), expected[word]) << lane;
+            }
           }
         }
       }
@@ -2029,8 +2042,9 @@ public:
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
                                         amdgpu::Wavefront &wave) override {
     const std::string_view name = instruction.mnemonic();
-    if (wave.exec() && name.starts_with("ds_") && name.find("_d16") != std::string_view::npos)
+    if (wave.exec() && name.starts_with("ds_") && name.find("_d16") != std::string_view::npos) {
       instructions_.at(wave.wave_in_group()).emplace_back(name);
+    }
   }
 
 private:
@@ -2070,12 +2084,14 @@ TEST_P(ConSanTargetSim, D16AccessesSelectSubwordsAndExecuteEachGuestFormOnce) {
     ASSERT_EQ(after.full_output.size(), 4 * waves);
     for (uint32_t wave = 0; wave < waves; ++wave) {
       const bool empty = (peer && wave == 1) || (signed_byte && wave == 2);
-      if (empty)
+      if (empty) {
         EXPECT_TRUE(before_trace[wave].empty());
-      else
+      } else {
         EXPECT_EQ(before_trace[wave], operations);
-      if (peer)
+      }
+      if (peer) {
         continue;
+      }
       const std::array<uint32_t, 4> expected =
           empty ? std::array<uint32_t, 4>{}
                 : test::d16_output(target.target, wave, halfword, signed_byte);
@@ -2172,8 +2188,9 @@ TEST_P(ConSanTargetSim, WorkgroupXyzPreservesGuestInputsAndOneDimensionalRows) {
           EXPECT_EQ(wave.sgpr(16), 0u);
           EXPECT_EQ(wave.sgpr(17), 0u);
         }
-        for (unsigned lane = 0; lane < target.wave_size; ++lane)
+        for (unsigned lane = 0; lane < target.wave_size; ++lane) {
           EXPECT_EQ(wave.vgpr(0, lane), target.wave_size * (row % 2) + lane);
+        }
       }
       const std::vector<ObservedAccess> records = published_accesses(after);
       ASSERT_EQ(records.size(), 8u);

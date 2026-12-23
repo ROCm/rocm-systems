@@ -75,7 +75,7 @@ permissions:
 
 jobs:
   ci:
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@2ba9a6ab864e9d3d058c3491180955482c40f2e7 # 2026-12-17
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@51d62eaab0fe788f72c8f818a3ba1ba988b107b5 # 2026-12-22
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # A string, not a boolean: the called workflow only reads the literals
@@ -101,7 +101,7 @@ jobs:
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: 2ba9a6ab864e9d3d058c3491180955482c40f2e7 # 2026-12-17
+      ref: 51d62eaab0fe788f72c8f818a3ba1ba988b107b5 # 2026-12-22
       external_repo: >-
         {
           "repository": "${{ github.repository }}",

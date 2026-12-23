@@ -141,13 +141,17 @@ jobs:
         # clang-tidy runs as part of compilation via CMAKE_CXX_CLANG_TIDY.
         # HipFileClangTidy.cmake passes -warnings-as-errors=*, so any finding fails
         # the build. No tests are run; we only care about clang-tidy diagnostics.
+        #
+        # --parallel without a count passes a bare -j to make, which starts
+        # every compile at once and can run the runner out of memory, so the
+        # build runs one compile per CPU.
         run: |
           docker exec \
             -t \
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              cmake --build . --parallel
+              cmake --build . --parallel "$(nproc)"
             '
       - name: Cleanup & Stop the Docker container
         if: ${{ always() }}

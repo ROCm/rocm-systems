@@ -35,6 +35,7 @@
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/operand.h"
+#include "rocjitsu/isa/register_name.h"
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
@@ -4992,38 +4993,18 @@ void Analyzer::apply_implicit_xcnt_ordering(PendingState &state, const Instructi
 }
 
 std::string Analyzer::reg_name(RegisterRef ref) {
-  const char *prefix = "?";
   switch (ref.cls) {
-  case RegClass::SGPR:
-    prefix = "s";
-    break;
-  case RegClass::VGPR:
-    prefix = "v";
-    break;
-  case RegClass::ACC_VGPR:
-    prefix = "acc";
-    break;
+  case RegClass::PC:
+    return "memory operation";
   case RegClass::FLAT_SCRATCH:
     return ref.index == 1 ? "flat_scratch_hi" : "flat_scratch";
   case RegClass::EXEC:
     return ref.index == 1 ? "exec_hi" : "exec";
   case RegClass::VCC:
     return ref.index == 1 ? "vcc_hi" : "vcc";
-  case RegClass::SCC:
-    return "scc";
-  case RegClass::PC:
-    return "memory operation";
-  case RegClass::M0:
-    return "m0";
-  case RegClass::TTMP:
-    prefix = "ttmp";
-    break;
+  default:
+    return format_register_name(ref);
   }
-  if (ref.width <= 1) {
-    return std::string(prefix) + std::to_string(ref.index);
-  }
-  return std::string(prefix) + "[" + std::to_string(ref.index) + ":" +
-         std::to_string(ref.index + ref.width - 1) + "]";
 }
 
 bool Analyzer::has_guarded_matrix_input(const Instruction &inst, rocjitsu::IsaFamily arch) {
@@ -5624,6 +5605,14 @@ void Analyzer::update_va_vdst_hazards(VaVdstHazardState &state, const Instructio
 // multi-source search computes the union of their reachability in one walk.
 Analyzer::SharedReachability Analyzer::reachable_blocks(const std::vector<size_t> &roots,
                                                         bool forward) {
+  // Every block in a strongly connected component has the same forward
+  // and reverse reachable sets. Share one cached set for single-block roots.
+  if (roots.size() == 1 && roots.front() < cfg_component_.size()) {
+    const size_t component = cfg_component_[roots.front()];
+    if (component < cfg_views_.size() && component != roots.front()) {
+      return reachable_blocks({component}, forward);
+    }
+  }
   auto &cache = forward ? forward_reachability_cache_ : reverse_reachability_cache_;
   if (auto cached = cache.find(roots); cached != cache.end()) {
     return cached->second;

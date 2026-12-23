@@ -329,20 +329,24 @@ const BasicBlock *sole_local_caller(const AmdGpuCodeObject &object,
   const BasicBlock *caller = nullptr;
   for (const auto &block : blocks) {
     const Instruction *term = block->terminator();
-    if (!term || !(term->flags() & INDIRECT_CALL))
+    if (!term || !(term->flags() & INDIRECT_CALL)) {
       continue;
+    }
     const auto &calls = block->call_edges();
     if (caller || calls.size() != 1 || calls.front().kind != BasicBlock::CallEdgeKind::DirectCall ||
-        !calls.front().callee || !calls.front().continuation)
+        !calls.front().callee || !calls.front().continuation) {
       return nullptr;
+    }
     caller = block.get();
   }
-  if (!caller)
+  if (!caller) {
     return nullptr;
+  }
   const BasicBlock *body = caller->call_edges().front().callee;
   if (!body->predecessors().empty() || !body->successors().empty() ||
-      !local_text_function_name(object, body->start_offset(), body->end_offset()))
+      !local_text_function_name(object, body->start_offset(), body->end_offset())) {
     return nullptr;
+  }
   return caller;
 }
 
@@ -1912,8 +1916,9 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
     const std::vector<BasicBlock *> &scope, const std::vector<ProbeCallable> &probes,
     const std::vector<ProbeClobberSummary> &summaries, uint64_t cave_offset, std::string *error_out,
     TrampolineBuildErrorCode *error_code) {
-  if (error_code)
+  if (error_code) {
     *error_code = TrampolineBuildErrorCode::InvalidPlan;
+  }
   // DBI does not support multiple kernels, so neither does the prologue. Every
   // site that can ask for the storage passes an argument, and that path already
   // requires a single kernel to bound VGPR selection; this gate reports it
@@ -2092,8 +2097,9 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
   const std::optional<int16_t> simm16 =
       plan_dbi_entry_branch(patch.stub_offset, patch.words.size(), entry_offset, &branch_error);
   if (!simm16) {
-    if (error_code && branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+    if (error_code && branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange) {
       *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
+    }
     report(error_out, ("the entry-prologue stub is out of branch range of the kernel entry; the "
                        "entry prologue is required by " +
                        entry_storage_reader_list(probes))
@@ -2107,8 +2113,9 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
     return std::nullopt;
   }
   patch.words.push_back(branch.value());
-  if (error_code)
+  if (error_code) {
     *error_code = TrampolineBuildErrorCode::None;
+  }
   return patch;
 }
 
@@ -3496,8 +3503,9 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
   std::optional<CallableCapabilityError> first_capability_error;
   const auto record_capability = [&](CallableCapabilityError code) {
     ++capability_errors;
-    if (!first_capability_error)
+    if (!first_capability_error) {
       first_capability_error = code;
+    }
   };
   std::vector<ResolvedInstrumentationSite> sites;
   std::unordered_set<uint64_t> site_offsets;
@@ -3684,8 +3692,9 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
   if (out.errors.empty()) {
     out.sites = std::move(sites);
   } else {
-    if (capability_errors == out.errors.size())
+    if (capability_errors == out.errors.size()) {
       out.callable_capability_error = first_capability_error;
+    }
     out.probes.clear(); // all-or-nothing: no partial registry on failure.
   }
   return out;
@@ -3903,8 +3912,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
         if (!displacement) {
           result.errors.emplace_back("kernel entry callback is outside its stub's branch range");
           if (result.errors.size() == 1 &&
-              branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+              branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange) {
             result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
+          }
           return result;
         }
         const util::FailureOr<uint32_t> branch = build_s_branch(*displacement, arch_);
@@ -4468,8 +4478,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     if (!entry_patch) {
       result.errors.push_back(std::move(err));
       if (result.errors.size() == 1 &&
-          entry_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange)
+          entry_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange) {
         result.trampoline_error = entry_error;
+      }
       return result;
     }
     entry_storage_base = entry_patch->storage_base;
@@ -4800,8 +4811,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     }
 
     if (!bytes) {
-      if (build_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange)
+      if (build_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange) {
         ++range_errors;
+      }
       result.errors.push_back(std::move(err));
       continue;
     }
@@ -4865,8 +4877,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       if (!target) {
         result.errors.emplace_back("kernel-entry callback is outside the stub's branch range");
         if (result.errors.size() == 1 &&
-            branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+            branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange) {
           result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
+        }
         return result;
       }
       auto record_error = [&](std::string_view message) { result.errors.emplace_back(message); };

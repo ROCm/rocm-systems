@@ -33,8 +33,9 @@ int main(int argc, char **argv) {
   session->value.register_gpu(1);
   auto first = session->value.scope("gpu0.l2 \"cache\"\n", 0);
   auto second = session->value.scope("gpu1.l2", 1);
-  if (!first || !second)
+  if (!first || !second) {
     return 1;
+  }
   first->value.set_attribute("target", "gfx1250");
   first->value.set_attribute("note", "comma, quote\" and newline\n");
   auto requests = first->value.counter("cache.requests", "requests", "Observed read requests");
@@ -54,8 +55,9 @@ int main(int argc, char **argv) {
   auto empty = first->value.sample_summary("host.empty_duration", "seconds",
                                            "No recorded intervals", "host_wall_time");
   if (!requests || !peer_requests || !above_double || !maximum || !overflow || !pending || !sizes ||
-      !duration || !empty)
+      !duration || !empty) {
     return 1;
+  }
 
   requests->value.add(6);
   {
@@ -70,18 +72,21 @@ int main(int argc, char **argv) {
   overflow->value.increment();
   pending->value.set(5);
   pending->value.add(-8);
-  for (double value : {1., 4., 5., 16., 17.})
+  for (double value : {1., 4., 5., 16., 17.}) {
     sizes->value.observe(value);
-  for (double value : {0.125, 0.25, 0.375})
+  }
+  for (double value : {0.125, 0.25, 0.375}) {
     duration->value.observe(value);
+  }
   { auto failed = session->value.observe_reset(1, rocjitsu::StatisticsReset::Kind::Bus); }
   {
     auto reset = session->value.observe_reset(1, rocjitsu::StatisticsReset::Kind::LostConnection);
     reset.complete();
   }
   if (!session->value.scope("dispatch0", 0, rocjitsu::StatisticsScopeKind::Dispatch) ||
-      session->value.scope("dispatch1", 0, rocjitsu::StatisticsScopeKind::Dispatch))
+      session->value.scope("dispatch1", 0, rocjitsu::StatisticsScopeKind::Dispatch)) {
     return 1;
+  }
   session->value.mark_run_complete();
   session->value.finish();
   std::error_code error;

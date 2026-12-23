@@ -307,8 +307,9 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
         return diagnostic.emit() << "selected entry declares native code ranges";
       }
       const Manifest &manifest = *entry.selected;
-      if (manifest.scope == ScopeKind::DevicePublication && image.entries.size() != 1)
+      if (manifest.scope == ScopeKind::DevicePublication && image.entries.size() != 1) {
         return diagnostic.emit() << "device publication requires a single image entry";
+      }
       if (validate_manifest(manifest, diagnostic, limits).failed()) {
         return Result::failure();
       }
@@ -334,12 +335,14 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
                                            site.prepared_guest_offset + site.prepared_guest_size);
         prepared_observations.emplace_back(site.probe_offset, site.probe_offset + site.probe_size);
       }
-      for (const ExcludedAccessSite &excluded : manifest.excluded_sites)
+      for (const ExcludedAccessSite &excluded : manifest.excluded_sites) {
         original_sites.emplace_back(excluded.original_offset,
                                     excluded.original_offset + excluded.original_size);
-      for (const FlatExclusion &excluded : manifest.flat_exclusions)
+      }
+      for (const FlatExclusion &excluded : manifest.flat_exclusions) {
         original_sites.emplace_back(excluded.original_offset,
                                     excluded.original_offset + excluded.original_size);
+      }
       for (const BarrierFacts &barrier : manifest.barriers) {
         const bool adjacent = barrier.drain_proof == BarrierDrainProof::AdjacentZeroWait;
         if (split_barrier && adjacent) {
@@ -534,15 +537,17 @@ FailureOr<ImageFacts> decode_image_facts(std::span<const uint8_t> bytes,
     uint32_t native_ranges = 0;
     uint64_t manifest_bytes = 0;
     if (!payload.u64(entry.key) || !payload.u32(disposition) || !payload.u32(proof_present) ||
-        proof_present > 1)
+        proof_present > 1) {
       return diagnostic.emit() << "invalid or truncated image entry certificate flag";
+    }
     if (proof_present != 0) {
       NoProbesNeededProof proof;
       uint32_t scope = 0;
       if (!payload.u32(proof.version) || !payload.u32(scope) ||
           !payload.u64(proof.instruction_count) || !payload.u64(proof.code_bytes) ||
-          !payload.bytes(proof.code_sha256))
+          !payload.bytes(proof.code_sha256)) {
         return diagnostic.emit() << "truncated no-probes-needed certificate";
+      }
       proof.scope = static_cast<ScopeKind>(scope);
       entry.no_probes_needed = proof;
     }

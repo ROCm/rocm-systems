@@ -216,8 +216,11 @@ __device__ void* GDAContext::shmem_ptr(const void* dest, int pe) {
 __device__ void GDAContext::putmem_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
+  // The peer-pointer lookup is uniform by API contract (dest/source and pe are),
+  // but the address arrives in a VGPR and the lookup loads through generic
+  // pointers, See wave_uniform.
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems,
                                                  local_pe);
     return;
@@ -233,8 +236,8 @@ __device__ void GDAContext::putmem_wg(void* dest, const void* source, size_t nel
 __device__ void GDAContext::getmem_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
@@ -249,8 +252,8 @@ __device__ void GDAContext::getmem_wg(void* dest, const void* source, size_t nel
 __device__ void GDAContext::putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
@@ -264,8 +267,8 @@ __device__ void GDAContext::putmem_nbi_wg(void* dest, const void* source, size_t
 __device__ void GDAContext::getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wg<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
@@ -279,8 +282,8 @@ __device__ void GDAContext::getmem_nbi_wg(void* dest, const void* source, size_t
 __device__ void GDAContext::putmem_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems,
                                                    local_pe);
     return;
@@ -296,8 +299,8 @@ __device__ void GDAContext::putmem_wave(void* dest, const void* source, size_t n
 __device__ void GDAContext::getmem_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
@@ -312,8 +315,8 @@ __device__ void GDAContext::getmem_wave(void* dest, const void* source, size_t n
 __device__ void GDAContext::putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(dest, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
@@ -327,8 +330,8 @@ __device__ void GDAContext::putmem_nbi_wave(void* dest, const void* source, size
 __device__ void GDAContext::getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
   int local_pe{-1};
   char* remote{nullptr};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe) &&
-      (remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe) &&
+      wave_uniform((remote = ipcImpl_.ipcPeerPtr(source, local_pe)) != nullptr)) {
     ipcImpl_.ipcCopy_wave<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
@@ -490,7 +493,7 @@ __device__ void GDAContext::internal_getmem(void* dest, const void* source, size
 __device__ void GDAContext::internal_putmem_wg(void* dest, const void* source, size_t nelems,
                                                int pe, int qp_index, ActiveWFInfo& wf_info) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                                  const_cast<void*>(source), nelems, local_pe);
@@ -506,7 +509,7 @@ __device__ void GDAContext::internal_getmem_wg(void* dest, const void* source, s
                                                int pe, int qp_index, ActiveWFInfo& wf_info) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::GetBlocking>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset,
                                                  nelems, local_pe);
@@ -521,7 +524,7 @@ __device__ void GDAContext::internal_getmem_wg(void* dest, const void* source, s
 __device__ void GDAContext::internal_putmem_wave(void* dest, const void* source, size_t nelems,
                                                  int pe, int qp_index, ActiveWFInfo& wf_info) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                                    const_cast<void*>(source), nelems, local_pe);
@@ -537,7 +540,7 @@ __device__ void GDAContext::internal_getmem_wave(void* dest, const void* source,
                                                  int pe, int qp_index, ActiveWFInfo& wf_info) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::GetBlocking>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset,
                                                    nelems, local_pe);
@@ -577,7 +580,7 @@ __device__ void GDAContext::internal_getmem_nbi(void* dest, const void* source, 
 __device__ void GDAContext::internal_putmem_nbi_wg(void* dest, const void* source, size_t nelems,
                                                    int pe, int qp_index, ActiveWFInfo& wf_info) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                          const_cast<void*>(source), nelems, local_pe);
@@ -592,7 +595,7 @@ __device__ void GDAContext::internal_getmem_nbi_wg(void* dest, const void* sourc
                                                    int pe, int qp_index, ActiveWFInfo& wf_info) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wg<MemcpyKind::Get>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset, nelems,
                                          local_pe);
@@ -606,7 +609,7 @@ __device__ void GDAContext::internal_getmem_nbi_wg(void* dest, const void* sourc
 __device__ void GDAContext::internal_putmem_nbi_wave(void* dest, const void* source, size_t nelems,
                                                      int pe, int qp_index, ActiveWFInfo& wf_info) {
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
                                            const_cast<void*>(source), nelems, local_pe);
@@ -621,7 +624,7 @@ __device__ void GDAContext::internal_getmem_nbi_wave(void* dest, const void* sou
                                                      int pe, int qp_index, ActiveWFInfo& wf_info) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
+  if (ipcImpl_.isIpcAvailable_uniform(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
     ipcImpl_.ipcCopy_wave<MemcpyKind::Get>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset, nelems,
                                            local_pe);

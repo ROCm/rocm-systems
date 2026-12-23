@@ -58,6 +58,7 @@
 #include "lib/rocprofiler-sdk/ompt.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/code_object.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
+#include "lib/rocprofiler-sdk/range_replay/roctx_replay.hpp"
 #include "lib/rocprofiler-sdk/rccl/rccl.hpp"
 #include "lib/rocprofiler-sdk/registration/attach.hpp"
 #include "lib/rocprofiler-sdk/registration/iterate.hpp"
@@ -81,7 +82,6 @@
 #include <rocprofiler-sdk/cxx/utility.hpp>
 
 #include <fmt/format.h>
-#include <fmt/ranges.h>
 
 #include <dlfcn.h>
 #include <link.h>
@@ -96,7 +96,6 @@
 #include <memory>
 #include <mutex>
 #include <random>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1680,18 +1679,16 @@ rocprofiler_set_api_table(const char* name,
         // install queue interposition AFTER update_table so our wrappers
         // sit outermost in core_ and chain through the tracing functors
         {
-            using rocprofiler::hsa::queue_interposition::supports_queue_interposition;
             auto non_queue_interposition_contexts = rocprofiler::context::get_registered_contexts(
                 [](const rocprofiler::context::context* ctx) {
                     return (ctx->dispatch_counter_collection != nullptr ||
-                            ctx->dispatch_thread_trace != nullptr || ctx->dispatch_spm != nullptr ||
-                            // Use marker packets at startup. Late sampling must preserve
-                            // the inline wrappers used by existing queues.
-                            (ctx->pc_sampler != nullptr && !supports_queue_interposition()) ||
+                            ctx->dispatch_thread_trace != nullptr || ctx->pc_sampler != nullptr ||
+                            ctx->dispatch_spm != nullptr ||
                             ctx->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_GRAPH) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
                             ctx->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_EVENT) ||
+                            ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY) ||
                             (ctx->device_thread_trace != nullptr &&
                              ctx->device_thread_trace->requires_queue_intercept()));
                 });
@@ -1738,32 +1735,6 @@ rocprofiler_set_api_table(const char* name,
             ROCP_INFO << "[queue-interposition] ROCPROFILER_QUEUE_INTERPOSITION="
                       << (enable_queue_interposition ? "true" : "false");
 
-            // Late registration (e.g. rocprofiler_force_configure after HSA init): restore_table
-            // above already removed the inline wrappers and they are not reinstalled here, so
-            // dispatches are no longer intercepted on queues set up for inline intercept.
-            if(!enable_queue_interposition && !non_queue_interposition_contexts.empty() &&
-               supports_queue_interposition())
-            {
-                auto _names = std::set<std::string>{};
-                for(const auto* ctx : non_queue_interposition_contexts)
-                {
-                    auto _name = std::string{"<unknown>"};
-                    for(const auto& itr : *rocprofiler::registration::get_clients())
-                        if(itr && itr->internal_client_id.handle == ctx->client_idx)
-                            _name = itr->get_name();
-                    _names.emplace(std::move(_name));
-                }
-
-                ROCP_WARNING << fmt::format(
-                    "[queue-interposition] late tool registration switched kernel dispatch "
-                    "interception from inline to non-inline: {} context(s) from [{}] require "
-                    "non-inline intercept. Kernel dispatch records, counters, and PC samples may "
-                    "be incomplete from this point on. Register these tools before the GPU is "
-                    "first used to avoid this.",
-                    non_queue_interposition_contexts.size(),
-                    fmt::join(_names, ", "));
-            }
-
             // (eventually) we will want to always install the intercepts so that dynamic enablement
             // of inline intercept can occur when conditions allow.
             if(enable_queue_interposition)
@@ -1793,13 +1764,15 @@ rocprofiler_set_api_table(const char* name,
     {
         // pass to ROCTx init
         ROCP_FATAL_IF(num_tables < 3)
-            << "rocprofiler expected ROCTX library to pass 3 API tables, not " << num_tables;
-        ROCP_ERROR_IF(num_tables > 3)
-            << "rocprofiler expected ROCTX library to pass 3 API tables, not " << num_tables;
+            << "rocprofiler expected ROCTX library to pass 3 or 4 API tables, not " << num_tables;
+        ROCP_ERROR_IF(num_tables > 4)
+            << "rocprofiler expected ROCTX library to pass 3 or 4 API tables, not " << num_tables;
 
         auto* roctx_core = static_cast<roctxCoreApiTable_t*>(tables[0]);
         auto* roctx_ctrl = static_cast<roctxControlApiTable_t*>(tables[1]);
         auto* roctx_name = static_cast<roctxNameApiTable_t*>(tables[2]);
+        auto* roctx_rr =
+            (num_tables >= 4) ? static_cast<roctxRangeReplayApiTable_t*>(tables[3]) : nullptr;
 
         // needed for anytime initialization. If this is the first time the dispatch table is passed
         // to rocprofiler-sdk, this is a no-op. If a tool late initializes after another tool has
@@ -1820,6 +1793,8 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::restore_table(roctx_core, lib_instance);
         rocprofiler::marker::restore_table(roctx_ctrl, lib_instance);
         rocprofiler::marker::restore_table(roctx_name, lib_instance);
+        if(roctx_rr != nullptr)
+            rocprofiler::range_replay::restore_roctx_table(roctx_rr, lib_instance);
 
         // any internal modifications to the roctxApiTable_t need to be done before we make
         // the copy or else those modifications will be lost when ROCTx tracing is enabled because
@@ -1827,6 +1802,7 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::copy_table(roctx_core, lib_instance);
         rocprofiler::marker::copy_table(roctx_ctrl, lib_instance);
         rocprofiler::marker::copy_table(roctx_name, lib_instance);
+        if(roctx_rr != nullptr) rocprofiler::range_replay::copy_roctx_table(roctx_rr, lib_instance);
 
         // install rocprofiler API wrappers
         rocprofiler::marker::update_table(roctx_core);
@@ -1834,6 +1810,8 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::update_table(roctx_name);
 
         rocprofiler::marker::range::update_table(roctx_core, lib_instance);
+
+        if(roctx_rr != nullptr) rocprofiler::range_replay::update_roctx_table(roctx_rr);
 
         // Tracing notifications the runtime has initialized
         rocprofiler::runtime_init::initialize(

@@ -160,6 +160,12 @@ template <rocjitsu::arith::Unary Op, bool Half>
 // Validate an ordinary scalar-result instruction before numerical evaluation.
 template <rocjitsu::arith::Unary Op, bool Half, bool Report>
 int evaluate(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw, uint32_t *excp_flag_user) {
+  const bool replicate = Half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D);
+  if constexpr (Half) {
+    // gfx1201 selects the source half before sign modifiers or exception classification.
+    raw = uint16_t((mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? raw >> 16 : raw);
+    mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D);
+  }
   if (int error = rocjitsu::arith::validate(flags, mode & ~kModifiers,
                                             RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                                 RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
@@ -182,9 +188,14 @@ int evaluate(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t raw, uint32_t 
       *excp_flag_user |=
           rocjitsu::arith::sfu_input_causes<Op, Half>(flags, uint32_t(mode), raw, *d);
     }
-    return RJ_INTERNAL_ARITH_SUCCESS;
+  } else if (int error = evaluate_loose<Op, Half>(flags, mode, d, raw)) {
+    return error;
   }
-  return evaluate_loose<Op, Half>(flags, mode, d, raw);
+  // OP_SEL[3] writes both halves of the SGPR. It never merges an old destination.
+  if (replicate) {
+    *d |= *d << 16;
+  }
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Keep the reporting path out of numeric-only callers: holding source and status live
