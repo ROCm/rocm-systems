@@ -26,7 +26,6 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
-from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import (
     NATIVE_AGENTS_PREFIX,
     NATIVE_COUNTERS_PREFIX,
@@ -34,7 +33,6 @@ from utils.utils_common import (
     NATIVE_KERNEL_SYMBOLS_PREFIX,
     NATIVE_MARKERS_PREFIX,
     NATIVE_PC_SAMPLES_PREFIX,
-    SdkCounterConfig,
     capture_subprocess_output,
     create_temp_rocprofiler_metrics_path,
     get_rocprof_cmd,
@@ -242,6 +240,7 @@ def run_prof(
     profiler_options: ProfilerOptions,
     workload_dir: str,
     arch: str,
+    sdk_config: Optional[Dict[str, Any]],
     ml_api_trace_enabled: bool = False,
     retain_rocpd_output: bool = False,
 ) -> None:
@@ -292,9 +291,9 @@ def run_prof(
     new_env = os.environ.copy()
 
     metrics_path: Optional[Path] = None
-    if not mi_gpu_specs.uses_sdk_counter_definitions(arch):
+    if sdk_config is not None:
         metrics_path = _write_counter_definitions(
-            fnames if multiple_files else [fnames], profiler_options, arch
+            fnames if multiple_files else [fnames], profiler_options, arch, sdk_config
         )
         new_env["ROCPROFILER_METRICS_PATH"] = f"/tmp/{metrics_path.name}"
         console_debug(
@@ -525,12 +524,14 @@ def get_submodules(package_name: str) -> List[str]:
 
 
 def _write_counter_definitions(
-    pmc_files: List[str], profiler_options: ProfilerOptions, arch: str
+    pmc_files: List[str],
+    profiler_options: ProfilerOptions,
+    arch: str,
+    sdk_config: Dict[str, Any],
 ) -> Path:
     """Write the counter definitions for rocprofiler-sdk to a new temporary directory
     and return it. They come from sdk_config.yaml and the counter_def file next to
     each pmc file. An attach target reads them from its own /tmp."""
-    sdk_config = SdkCounterConfig.load()
     counters = list(sdk_config["rocprofiler-sdk"]["counters"])
     for fname in pmc_files:
         fname_path = Path(fname)

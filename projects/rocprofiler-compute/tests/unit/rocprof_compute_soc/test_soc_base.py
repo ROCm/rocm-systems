@@ -670,3 +670,20 @@ def test_supported_counters_write_local_definitions_unless_sdk_ones_are_used(
 
     assert soc.get_rocprof_supported_counters() == {"SQ_WAVES"}
     assert create_local_definitions.called is not uses_sdk_definitions
+    assert (soc.sdk_counter_config() is None) is uses_sdk_definitions
+
+
+def test_sdk_counter_config_is_loaded_once(monkeypatch) -> None:
+    soc = _make_soc(PERFMON_CONFIG)
+    load_yaml = MagicMock(return_value={"rocprofiler-sdk": {"counters": []}})
+    monkeypatch.setattr(
+        "rocprof_compute_soc.soc_base.mi_gpu_specs.uses_sdk_counter_definitions",
+        lambda _gpu_arch: False,
+    )
+    monkeypatch.setattr("rocprof_compute_soc.soc_base.load_yaml", load_yaml)
+
+    first = soc.sdk_counter_config()
+
+    assert first is load_yaml.return_value
+    assert soc.sdk_counter_config() is first
+    load_yaml.assert_called_once()

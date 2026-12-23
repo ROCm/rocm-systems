@@ -16,6 +16,7 @@ from typing import (
     Tuple,
 )
 
+import config
 from rocprof_compute_soc.metric_library import loader
 from rocprof_compute_soc.metric_library.loader import Collectables
 from rocprof_compute_soc.metric_views.loader import (
@@ -43,11 +44,11 @@ from utils.mi_gpu_spec import mi_gpu_specs
 from utils.specs import MachineSpecs
 from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
-    SdkCounterConfig,
     add_counter_extra_config_input_yaml,
     create_temp_rocprofiler_metrics_path,
     is_only_pc_sampling,
     is_tcc_channel_counter,
+    load_yaml,
     validate_roofline_csv,
 )
 from vendored import yaml
@@ -62,6 +63,8 @@ class OmniSoC_Base:
         # The arch's views and metric library, read on first use
         self.__views: Optional[Dict[int, Dict[str, Any]]] = None
         self.__library: Optional[loader.MetricLibrary] = None
+        # sdk_config.yaml covers every arch, so set_arch keeps it
+        self.__sdk_config: Optional[Dict[str, Any]] = None
         self._mspec = mspec
         # Per IP block, max number of simultaneous counters. GFX IP Blocks.
         self.__perfmon_config: Dict[str, int] = {}
@@ -347,17 +350,25 @@ class OmniSoC_Base:
             }
         return view_metric_ids(views)
 
+    def sdk_counter_config(self) -> Optional[Dict[str, Any]]:
+        """Return the parsed sdk_config.yaml, or None for a GPU that uses the
+        rocprofiler-sdk counter definitions. Callers must not change the result."""
+        if mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
+            return None
+        if self.__sdk_config is None:
+            self.__sdk_config = load_yaml(config.sdk_config_path)
+        return self.__sdk_config
+
     def get_rocprof_supported_counters(self) -> Set[str]:
         args = self.get_args()
         rocprof_counters: Set[str] = set()
 
         # Point to counter definition
         old_rocprofiler_metrics_path = os.environ.get("ROCPROFILER_METRICS_PATH")
-        if not mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
+        sdk_config = self.sdk_counter_config()
+        if sdk_config is not None:
             os.environ["ROCPROFILER_METRICS_PATH"] = (
-                create_temp_rocprofiler_metrics_path(
-                    SdkCounterConfig.load(), self.__arch
-                )
+                create_temp_rocprofiler_metrics_path(sdk_config, self.__arch)
             )
 
         try:
@@ -365,7 +376,7 @@ class OmniSoC_Base:
                 args.rocprofiler_sdk_tool_path
             )
         finally:
-            if not mi_gpu_specs.uses_sdk_counter_definitions(self.__arch):
+            if sdk_config is not None:
                 # Delete counter definition temporary directory
                 shutil.rmtree(
                     os.environ["ROCPROFILER_METRICS_PATH"], ignore_errors=True

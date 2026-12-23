@@ -985,17 +985,6 @@ def test_create_temp_rocprofiler_metrics_path_in_parent_dir(tmp_path):
     assert (metrics_path / "counter_defs.yaml").is_file()
 
 
-def test_sdk_counter_config_reads_the_file_once(monkeypatch):
-    safe_load = mock.Mock(return_value={"rocprofiler-sdk": {"counters": []}})
-    monkeypatch.setattr(utils_common.SdkCounterConfig, "_data", None)
-    monkeypatch.setattr(utils_common.yaml, "safe_load", safe_load)
-
-    first = utils_common.SdkCounterConfig.load()
-
-    assert utils_common.SdkCounterConfig.load() is first
-    assert safe_load.call_count == 1
-
-
 def test_select_arch_counter_definitions_keeps_only_target_arch():
     sdk_config = {
         "rocprofiler-sdk": {

@@ -31,7 +31,6 @@ from typing import (
     Union,
 )
 
-import config
 from utils.logger import (
     console_debug,
     console_error,
@@ -869,26 +868,6 @@ def print_status(msg: str) -> None:
     console_log(msg)
     console_log("~" * (msg_length + 1))
     console_log("")
-
-
-class SdkCounterConfig:
-    """The counter definitions in sdk_config.yaml, read once and kept."""
-
-    _data: Optional[Dict[str, Any]] = None
-
-    @classmethod
-    def load(cls) -> Dict[str, Any]:
-        """Return the parsed file. Callers share the result and must not change it."""
-        if cls._data is None:
-            path = (
-                config.rocprof_compute_home
-                / "rocprof_compute_soc"
-                / "profile_configs"
-                / "sdk_config.yaml"
-            )
-            with open(path, encoding="utf-8") as file:
-                cls._data = yaml.safe_load(file)
-        return cls._data
 
 
 def select_arch_counter_definitions(

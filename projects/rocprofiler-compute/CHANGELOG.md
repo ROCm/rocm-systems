@@ -70,8 +70,6 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Some profiles need fewer application replay passes on gfx908, gfx90a, gfx942, gfx950 and gfx1250.
 
-* Profiling spends less time starting each application replay pass on gfx908, gfx90a, gfx942, gfx950, gfx120x and gfx1250.
-
 ### Resolved issues
 
 * Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x, which have no XCDs.
