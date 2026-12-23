@@ -315,7 +315,8 @@ inline constexpr const char* TRACE_PERIOD_CLOCK_ID = "ROCPROFSYS_TRACE_PERIOD_CL
 inline constexpr const char* VERBOSE               = "ROCPROFSYS_VERBOSE";
 inline constexpr const char* VERBOSE_AVAIL         = "ROCPROFSYS_VERBOSE_AVAIL";
 inline constexpr const char* VERBOSE_INSTRUMENT    = "ROCPROFSYS_VERBOSE_INSTRUMENT";
-inline constexpr const char* DEBUG_MODE            = "ROCPROFSYS_DEBUG";
+// Not named DEBUG: builds commonly define that as a macro.
+inline constexpr const char* DEBUG_MODE = "ROCPROFSYS_DEBUG";
 // well above the highest verbose threshold (3) so debug mode enables all verbose output
 constexpr int                DEBUG_VERBOSE_BOOST   = 8;
 inline constexpr const char* DEBUG_INIT            = "ROCPROFSYS_DEBUG_INIT";

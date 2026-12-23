@@ -86,6 +86,15 @@ get_default_max_library_functions()
     return rocprofsys::get_env<size_t>(
         rocprofsys::env_vars::DEFAULT_MAX_LIBRARY_FUNCTIONS, 20000);
 }
+
+// noexcept: only runs during static initialization, where a throw terminates anyway
+int
+get_num_log_entries() noexcept
+{
+    constexpr int k_default_log_entries = 50;
+    return rocprofsys::get_env<int>(rocprofsys::env_vars::LOG_COUNT,
+                                    int{ k_default_log_entries });
+}
 }  // namespace
 
 using InstrumentMode = ::rocprofsys::dl::instrument_mode;
@@ -113,7 +122,7 @@ bool   simulate                     = false;
 bool   include_uninstr              = false;
 bool   include_internal_linked_libs = false;
 int verbose_level = rocprofsys::get_env<int>(rocprofsys::env_vars::VERBOSE_INSTRUMENT, 0);
-int num_log_entries     = rocprofsys::get_env<int>(rocprofsys::env_vars::LOG_COUNT, 50);
+int num_log_entries     = get_num_log_entries();
 string_t main_fname     = "main";
 string_t argv0          = {};
 string_t cmdv0          = {};
