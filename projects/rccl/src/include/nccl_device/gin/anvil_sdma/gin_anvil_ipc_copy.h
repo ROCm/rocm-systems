@@ -47,10 +47,12 @@ NCCL_DEVICE_INLINE void ipcStore16(char* d, const IpcChunk16& v) {
 
 // gfx9 counts loads and stores on one counter. After the tail's branches the compiler cannot
 // tell how many loads are left, so before a store it waits for all, and with them for the
-// stores just issued. One wait before the first store leaves none between them.
+// stores just issued. One wait before the first store leaves none between them. lgkmcnt too:
+// Put and Get pass flat pointers, flat accesses count on both, and without it the compiler adds
+// an lgkmcnt(0) before each store group.
 NCCL_DEVICE_INLINE void ipcWaitLoads() {
 #if defined(__GFX9__)
-  __builtin_amdgcn_s_waitcnt(0x0F70);  // vmcnt(0), expcnt and lgkmcnt not waited on
+  __builtin_amdgcn_s_waitcnt(0x0070);  // vmcnt(0) lgkmcnt(0), expcnt not waited on
 #endif
 }
 
