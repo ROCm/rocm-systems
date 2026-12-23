@@ -211,20 +211,22 @@ TEST_F(NetIbRegMicrotest, RegMrInternal_DmaBufSelectsProviderSpecificRegistratio
   std::vector<unsigned char> storage(page * 3);
   auto base = MakeDevBase();
   ibv_mr verbsMr{};
-  ibv_mr mlx5Mr{};
-  ScopedHook verbs(g_ibvRegDmabufMr,
-                   [&verbsMr](ibv_mr** out, ibv_pd*, uint64_t offset, size_t, uint64_t, int fd, int) {
-                     EXPECT_EQ(offset, 7u);
-                     EXPECT_EQ(fd, 11);
-                     *out = &verbsMr;
-                     return ncclSuccess;
-                   });
-  ScopedHook mlx5(g_mlx5dvRegDmabufMr,
-                  [&mlx5Mr](ibv_mr** out, ibv_pd*, uint64_t, size_t, uint64_t, int, int, int mlx5Access) {
-                    EXPECT_EQ(mlx5Access, MLX5DV_REG_DMABUF_ACCESS_DATA_DIRECT);
-                    *out = &mlx5Mr;
-                    return ncclSuccess;
-                  });
+  ibv_mr directMr{};
+  // reg.cc passes data-direct into wrap_reg_dmabuf_mr. The mlx5-then-ibv choice inside
+  // that wrapper is covered by Mlx5dvwrapRegDmabufMicrotest.
+  ScopedHook dmabuf(g_regDmabufMr, [&](ibv_mr** out, ibv_pd*, uint64_t offset, size_t, uint64_t, int fd, int,
+                                       bool dataDirect) {
+    if (dataDirect) {
+      EXPECT_EQ(offset, 8u);
+      EXPECT_EQ(fd, 12);
+      *out = &directMr;
+    } else {
+      EXPECT_EQ(offset, 7u);
+      EXPECT_EQ(fd, 11);
+      *out = &verbsMr;
+    }
+    return ncclSuccess;
+  });
   ibv_mr* first = nullptr;
   ibv_mr* second = nullptr;
 
@@ -235,9 +237,8 @@ TEST_F(NetIbRegMicrotest, RegMrInternal_DmaBufSelectsProviderSpecificRegistratio
             ncclSuccess);
 
   EXPECT_EQ(first, &verbsMr);
-  EXPECT_EQ(second, &mlx5Mr);
-  EXPECT_EQ(verbs.calls, 1);
-  EXPECT_EQ(mlx5.calls, 1);
+  EXPECT_EQ(second, &directMr);
+  EXPECT_EQ(dmabuf.calls, 2);
 }
 
 TEST_F(NetIbRegMicrotest, RegAndDeregMr_MultiDeviceCommUsesEveryDevice) {
@@ -367,17 +368,17 @@ TEST_F(NetIbRegMicrotest, DeregMrInternal_ReferenceThenFinalReleaseUpdatesCacheA
   EXPECT_EQ(dereg.calls, 1);
 }
 
-TEST_F(NetIbRegMicrotest, DeregMrInternal_FinalReleaseOfMiddleEntryMovesLastEntryIntoItsSlot) {
+TEST_F(NetIbRegMicrotest, DeregMrInternal_FinalReleaseOfMiddleEntryPreservesRemainingEntries) {
   auto base = MakeDevBase();
-  ibv_mr mrs[3]{};
+  ibv_mr mrs[4]{};
   auto& cache = ncclIbDevs[0].mrCache;
   cache.capacity = 32;
-  cache.population = 3;
+  cache.population = 4;
   cache.slots = static_cast<ncclIbMr*>(std::calloc(cache.capacity, sizeof(ncclIbMr)));
   ASSERT_NE(cache.slots, nullptr);
-  for (int i = 0; i < 3; ++i) {
-    cache.slots[i].mr = &mrs[i];
-    cache.slots[i].refs = 1;
+  for (int index = 0; index < 4; ++index) {
+    cache.slots[index].mr = &mrs[index];
+    cache.slots[index].refs = 1;
   }
   ScopedHook dereg(g_ibvDeregMr, [&mrs](ibv_mr* value) {
     EXPECT_EQ(value, &mrs[1]);
@@ -386,9 +387,10 @@ TEST_F(NetIbRegMicrotest, DeregMrInternal_FinalReleaseOfMiddleEntryMovesLastEntr
 
   EXPECT_EQ(ncclIbDeregMrInternal(&base, &mrs[1]), ncclSuccess);
 
-  ASSERT_EQ(cache.population, 2);
+  ASSERT_EQ(cache.population, 3);
   EXPECT_EQ(cache.slots[0].mr, &mrs[0]);
   EXPECT_EQ(cache.slots[1].mr, &mrs[2]);
+  EXPECT_EQ(cache.slots[2].mr, &mrs[3]);
   EXPECT_EQ(dereg.calls, 1);
 }
 
@@ -397,6 +399,61 @@ TEST_F(NetIbRegMicrotest, DeregMrInternal_UnknownMrReturnsInternalError) {
   ibv_mr mr{};
 
   EXPECT_EQ(ncclIbDeregMrInternal(&base, &mr), ncclInternalError);
+}
+
+TEST_F(NetIbRegMicrotest, DeregMrInternal_RemovalPreservesOrderAndCacheHits) {
+  const size_t pageSize = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  std::unique_ptr<unsigned char, decltype(&std::free)> storage(
+      static_cast<unsigned char*>(std::aligned_alloc(pageSize, 8 * pageSize)), &std::free);
+  ASSERT_NE(storage, nullptr);
+  auto base = MakeDevBase();
+  auto& cache = ncclIbDevs[0].mrCache;
+  for (int removed : {0, 1, 3}) {
+    SCOPED_TRACE(removed);
+    std::array<ibv_mr, 8> registrations{};
+    size_t nextRegistration = 0;
+    ScopedHook reg(g_ibvRegMr, [&](ibv_mr** out, ibv_pd*, void*, size_t, int) {
+      *out = &registrations.at(nextRegistration++);
+      return ncclSuccess;
+    });
+    std::vector<ibv_mr*> released;
+    ScopedHook dereg(g_ibvDeregMr, [&](ibv_mr* mr) {
+      released.push_back(mr);
+      return ncclSuccess;
+    });
+    ibv_mr* handles[4] = {};
+    for (int index = 0; index < 4; ++index) {
+      ASSERT_EQ(ncclIbRegMrDmaBufInternal2(&base, storage.get() + 2 * index * pageSize, 8, NCCL_PTR_HOST,
+                                           0, -1, 0, &handles[index]), ncclSuccess);
+    }
+    ASSERT_EQ(ncclIbDeregMrInternal(&base, handles[removed]), ncclSuccess);
+    ASSERT_EQ(released.size(), 1u);
+    EXPECT_EQ(released.back(), handles[removed]);
+    ASSERT_EQ(cache.population, 3);
+    for (int slot = 1; slot < cache.population; ++slot) {
+      EXPECT_LT(cache.slots[slot - 1].addr, cache.slots[slot].addr);
+    }
+    for (int index = 0; index < 4; ++index) {
+      if (index == removed) continue;
+      ibv_mr* again = nullptr;
+      ASSERT_EQ(ncclIbRegMrDmaBufInternal2(&base, storage.get() + 2 * index * pageSize, 8, NCCL_PTR_HOST,
+                                           0, -1, 0, &again), ncclSuccess);
+      EXPECT_EQ(again, handles[index]);
+      EXPECT_EQ(reg.calls, 4);
+      ASSERT_EQ(ncclIbDeregMrInternal(&base, again), ncclSuccess);
+      EXPECT_EQ(dereg.calls, 1);
+    }
+    for (int slot = 0; slot < cache.population; ++slot) EXPECT_EQ(cache.slots[slot].refs, 1);
+    for (int index = 0; index < 4; ++index) {
+      if (index == removed) continue;
+      ASSERT_EQ(ncclIbDeregMrInternal(&base, handles[index]), ncclSuccess);
+      EXPECT_EQ(released.back(), handles[index]);
+    }
+    EXPECT_EQ(dereg.calls, 4);
+    EXPECT_EQ(cache.population, 0);
+    EXPECT_EQ(cache.slots, nullptr);
+    EXPECT_EQ(cache.capacity, 0);
+  }
 }
 
 }  // namespace

@@ -55,6 +55,13 @@ rdc_status_t RdcSmiLib::rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields,
 
   RDC_LOG(RDC_DEBUG, "Fetch " << fields_count << " fields from amd_smi_lib.");
 
+  // One pass: the throttle health fields read each GPU's violation status once.
+  struct PassScope {
+    explicit PassScope(RdcMetricFetcher& f) : fetcher(f) { fetcher.begin_pass(); }
+    ~PassScope() { fetcher.end_pass(); }
+    RdcMetricFetcher& fetcher;
+  } pass(*metric_fetcher_);
+
   // Bulk fetch fields
   std::vector<rdc_gpu_field_value_t> bulk_results;
   if (bulk_fetch_enabled_) {
@@ -93,9 +100,15 @@ rdc_status_t RdcSmiLib::rdc_telemetry_fields_value_get(rdc_gpu_field_t* fields,
       bulk_count = 0;
     }
     values[bulk_count].gpu_index = fields[i].gpu_index;
-    metric_fetcher_->fetch_smi_field(fields[i].gpu_index,
-                                     static_cast<rdc_field_t>(fields[i].field_id),
-                                     &(values[bulk_count].field_value));
+    rdc_field_value& value = values[bulk_count].field_value;
+    value = {};  // ts stays 0 when the fetch returns before it reads anything
+    rdc_status_t status = metric_fetcher_->fetch_smi_field(
+        fields[i].gpu_index, static_cast<rdc_field_t>(fields[i].field_id), &value);
+    if (status != RDC_ST_OK && value.ts == 0) {
+      // Nothing was read, for example from a GPU AMD SMI cannot identify: no sample, rather
+      // than whatever this slot held for the previous field.
+      continue;
+    }
     bulk_count++;
   }
   if (bulk_count != 0) {
@@ -116,15 +129,21 @@ rdc_status_t RdcSmiLib::rdc_telemetry_fields_watch(rdc_gpu_field_t* fields, uint
     return RDC_ST_BAD_PARAMETER;
   }
 
+  // The first event counter that fails to start; the other fields are watched all the
+  // same. A counter that is already counting is no failure.
+  rdc_status_t result = RDC_ST_OK;
   for (uint32_t i = 0; i < fields_count; i++) {
     ret = metric_fetcher_->acquire_smi_handle({fields[i].gpu_index, fields[i].field_id});
-    if (ret != RDC_ST_OK) {
+    if (ret != RDC_ST_OK && ret != RDC_ST_ALREADY_EXIST) {
       RDC_LOG(RDC_ERROR, "Failed to acquire amd_smi handle for field.");
+      if (result == RDC_ST_OK) {
+        result = ret;
+      }
     }
   }
   RDC_LOG(RDC_DEBUG, "acquire " << fields_count << " field handles from amd_smi_lib");
 
-  return RDC_ST_OK;
+  return result;
 }
 
 rdc_status_t RdcSmiLib::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
@@ -133,12 +152,19 @@ rdc_status_t RdcSmiLib::rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
     return RDC_ST_BAD_PARAMETER;
   }
 
+  // The first event counter that fails to stop or to be destroyed, whatever the status;
+  // delete_smi_handle() returns RDC_ST_OK for a field without a counter.
+  rdc_status_t result = RDC_ST_OK;
   for (uint32_t i = 0; i < fields_count; i++) {
-    metric_fetcher_->delete_smi_handle({fields[i].gpu_index, fields[i].field_id});
+    rdc_status_t ret =
+        metric_fetcher_->delete_smi_handle({fields[i].gpu_index, fields[i].field_id});
+    if (ret != RDC_ST_OK && result == RDC_ST_OK) {
+      result = ret;
+    }
   }
   RDC_LOG(RDC_DEBUG, "delete " << fields_count << " field handles from amd_smi_lib");
 
-  return RDC_ST_OK;
+  return result;
 }
 
 rdc_status_t RdcSmiLib::rdc_telemetry_fields_query(uint32_t field_ids[MAX_NUM_FIELDS],

@@ -44,16 +44,12 @@ impl CacheMaintenance {
     pub fn qualify(policy: CachePolicy) -> Result<Self, Error> {
         let recipe = match policy {
             CachePolicy::WriteBack => {
-                let bytes = qualified_line_size()
+                let line_size_bytes = qualified_line_size()
                     .map_err(|source| cache_error("CPU cache recipe", source))?;
-                let line_size_bytes = NonZeroU32::new(bytes).ok_or(Error::Operation {
-                    kind: ErrorKind::Unsupported,
-                    detail: "CPU cache recipe has no line size",
-                })?;
                 Recipe::WriteBack { line_size_bytes }
             }
             CachePolicy::WriteCombined => {
-                if !cfg!(target_arch = "x86_64") {
+                if !cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
                     return Err(Error::Operation {
                         kind: ErrorKind::Unsupported,
                         detail: "write-combined host fence is unavailable",
@@ -130,7 +126,25 @@ impl CacheMaintenance {
                     unsafe { std::arch::x86_64::_mm_mfence() };
                     Ok(())
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                {
+                    // SAFETY: Linux permits EL0 cache maintenance (or emulates
+                    // it). CTR_EL0 supplies the system's safe minimum stride;
+                    // the caller retains every intersecting normal-memory line.
+                    unsafe { core::arch::asm!("dsb osh", options(nostack, preserves_flags)) };
+                    loop {
+                        unsafe {
+                            core::arch::asm!("dc civac, {line}", line = in(reg) line, options(nostack, preserves_flags));
+                        }
+                        if line == last {
+                            break;
+                        }
+                        line += line_size;
+                    }
+                    unsafe { core::arch::asm!("dsb osh", options(nostack, preserves_flags)) };
+                    Ok(())
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 {
                     let _ = (line, last);
                     Err(Error::Operation {
@@ -146,7 +160,14 @@ impl CacheMaintenance {
                     unsafe { std::arch::x86_64::_mm_mfence() };
                     Ok(())
                 }
-                #[cfg(not(target_arch = "x86_64"))]
+                #[cfg(target_arch = "aarch64")]
+                {
+                    // SAFETY: An outer-shareable completion barrier orders
+                    // normal noncacheable/Device stores before notification.
+                    unsafe { core::arch::asm!("dsb osh", options(nostack, preserves_flags)) };
+                    Ok(())
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
                 Err(Error::Operation {
                     kind: ErrorKind::Unsupported,
                     detail: "write-combined host fence is unavailable",
@@ -176,11 +197,11 @@ fn cache_error(operation: &'static str, source: io::Error) -> Error {
     }
 }
 
-/// Reads the CPU's CLFLUSH capability and exact supported line size.
+/// Checks the CPU cache maintenance recipe and its power-of-two line stride.
 #[allow(unsafe_code)]
-fn qualified_line_size() -> io::Result<u32> {
+fn qualified_line_size() -> io::Result<NonZeroU32> {
     #[cfg(target_arch = "x86_64")]
-    {
+    let bytes = {
         // SAFETY: CPUID leaf one exists on every x86-64 processor and does not
         // read caller memory. CLFLUSH is used only when its feature bit is set.
         #[allow(
@@ -188,14 +209,26 @@ fn qualified_line_size() -> io::Result<u32> {
             reason = "CPUID was unsafe on the supported Rust 1.85 toolchain"
         )]
         let leaf = unsafe { std::arch::x86_64::__cpuid(1) };
-        let bytes = ((leaf.ebx >> 8) & 255) * 8;
-        if leaf.edx & (1 << 19) == 0 || !bytes.is_power_of_two() {
+        if leaf.edx & (1 << 19) == 0 {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
-        Ok(bytes)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+        ((leaf.ebx >> 8) & 255) * 8
+    };
+    #[cfg(target_arch = "aarch64")]
+    let bytes = {
+        let ctr: u64;
+        // SAFETY: Linux exposes a sanitized CTR_EL0 to userspace, including
+        // when heterogeneous systems need to trap and emulate the register.
+        unsafe {
+            core::arch::asm!("mrs {ctr}, ctr_el0", ctr = out(reg) ctr, options(nomem, nostack, preserves_flags));
+        }
+        4_u32 << ((ctr >> 16) & 15)
+    };
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    let bytes = 0;
+    NonZeroU32::new(bytes)
+        .filter(|bytes| bytes.is_power_of_two())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
 }
 
 #[cfg(test)]
@@ -205,7 +238,7 @@ mod tests {
 
     #[test]
     fn qualification_keeps_line_flush_and_fence_recipes_distinct() {
-        if cfg!(target_arch = "x86_64") {
+        if cfg!(any(target_arch = "x86_64", target_arch = "aarch64")) {
             let fence = CacheMaintenance::qualify(CachePolicy::WriteCombined).unwrap();
             assert_eq!(fence.line_size_bytes(), None);
             assert_eq!(fence.policy(), CachePolicy::WriteCombined);

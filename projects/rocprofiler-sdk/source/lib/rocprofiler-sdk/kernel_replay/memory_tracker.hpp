@@ -48,8 +48,15 @@ namespace memory_tracker
 // snapshots so a replay only saves/restores its own agent's device memory.
 struct alloc_info_t
 {
-    size_t      size  = 0;
-    hsa_agent_t agent = {.handle = 0};
+    size_t      size        = 0;
+    hsa_agent_t agent       = {.handle = 0};
+    uint64_t    lifetime_id = 0;
+
+    bool operator==(const alloc_info_t& rhs) const
+    {
+        return size == rhs.size && agent.handle == rhs.agent.handle &&
+               lifetime_id == rhs.lifetime_id;
+    }
 };
 
 // ptr -> allocation size in bytes.
@@ -74,6 +81,19 @@ record_free(void* ptr);
 // own agent's device memory.
 alloc_map_t
 snap_inventory(hsa_agent_t agent);
+
+// Unlike the ptr->size snapshot, this view distinguishes allocations that reused a freed address.
+tracked_map_t
+snap_allocation_identity(hsa_agent_t agent);
+
+bool
+allocations_match(hsa_agent_t agent, const tracked_map_t& expected);
+
+// For callers already holding inventory()'s read lock through validation and restore.
+bool
+allocations_match(hsa_agent_t          agent,
+                  const tracked_map_t& expected,
+                  const tracked_map_t& locked_inventory);
 
 // Side inventory of live pool allocations that carried HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG and are
 // otherwise trackable (coarse device VRAM). The main inventory never records those pointers -- the
@@ -102,9 +122,29 @@ tracking_pool_free(void* ptr);
 // the read lock, which blocks a concurrent free for the copy. Callers reachable during finalization
 // must first gate on registration::get_fini_status(): the alloc/free wrappers outlive this static,
 // so touching it after teardown locks a freed mutex. (restore() only runs during active replay, so
-// it is safe without the guard.)
+// it is safe without the guard.) Change it only through modify_inventory().
 rocprofiler::common::Synchronized<tracked_map_t>&
 inventory();
+
+// Counts the inventory's changes, so a replay can tell in one comparison that nothing was recorded
+// or freed since its capture. Read it under the inventory's lock.
+uint64_t
+inventory_generation();
+
+// Bumps inventory_generation(). Called under the write lock, by modify_inventory().
+void
+note_inventory_change();
+
+// Changes the inventory under its write lock. `change(map)` returns whether it changed anything,
+// and each change bumps inventory_generation(). A template, so the call does not allocate.
+template <typename Change>
+void
+modify_inventory(Change&& change)
+{
+    inventory().wlock([&](tracked_map_t& _map) {
+        if(change(_map)) note_inventory_change();
+    });
+}
 }  // namespace memory_tracker
 
 void

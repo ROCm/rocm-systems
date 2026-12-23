@@ -16,6 +16,7 @@
 #include "comm.h"
 #include "debug.h"
 #include "dev_runtime.h"
+#include "gin/gin_anvil_reach.h"
 #include "param.h"
 
 #include <cuda_runtime.h>
@@ -161,6 +162,8 @@ ncclResult_t ncclGinA2AInitOnce(ncclComm* comm) {
     reqs.ginSignalCount = kGinA2AMaxCtas;
     reqs.barrierCount = kGinA2ASdmaCtas;
     reqs.ginConnectionType = NCCL_GIN_CONNECTION_FULL;
+    // The kernel is compiled for SDMA only, so the default backend will not do.
+    reqs.ginType = NCCL_GIN_TYPE_ANVIL_SDMA;
     NCCLCHECK(ncclDevrCommCreateInternal(comm, &reqs, &state->devComm, /*isInternal=*/true,
                                          /*deviceCodeVersion=*/NCCL_VERSION_CODE));
     state->initialized = true;
@@ -177,17 +180,15 @@ bool ncclAllToAllGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* rec
   if (comm == nullptr || comm->bootstrap == nullptr) return false;
   if (count == 0) return false;
 
-  // Scaleup only.
-  if (comm->nNodes != 1) return false;
+  // Scaleup on one host only.
+  if (comm->nNodes != 1 || ginAnvilCommSpansHosts(comm)) return false;
   if (comm->nRanks > kGinA2AMaxRanks) return false;
 
   if (!comm->symmetricSupport) return false;
   if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL) return false;
 
-  // This path runs on the comm's shared GIN backend, so it has to be SDMA.
-  ncclGinType_t ginType = NCCL_GIN_TYPE_NONE;
-  if (ncclGetGinType(comm, &ginType) != ncclSuccess) return false;
-  if (ginType != (ncclGinType_t)NCCL_NET_DEVICE_GIN_ANVIL_SDMA) return false;
+  // The DevComm requests SDMA by type, so SDMA only has to be active, not the default.
+  if (!ncclGinTypeActive(comm, NCCL_GIN_TYPE_ANVIL_SDMA)) return false;
 
   // Every rank must be reachable over LSA.
   if (ncclTeamLsa(comm).nRanks != comm->nRanks) return false;
@@ -203,6 +204,11 @@ bool ncclAllToAllGinSdmaEligible(ncclComm* comm, const void* sendbuff, void* rec
   struct ncclDevrWindow* recvWin = nullptr;
   if (ncclDevrFindWindow(comm, sendbuff, &sendWin) != ncclSuccess || sendWin == nullptr) return false;
   if (ncclDevrFindWindow(comm, recvbuff, &recvWin) != ncclSuccess || recvWin == nullptr) return false;
+  // HIP leaves GPU-only multi-segment windows unregistered with GIN.
+  if ((ncclDevrWindowIsMultiSegment(sendWin) && !ncclDevrWindowHasSysmemSegment(sendWin)) ||
+      (ncclDevrWindowIsMultiSegment(recvWin) && !ncclDevrWindowHasSysmemSegment(recvWin))) {
+    return false;
+  }
 
   // The LSA copy stores 16B vectors, so the window offsets and the per-peer stride
   // have to be aligned. Below one vector the loop never runs, and SDMA is exempt.

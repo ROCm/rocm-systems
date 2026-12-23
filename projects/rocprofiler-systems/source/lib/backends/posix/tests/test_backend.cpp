@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <signal.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 // Covers the posix backend helpers that are pure functions of their input. The system
 // call wrappers are mocked in test_dynamic_dependency_listing.cpp.
@@ -40,5 +41,12 @@ TEST(posix_backend_test, last_call_not_interrupted_on_other_errors)
 {
     errno = EIO;
     EXPECT_FALSE(backend::last_call_interrupted());
+}
+
+TEST(posix_backend_test, current_tid_of_main_thread_is_the_process_id)
+{
+    const auto tid = backend::current_tid();
+
+    EXPECT_EQ(tid, ::getpid());
 }
 }  // namespace

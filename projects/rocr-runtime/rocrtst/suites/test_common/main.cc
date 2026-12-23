@@ -53,12 +53,19 @@
 #include "suites/functional/memory_basic.h"
 #include "suites/functional/memory_access.h"
 #include "suites/functional/ipc.h"
+#include "suites/functional/ipc_extended.h"
 #include "suites/functional/memory_alignment.h"
 #include "suites/functional/memory_atomics.h"
 #include "suites/functional/memory_allocation.h"
 #include "suites/functional/memory_fragment.h"
+#include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
+#include "suites/functional/memory_copy_engine.h"
+#include "suites/functional/batch_copy_dep_signal_limit_test.h"
+#include "suites/functional/concurrent_first_copy.h"
+#include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
+#include "suites/functional/self_modifying_code.h"
 #include "suites/functional/virtual_memory.h"
 #include "suites/functional/loader_reserved_address.h"
 #include "suites/functional/svm_memory.h"
@@ -84,11 +91,15 @@
 #include "suites/functional/concurrent_init.h"
 #include "suites/functional/concurrent_init_shutdown.h"
 #include "suites/functional/concurrent_shutdown.h"
+#include "suites/functional/concurrent_async_copy.h"
 #include "suites/functional/reference_count.h"
+#include "suites/functional/pc_sampling_extension_table_test.h"
 #include "suites/functional/signal_concurrent.h"
 #include "suites/functional/signal_allocation_validation.h"
 #include "suites/functional/signal_wait_multi.h"
+#include "suites/functional/signal_yielding_poll.h"
 #include "suites/functional/metadata_prefetch.h"
+#include "suites/functional/metadata_optional_fields.h"
 #include "suites/functional/aql_barrier_bit.h"
 #include "suites/functional/signal_kernel.h"
 #include "suites/functional/cu_masking.h"
@@ -104,6 +115,8 @@
 #include "suites/functional/counted_queues.h"
 #include "suites/functional/queue_create.h"
 #include "suites/functional/cuid.h"
+#include "suites/functional/pc_sampling_test.h"
+#include "suites/functional/trap_handler_fault_test.h"
 #include "suites/functional/trap_handler_test.h"
 #include "common/os.h"
 #include "common/platform_filter.h"
@@ -178,6 +191,34 @@ TEST(rocrtst, Test_MetadataPrefetchPacket) {
   RunGenericTest(&tst);
 }
 
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
+}
+
 TEST(rocrtstFunc, MemoryAccessTests) {
   MemoryAccessTest mt;
   if (!RunCustomTestProlog(&mt)) return;
@@ -214,6 +255,14 @@ TEST(rocrtstFunc, MemoryAllocateContiguousTest) {
   RunCustomTestEpilog(&ma);
 }
 
+TEST(rocrtstFunc, MemoryFill_Long_Dependency_Copy) {
+  MemoryFill mf;
+
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.LongDependencyCopyTest();
+  RunCustomTestEpilog(&mf);
+}
+
 TEST(rocrtstFunc, MemoryFillTest) {
   MemoryFill mf;
   if (!RunCustomTestProlog(&mf)) return;
@@ -241,11 +290,65 @@ TEST(rocrtstFunc, Concurrent_Shutdown) {
   RunCustomTestEpilog(&cs);
 }
 
+TEST(rocrtstFunc, SDMA_Doorbell_Race) {
+  ConcurrentAsyncCopy sdr;
+  if (!RunCustomTestProlog(&sdr)) return;
+  sdr.TestSdmaDoorbellRace();
+  RunCustomTestEpilog(&sdr);
+}
+
+TEST(rocrtstFunc, SDMA_Engine_Exhaustion) {
+  ConcurrentAsyncCopy see;
+  if (!RunCustomTestProlog(&see)) return;
+  see.TestSdmaEngineExhaustion();
+  RunCustomTestEpilog(&see);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_Signal_Completion_Race) {
+  ConcurrentAsyncCopy scr;
+  if (!RunCustomTestProlog(&scr)) return;
+  scr.TestSignalCompletionRace();
+  RunCustomTestEpilog(&scr);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_Size_Stress) {
+  ConcurrentAsyncCopy vcss;
+  if (!RunCustomTestProlog(&vcss)) return;
+  vcss.TestVaryingCopySizeStress();
+  RunCustomTestEpilog(&vcss);
+}
+
+TEST(rocrtstFunc, Concurrent_Copy_And_Kernel_Dispatch) {
+  ConcurrentAsyncCopy cckd;
+  if (!RunCustomTestProlog(&cckd)) return;
+  cckd.TestConcurrentCopyAndKernelDispatch();
+  RunCustomTestEpilog(&cckd);
+}
+
+TEST(rocrtstFunc, Basic_Memory_Copy_Test) {
+  ConcurrentAsyncCopy bmc;
+  if (!RunCustomTestProlog(&bmc)) return;
+  bmc.TestBasicMemoryCopy();
+  RunCustomTestEpilog(&bmc);
+}
+
+TEST(rocrtstStress, Multithreaded_Memory_Copy_Test) {
+  ConcurrentAsyncCopy mmc;
+  if (!RunCustomTestProlog(&mmc)) return;
+  mmc.TestMultithreadedMemoryCopy();
+  RunCustomTestEpilog(&mmc);
+}
+
 TEST(rocrtstFunc, Reference_Count) {
   ReferenceCountTest rc(true, false);
   if (!RunCustomTestProlog(&rc)) return;
   rc.TestReferenceCount();
   RunCustomTestEpilog(&rc);
+}
+
+TEST(rocrtstFunc, PcSamplingExtensionTable) {
+  PcSamplingExtensionTableTest test;
+  RunGenericTest(&test);
 }
 
 TEST(rocrtstFunc, Max_Reference_Count) {
@@ -304,7 +407,42 @@ TEST(rocrtstFunc, Signal_Wait_All_Satisfying_Values) {
   RunCustomTestEpilog(&swm);
 }
 
-/* Temporary: Disable CU Masking until it is fixed */
+TEST(rocrtstFunc, Signal_Yielding_Poll_Long_Wait_Yields_Cpu) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestLongWaitYieldsCpu();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Nap_Honors_Timeout) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestNapHonorsTimeout();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Completion_During_Nap) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestCompletionDuringNap();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Yielding_Poll_Active_Hint_Widens_Hot_Window) {
+  SignalYieldingPollTest syp(true);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestActiveHintWidensHotWindow();
+  RunCustomTestEpilog(&syp);
+}
+
+TEST(rocrtstFunc, Signal_Busy_Wait_Default_Keeps_Spinning) {
+  SignalYieldingPollTest syp(false);
+  if (!RunCustomTestProlog(&syp)) return;
+  syp.TestDefaultKeepsSpinning();
+  RunCustomTestEpilog(&syp);
+}
+
+/* Disabled: GFX11+ HW_ID register layout for CU identification is uncertain */
 TEST(rocrtstFunc, DISABLED_CU_Masking) {
   CU_Masking sd;
   RunGenericTest(&sd);
@@ -315,42 +453,57 @@ TEST(rocrtstFunc, IPC) {
     RunGenericTest(&ipc);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Set) {
+TEST(rocrtstFunc, IPC_ServerRestart) {
+  IPCServerRestartTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_FreeBeforeDetach) {
+  IPCFreeBeforeDetachTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, IPC_RepeatedHandle) {
+  IPCRepeatedHandleTest test;
+  RunGenericTest(&test);
+}
+
+TEST(rocrtstFunc, Signal_Kernel_Set) {
     SignalKernelTest sk(SET);
     if (!RunCustomTestProlog(&sk)) return;
     sk.TestSignalKernelSet();
     RunCustomTestEpilog(&sk);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Multi_Set) {
+TEST(rocrtstFunc, Signal_Kernel_Multi_Set) {
     SignalKernelTest sk(MULTISET);
     if (!RunCustomTestProlog(&sk)) return;
     sk.TestSignalKernelMultiSet();
     RunCustomTestEpilog(&sk);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Wait) {
+TEST(rocrtstFunc, Signal_Kernel_Wait) {
     SignalKernelTest sw(WAIT);
     if (!RunCustomTestProlog(&sw)) return;
     sw.TestSignalKernelWait();
     RunCustomTestEpilog(&sw);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Multi_Wait) {
+TEST(rocrtstFunc, Signal_Kernel_Multi_Wait) {
     SignalKernelTest sw(MULTIWAIT);
     if (!RunCustomTestProlog(&sw)) return;
     sw.TestSignalKernelMultiWait();
     RunCustomTestEpilog(&sw);
 }
 
-TEST(rocrtstFunc, DISABLED_Aql_Barrier_Bit_Set) {
+TEST(rocrtstFunc, Aql_Barrier_Bit_Set) {
     AqlBarrierBitTest ab(true, false);
     if (!RunCustomTestProlog(&ab)) return;
     ab.BarrierBitSet();
     RunCustomTestEpilog(&ab);
 }
 
-TEST(rocrtstFunc, DISABLED_Aql_Barrier_Bit_Not_Set) {
+TEST(rocrtstFunc, Aql_Barrier_Bit_Not_Set) {
     AqlBarrierBitTest ab(false, true);
     if (!RunCustomTestProlog(&ab)) return;
     ab.BarrierBitNotSet();
@@ -363,6 +516,100 @@ TEST(rocrtstFunc, Memory_Max_Mem) {
     if (!RunCustomTestProlog(&mt)) return;
     mt.MaxSingleAllocationTest();
     RunCustomTestEpilog(&mt);
+}
+
+TEST(rocrtstFunc, Memory_Pointer_Info_UserData) {
+    MemoryTest mt;
+
+    if (!RunCustomTestProlog(&mt)) return;
+    mt.PointerInfoUserDataTest();
+    RunCustomTestEpilog(&mt);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Basic) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.CopyOnEngineTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Negative) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.CopyOnEngineNegativeTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Profiling) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.AsyncCopyProfilingTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.PeerCopyTest();
+    RunCustomTestEpilog(&ce);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignals) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsTest();
+    RunCustomTestEpilog(&dt);
+}
+
+TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
+    BatchCopyDepSignalLimitTest dt;
+    if (!RunCustomTestProlog(&dt)) return;
+    dt.ManyDepSignalsMultiEntryTest();
+    RunCustomTestEpilog(&dt);
+}
+
+// Named in the MemoryCopyEngine_ family so that the tier lists and the platform block
+// lists that match MemoryCopyEngine_* cover it.
+TEST(rocrtstFunc, MemoryCopyEngine_Concurrent_First_D2H) {
+    ConcurrentFirstCopyTest cf;
+    if (!RunCustomTestProlog(&cf)) return;
+    cf.TestConcurrentFirstDeviceToHostCopy();
+    RunCustomTestEpilog(&cf);
+}
+
+TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.DynamicScratchGrowthTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Full_Device_And_Small_Grid_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.ScratchFullDeviceAndSmallGridTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Queue_Create_Hint_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.QueueCreateScratchHintTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Multi_Queue_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.MultiQueueScratchTest();
+    RunCustomTestEpilog(&sm);
+}
+
+TEST(rocrtstFunc, Scratch_Async_Limit_Test) {
+    ScratchMemoryTest sm;
+    if (!RunCustomTestProlog(&sm)) return;
+    sm.AsyncScratchLimitTest();
+    RunCustomTestEpilog(&sm);
 }
 
 TEST(rocrtstFunc, Memory_Available) {
@@ -388,6 +635,13 @@ TEST(rocrtstFunc, Heap_Reservation) {
     if (!RunCustomTestProlog(&hr)) return;
     hr.HeapReservationSurvivesConstrainedAddressSpace();
     RunCustomTestEpilog(&hr);
+}
+
+TEST(rocrtstFunc, TimeStamp_ConvertTickToSystemDomain) {
+  TimeStamp ts;
+  if (!RunCustomTestProlog(&ts)) return;
+  ts.ConvertTickToSystemDomainTest();
+  RunCustomTestEpilog(&ts);
 }
 
 TEST(rocrtstFunc, BarrierPkt_TimeStamp) {
@@ -548,6 +802,13 @@ TEST(rocrtstFunc, Signal_Batch_Agent_Queries) {
     RunCustomTestEpilog(&batch_test);
 }
 
+TEST(rocrtstFunc, Signal_Batch_Arena_Sharing) {
+    SignalBatchTest batch_test;
+    if (!RunCustomTestProlog(&batch_test)) return;
+    batch_test.ArenasShareBlocks();
+    RunCustomTestEpilog(&batch_test);
+}
+
 TEST(rocrtstFunc, Signal_Handle_Hints) {
     SignalBatchTest batch_test;
     if (!RunCustomTestProlog(&batch_test)) return;
@@ -667,7 +928,28 @@ TEST(rocrtstFunc, Memory_Fragment_Coherence_Test) {
     RunCustomTestEpilog(&mf);
 }
 
-TEST(rocrtstFunc, DISABLED_DebugBasicTests) {
+TEST(rocrtstFunc, Memory_Fragment_Device_Kernarg_Test) {
+  MemoryFragment mf;
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.FragmentDeviceKernargTest();
+  RunCustomTestEpilog(&mf);
+}
+
+TEST(rocrtstFunc, Device_Mem_No_Host_Access_Default_Test) {
+    DeviceMemNoHostAccess dm(false);
+    if (!RunCustomTestProlog(&dm)) return;
+    dm.CpuAccessTest();
+    RunCustomTestEpilog(&dm);
+}
+
+TEST(rocrtstFunc, Device_Mem_No_Host_Access_Enabled_Test) {
+    DeviceMemNoHostAccess dm(true);
+    if (!RunCustomTestProlog(&dm)) return;
+    dm.CpuAccessTest();
+    RunCustomTestEpilog(&dm);
+}
+
+TEST(rocrtstFunc, DebugBasicTests) {
     DebugBasicTest mt;
     if (!RunCustomTestProlog(&mt)) return;
     mt.VectorAddDebugTrapTest();
@@ -700,49 +982,76 @@ TEST(rocrtstFunc, TrapHandler_Generic) {
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Requires debugger to be attached. s_trap 3 waits for debugger
-// and the trap handler skips reporting when TTMP11_DEBUG_ENABLED is not set.
-TEST(rocrtstFunc, DISABLED_TrapHandler_Debugger) {
+// s_trap 3 with no debugger attached is serviced by advancing the PC and
+// resuming, so the kernel completes and no queue error is raised. The test
+// asserts that clean completion.
+TEST(rocrtstFunc, TrapHandler_Debugger) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
     TrapHandlerTest th;
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapDebugger();
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Memory fault triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_MemoryViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapMemoryViolation();
-    RunCustomTestEpilog(&th);
+// A VM fault is reported through the AMD system event handler, not through
+// the queue error callback, and it is not recoverable in-process. The test
+// therefore lives in TrapHandlerFaultTest, which forks before hsa_init().
+TEST(rocrtstFunc, TrapHandler_MemoryViolation) {
+    if (rocrtst::SkipOnWsl("GPU VM faults not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerFaultTest thf;
+    if (!RunCustomTestProlog(&thf)) return;
+    thf.TestMemoryViolationReportsFaultEvent();
+    RunCustomTestEpilog(&thf);
 }
 
-// DISABLED: The instruction encoding 0xB0FF0000 may not trigger illegal
-// instruction exception on all GFX generations. Needs ISA-specific encodings.
-TEST(rocrtstFunc, DISABLED_TrapHandler_IllegalInstruction) {
+// 0xFFFFFFFF is a designated-illegal code word and is unallocated on gfx9
+// through gfx12.5, so the encoding is valid on every supported generation.
+// Faults the GPU on purpose: runs in the "isolated" category only.
+TEST(rocrtstFunc, TrapHandler_IllegalInstruction) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
     TrapHandlerTest th;
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapIllegalInstruction();
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: GPU integer divide-by-zero does NOT trap per AMD ISA.
-// Returns 0 for quotient/remainder. Would need FP exception instead.
-TEST(rocrtstFunc, DISABLED_TrapHandler_MathException) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapMathException();
-    RunCustomTestEpilog(&th);
+// The address is outside every aperture on gfx9 through gfx12.5. A hole
+// access may be caught by the hole check (MEMVIOL, delivered as a queue
+// exception) or by address translation (XNACK_ERROR, delivered as a VM
+// fault). The second is not recoverable in-process, so this runs in the
+// forking harness and accepts either.
+// Faults the GPU on purpose: runs in the "isolated" category only.
+TEST(rocrtstFunc, TrapHandler_ApertureViolation) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerFaultTest thf;
+    if (!RunCustomTestProlog(&thf)) return;
+    thf.TestApertureViolationFaults();
+    RunCustomTestEpilog(&thf);
 }
 
-// DISABLED: Wild pointer access triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_ApertureViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapApertureViolation();
-    RunCustomTestEpilog(&th);
+// PC Sampling Tests (AILIROCR-176)
+// Coverage for the hsa_ven_amd_pcs_* extension. Skips cleanly on agents that
+// do not advertise PC sampling support rather than failing.
+
+TEST(rocrtstFunc, PcSampling_IterateConfigurations) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestIterateConfigurations();
+    RunCustomTestEpilog(&pcs);
+}
+
+TEST(rocrtstFunc, PcSampling_HostTrapSessionLifecycle) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestHostTrapSessionLifecycle();
+    RunCustomTestEpilog(&pcs);
+}
+
+TEST(rocrtstFunc, PcSampling_StochasticSessionLifecycle) {
+    PcSamplingTest pcs;
+    if (!RunCustomTestProlog(&pcs)) return;
+    pcs.TestStochasticSessionLifecycle();
+    RunCustomTestEpilog(&pcs);
 }
 
 TEST(rocrtstFunc, Memory_Alignment_Test) {
@@ -762,6 +1071,9 @@ TEST(rocrtstFunc, AgentPropertiesTests) {
     if (!RunCustomTestProlog(&propTest)) return;
     propTest.QueryAgentUUID();
     propTest.QueryAgentClockCounters();
+    propTest.QueryGpuShaderEngineTopology();
+    propTest.QuerySystemInfo();
+    propTest.QueryGpuAgentInfo();
     RunCustomTestEpilog(&propTest);
 }
 
@@ -882,6 +1194,14 @@ TEST(rocrtstFunc, VirtMemory_Interprocess_HostPool_Test) {
     RunCustomTestEpilog(&vmt);
 }
 
+// ROCM-35365: needs three GPUs. Skips otherwise.
+TEST(rocrtstFunc, VirtMemory_Interprocess_PeerGpu_HostAccess_Test) {
+    if (rocrtst::SkipOnWsl("CPU-agent vmem set_access unavailable on WSL/DXG")) return;
+    VirtMemoryTestInterProcess vmt(PoolType::kPeerGpuHostAccess);
+    if (!RunCustomTestProlog(&vmt)) return;
+    RunCustomTestEpilog(&vmt);
+}
+
 TEST(rocrtstFunc, VirtMemory_FabricExport_Readiness_Test) {
   VirtMemoryTestBasic vmt;
   if (!RunCustomTestProlog(&vmt)) return;
@@ -908,6 +1228,24 @@ TEST(rocrtstFunc, Loader_ReservedAddress_Test) {
   if (!RunCustomTestProlog(&lra)) return;
   lra.LoadAtAddressTest();
   RunCustomTestEpilog(&lra);
+}
+
+// Self-modifying kernel code (ROCM-35671). The host rewrites one instruction
+// of a loaded kernel between dispatches.
+TEST(rocrtstFunc, SelfModifyingCode_ICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithICacheInv();
+  RunCustomTestEpilog(&smc);
+}
+
+// DISABLED: the kernel skips s_icache_inv, so a GPU that still caches the old
+// instruction fails this. It shows what the enabled test guards against.
+TEST(rocrtstFunc, DISABLED_SelfModifyingCode_NoICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithoutICacheInv();
+  RunCustomTestEpilog(&smc);
 }
 
 TEST(rocrtstFunc, Filter_Devices_Test) {
@@ -1015,6 +1353,20 @@ TEST(rocrtstFunc, Queue_Create_Invalid_Args_Test) {
   RunCustomTestEpilog(&qt);
 }
 
+TEST(rocrtstFunc, Queue_Create_Aql_Info_Test) {
+  QueueCreateTest qt;
+  if (!RunCustomTestProlog(&qt)) return;
+  qt.AqlQueueInfoTest();
+  RunCustomTestEpilog(&qt);
+}
+
+TEST(rocrtstFunc, Queue_Create_Aql_Priority_CuMask_Test) {
+  QueueCreateTest qt;
+  if (!RunCustomTestProlog(&qt)) return;
+  qt.AqlQueuePriorityAndCuMaskTest();
+  RunCustomTestEpilog(&qt);
+}
+
 #ifdef HSA_ENABLE_AMDCUID_SUPPORT
 TEST(rocrtstFunc, Cuid_GPU_Validation_Test) {
   CuidTest ct;
@@ -1065,7 +1417,7 @@ TEST(rocrtstNeg, Queue_Validation_InvalidPacket) {
     RunCustomTestEpilog(&qv);
 }
 
-TEST(rocrtstNeg, DISABLED_Queue_Validation_InvalidWorkGroupSize) {
+TEST(rocrtstNeg, Queue_Validation_InvalidWorkGroupSize) {
     QueueValidation qv(false, false, false, false, true);
     if (!RunCustomTestProlog(&qv)) return;
     qv.QueueValidationForInvalidWorkGroupSize();
@@ -1114,7 +1466,25 @@ TEST(rocrtstStress, Queue_LoadStore_Write_Index_ConcurrentTest) {
     RunCustomTestEpilog(&Qw);
 }
 
+// Memory_Async_Copy_Blit repeats Memory_Async_Copy with HSA_ENABLE_SDMA=0 so
+// the copies go through the blit kernels. If the caller already exported
+// HSA_ENABLE_SDMA=0, the plain test is a blit run too, so the Blit test is
+// skipped once the plain test has run in this process.
+//
+// There is no Blit variant of Memory_Async_Copy_On_Engine: with SDMA disabled
+// the runtime forces every on-engine copy onto the device-to-device blit, so
+// the engine selection that test exercises has no effect.
+static bool sAsyncCopyRan = false;
+
+static bool SkipBlitDuplicate(bool plain_test_ran) {
+  const char* sdma = rocrtst::GetEnv("HSA_ENABLE_SDMA");
+  if (!plain_test_ran || sdma == nullptr || std::string(sdma) != "0") return false;
+  return rocrtst::SkipCurrentTest("HSA_ENABLE_SDMA=0 is already exported and the "
+                                  "non-Blit test already ran");
+}
+
 TEST(rocrtstPerf, Memory_Async_Copy) {
+  sAsyncCopyRan = true;
   MemoryAsyncCopy mac;
   // To do full test, uncomment this:
   //  mac.set_full_test(true);
@@ -1126,9 +1496,35 @@ TEST(rocrtstPerf, Memory_Async_Copy) {
   RunGenericTest(&mac);
 }
 
+TEST(rocrtstPerf, Memory_Async_Copy_Blit) {
+  if (SkipBlitDuplicate(sAsyncCopyRan)) return;
+  // Declared before the test object so the variable is restored after Close().
+  RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+  rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+  MemoryAsyncCopy mac;
+  RunGenericTest(&mac);
+}
+
 TEST(rocrtstPerf, Memory_Async_Copy_On_Engine) {
     MemoryAsyncCopyOnEngine mac;
     RunGenericTest(&mac);
+}
+
+// concurrent async copy tests using MemoryAsyncCopy infrastructure
+TEST(rocrtstPerf, Memory_Async_Copy_Concurrent) {
+  MemoryAsyncCopy mac;
+  mac.set_skip_benchmark_run(true);  // Run() should stay minimal; see memory_async_copy.h
+  if (!RunCustomTestProlog(&mac)) return;
+  mac.TestConcurrentAsyncCopy();
+  RunCustomTestEpilog(&mac);
+}
+
+TEST(rocrtstPerf, Memory_Async_Copy_Multi_GPU_P2P) {
+  MemoryAsyncCopy mac;
+  mac.set_skip_benchmark_run(true);  // Run() should stay minimal; see memory_async_copy.h
+  if (!RunCustomTestProlog(&mac)) return;
+  mac.TestMultiGpuP2P();
+  RunCustomTestEpilog(&mac);
 }
 
 TEST(rocrtstPerf, ENQUEUE_LATENCY) {
@@ -1138,6 +1534,7 @@ TEST(rocrtstPerf, ENQUEUE_LATENCY) {
   RunGenericTest(&multiPacketequeue);
 }
 
+// DISABLED: Requires NUMA hardware, libnuma, and ENABLE_COPY_NUMA compile flag.
 #if ENABLE_COPY_NUMA
 TEST(rocrtstPerf, DISABLED_Memory_Async_Copy_NUMA) {
   MemoryAsyncCopyNUMA numa;

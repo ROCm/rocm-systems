@@ -293,7 +293,7 @@ const core::MemoryRegion* RegionMemory::AgentLocal(hsa_agent_t agent, bool is_co
           std::find_if(gpu_agent->regions().begin(), gpu_agent->regions().end(),
                        [&](const std::shared_ptr<const core::MemoryRegion>& region) {
                          auto amd_region = static_cast<const AMD::MemoryRegion*>(region.get());
-                         return amd_region->IsLocalMemory() && (!amd_region->fine_grain());
+                         return amd_region->IsGeneralCoarseLocal();
                        });
       return region_it == gpu_agent->regions().end() ? nullptr : region_it->get();
     }
@@ -406,11 +406,17 @@ bool RegionMemory::Freeze() {
       isGpuDevice && (external_ || isLargeBarDisabled || size_ > code_object_dmacopy_size);
 
   if (shouldDmaCopy) {
-      if (HSA_STATUS_SUCCESS != agent->DmaCopy(ptr_, host_ptr_, size_)) return false;
+    if (HSA_STATUS_SUCCESS != agent->DmaCopy(ptr_, host_ptr_, size_)) return false;
+  } else if (isGpuDevice) {
+    // Non-temporal stores keep the segment out of the cache of a host that maps device memory
+    // write-back (coherent xGMI). Otherwise every GPU fetch of its code, kernel descriptors and
+    // data would snoop the host. Both allocations are page-granular, so copying whole 16-byte
+    // chunks stays inside them.
+    nontemporal_copy(ptr_, host_ptr_, AlignUp(size_, 16));
+    store_fence();
+    if (is_code_) reinterpret_cast<AMD::GpuAgent*>(agent)->PcieWcFlush(ptr_, size_);
   } else {
-      memcpy(ptr_, host_ptr_, size_);
-      if (is_code_ && isGpuDevice)
-        reinterpret_cast<AMD::GpuAgent*>(agent)->PcieWcFlush(ptr_, size_);
+    memcpy(ptr_, host_ptr_, size_);
   }
 
   // Invalidate agent caches if needed
@@ -613,9 +619,10 @@ bool LoaderContext::SegmentFreeze(amdgpu_hsa_elf_segment_t segment, // not used.
 bool LoaderContext::ImageExtensionSupported() {
   hsa_status_t hsa_status = HSA_STATUS_SUCCESS;
   bool result = false;
+  uint16_t version_minor = 0;
 
-  hsa_status =
-      HSA::hsa_system_extension_supported(HSA_EXTENSION_IMAGES, 1, 0, &result);
+  hsa_status = HSA::hsa_system_major_extension_supported(HSA_EXTENSION_IMAGES, 1, &version_minor,
+                                                         &result);
   if (HSA_STATUS_SUCCESS != hsa_status) {
     return false;
   }

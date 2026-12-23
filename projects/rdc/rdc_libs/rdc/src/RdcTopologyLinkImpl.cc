@@ -29,6 +29,7 @@ THE SOFTWARE.
 
 #include <algorithm>
 #include <ctime>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <unordered_map>
@@ -93,7 +94,10 @@ rdc_status_t RdcTopologyLinkImpl::rdc_device_topology_get(uint32_t gpu_index,
   // link_infos[i] describes the link from gpu_index to GPU i.
   for (uint32_t i = 0; i < count; i++) {
     results->link_infos[i].gpu_index = i;
-    if (i == gpu_index) {
+    amdsmi_processor_handle peer_handle = nullptr;
+    err = get_processor_handle_from_id(i, &peer_handle);
+    // gpu_index can be a partition instance index, so compare processors, not indexes.
+    if (err == AMDSMI_STATUS_SUCCESS && peer_handle == processor_handle) {
       // No link to itself: report N/A values, as for a failed query.
       results->link_infos[i].weight = std::numeric_limits<uint64_t>::max();
       results->link_infos[i].min_bandwidth = std::numeric_limits<uint64_t>::max();
@@ -101,18 +105,29 @@ rdc_status_t RdcTopologyLinkImpl::rdc_device_topology_get(uint32_t gpu_index,
       results->link_infos[i].hops = std::numeric_limits<uint64_t>::max();
       continue;
     }
-
-    amdsmi_processor_handle peer_handle;
-    err = get_processor_handle_from_id(i, &peer_handle);
+    if (err == AMDSMI_STATUS_NOT_FOUND) {
+      // An unavailable GPU has no links: its entry reads N/A.
+      rdc_topology_link_info_t& unavailable = results->link_infos[i];
+      unavailable.weight = std::numeric_limits<uint64_t>::max();
+      unavailable.min_bandwidth = std::numeric_limits<uint64_t>::max();
+      unavailable.max_bandwidth = std::numeric_limits<uint64_t>::max();
+      unavailable.hops = std::numeric_limits<uint64_t>::max();
+      unavailable.link_type = RDC_IOLINK_TYPE_UNDEFINED;
+      unavailable.is_p2p_accessible = false;
+      continue;
+    }
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs processor handle information: " << err);
       return RDC_ST_NOT_FOUND;
     }
 
+    // A failed amd-smi call may still have written its output parameters, so
+    // each failure puts them back to N/A rather than leaving what it wrote.
     uint64_t weight = std::numeric_limits<uint64_t>::max();
     err = amdsmi_topo_get_link_weight(processor_handle, peer_handle, &weight);
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs weight information: " << err);
+      weight = std::numeric_limits<uint64_t>::max();
     }
 
     uint64_t min_bandwidth = std::numeric_limits<uint64_t>::max();
@@ -121,6 +136,8 @@ rdc_status_t RdcTopologyLinkImpl::rdc_device_topology_get(uint32_t gpu_index,
                                                          &min_bandwidth, &max_bandwidth);
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs detail information: " << err);
+      min_bandwidth = std::numeric_limits<uint64_t>::max();
+      max_bandwidth = std::numeric_limits<uint64_t>::max();
     }
 
     uint64_t hops = std::numeric_limits<uint64_t>::max();
@@ -128,12 +145,15 @@ rdc_status_t RdcTopologyLinkImpl::rdc_device_topology_get(uint32_t gpu_index,
     err = amdsmi_topo_get_link_type(processor_handle, peer_handle, &hops, &type);
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs hops and type information: " << err);
+      hops = std::numeric_limits<uint64_t>::max();
+      type = AMDSMI_LINK_TYPE_UNKNOWN;
     }
 
     bool accessible = false;
     err = amdsmi_is_P2P_accessible(processor_handle, peer_handle, &accessible);
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs P2P accessible information: " << err);
+      accessible = false;
     }
 
     results->link_infos[i].weight = weight;
@@ -169,7 +189,11 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
 
   // Assign the index to the index list
   count = device_count.value.l_int;
-  assert(count <= RDC_MAX_NUM_DEVICES);
+  if (count > RDC_MAX_NUM_DEVICES) {
+    RDC_LOG(RDC_ERROR,
+            "GPU count " << count << " exceeds the link status limit " << RDC_MAX_NUM_DEVICES);
+    return RDC_ST_MAX_LIMIT;
+  }
   for (uint32_t i = 0; i < count; i++) {
     gpu_index_list[i] = i;
   }
@@ -178,9 +202,15 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
   for (uint32_t i = 0; i < count; i++) {
     amdsmi_processor_handle processor_handle;
     err = get_processor_handle_from_id(gpu_index_list[i], &processor_handle);
+    if (err == AMDSMI_STATUS_NOT_FOUND) {
+      // A GPU AMD SMI cannot identify keeps its index and reports no links.
+      results->gpus[i].gpu_index = gpu_index_list[i];
+      results->gpus[i].link_types = RDC_IOLINK_TYPE_XGMI;
+      continue;
+    }
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs processor handle information: " << err);
-      return status;
+      return RDC_ST_NOT_FOUND;
     }
 
     amdsmi_xgmi_link_status_t link_status = {};
@@ -188,12 +218,9 @@ rdc_status_t RdcTopologyLinkImpl::rdc_link_status_get(rdc_link_status_t* results
     if (err != AMDSMI_STATUS_SUCCESS) {
       RDC_LOG(RDC_INFO, "Fail to get process GPUs xgmi link information: " << err);
       // A failed call can leave link_status unset or partly set, so report no
-      // links. NOT_SUPPORTED is the exception: amdsmi returns it with every link
-      // filled in as disabled when no link is enabled. When it returns
-      // NOT_SUPPORTED before writing anything, the zero-init leaves 0 links.
-      if (err != AMDSMI_STATUS_NOT_SUPPORTED) {
-        link_status.total_links = 0;
-      }
+      // links. AMD SMI also returns NOT_SUPPORTED, with each link marked disabled,
+      // when the GPU metrics hold no state for any link, as on a GPU without XGMI.
+      link_status.total_links = 0;
     }
     // Never copy more links than either status array holds.
     const uint32_t num_links =

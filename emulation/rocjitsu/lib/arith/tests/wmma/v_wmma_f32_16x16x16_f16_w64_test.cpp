@@ -9,7 +9,7 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/exact_simd.h"
 #include "wmma/helpers.h"
 #include <bit>
@@ -29,12 +29,12 @@ using Registers = rocjitsu::arith::test::Registers<64, 64>;
 // and semantics.
 TEST(WmmaF32F16W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::expect_wmma_exact_simd<false, 64, true, false>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w64);
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w64);
 
   rocjitsu::arith::test::expect_matrix_modifiers<false, 64, true>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w64);
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w64);
   rocjitsu::arith::test::expect_wmma_fixed_controls<false, 64, true, false>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w64);
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w64);
 
   std::minstd_rand random;
   uint32_t a[16][16], b[16][16], c[16][16];
@@ -64,12 +64,12 @@ TEST(WmmaF32F16W64Gfx11, Arithmetic) {
   Registers input;
   for (int row = 0; row < 16; ++row) {
     for (int k = 0; k < 16; ++k) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 64>(input.v, row, k, a[row][k]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 64>(input.v, row, k, a[row][k]);
     }
   }
   for (int k = 0; k < 16; ++k) {
     for (int col = 0; col < 16; ++col) {
-      rocjitsu::arith::test::set_wmma_gfx11<16, 64>(input.v + 8, col, k, b[k][col]);
+      rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 64>(input.v + 8, col, k, b[k][col]);
     }
   }
   // Map each logical accumulator to its destination register and lane.
@@ -106,12 +106,17 @@ TEST(WmmaF32F16W64Gfx11, Arithmetic) {
   };
   // clang-format on
 
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f32_16x16x16_f16_w64, input,
-                                                     21, 0, 8, 16,
+  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_internal_arith_v_wmma_f32_16x16x16_f16_w64,
+                                                     input, 21, 0, 8, 16,
                                                      rocjitsu::arith::test::kFloatingWmmaModifiers);
 
   // A occupies 8 registers, B 8, C/D 4. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
   rocjitsu::arith::test::expect_wmma_f32_arithmetic</*Gfx11=*/true>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w64, input, golden, {0, 4, 8, 12, 16, 21});
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w64, input, golden, {0, 4, 8, 12, 16, 21});
+}
+
+TEST(WmmaF32F16W64Gfx11, GroupOperands) {
+  rocjitsu::arith::test::expect_gfx11_wmma_group_operands_float<false, 64, false>(
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w64);
 }

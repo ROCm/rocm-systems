@@ -230,9 +230,9 @@ All ReduceSum variants reduce from N sources to one destination using sum. See :
    *basePtr* is the base pointer, *displ* is the stride in bytes; *dstPtr* and *count* are as for
    :ref:`ncclLsaReduceSum <ncclLsaReduceSum-window-team>`.
 
-**Multimem reduce (ncclMultimemReduceSum)** — Multimem reduce uses NVLink SHARP (NVLS) multicast; the NVLink
+**Multimem reduce** (:cpp:func:`ncclMultimemReduceSum`) — Multimem reduce uses NVLink SHARP (NVLS) multicast; the NVLink
 Switch performs the reduction from multimem sources. To query NVLS/multimem capability from the host, call
-:c:func:`ncclCommQueryProperties` and check the :c:member:`multimemSupport` field of :c:type:`ncclCommProperties_t`.
+:c:func:`ncclCommQueryProperties` and check the :c:member:`multimemSupport <ncclCommProperties_t.multimemSupport>` field of :c:type:`ncclCommProperties_t`.
 **Multimem restriction:** The local rank (self) must always be part of the multimem reduction or store; the multimem
 source or destination logically includes the calling rank. For multimem reduce, supported element types are
 ``float``, ``double``, ``half``; the low-precision types when available: ``__nv_bfloat16``, ``__nv_fp8_e4m3``,
@@ -249,7 +249,7 @@ and block-size combinations.
    Reduces from the multimem source *src* (one logical buffer maps to all participating ranks) into local *dstPtr*.
    Invocation as for :ref:`ncclLsaReduceSum <ncclLsaReduceSum-window-devComm>`.
    *src* is the symmetric pointer to the multimem source; *dstPtr* is the local destination; *count* is the number of
-   elements; *multimemHandle* identifies the multimem context. To obtain it, set :c:member:`lsaMultimem` to true in
+   elements; *multimemHandle* identifies the multimem context. To obtain it, set :c:member:`lsaMultimem <ncclDevCommRequirements.lsaMultimem>` to true in
    :c:type:`ncclDevCommRequirements` when calling :c:func:`ncclDevCommCreate`; the handle is then available from the
    device communicator in device code.
 
@@ -281,6 +281,9 @@ Copy (Broadcast) — One Source to N Destinations
 All Copy variants copy from one source to N destinations. See :ref:`common template parameters
 <device_api_reducecopy_common_params>`. Invocation as for
 :ref:`ncclLsaReduceSum <ncclLsaReduceSum-window-devComm>`; for Copy, the source is local to the invoking rank.
+
+On SM 10.0 and later (Blackwell), :ref:`ncclLsaCopyTma <ncclLsaCopyTma-window-devComm>` is a Tensor Memory Accelerator
+(TMA) implementation of the same LSA copy. It stages user data through a caller-provided shared memory buffer.
 
 .. _ncclLsaCopy-window-devComm:
 
@@ -337,6 +340,93 @@ All Copy variants copy from one source to N destinations. See :ref:`common templ
 
    Same as :ref:`above <ncclLsaCopy-symptr-devComm>`, except the user passes *team* explicitly instead of *devComm*.
 
+**TMA copy** (:cpp:func:`ncclLsaCopyTma`) — Same LSA copy as :ref:`ncclLsaCopy <ncclLsaCopy-window-devComm>`, implemented with
+the Tensor Memory Accelerator. Compile and launch the kernel for SM 10.0+ (``__CUDA_ARCH__ >= 1000``). Pass the
+staging-buffer size as the argument *smemBytesTotal* after the buffer pointer *smemPtr*.
+
+.. _device_api_reducecopy_tma_requirements:
+
+**Requirements (caller must guarantee).** Violating these is undefined behavior except for the size checks described
+below.
+
+* **Architecture:** Device code must be compiled and the kernel launched on SM 10.0 or later. On older architectures
+  the call is a no op.
+  On ROCm (AMD GPUs) ``ncclLsaCopyTma`` is not supported: it compiles, but calling it traps the kernel. Use
+  :ref:`ncclLsaCopy <ncclLsaCopy-window-devComm>` instead.
+* **Coop:** *Coop* must be ``ncclCoopThread``, ``ncclCoopWarp``, or ``ncclCoopCta``.
+* **Element type:** ``sizeof(T)`` must divide 16 (the TMA transfer unit). This holds for the types listed under
+  :ref:`common template parameters <device_api_reducecopy_common_params>`.
+* **Count:** ``count * sizeof(T)`` must be a multiple of 16.
+* **Alignment:** *srcPtr*, every destination, and *smemPtr* must be 16-byte aligned. Window and ``ncclSymPtr``
+  destinations satisfy this for all peers at once, since a window offset has the same alignment on every LSA peer.
+  For a custom destination lambda there is no such guarantee — each pointer it returns must be 16-byte aligned on
+  its own.
+* **Shared memory:** *smemBytesTotal* must be at least 32 bytes (16 bytes of staging data plus a 16-byte mbarrier)
+  and must not exceed the number of shared-memory bytes the kernel actually provides at *smemPtr*. The launch must
+  reserve at least *smemBytesTotal* bytes of dynamic shared memory when *smemPtr* is dynamic ``__shared__``.
+* **Size validation:** Values below 32 skip the copy and assert when ``NCCL_DEVICE_DEBUG_CHECKS=1``.
+
+.. _ncclLsaCopyTma-window-devComm:
+
+.. cpp:function:: template<typename T, typename Coop, typename IntCount> void ncclLsaCopyTma(Coop coop, T* srcPtr, ncclWindow_t window, size_t offset, IntCount count, ncclDevComm_t devComm, char* smemPtr, int smemBytesTotal)
+
+   For shared requirements (invocation model, memory), see the :ref:`introduction <device_api_reducecopy>`. For TMA
+   architecture, coop, alignment, count, and shared-memory requirements, see
+   :ref:`above <device_api_reducecopy_tma_requirements>`.
+
+   Copies from local *srcPtr* into the symmetric buffer at *window* + *offset* on all :ref:`LSA <device_api_lsa>`
+   peers, staging through *smemPtr*. Pass *devComm* (the device communicator). *srcPtr*, *window*, *offset*, and
+   *count* are as for :ref:`ncclLsaCopy <ncclLsaCopy-window-devComm>`. *smemPtr* is the start of *smemBytesTotal*
+   bytes of 16-byte-aligned shared memory owned by the caller. Barrier usage: synchronize before and after when using
+   remote memory (see :ref:`ncclLsaReduceSum <ncclLsaReduceSum-window-devComm>`).
+
+   Example — differs from :ref:`ncclLsaCopy <ncclLsaCopy-window-devComm>` only in the staging buffer. Device side:
+
+   .. code-block:: cpp
+
+      constexpr int smemBytes = 16 << 10;  // 16 KiB staging for the whole CTA
+      extern __shared__ char smemScratch[];
+      ncclLsaCopyTma<T, ncclCoopCta, size_t>(ctaCoop, srcPtr, recvwin, dstOffset, count, devComm,
+                                          smemScratch, smemBytes);
+
+   Host side, which must reserve the same byte count:
+
+   .. code-block:: cpp
+
+      cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smemBytes);
+      kernel<<<grid, block, smemBytes, stream>>>(...);
+
+.. _ncclLsaCopyTma-window-team:
+
+.. cpp:function:: template<typename T, typename Coop, typename IntCount> void ncclLsaCopyTma(Coop coop, T* srcPtr, ncclWindow_t window, size_t offset, IntCount count, ncclTeam team, char* smemPtr, int smemBytesTotal)
+
+   For shared requirements (invocation model, memory), see the :ref:`introduction <device_api_reducecopy>`. For TMA
+   requirements, see :ref:`above <device_api_reducecopy_tma_requirements>`.
+
+   Same as :ref:`above <ncclLsaCopyTma-window-devComm>`, except the user passes *team* explicitly (e.g.
+   ``ncclTeamLsa(devComm)``) instead of *devComm*.
+
+.. _ncclLsaCopyTma-symptr-devComm:
+
+.. cpp:function:: template<typename T, typename Coop, typename IntCount> void ncclLsaCopyTma(Coop coop, T* srcPtr, ncclSymPtr<T> dst, IntCount count, ncclDevComm_t devComm, char* smemPtr, int smemBytesTotal)
+
+   For shared requirements (invocation model, memory), see the :ref:`introduction <device_api_reducecopy>`. For TMA
+   requirements, see :ref:`above <device_api_reducecopy_tma_requirements>`.
+
+   Same as :ref:`above <ncclLsaCopyTma-window-devComm>`, but the destination is given by symmetric pointer *dst*
+   instead of (window, offset). *srcPtr*, *count*, *devComm*, *smemPtr*, and *smemBytesTotal* are as for
+   :ref:`ncclLsaCopyTma <ncclLsaCopyTma-window-devComm>`. You can construct *dst* with 0 offset and use
+   ``dst + elementOffset`` for element-based indexing.
+
+.. _ncclLsaCopyTma-symptr-team:
+
+.. cpp:function:: template<typename T, typename Coop, typename IntCount> void ncclLsaCopyTma(Coop coop, T* srcPtr, ncclSymPtr<T> dst, IntCount count, ncclTeam team, char* smemPtr, int smemBytesTotal)
+
+   For shared requirements (invocation model, memory), see the :ref:`introduction <device_api_reducecopy>`. For TMA
+   requirements, see :ref:`above <device_api_reducecopy_tma_requirements>`.
+
+   Same as :ref:`above <ncclLsaCopyTma-symptr-devComm>`, except the user passes *team* explicitly instead of *devComm*.
+
 .. _ncclLocalCopy-strided:
 
 .. cpp:function:: template<typename T, typename Coop, typename IntCount, int UNROLL> void ncclLocalCopy(Coop coop, T* srcPtr, int nDst, T* basePtr, size_t displ, IntCount count)
@@ -348,8 +438,8 @@ All Copy variants copy from one source to N destinations. See :ref:`common templ
    ``basePtr + i*displ`` for
    *i* = 0…*nDst* − 1. *displ* is the stride in bytes; *count* is the number of elements copied to each destination.
 
-**Multimem copy (ncclMultimemCopy)** — Copies from one local source to one multimem destination (one logical buffer
-over all ranks). Uses NVLink SHARP (NVLS) multicast. Query :c:member:`multimemSupport` for capability; *multimemHandle*
+**Multimem copy** (:cpp:func:`ncclMultimemCopy`) — Copies from one local source to one multimem destination (one logical buffer
+over all ranks). Uses NVLink SHARP (NVLS) multicast. Query :c:member:`multimemSupport <ncclCommProperties_t.multimemSupport>` for capability; *multimemHandle*
 as for :ref:`multimem reduce <ncclMultimemReduceSum-symptr>`. All element types are supported; for types less than
 32 bits wide, the define described above (e.g. ``NCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1``) must be set for some
 count and pointer combinations.
@@ -480,8 +570,8 @@ Multimem ReduceSumCopy (ncclMultimemReduceSumCopy)
 
 Reduces from one multimem source and copies to one multimem destination (each one logical buffer maps to all
 participating ranks) in one call. To query multimem capability from the host, call :c:func:`ncclCommQueryProperties`
-and check the :c:member:`multimemSupport` field of :c:type:`ncclCommProperties_t`. The multimem handle is obtained by
-setting :c:member:`lsaMultimem` to true in :c:type:`ncclDevCommRequirements` when calling :c:func:`ncclDevCommCreate`;
+and check the :c:member:`multimemSupport <ncclCommProperties_t.multimemSupport>` field of :c:type:`ncclCommProperties_t`. The multimem handle is obtained by
+setting :c:member:`lsaMultimem <ncclDevCommRequirements.lsaMultimem>` to true in :c:type:`ncclDevCommRequirements` when calling :c:func:`ncclDevCommCreate`;
 it is then available from the device communicator in device code.
 
 .. _ncclMultimemReduceSumCopy-window:
@@ -635,6 +725,32 @@ Use a source lambda that maps index *i* to the *i*-th *other* rank and pass *nSr
    returning ``T*`` for each of *nDst* destinations. *srcPtr* is the local source; *coop* and *count* as for
    :ref:`ncclLsaCopy <ncclLsaCopy-window-team>`. *dstLambda* is called with indices 0 to *nDst* − 1.
 
+.. _ncclLsaCopyTma-lambda:
+
+.. cpp:function:: template<typename T, typename Coop, typename DstLambda, typename IntCount> void ncclLsaCopyTma(Coop coop, T* srcPtr, DstLambda dstLambda, int nDst, IntCount count, char* smemPtr, int smemBytesTotal)
+
+   For shared requirements (invocation model, memory), see the :ref:`introduction <device_api_reducecopy>`. For TMA
+   architecture, coop, alignment, count, and shared-memory requirements, see
+   :ref:`TMA copy requirements <device_api_reducecopy_tma_requirements>`. For the lambda itself, see
+   :ref:`Conditions for the lambda <device_api_reducecopy_lambda>`.
+
+   Same as :ref:`ncclLsaCopy <ncclLsaCopy-lambda>` for the destination layout, but implemented with TMA as
+   :ref:`ncclLsaCopyTma <ncclLsaCopyTma-window-team>`. *dstLambda*(index) returns ``T*`` for each of *nDst*
+   destinations. Each destination pointer is independent and must itself be 16-byte aligned. *srcPtr* is the local
+   source; *smemPtr* is the staging buffer with capacity *smemBytesTotal* bytes; *coop* and *count* are as for
+   :ref:`ncclLsaCopyTma <ncclLsaCopyTma-window-team>`. *dstLambda* is called with indices 0 to *nDst* − 1.
+
+   Example:
+
+   .. code-block:: cpp
+
+      ncclTeam team = ncclTeamLsa(devComm);
+      auto dstLambda = [=] __device__ (int i) -> T* {
+        return (T*)ncclGetLsaPointer(recvwin, dstOffset, i);
+      };
+      ncclLsaCopyTma<T, ncclCoopCta, decltype(dstLambda), size_t>(
+        ctaCoop, srcPtr, dstLambda, team.nRanks, count, smemScratch, smemBytes);
+
 .. _ncclLocalCopy-lambda:
 
 .. cpp:function:: template<typename T, typename Coop, typename DstLambda, typename IntCount, int UNROLL> void ncclLocalCopy(Coop coop, T* srcPtr, DstLambda dstLambda, int nDst, IntCount count)
@@ -648,7 +764,7 @@ Use a source lambda that maps index *i* to the *i*-th *other* rank and pass *nSr
 .. _ncclLsaReduceSumLsaCopy-lambda:
 
 The following four overloads are the lambda-based forms of ReduceSumCopy. They differ by whether the **source** and
-**destination** are **:ref:`LSA <device_api_lsa>`** or **multimem**. For any **multimem** side, the common case is a
+**destination** are :ref:`LSA <device_api_lsa>` or **multimem**. For any **multimem** side, the common case is a
 single multimem pointer (one already represents multiple remote spaces). Multiple multimem pointers are also
 supported; the API then
 initiates multicast to or from all of them.
@@ -661,7 +777,7 @@ initiates multicast to or from all of them.
 
    For shared requirements (invocation model, memory, alignment), see the :ref:`introduction <device_api_reducecopy>`.
 
-   **Source: :ref:`LSA <device_api_lsa>`. Destination: LSA.** Same as
+   **Source:** :ref:`LSA <device_api_lsa>`. **Destination: LSA.** Same as
    :ref:`ncclLsaReduceSumCopy <ncclLsaReduceSumCopy-window-team>`, but the source layout is given by
    *srcLambda*(*i*) returning ``T*`` for each of *nSrc* sources (*i* = 0 to *nSrc* − 1)
    and the destination layout by *dstLambda*(*j*) for each of *nDst* destinations (*j* = 0 to *nDst* − 1). *coop* and
@@ -674,7 +790,7 @@ initiates multicast to or from all of them.
 
    For shared requirements (invocation model, memory, alignment), see the :ref:`introduction <device_api_reducecopy>`.
 
-   **Source: :ref:`LSA <device_api_lsa>`. Destination: multimem.** Same as
+   **Source:** :ref:`LSA <device_api_lsa>`. **Destination: multimem.** Same as
    :ref:`ncclLsaReduceSumMultimemCopy <ncclLsaReduceSumMultimemCopy-symptr>`, but the source layout is given by
    *srcLambda*(*i*) for *i* = 0 to *nSrc* − 1 and the destination layout by *dstLambda*(*j*) for *j* = 0 to
    *nDst* − 1. *srcLambda* returns :ref:`LSA <device_api_lsa>` pointers; *dstLambda* must return multimem pointers
@@ -688,7 +804,7 @@ initiates multicast to or from all of them.
 
    For shared requirements (invocation model, memory, alignment), see the :ref:`introduction <device_api_reducecopy>`.
 
-   **Source: multimem. Destination: :ref:`LSA <device_api_lsa>`.** Same as
+   **Source: multimem. Destination:** :ref:`LSA <device_api_lsa>`. Same as
    :ref:`ncclMultimemReduceSumLsaCopy <ncclMultimemReduceSumLsaCopy-symptr>`, but the source layout is given by
    *srcLambda*(*i*) for *i* = 0 to *nSrc* − 1 and the destination layout by *dstLambda*(*j*) for *j* = 0 to
    *nDst* − 1. *srcLambda* must return multimem pointers (e.g. from

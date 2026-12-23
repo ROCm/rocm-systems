@@ -41,8 +41,7 @@ int main(int argc, char **argv)
         RcclUnitTesting::TestBedChild child(childId, verbose, printValues, useRankThreading);
 
         // Enter worker execution loop
-        child.StartExecutionLoop(childReadFd, childWriteFd, memAllocType);
-        return 0; // Exit cleanly when CHILD_STOP is received
+        return child.StartExecutionLoop(childReadFd, childWriteFd, memAllocType);
     }
 
   ::testing::InitGoogleTest(&argc, argv);

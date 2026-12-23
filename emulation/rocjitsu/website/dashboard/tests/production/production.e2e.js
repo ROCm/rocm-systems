@@ -1,6 +1,7 @@
 import { fixtureRunPath } from '../fixtures/runPath.js';
 import { readdir, readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
+import { expectRunPicker } from '../e2e/helpers/runPicker.js';
 import { createMaintainedPublication } from '../fixtures/maintainedDataset.js';
 import { adaptPublishedDashboardData } from '../../src/data/dashboardDataAdapter.js';
 import { downloadSource, installPublication, openDashboard, RAW_DATA_PREFIX, ready } from '../e2e/helpers/dashboard.js';
@@ -39,8 +40,8 @@ test('production consumer reads deterministic intercepted maintained schema 1 at
   const { publication, requests } = await installPublication(page, { prefix: RAW_DATA_PREFIX });
   await openDashboard(page, '/?view=compare&compareCandidate=fictional-branch-01&compareBaseline=fictional-develop-20&targets=gfx950&modes=default');
   await expect(page.getByTestId('fixture-data-warning')).toHaveCount(0);
-  await expect(page.getByTestId('candidate-run-selected-identity')).toContainText('fictional-branch-01');
-  await expect(page.getByTestId('baseline-run-selected-identity')).toContainText('fictional-develop-20');
+  await expectRunPicker(page, 'candidate-run', 'fictional-branch-01');
+  await expectRunPicker(page, 'baseline-run', 'fictional-develop-20');
   await expect(page.getByRole('img', { name: 'Performance change by benchmark comparison chart' })).toBeVisible();
   expect(await downloadSource(page)).toEqual(publication);
   expect(requests.some((url) => new URL(url).pathname.endsWith('/metadata.json'))).toBe(false);
@@ -60,6 +61,25 @@ test('production consumer reads deterministic intercepted maintained schema 1 at
   expect(await downloadSource(page)).toEqual(publication);
 });
 
+test('production ships the shared wordmark and a dashboard favicon', async ({ page }) => {
+  await installPublication(page, { prefix: RAW_DATA_PREFIX });
+  await page.goto('/');
+  const logo = page.getByRole('img', { name: 'rocjitsu', exact: true });
+  await expect(logo).toBeVisible();
+  await expect(logo).toHaveCSS('color-scheme', 'light');
+  await page.getByRole('button', { name: 'Use dark theme' }).click();
+  await expect(logo).toHaveCSS('color-scheme', 'dark');
+
+  const icon = page.locator('link[rel="icon"]');
+  for (const [url, source] of [
+    [await logo.evaluate((img) => img.src), '../../../../docs/assets/rocjitsu.svg'],
+    [await icon.evaluate((link) => link.href), '../../src/rocjitsu-perf.svg'],
+  ]) {
+    const response = await page.request.get(url);
+    expect(await response.body()).toEqual(await readFile(new URL(source, import.meta.url)));
+  }
+});
+
 test('production rejects unsupported run version 99 with generic no-data UI and no fixture substitution', async ({ page }) => {
   const publication = createMaintainedPublication();
   publication.runs[0].schema_version = 99;
@@ -71,13 +91,13 @@ test('production rejects unsupported run version 99 with generic no-data UI and 
   await expect(page.getByRole('button', { name: 'Download JSON' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Reload all data' })).toBeEnabled();
   await expect(page.getByTestId('fixture-data-warning')).toHaveCount(0);
-  await expect(page.getByRole('img')).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('img')).toHaveCount(0);
   // The document preloads index.json; a no-store consumer fetch may request it
   // again. Assert the resource boundary, not an incidental preload hit count.
   expect(requests).toContain(`${RAW_DATA_PREFIX}index.json`);
   expect([...new Set(requests.filter((url) => url.startsWith(`${RAW_DATA_PREFIX}runs/`)))].sort())
     .toEqual(publication.index.runFiles.map((file) => `${RAW_DATA_PREFIX}${file}`).sort());
-  await page.getByRole('tab', { name: 'Branch Runs', exact: true }).click();
+  await page.getByRole('tab', { name: 'Branch runs', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'No published branch runs' })).toBeVisible();
   await expect(page.getByTestId('dashboard-data-error')).toBeVisible();
   await expect(page.getByTestId('branch-config-gfx1250-single')).toHaveCount(0);
@@ -99,8 +119,7 @@ test('a newer publication is available on reload without rebuilding the website 
   run.publication.id = 'fictional-next-publication';
   run.provenance.rocjitsu.rocjitsu_commit_sha = 'b'.repeat(40);
   run.provenance.rocjitsu.rocjitsu_commit_timestamp = '2026-10-06T10:00:00.000Z';
-  run.execution_summary.timestamp = '2026-10-06T10:30:00.000Z';
-  run.execution_summary.finished_at = '2026-10-06T11:00:00.000Z';
+  run.execution_summary.timestamp = '2026-10-06T11:00:00.000Z';
   next.runs.push(run);
   next.index.runFiles.push(fixtureRunPath(run));
   adaptPublishedDashboardData(next);

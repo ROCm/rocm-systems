@@ -14,7 +14,9 @@
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
 
+#if defined(USE_CONSTMEM)
 #include "constmem.hpp"
+#endif
 #include "gda_enums.hpp"
 #include "log.hpp"
 #include "util.hpp"
@@ -36,7 +38,8 @@ namespace rocshmem {
 
 class QueuePairMux;
 
-template <> struct QueuePairTraits<QueuePairMux> {
+template <>
+struct QueuePairTraits<QueuePairMux> {
   /**
    * @brief Mux OpCode enumeration
    */
@@ -47,71 +50,82 @@ template <> struct QueuePairTraits<QueuePairMux> {
     ATOMIC_FA,
   };
 
-  static constexpr size_t InlineMax =
-      std::min({
+  static constexpr size_t InlineMax = std::min({
 #if defined(GDA_IONIC)
-                QueuePairTraits<QueuePairIONIC>::InlineMax,
+      QueuePairTraits<QueuePairIONIC>::InlineMax,
 #endif
 #if defined(GDA_BNXT)
-                QueuePairTraits<QueuePairBNXT>::InlineMax,
+      QueuePairTraits<QueuePairBNXT>::InlineMax,
 #endif
 #if defined(GDA_MLX5)
-                QueuePairTraits<QueuePairMLX5>::InlineMax,
+      QueuePairTraits<QueuePairMLX5>::InlineMax,
 #endif
-                });
+  });
 
-  static constexpr size_t InlineThreshold =
-      std::min({
+  static constexpr size_t InlineThreshold = std::min({
 #if defined(GDA_IONIC)
-                QueuePairTraits<QueuePairIONIC>::InlineThreshold,
+      QueuePairTraits<QueuePairIONIC>::InlineThreshold,
 #endif
 #if defined(GDA_BNXT)
-                QueuePairTraits<QueuePairBNXT>::InlineThreshold,
+      QueuePairTraits<QueuePairBNXT>::InlineThreshold,
 #endif
 #if defined(GDA_MLX5)
-                QueuePairTraits<QueuePairMLX5>::InlineThreshold,
+      QueuePairTraits<QueuePairMLX5>::InlineThreshold,
 #endif
-                });
+  });
 };
 
 class QueuePairMux : public QueuePairSHMEM<QueuePairMux> {
-private:
+ private:
   union QueuePairUnion {
 #if defined(GDA_IONIC)
     QueuePairIONIC ionic;
 #endif
 #if defined(GDA_BNXT)
-    QueuePairBNXT  bnxt;
+    QueuePairBNXT bnxt;
 #endif
 #if defined(GDA_MLX5)
-    QueuePairMLX5  mlx5;
+    QueuePairMLX5 mlx5;
 #endif
   };
-  static_assert(std::is_aggregate_v<QueuePairUnion>,
-                "QueuePairUnion must be an aggregate type.");
+  static_assert(std::is_aggregate_v<QueuePairUnion>, "QueuePairUnion must be an aggregate type.");
   static_assert(std::is_trivially_destructible_v<QueuePairUnion>,
                 "QueuePairUnion must have a trivial destructor.");
 
   QueuePairUnion qp;
 
   /**
-   * @brief Underlying GDA Provider.
-   * Only used by __host__ code, __device__ code should use constmem.gda_provider instead.
+   * @brief Per-instance GDA provider.
+   * With !USE_CONSTMEM the device dispatch reads this member (no __constant__
+   * constmem, so a consumer kernel that includes this header inherits no hidden
+   * device global). Placed adjacent to the QP union so it shares the cacheline
+   * the device dispatch already loads. Always set host-side by the constructors.
+   */
+  GDAProvider provider_{GDAProvider::UNSET};
+
+  /**
+   * @brief Underlying GDA Provider (host static).
+   * Used by __host__ code and by the host-only static helpers (can_inline,
+   * to_provider_endianness). With USE_CONSTMEM the device path uses
+   * constmem.gda_provider instead; otherwise it uses the provider_ member.
    */
   static inline GDAProvider provider{GDAProvider::UNSET};
 
-public:
+ public:
 #if defined(GDA_IONIC)
-  __host__ QueuePairMux(QueuePairIONIC&& ionic)
-    : qp{.ionic = std::move(ionic)} { provider = GDAProvider::IONIC; }
+  __host__ QueuePairMux(QueuePairIONIC&& ionic) : qp{.ionic = std::move(ionic)} {
+    provider = provider_ = GDAProvider::IONIC;
+  }
 #endif
 #if defined(GDA_BNXT)
-  __host__ QueuePairMux(QueuePairBNXT&& bnxt)
-    : qp{.bnxt = std::move(bnxt)}  { provider = GDAProvider::BNXT;  }
+  __host__ QueuePairMux(QueuePairBNXT&& bnxt) : qp{.bnxt = std::move(bnxt)} {
+    provider = provider_ = GDAProvider::BNXT;
+  }
 #endif
 #if defined(GDA_MLX5)
-  __host__ QueuePairMux(QueuePairMLX5&& mlx5)
-    : qp{.mlx5 = std::move(mlx5)}  { provider = GDAProvider::MLX5;  }
+  __host__ QueuePairMux(QueuePairMLX5&& mlx5) : qp{.mlx5 = std::move(mlx5)} {
+    provider = provider_ = GDAProvider::MLX5;
+  }
 #endif
 
   __host__ QueuePairMux(const QueuePairMux& other)            = delete;
@@ -120,37 +134,35 @@ public:
   __host__ QueuePairMux& operator=(QueuePairMux&& other)      = default;
   __host__ ~QueuePairMux()                                    = default;
 
-public:
+ public:
   template <OpCode Op, typename... Options>
-  __device__ __forceinline__
-  void post_wqe_rma(uintptr_t laddr, uint32_t lkey,
-                    uintptr_t raddr, uint32_t rkey, size_t size,
-                    const ActiveWFInfo& wf_info, PostOpt<Options...> = {});
+  __device__ __forceinline__ void post_wqe_rma(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
+                                               uint32_t rkey, size_t size,
+                                               const ActiveWFInfo& wf_info,
+                                               PostOpt<Options...> = {});
 
   template <OpCode Op, typename... Options>
-  __device__ __forceinline__
-  void post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                           uintptr_t raddr, uint32_t rkey, size_t size,
-                           PostOpt<Options...> = {});
+  __device__ __forceinline__ void post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
+                                                      uintptr_t raddr, uint32_t rkey, size_t size,
+                                                      PostOpt<Options...> = {});
 
   template <OpCode Op, AMOFetchType Fetch, typename... Options>
-  __device__ __forceinline__
-  amo_ret_t<Fetch> post_wqe_amo(uintptr_t raddr, uint32_t rkey,
-                                uint64_t swap_add, uint64_t compare,
-                                const ActiveWFInfo& wf_info, PostOpt<Options...> = {});
+  __device__ __forceinline__ amo_ret_t<Fetch> post_wqe_amo(uintptr_t raddr, uint32_t rkey,
+                                                           uint64_t swap_add, uint64_t compare,
+                                                           const ActiveWFInfo& wf_info,
+                                                           PostOpt<Options...> = {});
 
   template <OpCode Op, AMOFetchType Fetch, typename... Options>
-  __device__ __forceinline__
-  amo_ret_t<Fetch> post_wqe_amo_single(uintptr_t raddr, uint32_t rkey,
-                                       uint64_t swap_add, uint64_t compare,
-                                       PostOpt<Options...> = {});
+  __device__ __forceinline__ amo_ret_t<Fetch> post_wqe_amo_single(uintptr_t raddr, uint32_t rkey,
+                                                                  uint64_t swap_add,
+                                                                  uint64_t compare,
+                                                                  PostOpt<Options...> = {});
 
   __device__ __forceinline__ void quiet_single();
 
   __device__ __forceinline__ uint64_t cq_target();
 
   __device__ __forceinline__ bool poll_cq_once(uint64_t target);
-
 
   /**
    * @brief Resolve the local (origin) virtual address and LKey of a symmetric address.
@@ -165,8 +177,8 @@ public:
    * @return {laddr, lkey} for addr or {0, std::numeric_limits<uint32_t>::max()} if not found.
    * Endianness of returned LKey value is ProviderEndianness.
    */
-  __device__ __forceinline__
-  std::tuple<uintptr_t, uint32_t> get_laddr_info(const void *addr, bool inlined = false) const;
+  __device__ __forceinline__ std::tuple<uintptr_t, uint32_t> get_laddr_info(
+      const void* addr, bool inlined = false) const;
 
   /**
    * @brief Resolve the remote (target) virtual address and RKey of a symmetric address.
@@ -180,8 +192,7 @@ public:
    * @return {raddr, rkey} for addr or {0, std::numeric_limits<uint32_t>::max()} if not found.
    * Endianness of returned RKey value is ProviderEndianness.
    */
-  __device__ __forceinline__
-  std::tuple<uintptr_t, uint32_t> get_raddr_info(const void *addr) const;
+  __device__ __forceinline__ std::tuple<uintptr_t, uint32_t> get_raddr_info(const void* addr) const;
 
   /*
    * @brief Query whether data can be inlined into a WQE.
@@ -205,13 +216,36 @@ public:
   template <typename T>
   static __host__ __device__ __forceinline__ T to_provider_endianness(T val);
 
-private:
-  static __host__   __forceinline__ GDAProvider get_provider() { return provider; }
-  static __device__ __forceinline__ GDAProvider get_provider() { return constmem.gda_provider; }
+ private:
+  // Static provider accessor (no `this`). Used by the static helpers can_inline /
+  // to_provider_endianness and host invalid_provider. The host overload reads the
+  // host-static `provider`; the device overload reads __constant__ constmem and
+  // exists only when USE_CONSTMEM — in the !USE_CONSTMEM build (e.g. RCCL's GIN
+  // path) the static helpers are only ever instantiated host-side, and can_inline's
+  // single device use is a constant-evaluated static_assert that never reaches the
+  // runtime switch, so the device overload is never odr-used and need not exist.
+  static __host__ __forceinline__ GDAProvider get_static_provider() { return provider; }
+#if defined(USE_CONSTMEM)
+  static __device__ __forceinline__ GDAProvider get_static_provider() {
+    return constmem.gda_provider;
+  }
+#endif
+
+  // Instance provider accessor (has `this`), used by the device dispatch methods.
+  // With USE_CONSTMEM it reads __constant__ constmem (rocSHMEM's historical
+  // behavior); otherwise the per-instance provider_ member, so a consumer kernel
+  // that embeds these headers inherits no __constant__ device global.
+  __device__ __forceinline__ GDAProvider get_provider() const {
+#if defined(USE_CONSTMEM)
+    return constmem.gda_provider;
+#else
+    return provider_;
+#endif
+  }
 
   [[noreturn]] static __host__ __forceinline__ void invalid_provider() {
     static_assert(std::is_same_v<std::underlying_type_t<GDAProvider>, int>);
-    LOG_ERROR_ABORT("Invalid GDAProvider (%d)", static_cast<int>(get_provider()));
+    LOG_ERROR_ABORT("Invalid GDAProvider (%d)", static_cast<int>(get_static_provider()));
   }
 
   [[noreturn]] static __device__ __forceinline__ void invalid_provider() {
@@ -225,8 +259,6 @@ private:
   template <OpCode Op, typename Provider>
   static __host__ __device__ constexpr typename Provider::OpCode provider_op();
 };
-
-
 
 template <QueuePairMux::OpCode Op, typename Provider>
 __host__ __device__ constexpr typename Provider::OpCode QueuePairMux::provider_op() {
@@ -245,24 +277,25 @@ __host__ __device__ constexpr typename Provider::OpCode QueuePairMux::provider_o
 }
 
 template <QueuePairMux::OpCode Op, typename... Options>
-__device__ __forceinline__ void QueuePairMux::post_wqe_rma(
-    uintptr_t laddr, uint32_t lkey, uintptr_t raddr, uint32_t rkey, size_t size,
-    const ActiveWFInfo& wf_info, PostOpt<Options...> options) {
+__device__ __forceinline__ void QueuePairMux::post_wqe_rma(uintptr_t laddr, uint32_t lkey,
+                                                           uintptr_t raddr, uint32_t rkey,
+                                                           size_t size, const ActiveWFInfo& wf_info,
+                                                           PostOpt<Options...> options) {
   switch (get_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
-    return qp.ionic.post_wqe_rma<provider_op<Op, QueuePairIONIC>()>(
-                                 laddr, lkey, raddr, rkey, size, wf_info, options);
+    return qp.ionic.post_wqe_rma<provider_op<Op, QueuePairIONIC>()>(laddr, lkey, raddr, rkey, size,
+                                                                    wf_info, options);
 #endif
 #if defined(GDA_BNXT)
   case GDAProvider::BNXT:
-    return qp.bnxt.post_wqe_rma<provider_op<Op, QueuePairBNXT>()>(
-                                laddr, lkey, raddr, rkey, size, wf_info, options);
+    return qp.bnxt.post_wqe_rma<provider_op<Op, QueuePairBNXT>()>(laddr, lkey, raddr, rkey, size,
+                                                                  wf_info, options);
 #endif
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
-    return qp.mlx5.post_wqe_rma<provider_op<Op, QueuePairMLX5>()>(
-                                laddr, lkey, raddr, rkey, size, wf_info, options);
+    return qp.mlx5.post_wqe_rma<provider_op<Op, QueuePairMLX5>()>(laddr, lkey, raddr, rkey, size,
+                                                                  wf_info, options);
 #endif
   default:
     invalid_provider();
@@ -270,24 +303,25 @@ __device__ __forceinline__ void QueuePairMux::post_wqe_rma(
 }
 
 template <QueuePairMux::OpCode Op, typename... Options>
-__device__ __forceinline__ void QueuePairMux::post_wqe_rma_single(
-    uintptr_t laddr, uint32_t lkey, uintptr_t raddr, uint32_t rkey, size_t size,
-    PostOpt<Options...> options) {
+__device__ __forceinline__ void QueuePairMux::post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
+                                                                  uintptr_t raddr, uint32_t rkey,
+                                                                  size_t size,
+                                                                  PostOpt<Options...> options) {
   switch (get_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
-    return qp.ionic.post_wqe_rma_single<provider_op<Op, QueuePairIONIC>()>(
-                                        laddr, lkey, raddr, rkey, size, options);
+    return qp.ionic.post_wqe_rma_single<provider_op<Op, QueuePairIONIC>()>(laddr, lkey, raddr, rkey,
+                                                                           size, options);
 #endif
 #if defined(GDA_BNXT)
   case GDAProvider::BNXT:
-    return qp.bnxt.post_wqe_rma_single<provider_op<Op, QueuePairBNXT>()>(
-                                       laddr, lkey, raddr, rkey, size, options);
+    return qp.bnxt.post_wqe_rma_single<provider_op<Op, QueuePairBNXT>()>(laddr, lkey, raddr, rkey,
+                                                                         size, options);
 #endif
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
-    return qp.mlx5.post_wqe_rma_single<provider_op<Op, QueuePairMLX5>()>(
-                                       laddr, lkey, raddr, rkey, size, options);
+    return qp.mlx5.post_wqe_rma_single<provider_op<Op, QueuePairMLX5>()>(laddr, lkey, raddr, rkey,
+                                                                         size, options);
 #endif
   default:
     invalid_provider();
@@ -303,17 +337,17 @@ __device__ __forceinline__ QueuePairMux::amo_ret_t<Fetch> QueuePairMux::post_wqe
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
     return qp.ionic.post_wqe_amo<provider_op<Op, QueuePairIONIC>(), Fetch>(
-                                 raddr, rkey, swap_add, compare, wf_info, options);
+        raddr, rkey, swap_add, compare, wf_info, options);
 #endif
 #if defined(GDA_BNXT)
   case GDAProvider::BNXT:
-    return qp.bnxt.post_wqe_amo<provider_op<Op, QueuePairBNXT>(), Fetch>(
-                                raddr, rkey, swap_add, compare, wf_info, options);
+    return qp.bnxt.post_wqe_amo<provider_op<Op, QueuePairBNXT>(), Fetch>(raddr, rkey, swap_add,
+                                                                         compare, wf_info, options);
 #endif
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
-    return qp.mlx5.post_wqe_amo<provider_op<Op, QueuePairMLX5>(), Fetch>(
-                                raddr, rkey, swap_add, compare, wf_info, options);
+    return qp.mlx5.post_wqe_amo<provider_op<Op, QueuePairMLX5>(), Fetch>(raddr, rkey, swap_add,
+                                                                         compare, wf_info, options);
 #endif
   default:
     invalid_provider();
@@ -329,17 +363,17 @@ __device__ __forceinline__ QueuePairMux::amo_ret_t<Fetch> QueuePairMux::post_wqe
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
     return qp.ionic.post_wqe_amo_single<provider_op<Op, QueuePairIONIC>(), Fetch>(
-                                        raddr, rkey, swap_add, compare, options);
+        raddr, rkey, swap_add, compare, options);
 #endif
 #if defined(GDA_BNXT)
   case GDAProvider::BNXT:
     return qp.bnxt.post_wqe_amo_single<provider_op<Op, QueuePairBNXT>(), Fetch>(
-                                       raddr, rkey, swap_add, compare, options);
+        raddr, rkey, swap_add, compare, options);
 #endif
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
     return qp.mlx5.post_wqe_amo_single<provider_op<Op, QueuePairMLX5>(), Fetch>(
-                                       raddr, rkey, swap_add, compare, options);
+        raddr, rkey, swap_add, compare, options);
 #endif
   default:
     invalid_provider();
@@ -403,8 +437,8 @@ __device__ __forceinline__ bool QueuePairMux::poll_cq_once(uint64_t target) {
   }
 }
 
-__device__ __forceinline__ std::tuple<uintptr_t, uint32_t>
-QueuePairMux::get_laddr_info(const void *addr, bool inlined) const {
+__device__ __forceinline__ std::tuple<uintptr_t, uint32_t> QueuePairMux::get_laddr_info(
+    const void* addr, bool inlined) const {
   switch (get_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
@@ -423,8 +457,8 @@ QueuePairMux::get_laddr_info(const void *addr, bool inlined) const {
   }
 }
 
-__device__ __forceinline__
-std::tuple<uintptr_t, uint32_t> QueuePairMux::get_raddr_info(const void *addr) const {
+__device__ __forceinline__ std::tuple<uintptr_t, uint32_t> QueuePairMux::get_raddr_info(
+    const void* addr) const {
   switch (get_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
@@ -476,7 +510,7 @@ __host__ __device__ __forceinline__ constexpr bool QueuePairMux::can_inline(size
     }
   } else {
     // At runtime, dispatch to the selected GDA provider.
-    switch (get_provider()) {
+    switch (get_static_provider()) {
 #if defined(GDA_IONIC)
     case GDAProvider::IONIC:
       return QueuePairIONIC::can_inline<provider_op<Op, QueuePairIONIC>()>(size);
@@ -497,7 +531,7 @@ __host__ __device__ __forceinline__ constexpr bool QueuePairMux::can_inline(size
 
 template <typename T>
 __host__ __device__ __forceinline__ T QueuePairMux::to_provider_endianness(T val) {
-  switch (get_provider()) {
+  switch (get_static_provider()) {
 #if defined(GDA_IONIC)
   case GDAProvider::IONIC:
     return QueuePairIONIC::to_provider_endianness<T>(val);

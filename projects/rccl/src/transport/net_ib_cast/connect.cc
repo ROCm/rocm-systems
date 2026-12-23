@@ -73,6 +73,7 @@ RCCL_PARAM(IbCastUDMAPolicy, "IB_UDMA_POLICY", 0);
 static ncclChannelToUd nccl_channel_ud_map[MAX_IB_DEVS][MAXCHANNELS][ncclIbChannelTypeMax];
 static uint8_t nccl_channel_last_ud[MAX_IB_DEVS][ncclIbChannelTypeMax];
 static std::atomic<unsigned int> nccl_p2p_udma_idx[MAX_IB_DEVS] = {};
+static std::atomic<uint16_t> nccl_rma_udma_idx[MAX_IB_DEVS][MAXCHANNELS][ncclIbChannelTypeMax] = {};
 // The PD is shared by all comms on a device and its uDMA mask takes effect at
 // QP creation. This lock spans selection through ibv_create_qp; it is separate
 // from ncclIbDev::mutex so QP creation does not serialize against MR registration.
@@ -96,6 +97,13 @@ static int8_t ncclIbCastSelectUDMA(const struct ncclIbQpCreateAttr* createQpAttr
   }
 
   uint8_t udmaCount = IbCastAinicRoce ? IbCastDevs[createQpAttrs->ibDevN].capsProvider.ionic.udmaCount : 2;
+
+  if (createQpAttrs->isRMA) {
+    // Round-robin over a context's connections, kept out of the channel map so GIN never skews
+    // collective channels. Consecutive contexts take consecutive channel ids, so their rotations
+    // start on different pipelines.
+    return (int8_t)(1u << ((createQpAttrs->channelId + createQpAttrs->rmaIdx) % udmaCount));
+  }
 
   if (policy == ncclIbCastUDMAPolicy::SplitConnection) {
     // qpIdx only advances with >= 2 QPs per device per connection; otherwise
@@ -136,6 +144,11 @@ static int8_t ncclIbCastSelectUDMA(const struct ncclIbQpCreateAttr* createQpAttr
   return (int8_t)(1u << channelToUd->udId);
 }
 
+// The next connection ordinal of an RMA context (channel id) on a device, for send or receive QPs.
+static uint16_t IbCastNextRmaUdmaIdx(int ibDevN, int channelId, enum ncclIbChannelType type) {
+  return nccl_rma_udma_idx[ibDevN][channelId][type].fetch_add(1, std::memory_order_relaxed);
+}
+
 static inline bool IbCastIsCtsOffloadEnabled(int isP2p) {
   return IbCastOffloadEnabled && !(isP2p && rcclParamIbCastP2pDisableCts());
 }
@@ -144,7 +157,7 @@ static int IbCastResolveRecvMatchingScheme(bool useCtsOffload) {
   // Order matters here:
   // BY_ORDER -> CTS offload (forced), else AINIC/user request after remaps
   // BY_ID    -> failover / OOO RQ (beats explicit or default BY_ORDER)
-  // BY_INDEX -> default (non-AINIC) or user requested
+  // BY_INDEX -> default (non-AINIC, or AINIC with the QP scheduler on) or user requested
   // Explicit SCHEME=BY_ORDER is not a hard force: same as AINIC default.
 
   if (useCtsOffload) {
@@ -161,7 +174,9 @@ static int IbCastResolveRecvMatchingScheme(bool useCtsOffload) {
 
   int64_t requested = ncclParamIbCastReceiverSideMatchingScheme();
   if (requested == -2) {
-    return IbCastAinicRoce ? BY_ORDER : BY_INDEX;
+    // The scheduler (WRR, split-data, RTT weights) only runs on BY_INDEX comms. It is on
+    // here only when nothing above won and IbCastInit kept it (explicit enable on AINIC).
+    return (IbCastAinicRoce && !castGlobalQpSchedParms.enable) ? BY_ORDER : BY_INDEX;
   }
   return requested;
 }
@@ -497,7 +512,8 @@ static ncclResult_t ncclIbCreateQpMlx5(struct ncclIbQpCreateAttr* createQpAttrs,
   qpInitAttr.cap.max_send_wr = createQpAttrs->maxSendWorkRequest;
   qpInitAttr.cap.max_send_sge = 1;
   qpInitAttr.cap.max_recv_sge = 1;
-  qpInitAttr.cap.max_inline_data = IbCastUseInline ? sizeof(struct ncclIbSendFifo) * NCCL_NET_IB_MAX_RECVS : 0;
+  // One CTS entry: IbCastPostFifo does not inline multi-receive CTS writes.
+  qpInitAttr.cap.max_inline_data = IbCastUseInline ? sizeof(struct ncclIbSendFifo) : 0;
 
   qpInitAttr.comp_mask = IBV_QP_INIT_ATTR_PD;
   qpInitAttr.pd = createQpAttrs->pd;
@@ -538,8 +554,11 @@ static ncclResult_t ncclIbCreateQpIonic(struct ncclIbQpCreateAttr* createQpAttrs
     // for multi-receive scenarios, the inline payload will be a
     // multiple of 32B ncclIbSendFifoCtsInline elements and hence
     // effectively inline handling will be disabled. So limit the
-    // max_inline_data to single request size.
-    qpInitAttr.cap.max_inline_data = IbCastAinicCtsInlineData ? sizeof(struct ncclIbSendFifoCtsInline) : 0;
+    // max_inline_data to single request size. Without CTS Inline Data (e.g. under NIC Fusion)
+    // IB Use Inline posts the full ncclIbSendFifo entry inline, so the QP must accept it.
+    qpInitAttr.cap.max_inline_data = IbCastAinicCtsInlineData ? sizeof(struct ncclIbSendFifoCtsInline) :
+                                     IbCastUseInline          ? sizeof(struct ncclIbSendFifo) :
+                                                                0;
   }
   qpInitAttr.sq_sig_all |= (1 << 16);
   if (createQpAttrs->isDataQp) {
@@ -587,7 +606,7 @@ static ncclResult_t ncclIbCreateQpIonic(struct ncclIbQpCreateAttr* createQpAttrs
 }
 
 // Build base QP creation attributes from comm context. Callers MUST set
-// channelId and isDataQp from the saved ncclIbQp fields — these control
+// channelId, isDataQp, isRMA and rmaIdx from the saved ncclIbQp fields — these control
 // AINIC driver behavior (UDMA load balancing and sq_sig_all feature flags)
 // and differ between sender QPs (isDataQp=true) and receiver QPs (isDataQp=false).
 // UDMA SplitConnection also requires qpIdx (see IbCastQpStripe); flush QPs leave it 0.
@@ -603,7 +622,7 @@ void IbCastBuildDataQpCreateAttr(struct ncclIbNetCommBase* base, int devIndex, s
   out->isP2p = base->isP2p;
   if (base->isSend) {
     out->maxRecvWorkRequest = 0;
-    out->maxSendWorkRequest = 2 * NET_IB_MAX_REQUESTS;
+    out->maxSendWorkRequest = IbCastDataSendQueueDepth(IbCastMaxPostSendBytes);
   } else {
     IbCastResiliencyDataRqSizeGet(base->resiliency, devIndex, &out->maxRecvWorkRequest);
     out->maxSendWorkRequest = NET_IB_MAX_REQUESTS;
@@ -630,7 +649,9 @@ ncclResult_t IbCastQpCreate(struct ncclIbQp* qp, struct ncclIbQpCreateAttr* crea
   qpInitAttr.cap.max_send_wr = createQpAttrs->maxSendWorkRequest;
   qpInitAttr.cap.max_send_sge = 1;
   qpInitAttr.cap.max_recv_sge = 1;
-  qpInitAttr.cap.max_inline_data = IbCastUseInline ? sizeof(struct ncclIbSendFifo) * NCCL_NET_IB_MAX_RECVS : 0;
+  // One CTS entry: IbCastPostFifo does not inline multi-receive CTS writes. Eight entries exceed
+  // what some providers (bnxt_re) accept, and ibv_create_qp fails with EAGAIN.
+  qpInitAttr.cap.max_inline_data = IbCastUseInline ? sizeof(struct ncclIbSendFifo) : 0;
   NCCLCHECK(wrap_ibv_create_qp(&qp->qp, createQpAttrs->pd, &qpInitAttr));
   return ncclSuccess;
 }
@@ -1014,9 +1035,11 @@ static ncclResult_t IbCastSenderQpsCreate(ncclIbSendComm* comm, struct ncclIbCon
   memset(&qpCreateAttrs, 0, sizeof(struct ncclIbQpCreateAttr));
   qpCreateAttrs.type = IBV_QPT_RC;
   qpCreateAttrs.maxRecvWorkRequest = 0;
-  // Send requests are sent using at most 2 messages (RDMA Write and RDMA Write with Immediate)
-  qpCreateAttrs.maxSendWorkRequest = 2 * NET_IB_MAX_REQUESTS;
   qpCreateAttrs.isQpSharingEnabled = IbCastQpSharingEnabled();
+  // Ionic multiplies this value by depthMult for a shared QP. Amortize the
+  // single split-chain allowance so that it is not multiplied once per comm.
+  qpCreateAttrs.maxSendWorkRequest =
+      IbCastDataSendQueueDepth(IbCastMaxPostSendBytes, qpCreateAttrs.isQpSharingEnabled ? depthMult : 1);
   qpCreateAttrs.qpSharingGroupIdx = meta->sharedGroupIdx;
   qpCreateAttrs.cqDepthMultiplier = depthMult;
   for (int qpIndex = 0; qpIndex < nqps; qpIndex++) {
@@ -1043,6 +1066,10 @@ static ncclResult_t IbCastSenderQpsCreate(ncclIbSendComm* comm, struct ncclIbCon
     qpCreateAttrs.ibDevN = commDev->base.ibDevN;
     qpCreateAttrs.useIonic = IbCastAinicRoce;
     qpCreateAttrs.isP2p = comm->base.isP2p;
+    qpCreateAttrs.isRMA = meta->isRMA;
+    if (qpCreateAttrs.isRMA) {
+      qpCreateAttrs.rmaIdx = IbCastNextRmaUdmaIdx(commDev->base.ibDevN, channelId, ncclIbChannelTypeData);
+    }
 
     if (ibDev->ibProvider == IB_PROVIDER_MLX5 && ncclParamIbCastOooRq()) {
       if (ibDev->ar == 0) {
@@ -1069,6 +1096,8 @@ static ncclResult_t IbCastSenderQpsCreate(ncclIbSendComm* comm, struct ncclIbCon
     localQp->devIndex = devIndex;
     localQp->channelId = channelId;
     localQp->isDataQp = qpCreateAttrs.isDataQp;
+    localQp->isRMA = qpCreateAttrs.isRMA;
+    localQp->rmaIdx = qpCreateAttrs.rmaIdx;
 
     // Populate the metadata that will be delivered to the remote peer
     localQpInfo->qpn = localQp->qp->qp_num;
@@ -1500,8 +1529,8 @@ ib_recv_dev_list:
   comm->base.recvMatchingScheme = IbCastResolveRecvMatchingScheme(comm->useCtsOffload);
   IbCastInitOptRecvCompletion(&comm->base, comm->useCtsOffload);
 
-  INFO(NCCL_NET, "NET/IB: IbCastConnect isP2p=%d isRMA=%d useCtsOffload=%d recvMatchingScheme=%d", isP2p, handle->isRMA,
-       comm->useCtsOffload, comm->base.recvMatchingScheme);
+  INFO(NCCL_NET, "NET/IB: IbCastConnect isP2p=%d isRMA=%d isRmaWriteOnly=%d useCtsOffload=%d recvMatchingScheme=%d",
+       isP2p, handle->isRMA, handle->isRmaWriteOnly, comm->useCtsOffload, comm->base.recvMatchingScheme);
   comm->base.nqps = IbCastCalculateNqps(isP2p, comm->base.vProps.ndevs, remoteVProps.ndevs, __func__);
   if (handle->isRMA) {
     comm->base.nqps = 1;
@@ -1551,6 +1580,7 @@ ib_recv_dev_list:
   meta.ndevs = comm->base.vProps.ndevs;
   meta.isP2p = isP2p;
   meta.isRMA = handle->isRMA;
+  meta.isRmaWriteOnly = handle->isRmaWriteOnly;
   meta.optRecvCompletion = comm->base.optRecvCompletion;
   meta.sharedGroupIdx = -1;
   meta.commId = 0;
@@ -1868,6 +1898,10 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
     qpCreateAttrs.ibDevN = rCommDev->base.ibDevN;
     qpCreateAttrs.useIonic = IbCastAinicRoce;
     qpCreateAttrs.isP2p = rComm->base.isP2p;
+    qpCreateAttrs.isRMA = remMeta->isRMA;
+    if (qpCreateAttrs.isRMA) {
+      qpCreateAttrs.rmaIdx = IbCastNextRmaUdmaIdx(rCommDev->base.ibDevN, channelId, ncclIbChannelTypeCts);
+    }
 
     if (rComm->base.resiliency) {
       IbCastResiliencyDataRqSizeGet(rComm->base.resiliency, devIndex, &qpCreateAttrs.maxRecvWorkRequest);
@@ -1898,6 +1932,8 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
     NCCLCHECK(IbCastQpCreate(localQp, &qpCreateAttrs));
     localQp->channelId = channelId;
     localQp->isDataQp = qpCreateAttrs.isDataQp;
+    localQp->isRMA = qpCreateAttrs.isRMA;
+    localQp->rmaIdx = qpCreateAttrs.rmaIdx;
 
     INFO(NCCL_NET,
          "NET/IB: %s: QP created: port=%d dev=%d devName=%s ndevs=%d nmdevs=%d qp_num=%u pkey=%u pd=%p oooRq=%d",
@@ -1913,8 +1949,12 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
     initAttr->state = IBV_QPS_INIT;
     initAttr->pkeyIndex = ncclParamIbCastPkey();
     initAttr->portNum = ibDev->portNum;
-    // Remote Atomic operations are used for GIN! REMOTE_READ is required for GIN Get (RDMA READ).
-    initAttr->qpAccessFlags = IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_REMOTE_READ;
+    // Remote Atomic operations are used for GIN; REMOTE_READ is required for GIN Get (RDMA READ).
+    // Write-only GIN emulates both with WRITE_WITH_IMM, so drop those remote rights.
+    initAttr->qpAccessFlags = IBV_ACCESS_REMOTE_WRITE;
+    if (!(remMeta->isRMA && remMeta->isRmaWriteOnly)) {
+      initAttr->qpAccessFlags |= IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_REMOTE_READ;
+    }
     NCCLCHECK(IbCastQpInit(localQp));
 
     if (remQpInfo->ece_supported) {
@@ -1982,6 +2022,9 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
       qpCreateAttrs.channelId = channelId;
       qpCreateAttrs.ibDevN = rCommDev->base.ibDevN;
       qpCreateAttrs.useIonic = IbCastAinicRoce;
+      // An RMA comm's flush QP shares its data QP's pipeline, so it stays out of the channel map too.
+      qpCreateAttrs.isRMA = remMeta->isRMA;
+      qpCreateAttrs.rmaIdx = rComm->base.qps[0].rmaIdx;
       if (IbCastCommIsPrimary(&rComm->base)) {
         // Flush QP is shared across comms in the group — enable WR depth
         // scaling and group-based UDMA pinning so it matches the data QPs.
@@ -1996,6 +2039,8 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
       NCCLCHECK(IbCastQpCreate(&rCommDev->gpuFlush.qp, &qpCreateAttrs));
       rCommDev->gpuFlush.qp.channelId = channelId;
       rCommDev->gpuFlush.qp.isDataQp = qpCreateAttrs.isDataQp;
+      rCommDev->gpuFlush.qp.isRMA = qpCreateAttrs.isRMA;
+      rCommDev->gpuFlush.qp.rmaIdx = qpCreateAttrs.rmaIdx;
 
       INFO(NCCL_NET,
            "NET/IB: %s: Flush QP created: port=%d dev=%d devName=%s ndevs=%d nmdevs=%d qp_num=%u pkey=%u pd=%p",
@@ -2323,11 +2368,11 @@ ncclResult_t IbCastAccept(void* listenComm, void** recvComm, ncclNetDeviceHandle
   }
 
   NCCLCHECK(ncclIbMalloc((void**)&rComm, sizeof(struct ncclIbRecvComm)));
+  NCCLCHECKGOTO(ncclSocketInit(&rComm->base.sock), ret, fail);
   NCCLCHECKGOTO(IbCastRecvCommInit(rComm), ret, fail);
   NCCLCHECKGOTO(IbCastStatsInit(&rComm->base.stats), ret, fail);
   stage->comm = rComm;
   stage->state = ncclIbCommStateAccept;
-  NCCLCHECKGOTO(ncclSocketInit(&rComm->base.sock), ret, fail);
   NCCLCHECKGOTO(ncclSocketAccept(&rComm->base.sock, &lComm->sock), ret, fail);
 
   // Alloc stage->buffer here to be used for all following steps
@@ -2402,8 +2447,10 @@ ib_recv:
   rComm->useCtsOffload = IbCastIsCtsOffloadEnabled(remMeta.isP2p) && !remMeta.isRMA;
   rComm->base.recvMatchingScheme = IbCastResolveRecvMatchingScheme(rComm->useCtsOffload);
   IbCastInitOptRecvCompletion(&rComm->base, rComm->useCtsOffload);
-  INFO(NCCL_NET, "NET/IB: ncclIbAccept isP2p=%d isRMA=%d useCtsOffload=%d (IbP2pDisableCts=%ld) recvMatchingScheme=%d",
-       remMeta.isP2p, remMeta.isRMA, rComm->useCtsOffload, rcclParamIbCastP2pDisableCts(),
+  INFO(NCCL_NET,
+       "NET/IB: ncclIbAccept isP2p=%d isRMA=%d isRmaWriteOnly=%d useCtsOffload=%d (IbP2pDisableCts=%ld) "
+       "recvMatchingScheme=%d",
+       remMeta.isP2p, remMeta.isRMA, remMeta.isRmaWriteOnly, rComm->useCtsOffload, rcclParamIbCastP2pDisableCts(),
        rComm->base.recvMatchingScheme);
   rComm->base.nqps = IbCastCalculateNqps(remMeta.isP2p, rComm->base.vProps.ndevs, remMeta.ndevs, __func__);
   if (remMeta.isRMA) {
@@ -2548,6 +2595,8 @@ ib_recv:
   }
 
   // After telemetry setup so the pre-posted WQEs are counted.
+  // Write-only GIN consumes RQ entries with WRITE_WITH_IMM; always prepost.
+  if (remMeta.isRMA && remMeta.isRmaWriteOnly) rComm->prepostReceiveWorkRequests = true;
   if (rComm->prepostReceiveWorkRequests) {
     NCCLCHECKGOTO(IbCastReceiverPrePostReceiveWorkRequests(rComm), ret, fail);
   }
@@ -2632,7 +2681,15 @@ ib_recv:
           hsa_status_t exportStatus =
             pfn_hsa_amd_portable_export_dmabuf(aligned_ptr, alignedSize, &rCommDev->gpuFlush.dmabufFd, &exportOffset);
           if (rCommDev->gpuFlush.dmabufFd < 0 || exportStatus != HSA_STATUS_SUCCESS) {
-            WARN("Failed to export DMA BUF");
+            const char* errStr = nullptr;
+            if (exportStatus != HSA_STATUS_SUCCESS &&
+                hsa_status_string(exportStatus, &errStr) == HSA_STATUS_SUCCESS && errStr != nullptr) {
+              WARN("Failed to export DMA BUF: %s", errStr);
+            } else {
+              WARN("Failed to export DMA BUF");
+            }
+            // Success with a null recv comm means "not connected yet".
+            ret = ncclSystemError;
             goto fail;
           }
           NCCLCHECKGOTO(
@@ -2711,6 +2768,7 @@ exit:
   lComm->stage = NULL;
   return ret;
 fail:
+  (void)ncclSocketClose(&rComm->base.sock);
   free(rComm);
   goto exit;
 }

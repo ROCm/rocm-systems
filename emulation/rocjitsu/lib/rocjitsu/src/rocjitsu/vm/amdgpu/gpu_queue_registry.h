@@ -17,13 +17,24 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
 
+/// Logical mask and the device geometry used to number its bits. The words
+/// are borrowed for the callback. An all-zero mask disables every CU.
+struct QueueCuMask {
+  std::span<const uint32_t> words;
+  uint32_t shader_engines = 0;
+  uint32_t arrays_per_engine = 1;
+  uint32_t cus_per_array = 0;
+  uint32_t active_cus = 0;
+  bool paired = false;
+};
+
 class GpuVm;
-class GpuQueueRegistryTestAccess;
 
 enum class QueueType : uint8_t { Compute, Sdma };
 
@@ -40,6 +51,19 @@ enum class QueueSubmissionStatus : uint8_t {
   Faulted,
 };
 
+/// @brief Map a bound queue's submission result to the frontend's retry policy.
+[[nodiscard]] constexpr DoorbellDisposition doorbell_disposition(QueueSubmissionStatus status) {
+  switch (status) {
+  case QueueSubmissionStatus::Accepted:
+    return DoorbellDisposition::Complete;
+  case QueueSubmissionStatus::Retry:
+    return DoorbellDisposition::Retry;
+  case QueueSubmissionStatus::Faulted:
+    return DoorbellDisposition::Faulted;
+  }
+  return DoorbellDisposition::Faulted;
+}
+
 /// @brief Result of reconfiguring one bound queue.
 enum class QueueReconfigureStatus : uint8_t {
   Applied,
@@ -49,12 +73,19 @@ enum class QueueReconfigureStatus : uint8_t {
   Stale,
 };
 
+/// Result of changing the compute units eligible for a queue.
+enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale, Invalid };
+
 /// @brief Policy used when removing a registered queue.
 enum class QueueCloseMode : uint8_t {
   /// Preserve committed state that still needs externally visible publication.
   Graceful,
+  /// Preempt for possible restore from the queue descriptor.
+  Preempt,
   /// Cancel all retained execution state during reset or frontend teardown.
   ForceCancel,
+  /// Permanently remove the queue once committed effects are published.
+  Destroy,
 };
 
 /// @brief Result of asking a binding whether graceful destruction is safe.
@@ -72,10 +103,17 @@ enum class QueueCloseStatus : uint8_t {
   Stale,
 };
 
+/// @brief Consumer state captured after a preempted binding becomes quiescent.
+struct QueuePreemptionState {
+  std::optional<uint64_t> consumer_cursor = std::nullopt;
+  bool terminal = false;
+};
+
 class QueueCloseResult {
 public:
   bool found = false;
   QueueCloseStatus status = QueueCloseStatus::Stale;
+  QueuePreemptionState preemption{};
 
   /// @brief Whether the queue was removed and its binding was destroyed.
   explicit operator bool() const { return found && status == QueueCloseStatus::Closed; }
@@ -111,6 +149,7 @@ struct QueueIdentity {
   AddressSpaceHandle address_space;
   InterruptSink interrupt_sink{};
   uint32_t process_id = 0;
+  ProcessIdentityKind process_identity_kind = ProcessIdentityKind::Pasid;
   uint32_t queue_id = 0;
 };
 
@@ -121,6 +160,19 @@ struct QueueRingLayout {
   uint64_t consumer_pointer_address = 0;
   uint64_t producer_pointer_address = 0;
 };
+
+/// @brief Convert an HQD or MES ring size to the byte count used at registration.
+[[nodiscard]] constexpr std::optional<QueueRingLayout>
+queue_ring_layout_from_dwords(uint64_t base, uint64_t dwords, uint64_t read_pointer,
+                              uint64_t write_pointer) {
+  if (dwords == 0 || dwords > UINT32_MAX / sizeof(uint32_t)) {
+    return std::nullopt;
+  }
+  return QueueRingLayout{.base_address = base,
+                         .size_bytes = static_cast<uint32_t>(dwords * sizeof(uint32_t)),
+                         .consumer_pointer_address = read_pointer,
+                         .producer_pointer_address = write_pointer};
+}
 
 /// @brief Doorbell mapping used by host-polled and explicitly notified queues.
 struct QueueDoorbellBinding {
@@ -142,6 +194,7 @@ struct QueueReconfigureRequest {
   uint64_t ring_base_address = 0;
   uint32_t ring_size_bytes = 0;
   uint32_t scheduling_percentage = 0;
+  std::optional<uint32_t> priority = std::nullopt;
 };
 
 /// @brief Unique execution binding owned by one registered GPU queue.
@@ -153,6 +206,8 @@ struct QueueReconfigureRequest {
 /// registration exactly once.
 class QueueBinding {
 public:
+  /// Stop all device accesses to borrowed queue memory before returning.
+  /// Forced removal and admission rollback can bypass prepare_close().
   virtual ~QueueBinding() = default;
 
   /// @brief Atomically prepare this binding for ordinary queue removal.
@@ -163,9 +218,26 @@ public:
     return QueuePrepareCloseStatus::Ready;
   }
 
+  /// @brief Prepare explicit queue preemption without losing committed publication.
+  /// @details Bindings without preemption support retain graceful close behavior.
+  [[nodiscard]] virtual QueuePrepareCloseStatus
+  prepare_preempt_close(QueuePreemptionState &) noexcept {
+    return prepare_close();
+  }
+
+  /// Permanent removal can also cancel waits that would need to survive eviction.
+  [[nodiscard]] virtual QueuePrepareCloseStatus prepare_destroy_close() noexcept {
+    QueuePreemptionState preemption;
+    return prepare_preempt_close(preemption);
+  }
+
   /// @brief Apply a queue configuration update and report its status.
   [[nodiscard]] virtual QueueReconfigureStatus
   reconfigure(const QueueReconfigureRequest &request) = 0;
+  /// Apply a validated logical mask using the device's own CU mapping.
+  [[nodiscard]] virtual QueueCuSelectionStatus set_cu_mask(const QueueCuMask &) {
+    return QueueCuSelectionStatus::Unsupported;
+  }
   /// @brief Submit a protocol-native producer notification to the queue owner.
   /// @details The selected binding defines whether this value is a producer
   /// cursor, a doorbell hint, or another protocol-specific progress marker.
@@ -188,7 +260,8 @@ class QueueBindingFactory {
 public:
   virtual ~QueueBindingFactory() = default;
 
-  /// @brief Create a fully attached binding or leave no processor state behind.
+  /// @brief Create a fully attached binding or reject without leaving processor state.
+  /// @details Factories must not throw and must undo partial attachment on rejection.
   [[nodiscard]] virtual QueueBindingCreateResult
   create_binding(const QueueRegistrationRequest &request) = 0;
 };
@@ -204,10 +277,16 @@ struct QueueRegistrationRequest {
   /// and native PM4 queues supply zero. Bindings that leave it unset load the
   /// already-published cursor from the consumer pointer address on first service.
   std::optional<uint64_t> initial_consumer_cursor = std::nullopt;
+  /// A preempted SDMA queue may have retired a packet that ended in a fault.
+  bool initially_terminal = false;
   QueueAbi abi = QueueAbi::Generic;
   uint64_t queue_descriptor_address = 0;
+  /// GPU virtual address of the runtime queue exception status word.
   uint64_t exception_status_address = 0;
+  /// Runtime event ID for software queue exceptions.
   uint32_t exception_event_id = 0;
+  /// Software exception route, independent of packet mailbox interrupts.
+  InterruptSink exception_event_sink{};
   uint32_t engine_id = 0;
   bool xcd_fanout = false;
   QueueType type = QueueType::Compute;
@@ -221,9 +300,13 @@ public:
   explicit GpuQueueRegistry(GpuVm &gpu_vm) : gpu_vm_(gpu_vm) {}
   ~GpuQueueRegistry();
 
+  /// @brief Register a queue or return an empty handle on rejection.
+  /// @details If admission closes after a factory returns a bound queue, destroy
+  /// that binding before releasing its VM retention so cleanup can access the VM.
   [[nodiscard]] QueueHandle register_queue(const QueueRegistrationRequest &request);
   [[nodiscard]] QueueReconfigureResult reconfigure_queue(QueueHandle handle,
                                                          QueueReconfigureRequest request);
+  [[nodiscard]] QueueCuSelectionStatus set_cu_mask(QueueHandle handle, const QueueCuMask &mask);
   [[nodiscard]] QueueSubmissionResult submit_producer(QueueHandle handle, uint64_t producer_value);
   [[nodiscard]] QueueCloseResult unregister_queue(QueueHandle handle,
                                                   QueueCloseMode mode = QueueCloseMode::Graceful);
@@ -239,8 +322,6 @@ public:
   [[nodiscard]] bool accepting_registrations_for_test() const;
 
 private:
-  friend class GpuQueueRegistryTestAccess;
-
   enum class QueueState : uint8_t { Open, Closing, Dead };
 
   class QueueRecord {
@@ -252,6 +333,7 @@ private:
 
     QueueIdentity identity;
     std::unique_ptr<QueueBinding> binding;
+    std::mutex control_mutex; ///< Serialize configuration changes across all replicas.
     uint32_t active_operations = 0;
     QueueState state = QueueState::Open;
   };
@@ -322,7 +404,7 @@ private:
   /// previously admitted lease to leave its binding callback.
   [[nodiscard]] OperationLease acquire_operation(QueueHandle handle);
   void release_operation(const std::shared_ptr<QueueRecord> &queue);
-  void close(std::shared_ptr<QueueRecord> queue);
+  void close(std::shared_ptr<QueueRecord> queue, QueueHandle handle = {});
   void finish_registration(std::pair<uint32_t, uint32_t> identity);
   void close_all(bool reopen_registration);
 
@@ -338,7 +420,6 @@ private:
   uint32_t active_closes_ = 0;
   bool admission_open_ = true;
   bool close_all_in_progress_ = false;
-  bool fail_next_registry_allocation_ = false;
 };
 
 } // namespace rocjitsu::amdgpu

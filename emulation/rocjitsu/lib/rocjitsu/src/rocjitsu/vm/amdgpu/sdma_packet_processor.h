@@ -9,6 +9,8 @@
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/packet_processor.h"
+#include "rocjitsu/vm/amdgpu/sdma/packet_dialect.h"
+#include "util/result.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -16,23 +18,14 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 
 namespace rocjitsu::amdgpu {
 
-/// @brief Selects the SDMA packet layout and ordinary linear-copy count width.
-/// @details LegacyExtendedCount retains the legacy layout but extends ordinary
-/// linear-copy counts from 22 to 30 bits.
-enum class SdmaPacketDialect {
-  Legacy,
-  LegacyExtendedCount,
-  Gfx11Plus,
-  Gfx1250,
-  /// RDNA4 keeps the gfx11 packet sizes. COPY_LINEAR_RECT uses the GFX12 placement.
-  Rdna4,
-};
-
 using SdmaCacheOperation = DeviceCacheOperation;
 using SdmaCacheLease = DeviceCacheMaintenanceLease;
+using SdmaMemoryIngressHandler =
+    std::function<MemoryIngressAdmission(const GpuVmAccess &, std::span<const MemoryIngressSpan>)>;
 
 /// @brief Queue-owned semantic state for one partially executed SDMA packet.
 /// @details The ring consumer owns this object alongside its immutable VM
@@ -48,6 +41,8 @@ public:
   SdmaPacketContinuation &operator=(SdmaPacketContinuation &&) noexcept;
 
   [[nodiscard]] bool pending() const noexcept;
+  /// Whether the current, unfinished operation has already made a visible change.
+  [[nodiscard]] bool has_partial_effects() const noexcept;
 
   class Impl;
 
@@ -81,6 +76,7 @@ struct SdmaPacketRegisterReadResult {
 };
 
 /// @brief Narrow environment hooks for operations outside the GPU virtual address space.
+/// @details Report expected failures and maintenance retries through returned outcomes.
 class SdmaPacketCallbacks {
 public:
   /// Non-Complete must mean that no externally visible callback effect occurred.
@@ -94,8 +90,31 @@ public:
   std::function<VmAccessOutcome(uint32_t data)> deliver_interrupt;
   /// The returned lease spans every direct memory effect. It is released when
   /// execution yields and reacquired before the effect resumes.
-  std::function<SdmaCacheLease(SdmaCacheOperation operation)> acquire_cache_maintenance;
+  /// CacheMaintenanceOutcome::Retry preserves the continuation for retry without
+  /// a protected effect. A returned failure is terminal: a packet with an already
+  /// committed prefix retires; otherwise retirement is held before the effect.
+  /// Either terminal disposition clears the continuation.
+  std::function<util::FailureOr<CacheMaintenanceResult>(SdmaCacheOperation operation)>
+      acquire_cache_maintenance;
   std::function<uint64_t()> timestamp;
+  /// Admit each data or atomic memory step before local cache/backing effects.
+  /// A closed gate returns Unavailable without consuming packet progress.
+  SdmaMemoryIngressHandler admit_memory_ingress;
+  /// Optional KFD authority for a private UC GTT COPY source. Only the COPY
+  /// source read consumes this hook; other packets keep caller maintenance.
+  std::function<VmPrivateUcGttCopySourceAdmission(const GpuVmAccess &, uint64_t, std::size_t)>
+      admit_private_uc_gtt_copy_source;
+  /// Optional notification that a packet decremented a completion signal: the
+  /// signal of a copy or swap, or a negative atomic add, which counts as a
+  /// completion signal only when deliver_interrupt is set. Runs once per
+  /// decrement, after the value and any event interrupt are published,
+  /// including for signals without an event id, which raise no interrupt. It
+  /// must not fail or re-enter the processor.
+  std::function<void()> signal_completed;
+  /// A retiring frontend can stop new packets and autonomous retries
+  /// before it is safe to wait for the worker to detach.
+  std::stop_token ring_stop{};
+  std::optional<SdmaHdpRegisters> hdp_registers{};
 };
 
 /// @brief Processes the union of SDMA packets used by legacy and PCI queues.

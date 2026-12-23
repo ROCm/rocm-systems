@@ -21,6 +21,8 @@
 // THE SOFTWARE.
 
 #include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
+#include "lib/common/container/small_vector.hpp"
+#include "lib/common/scope_destructor.hpp"
 #include "lib/common/static_object.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
@@ -32,6 +34,7 @@
 #include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
 #include "lib/rocprofiler-sdk/kfd/signal_less_gate.hpp"
 
+#include <fmt/ranges.h>
 #include <hsa/amd_hsa_queue.h>
 #include <hsa/amd_hsa_signal.h>
 #include <hsa/hsa_ext_amd.h>
@@ -39,9 +42,12 @@
 #include <rocprofiler-sdk/fwd.h>
 #include <unistd.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <string>
 
 namespace rocprofiler
 {
@@ -49,6 +55,11 @@ namespace hsa
 {
 namespace
 {
+// True once this process installs its own hsa_queue_destroy, the only path that reaches
+// QueueController::destroy_queue. Set during init, read on application threads that
+// discover queues.
+std::atomic<bool> queue_destruction_intercepted = {false};
+
 // Read AGENT's own GPU-clock counter -- the same tick domain as fw_record::ts for
 // records emitted by AGENT. Called exactly twice per queue lifetime, never
 // per dispatch. Returns 0 on any failure or on an untrustworthy sentinel; the
@@ -427,6 +438,8 @@ QueueController::add_queue(hsa_queue_t*           id,
                            bool                   is_attach)
 {
     CHECK(queue);
+    queue->_engine_type =
+        is_compute ? Queue::engine_type::compute : Queue::engine_type::non_compute;
     const auto agent_id = queue->get_agent().get_rocp_agent()->id;
 
     _callback_cache.wlock([&](auto& callbacks) {
@@ -491,12 +504,49 @@ QueueController::add_queue(hsa_queue_t*           id,
         }
     }
 
-    // Interposition-state creation wants the same answer as the signal-less gate:
-    // only a compute queue's AQL ring can be interposed.
-    if(is_compute)
+    // Queues supplied by rocattach already carry its packet interceptor. Create inline
+    // interposition state only for SDK-owned compute queues.
+    if(is_compute && !is_attach)
     {
         queue_interposition::create_queue_state(id);
     }
+}
+
+bool
+QueueController::adopt_queue(hsa_queue_t* id, std::unique_ptr<Queue> queue)
+{
+    CHECK(queue);
+    const auto agent_id = queue->get_agent().get_rocp_agent()->id;
+
+    bool _inserted = false;
+    _callback_cache.wlock([&](auto& callbacks) {
+        _queues.wlock([&](auto& map) {
+            // Checked under the same lock that inserts: a concurrent discovery of this
+            // queue on another thread must not replace a Queue a caller may already hold.
+            if(map.find(id) != map.end()) return;
+
+            map[id]   = std::move(queue);
+            _inserted = true;
+            for(const auto& [cbid, cb_data] : callbacks)
+            {
+                const auto& [agent, cb] = cb_data;
+                if(agent.id == default_agent.id || agent.id == agent_id)
+                {
+                    map[id]->register_callback(cbid, cb);
+                }
+            }
+        });
+    });
+
+    // A refused Queue is never registered, so its block_signal is released here rather
+    // than on queue destruction. Null on the inserted path, moved into the map.
+    if(!_inserted && queue && queue->block_signal.handle != 0 &&
+       get_core_table().hsa_signal_destroy_fn != nullptr)
+    {
+        get_core_table().hsa_signal_destroy_fn(queue->block_signal);
+    }
+
+    return _inserted;
 }
 
 void
@@ -504,10 +554,39 @@ QueueController::destroy_queue(hsa_queue_t* id)
 {
     if(!id) return;
 
-    const auto* queue = get_queue(*id);
+    // Move the wrapper out of the map and into the retiring set before waiting. No new
+    // iterate_queues_with_lifetime() call can pin this queue once it leaves _queues, and
+    // replay_drain_agent() continues to see its active handlers through _retiring_queues.
+    std::unique_ptr<Queue> owned;
+    const Queue*           queue = nullptr;
+    _queues.wlock([&](auto& map) {
+        for(auto itr = map.begin(); itr != map.end(); ++itr)
+        {
+            if(itr->first->id == id->id)
+            {
+                queue = itr->second.get();
+                _retiring_queues.wlock([queue](auto& retiring) { retiring.emplace(queue); });
+                owned = std::move(itr->second);
+                map.erase(itr);
+                break;
+            }
+        }
+    });
 
     // return if queue does not exist
-    if(!queue) return;
+    if(!owned) return;
+
+    // Declared after `owned` so that it runs before the Queue is freed.
+    const auto _unretire = common::scope_destructor{[this, queue]() {
+        _retiring_queues.wlock([queue](auto& retiring) { retiring.erase(queue); });
+    }};
+
+    // Wait for any iterate_queues_with_lifetime() callback that already pinned this queue before
+    // tearing down queue state or allowing the runtime queue to be destroyed.
+    {
+        auto pin_lock = std::unique_lock<std::mutex>{_pin_mutex};
+        _pin_cv.wait(pin_lock, [this, queue]() { return _pinned_queues.count(queue) == 0; });
+    }
 
     const auto _queue_token = queue->get_id().handle;
 
@@ -572,9 +651,24 @@ QueueController::destroy_queue(hsa_queue_t* id)
     }
 
     queue_interposition::destroy_queue_state(id);
-    queue->sync();
-    if(queue->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(queue->block_signal);
-    _queues.wlock([&](auto& map) { map.erase(id); });
+
+    // One bounded wait. A timeout is reported and destruction still finishes: the runtime queue
+    // is going away, so the wrapper cannot stay behind. Record the timeout before leaving
+    // _retiring_queues so replay_drain_agent() never reports a completed drain while a timed-out
+    // handler may still be running, and skip ~Queue()'s duplicate sync() after _unretire.
+    const auto remaining      = owned->sync();
+    owned->_synced_in_destroy = true;
+    if(owned->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(owned->block_signal);
+    if(remaining != 0)
+    {
+        // Keep the Queue wrapper alive until its in-flight completion handler(s) decrement
+        // _active_kernels to 0. has_retirement_timeout() reaps drained entries, so the agent is
+        // only blocked while a handler is actually still running.
+        _timed_out_retiring_queues.wlock(
+            [&owned](auto& queues) { queues.emplace_back(std::move(owned)); });
+        ROCP_WARNING << "queue destroy proceeding after sync timed out; a "
+                        "completion callback may still be in flight";
+    }
 }
 
 ClientID
@@ -655,13 +749,14 @@ QueueController::init(CoreApiTable& core_table, AmdExtTable& ext_table)
         {
             // Attach table was previously registered, so we need to
             // - Load and instrument queues that the attach library captured
-            // - NOT instrument the HSA API as the attach library has already done so
+            // - Leave queue creation to the attachment helper
             queue_controller_load_attach_queues();
         }
         else
         {
             core_table.hsa_queue_create_fn  = hsa::create_queue;
             core_table.hsa_queue_destroy_fn = hsa::destroy_queue;
+            queue_destruction_intercepted.store(true, std::memory_order_release);
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
             ext_table.hsa_amd_queue_create_fn = hsa::create_amd_queue;
 #endif
@@ -880,6 +975,84 @@ QueueController::iterate_queues(const queue_iterator_cb_t& cb) const
 }
 
 void
+QueueController::iterate_retiring_queues(const queue_iterator_cb_t& cb) const
+{
+    _retiring_queues.rlock([&cb](const auto& retiring) {
+        for(const auto* queue : retiring)
+            cb(queue);
+    });
+}
+
+bool
+QueueController::has_retirement_timeout(hsa_agent_t agent) const
+{
+    if(_timed_out_retiring_queues.rlock([](const auto& queues) { return queues.empty(); }))
+        return false;
+
+    auto drained      = std::vector<std::unique_ptr<Queue>>{};
+    auto still_active = false;
+    _timed_out_retiring_queues.wlock([&](auto& queues) {
+        auto write_itr = queues.begin();
+        for(auto itr = queues.begin(); itr != queues.end(); ++itr)
+        {
+            if((*itr)->active_async_packets() == 0)
+            {
+                drained.emplace_back(std::move(*itr));
+            }
+            else
+            {
+                if((*itr)->get_agent().get_hsa_agent().handle == agent.handle) still_active = true;
+                if(write_itr != itr) *write_itr = std::move(*itr);
+                ++write_itr;
+            }
+        }
+        queues.erase(write_itr, queues.end());
+    });
+    return still_active;
+}
+
+void
+QueueController::iterate_queues_with_lifetime(const queue_iterator_cb_t& cb) const
+{
+    auto candidates = std::vector<const Queue*>{};
+    iterate_queues([&](const Queue* queue) { candidates.emplace_back(queue); });
+
+    for(const auto* target : candidates)
+    {
+        auto pinned = false;
+        _queues.rlock([&](const queue_map_t& map) {
+            for(const auto& itr : map)
+            {
+                if(itr.second.get() == target)
+                {
+                    auto pin_lock = std::lock_guard<std::mutex>{_pin_mutex};
+                    ++_pinned_queues[target];
+                    pinned = true;
+                    break;
+                }
+            }
+        });
+        if(!pinned) continue;
+
+        const auto _unpin = common::scope_destructor{[this, target]() {
+            auto notify = false;
+            {
+                auto pin_lock = std::lock_guard<std::mutex>{_pin_mutex};
+                auto itr      = _pinned_queues.find(target);
+                if(itr != _pinned_queues.end() && --itr->second == 0)
+                {
+                    _pinned_queues.erase(itr);
+                    notify = true;
+                }
+            }
+            if(notify) _pin_cv.notify_all();
+        }};
+
+        cb(target);
+    }
+}
+
+void
 QueueController::iterate_callbacks(const callback_iterator_cb_t& cb) const
 {
     _callback_cache.rlock([&cb](const auto& map) {
@@ -907,6 +1080,129 @@ get_queue_controller()
 {
     static auto*& controller = common::static_object<QueueController>::construct();
     return controller;
+}
+
+namespace
+{
+// Comma-separated names of every counter-collection, SPM and thread-trace service active
+// across the registered contexts, deduplicated so a service requested by several contexts is
+// named once. Empty when none is active.
+std::string
+describe_services_blocking_adoption()
+{
+    auto _contexts = context::get_registered_contexts([](const context::context* ctx) {
+        return (ctx->dispatch_counter_collection || ctx->device_counter_collection ||
+                ctx->dispatch_spm || ctx->device_spm || ctx->dispatch_thread_trace ||
+                ctx->device_thread_trace);
+    });
+
+    auto       _names = common::container::small_vector<const char*>{};
+    auto       _seen  = uint32_t{0};
+    const auto _add   = [&_names, &_seen](bool _active, uint32_t _bit, const char* _name) {
+        if(_active && (_seen & _bit) == 0)
+        {
+            _seen |= _bit;
+            _names.emplace_back(_name);
+        }
+    };
+
+    for(const auto* ctx : _contexts)
+    {
+        _add(ctx->dispatch_counter_collection != nullptr, 1U << 0U, "dispatch counter collection");
+        _add(ctx->device_counter_collection != nullptr, 1U << 1U, "device counter collection");
+        _add(ctx->dispatch_spm != nullptr, 1U << 2U, "dispatch SPM");
+        _add(ctx->device_spm != nullptr, 1U << 3U, "device SPM");
+        _add(ctx->dispatch_thread_trace != nullptr, 1U << 4U, "dispatch thread trace");
+        _add(ctx->device_thread_trace != nullptr, 1U << 5U, "device thread trace");
+    }
+
+    return fmt::format("{}", fmt::join(_names.begin(), _names.end(), ", "));
+}
+}  // namespace
+
+// Registers a Queue for one the application created before any dispatch-tracing context
+// existed, discovered on an application thread's first touch of its write index. Without
+// a registered Queue its packets execute uninstrumented and emit no records.
+bool
+queue_controller_adopt_existing_queue(const hsa_queue_t* queue)
+{
+    auto* qc = get_queue_controller();
+    if(qc == nullptr || queue == nullptr) return false;
+
+    // Already registered: created under interception, or adopted by an earlier first touch.
+    // Unsynchronized. Two threads reaching an undiscovered queue together both construct a
+    // Queue; adopt_queue admits one and disposes of the other.
+    if(qc->get_queue(*queue) != nullptr) return true;
+
+    // _queues is keyed on the hsa_queue_t pointer and get_queue() dereferences those keys, so
+    // an entry must be removable when its queue is destroyed. destroy_queue() is the only
+    // eraser and it runs only from this process's hsa_queue_destroy.
+    if(!queue_destruction_intercepted.load(std::memory_order_acquire))
+    {
+        ROCP_INFO << "[queue-intercept] not adopting pre-existing queue: queue destruction is "
+                     "not intercepted, so the registration could not be removed";
+        return false;
+    }
+
+    // Counter collection, SPM and thread trace need setup a queue adopted mid-life never
+    // received. Adoption covers tracing only.
+    if(!context::get_registered_contexts([](const context::context* ctx) {
+            return (ctx->dispatch_counter_collection || ctx->device_counter_collection ||
+                    ctx->dispatch_spm || ctx->device_spm || ctx->dispatch_thread_trace ||
+                    ctx->device_thread_trace);
+        }).empty())
+    {
+        const auto blocking_services = describe_services_blocking_adoption();
+        ROCP_WARNING << fmt::format(
+            "[queue-intercept] not adopting pre-existing queue: queue setup for {} cannot be "
+            "applied retroactively",
+            blocking_services);
+        return false;
+    }
+
+    // The application's live queue, not a constant; const is only the discovery path's
+    // view of it, and registration is keyed on the mutable pointer.
+    auto* _queue = const_cast<hsa_queue_t*>(queue);
+
+    hsa_agent_t agent = {};
+    const auto& ext   = qc->get_ext_table();
+    if(ext.hsa_amd_queue_get_info_fn == nullptr ||
+       ext.hsa_amd_queue_get_info_fn(_queue, HSA_AMD_QUEUE_INFO_AGENT, &agent) !=
+           HSA_STATUS_SUCCESS)
+    {
+        ROCP_INFO << "[queue-intercept] could not resolve the agent of a pre-existing "
+                     "queue; it will not emit records";
+        return false;
+    }
+
+    for(const auto& [_, agent_info] : qc->get_supported_agents())
+    {
+        if(agent_info.get_hsa_agent().handle != agent.handle) continue;
+
+        // Packets are read through the write-index wrappers, so no packet interceptor is
+        // attached. Marked a non-participant: this ring is already in use.
+        auto _new_queue = std::make_unique<Queue>(
+            agent_info,
+            qc->get_core_table(),
+            qc->get_ext_table(),
+            _queue,
+            [](write_interceptor_t, void*) {},
+            /*tracked_queue=*/false);
+
+        // Not registered with the serializer, which keeps any async handler off its
+        // ready_signal, and holds no owner-registry entry or doorbell window, so no
+        // signal-less batch can be admitted against it. A refusal below means another
+        // thread registered this queue first; it is registered either way.
+        if(!qc->adopt_queue(_queue, std::move(_new_queue))) return true;
+
+        ROCP_INFO << "[queue-intercept] adopted pre-existing queue on HSA agent handle "
+                  << agent.handle;
+        return true;
+    }
+
+    ROCP_INFO << "[queue-intercept] no supported agent matches a pre-existing queue; it "
+                 "will not emit records";
+    return false;
 }
 
 bool
@@ -937,12 +1233,16 @@ enable_queue_intercept()
         bool has_hip_event_tracing = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
                                      itr->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_EVENT);
 
+        // Range replay counts the dispatches inside a range, and detects dispatches from other
+        // threads, from WriteInterceptor, so it needs the interceptor for the same reason.
+        bool has_range_replay = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY);
+
         if(itr->dispatch_counter_collection || itr->pc_sampler || has_kernel_tracing ||
            itr->dispatch_spm || itr->device_spm || has_scratch_reporting ||
            itr->device_counter_collection ||
            (itr->device_thread_trace && itr->device_thread_trace->requires_queue_intercept()) ||
            itr->dispatch_thread_trace || has_hip_graph_tracing || has_kernel_replay ||
-           has_hip_event_tracing)
+           has_hip_event_tracing || has_range_replay)
             return true;
     }
     return false;
@@ -966,21 +1266,39 @@ queue_controller_init(HsaApiTable* table)
     if(enable_queue_intercept()) queue_init();
 }
 
-bool
-queue_controller_sync()
+uint64_t
+queue_controller_sync(const uint64_t timeout_ns)
 {
     // sync the queue interceptor
-    queue_interposition::interposition_sync();
+    auto outstanding_records = queue_interposition::interposition_sync(timeout_ns);
 
-    bool _drained = true;
     if(get_queue_controller())
     {
         // Every queue is synced even after one times out, so a slow queue cannot hide the state of
         // the ones behind it.
         get_queue_controller()->iterate_queues(
-            [&_drained](const Queue* _queue) { _drained = _queue->sync() && _drained; });
+            [&outstanding_records, timeout_ns](const Queue* _queue) {
+                outstanding_records += _queue->sync(timeout_ns);
+            });
     }
-    return _drained;
+    return outstanding_records;
+}
+
+// Enumerates the same sources as queue_controller_sync: a peek omitting the completion batches
+// reports zero while a drain on the same state would still block.
+uint64_t
+queue_controller_peek_active_async_packets()
+{
+    auto outstanding_records = queue_interposition::interposition_peek_inflight();
+
+    if(get_queue_controller())
+    {
+        get_queue_controller()->iterate_queues([&outstanding_records](const Queue* _queue) {
+            const auto _active = _queue->active_async_packets();
+            if(_active > 0) outstanding_records += static_cast<uint64_t>(_active);
+        });
+    }
+    return outstanding_records;
 }
 
 void

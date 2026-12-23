@@ -58,7 +58,7 @@
 #include <shared_mutex>
 #include <random>
 #include <cinttypes>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <sys/un.h>
 #include <xf86drm.h>
 #include <amdgpu.h>
@@ -130,6 +130,8 @@ class MemoryRegion;
 namespace core {
 extern bool g_use_interrupt_wait;
 extern bool g_use_mwaitx;
+extern bool g_use_yielding_poll;
+extern bool g_use_clflushopt;
 
 /// @brief  Runtime class provides the following functions:
 /// - open and close connection to kernel driver.
@@ -573,7 +575,11 @@ class Runtime {
       kfd_version.supports_event_age = true;
 
     if (thunkLoader()->IsDXG()) {
+#if !defined(_WIN32)
       kfd_version.supports_event_age = false;
+#else
+      kfd_version.supports_event_age = true;
+#endif
     }
 
     kfd_version.supports_metadata_prefetch = false;
@@ -799,12 +805,6 @@ class Runtime {
 
     //! Get all events for processing
     bool GetAllEvents(std::vector<AsyncEventItem>& all_events);
-
-    //! Get single event for processing
-    bool GetEvent(AsyncEventItem& event);
-
-    //! Add events back to queue (for events that need to be kept)
-    void AddEventsBack(const std::vector<AsyncEventItem>& events);
 
    private:
     // AsyncEventItem Queue
@@ -1069,6 +1069,11 @@ class Runtime {
 
   // IPC DMA buf socket server for dmabuf FD passing
   os::IPCSocket ipc_sock_server_fd_;
+  // Connection token of the live IPC socket server, produced by
+  // os::CreateIPCServerUnique (Linux: kernel-autobound abstract socket name;
+  // Windows: process id). Published to importers via
+  // hsa_amd_ipc_memory_t handle[2]; guarded by ipc_sock_server_lock_.
+  uint32_t ipc_sock_server_token_;
   std::map<uint64_t, size_t> ipc_sock_server_conns_;
   std::mutex ipc_sock_server_lock_;
   os::Thread ipc_sock_server_thread_;
@@ -1136,11 +1141,6 @@ class Runtime {
     MemoryRegion::AllocateFlags alloc_flag;
     core::Agent* drm_owner;  // Gpu agent used for import of host memory, NULL for device
                              // memory/imported handles
-
-    /* An import's placement is recovered lazily, on the first query that needs
-     * it, and then cached in region/alloc_flag/driver_handle.size. Set once the
-     * driver has been asked, so a buffer it cannot describe is not re-queried. */
-    bool import_info_queried;
   };
   // hsa_amd_vmem_alloc_handle_t (MemoryHandle*) to MemoryHandle mapping. Owns MemoryHandle
   // lifetime. Uniqueness is guaranteed by the runtime, independent of any driver-supplied
@@ -1151,10 +1151,6 @@ class Runtime {
   void ReleaseMemoryHandle(MemoryHandle* handle);
 
   const MemoryRegion* ResolveImportedRegion(const core::DmaBufInfo& info);
-
-  /// @brief Recover an imported handle's placement and size on first use, caching
-  /// the result. No-op for locally created handles and for repeat calls.
-  void EnsureImportInfo(MemoryHandle* memoryHandle);
 
   struct MappedHandle;
   struct MappedHandleAllowedAgent {
@@ -1204,7 +1200,7 @@ class Runtime {
   bool ipc_dmabuf_supported_;
   int IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, unsigned int numNodes,
                       HSAuint32* nodes, void** importAddress, HSAuint64* importSize,
-                      bool isdmabufSysmem, uint32_t shared_handle);
+                      bool isdmabufSysmem, uint32_t shared_handle, uint32_t token_word);
 
   /// @brief Release the buffer objects of an IPC import: the exporting device's handle and one
   /// per peer device.

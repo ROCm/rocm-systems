@@ -406,6 +406,35 @@ TEST(thread_trace, resource_mode_deferred_start)
     tracer.iterate_data();
 }
 
+TEST(thread_trace, device_teardown_drains_active_trace)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+    const auto& agents = hsa::get_queue_controller()->get_supported_agents();
+    ASSERT_FALSE(agents.empty());
+    const auto agent_id = agents.begin()->second.get_rocp_agent()->id;
+
+    size_t callbacks             = 0;
+    auto   params                = thread_trace::thread_trace_parameter_pack{};
+    params.resource_mode         = ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_HSA;
+    params.buffer_size           = 0x1000000;
+    params.callback_userdata.ptr = &callbacks;
+    params.shader_cb_fn = [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t data) {
+        ++*static_cast<size_t*>(data.ptr);
+    };
+
+    thread_trace::DeviceThreadTracer tracer{};
+    tracer.add_agent(agent_id, params);
+    tracer.resource_init();
+    auto flag  = std::make_shared<std::atomic<int>>(thread_trace::WORKER_FLAG_RUNNING);
+    auto start = tracer.get_agents().at(agent_id)->start_thread_trace(flag);
+    ASSERT_NE(start, nullptr);
+    thread_trace::signal_wait(*start);
+    EXPECT_EQ(callbacks, 0);
+    tracer.resource_deinit();
+    EXPECT_GT(callbacks, 0);
+}
+
 TEST(thread_trace, resource_mode_cancel_deferred_start)
 {
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
@@ -702,10 +731,21 @@ TEST(thread_trace, triple_buffer_multiple_shader)
             if(agent->type != ROCPROFILER_AGENT_TYPE_GPU) continue;
 
             auto parameters = std::vector<rocprofiler_thread_trace_parameter_t>{};
-            parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_NUM_BUFFERS, {3}});
+            parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_NUM_BUFFERS, {2}});
             parameters.push_back({ROCPROFILER_THREAD_TRACE_PARAMETER_SHADER_ENGINE_MASK, {0x3}});
 
-            auto status = rocprofiler_configure_device_thread_trace_service(
+            auto invalid_status = rocprofiler_configure_device_thread_trace_service(
+                *reinterpret_cast<rocprofiler_context_id_t*>(ctx_ptr),
+                agent->id,
+                parameters.data(),
+                parameters.size(),
+                [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t) {},
+                rocprofiler_user_data_t{});
+            if(invalid_status != ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT)
+                return ROCPROFILER_STATUS_ERROR;
+
+            parameters.front().value = 3;
+            auto status              = rocprofiler_configure_device_thread_trace_service(
                 *reinterpret_cast<rocprofiler_context_id_t*>(ctx_ptr),
                 agent->id,
                 parameters.data(),
@@ -720,7 +760,7 @@ TEST(thread_trace, triple_buffer_multiple_shader)
 
     auto status = rocprofiler_query_available_agents(
         ROCPROFILER_AGENT_INFO_VERSION_0, configure_agents, sizeof(rocprofiler_agent_t), &ctx);
-    ASSERT_EQ(status, ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    ASSERT_EQ(status, ROCPROFILER_STATUS_SUCCESS);
 
     context::pop_client(1);
 }

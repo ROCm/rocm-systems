@@ -31,6 +31,23 @@ storage, event state, and CU-mask copy before CREATE. Until publication, a
 successful native queue remains paired with its signal and scratch owners even
 if frontend setup unwinds.
 
+Every KFD user queue maps a private page that the queue cannot address
+through its transport. Removing the native queue and unmapping this page
+forces a VM flush before the core releases reachable storage or calls a
+retirement callback. Explicit execution retirement can stop an occupied
+queue and keeps its transport available for teardown. Failed retirement
+blocks further removal attempts and retains the backing. Diagnostic
+inactivation disconnects the queue for state capture and leaves native
+removal to teardown.
+
+Reconfiguring AQL timestamps requires joined execution and exclusive access
+to the descriptor. After first publication, KFD disconnects and reconnects
+the same ring to reload the new setting. A failed update prevents further
+configuration and leaves ownership intact for removal. Queue status samples
+the transport, cached device loss, and queue-owned error words without
+taking the event registry lock. An adapter supplying its own firmware
+signals remains responsible for observing them.
+
 HSA scratch fault recovery has a separate transaction. It retains the old
 scratch and stages each candidate allocation in the core queue's dependency
 bundle before rewriting its control block. A successful stopped-queue update
@@ -122,6 +139,17 @@ caller-owned stream is involved. An in-flight token keeps shutdown from
 releasing the runtime while a prepared log write completes. Shutdown disables
 subsequent prepared log records before worker and queue cleanup.
 
+## Explicit owner retention
+
+`memory::storage::RetainOnDrop<T>` suppresses its owner's destructor on normal
+scope exit and unwind. Resources released by that destructor remain retained;
+`into_inner` explicitly returns the owner for normal destruction after cleanup
+proves release is safe. The guard supplies no release proof itself and does
+not pin inline storage or extend borrowed lifetimes. Externally reachable
+backing must already have suitable storage and ownership independent of the
+wrapper's address. `SessionRetirement` and the AMDF/HSA adapters use this
+mechanism with their distinct public handle-consumption and retry rules.
+
 ## Raw address contracts
 
 Safe Rust must not be able to authorize retained device access to temporary
@@ -159,15 +187,30 @@ published into the runtime registry afterward.
 The session owns a registry of driver instances. A passive endpoint names its
 driver instance; activation retains that exact instance with the resulting
 device state. Resource owners retain their concrete driver's cleanup state.
-Session shutdown first checks that no device or resource still borrows any
-driver instance. If one driver shutdown fails, the registry retains unfinished
-instances for retry and never replays a successful shutdown. Linux KFD
-memory and GPU operations accept only activated KFD state.
+The session owns one admission controller shared by its drivers, separately
+from the registry to avoid an ownership cycle. One atomic transition
+linearizes `Open` to `Retiring` against new operations and notification
+leases. An operation retains its admission through native effects and owner
+publication; nested calls on the admitting thread remain part of that
+transaction. Resource leases cover native notification owners that do not
+retain a driver. All process checks precede admission state access.
+
+`begin_retirement` stops new acquisitions and submissions through retained
+core handles. It does not revoke published raw producer addresses or prove
+GPU completion. Freeing, unmapping, stopping, destroying, and required
+completion queries remain available while retiring. Frontends still stop
+their external producers and callback workers before releasing native backing.
+`try_close` checks admitted work, notification leases, session clones, and
+driver owners. An open session stays open on `Busy`; native cleanup starts
+only after the ownership and admission preflight succeeds. If one driver
+shutdown fails, the registry retains unfinished instances for retry and never
+replays a successful shutdown. Only discharged session obligations allow
+`Closed`. Linux KFD memory and GPU operations accept only activated KFD state.
 An adapter that detaches its public runtime before native shutdown can move its
 session into `SessionRetirement`. Failed destruction keeps that owner for a
 later attempt; dropping an unfinished retirement retains its driver state
 until process exit. HSA retries this owner through `hsa_shut_down` while its
-public generation remains unavailable.
+public HSA session remains unavailable.
 
 The workspace-root shared image loads both public ABIs from one shared
 object. Sessions with `DriverContextLifetime::Process` share the primary KFD
@@ -175,8 +218,8 @@ context, one Linux KFD connection, and the exact DRM VM bindings acquired for
 each GPU. A process owner allocated with the Rust system allocator retains
 these driver handles through process exit. A session joins the process owner before any KFD call
 that might enable runtime state. The last joined session disables KFD runtime
-enablement under the owner's lock. Failure leaves the session joined so its
-destruction can be retried. The shared image is marked `NODELETE`, including
+enablement as a serialized transaction. Failure leaves a pending disable that
+must finish before another session joins. The shared image is marked `NODELETE`, including
 after both public ABIs shut down, because a later activation must reuse the
 same DRM file object.
 
@@ -197,8 +240,10 @@ original descriptor.
 Most Linux descriptor and mapping calls and flags come from the `libc` crate.
 `src/os/linux/memory.rs` declares `getpagesize` and `madvise`, and
 `src/os/linux/memory/reservation.rs` defines `MAP_FIXED_NOREPLACE`; the crate
-does not expose these for the supported GNU targets. KFD and DRM calls remain in
-`src/driver/linux_kfd/{sys,drm}.rs`.
+does not expose these for the supported GNU targets. KFD ioctl dispatch lives in
+`src/driver/linux_kfd/connection/ioctl.rs`, and DRM calls live in
+`src/driver/linux_kfd/drm.rs`. The KFD connection and runtime transaction remain
+in `connection.rs`; sysfs directory traversal uses `sysfs/directory.rs`.
 The AMDF and HSA frontends export C ABI entry points and invoke documented
 caller-provided callbacks. These ABI calls do not import a native library.
 HSA has no `libdrm_amdgpu` link and obtains
@@ -218,8 +263,11 @@ Scripted DRM ioctls exercise ambiguous map, failed map wait, ambiguous unmap,
 failed unmap wait, and failed GEM close. These tests assert that the native
 reservation, backing, and GEM remain retained until cleanup is proved, and
 that retries do not replay a submitted unmap. A scripted command submission
-with an unexpected DRM sequence keeps the caller's command storage live until
-its attached timeline point signals, including through a failed destroy.
+with an unexpected DRM sequence or failed sequence copyout keeps the caller's
+command storage live until its attached timeline point signals. A wait error
+alone cannot prove retirement. A signaled timeline following a fence failure
+can authorize reuse, with the failure published before the new retirement
+frontier. The native failure remains visible to later waits and status queries.
 The Rust unit tests do not cover every native failure or allocation failure
 path. Focused Miri unit tests exercise the custom host owners and buffer,
 including panicking destructors and partial iteration, under tree borrows and

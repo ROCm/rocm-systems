@@ -11,9 +11,10 @@ case is exercised against both front-ends.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
-from conftest import RocprofsysTest, assert_resolved_settings
+from conftest import RocprofsysTest, assert_resolved_settings, host_counters_expected
 
 pytestmark = [pytest.mark.presets]
 
@@ -78,6 +79,39 @@ def _assert_baseline_output(
         fail_on_not_found=True,
     )
     test.assert_regex(result, pass_regex=pass_regex)
+
+
+def _assert_preset_rejected(
+    test: RocprofsysTest,
+    *,
+    target: str,
+    preset_arg: str,
+    pass_regex: list[str],
+) -> None:
+    """Assert ``--preset=<preset_arg>`` fails (non-zero exit) before the app runs.
+
+    A preset that cannot be loaded must not fall back to defaults: the profile would
+    silently differ from what was asked for. The sentinel app proves nothing launched.
+    """
+    result = test.run_test(
+        "baseline",
+        target=target,
+        run_args=[
+            f"--preset={preset_arg}",
+            "-v",
+            "2",
+            "--",
+            "/usr/bin/echo",
+            "ROCPROFSYS_APP_DID_RUN",
+        ],
+        fail_on_not_found=True,
+        fail_on_pass=True,
+    )
+    test.assert_regex(
+        result,
+        pass_regex=pass_regex,
+        fail_regex=[r"ROCPROFSYS_APP_DID_RUN"],
+    )
 
 
 # ============================================================================
@@ -229,6 +263,76 @@ class TestDomainFlags(RocprofsysTest):
 
 
 # ============================================================================
+# Options given together with --preset override the preset's values,
+# wherever --preset appears on the command line. trace-hpc sets every setting
+# below to a different value.
+# ============================================================================
+
+PRESET_OVERRIDES = [
+    pytest.param(
+        ["-C", "PAPI_TOT_CYC"], "ROCPROFSYS_PAPI_EVENTS=PAPI_TOT_CYC", id="cpu-events"
+    ),
+    pytest.param(["--cpu=200"], "ROCPROFSYS_USE_SAMPLING=true", id="cpu"),
+    pytest.param(["-E", "kokkosp"], "ROCPROFSYS_USE_KOKKOSP=false", id="exclude"),
+    pytest.param(
+        ["--flat-profile=false"], "ROCPROFSYS_FLAT_PROFILE=false", id="flat-profile"
+    ),
+]
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.class_name("preset-cli-precedence")
+@pytest.mark.parametrize("target", TARGETS)
+class TestCliOptionsOverridePreset(RocprofsysTest):
+    @pytest.mark.parametrize(("option_args", "expected"), PRESET_OVERRIDES)
+    def test_option_after_preset(self, target, option_args, expected):
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=["--preset=trace-hpc", *option_args, "-v", "2", "--", "ls"],
+            pass_regex=[expected],
+        )
+
+    def test_option_before_preset(self, target):
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=["-C", "PAPI_TOT_CYC", "--preset=trace-hpc", "-v", "2", "--", "ls"],
+            pass_regex=["ROCPROFSYS_PAPI_EVENTS=PAPI_TOT_CYC"],
+        )
+
+    def test_wait_overrides_preset_delay(self, target, tmp_path):
+        """--wait only fills in a delay nothing else set, but a preset is not an option."""
+        preset = {**CUSTOM_PRESET, "sampling": {"delay_sec": {"value": 1}}}
+        preset_file = tmp_path / "delay.json"
+        preset_file.write_text(json.dumps(preset))
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=[f"--preset={preset_file}", "--wait", "5", "--export-config"],
+            pass_regex=[r'"delay_sec": \{\s+"value": 5'],
+        )
+
+    def test_export_config_keeps_overriding_option(self, target):
+        _assert_baseline_output(
+            self,
+            target=target,
+            run_args=["--preset=trace-hpc", "-C", "PAPI_TOT_CYC", "--export-config"],
+            pass_regex=[r'"value": "PAPI_TOT_CYC"'],
+        )
+
+    def test_export_config_includes_setting_already_in_environment(self, target):
+        result = self.run_test(
+            "baseline",
+            target=target,
+            env={"ROCPROFSYS_TRACE": "true"},
+            run_args=["--preset=trace-hpc", "--export-config"],
+            fail_on_not_found=True,
+        )
+        self.assert_regex(result, pass_regex=[r'"tracing": \{\s+"enabled": true'])
+
+
+# ============================================================================
 # Domain flag artifacts on a real GPU workload (transpose). TestDomainFlags
 # above only proves flag -> env mapping on `ls`; these check the Perfetto and
 # RocPD content the GPU/ROCm flags are supposed to produce, including what a
@@ -257,7 +361,6 @@ def _echoed_settings(pass_regex: list[str]) -> dict[str, object]:
 
 _RULE_FILES = {
     "baseline": "default-rules.json",
-    "amd-smi": "transpose/amd-smi-rules.json",
 }
 
 # trace-hpc disables sampling in the preset JSON; re-enable it for GPU metrics.
@@ -302,7 +405,7 @@ DOMAIN_ARTIFACT_CASES = [
         ["ROCPROFSYS_USE_AMD_SMI=true"],
         None,
         ["hip_runtime_api"],
-        ["baseline", "amd-smi"],
+        ["baseline", "gpu-default-metrics"],
         _ALL_GPU_COUNTERS,
         id="gpu_bare",
     ),
@@ -398,7 +501,7 @@ DOMAIN_ARTIFACT_CASES = [
         ],
         None,
         ["hip_runtime_api", "kernel_dispatch", "memory_copy"],
-        ["baseline", "amd-smi"],
+        ["baseline", "gpu-default-metrics"],
         _ALL_GPU_COUNTERS,
         id="gpu_rocm",
     ),
@@ -408,12 +511,14 @@ DOMAIN_ARTIFACT_CASES = [
             r"Preset:\s+trace-hpc",
             "ROCPROFSYS_SAMPLING_GPUS=0",
             "ROCPROFSYS_USE_AMD_SMI=true",
+            "ROCPROFSYS_AMD_SMI_METRICS=temp,power",
         ],
         _PRESET_SAMPLING_ENV,
         ["hip_runtime_api", "kernel_dispatch"],
-        # trace-hpc keeps busy/mem_usage/power/temp; --gpu=temp,power does not replace that list.
-        ["baseline", "sampling-target-gpu0", "gpu-metrics-trace-gpu-preset"],
-        _TRACE_GPU_COUNTERS,
+        # An explicit --gpu=<metrics> wins over the preset's busy/mem_usage/power/temp
+        # list, so only temp and power are sampled (CLI options override --preset).
+        ["baseline", "sampling-target-gpu0", "gpu-metrics-selected"],
+        _TEMP_POWER_COUNTERS,
         id="preset_domain_and_target",
         marks=_MULTI_GPU,
     ),
@@ -607,42 +712,42 @@ class TestPresetFile(RocprofsysTest):
             fail_regex=[r"Could not load preset", r"Failed to parse preset"],
         )
 
-    def test_malformed_json_warns(self, target, tmp_path):
-        """A malformed preset file warns and degrades gracefully (still runs)."""
+    def test_malformed_json_rejected(self, target, tmp_path):
+        """A malformed preset file is an error: exit non-zero, app does not run."""
         preset_file = tmp_path / "malformed.json"
         preset_file.write_text("{ this is not valid json ")
-        _assert_baseline_output(
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=[f"--preset={preset_file}", "-v", "2", "--", "ls"],
+            preset_arg=str(preset_file),
             pass_regex=[
                 r"Failed to parse preset",
                 r"Could not load preset",
             ],
         )
 
-    def test_missing_json_warns(self, target, tmp_path):
-        """A non-existent preset file warns and degrades gracefully (still runs)."""
+    def test_missing_json_rejected(self, target, tmp_path):
+        """A non-existent preset file is an error: exit non-zero, app does not run."""
         preset_file = tmp_path / "does_not_exist.json"
-        _assert_baseline_output(
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=[f"--preset={preset_file}", "-v", "2", "--", "ls"],
+            preset_arg=str(preset_file),
             pass_regex=[
                 r"Could not load preset",
                 r"Check preset name or file path",
             ],
         )
 
-    def test_unknown_name_warns(self, target):
-        """An unknown built-in preset name warns and degrades gracefully (still runs)."""
-        _assert_baseline_output(
+    def test_unknown_name_rejected(self, target):
+        """An unknown preset name is an error, like --explain: exit non-zero, no run."""
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=["--preset=unknown-name", "-v", "2", "--", "ls"],
+            preset_arg="unknown-name",
             pass_regex=[
                 r"Could not load preset 'unknown-name'",
-                r"Check preset name or file path",
+                r"Use --list-presets to see available presets",
             ],
         )
 
@@ -661,11 +766,11 @@ class TestPresetFile(RocprofsysTest):
         )
 
     def test_path_traversal_rejected(self, target):
-        """A preset path containing '..' is rejected (path-traversal guard); app still runs."""
-        _assert_baseline_output(
+        """A preset path containing '..' is rejected (path-traversal guard); no run."""
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=["--preset=../etc/passwd.json", "-v", "2", "--", "ls"],
+            preset_arg="../etc/passwd.json",
             pass_regex=[
                 r"contains '\.\.'\. Ignoring",
                 r"Could not load preset",
@@ -702,12 +807,12 @@ class TestPresetArgEdgeCases(RocprofsysTest):
             fail_regex=[r"Could not load preset", r"Failed to parse preset"],
         )
 
-    def test_whitespace_warns(self, target):
-        """A whitespace-only value is treated as a bad name and degrades gracefully."""
-        _assert_baseline_output(
+    def test_whitespace_rejected(self, target):
+        """A whitespace-only value is treated as a bad name and rejected."""
+        _assert_preset_rejected(
             self,
             target=target,
-            run_args=["--preset= ", "-v", "1", "--", "ls"],
+            preset_arg=" ",
             pass_regex=[
                 r"Could not load preset",
                 r"Check preset name or file path",
@@ -892,6 +997,11 @@ class TestCpuTargetFlags(RocprofsysTest):
                 "CPU agent unavailable; settings checked, frequency counters "
                 "not sampled on this host"
             )
+        if (
+            cpus != "none"
+            and not Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").exists()
+        ):
+            pytest.skip("host exposes no cpufreq sysfs; Frequency counter not sampled")
         if cpus == "none":
             self.assert_perfetto(
                 result,
@@ -903,7 +1013,7 @@ class TestCpuTargetFlags(RocprofsysTest):
                 result,
                 subtest_name="CPU frequency counters",
                 label_substrings=["fib"],
-                counter_names_present=["Frequency (S)"],
+                counter_names_present=host_counters_expected(["Frequency (S)"]),
             )
         self.assert_rocpd(
             result,

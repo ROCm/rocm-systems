@@ -8,7 +8,7 @@
 
 #include "common/bits.h"
 #include "dot/x86_64/exact_dot_x86_64.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_dot.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::exact_dot {
 
@@ -25,18 +25,18 @@ void dot2(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d, const uin
   };
   for (int lane = 0; lane < 32; lane += Width) {
     auto av = load<V>(a + lane), bv = load<V>(b + lane);
-    V left[2] = {half(av, instruction_flags & RJ_ARITH_DOT_LO_A_HIGH,
-                      instruction_flags & RJ_ARITH_DOT_NEG_LO_A),
-                 half(av, !(instruction_flags & RJ_ARITH_DOT_HI_A_LOW),
-                      instruction_flags & RJ_ARITH_DOT_NEG_HI_A)};
-    V right[2] = {half(bv, instruction_flags & RJ_ARITH_DOT_LO_B_HIGH,
-                       instruction_flags & RJ_ARITH_DOT_NEG_LO_B),
-                  half(bv, !(instruction_flags & RJ_ARITH_DOT_HI_B_LOW),
-                       instruction_flags & RJ_ARITH_DOT_NEG_HI_B)};
-    auto acc =
-        bit_xor(bit_and(load<V>(c + lane),
-                        constant<V>(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
-                constant<V>(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0));
+    V left[2] = {half(av, instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH,
+                      instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A),
+                 half(av, !(instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW),
+                      instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A)};
+    V right[2] = {half(bv, instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH,
+                       instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B),
+                  half(bv, !(instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW),
+                       instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B)};
+    auto acc = bit_xor(
+        bit_and(load<V>(c + lane),
+                constant<V>(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1)),
+        constant<V>(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0));
     auto result = dot<Bf16, Gfx11, false>(left, right, acc, false);
 
     // The inherited DOT2 model ignores CLAMP, unlike packed WMMA saturation.

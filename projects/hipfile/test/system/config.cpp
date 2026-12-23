@@ -14,6 +14,9 @@
 
 using namespace std;
 
+// Size of the buffers that string parameters are read into
+constexpr size_t string_param_size{64};
+
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 
 // Test hipFile APIs that set/get configuration values
@@ -270,34 +273,30 @@ TEST_F(HipFileConfig, StringParameterCantSetIfDriverOpen)
 
 TEST_F(HipFileConfig, StringParameterGetDefault)
 {
-    vector<char> buffer(64);
-
-    auto get_default =
-        hipFileGetParameterString(hipFileParamLogDir, buffer.data(), static_cast<int>(buffer.size()));
-    string default_{buffer.data()};
+    vector<char> default_(string_param_size);
+    const auto   get_default =
+        hipFileGetParameterString(hipFileParamLogDir, default_.data(), static_cast<int>(default_.size()));
 
 #if defined(__HIP_PLATFORM_AMD__)
     ASSERT_EQ(get_default, HipFileOpError(hipFileInternalError));
 #else
     ASSERT_EQ(get_default, HIPFILE_SUCCESS);
-    ASSERT_EQ(default_, "");
+    ASSERT_STREQ(default_.data(), "");
 #endif
 }
 
 TEST_F(HipFileConfig, StringParameterSetStagesValue)
 {
-    vector<char> buffer(64);
-
-    auto get_default =
-        hipFileGetParameterString(hipFileParamLogDir, buffer.data(), static_cast<int>(buffer.size()));
-    string default_{buffer.data()};
+    vector<char> default_(string_param_size);
+    const auto   get_default =
+        hipFileGetParameterString(hipFileParamLogDir, default_.data(), static_cast<int>(default_.size()));
 
     const string target{"/tmp"};
     auto         stage_target = hipFileSetParameterString(hipFileParamLogDir, target.c_str());
 
-    auto get_staged =
-        hipFileGetParameterString(hipFileParamLogDir, buffer.data(), static_cast<int>(buffer.size()));
-    string staged{buffer.data()};
+    vector<char> staged(string_param_size);
+    const auto   get_staged =
+        hipFileGetParameterString(hipFileParamLogDir, staged.data(), static_cast<int>(staged.size()));
 
 #if defined(__HIP_PLATFORM_AMD__)
     ASSERT_EQ(get_default, HipFileOpError(hipFileInternalError));
@@ -305,20 +304,18 @@ TEST_F(HipFileConfig, StringParameterSetStagesValue)
     ASSERT_EQ(get_staged, HipFileOpError(hipFileInternalError));
 #else
     ASSERT_EQ(get_default, HIPFILE_SUCCESS);
-    ASSERT_NE(default_, target);
+    ASSERT_STRNE(default_.data(), target.c_str());
     ASSERT_EQ(stage_target, HIPFILE_SUCCESS);
     ASSERT_EQ(get_staged, HIPFILE_SUCCESS);
-    ASSERT_EQ(target, staged);
+    ASSERT_STREQ(target.c_str(), staged.data());
 #endif
 }
 
 TEST_F(HipFileConfig, StringParameterOpenAppliesValue)
 {
-    vector<char> buffer(64);
-
-    auto get_default =
-        hipFileGetParameterString(hipFileParamLogDir, buffer.data(), static_cast<int>(buffer.size()));
-    string default_{buffer.data()};
+    vector<char> default_(string_param_size);
+    const auto   get_default =
+        hipFileGetParameterString(hipFileParamLogDir, default_.data(), static_cast<int>(default_.size()));
 
     // The target value must specify a directory that exists otherwise it will not be applied when the driver
     // is opened.
@@ -327,9 +324,9 @@ TEST_F(HipFileConfig, StringParameterOpenAppliesValue)
 
     auto driver_open = hipFileDriverOpen();
 
-    auto get_applied =
-        hipFileGetParameterString(hipFileParamLogDir, buffer.data(), static_cast<int>(buffer.size()));
-    string applied{buffer.data()};
+    vector<char> applied(string_param_size);
+    const auto   get_applied =
+        hipFileGetParameterString(hipFileParamLogDir, applied.data(), static_cast<int>(applied.size()));
 
 #if defined(__HIP_PLATFORM_AMD__)
     ASSERT_EQ(get_default, HipFileOpError(hipFileInternalError));
@@ -338,21 +335,19 @@ TEST_F(HipFileConfig, StringParameterOpenAppliesValue)
     ASSERT_EQ(get_applied, HipFileOpError(hipFileInternalError));
 #else
     ASSERT_EQ(get_default, HIPFILE_SUCCESS);
-    ASSERT_NE(default_, target);
+    ASSERT_STRNE(default_.data(), target.c_str());
     ASSERT_EQ(stage_target, HIPFILE_SUCCESS);
     ASSERT_EQ(driver_open, HIPFILE_SUCCESS);
     ASSERT_EQ(get_applied, HIPFILE_SUCCESS);
-    ASSERT_EQ(target, applied);
+    ASSERT_STREQ(target.c_str(), applied.data());
 #endif
 }
 
 TEST_F(HipFileConfig, StringParameterCloseClearsAppliedValue)
 {
-    vector<char> buffer(64);
-
-    auto get_default =
-        hipFileGetParameterString(hipFileParamLogDir, buffer.data(), static_cast<int>(buffer.size()));
-    string default_{buffer.data()};
+    vector<char> default_(string_param_size);
+    const auto   get_default =
+        hipFileGetParameterString(hipFileParamLogDir, default_.data(), static_cast<int>(default_.size()));
 
     // The target value must specify a directory that exists otherwise it will not be applied when the driver
     // is opened.
@@ -362,9 +357,9 @@ TEST_F(HipFileConfig, StringParameterCloseClearsAppliedValue)
     auto driver_open  = hipFileDriverOpen();
     auto driver_close = hipFileDriverClose();
 
-    auto get_cleared =
-        hipFileGetParameterString(hipFileParamLogDir, buffer.data(), static_cast<int>(buffer.size()));
-    string cleared{buffer.data()};
+    vector<char> cleared(string_param_size);
+    const auto   get_cleared =
+        hipFileGetParameterString(hipFileParamLogDir, cleared.data(), static_cast<int>(cleared.size()));
 
 #if defined(__HIP_PLATFORM_AMD__)
     ASSERT_EQ(get_default, HipFileOpError(hipFileInternalError));
@@ -374,12 +369,12 @@ TEST_F(HipFileConfig, StringParameterCloseClearsAppliedValue)
     ASSERT_EQ(get_cleared, HipFileOpError(hipFileInternalError));
 #else
     ASSERT_EQ(get_default, HIPFILE_SUCCESS);
-    ASSERT_NE(default_, target);
+    ASSERT_STRNE(default_.data(), target.c_str());
     ASSERT_EQ(stage_target, HIPFILE_SUCCESS);
     ASSERT_EQ(driver_open, HIPFILE_SUCCESS);
     ASSERT_EQ(driver_close, HIPFILE_SUCCESS);
     ASSERT_EQ(get_cleared, HIPFILE_SUCCESS);
-    ASSERT_EQ(default_, cleared);
+    ASSERT_STREQ(default_.data(), cleared.data());
 #endif
 }
 

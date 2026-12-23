@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
 #include <stdint.h>
 
 namespace rocjitsu::arith::test {
@@ -19,9 +19,11 @@ inline bool dpp16_control(unsigned ctrl) {
 
 // Encode DPP16 routing, inactive-source policy, and row/bank masks.
 inline uint64_t dpp16_mode(unsigned ctrl, unsigned fi, unsigned bound, int rows, unsigned banks) {
-  return RJ_ARITH_DPP16 | (fi ? RJ_ARITH_DPP_FI : 0) | (bound ? RJ_ARITH_DPP_BOUND_CTRL : 0) |
-         (uint64_t(ctrl) << RJ_ARITH_DPP_CTRL_SHIFT) | (uint64_t(rows) << RJ_ARITH_DPP_ROW_SHIFT) |
-         (uint64_t(banks) << RJ_ARITH_DPP_BANK_SHIFT);
+  return RJ_INTERNAL_ARITH_DPP16 | (fi ? RJ_INTERNAL_ARITH_DPP_FI : 0) |
+         (bound ? RJ_INTERNAL_ARITH_DPP_BOUND_CTRL : 0) |
+         (uint64_t(ctrl) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+         (uint64_t(rows) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) |
+         (uint64_t(banks) << RJ_INTERNAL_ARITH_DPP_BANK_SHIFT);
 }
 
 // Returns whether the destination is written; source is -1 for a zero input.

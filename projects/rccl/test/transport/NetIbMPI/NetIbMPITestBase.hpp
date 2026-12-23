@@ -11,6 +11,7 @@
 #include <hip/hip_runtime.h>
 #include "MPITestBase.hpp"
 #include "NetIbCastInspect.hpp"
+#include "NetIbMsegInspect.hpp"
 #include "NetIbFaultInject.hpp"
 #include "NetIbQpSharingInspect.hpp"
 #include "QpShareRefModel.hpp"
@@ -184,22 +185,30 @@ inline bool IsRealRequest(void* request) {
 extern ncclNet_t ncclNetIb;
 // External NET IB-CAST plugin (WRR scheduler, multi-QP, AINIC features)
 extern ncclNet_t netIbCast;
+// External NET IB-MSEG plugin (net_ib_multiseg, net_ib's copy for multi-segment registration)
+extern ncclNet_t ncclNetIbMseg;
 
-// Keep the next three in sync with src/plugin/net.cc: if the library and the
+// Keep the next four in sync with src/plugin/net.cc: if the library and the
 // tests disagree about which plugin an NCCL_NET value selects, a suite can
 // silently exercise a plugin it was not meant to cover.
 inline const char* CanonicalNetName(const char* env) {
     return rcclCanonicalNetName(env);
 }
 
+// The plugin in the internal IB slot, which also serves "IB": IB-MSEG under NCCL_MULTI_SEGMENT_REGISTER=1.
+inline ncclNet_t* IbSlotNetPlugin() {
+    return ncclParamMultiSegmentRegister() ? &ncclNetIbMseg : &ncclNetIb;
+}
+
 // nullptr means "names no internal IB plugin", so the caller can tell "wrong
 // suite for this config" from "typo" instead of silently falling back to IB.
 inline ncclNet_t* ResolveNetPlugin(const char* env) {
-    static ncclNet_t* const plugins[] = {&ncclNetIb, &netIbCast};
+    static ncclNet_t* const plugins[] = {&ncclNetIb, &netIbCast, &ncclNetIbMseg};
     const char* name = CanonicalNetName(env);
-    // Unset: the library picks IB-CAST on AINIC and IB elsewhere, unless
+    // Unset: the library picks IB-CAST on AINIC and the IB slot elsewhere, unless
     // NCCL_NET_PLUGIN names an external plugin (src/plugin/net.cc:310).
-    if (name == nullptr) return rcclUseAinic() ? &netIbCast : &ncclNetIb;
+    if (name == nullptr) return rcclUseAinic() ? &netIbCast : IbSlotNetPlugin();
+    if (strcasecmp(name, ncclNetIb.name) == 0) return IbSlotNetPlugin();
     for (auto* p : plugins) {
         if (strcasecmp(name, p->name) == 0) return p;
     }
@@ -384,8 +393,8 @@ protected:
             }
             net_ = &ncclNetIb;
             FAIL() << "NCCL_NET=" << env << " names no internal IB plugin; expected one of "
-                   << ncclNetIb.name << ", " << netIbCast.name << " or ROCM-IB (alias for "
-                   << netIbCast.name << ")";
+                   << ncclNetIb.name << ", " << netIbCast.name << ", " << ncclNetIbMseg.name
+                   << " or ROCM-IB (alias for " << netIbCast.name << ")";
         }
         TEST_INFO("Rank %d: Using plugin %s (NCCL_NET=%s)", MPIEnvironment::world_rank,
                   net_->name, env ? env : "<unset>");
@@ -1049,49 +1058,65 @@ protected:
         // accept/connect failed" apart from "the peer's listen failed", instead
         // of both ranks reporting the same generic verdict.
         bool localOk = true;
+        ncclResult_t localResult = ncclSuccess;
         const char* localReason = "ok";
 
         if (rank == 0) {
-            localOk = (CreateListenComm(dev, &handle, listenComm) == ncclSuccess)
-                      && *listenComm != nullptr;
+            localResult = CreateListenComm(dev, &handle, listenComm);
+            localOk = (localResult == ncclSuccess) && *listenComm != nullptr;
             handshake.status = localOk ? 1 : 0;
-            if (!localOk) localReason = "listen failed";
+            if (!localOk) {
+                localReason = "listen failed";
+                if (localResult == ncclSuccess) localResult = ncclInternalError;
+            }
             if (localOk) memcpy(handshake.handle, handle, sizeof(handle));
             // Sent even on failure: the peer is waiting for this message.
             MPI_Send(&handshake, sizeof(handshake), MPI_BYTE, peer, 0, MPI_COMM_WORLD);
 
             for (int i = 0; localOk && i < maxAttempts
                             && *recvComm == nullptr; i++) {
-                if (AcceptConnection(*listenComm, recvComm) != ncclSuccess) {
+                localResult = AcceptConnection(*listenComm, recvComm);
+                if (localResult != ncclSuccess) {
                     localOk = false;
                     localReason = "accept failed";
                 }
                 if (localOk && *recvComm == nullptr) usleep(kPollIntervalUs);
             }
-            if (localOk && *recvComm == nullptr) { localOk = false; localReason = "accept timed out"; }
+            if (localOk && *recvComm == nullptr) {
+                localOk = false;
+                localResult = ncclInternalError;
+                localReason = "accept timed out";
+            }
         } else {
             MPI_Recv(&handshake, sizeof(handshake), MPI_BYTE, peer, 0, MPI_COMM_WORLD,
                      MPI_STATUS_IGNORE);
             if (handshake.status != 1) {
                 localOk = false;
+                localResult = ncclRemoteError;
                 localReason = "peer's listen failed";
             } else {
                 memcpy(handle, handshake.handle, sizeof(handle));
                 for (int i = 0; localOk && i < maxAttempts
                                 && *sendComm == nullptr; i++) {
-                    if (ConnectToRemote(dev, &handle, sendComm) != ncclSuccess) {
+                    localResult = ConnectToRemote(dev, &handle, sendComm);
+                    if (localResult != ncclSuccess) {
                         localOk = false;
                         localReason = "connect failed";
                     }
                     if (localOk && *sendComm == nullptr) usleep(kPollIntervalUs);
                 }
-                if (localOk && *sendComm == nullptr) { localOk = false; localReason = "connect timed out"; }
+                if (localOk && *sendComm == nullptr) {
+                    localOk = false;
+                    localResult = ncclInternalError;
+                    localReason = "connect timed out";
+                }
             }
         }
 
         // Test seam: deterministically exercises a post-connect failure propagated by the reduction.
         if (forceSetupFailureAfterConnect_ && localOk) {
             localOk = false;
+            localResult = ncclInternalError;
             localReason = "failure injected after this rank's setup succeeded";
         }
 
@@ -1106,7 +1131,7 @@ protected:
         // This rank is fine but the peer is not: say so rather than repeating "ok".
         if (localOk) localReason = "peer failed setup";
         if (why) *why = localReason;
-        return ncclRemoteError;
+        return localOk ? ncclRemoteError : localResult;
     }
 
     // Non-fatal, rank-agreed variant of SetupCastConnection.

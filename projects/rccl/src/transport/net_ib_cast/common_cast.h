@@ -85,7 +85,7 @@ enum struct ncclIbCastUDMAPolicy : int {
   // starting pipeline and consecutive per-device QP indexes alternate. The default
   // NCCL_IB_QPS_PER_CONNECTION of 2 is enough. With one QP per device per connection
   // (NCCL_IB_QPS_PER_CONNECTION=1, or RCCL_IB_QPS_PER_P2P=1 for P2P) every QP has
-  // qpIdx 0 and this reduces to channel-id popcount parity. RMA comms also use one QP.
+  // qpIdx 0 and this reduces to channel-id popcount parity.
   SplitConnection = 3,
   // New values go before Count; First/Last bound the RCCL_IB_UDMA_POLICY range
   // check, so update the static_asserts below when adding one.
@@ -168,6 +168,7 @@ struct alignas(64) ncclIbDev {
   int dmaBufSupported;
   int8_t udSupported;  // -1 not probed yet, 0 no, 1 yes
   int8_t rdmaReadSupported;  // -1 not probed yet, 0 no, 1 yes
+  int8_t atomicSupported;    // -1 not probed yet, 0 no, 1 yes
   bool speedFromQuery;  // test-only: true if speed came from ibv_query_port_speed()
   int16_t railId;
   int16_t planeId;
@@ -216,13 +217,13 @@ extern bool IbCastUseInline;
  *
  *   31       24 23  22                           0
  *  +----------+----+-----------------------------+
- *  |  reqIdx  | SD |       size (23 bits)        |
+ *  |  reqIdx  | SD |           unused            |
  *  | (8 bits) |    |                             |
  *  +----------+----+-----------------------------+
  *
  *  reqIdx : receiver-side request index
  *  SD     : split-data flag (set when data spans >1 QPs)
- *  size   : transfer size in bytes
+ *  The receiver takes a one-request size from the completion byte count, unless the size record has it.
  */
 #define WR_IMM_RX_REQ_IDX_BITS  8
 #define WR_IMM_RX_REQ_IDX_BIT_POS 24
@@ -260,6 +261,10 @@ int64_t ncclParamIbCastOooRq();
 
 #define NCCL_IB_LLSTR(ll) \
   (((ll) == IBV_LINK_LAYER_INFINIBAND) ? "IB" : (((ll) == IBV_LINK_LAYER_ETHERNET) ? "RoCE" : "UNSPECIFIED"))
+
+// The alignment for IB writes that is required to make LL and LL128 protocols work
+#define IB_WRITE_CHUNK_ALIGNMENT 128
+#define IB_CAST_MAX_STACK_WRS 16
 
 // Per-Dev connection metadata
 struct ncclIbDevInfo {
@@ -532,6 +537,9 @@ struct ncclIbQp {
   int8_t ctsQpSlot;
   int channelId;
   bool isDataQp;
+  // RMA QPs pick their uDMA pipeline from rmaIdx; kept so recovery recreates them on the same one.
+  bool isRMA;
+  uint16_t rmaIdx;
 
   // Resolved telemetry slot (NULL if untracked); the pointer keeps a posted WQE
   // to one slot resolution. Reuses padding, so ncclIbQp keeps its size.
@@ -542,6 +550,22 @@ struct ncclIbQp {
 #define NET_IB_MAX_REQUESTS (NCCL_NET_MAX_REQUESTS * NCCL_NET_IB_MAX_RECVS)
 static_assert(NET_IB_MAX_REQUESTS <= 256,
               "request id are encoded in wr_id and we need up to 8 requests ids per completion");
+
+// A data send is two WRs unless the payload is split under the post cap. The
+// queue keeps two WRs for every other in-flight request plus enough room to
+// post one maximum-sized request and its possible signal/completion tail as a
+// single chain.
+static inline uint32_t IbCastDataSendQueueDepth(uint32_t maxPostSendBytes, uint32_t depthMultiplier = 1) {
+  const uint32_t splitDataWrs =
+      1u + (static_cast<uint32_t>(MAX_NET_SIZE) - 1u) / maxPostSendBytes;
+  const uint32_t splitWrs = splitDataWrs + 1u;
+  // The Ionic QP creator applies depthMultiplier to this result for shared QPs.
+  // Scale only the ordinary request slots; a shared physical QP still needs
+  // room for one maximum-length split chain, not one chain per logical comm.
+  const uint32_t splitWrsPerUnit =
+      (splitWrs + depthMultiplier - 1) / depthMultiplier;
+  return 2u * (NET_IB_MAX_REQUESTS - 1) + splitWrsPerUnit;
+}
 
 // Structure to describe the completion records on the sender side.
 struct ncclIbRemCompletionsRecords {
@@ -687,12 +711,13 @@ static inline ncclResult_t IbCastCommBaseGetQpByQpNum(struct ncclIbNetCommBase* 
   return ncclInternalError;
 }
 
-// Each request is transfered over all devices, and depending on the
-// "splitDataOnQps" configuration parameter, a request may be transffered over
-// a single QP per device or on all QPs of each device.
-static inline int IbCastCommBaseGetNqpsPerRequest(struct ncclIbNetCommBase* baseComm) {
+// Number of QPs a request is transferred over when the CAST scheduler is disabled.
+// Clamped to nqps: RMA connections use a single QP even when nDataQps > 1.
+static inline int IbCastCommBaseGetDefaultNqpsPerRequest(struct ncclIbNetCommBase* baseComm) {
   assert(baseComm->nqps != -1);
-  return (baseComm->schedParms.splitData || baseComm->schedParms.doWrr) ? baseComm->nqps : 1;
+  assert(baseComm->nDataQps != -1);
+  int nqps = (baseComm->splitDataOnQps == 1) ? baseComm->nqps : baseComm->nDataQps;
+  return (nqps < baseComm->nqps) ? nqps : baseComm->nqps;
 }
 
 static inline ncclResult_t IbCastPostRecvWorkRequest(struct ibv_qp* qp, struct ibv_recv_wr* wr) {
@@ -896,6 +921,8 @@ ncclResult_t IbCastInit(void** ctx, uint64_t commId, ncclNetCommConfig_t* config
 ncclResult_t IbCastDevices(int* ndev);
 ncclResult_t IbCastGetProperties(int dev, ncclNetProperties_t* props);
 ncclResult_t IbCastGetPhysProperties(int dev, ncclNetProperties_t* props);
+
+extern uint32_t IbCastMaxPostSendBytes;
 ncclResult_t IbCastListen(void* ctx, int dev, void* opaqueHandle, void** listenComm);
 ncclResult_t IbCastConnect(void* ctx, int dev, void* opaqueHandle, void** sendComm,
                            ncclNetDeviceHandle_t** /*sendDevComm*/);

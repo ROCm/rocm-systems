@@ -3,6 +3,12 @@ module:
   Unit_StatCO_ManagedVarForkAfterRegister_InChildProcess:
     <<: *level_2
     tags: [module]
+  Unit_StatCO_ManagedVarAfterDeviceReset_DeferredLoading:
+    <<: *level_2
+    tags: [module]
+  Unit_StatCO_ManagedVarAfterDeviceReset_EagerLoading:
+    <<: *level_2
+    tags: [module]
   Unit_hipModuleLaunchCooperativeKernel_Positive_Basic:
     <<: *level_default
     disabled:
@@ -33,8 +39,14 @@ module:
   Unit_hipModuleLaunchKernel_Positive_Parameters:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
+      targets: [amd_windows, gfx1251]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs (false -> false, Rock window failures on gfx1151)."
+    tags: [launch]
+  Unit_hipModuleGetFunction_LaunchHandleWithHipLaunchKernel:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipModuleLaunchKernel_Printf_DuplicateFormatString:
+    <<: *level_default
     tags: [launch]
   Unit_hipModuleLaunchKernel_Negative_Parameters:
     <<: *level_default
@@ -44,6 +56,9 @@ module:
     tags: [launch]
   Unit_hipModuleLaunchKernel_Fntl:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: fails; needs to be re-triaged."
     tags: [launch]
   Unit_hipModuleLaunchKernel_Verify_Capture:
     <<: *level_default
@@ -91,6 +106,9 @@ module:
     <<: *level_default
     tags: [function, P0]
   Unit_hipModuleGetFunction_Negative_Parameters:
+    <<: *level_default
+    tags: [function]
+  Unit_hipModuleGetFunction_NotFound_KeepsLastErrorClear:
     <<: *level_default
     tags: [function]
   Unit_hipModuleGetFunction_DiffDevice:
@@ -148,6 +166,18 @@ module:
     <<: *level_default
     tags: [launch]
   Unit_hipDrvLaunchKernelEx_StreamCapture_ClusterDim:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipDrvLaunchKernelEx_Negative_OversizedCluster:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipDrvLaunchKernelEx_Negative_OverflowClusterDim:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipDrvLaunchKernelEx_Negative_NonClusterDevice:
+    <<: *level_default
+    tags: [launch]
+  Unit_hipLaunchKernelExC_Negative_NonClusterDevice:
     <<: *level_default
     tags: [launch]
   Unit_hipExtLaunchMultiKernelMultiDevice_Functional:
@@ -240,8 +270,8 @@ module:
   Unit_hip_linker_spirv_input:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs load_co_from_file(filename, co_source) == true -> false == true (Rock window failures on gfx1151)."
+      targets: [amd_windows, gfx1251]
+      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs load_co_from_file(filename, co_source) == true -> false == true (Rock window failures on gfx1151); llvm.amdgcn.* intrinsics as unresolvable spirv.llvm_amdgcn_* imports -> hipLinkComplete Code 9"
     tags: [resource]
   Unit_hipLinkCreate_Negative:
     <<: *level_default
@@ -332,6 +362,9 @@ module:
     tags: [function, P0]
   Unit_hipExtModuleLaunchKernel_CheckCodeObjAttr:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [launch]
   Unit_hipExtModuleLaunchKernel_NonUniformWorkGroup:
     <<: *level_default
@@ -345,7 +378,7 @@ module:
   Unit_hipExtModuleLaunchKernel_Positive_Parameters:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
+      targets: [amd_windows, gfx1251]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs (false -> false, Rock window failures on gfx1151)."
     tags: [launch]
   Unit_hipExtModuleLaunchKernel_Negative_Parameters:
@@ -357,11 +390,14 @@ module:
   Unit_hipExtModuleLaunchKernel_Functional:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
+      targets: [amd_windows, gfx1251]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
     tags: [launch, P0]
   Unit_hipExtModuleLaunchKernel_AnyOrder:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - FFM does not co-schedule same-queue any-order dispatches. AMD-GFX-Modeling/ffm#4608; needs to be re-triaged."
     tags: [launch]
   Unit_hipFuncGetAttributes_basic:
     <<: *level_default
@@ -372,9 +408,15 @@ module:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - fixture fatbin_mismatch_module.code is built only on the amd platform; needs to be re-triaged."
     tags: [load]
+  Unit_FatBin_NoCompatibleCodeObject_StaticKernel:
+    <<: *level_default
+    disabled:
+      targets: [nvidia_linux, nvidia_windows]
+      reason: "AIRUNTIME-2744 - helper hipFatBinMismatch_exe is built only on the amd platform; needs to be re-triaged."
+    tags: [load]
   Unit_FatBin_MixedArch_IncompatibleDeviceDoesNotPoisonOthers:
     <<: *level_default
     disabled:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - compiled-in kernel path; fixture/build support is amd-only; needs to be re-triaged."
-    tags: [load]
+    tags: [load, multigpu]

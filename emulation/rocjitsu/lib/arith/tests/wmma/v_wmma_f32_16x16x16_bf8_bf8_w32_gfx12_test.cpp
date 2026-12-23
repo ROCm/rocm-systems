@@ -9,7 +9,8 @@
 #include "common/floating_point.h"
 #include "common/registers.h"
 #include "common/semantics.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
+#include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/helpers.h"
 #include <limits>
 
@@ -27,7 +28,7 @@ using Registers = rocjitsu::arith::test::Registers<64, 32>;
 // and semantics.
 TEST(WmmaF32BF8BF8W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::expect_wmma_fp8_subnormals<true, true, 32>(
-      rj_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12);
   std::minstd_rand random;
   uint32_t a[16][16], b[16][16], c[16][16];
   for (int row = 0; row < 16; ++row) {
@@ -98,30 +99,52 @@ TEST(WmmaF32BF8BF8W32Gfx12, Arithmetic) {
   // clang-format on
 
   rocjitsu::arith::test::expect_matrix_guest_controls<true, false>(
-      rj_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12, input, 13, 0, 2, 4);
+      rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12, input, 13, 0, 2, 4);
 
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12,
-                                                     input, 13, 0, 2, 4,
-                                                     RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C);
+  rocjitsu::arith::test::expect_matrix_invalid_flags(
+      rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12, input, 13, 0, 2, 4,
+      RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_ABS_C);
 
   // A occupies 2 registers, B 2, C/D 8. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
-  const uint64_t modes[] = {0, RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C};
+  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_ABS_C};
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
+    // Selected NaN-priority witnesses from the retired eight-product helper.
+    // Repetition over both WMMA steps preserves these same exceptional outcomes.
+    const struct {
+      uint32_t a, b, c, expected;
+    } special_cases[] = {
+        {0x7c7c7c7c, 0xbc3cbc3c, 0x3f800000, 0xffc00a3d},  // Opposite infinite products.
+        {0x7c7c7c7c, 0, 0xffc54321, 0xffc00a3d},           // Invalid product precedes C NaN.
+        {0x3c3c3c3c, 0x3c3c3c3c, 0xffc54321, 0xffc54321}}; // Retain C's payload.
+    for (const auto &sample : special_cases) {
+      Registers r;
+      for (int reg = 0; reg < 12; ++reg) {
+        for (int lane = 0; lane < 32; ++lane) {
+          r.v[reg][lane] = reg < 2 ? sample.a : reg < 4 ? sample.b : sample.c;
+        }
+      }
+      ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 12, r.v, r.v + 2,
+                    r.v + 4),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[12][0], sample.expected);
+    }
+
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
       for (uint64_t mode : modes) {
         for (int aliasing_offset : {0, 1, 2, 3, 4, 13}) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = input;
-          ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(
+          ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(
                         cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 4),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + (row % 8)][col + 16 * (row / 8)];
-              if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+              if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 EXPECT_EQ(actual, std::bit_cast<uint32_t>(golden[row][col]));
               } else {
                 rocjitsu::arith::test::expect_f32(actual, golden[row][col], semantics,

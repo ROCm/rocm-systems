@@ -56,8 +56,8 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
         return None
     bits = 16 if factors in ('F16', 'BF16') else 4 if factors == 'IU4' else 8
     packed = result in ('F16', 'BF16')
-    api = (
-        'rj_arith_'
+    func = (
+        'rj_internal_arith_'
         + ctx.inst.name.lower()
         + ('_gfx12' if not replicated_halfwave else '')
     )
@@ -73,17 +73,29 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
         '  const uint32_t lanes = wf.wf_size();',
         '  const uint32_t vb = wf.vgpr_alloc().base;',
     ]
+
+    def source_base(operand: str) -> str:
+        value = f'amdgpu::src_base(vb, {operand}.encoding_value_)'
+        if ctx.arch_name == 'rdna3_5':
+            return f'registers.gfx115_wmma_source_base({operand}, {value})'
+        return value
+
+    if ctx.arch_name == 'rdna3_5':
+        lines.append('  const amdgpu::RegisterAccess registers(wf);')
+    accumulator_type = 'uint32_t' if ctx.arch_name == 'rdna3_5' else 'const uint32_t'
     lines += [
         f'  const uint32_t dst = vb + {dst}.encoding_value_;',
-        f'  const uint32_t src0_base = amdgpu::src_base(vb, {src0_base}.encoding_value_);',
-        f'  const uint32_t src1_base = amdgpu::src_base(vb, {src1_base}.encoding_value_);',
+        f'  const uint32_t src0_base = {source_base(src0_base)};',
+        f'  const uint32_t src1_base = {source_base(src1_base)};',
         '  uint32_t const_acc = 0;',
-        f'  const uint32_t s2 = {ctx.arch_name}::resolve_acc(vb, dst, {s2}.encoding_value_,',
+        f'  {accumulator_type} s2 = {ctx.arch_name}::resolve_acc(vb, dst, {s2}.encoding_value_,',
         f'      const_acc, [&] {{ return amdgpu::RegisterAccess(wf).read_scalar({s2}); }});',
     ]
+    if ctx.arch_name == 'rdna3_5':
+        lines.append(f'  s2 = registers.gfx115_wmma_source_base({s2}, s2);')
     lines += [
         '  uint64_t flags = wf.cu().arithmetic_flags();',
-        '  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;',
+        '  if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;',
     ]
     if packed:
         bf16 = str(factors == 'BF16').lower()
@@ -93,7 +105,7 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
         ]
     if result == 'I32':
         lines.append(
-            '  uint64_t modifiers = (inst_.neg & 3u) | (inst_.clamp ? RJ_ARITH_WMMA_CLAMP : 0u);'
+            '  uint64_t modifiers = (inst_.neg & 3u) | (inst_.clamp ? RJ_INTERNAL_ARITH_WMMA_CLAMP : 0u);'
         )
     elif bits == 8:
         # Raw C sign aliases are ignored by the native matrix instruction.
@@ -105,15 +117,19 @@ def gen_dense_wmma(ctx: ExecuteContext) -> str | None:
     if packed and replicated_halfwave:
         lines += [
             '  const bool high = (inst_.op_sel & 4u) != 0;',
-            '  if (high) modifiers |= RJ_ARITH_WMMA_HIGH_C_D;',
+            '  if (high) modifiers |= RJ_INTERNAL_ARITH_WMMA_HIGH_C_D;',
         ]
     extra_args = ', high ? 0xc : 0x3' if packed and replicated_halfwave else ''
     if not replicated_halfwave and factors == 'IU4' and depth == 16:
         extra_args = ', 0xf, 32'
     lines += [
-        f'  amdgpu::arith::exec_wmma(wf, lanes == 32 ? {wave_api(api, 32)} : {wave_api(api, 64)},',
+        '  auto execute = [&](auto entry) {',
+        '    amdgpu::arith::exec_wmma(wf, entry,',
         '      flags, modifiers, dst, src0_base, src1_base, s2,',
         f'      {factor_count}, {result_count},',
         f'      {s2}.encoding_value_ < 256 ? std::optional<uint32_t>(const_acc) : std::nullopt{extra_args});',
+        '  };',
+        f'  if (lanes == 32) execute({wave_api(func, 32)});',
+        f'  else execute({wave_api(func, 64)});',
     ]
     return '\n'.join(lines)

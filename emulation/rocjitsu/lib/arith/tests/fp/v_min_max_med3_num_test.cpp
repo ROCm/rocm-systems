@@ -5,14 +5,14 @@
 
 #include "fp/reference.h"
 #include "fp/selection_test.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_fp.h"
 
 #include <gtest/gtest.h>
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMin3NumF16W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 32, 3>(
-      rj_arith_v_min3_num_f16_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_min3_num_f16_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(
             rocjitsu::arith::test::select_fp(x, y, false, false), z, false, false);
       });
@@ -21,7 +21,7 @@ TEST(FpMin3NumF16W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMin3NumF16W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 64, 3>(
-      rj_arith_v_min3_num_f16_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_min3_num_f16_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(
             rocjitsu::arith::test::select_fp(x, y, false, false), z, false, false);
       });
@@ -30,7 +30,7 @@ TEST(FpMin3NumF16W64, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMin3NumF32W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 32, 3>(
-      rj_arith_v_min3_num_f32_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_min3_num_f32_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(
             rocjitsu::arith::test::select_fp(x, y, false, false), z, false, false);
       });
@@ -39,7 +39,7 @@ TEST(FpMin3NumF32W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMin3NumF32W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 3>(
-      rj_arith_v_min3_num_f32_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_min3_num_f32_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(
             rocjitsu::arith::test::select_fp(x, y, false, false), z, false, false);
       });
@@ -48,7 +48,7 @@ TEST(FpMin3NumF32W64, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMax3NumF16W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 32, 3>(
-      rj_arith_v_max3_num_f16_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_max3_num_f16_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, false),
                                                 z, true, false);
       });
@@ -57,7 +57,7 @@ TEST(FpMax3NumF16W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMax3NumF16W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 64, 3>(
-      rj_arith_v_max3_num_f16_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_max3_num_f16_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, false),
                                                 z, true, false);
       });
@@ -66,7 +66,7 @@ TEST(FpMax3NumF16W64, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMax3NumF32W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 32, 3>(
-      rj_arith_v_max3_num_f32_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_max3_num_f32_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, false),
                                                 z, true, false);
       });
@@ -75,7 +75,7 @@ TEST(FpMax3NumF32W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMax3NumF32W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 3>(
-      rj_arith_v_max3_num_f32_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_max3_num_f32_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, false),
                                                 z, true, false);
       });
@@ -84,28 +84,28 @@ TEST(FpMax3NumF32W64, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMed3NumF16W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 32, 3>(
-      rj_arith_v_med3_num_f16_w32,
+      rj_internal_arith_v_med3_num_f16_w32,
       [](double x, double y, double z) { return rocjitsu::arith::test::median_fp(x, y, z); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMed3NumF16W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 64, 3>(
-      rj_arith_v_med3_num_f16_w64,
+      rj_internal_arith_v_med3_num_f16_w64,
       [](double x, double y, double z) { return rocjitsu::arith::test::median_fp(x, y, z); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMed3NumF32W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 32, 3>(
-      rj_arith_v_med3_num_f32_w32,
+      rj_internal_arith_v_med3_num_f32_w32,
       [](double x, double y, double z) { return rocjitsu::arith::test::median_fp(x, y, z); });
 }
 
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMed3NumF32W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 3>(
-      rj_arith_v_med3_num_f32_w64,
+      rj_internal_arith_v_med3_num_f32_w64,
       [](double x, double y, double z) { return rocjitsu::arith::test::median_fp(x, y, z); });
 }
 
@@ -119,9 +119,10 @@ TEST(FpMed3NumF32, SignedZero) {
   const uint32_t *a = input.v[0], *b = input.v[1], *c = input.v[2];
   uint32_t *d = input.v[3];
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-      ASSERT_EQ(rj_arith_v_med3_num_f32_w32(cpu | semantics, ~0U, 0, &d, &a, &b, &c, nullptr),
-                RJ_ARITH_SUCCESS);
+    {
+      ASSERT_EQ(rj_internal_arith_v_med3_num_f32_w32(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~0U,
+                                                     0, d, a, b, c, nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(d[lane], 0x80000000U);
       }

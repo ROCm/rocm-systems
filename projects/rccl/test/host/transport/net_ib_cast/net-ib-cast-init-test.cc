@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cerrno>
 #include <fcntl.h>
 #include <limits.h>
 #include <unistd.h>
@@ -21,6 +22,7 @@
 
 #include "../../../common/LogCapture.hpp"
 #include "../../../common/ProcessIsolatedTestRunner.hpp"
+#include "ScopedDir.h"
 #include "fakes/env_fakes.h"
 #include "fakes/gdr_peermem_fakes.h"
 #include "fakes/gdr_probe_fakes.h"
@@ -329,8 +331,32 @@ INSTANTIATE_TEST_SUITE_P(
                       DmaBufProbe{"KernelProtocolUnsupported", false, EPROTONOSUPPORT, EBADF, false, false},
                       DmaBufProbe{"Mlx5LacksDmaBuf", false, EBADF, EPROTONOSUPPORT, false, false},
                       DmaBufProbe{"Mlx5OpUnsupported", false, EBADF, EOPNOTSUPP, false, false},
+                      DmaBufProbe{"Mlx5SymbolMissing", false, EBADF, ENOSYS, false, false},
                       DmaBufProbe{"PdDeallocFails", false, EBADF, EBADF, true, false}),
     [](const ::testing::TestParamInfo<DmaBufProbe>& info) { return info.param.name; });
+
+TEST_F(NetIbCastInitMicrotest, Mlx5SymbolMissing_RestoresTheIbvErrno) {
+  struct ibv_context ctx {};
+  struct ibv_pd pd {};
+  errno = EOPNOTSUPP;
+  ScopedHook alloc(g_ibvAllocPd, [&](struct ibv_pd** ret, struct ibv_context*) {
+    *ret = &pd;
+    return ncclSuccess;
+  });
+  ScopedHook ibvReg(g_ibvDirectRegDmabufMr, [](struct ibv_pd*, uint64_t, size_t, uint64_t, int, int) {
+    errno = EBADF;
+    return (struct ibv_mr*)nullptr;
+  });
+  ScopedHook mlx5Reg(g_mlx5dvDirectRegDmabufMr, [](struct ibv_pd*, uint64_t, size_t, uint64_t, int, int, int) {
+    errno = ENOSYS;
+    return (struct ibv_mr*)nullptr;
+  });
+  ScopedHook dealloc(g_ibvDeallocPd, [](struct ibv_pd*) { return ncclSuccess; });
+  EXPECT_FALSE(ncclMlx5dvDmaBufCapable(&ctx));
+  // The kernel accepted the DMA-BUF ioctl (EBADF on fd=-1). A missing mlx5
+  // symbol must not leave EOPNOTSUPP for IbCastDmaBufSupport().
+  EXPECT_EQ(errno, EBADF);
+}
 
 TEST_F(NetIbCastInitMicrotest, OooRqSize_ReportsTheDevicesOooReceiveDepthOnlyWhenEnabled) {
   struct ibv_context ctx {};
@@ -431,20 +457,45 @@ TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_MergeNicsOff_RefusesToFuse) {
   ASSERT_EQ(Make({0}, &d), ncclSuccess);  // a single device is not a fusion
 }
 
-TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsNotOne_RefusesToFuse) {
+// Fusion is on by default on every fabric, as in the vanilla IB plugin; any non-zero value enables it.
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicByDefault_Fuses) {
+  g_rcclUseAinicValue = true;
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsNotOne_Fuses) {
   g_rcclUseAinicValue = true;
   params_.Set("IB_MERGE_NICS", 2);
   int d = -1;
-  EXPECT_EQ(Make({0, 1}, &d), ncclInvalidUsage);
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
 }
 
-// AINIC is meant to fuse NICs only on an explicit NCCL_IB_MERGE_NICS=1, but 1 is the default.
-// Pins AICOMRCCL-3088; a fix flips this pin.
-TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_KnownBug_AinicFusesNicsByDefault) {
+// The 32-byte CTS Inline Data entry carries one rkey, so it cannot address a fused NIC's other
+// members; the full entry used with IB Use Inline carries one per member.
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_Fusion_DisablesCtsInlineDataButKeepsIbInline) {
   g_rcclUseAinicValue = true;
+  IbCastOffloadEnabled = IbCastUseInline = IbCastAinicCtsInlineData = true;
   int d = -1;
-  EXPECT_EQ(Make({0, 1}, &d), ncclSuccess);
-  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
+  ASSERT_EQ(Make({0}, &d), ncclSuccess);
+  EXPECT_TRUE(IbCastOffloadEnabled);  // a single device is not a fusion
+  EXPECT_TRUE(IbCastAinicCtsInlineData);
+
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(Make({0, 1}, &d), ncclSuccess); });
+  EXPECT_FALSE(IbCastOffloadEnabled);
+  EXPECT_FALSE(IbCastAinicCtsInlineData);
+  EXPECT_TRUE(IbCastUseInline);
+  EXPECT_TRUE(LogHas(log, "disabling CTS Offload and CTS Inline Data")) << log;
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_Fusion_DisablesCtsInlineDataWithOffloadAlreadyOff) {
+  IbCastAinicCtsInlineData = true;
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_FALSE(IbCastAinicCtsInlineData);
 }
 
 TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_BadDeviceCounts_AreRejected) {
@@ -543,6 +594,30 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_OneRoceHca_AddsOnePhysicalAndO
   EXPECT_EQ(IbCastRelaxedOrderingEnabled, 0);
   EXPECT_EQ(World().threadNames, std::vector<std::string>{"NCCL IbAsync  0"});
   EXPECT_EQ(g_ibCastReportMatchingSchemeCalls, 1);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_RequestedCap_OverridesThePortLimit) {
+  params_.Set("RCCL_IB_MAX_MSG_SIZE", 4 * 1024 * 1024);
+  World().AddHca("ionic_0").ports[0].max_msg_sz = 1024 * 1024;
+  ASSERT_EQ(Init(), ncclSuccess);
+  EXPECT_EQ(IbCastMaxPostSendBytes, 4u * 1024u * 1024u);
+}
+
+// The test build floors the cap at 1 MiB (RCCL_TEST_IB_CAST_SMALL_MIN_CAP); shipping builds floor it at 128 MiB.
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_RequestedCapBelowFloor_WarnsAndUsesFloor) {
+  params_.Set("RCCL_IB_MAX_MSG_SIZE", 4096);
+  World().AddHca("ionic_0").ports[0].max_msg_sz = 4u * 1024u * 1024u;
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "RCCL_IB_MAX_MSG_SIZE=4096 is below the IB-CAST minimum")) << log;
+  EXPECT_EQ(IbCastMaxPostSendBytes, 1u * 1024u * 1024u);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_UnsetMaxMsgSize_UsesTheSmallerPort) {
+  World().AddHca("ionic_0").ports[0].max_msg_sz = 4u * 1024u * 1024u;
+  World().AddHca("ionic_1").ports[0].max_msg_sz = 2u * 1024u * 1024u;
+  ASSERT_EQ(Init(), ncclSuccess);
+  ASSERT_EQ(IbCastNDevs, 2);
+  EXPECT_EQ(IbCastMaxPostSendBytes, 2u * 1024u * 1024u);
 }
 
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SecondCall_OnlyTakesAReference) {
@@ -713,11 +788,12 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_ClosingAnUnusedHcaFails_Fails)
   EXPECT_EQ(World().freeDeviceList.calls, 1);
 }
 
-TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_FreeingTheListFails_Fails) {
+// wrap_ibv_free_device_list passes a void ibv_free_device_list() through, so its result carries nothing.
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_FreeingTheListReportsAnError_IsIgnoredAndFreesOnce) {
   World().AddHca("ionic_0");
   ScopedHook freeList(g_ibvFreeDeviceList, [](struct ibv_device**) { return ncclSystemError; });
-  EXPECT_EQ(Init(), ncclInternalError);
-  EXPECT_EQ(freeList.calls, 2);  // the failure path tries once more
+  EXPECT_EQ(Init(), ncclSuccess);
+  EXPECT_EQ(freeList.calls, 1);
 }
 
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_PortSpeedQuery_WinsOverThePortAttributes) {
@@ -769,9 +845,9 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_IbHcaRailAndPlane_AreRecordedA
   EXPECT_NE(IbCastDevs[1].planeIdx, IbCastDevs[2].planeIdx);
 }
 
-// The list is freed after enumeration but the pointer is kept, so a plane-index failure frees it
-// again on the fail: path. Pins AICOMRCCL-3143; a fix flips this pin.
-TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_KnownBug_TooManyPlanesFreesTheDeviceListTwice) {
+// The list is freed after enumeration, so a later plane-index failure must not free it again on the fail: path
+// (AICOMRCCL-3143).
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_TooManyPlanes_FreesTheDeviceListOnce) {
   std::string hca;
   for (int i = 0; i < NCCL_IB_PLANE_MAX_INDEX; i++) {
     const std::string name = "ionic_" + std::string(1, (char)('a' + i));
@@ -785,8 +861,7 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_KnownBug_TooManyPlanesFreesThe
     return ncclSuccess;
   });
   EXPECT_EQ(Init(), ncclInvalidUsage);
-  ASSERT_EQ(freed.size(), 2u);
-  EXPECT_EQ(freed[0], freed[1]);
+  EXPECT_EQ(freed.size(), 1u);
 }
 
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SortsByPciPathUnlessDisabled) {
@@ -800,6 +875,48 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SortsByPciPathUnlessDisabled) 
   params_.Set("IB_DEVICE_PCI_ORDER", 0);
   ASSERT_EQ(Init(), ncclSuccess);
   EXPECT_STREQ(IbCastDevs[0].devName, "ionic_0");
+}
+
+// Each async-event thread keeps its IbCastDevs slot for life, so the slot must already hold its post-sort device
+// when the thread starts. The thread name carries the slot index.
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_AsyncThreadsStartOnTheSortedDevices) {
+  World().AddHca("ionic_0");
+  World().AddHca("ionic_1");
+  PciPaths({{"ionic_0", "/sys/devices/pci0000:80/0000:81:00.0"}, {"ionic_1", "/sys/devices/pci0000:00/0000:01:00.0"}});
+  std::vector<std::string> atStart;
+  auto worldHook = g_ncclSetThreadName;
+  ScopedHook named(g_ncclSetThreadName, [&](pthread_t thread, const char* name) {
+    int slot = -1;
+    if (sscanf(name, "NCCL IbAsync %d", &slot) == 1 && slot >= 0 && slot < MAX_IB_DEVS) {
+      atStart.push_back(IbCastDevs[slot].devName);
+    }
+    worldHook(thread, name);
+  });
+  ASSERT_EQ(Init(), ncclSuccess);
+  ASSERT_EQ(IbCastNDevs, 2);
+  EXPECT_STREQ(IbCastDevs[0].devName, "ionic_1");
+  EXPECT_EQ(atStart, (std::vector<std::string>{IbCastDevs[0].devName, IbCastDevs[1].devName}));
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SharedSystemGuidPublishesEachHfiAdapterGuid) {
+  ScopedDir sysfs("rccl-ib-cast-hfi");
+  for (int i = 0; i < 2; ++i) {
+    const std::string name = "hfi1_" + std::to_string(i);
+    FakeHca& hca = World().AddHca(name.c_str());
+    hca.attr.sys_image_guid = 0xabc;
+    hca.attr.node_guid = 0x100 + i;
+    hca.ports[0] = FakeIbWorld::ActivePort(IBV_LINK_LAYER_INFINIBAND);
+    const auto path = std::filesystem::path(sysfs.path()) / name;
+    ASSERT_LT(path.string().size(), sizeof(hca.device.ibdev_path));
+    std::strcpy(hca.device.ibdev_path, path.c_str());
+    std::filesystem::create_directories(path / "device");
+    std::filesystem::create_symlink("/sys/bus/pci/drivers/hfi1", path / "device/driver");
+  }
+  PciPaths({{"hfi1_0", "/sys/devices/pci0000:00/0000:01:00.0"}, {"hfi1_1", "/sys/devices/pci0000:80/0000:81:00.0"}});
+  ASSERT_EQ(Init(), ncclSuccess);
+  ASSERT_EQ(IbCastNDevs, 2);
+  EXPECT_EQ(IbCastDevs[0].guid, 0x100u);
+  EXPECT_EQ(IbCastDevs[1].guid, 0x101u);
 }
 
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_TwoPortsOfOneNic_GetDistinctRealPorts) {
@@ -927,13 +1044,13 @@ TEST_F(NetIbCastInitDataDirectMicrotest, InitDevices_NoDataDirectPath_KeepsThePl
   EXPECT_EQ(IbCastDevs[0].capsProvider.mlx5.dataDirect, 0);
 }
 
-// The error returns past the fail: label, so the device list and the open context are never released.
-// Pins AICOMRCCL-3090; a fix flips this pin.
-TEST_F(NetIbCastInitDataDirectMicrotest, InitDevices_KnownBug_DataDirectLookupErrorLeaksTheDeviceList) {
+// The error goes through the fail: label, so the device list and the open context are released (AICOMRCCL-3090).
+TEST_F(NetIbCastInitDataDirectMicrotest, InitDevices_DataDirectLookupErrorReleasesTheDeviceListAndContext) {
   DataDirect(ncclSystemError);
   EXPECT_EQ(Init(), ncclSystemError);
-  EXPECT_EQ(World().freeDeviceList.calls, 0);
-  EXPECT_EQ(World().hcas[0].closes, 0);
+  EXPECT_EQ(World().freeDeviceList.calls, 1);
+  EXPECT_EQ(World().hcas[0].closes, 1);
+  EXPECT_EQ(IbCastNDevs, 0);
 }
 
 TEST_F(NetIbCastInitDataDirectMicrotest, InitDevices_DataDirectOff_SkipsTheProbe) {
@@ -1130,6 +1247,31 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_ByOrderAlone_OnlyReportsTheSch
   std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
   EXPECT_FALSE(LogHas(log, "BY_ORDER")) << log;
   EXPECT_EQ(g_ibCastReportMatchingSchemeCalls, 1);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithByOrder_WarnsItIsUnsupported) {
+  World().AddHca("ionic_0");
+  ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "unsupported combination")) << log;
+  EXPECT_TRUE(castGlobalQpSchedParms.enable);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithOooRq_ReportsStaticWeights) {
+  World().AddHca("ionic_0");
+  params_.Set("IB_OOO_RQ", 1);
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "QP weights do not adapt")) << log;
+  EXPECT_FALSE(LogHas(log, "unsupported combination")) << log;
 }
 
 class NetIbCastInitMicrotestIsolated : public NetIbCastInitMicrotest {};

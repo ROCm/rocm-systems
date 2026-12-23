@@ -9,12 +9,19 @@
 
 #include "rocjitsu/config/kfd_device_config.h"
 #include "rocjitsu/config/pci_device_config.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace rocjitsu {
+
+/// Best-effort cleanup of a generated tree. Traversal pins directory
+/// descriptors against application replacement and never follows symlinks.
+void remove_generated_tree(const std::string &path);
+void retry_generated_tree_cleanup();
+std::string make_guest_topology_dir();
 
 /// @brief Generates a sysfs-compatible KFD topology directory for ROCR discovery.
 ///
@@ -26,11 +33,14 @@ namespace rocjitsu {
 /// require HSA_MODEL_LIB).
 class Sysfs {
 public:
+  enum class PeerLinks { None, LegacyXgmi, Pcie };
+
   /// @brief GPU configuration for sysfs topology generation.
   struct GpuInfo {
     // Identification
     uint32_t gpu_id = 0;
     uint32_t gfx_target_version = 0;
+    [[nodiscard]] uint32_t clock_frequency_mhz() const;
     uint32_t vendor_id = 0x1002; // AMD
     uint32_t device_id = 0;
     uint32_t family_id = 0;
@@ -83,6 +93,7 @@ public:
     uint32_t max_engine_clk_fcompute = 2100; // MHz
 
     // Capability flags
+    bool backend_debugging = true;
     uint32_t capability = 0; // 0 = auto-compute from defaults
     uint32_t capability2 = 0;
     uint64_t debug_prop = 0;
@@ -137,12 +148,12 @@ public:
 
   /// @brief Generate the sysfs topology directory for multiple GPUs.
   /// @param gpus Per-GPU configurations. Each gets its own topology node.
-  /// @param publish_peer_links Whether the GPU peers have qualified executable routes.
-  /// An explicit false writes zero P2P counts so libhsakmt cannot infer peers.
-  std::string generate(const std::vector<GpuInfo> &gpus, bool publish_peer_links = true);
+  /// @param peers Discovery policy for all pairs of GPUs in this node.
+  std::string generate(const std::vector<GpuInfo> &gpus, PeerLinks peers = PeerLinks::LegacyXgmi);
 
   /// @brief Get the generated KFD topology path (empty if not yet generated).
   const std::string &path() const { return topology_dir_; }
+  bool metadata_limited() const { return metadata_limited_; }
 
   /// @brief Get the generated DRM sysfs path (empty if not yet generated).
   const std::string &drm_path() const { return drm_dir_; }
@@ -160,20 +171,24 @@ private:
   std::string topology_dir_;
   std::string drm_dir_;
   GpuInfo gpu_info_{};
+  std::vector<BackingFile> pending_files_;
+  bool generation_failed_ = false;
+  bool metadata_limited_ = false;
 
-  void write_file(const std::string &path, const std::string &content);
+  void queue_file(const std::string &path, const std::string &content);
   void make_dir(const std::string &path);
   void write_generation_id();
   void write_system_properties(uint32_t num_devices);
   void write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links);
   void write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, const GpuInfo &gpu,
-                      uint32_t total_gpus, bool publish_peer_links);
+                      uint32_t total_gpus, PeerLinks peers);
   void write_drm_tree(const std::vector<GpuInfo> &gpus);
 };
 
 /// @brief Convert a parsed KFD device config into generated sysfs GPU metadata.
 Sysfs::GpuInfo gpu_info_from_config(const config::KfdDeviceConfig &dev, uint32_t num_xcc,
-                                    const config::PciDeviceConfig &pci = {});
+                                    const config::PciDeviceConfig &pci = {},
+                                    bool publish_peer_links = true);
 
 } // namespace rocjitsu
 

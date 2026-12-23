@@ -21,6 +21,8 @@ THE SOFTWARE.
 */
 #include "RdciSubSystem.h"
 
+#include <getopt.h>
+
 #include <sstream>
 
 #include "common/rdc_fields_supported.h"
@@ -43,6 +45,19 @@ RdciSubSystem::RdciSubSystem()
   if (status != RDC_ST_OK) {
     throw RdcException(status, "RDC initialize fail");
   }
+}
+
+std::string entity_to_string(uint32_t entity_index) {
+  rdc_entity_info_t info = rdc_get_info_from_entity_index(entity_index);
+
+  if (info.entity_role == RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+    if (info.device_type == RDC_DEVICE_TYPE_CPU) {
+      return "c" + std::to_string(info.device_index) + "." + std::to_string(info.instance_index);
+    } else {
+      return "g" + std::to_string(info.device_index) + "." + std::to_string(info.instance_index);
+    }
+  }
+  return std::to_string(info.device_index);
 }
 
 bool RdciSubSystem::is_json_output() const { return is_json_output_; }
@@ -106,6 +121,31 @@ void RdciSubSystem::connect() {
                        "Fail to setup the connection. Please check all "
                        "libraries in right folder");
   }
+}
+
+void RdciSubSystem::parse_common_opt(int opt) {
+  switch (opt) {
+    case HOST_OPTIONS:
+      ip_port_ = optarg;
+      return;
+    case JSON_OPTIONS:
+      set_json_output(true);
+      return;
+    case 'u':
+      use_auth_ = false;
+      return;
+    default:
+      show_help();
+      throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+  }
+}
+
+int RdciSubSystem::number_arg(const char* message) const {
+  if (!IsNumber(optarg)) {
+    show_help();
+    throw RdcException(RDC_ST_BAD_PARAMETER, message);
+  }
+  return std::stoi(optarg);
 }
 
 void RdciSubSystem::show_common_usage() const {

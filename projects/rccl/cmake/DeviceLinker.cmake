@@ -62,6 +62,13 @@ else()
   message(STATUS "Device Linker: no --hip-path/--hip-device-lib-path in CMAKE_CXX_FLAGS (standard ROCm install)")
 endif()
 
+# Forward -f*-prefix-map so device compiles record the same paths as host ones and llvm-cov lists each file once.
+string(REGEX MATCHALL "-f(file|debug|macro|coverage)-prefix-map=[^ ]+" _dl_prefix_map_flags "${CMAKE_CXX_FLAGS}")
+if(_dl_prefix_map_flags)
+  list(APPEND DL_HIP_COMPILER_FLAGS ${_dl_prefix_map_flags})
+  message(STATUS "Device Linker: forwarding path remaps: ${_dl_prefix_map_flags}")
+endif()
+
 set(DEVICE_BUILD_DIR "${PROJECT_BINARY_DIR}/device_build")
 set(SPECIALIZED_DIR  "${GEN_DIR}/specialized")
 
@@ -128,6 +135,7 @@ message(STATUS "Device Linker: GPU targets = ${GPU_TARGETS}")
 # ---------------------------------------------------------------------------
 # Optimization flags (passed to both compile and link modes of the driver)
 # ---------------------------------------------------------------------------
+set(DL_RELEASE_OPT_FLAGS -O3)
 if(ENABLE_FULL_COVERAGE)
   # Drop DWARF (-g0) even under --debug. LLVM source-based coverage lives in
   # __llvm_covfun/__llvm_covmap + __llvm_prf_*, not DWARF, so llvm-cov needs
@@ -138,7 +146,7 @@ if(ENABLE_FULL_COVERAGE)
 elseif(CMAKE_BUILD_TYPE MATCHES "Debug")
   set(DL_OPT_FLAGS -O1 -g)
 else()
-  set(DL_OPT_FLAGS -O3)
+  set(DL_OPT_FLAGS ${DL_RELEASE_OPT_FLAGS})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -233,34 +241,12 @@ endif()
 set(DL_DEVICE_COVERAGE_FLAGS ${DL_COVERAGE_FLAGS} ${DL_DEVICE_PROFILE_RT_LINK_FLAGS})
 
 # ---------------------------------------------------------------------------
-# Main-module coverage drain: deterministic compilation-unit ID (-cuid).
-#
-# The device profile runtime drains a per-arch device.elf by looking up a host
-# "shadow" variable __llvm_profile_sections_<CUIDHash> (registered from the host
-# TU via __hipRegisterVar) and resolving it to the identically-named device
-# global with hipGetSymbolAddress. The device global points at the module-wide
-# __start/__stop___llvm_prf_{cnts,data,names} boundaries, so draining through
-# ANY ONE descriptor drains the entire linked device.elf.
-#
-# The main RDC module is compiled in two separate steps: the device side
-# (dispatcher common.cu.cpp inside --link, plus the per-kernel TUs) and the host
-# side (common.cu.cpp --offload-host-only). With the default -fuse-cuid=hash each
-# step derives a different CUID from its own file path + command line, so the
-# host shadow name (e.g. a2f3...) never matches any of the device descriptors and
-# hipGetSymbolAddress fails -> device counters read back as zero.
-#
-# Pin BOTH the dispatcher device compile and the host common.cu.cpp compile to
-# the same explicit -cuid so their __llvm_profile_sections_<CUIDHash> names match
-# (CUIDHash = MD5(cuid), identical across separate invocations). This is the
-# compiler's intended lever for split host/device compilation (see the codegen
-# test clang/test/CodeGenHIP/offload-pgo-sections.hip, which passes -cuid=abc to
-# both cc1 jobs). It must NOT be applied to the per-kernel device TUs: they are
-# distinct compilation units and a shared CUID would collide on the (non-weak)
-# __llvm_profile_sections_<CUIDHash> device global at link time.
-set(DL_MAIN_MODULE_CUID_FLAGS "")
+# Main-module coverage: the host common.cu.cpp compile emits no profile shadow (-fuse-cuid=none), so the HSA drain copies all of device.elf.
+# A host shadow drains only its own kernels' entry counters, then marks device.elf drained, and every device function record is lost.
+set(DL_MAIN_MODULE_HOST_CUID_FLAGS "")
 if(ENABLE_FULL_COVERAGE)
-  set(DL_MAIN_MODULE_CUID_FLAGS -cuid=rccl_main_module)
-  message(STATUS "Device Linker: main-module coverage CUID pinned = rccl_main_module")
+  set(DL_MAIN_MODULE_HOST_CUID_FLAGS -fuse-cuid=none)
+  message(STATUS "Device Linker: main-module host shadow disabled; device.elf drains via HSA")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -446,19 +432,20 @@ foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
   target_link_libraries(${_dev_target} PRIVATE rccl_device_defs)
 
   add_dependencies(${_dev_target} hipify_all copy_nccl_device_headers)
-  if((ENABLE_ROCSHMEM OR ENABLE_ROCSHMEM_GIN) AND TARGET rocshmem_static)
+  if(ENABLE_ROCSHMEM AND TARGET rocshmem_static)
     add_dependencies(${_dev_target} rocshmem_static)
   endif()
-  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
-    add_dependencies(${_dev_target} copy_rocshmem_headers)
-  endif()
-  # Pass rocshmem device bitcode to per-kernel compiles so rocshmem device
-  # symbols resolve during the per-arch device.elf link step.
-  # ENABLE_ROCSHMEM: rocshmem_n_pes, alltoall_wg, etc.
-  # ENABLE_ROCSHMEM_GIN: QueuePair::put_nbi, atomic_add, etc.
-  if((ENABLE_ROCSHMEM OR ENABLE_ROCSHMEM_GIN) AND ROCSHMEM_INSTALL_DIR)
+  # Pass rocshmem device bitcode to per-kernel compiles so the full-rocshmem
+  # collectives (AlltoAllGda etc., gated on ENABLE_ROCSHMEM) resolve rocshmem
+  # device symbols (rocshmem_n_pes, alltoall_wg) at the per-arch device.elf link.
+  # NOT for ENABLE_ROCSHMEM_GIN: its device code is purely header, no bc.
+  if(ENABLE_ROCSHMEM AND ROCSHMEM_INSTALL_DIR)
     set(_rocshmem_bc "${ROCSHMEM_INSTALL_DIR}/lib/librocshmem_device_${DL_GPU_TARGET}.bc")
     target_compile_options(${_dev_target} PRIVATE --rocshmem-bitcode=${_rocshmem_bc})
+  endif()
+
+  if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
+    add_dependencies(${_dev_target} copy_rocshmem_headers)
   endif()
 
   # =========================================================================
@@ -540,7 +527,6 @@ foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
       ${DL_OPT_FLAGS}
       ${DL_LINK_INHERITED_FLAGS}
       ${DL_COVERAGE_FLAGS}
-      ${DL_MAIN_MODULE_CUID_FLAGS}
       -std=c++17
       -o ${ARCH_DEVICE_ELF}
       @${_link_rsp}
@@ -677,7 +663,7 @@ add_custom_command(
     ${DL_OPT_FLAGS}
     ${DL_INHERITED_FLAGS}
     ${DL_COVERAGE_FLAGS}
-    ${DL_MAIN_MODULE_CUID_FLAGS}
+    ${DL_MAIN_MODULE_HOST_CUID_FLAGS}
     -std=c++17
     -fPIC
     ${DL_HOST_COMPRESS}
@@ -695,17 +681,61 @@ add_custom_command(
 # ===========================================================================
 set(DEVICE_LINKER_OBJECTS ${COMMON_FAT_OBJ})
 
+# dl_fat_object_flags(<out_var> [RELEASE] [DEFINES ...])
+# The fat-object compile flags between `-x hip --offload-arch=...` and the per-object ones, for dl_add_fat_object and
+# fat_object_flags.txt. RELEASE: -O3 and no coverage instrumentation, which would add counter updates to every loop.
+function(dl_fat_object_flags OUT_VAR)
+  cmake_parse_arguments(FF "RELEASE" "" "DEFINES" ${ARGN})
+  set(_opt ${DL_OPT_FLAGS})
+  set(_inherited ${DL_INHERITED_FLAGS})
+  set(_coverage ${DL_DEVICE_COVERAGE_FLAGS})
+  if(FF_RELEASE)
+    set(_opt ${DL_RELEASE_OPT_FLAGS})
+    list(FILTER _inherited EXCLUDE REGEX "^-f(profile-instr-generate|profile-generate|coverage-mapping)(=.*)?$")
+    set(_coverage "")
+  endif()
+  set(${OUT_VAR}
+    ${DL_HIP_COMPILER_FLAGS}
+    -DRCCL_DEVICE_LINKER
+    ${FF_DEFINES}
+    ${_link_def_flags}
+    ${_host_inc_flags}
+    ${_opt}
+    ${_inherited}
+    ${_coverage}
+    -std=c++17
+    -fPIC
+    PARENT_SCOPE)
+endfunction()
+
 # dl_add_fat_object(<name> <source> [SUPPRESS_WARNINGS] [DEPFILE_TRACKING]
-#                   [DEFINES ...] [EXTRA_FLAGS ...] [EXTRA_DEPENDS ...])
+#                   [GPU_TARGETS ...] [DEFINES ...] [EXTRA_FLAGS ...]
+#                   [EXTRA_DEPENDS ...])
 # Builds ${DEVICE_BUILD_DIR}/<name>.o and appends it to DEVICE_LINKER_OBJECTS.
+# GPU_TARGETS (bare names, e.g. gfx942) limits the object to those of the
+# build's targets; if none of them are being built, the object is skipped.
 function(dl_add_fat_object NAME SRC)
   cmake_parse_arguments(FO "SUPPRESS_WARNINGS;DEPFILE_TRACKING" ""
-    "DEFINES;EXTRA_FLAGS;EXTRA_DEPENDS" ${ARGN})
+    "GPU_TARGETS;DEFINES;EXTRA_FLAGS;EXTRA_DEPENDS" ${ARGN})
   if(FO_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "dl_add_fat_object(${NAME}): unknown arguments: ${FO_UNPARSED_ARGUMENTS}")
   endif()
+  set(_arch_flags ${DL_OFFLOAD_ARCH_FLAGS})
+  if(FO_GPU_TARGETS)
+    set(_arch_flags "")
+    foreach(_gpu ${DL_GPU_TARGETS})
+      if(_gpu IN_LIST FO_GPU_TARGETS)
+        list(APPEND _arch_flags "--offload-arch=${DL_TARGET_ID_${_gpu}}")
+      endif()
+    endforeach()
+    if(NOT _arch_flags)
+      message(STATUS "Device Linker: skipping ${NAME}, none of ${FO_GPU_TARGETS} in GPU_TARGETS")
+      return()
+    endif()
+  endif()
   set(_obj "${DEVICE_BUILD_DIR}/${NAME}.o")
   list(TRANSFORM FO_DEFINES PREPEND "-D")
+  dl_fat_object_flags(_common DEFINES ${FO_DEFINES})
   set(_flags "")
   set(_depfile "")
   if(FO_SUPPRESS_WARNINGS)
@@ -720,17 +750,8 @@ function(dl_add_fat_object NAME SRC)
   add_custom_command(
     OUTPUT  ${_obj}
     COMMAND ${DL_CLANG}
-      -x hip ${DL_OFFLOAD_ARCH_FLAGS}
-      ${DL_HIP_COMPILER_FLAGS}
-      -DRCCL_DEVICE_LINKER
-      ${FO_DEFINES}
-      ${_link_def_flags}
-      ${_host_inc_flags}
-      ${DL_OPT_FLAGS}
-      ${DL_INHERITED_FLAGS}
-      ${DL_DEVICE_COVERAGE_FLAGS}
-      -std=c++17
-      -fPIC
+      -x hip ${_arch_flags}
+      ${_common}
       ${_flags}
       ${FO_EXTRA_FLAGS}
       -c -o ${_obj}
@@ -743,8 +764,26 @@ function(dl_add_fat_object NAME SRC)
   set(DEVICE_LINKER_OBJECTS ${DEVICE_LINKER_OBJECTS} ${_obj} PARENT_SCOPE)
 endfunction()
 
+# For test/isa_counts/isa_counts.py, which adds -x hip, the arch, --offload-device-only, -S and the files:
+# fat_object_flags.txt holds the flags above with RELEASE, one per line, and fat_object_toolchain.txt the compiler
+# and ROCm they were configured for. file(GENERATE) expands generator expressions as add_custom_command does.
+dl_fat_object_flags(_fo_flags RELEASE)
+string(REPLACE ";" "\n" _fo_flags "${_fo_flags}")
+file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/fat_object_flags.txt" CONTENT "${_fo_flags}\n")
+set(_fo_rocm_version "")
+if(DEFINED ROCM_VERSION)
+  set(_fo_rocm_version "${ROCM_MAJOR_VERSION}.${ROCM_MINOR_VERSION}.${ROCM_PATCH_VERSION}")
+endif()
+file(WRITE "${DEVICE_BUILD_DIR}/fat_object_toolchain.txt"
+  "compiler=${DL_CLANG}\n"
+  "rocm_path=${ROCM_PATH}\n"
+  "rocm_core_path=${ROCMCORE_PATH}\n"
+  "rocm_version=${_fo_rocm_version}\n")
+
 dl_add_fat_object(onerank ${HIPIFY_DIR}/src/device/onerank.cu.cpp)
 dl_add_fat_object(collectives ${HIPIFY_DIR}/src/collectives.cc DEPFILE_TRACKING)
+dl_add_fat_object(direct_a2a_all_reduce
+  ${HIPIFY_DIR}/src/algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.cu.cpp)
 
 # One TU per (type, redop); src/device/ce_reduce/generate.py says why.
 file(GLOB _ce_reduce_srcs CONFIGURE_DEPENDS "${HIPIFY_DIR}/gensrc/ce_reduce/*.cpp")
@@ -754,6 +793,7 @@ foreach(_src IN LISTS _ce_reduce_srcs)
 endforeach()
 
 dl_add_fat_object(diagnostics_p2p ${HIPIFY_DIR}/src/diagnostics/device/p2p.cu.cpp)
+dl_add_fat_object(p2p_prime ${HIPIFY_DIR}/src/transport/p2p_prime.cu.cpp)
 
 set(_dda_dir ${HIPIFY_DIR}/src/algorithms/dda)
 foreach(_coll all_reduce reduce_scatter all_gather alltoall)
@@ -761,10 +801,21 @@ foreach(_coll all_reduce reduce_scatter all_gather alltoall)
 endforeach()
 foreach(_coll all_reduce reduce_scatter all_gather alltoall)
   foreach(_proto "" _ll _ll128)
+    # all_reduce has no fabric LL128 launcher: AllReduce LL128 lives in dda_all_reduce_fabric_ll.
+    if(_coll STREQUAL "all_reduce" AND _proto STREQUAL "_ll128")
+      continue()
+    endif()
     dl_add_fat_object(dda_${_coll}_fabric${_proto}
       ${_dda_dir}/${_coll}/dda_${_coll}_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
   endforeach()
 endforeach()
+dl_add_fat_object(dda_broadcast_ipc ${_dda_dir}/broadcast/dda_broadcast_ipc.cu.cpp)
+foreach(_proto _ll _ll128)
+  dl_add_fat_object(dda_broadcast_fabric${_proto}
+    ${_dda_dir}/broadcast/dda_broadcast_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
+endforeach()
+dl_add_fat_object(dda_all_gather_fabric_hier
+  ${_dda_dir}/all_gather/dda_all_gather_fabric_hier.cu.cpp SUPPRESS_WARNINGS)
 
 # ===========================================================================
 # Symmetric kernels: per-instantiation device TUs from gensrc/symmetric/.
@@ -772,78 +823,12 @@ endforeach()
 # entries. Compiled standalone as multi-arch fat objects, mirroring onerank.o.
 # ===========================================================================
 if(GENERATE_SYM_KERNELS)
-  # When ENABLE_ROCSHMEM_GIN is set, GIN device templates reference rocshmem
-  # device symbols (QueuePair::put_nbi, atomic_add, etc.). The installed per-arch
-  # .bc files are arch-optimized (opt -mcpu=) and can't be used with
-  # -mlink-builtin-bitcode across archs. Instead, llvm-link the pre-opt
-  # individual source .bc files (arch-agnostic) into a minimal QP-only bitcode.
-  # GinScatter does not use this bitcode, so it stays inside the symmetric-kernel build.
-  set(_sym_rocshmem_bc_flag "")
-  set(_sym_rocshmem_deps "")
-  if(ENABLE_ROCSHMEM_GIN AND ROCSHMEM_SOURCE_DIR)
-    # Pick the first arch's pre-opt bitcode dir (all archs produce identical
-    # unoptimized IR since -Xclang -disable-llvm-passes is used).
-    list(GET DL_GPU_TARGETS 0 _bc_arch)
-    set(_qp_bc "${DEVICE_BUILD_DIR}/rocshmem_qp_device.bc")
-    find_program(_llvm_link llvm-link HINTS ${ROCM_PATH}/llvm/bin REQUIRED)
-    find_program(_llvm_dis  llvm-dis  HINTS ${ROCM_PATH}/llvm/bin REQUIRED)
-    find_program(_llvm_as   llvm-as   HINTS ${ROCM_PATH}/llvm/bin REQUIRED)
-
-    # Pipeline:
-    #  1. Compile gin_rocshmem_constmem.hip → device-only .bc (provides
-    #     rocshmem::constmem and rocshmem::logd_constants definitions that
-    #     queue_pair.bc references as external)
-    #  2. llvm-link QP .bc files + constmem .bc into one module
-    #  3. Strip @llvm.compiler.used and @__hip_cuid_ via text round-trip
-    #     (these AMDGCN addrspace(1) appending globals clash with the
-    #     host-side addrspace(0) equivalents in fat-object compilation)
-    set(_cm_src "${CMAKE_SOURCE_DIR}/src/gin/gin_rocshmem_constmem.hip")
-    set(_cm_bc  "${DEVICE_BUILD_DIR}/gin_rocshmem_constmem.bc")
-    set(_qp_raw "${DEVICE_BUILD_DIR}/rocshmem_qp_raw.bc")
-
-    add_custom_command(
-      OUTPUT ${_cm_bc}
-      COMMAND ${DL_CLANG}
-        -x hip --cuda-device-only --offload-arch=${DL_TARGET_ID_${_bc_arch}}
-        -emit-llvm -Xclang -disable-llvm-passes
-        -std=c++17 -fPIC
-        -I${ROCSHMEM_SOURCE_DIR}/src
-        -I${ROCSHMEM_SOURCE_DIR}/include
-        -c -o ${_cm_bc} ${_cm_src}
-      DEPENDS ${_cm_src}
-      COMMENT "DL: compiling rocshmem constmem stubs to device bitcode"
-      VERBATIM)
-
-    add_custom_command(
-      OUTPUT ${_qp_bc}
-      COMMAND ${_llvm_link} ${_cm_bc} -o ${_qp_raw}
-      COMMAND ${_llvm_dis} -o ${_qp_raw}.ll ${_qp_raw}
-      COMMAND grep -v -E "@llvm[.]compiler[.]used|@__hip_cuid_"
-        ${_qp_raw}.ll > ${_qp_raw}.clean.ll
-      COMMAND ${_llvm_as} ${_qp_raw}.clean.ll -o ${_qp_bc}
-      DEPENDS ${_cm_bc}
-      COMMENT "DL: linking rocshmem QP device bitcode (with constmem, stripped)"
-      VERBATIM)
-    add_custom_target(dl_rocshmem_qp_bc DEPENDS ${_qp_bc})
-    if(TARGET rocshmem_static)
-      add_dependencies(dl_rocshmem_qp_bc rocshmem_static)
-    endif()
-    set(_sym_rocshmem_bc_flag -Xclang -mlink-builtin-bitcode -Xclang ${_qp_bc})
-    set(_sym_rocshmem_deps dl_rocshmem_qp_bc)
-  endif()
   file(GLOB _sym_srcs CONFIGURE_DEPENDS "${HIPIFY_DIR}/gensrc/symmetric/*.cpp")
   foreach(_sym_src IN LISTS _sym_srcs)
     get_filename_component(_sym_name "${_sym_src}" NAME_WE)
-    # Only GIN symmetric kernels need the QP bitcode; non-GIN ones would
-    # just ingest and DCE it, wasting compile time.
-    set(_this_bc_flag "")
-    set(_this_bc_deps "")
-    if(_sym_name MATCHES "_gin")
-      set(_this_bc_flag "${_sym_rocshmem_bc_flag}")
-      set(_this_bc_deps "${_sym_rocshmem_deps}")
-    endif()
-    dl_add_fat_object(sym_${_sym_name} ${_sym_src}
-      EXTRA_FLAGS ${_this_bc_flag} EXTRA_DEPENDS ${_this_bc_deps})
+    # GIN symmetric kernels get constmem-free QP code straight from the copied
+    # (provider-override) headers, so no rocSHMEM QP bitcode is injected here.
+    dl_add_fat_object(sym_${_sym_name} ${_sym_src})
   endforeach()
 endif()
 
@@ -859,14 +844,65 @@ if(ENABLE_ROCSHMEM_GIN)
       DEFINES NCCL_GIN_ANVIL_SDMA_ENABLE=1 NCCL_GIN_PROXY_ENABLE=0
               NCCL_GIN_ROCSHMEM_GDA_ENABLE=0)
   endforeach()
+  dl_add_fat_object(gin_all_gather_sdma
+    ${HIPIFY_DIR}/src/algorithms/gin/sdma/gin_all_gather_sdma.cu.cpp
+    DEFINES NCCL_GIN_ANVIL_SDMA_ENABLE=1 NCCL_GIN_PROXY_ENABLE=0
+            NCCL_GIN_ROCSHMEM_GDA_ENABLE=0)
   dl_add_fat_object(gin_anvil_conn_check_device
     ${HIPIFY_DIR}/src/gin/gin_anvil_conn_check_device.cc
     DEFINES ENABLE_ROCSHMEM_GIN)
 endif()
 
 # ===========================================================================
+# rccl_ep_capi.hip: the expert-parallel C ABI and its kernels, when
+# ENABLE_RCCL_EP_IN_LIBRCCL is set. Off by default: the standalone
+# librccl_ep.so is the normal artifact and librccl's ABI is unchanged.
+#
+# HIP-native, so read from the source tree rather than ${HIPIFY_DIR}.
+# gfx942 and gfx950 only, the targets rccl_ep is written for: its fp8 code
+# accounts for their two e4m3 formats (fnuz and OCP), and its wave64 kernels
+# would build silently for a wave32 target and run wrong there.
+# ROCM_VERSION is passed explicitly because <nccl_device.h> is gated on it.
+# src/CMakeLists.txt checks after the link that librccl.so exports the C ABI.
+# ===========================================================================
+if(ENABLE_RCCL_EP_IN_LIBRCCL)
+  set(_rccl_ep_dir "${PROJECT_SOURCE_DIR}/src/algorithms/rccl_ep")
+  set(_rccl_ep_targets "")
+  foreach(_gpu IN LISTS DL_GPU_TARGETS)
+    if(_gpu STREQUAL "gfx942" OR _gpu STREQUAL "gfx950")
+      list(APPEND _rccl_ep_targets "${_gpu}")
+    endif()
+  endforeach()
+  if(NOT _rccl_ep_targets)
+    message(FATAL_ERROR
+      "ENABLE_RCCL_EP_IN_LIBRCCL needs gfx942 or gfx950 in GPU_TARGETS, the "
+      "targets rccl_ep is written for; this build has neither "
+      "(${DL_GPU_TARGETS}). Leave the option off to get the standalone "
+      "librccl_ep.so.")
+  endif()
+  dl_add_fat_object(rccl_ep_capi ${_rccl_ep_dir}/python/rccl_ep_capi.hip
+    DEPFILE_TRACKING
+    GPU_TARGETS ${_rccl_ep_targets}
+    DEFINES ROCM_VERSION=${ROCM_VERSION}
+    EXTRA_FLAGS -I${_rccl_ep_dir})
+  message(STATUS "Device Linker: rccl_ep in librccl for ${_rccl_ep_targets}")
+endif()
+
+# ===========================================================================
 # Top-level target
 # ===========================================================================
+if(ENABLE_FULL_COVERAGE)
+  # Coverage tools need the individual fat objects: librccl.so extraction may
+  # expose only its first bundle. Relative paths survive build-tree publication.
+  rccl_get_device_coverage_objects(
+    "${PROJECT_BINARY_DIR}" "${COMMON_FAT_OBJ}" _coverage_objects
+    "${DEVICE_LINKER_OBJECTS}")
+  file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/coverage_objects.txt"
+    CONTENT "$<JOIN:${_coverage_objects},\n>\n")
+else()
+  file(REMOVE "${DEVICE_BUILD_DIR}/coverage_objects.txt")
+endif()
+
 add_custom_target(device_linker_build ALL
   DEPENDS ${DEVICE_LINKER_OBJECTS} ${DEVICE_ELF_SYMLINKS}
 )
@@ -874,9 +910,10 @@ add_dependencies(device_linker_build hipify_all copy_nccl_device_headers)
 if(ENABLE_ROCSHMEM_GIN AND TARGET copy_rocshmem_headers)
   add_dependencies(device_linker_build copy_rocshmem_headers)
 endif()
-if((ENABLE_ROCSHMEM OR ENABLE_ROCSHMEM_GIN) AND TARGET rocshmem_static)
-  # The fat objects above include GIN device headers, which pull in rocSHMEM
-  # headers installed to ext/rocshmem/include by the ExternalProject.
+if(ENABLE_ROCSHMEM AND TARGET rocshmem_static)
+  # ENABLE_ROCSHMEM links librocshmem.a's device bitcode into the device ELF, so
+  # the library must be built first. GIN needs no rocshmem library (header-only
+  # device code), so no such dependency there.
   add_dependencies(device_linker_build rocshmem_static)
 endif()
 

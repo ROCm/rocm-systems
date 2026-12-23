@@ -118,6 +118,8 @@ bool has_default_direct_topology(const config::KfdDeviceConfig &device) {
         device.gfx_target_version));
     return {};
   }
+  topology.l1_size_kb = device.l1_size_kb;
+  topology.l2_size_kb = device.l2_size_kb;
   return generation->discovery_factory(topology);
 }
 
@@ -152,6 +154,10 @@ GpuPciDeviceSpec gpu_pci_spec_from_config(const config::KfdDeviceConfig &device,
   // The blocks are chosen here, next to the identity, so the two describe one
   // GPU.
   spec.discovery = discovery_spec_for(device);
+  if (const GpuGenerationDescriptor *generation =
+          gpu_generations().find(device.gfx_target_version)) {
+    spec.pcie = generation->pcie;
+  }
   return spec;
 }
 

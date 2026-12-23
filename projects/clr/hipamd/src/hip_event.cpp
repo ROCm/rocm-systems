@@ -122,7 +122,13 @@ hipError_t Event::elapsedTime(Event& eStop, float& ms) {
     // Hence for now make sure CPU status is updated by calling awaitCompletion();
     awaitEventCompletion();
     eStop.awaitEventCompletion();
-    ms = static_cast<float>(eStop.time(false) - time(false)) * kNsToMs;
+    // Stop first: if ROCr needs a newer clock pair for the stop end (normally the later tick), the
+    // start end translated next uses it too, unless another thread re-reads the pair in between
+    // (rare). This holds for direct-dispatch events (EventDD::time -> roc::Device::getHwEventTime);
+    // other events return the times cached when their Timestamp was processed.
+    const int64_t stop_ns = eStop.time(false);
+    const int64_t start_ns = time(false);
+    ms = static_cast<float>(stop_ns - start_ns) * kNsToMs;
   }
   return hipSuccess;
 }
@@ -509,14 +515,16 @@ hipError_t hipEventRecordWithFlags(hipEvent_t event, hipStream_t stream, uint32_
 // ================================================================================================
 static hipError_t checkEventCaptureRestrictions(hipEvent_t event) {
   auto* e = reinterpret_cast<hip::Event*>(event);
-  const auto hip_stream = e->GetCaptureStream();
+  auto hip_stream = e->GetCaptureStream();
   if (hip_stream == nullptr || hip_stream == hipStreamLegacy) {
     return hipSuccess;
   }
   // Case 1: Event was recorded during an active stream capture and is part of an active capture.
   // The whole sequence is invalidated, not just the stream the query names.
+  // The recording stream may already be destroyed.
   auto* s = reinterpret_cast<hip::Stream*>(hip_stream);
-  if (s->GetCaptureStatus() == hipStreamCaptureStatusActive && s->IsEventCaptured(event)) {
+  if (hip::isValid(hip_stream) && s->GetCaptureStatus() == hipStreamCaptureStatusActive &&
+      s->IsEventCaptured(event)) {
     s->InvalidateCapture();
     return hipErrorCapturedEvent;
   }

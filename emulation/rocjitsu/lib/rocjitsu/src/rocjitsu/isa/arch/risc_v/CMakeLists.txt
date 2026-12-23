@@ -10,6 +10,7 @@ rj_add_object_library(rocjitsu_isa_risc_v
     a_ext.cpp
     f_ext.cpp
     d_ext.cpp
+    zb.cpp
     zicsr.cpp
     zifencei.cpp
     privileged.cpp

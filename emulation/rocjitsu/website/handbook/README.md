@@ -1,9 +1,10 @@
-# Rocjitsu handbook
+# rocjitsu handbook
 
-Publishing configuration for the Rocjitsu documentation and blog at
+Publishing configuration for the rocjitsu documentation and blog at
 <https://rocm.github.io/rocm-systems/rocjitsu/>. The engineering-handbook
 layout uses Material for MkDocs, system fonts, light/dark themes, search, and
-Mermaid diagrams. The site uses a plain-text name without a logo.
+Mermaid diagrams. The header and dashboard share the
+[rocjitsu wordmark](../../docs/assets/rocjitsu.svg) and have distinct tab icons.
 
 Guide and blog Markdown lives in [../../docs/](../../docs/), the single source of
 truth. MkDocs reads that directory directly: no copied guides, generated Markdown
@@ -42,7 +43,7 @@ theme and hook APIs; review compatibility before changing them.
 1. Add the Markdown file under `emulation/rocjitsu/docs/`.
 2. Register its path, relative to `docs/`, in the `nav` section of
    [mkdocs.yml](mkdocs.yml). Choose **User guide** for building, running,
-   configuring, or troubleshooting Rocjitsu; **Developer guide** for understanding
+   configuring, or troubleshooting rocjitsu; **Developer guide** for understanding
    or extending its internals; or **Project** for project information.
    For example, add `- My guide: my-guide.md` under the appropriate existing group.
 3. From `emulation/rocjitsu/website/handbook/`, using the environment configured
@@ -98,7 +99,7 @@ The build adds guide-title icons without editing the canonical Markdown or its
 heading anchors. Use plain text on subsection headings.
 Sidebar icons belong to groups; individual navigation links remain text-only.
 Keep explicit heading IDs stable when changing titles. The repository header
-link points directly to Rocjitsu; its stars/forks describe the containing
+link points directly to rocjitsu; its stars/forks describe the containing
 `ROCm/rocm-systems` repository. A best-effort GitHub request at build time embeds
 the counts in the HTML, so readers do not need API access. Browser requests
 refresh them with a 15-minute session cache; failed refreshes retain existing
@@ -129,7 +130,7 @@ or a specific execution path.
 ## Verification and publishing
 
 The `rocjitsu-handbook` CI workflow runs a strict build and regression tests
-on Rocjitsu changes in pull requests and `develop` pushes, including source files
+on rocjitsu changes in pull requests and `develop` pushes, including source files
 linked from the canonical docs.
 Sphinx-only changes do not trigger it. Tests verify that canonical edits reach
 the site, source links resolve, Sphinx is excluded, and builds do not write back
@@ -144,9 +145,9 @@ last published source revision, then builds and publishes only affected sites:
 
 Changes anywhere in `emulation/rocjitsu/` select the handbook, since canonical
 documentation can link to source files outside `docs/` and link resolution checks
-whether those targets exist. Changes in `website/dashboard/` also select the
-dashboard. Sphinx-only changes are excluded. A publishing-workflow change or a
-manual run selects both.
+whether those targets exist. Changes in `website/dashboard/` or to the shared
+`docs/assets/rocjitsu.svg` also select the dashboard. Sphinx-only changes are
+excluded. A publishing-workflow change or a manual run selects both.
 Handbook-only runs do not install dashboard dependencies or update its Pages files.
 Each published directory contains a `.source-revision` marker. Missing markers
 trigger an initial build. Comparing against publication rather than the latest

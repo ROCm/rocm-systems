@@ -6,16 +6,19 @@
 
 #pragma once
 
+#include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
+#include "rocjitsu/vm/amdgpu/cu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/gpu_queue_registry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
-#include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
-#include "rocjitsu/vm/amdgpu/mes_engine.h"
+#include "rocjitsu/vm/amdgpu/mes/mes_engine.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_scheduler.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -29,12 +32,23 @@
 #include <atomic>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+namespace simdojo {
+class Topology;
+} // namespace simdojo
+
 namespace rocjitsu {
+namespace kmd {
+class KmdDeviceOps;
+}
+
+class ExecutionStatistics;
 
 namespace test {
 class SoCTestAccess;
@@ -52,10 +66,10 @@ class SoC : public simdojo::CompositeComponent, private amdgpu::ComputeQueueBind
 public:
   /// @brief Configuration for an AMDGPU SoC.
   struct Config {
-    rj_code_arch_t arch;     ///< ISA architecture.
-    uint32_t num_xcds;       ///< Number of Accelerator Complex Dies.
-    uint32_t num_iods = 0;   ///< Number of I/O Dies (0 = no IOD modeling).
-    amdgpu::Xcd::Config xcd; ///< Config applied to each XCD.
+    rocjitsu::IsaFamily arch; ///< ISA architecture.
+    uint32_t num_xcds;        ///< Number of Accelerator Complex Dies.
+    uint32_t num_iods = 0;    ///< Number of I/O Dies (0 = no IOD modeling).
+    amdgpu::Xcd::Config xcd;  ///< Config applied to each XCD.
     simdojo::ExecMode exec_mode = simdojo::ExecMode::FUNCTIONAL; ///< Execution mode.
     uint32_t scratch_slots_per_cu = 0; ///< Zero preserves the CU execution-slot default.
   };
@@ -63,12 +77,15 @@ public:
   /// @brief Construct a named SoC from configuration.
   /// @param name Human-readable name (e.g., "mi300x").
   /// @param config SoC configuration parameters.
-  SoC(std::string name, const Config &config);
+  /// @param emit_error Destination for failure diagnostics.
+  /// @returns Null if a child configuration is rejected; emits the reason.
+  static std::unique_ptr<SoC> create(std::string name, const Config &config,
+                                     util::DiagnosticEmitter emit_error = {});
 
   /// @brief Construct an empty SoC (children added externally by the config loader).
   /// @param arch Architecture selecting ISA and SDMA packet semantics.
   explicit SoC(std::string name, amdgpu::GpuMemory *memory = nullptr,
-               rj_code_arch_t arch = ROCJITSU_CODE_ARCH_INVALID);
+               rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Invalid);
   ~SoC() override;
 
   /// @brief Release queue-owned GPU VM state while adopted child components live.
@@ -86,7 +103,23 @@ public:
   /// Return this GPU's component tree, including components outside the XCD hierarchy.
   const simdojo::CompositeComponent &component_root() const { return *component_root_; }
 
+  /// A linked factory can supply state that the built-in topology cannot restore.
+  void mark_linked_topology() { uses_linked_topology_ = true; }
+  bool uses_linked_topology() const { return uses_linked_topology_; }
+
   uint32_t gpu_id() const { return gpu_id_; }
+  /// @brief Bind or clear statistics while producers and plugin callbacks are stopped.
+  /// @details Existing wave-local plugin state must no longer be in use.
+  void set_statistics(StatisticsSessionHandle session, uint32_t gpu_index);
+  const StatisticsSessionHandle &statistics() const { return statistics_; }
+  uint32_t statistics_gpu_index() const { return statistics_gpu_index_; }
+
+  /// Snapshot pending work before a close that can reject preemption.
+  bool has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                   std::optional<uint32_t> queue_id);
+  /// @brief Preserve incomplete statistics before outstanding work is cancelled.
+  void mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id = std::nullopt,
+                                             std::optional<uint32_t> queue_id = std::nullopt);
 
   /// @brief Attach an XCD during topology construction, before its CUs can execute.
   /// @details A null pointer returns failure without changes. Failure diagnostics
@@ -98,9 +131,21 @@ public:
 
   /// @brief Set flat-address-space aperture boundaries on all CUs via the SPI hierarchy.
   void set_apertures(uint64_t shared_base, uint64_t shared_limit, uint64_t private_base,
-                     uint64_t private_limit) {
-    for (auto *xcd : xcds_)
-      xcd->set_apertures(shared_base, shared_limit, private_base, private_limit);
+                     uint64_t private_limit, bool ptr32 = false) {
+    for (auto *xcd : xcds_) {
+      xcd->set_apertures(shared_base, shared_limit, private_base, private_limit, ptr32);
+    }
+  }
+  void set_vmid_apertures(uint32_t vmid, uint64_t shared_base, uint64_t shared_limit,
+                          uint64_t private_base, uint64_t private_limit) {
+    for (auto *xcd : xcds_) {
+      xcd->set_vmid_apertures(vmid, shared_base, shared_limit, private_base, private_limit);
+    }
+  }
+  void clear_vmid_apertures() {
+    for (auto *xcd : xcds_) {
+      xcd->clear_vmid_apertures();
+    }
   }
   /// @brief Install legacy backing during configuration.
   /// @details A non-null backing cannot be replaced with a different object.
@@ -110,16 +155,19 @@ public:
 
   /// @brief Wire L2 → HBM backing store links (call after engine build).
   void wire_backing(simdojo::Topology &topo);
-  /// @brief Set the architecture, or return failure while copy queues exist.
-  /// @details Rejection preserves both the architecture and the SDMA dialect.
+  /// @brief Select the architecture during serialized device assembly.
+  /// @details Active copy queues prevent replacement. A page-table format
+  /// change requires that only the internal identity space, if any, remains.
+  /// Rejection leaves the architecture, SDMA dialect and VM policy unchanged.
   /// Failure diagnostics are discarded when the emitter is omitted.
-  util::Result set_arch(rj_code_arch_t arch, util::DiagnosticEmitter emit_error = {});
-  rj_code_arch_t arch() const { return arch_; }
+  util::Result set_arch(rocjitsu::IsaFamily arch, util::DiagnosticEmitter emit_error = {});
+  rocjitsu::IsaFamily arch() const { return arch_; }
   void set_exec_mode(simdojo::ExecMode mode) { exec_mode_ = mode; }
   simdojo::ExecMode exec_mode() const { return exec_mode_; }
 
   /// @brief Wire topology links between XCDs, IODs, and memory.
-  void initialize() override;
+  /// @returns Failure with a diagnostic if cache maintenance has no backing memory.
+  util::Result initialize(util::DiagnosticEmitter emit_error = {}) override;
 
   /// @brief Return the number of XCDs.
   /// @returns Number of Accelerator Complex Dies.
@@ -154,8 +202,9 @@ public:
   ///
   /// @returns Pointer to the selected CommandProcessor, or nullptr if no XCDs.
   amdgpu::CommandProcessor *assign_queue_owner_cp(uint32_t queue_ordinal) {
-    if (xcds_.empty())
+    if (xcds_.empty()) {
       return nullptr;
+    }
     return xcds_[queue_xcd_id(queue_ordinal)]->command_processor();
   }
 
@@ -187,9 +236,20 @@ public:
   /// @details Used for broadcast operations (setting callbacks, flushing, etc.)
   /// that must reach every CP on the device.
   template <typename Fn> void for_each_cp(Fn &&fn) {
-    for (auto *xcd_ptr : xcds_)
-      if (auto *cp = xcd_ptr->command_processor())
+    for (auto *xcd_ptr : xcds_) {
+      if (auto *cp = xcd_ptr->command_processor()) {
         fn(cp);
+      }
+    }
+  }
+
+  /// @brief Apply a function to every compute unit without exposing queue owners.
+  template <typename Fn> void for_each_cu(Fn &&fn) {
+    for_each_cp([&](amdgpu::CommandProcessor *cp) {
+      for (auto *cu : cp->compute_units()) {
+        fn(cu);
+      }
+    });
   }
 
   /// @brief Update every queue owner that scans a process doorbell page.
@@ -201,9 +261,11 @@ public:
   bool has_active_wfs_for_process(uint32_t process_id) const {
     for (auto *xcd_ptr : xcds_) {
       if (auto *cp = xcd_ptr->command_processor()) {
-        for (auto *cu : cp->compute_units())
-          if (cu->has_active_wfs_for_process(process_id))
+        for (auto *cu : cp->compute_units()) {
+          if (cu->has_active_wfs_for_process(process_id)) {
             return true;
+          }
+        }
       }
     }
     return false;
@@ -251,13 +313,22 @@ public:
   amdgpu::SdmaQueueScheduler &sdma_queue_scheduler() { return sdma_queue_scheduler_; }
   const amdgpu::SdmaQueueScheduler &sdma_queue_scheduler() const { return sdma_queue_scheduler_; }
 
+  /// Install before the driver publishes topology or admits queues.
+  void set_kmd_device_ops(std::shared_ptr<kmd::KmdDeviceOps> ops) {
+    kmd_device_ops_ = std::move(ops);
+  }
+  const std::shared_ptr<kmd::KmdDeviceOps> &kmd_device_ops() const { return kmd_device_ops_; }
+
   /// @brief Return the shared GPU queue registry.
   amdgpu::GpuQueueRegistry &queue_registry() { return queue_registry_; }
   const amdgpu::GpuQueueRegistry &queue_registry() const { return queue_registry_; }
 
-  /// @brief Return the SoC-owned MES semantic engine.
-  amdgpu::MesEngine &mes_engine() { return mes_engine_; }
-  const amdgpu::MesEngine &mes_engine() const { return mes_engine_; }
+  /// @brief Prepare a register-programmed queue with the same placement policy as MES.
+  using amdgpu::ComputeQueueBindingProvider::make_compute_request;
+
+  /// @brief Obtain the MES engine for a SoC with a modeled firmware interface.
+  /// @returns nullptr when the SoC has no supported MES interface.
+  [[nodiscard]] amdgpu::MesEngine *mes_engine();
 
   /// @brief Return the device-global GWS store shared by every CU of every XCD.
   /// @details GWS resources are device-global (one small register set per GPU),
@@ -281,12 +352,27 @@ public:
   void set_dispatch_threads(uint32_t threads);
   /// @returns The effective functional dispatch width after mode and CU-capacity clamps.
   uint32_t dispatch_threads() const { return dispatch_threads_; }
+  /// @brief The widest dispatch a single command processor can use.
+  ///
+  /// @details A submission runs one command processor's compute units, so this
+  /// is the most threads the pool can employ while submissions never overlap,
+  /// as when one engine partition runs every command processor in turn.
+  /// @returns The largest compute-unit count of any XCD, and at least one.
+  uint32_t max_cp_dispatch_width() const;
+  /// @brief Bound the dispatch width whatever is requested, now or later.
+  ///
+  /// @details Set before the width is requested, it keeps a pool wider than
+  /// @p ceiling from ever being built. A pool already wider is rebuilt.
+  /// @param[in] ceiling The most threads the pool may employ; at least one.
+  void limit_dispatch_threads(uint32_t ceiling);
 
   const std::vector<amdgpu::ComputeUnitCore *> &all_cus();
 
   ExecutionPluginGroup &plugin_group() { return *plugin_group_; }
 
 private:
+  util::Result configure(const Config &config, util::DiagnosticEmitter emit_error);
+
   friend class test::SoCTestAccess;
 
   void apply_dispatch_threads();
@@ -294,14 +380,14 @@ private:
   void wire_gws_to_xcds();
   [[nodiscard]] bool install_internal_address_space(amdgpu::GpuMemory *memory);
   [[nodiscard]] std::optional<amdgpu::ComputeQueueBindingPlan>
-  make_aql(uint32_t queue_ordinal) override;
-  [[nodiscard]] std::optional<amdgpu::ComputeQueueBindingPlan>
-  make_pm4(uint32_t queue_ordinal, amdgpu::Pm4PacketCallbacks callbacks) override;
+  make_compute_plan(uint32_t ordinal, amdgpu::QueuePacketFormat format,
+                    amdgpu::Pm4PacketCallbacks callbacks) override;
 
   const simdojo::CompositeComponent *component_root_ = this;
+  bool uses_linked_topology_ = false;
   static inline std::atomic<uint32_t> next_gpu_id_{0};
   uint32_t gpu_id_ = next_gpu_id_++;
-  rj_code_arch_t arch_ = ROCJITSU_CODE_ARCH_INVALID;
+  rocjitsu::IsaFamily arch_ = rocjitsu::IsaFamily::Invalid;
   simdojo::ExecMode exec_mode_ = simdojo::ExecMode::FUNCTIONAL;
   std::shared_ptr<amdgpu::DeviceCacheCoherence> cache_coherence_ =
       std::make_shared<amdgpu::DeviceCacheCoherence>();
@@ -310,19 +396,25 @@ private:
   std::shared_ptr<amdgpu::GwsDevice> gws_device_ = std::make_shared<amdgpu::GwsDevice>();
   std::shared_ptr<amdgpu::GpuMemoryPhysicalAccess> internal_memory_access_;
   amdgpu::AddressSpaceHandle internal_address_space_;
+  std::shared_ptr<kmd::KmdDeviceOps> kmd_device_ops_;
   amdgpu::SdmaQueueScheduler sdma_queue_scheduler_;
   amdgpu::GpuQueueRegistry queue_registry_;
-  amdgpu::MesEngine mes_engine_;
+  std::unique_ptr<amdgpu::MesEngine> mes_engine_;
   std::vector<amdgpu::Xcd *> xcds_;
   std::vector<amdgpu::Iod *> iods_;
   amdgpu::GpuMemory *memory_ = nullptr;
   std::unique_ptr<amdgpu::HbmController> hbm_standalone_; ///< Used when num_iods == 0.
   std::unique_ptr<amdgpu::CpuDispatchPool> dispatch_pool_;
   uint32_t requested_dispatch_threads_ = 1;
+  uint32_t dispatch_thread_limit_ = std::numeric_limits<uint32_t>::max();
   uint32_t dispatch_threads_ = 1;
   std::shared_ptr<ExecutionPluginGroup> plugin_group_;
   std::vector<amdgpu::ComputeUnitCore *> all_cus_cache_;
   bool vm_resources_released_ = false;
+  StatisticsSessionHandle statistics_;
+  uint32_t statistics_gpu_index_ = 0;
+  // Owned by plugin_group_; finalized before VM statistics export on every GPU.
+  ExecutionStatistics *execution_statistics_ = nullptr;
 };
 
 } // namespace rocjitsu

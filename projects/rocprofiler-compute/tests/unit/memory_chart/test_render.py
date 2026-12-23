@@ -23,15 +23,15 @@ MEMORY_CHART_ARCHS = common.memory_chart_archs()
 def sample_values(arch: str) -> dict[str, float]:
     """A distinct, plausible value for every memory chart metric of an arch."""
     values = {}
-    for name, unit in panel_units(PanelConfigs.for_arch(arch)).items():
-        seed = zlib.crc32(name.encode()) % 97
+    for metric_id, unit in panel_units(PanelConfigs.for_arch(arch)).items():
+        seed = zlib.crc32(metric_id.encode()) % 97
         kind = display_unit(unit).kind
         if kind == "percent":
-            values[name] = 1.5 + seed
+            values[metric_id] = 1.5 + seed
         elif kind == "bandwidth":
-            values[name] = (seed + 1) * 4.25e9
+            values[metric_id] = (seed + 1) * 4.25e9
         else:
-            values[name] = seed + 2.0
+            values[metric_id] = seed + 2.0
     return values
 
 
@@ -94,6 +94,12 @@ def box_rows(lines, title):
     return top, bottom, left
 
 
+def text_box_edge(lines, text):
+    """Row of *text* and the left edge of the box it is written in."""
+    row = next(i for i, line in enumerate(lines) if f" {text} " in line)
+    return row, lines[row].rindex("│", 0, lines[row].index(text))
+
+
 VALUE_SETS = {
     "full": lambda arch: (sample_values(arch), None),
     "empty": lambda arch: ({}, None),
@@ -149,6 +155,15 @@ def test_rows_have_one_width(gpu_arch):
 
 
 @pytest.mark.parametrize("gpu_arch", MEMORY_CHART_ARCHS)
+def test_render_does_not_depend_on_term(gpu_arch, monkeypatch):
+    # A dumb TERM must not shrink the chart to 80 columns
+    monkeypatch.setenv("TERM", "dumb")
+    dumb = render(gpu_arch)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    assert render(gpu_arch) == dumb
+
+
+@pytest.mark.parametrize("gpu_arch", MEMORY_CHART_ARCHS)
 def test_panel_blocks_in_the_columns_share_one_width(gpu_arch):
     assert len(panel_widths(make_chart(gpu_arch, sample_values(gpu_arch)))) == 1
 
@@ -156,8 +171,8 @@ def test_panel_blocks_in_the_columns_share_one_width(gpu_arch):
 @pytest.mark.parametrize("gpu_arch", MEMORY_CHART_ARCHS)
 def test_typical_values_stay_on_their_label_line(gpu_arch):
     output = render(gpu_arch)
-    assert re.search(r"Scratch/Wave \d+\.\d{3} KB", output)
-    assert re.search(r"Wave Occ \d+\.\d%", output)
+    assert re.search(r"Scratch Allocation \d+ B", output)
+    assert re.search(r"Wavefront Occupancy \d+\.\d%", output)
 
 
 def test_a_long_scope_label_widens_every_panel(tmp_path):
@@ -202,7 +217,7 @@ def test_arrows_stay_inside_their_box(gpu_arch, values):
 @pytest.mark.parametrize(
     ("gpu_arch", "box", "outer", "side"),
     [
-        ("gfx950", "VL1D", "VL1D", "left"),
+        ("gfx950", "vL1D", "vL1D", "left"),
         ("gfx1250", "LDS", "TCP", "left"),
         ("gfx1250", "LDS", "TCP", "right"),
     ],
@@ -229,11 +244,20 @@ def test_drawn_arrows_sit_between_the_box_borders(gpu_arch, box, outer, side):
 # ---------------------------------------------------------------------------
 
 
-def test_gfx950_shows_io_bandwidth_on_attached_blocks():
-    output = render("gfx950", {"xGMI Read BW": 2e9, "PCIe Atomic BW": 3e9})
+def test_gfx950_shows_io_bandwidth_above_and_below_the_grid():
+    output = render("gfx950", {"3.1.35": 2e9, "3.1.40": 3e9})  # xGMI Read, PCIe Atomic
     assert re.search(r"\|\|  Read BW\s+2\.000 GB/s", output)
     assert re.search(r"\|\|  Atomic BW\s+3\.000 GB/s", output)
     assert output.index("xGMI") < output.index("Compute Units") < output.index("PCIe")
+
+
+def test_blocks_above_and_below_the_grid_line_up_with_their_column():
+    lines = render("gfx950").splitlines()
+    fabric_left = box_rows(lines, "Data Fabric")[2]
+    assert text_box_edge(lines, "xGMI (to Peer GPU)")[1] == fabric_left
+    assert text_box_edge(lines, "PCIe (to CPU or Non-xGMI connected GPU)")[1] == (
+        fabric_left
+    )
 
 
 @pytest.mark.parametrize("gpu_arch", ["gfx908", "gfx942"])
@@ -256,7 +280,7 @@ def test_stall_metrics_get_a_bar(gpu_arch, label):
 
 def test_item_bar_follows_the_layout(tmp_path):
     data = common.memory_chart_layout_data("gfx942")
-    no_bar = common.with_metric_change(data, "L2 Hit", bar=False)
+    no_bar = common.with_metric_change(data, "3.1.25", bar=False)  # L2 Hit
     assert count_bars(render_layout(tmp_path, "gfx942", no_bar)) == (
         count_bars(render("gfx942")) - 1
     )
@@ -264,7 +288,8 @@ def test_item_bar_follows_the_layout(tmp_path):
 
 def test_arrow_style_follows_the_layout(tmp_path):
     data = common.memory_chart_layout_data("gfx942")
-    inline = common.with_metric_change(data, "VL1_L2 Read BW", style="inline")
+    # 3.1.16 is the vL1D -> L2 Read BW arrow
+    inline = common.with_metric_change(data, "3.1.16", style="inline")
     assert not re.search(r"Read BW\s+: ", render("gfx942"))
     assert re.search(r"Read BW\s+: ", render_layout(tmp_path, "gfx942", inline))
 
@@ -283,17 +308,19 @@ def test_progress_bar_is_clamped(percent, filled):
 
 
 @pytest.mark.parametrize(
-    ("level", "block"), [("GL1", "VL1D"), ("GL2", "L2"), ("EA", "Data Fabric")]
+    ("level", "block"), [("GL1", "vL1D"), ("GL2", "L2"), ("EA", "Data Fabric")]
 )
 def test_active_stall_is_annotated_on_its_block(level, block):
     output = render("gfx950", membw=make_membw(make_node(f"{level} stall", level)))
-    row = next(line for line in output.splitlines() if f"[!] {level} stall" in line)
-    title_row = next(
-        line for line in output.splitlines() if f" {block} " in line and "╭" in line
-    )
+    lines = output.splitlines()
+    index = next(i for i, line in enumerate(lines) if f"[!] {level} stall" in line)
+    row = lines[index]
+    title_row = next(line for line in lines if f" {block} " in line and "╭" in line)
     assert "18.7%" in row
+    # The stall's percentage also shows as a bar, below its row
+    assert progress_bar(18.7) in lines[index + 1]
     assert abs(row.index("[!]") - title_row.index(block)) < 20
-    assert "Stall" in output.splitlines()[-1]
+    assert "Stall" in lines[-1]
 
 
 def test_only_active_leaves_are_annotated():

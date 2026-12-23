@@ -25,15 +25,13 @@ hipError_t ihipChooseDevice(int* device, const DeviceProp* properties) {
   IHIP_RETURN_ONFAIL(ihipDeviceGetCount(&count));
 
   for (cl_int i = 0; i < count; ++i) {
-    DeviceProp currentProp = {0};
+    DeviceProp currentProp = {};
     cl_uint validPropCount = 0;
     cl_uint matchedCount = 0;
-    hipError_t err = hipSuccess;
-
     if constexpr (std::is_same_v<DeviceProp, hipDeviceProp_tR0600>) {
-      err = ihipGetDeviceProperties(&currentProp, i);
+      (void)ihipGetDeviceProperties(&currentProp, i);
     } else {
-      err = hip::hipGetDevicePropertiesR0000(&currentProp, i);
+      (void)hip::hipGetDevicePropertiesR0000(&currentProp, i);
     }
 
     if (properties->major != 0) {
@@ -155,7 +153,7 @@ hipError_t hipDeviceGetAttribute(int* pi, hipDeviceAttribute_t attr, int device)
   }
 
   // FIXME: should we cache the props, or just select from deviceHandle->info_?
-  hipDeviceProp_tR0600 prop = {0};
+  hipDeviceProp_tR0600 prop = {};
   HIP_RETURN_ONFAIL(ihipGetDeviceProperties(&prop, device));
 
   constexpr auto int32_max = static_cast<uint64_t>(std::numeric_limits<int32_t>::max());
@@ -447,8 +445,10 @@ hipError_t hipDeviceGetAttribute(int* pi, hipDeviceAttribute_t attr, int device)
       *pi = static_cast<int>(g_devices[device]->devices()[0]->info().hostAllocDmabufSupported_);
       break;
     case hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported:
+      // GPUDirect RDMA with VMM memory is GPUDirect RDMA, so it needs the same support.
       *pi = static_cast<int>(
-          g_devices[device]->devices()[0]->info().gpuDirectRdmaWithHipVmmSupported_);
+                g_devices[device]->devices()[0]->info().gpuDirectRdmaWithHipVmmSupported_) &&
+            prop.gpuDirectRDMASupported;
       break;
     case hipDeviceAttributeGPUDirectRDMASupported:
       *pi = prop.gpuDirectRDMASupported;
@@ -609,7 +609,7 @@ hipError_t hipDeviceGetPCIBusId(char* pciBusId, int len, int device) {
   }
 
   // pciBusId should be large enough to store 13 characters including the NULL-terminator.
-  if (pciBusId == nullptr) {
+  if (pciBusId == nullptr || len <= 0) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
@@ -713,7 +713,7 @@ hipError_t hipDeviceGetTexture1DLinearMaxWidth(size_t* maxWidthInElements,
   if (maxWidthInElements == nullptr || fmtDesc == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  hipDeviceProp_tR0600 prop = {0};
+  hipDeviceProp_tR0600 prop = {};
   HIP_RETURN_ONFAIL(ihipGetDeviceProperties(&prop, device));
   // Calculate element size according to fmtDesc
   size_t elementSize =

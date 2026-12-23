@@ -328,7 +328,7 @@ static void initPluginLibsOnceFunc() {
       }
       netPluginName = strtok_r(nullptr, ",", &savePtr);
     }
-    if (envNetPluginList) free(envNetPluginList);
+    free(envNetPluginList);
   } else {
     // Add default net plugin
     netPluginLibs[pluginCounter].ncclNetPluginState = ncclNetPluginStateLoadReady;
@@ -340,9 +340,21 @@ static void initPluginLibsOnceFunc() {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   {
     const char* envNet = rcclCanonicalNetName(ncclGetEnv("NCCL_NET"));
-    if ((envNet && strcasecmp(envNet, "IB-CAST") == 0 && !extNetPluginRequested) ||
-        (!envNet && rcclUseAinic() && !extNetPluginRequested)) {
+    const bool useCast = !extNetPluginRequested && (envNet ? strcasecmp(envNet, "IB-CAST") == 0 : rcclUseAinic());
+    // RCCL: the switch only fills the internal IB slot; IB-CAST and a loaded external plugin take priority over it.
+    if (ncclParamMultiSegmentRegister() && useCast) {
+      WARN("NCCL_MULTI_SEGMENT_REGISTER=1: IB-CAST (%s) stays the network plugin and RMA backend, so IB-MSEG is not "
+           "used; set NCCL_NET=IB to use IB-MSEG",
+           envNet ? "NCCL_NET" : "AINIC autodetection");
+    } else if (ncclParamMultiSegmentRegister() && extNetPluginRequested) {
+      INFO(NCCL_INIT | NCCL_NET | NCCL_ENV,
+           "NCCL_MULTI_SEGMENT_REGISTER=1: NCCL_NET_PLUGIN=%s is tried first; IB-MSEG is only the internal fallback",
+           envNetPlugin);
+    }
+    if (useCast) {
       ncclNetPluginRegisterInternal(&pluginCounter, &netIbCast, 0);
+    } else if (rcclIbMsegRequested(envNet)) {
+      ncclNetPluginRegisterInternal(&pluginCounter, &ncclNetIbMseg, 0);
     } else {
 #endif
       ncclNetPluginRegisterInternal(&pluginCounter, &ncclNetIb, 0);
@@ -389,7 +401,13 @@ ncclResult_t ncclNetInit(struct ncclComm* comm) {
     }
 #endif
     if ((netPluginLibs[pluginIndex].ncclNetPluginState >= ncclNetPluginStateInitReady) &&
-        (!comm->config.netName || (strcasecmp(comm->config.netName, netPluginLibs[pluginIndex].ncclNet->name) == 0))) {
+        (!comm->config.netName || (strcasecmp(comm->config.netName, netPluginLibs[pluginIndex].ncclNet->name) == 0)
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+         // RCCL: with NCCL_MULTI_SEGMENT_REGISTER=1, IB-MSEG serves requests for IB.
+         || (netPluginLibs[pluginIndex].ncclNet == &ncclNetIbMseg && ncclParamMultiSegmentRegister() &&
+             strcasecmp(comm->config.netName, "IB") == 0)
+#endif
+             )) {
       // plugin init must be done by all comms to setup the context, therefore we use ">="
       NCCLCHECK(ncclNetPluginInit(comm, &netPluginLibs[pluginIndex]));
       if (netPluginLibs[pluginIndex].ncclNetPluginState == ncclNetPluginStateEnabled) {
@@ -497,19 +515,24 @@ ncclResult_t ncclGpuGdrSupport(struct ncclComm* comm, int* gdrSupport) {
     return ncclSuccess;
   }
 #endif
-  static int gdrSupportMatrix[32] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-                                     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-  if (gdrSupportMatrix[comm->cudaDev] == -1) {
+  // Keyed by plugin too: Socket's "no GDR" must not answer for a later IB comm on this GPU (ROCM-27737).
+  enum class GdrVerdict { Unprobed = 0, No, Yes };
+  static GdrVerdict gdrSupportMatrix[NCCL_NET_MAX_PLUGINS][NCCL_MAX_LOCAL_RANKS] = {};
+  GdrVerdict uncached = GdrVerdict::Unprobed;
+  GdrVerdict* cached = (comm->cudaDev >= 0 && comm->cudaDev < NCCL_MAX_LOCAL_RANKS)
+                           ? &gdrSupportMatrix[comm->netPluginIndex][comm->cudaDev]
+                           : &uncached;
+  if (*cached == GdrVerdict::Unprobed) {
     int netDevs;
+    GdrVerdict verdict = GdrVerdict::No;
     NCCLCHECK(comm->ncclNet->devices(&netDevs));
-    gdrSupportMatrix[comm->cudaDev] = 0;
     for (int dev = 0; dev < netDevs; dev++) {
       // Find a net device which is GDR-capable
       ncclNetProperties_t props;
       NCCLCHECK(comm->ncclNet->getProperties(dev, &props));
       if ((props.ptrSupport & NCCL_PTR_CUDA) == 0) continue;
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-      gdrSupportMatrix[comm->cudaDev] = 1;
+      verdict = GdrVerdict::Yes;
       break;
 #endif
 
@@ -544,7 +567,7 @@ ncclResult_t ncclGpuGdrSupport(struct ncclComm* comm, int* gdrSupport) {
         NCCLCHECKNOWARN(comm->ncclNet->deregMr(sComm, mHandle), NCCL_NET);
         NCCLCHECKNOWARN(comm->ncclNet->regMr(rComm, gpuPtr, GPU_BUF_SIZE, NCCL_PTR_CUDA, &mHandle), NCCL_NET);
         NCCLCHECKNOWARN(comm->ncclNet->deregMr(rComm, mHandle), NCCL_NET);
-        gdrSupportMatrix[comm->cudaDev] = 1;
+        verdict = GdrVerdict::Yes;
       }
       NCCLCHECK(ncclCudaFree(gpuPtr, comm->memManager));
     cleanup2:
@@ -554,7 +577,8 @@ ncclResult_t ncclGpuGdrSupport(struct ncclComm* comm, int* gdrSupport) {
     cleanup1:
       break;
     }
+    *cached = verdict;
   }
-  *gdrSupport = gdrSupportMatrix[comm->cudaDev];
+  *gdrSupport = (*cached == GdrVerdict::Yes) ? 1 : 0;
   return ncclSuccess;
 }

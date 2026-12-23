@@ -36,6 +36,7 @@ struct ncclIbHandle {
   uint64_t magic; // random number to help debugging
   int isP2p;
   bool isRMA;
+  bool isRmaWriteOnly;
   // GIDs of the listener's device PFs, used by the connector to find a local
   // NIC on the same subnet (for multi-subnet RoCE direct-connect topologies).
   // Zero-valued slots are ignored (validGid() returns false).
@@ -62,6 +63,8 @@ struct ncclIbQpCreateAttr {
   int  cqDepthMultiplier;
   int  qpSharingGroupIdx;
   int  qpIdx;               // Per-device QP ordinal (for UDMA alternation)
+  bool isRMA;               // RMA QP: UDMA from channelId + rmaIdx, not channel affinity
+  uint16_t rmaIdx;          // Connection ordinal within the RMA context
 };
 
 // QPs are striped across a comm's devices: QP qpIndex lives on device
@@ -122,6 +125,7 @@ struct ncclIbConnectionMetadata {
   int sl;
   int isP2p;
   bool isRMA;
+  bool isRmaWriteOnly;
 
   // QP Sharing metadata
   int      sharedGroupIdx;      // QP sharing group index (-1 = not shared)

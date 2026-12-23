@@ -14,12 +14,12 @@ from memory_chart.units import PLAIN, display_unit, format_value, panel_units
         ("Percent", 66.66, "66.7%"),
         ("Bytes/s", 1.5e9, "1.500 GB/s"),
         ("Bytes/s", 0, "0.000 GB/s"),
-        ("KB per Wave", 0.625, "0.625 KB"),
-        ("Bytes per Workgroup", 32768, "32.0 KB"),
+        ("Bytes per Work-item", 640, "640 B"),
+        ("Bytes per Workgroup", 32768, "32768 B"),
         ("Cycles", 68.24, "68.2 cycles"),
-        ("Registers", 64, "64.0"),
-        ("(Requests + $normUnit)", 119, "119"),
-        ("(Instructions + $normUnit)", 12345, "1.23e+04"),
+        ("Registers", 63.7, "64"),
+        ("(Requests + $normUnit)", 119, "119 req"),
+        ("(Instructions + $normUnit)", 12345, "1.23e+04 instr"),
         (None, 3, "3.0"),
     ],
 )
@@ -37,7 +37,8 @@ def test_missing_value_shows_na(unit, value):
     ("unit", "has_rule"),
     [
         ("Percent", True),
-        ("(Wavefronts + $normUnit)", True),
+        ("(Requests + $normUnit)", True),
+        ("(Wavefronts + $normUnit)", False),
         ("Furlongs", False),
         (None, False),
     ],
@@ -48,6 +49,9 @@ def test_only_config_units_have_a_display_rule(unit, has_rule):
 
 def test_panel_units_skips_metrics_without_a_unit():
     table = {
-        "metric": {"Hit": {"value": "x", "unit": "Percent"}, "Bare": {"value": "y"}}
+        "id": 301,
+        "metric": {"Hit": {"value": "x", "unit": "Percent"}, "Bare": {"value": "y"}},
     }
-    assert panel_units({"data source": [{"metric_table": table}]}) == {"Hit": "Percent"}
+    assert panel_units({"data source": [{"metric_table": table}]}) == {
+        "3.1.0": "Percent"
+    }

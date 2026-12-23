@@ -110,8 +110,9 @@ namespace RcclUnitTesting
     // then closes the pipes. Whoever reaps pid must set it to -1 first.
     ~TestBedChild();
 
-    // Worker side: runs commands from the parent over readFd / writeFd until CHILD_STOP
-    void StartExecutionLoop(int readFd, int writeFd, MemAllocType memAllocType);
+    // Worker side: runs commands from the parent over readFd / writeFd until CHILD_STOP.
+    // Returns the child's exit code, for main to return.
+    int StartExecutionLoop(int readFd, int writeFd, MemAllocType memAllocType);
 
   private:
     // TestBed drives the parent's end of the pipes; TestBedPeer gives white-box tests access.

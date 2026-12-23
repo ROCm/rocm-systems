@@ -14,7 +14,7 @@
 #include "fp/fma_simd_test.h"
 #include "fp/half_fma_reference.h"
 #include "fp/reference.h"
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
 
 #include <gtest/gtest.h>
 #include <stdint.h>
@@ -36,18 +36,18 @@ void compute_packed_fma_expected(const rocjitsu::arith::test::Registers<10, Lane
     }
     for (int half = 0; half < 2; ++half) {
       // Low selectors choose the upper source half; high selectors choose the lower.
-      const int a_half = Accumulate
-                             ? half
-                             : half ^ bool(instruction_flags &
-                                           (half ? RJ_ARITH_PK_HI_A_LOW : RJ_ARITH_PK_LO_A_HIGH));
-      const int b_half = Accumulate
-                             ? half
-                             : half ^ bool(instruction_flags &
-                                           (half ? RJ_ARITH_PK_HI_B_LOW : RJ_ARITH_PK_LO_B_HIGH));
-      const int c_half = Accumulate
-                             ? half
-                             : half ^ bool(instruction_flags &
-                                           (half ? RJ_ARITH_PK_HI_C_LOW : RJ_ARITH_PK_LO_C_HIGH));
+      const int a_half =
+          Accumulate ? half
+                     : half ^ bool(instruction_flags & (half ? RJ_INTERNAL_ARITH_PK_HI_A_LOW
+                                                             : RJ_INTERNAL_ARITH_PK_LO_A_HIGH));
+      const int b_half =
+          Accumulate ? half
+                     : half ^ bool(instruction_flags & (half ? RJ_INTERNAL_ARITH_PK_HI_B_LOW
+                                                             : RJ_INTERNAL_ARITH_PK_LO_B_HIGH));
+      const int c_half =
+          Accumulate ? half
+                     : half ^ bool(instruction_flags & (half ? RJ_INTERNAL_ARITH_PK_HI_C_LOW
+                                                             : RJ_INTERNAL_ARITH_PK_LO_C_HIGH));
       const int d_half = half;
       uint64_t a = rocjitsu::arith::test::read_fp(input.v, lane, 16, a_half);
       uint64_t b = rocjitsu::arith::test::read_fp(input.v + 2, lane, 16, b_half);
@@ -59,7 +59,7 @@ void compute_packed_fma_expected(const rocjitsu::arith::test::Registers<10, Lane
       if constexpr (!Accumulate) {
         reference_instruction_flags =
             uint32_t((instruction_flags >> (half ? 3 : 0)) & 7) |
-            (instruction_flags & RJ_ARITH_PK_CLAMP ? RJ_ARITH_ALU_CLAMP : 0);
+            (instruction_flags & RJ_INTERNAL_ARITH_PK_CLAMP ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
       }
       uint64_t expected = rocjitsu::arith::test::half_fma_reference::evaluate(
           uint32_t(a), uint32_t(b), uint32_t(c), reference_instruction_flags, false, 0, !gfx12);
@@ -74,10 +74,10 @@ template <int Lanes, bool Packed, bool Accumulate, typename Call, typename Cases
 void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   static_assert(Lanes == 32 || Lanes == 64);
-  const uint64_t clamp = Packed && !Accumulate ? RJ_ARITH_PK_CLAMP : RJ_ARITH_ALU_CLAMP;
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-                  uint32_t *fp_status) {
+  const uint64_t clamp =
+      Packed && !Accumulate ? RJ_INTERNAL_ARITH_PK_CLAMP : RJ_INTERNAL_ARITH_ALU_CLAMP;
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                  const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *fp_status) {
     if constexpr (Accumulate) {
       return entry_point(flags, exec_mask, instruction_flags, d, a, b, fp_status);
     } else {
@@ -88,24 +88,31 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
     check_half_fma_directed_flush<Lanes>(call);
   }
   std::vector<uint64_t> simd_modes = {0};
-  if constexpr (!(Packed && Accumulate)) {
-    simd_modes.insert(simd_modes.end(), {RJ_ARITH_ALU_NEG_A, clamp});
+  simd_modes.insert(simd_modes.end(), {RJ_INTERNAL_ARITH_ALU_NEG_A, clamp});
+  if constexpr (Packed && Accumulate) {
+    simd_modes.insert(
+        simd_modes.end(),
+        {RJ_INTERNAL_ARITH_ALU_ABS_A, RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B});
   }
   if constexpr (Packed && !Accumulate) {
     simd_modes.insert(simd_modes.end(),
-                      {RJ_ARITH_PK_NEG_HI_A, RJ_ARITH_PK_NEG_HI_B, RJ_ARITH_PK_NEG_HI_C,
-                       RJ_ARITH_PK_LO_A_HIGH, RJ_ARITH_PK_LO_B_HIGH, RJ_ARITH_PK_LO_C_HIGH,
-                       RJ_ARITH_PK_HI_A_LOW, RJ_ARITH_PK_HI_B_LOW, RJ_ARITH_PK_HI_C_LOW});
+                      {RJ_INTERNAL_ARITH_PK_NEG_HI_A, RJ_INTERNAL_ARITH_PK_NEG_HI_B,
+                       RJ_INTERNAL_ARITH_PK_NEG_HI_C, RJ_INTERNAL_ARITH_PK_LO_A_HIGH,
+                       RJ_INTERNAL_ARITH_PK_LO_B_HIGH, RJ_INTERNAL_ARITH_PK_LO_C_HIGH,
+                       RJ_INTERNAL_ARITH_PK_HI_A_LOW, RJ_INTERNAL_ARITH_PK_HI_B_LOW,
+                       RJ_INTERNAL_ARITH_PK_HI_C_LOW});
   }
   if constexpr (!Packed) {
     simd_modes.insert(simd_modes.end(),
-                      {RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4, RJ_ARITH_ALU_OMOD_HALF,
-                       RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D,
-                       RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C, RJ_ARITH_DPP8,
-                       RJ_ARITH_DPP16 | (0x1bULL << RJ_ARITH_DPP_CTRL_SHIFT) |
-                           RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK,
-                       RJ_ARITH_DPP16 | (0x101ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
-                           RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK});
+                      {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                       RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
+                       RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D,
+                       RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_C,
+                       RJ_INTERNAL_ARITH_DPP8,
+                       RJ_INTERNAL_ARITH_DPP16 | (0x1bULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+                           RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK,
+                       RJ_INTERNAL_ARITH_DPP16 | (0x101ULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
+                           RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK});
   }
   check_fma_simd<16, Lanes, Packed>(call, simd_modes);
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
@@ -119,9 +126,9 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         r.v[2][lane] = 0x44004200U;
         r.v[4][lane] = 0x46004500U;
       }
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, ~Mask(0),
-                     RJ_ARITH_PK_NEG_HI_A, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0),
+                     RJ_INTERNAL_ARITH_PK_NEG_HI_A, r.v[6], r.v[0], r.v[2], r.v[4], nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(r.v[6][lane], 0xc0004800U) << cpu << '/' << lane;
       }
@@ -131,15 +138,16 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
     // Distinct halves make selecting low B/C observably different from high B/C.
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         Registers r;
         r.v[0][0] = 0x40003c00U;
         r.v[2][0] = 0x44004200U;
         r.v[4][0] = 0x46004500U;
         r.v[6][0] = 0x12340000U;
-        ASSERT_EQ(call(cpu | semantics, Mask(1), RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C, r.v + 6,
-                       r.v, r.v + 2, r.v + 4, nullptr),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | semantics, Mask(1),
+                       RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_C, r.v[6], r.v[0],
+                       r.v[2], r.v[4], nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[6][0], 0x12344900U);
       }
     }
@@ -149,12 +157,12 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         Registers r = input;
         int aliasing_offset = 6;
         Mask exec_mask = ~Mask(0);
-        uint32_t fp_status = 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+        uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-        int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
-                          r.v + 4, &fp_status);
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2],
+                          r.v[4], &fp_status);
         r.expect_preserved(input, 0, 0);
-        EXPECT_EQ(fp_status, 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0);
+        EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
         EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, nullptr,
                        &fp_status),
                   result);
@@ -162,34 +170,40 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
       });
 
   std::vector<uint64_t> instruction_flag_cases = {0};
-  if constexpr (!(Packed && Accumulate)) {
-    instruction_flag_cases.insert(instruction_flag_cases.end(), {RJ_ARITH_ALU_NEG_A, clamp});
+  instruction_flag_cases.insert(instruction_flag_cases.end(), {RJ_INTERNAL_ARITH_ALU_NEG_A, clamp});
+  if constexpr (Packed && Accumulate) {
+    instruction_flag_cases.insert(
+        instruction_flag_cases.end(),
+        {RJ_INTERNAL_ARITH_ALU_ABS_A, RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B});
   }
   if constexpr (Packed && !Accumulate) {
     instruction_flag_cases.insert(instruction_flag_cases.end(),
-                                  {RJ_ARITH_PK_NEG_HI_A, RJ_ARITH_PK_NEG_HI_B, RJ_ARITH_PK_NEG_HI_C,
-                                   RJ_ARITH_PK_LO_A_HIGH, RJ_ARITH_PK_LO_B_HIGH,
-                                   RJ_ARITH_PK_LO_C_HIGH, RJ_ARITH_PK_HI_A_LOW,
-                                   RJ_ARITH_PK_HI_B_LOW, RJ_ARITH_PK_HI_C_LOW});
+                                  {RJ_INTERNAL_ARITH_PK_NEG_HI_A, RJ_INTERNAL_ARITH_PK_NEG_HI_B,
+                                   RJ_INTERNAL_ARITH_PK_NEG_HI_C, RJ_INTERNAL_ARITH_PK_LO_A_HIGH,
+                                   RJ_INTERNAL_ARITH_PK_LO_B_HIGH, RJ_INTERNAL_ARITH_PK_LO_C_HIGH,
+                                   RJ_INTERNAL_ARITH_PK_HI_A_LOW, RJ_INTERNAL_ARITH_PK_HI_B_LOW,
+                                   RJ_INTERNAL_ARITH_PK_HI_C_LOW});
   }
   if constexpr (Packed && Accumulate) {
-    for (uint64_t invalid :
-         {RJ_ARITH_ALU_NEG_A, RJ_ARITH_ALU_ABS_A, RJ_ARITH_ALU_CLAMP, RJ_ARITH_ALU_OMOD_2}) {
-      EXPECT_EQ(call(RJ_ARITH_SEMANTICS_LOOSE, Mask(1), invalid, nullptr, nullptr, nullptr, nullptr,
-                     nullptr),
-                RJ_ARITH_ERROR_INVALID_FLAGS);
+    for (uint64_t invalid : {RJ_INTERNAL_ARITH_ALU_NEG_C, RJ_INTERNAL_ARITH_ALU_ABS_C,
+                             RJ_INTERNAL_ARITH_ALU_HIGH_A, RJ_INTERNAL_ARITH_ALU_OMOD_2}) {
+      EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, Mask(1), invalid, nullptr, nullptr, nullptr,
+                     nullptr, nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     }
   }
   if constexpr (!Packed) {
-    instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
-    instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_B);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_ALU_HIGH_B);
     if constexpr (!Accumulate) {
-      instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_C);
+      instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_ALU_HIGH_C);
     }
-    instruction_flag_cases.push_back(RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A);
-    instruction_flag_cases.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT));
-    instruction_flag_cases.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) |
-                                     RJ_ARITH_DPP_FI | RJ_ARITH_ALU_NEG_A);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_DPP8 |
+                                     (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT));
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_DPP8 |
+                                     (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+                                     RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A);
   }
 
   // Default guest rounding and normal fractional inputs: the existing rocjitsu
@@ -205,9 +219,10 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
         r.v[2][0] = 0x44004200U;
         r.v[4][0] = 0x46004500U;
         uint32_t status = 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, Mask(1),
-                       RJ_ARITH_PK_LO_A_HIGH, r.v + destination, r.v, r.v + 2, r.v + 4, &status),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(1),
+                       RJ_INTERNAL_ARITH_PK_LO_A_HIGH, r.v[destination], r.v[0], r.v[2], r.v[4],
+                       &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[destination][0], 0x4b004980U);
       }
     }
@@ -227,16 +242,18 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, r.v + 4, &fp_status);
-            if (!gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], r.v[4], &fp_status);
+            if (!gfx12 &&
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            bool reporting = gfx12 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
+            bool reporting =
+                gfx12 && (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {
@@ -250,9 +267,9 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
                                        expected_registers, gfx12, Accumulate);
             }
             // Check the half oracle's exact encodings, including NaN sign/payload.
-            if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+            if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
               for (int part = 0; part < (Packed ? 2 : 1); ++part) {
-                int half = Packed ? part : bool(instruction_flags & RJ_ARITH_ALU_HIGH_D);
+                int half = Packed ? part : bool(instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D);
                 for (int lane = 0; lane < Lanes; ++lane) {
                   if ((exec_mask >> lane) & 1) {
                     EXPECT_EQ(read_fp(r.v + aliasing_offset, lane, 16, half),
@@ -280,22 +297,20 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
           r.v[2][lane] = low_overflow ? 0x7c004000U : 0x7c003c00U;
           r.v[4][lane] = r.v[6][lane] = 0;
           uint32_t status = 0x80000000U;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, Mask(1) << lane, 0, r.v + 6,
-                         r.v, r.v + 2, r.v + 4, &status),
-                    RJ_ARITH_SUCCESS);
-          EXPECT_EQ(
-              status,
-              0x80000000U | RJ_ARITH_EXCEPTION_INVALID |
-                  (low_overflow ? RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT : 0U));
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                         Mask(1) << lane, 0, r.v[6], r.v[0], r.v[2], r.v[4], &status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_INVALID |
+                                (low_overflow ? RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW |
+                                                    RJ_INTERNAL_ARITH_EXCEPTION_INEXACT
+                                              : 0U));
         }
       }
     }
   }
   if (gfx12) {
     std::vector<uint64_t> status_modes = {0};
-    if constexpr (!(Packed && Accumulate)) {
-      status_modes.push_back(clamp);
-    }
+    status_modes.push_back(clamp);
     for (uint64_t cpu : cpu_levels) {
       for (const auto &test : status_cases) {
         for (uint64_t instruction_flags : status_modes) {
@@ -310,27 +325,27 @@ void check_half_fma(Call entry_point, bool gfx12, const Cases &status_cases) {
           }
           Mask exec_mask = Mask(1) << lane;
           uint32_t fp_status = 0x80000000U;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                         r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t causes = instruction_flags ? 0 : test.causes;
           EXPECT_EQ(fp_status, 0x80000000U | causes);
           // Preserve previously accumulated causes as well as unrelated bits.
-          fp_status = 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+          fp_status = 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
           for (int part = 0; part < (Packed ? 2 : 1); ++part) {
             rocjitsu::arith::test::write_fp(r.v + (Accumulate ? 6 : 4), lane, 16, test.c, part);
           }
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                         r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
-                    RJ_ARITH_SUCCESS);
-          EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
           Registers before = r;
           exec_mask = 0;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                         r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], r.v[4], &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           r.expect_preserved(before, 0, 0);
-          EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
+          EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
         }
       }
     }

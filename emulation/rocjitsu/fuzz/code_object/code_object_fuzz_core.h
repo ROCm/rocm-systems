@@ -3,10 +3,16 @@
 
 #pragma once
 
+#include "util/diagnostic.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
+
+namespace rocjitsu::amdhsa {
+struct kernel_descriptor_t;
+}
 
 namespace rocjitsu::code_object_fuzz {
 
@@ -36,7 +42,15 @@ RunStats &operator+=(RunStats &left, const RunStats &right);
                                           std::uintptr_t data_address, std::size_t size);
 
 /// @brief Exercise code-object and executable loading for one byte sequence.
-[[nodiscard]] RunStats run_input(std::span<const uint8_t> bytes);
+/// @details Oversized inputs fail and emit a diagnostic. Loader invariant
+/// violations terminate the process, including in builds with NDEBUG.
+util::FailureOr<RunStats> run_input(std::span<const uint8_t> bytes,
+                                    util::DiagnosticEmitter diagnostic = {});
+/// @brief Wrap a short program in a device ELF with an entry at the start of .text.
+/// A null descriptor selects the original loader seed layout.
+[[nodiscard]] std::vector<uint8_t> make_device_elf(uint32_t machine_flag,
+                                                   std::span<const uint8_t> text,
+                                                   const amdhsa::kernel_descriptor_t *kernel);
 /// @brief Return the deterministic structured corpus used by the generator.
 [[nodiscard]] std::vector<std::vector<uint8_t>> seed_corpus();
 /// @brief Generate one bounded input deterministically from @p seed.

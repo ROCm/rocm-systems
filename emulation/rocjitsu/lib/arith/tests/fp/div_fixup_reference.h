@@ -5,7 +5,7 @@
 
 #pragma once
 
-#include "rj_arith/rj_arith.h"
+#include "rj_arith/detail/rj_arith_common.h"
 
 #include <cmath>
 #include <limits>
@@ -46,10 +46,10 @@ inline uint64_t fixup_reference(int width, uint64_t a, uint64_t b, uint64_t c, u
            quiet = 1ULL << (fraction - 1);
   uint64_t raw[] = {a, b, c};
   for (int i = 0; i < 3; ++i) {
-    if (mode & (RJ_ARITH_ALU_ABS_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A << i)) {
       raw[i] &= sign_bit - 1;
     }
-    if (mode & (RJ_ARITH_ALU_NEG_A << i)) {
+    if (mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << i)) {
       raw[i] ^= sign_bit;
     }
   }
@@ -112,7 +112,7 @@ inline uint64_t fixup_reference(int width, uint64_t a, uint64_t b, uint64_t c, u
       }
     }
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     long double value = fixup_decode(width, result);
     if (!(value > 0)) {
       result = 0;

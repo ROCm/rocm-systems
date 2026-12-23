@@ -139,7 +139,7 @@ namespace RcclUnitTesting
     }
   }
 
-  void TestBedChild::StartExecutionLoop(int const readFd, int const writeFd, MemAllocType const memAllocType)
+  int TestBedChild::StartExecutionLoop(int const readFd, int const writeFd, MemAllocType const memAllocType)
   {
     this->childReadFd   = readFd;
     this->childWriteFd  = writeFd;
@@ -151,7 +151,7 @@ namespace RcclUnitTesting
     if (useRankThreading)
     {
       TEST_ERROR("UT_MULTITHREAD=1 requires a unit-test build with OPENMP_TESTS_ENABLED=ON");
-      exit(1);
+      return 1;
     }
     #endif
     int command;
@@ -211,11 +211,13 @@ namespace RcclUnitTesting
     // Comms still live here mean the parent skipped DestroyComms (a test that
     // stopped early, or a lost parent), so a peer may have failed: abort rather
     // than finalize, which would wait on that peer until the teardown deadline.
+    // DestroyComms also frees the buffers the parent never deallocated.
     if (!this->comms.empty())
     {
       this->commsFailed = true;
       DestroyComms();
     }
+    this->collArgs.clear();
 
     if (verbose) TEST_INFO("Child %d exiting execution loop", this->childId);
 
@@ -226,10 +228,13 @@ namespace RcclUnitTesting
     close(this->childWriteFd);
 
 #if defined(RCCL_TEST_CODE_COVERAGE)
+    // Coverage profiles must be written before HIP/HSA teardown, so this path
+    // flushes and _exit()s instead of unwinding through main.
     ProcessIsolatedTestRunner::exitChild(0);
-#else
-    exit(0);
 #endif
+    // Return through main so this stack object's vectors release their host
+    // allocations. exit() bypasses automatic object destruction.
+    return 0;
   }
 
   bool TestBedChild::SendReply(int const command, ErrCode const status)
@@ -1371,7 +1376,8 @@ namespace RcclUnitTesting
 
       if (collArg.options.scalarMode >= 0)
       {
-        ncclResult_t const result = ncclRedOpDestroy(collArg.options.redOp, this->comms[localRank]);
+        ncclComm_t const comm = localRank < static_cast<int>(this->comms.size()) ? this->comms[localRank] : nullptr;
+        ncclResult_t const result = comm == nullptr ? ncclSuccess : ncclRedOpDestroy(collArg.options.redOp, comm);
         if (result != ncclSuccess)
         {
           TEST_ERROR("Child process %d fails NCCL call ncclRedOpDestroy with code %d", this->childId, result);
@@ -1382,6 +1388,7 @@ namespace RcclUnitTesting
           TEST_INFO("Child %d destroys custom redop %d for collective %zu in group %d",
                   this->childId, collArg.options.redOp, collIdx, groupId);
         }
+        collArg.options.scalarMode = -1;
       }
     }
     if (this->verbose) TEST_INFO("Child %d finishes DeallocateMemInternal", this->childId);

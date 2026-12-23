@@ -5,6 +5,7 @@
 // See lib/python/amdisa/README.md for regeneration instructions.
 
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/sop1.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/decode_factories.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include <memory>
 
@@ -20,19 +21,22 @@ SMovB32Sop1::SMovB32Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   flags_ |= RESULT_COPY;
+  set_amdgpu_operation(amdgpu::Operation::S_MOV_B32);
 }
 
 namespace detail {
 DecodeResult decodeSMovB32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_mov_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SMovB32Sop1>(opcode);
 }
 } // namespace detail
@@ -46,20 +50,23 @@ SMovB64Sop1::SMovB64Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   flags_ |= RESULT_COPY;
+  set_amdgpu_operation(amdgpu::Operation::S_MOV_B64);
 }
 
 namespace detail {
 DecodeResult decodeSMovB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_mov_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SMovB64Sop1>(opcode);
 }
 } // namespace detail
@@ -76,20 +83,23 @@ SCmovB32Sop1::SCmovB32Sop1(const MachineInst *inst)
   src_operands_[2] = &scc;
   num_src_ = 3;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   scc.apply_fieldless_caps(false, false, false);
   flags_ |= PREDICATED_DEF;
+  set_amdgpu_operation(amdgpu::Operation::S_CMOV_B32);
 }
 
 namespace detail {
 DecodeResult decodeSCmovB32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_cmov_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SCmovB32Sop1>(opcode);
 }
 } // namespace detail
@@ -106,21 +116,24 @@ SCmovB64Sop1::SCmovB64Sop1(const MachineInst *inst)
   src_operands_[2] = &scc;
   num_src_ = 3;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   scc.apply_fieldless_caps(false, false, false);
   flags_ |= PREDICATED_DEF;
+  set_amdgpu_operation(amdgpu::Operation::S_CMOV_B64);
 }
 
 namespace detail {
 DecodeResult decodeSCmovB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_cmov_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SCmovB64Sop1>(opcode);
 }
 } // namespace detail
@@ -136,19 +149,22 @@ SNotB32Sop1::SNotB32Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_NOT_B32);
 }
 
 namespace detail {
 DecodeResult decodeSNotB32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_not_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SNotB32Sop1>(opcode);
 }
 } // namespace detail
@@ -164,20 +180,23 @@ SNotB64Sop1::SNotB64Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_NOT_B64);
 }
 
 namespace detail {
 DecodeResult decodeSNotB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_not_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SNotB64Sop1>(opcode);
 }
 } // namespace detail
@@ -193,19 +212,22 @@ SWqmB32Sop1::SWqmB32Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_WQM_B32);
 }
 
 namespace detail {
 DecodeResult decodeSWqmB32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_wqm_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SWqmB32Sop1>(opcode);
 }
 } // namespace detail
@@ -221,20 +243,23 @@ SWqmB64Sop1::SWqmB64Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_WQM_B64);
 }
 
 namespace detail {
 DecodeResult decodeSWqmB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_wqm_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SWqmB64Sop1>(opcode);
 }
 } // namespace detail
@@ -248,18 +273,21 @@ SBrevB32Sop1::SBrevB32Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_BREV_B32);
 }
 
 namespace detail {
 DecodeResult decodeSBrevB32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_brev_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBrevB32Sop1>(opcode);
 }
 } // namespace detail
@@ -273,19 +301,22 @@ SBrevB64Sop1::SBrevB64Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_BREV_B64);
 }
 
 namespace detail {
 DecodeResult decodeSBrevB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_brev_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBrevB64Sop1>(opcode);
 }
 } // namespace detail
@@ -301,11 +332,13 @@ SBcnt0I32B32Sop1::SBcnt0I32B32Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_BCNT0_I32_B32);
 }
 
 namespace detail {
@@ -313,8 +346,9 @@ DecodeResult decodeSBcnt0I32B32Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bcnt0_i32_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBcnt0I32B32Sop1>(opcode);
 }
 } // namespace detail
@@ -330,12 +364,14 @@ SBcnt0I32B64Sop1::SBcnt0I32B64Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_BCNT0_I32_B64);
 }
 
 namespace detail {
@@ -343,8 +379,9 @@ DecodeResult decodeSBcnt0I32B64Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bcnt0_i32_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBcnt0I32B64Sop1>(opcode);
 }
 } // namespace detail
@@ -360,11 +397,13 @@ SBcnt1I32B32Sop1::SBcnt1I32B32Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_BCNT1_I32_B32);
 }
 
 namespace detail {
@@ -372,8 +411,9 @@ DecodeResult decodeSBcnt1I32B32Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bcnt1_i32_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBcnt1I32B32Sop1>(opcode);
 }
 } // namespace detail
@@ -389,12 +429,14 @@ SBcnt1I32B64Sop1::SBcnt1I32B64Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_BCNT1_I32_B64);
 }
 
 namespace detail {
@@ -402,8 +444,9 @@ DecodeResult decodeSBcnt1I32B64Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bcnt1_i32_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBcnt1I32B64Sop1>(opcode);
 }
 } // namespace detail
@@ -417,18 +460,21 @@ SFf0I32B32Sop1::SFf0I32B32Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FF0_I32_B32);
 }
 
 namespace detail {
 DecodeResult decodeSFf0I32B32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_ff0_i32_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFf0I32B32Sop1>(opcode);
 }
 } // namespace detail
@@ -442,19 +488,22 @@ SFf0I32B64Sop1::SFf0I32B64Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FF0_I32_B64);
 }
 
 namespace detail {
 DecodeResult decodeSFf0I32B64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_ff0_i32_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFf0I32B64Sop1>(opcode);
 }
 } // namespace detail
@@ -468,18 +517,21 @@ SFf1I32B32Sop1::SFf1I32B32Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FF1_I32_B32);
 }
 
 namespace detail {
 DecodeResult decodeSFf1I32B32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_ff1_i32_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFf1I32B32Sop1>(opcode);
 }
 } // namespace detail
@@ -493,19 +545,22 @@ SFf1I32B64Sop1::SFf1I32B64Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FF1_I32_B64);
 }
 
 namespace detail {
 DecodeResult decodeSFf1I32B64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_ff1_i32_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFf1I32B64Sop1>(opcode);
 }
 } // namespace detail
@@ -519,10 +574,12 @@ SFlbitI32B32Sop1::SFlbitI32B32Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FLBIT_I32_B32);
 }
 
 namespace detail {
@@ -530,8 +587,9 @@ DecodeResult decodeSFlbitI32B32Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_flbit_i32_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFlbitI32B32Sop1>(opcode);
 }
 } // namespace detail
@@ -545,11 +603,13 @@ SFlbitI32B64Sop1::SFlbitI32B64Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FLBIT_I32_B64);
 }
 
 namespace detail {
@@ -557,8 +617,9 @@ DecodeResult decodeSFlbitI32B64Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_flbit_i32_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFlbitI32B64Sop1>(opcode);
 }
 } // namespace detail
@@ -572,18 +633,21 @@ SFlbitI32Sop1::SFlbitI32Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FLBIT_I32);
 }
 
 namespace detail {
 DecodeResult decodeSFlbitI32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_flbit_i32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFlbitI32Sop1>(opcode);
 }
 } // namespace detail
@@ -597,11 +661,13 @@ SFlbitI32I64Sop1::SFlbitI32I64Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::SignExtend);
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_FLBIT_I32_I64);
 }
 
 namespace detail {
@@ -609,8 +675,9 @@ DecodeResult decodeSFlbitI32I64Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_flbit_i32_i64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SFlbitI32I64Sop1>(opcode);
 }
 } // namespace detail
@@ -624,18 +691,21 @@ SSextI32I8Sop1::SSextI32I8Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         8, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_SEXT_I32_I8);
 }
 
 namespace detail {
 DecodeResult decodeSSextI32I8Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_sext_i32_i8", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SSextI32I8Sop1>(opcode);
 }
 } // namespace detail
@@ -649,11 +719,13 @@ SSextI32I16Sop1::SSextI32I16Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 =
         Operand(16, OperandType::OPR_SIMM32,
                 static_cast<int>((
                     reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_SEXT_I32_I16);
 }
 
 namespace detail {
@@ -661,8 +733,9 @@ DecodeResult decodeSSextI32I16Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_sext_i32_i16", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SSextI32I16Sop1>(opcode);
 }
 } // namespace detail
@@ -677,10 +750,12 @@ SBitset0B32Sop1::SBitset0B32Sop1(const MachineInst *inst)
   src_operands_[1] = &ssrc0;
   num_src_ = 2;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_BITSET0_B32);
 }
 
 namespace detail {
@@ -688,8 +763,9 @@ DecodeResult decodeSBitset0B32Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bitset0_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBitset0B32Sop1>(opcode);
 }
 } // namespace detail
@@ -704,10 +780,12 @@ SBitset0B64Sop1::SBitset0B64Sop1(const MachineInst *inst)
   src_operands_[1] = &ssrc0;
   num_src_ = 2;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_BITSET0_B64);
 }
 
 namespace detail {
@@ -715,8 +793,9 @@ DecodeResult decodeSBitset0B64Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bitset0_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBitset0B64Sop1>(opcode);
 }
 } // namespace detail
@@ -731,10 +810,12 @@ SBitset1B32Sop1::SBitset1B32Sop1(const MachineInst *inst)
   src_operands_[1] = &ssrc0;
   num_src_ = 2;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_BITSET1_B32);
 }
 
 namespace detail {
@@ -742,8 +823,9 @@ DecodeResult decodeSBitset1B32Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bitset1_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBitset1B32Sop1>(opcode);
 }
 } // namespace detail
@@ -758,10 +840,12 @@ SBitset1B64Sop1::SBitset1B64Sop1(const MachineInst *inst)
   src_operands_[1] = &ssrc0;
   num_src_ = 2;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_BITSET1_B64);
 }
 
 namespace detail {
@@ -769,8 +853,9 @@ DecodeResult decodeSBitset1B64Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bitset1_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBitset1B64Sop1>(opcode);
 }
 } // namespace detail
@@ -785,14 +870,17 @@ SGetpcB64Sop1::SGetpcB64Sop1(const MachineInst *inst)
   num_src_ = 1;
   num_dst_ = 1;
   pc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_GETPC_B64);
+  flags_ |= READS_PC;
 }
 
 namespace detail {
 DecodeResult decodeSGetpcB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_getpc_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SGetpcB64Sop1>(opcode);
 }
 } // namespace detail
@@ -808,14 +896,16 @@ SSetpcB64Sop1::SSetpcB64Sop1(const MachineInst *inst)
   num_dst_ = 1;
   pc.apply_fieldless_caps(false, false, false);
   flags_ |= INDIRECT_BRANCH;
+  set_amdgpu_operation(amdgpu::Operation::S_SETPC_B64);
 }
 
 namespace detail {
 DecodeResult decodeSSetpcB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_setpc_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SSetpcB64Sop1>(opcode);
 }
 } // namespace detail
@@ -835,14 +925,17 @@ SSwappcB64Sop1::SSwappcB64Sop1(const MachineInst *inst)
   pc.apply_fieldless_caps(false, false, false);
   pc_in.apply_fieldless_caps(false, false, false);
   flags_ |= INDIRECT_CALL;
+  set_amdgpu_operation(amdgpu::Operation::S_SWAPPC_B64);
+  flags_ |= READS_PC;
 }
 
 namespace detail {
 DecodeResult decodeSSwappcB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_swappc_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SSwappcB64Sop1>(opcode);
 }
 } // namespace detail
@@ -857,21 +950,25 @@ SRfeB64Sop1::SRfeB64Sop1(const MachineInst *inst)
   num_src_ = 1;
   num_dst_ = 1;
   pc.apply_fieldless_caps(false, false, false);
+  flags_ |= WRITES_PC;
+  set_amdgpu_operation(amdgpu::Operation::S_RFE_B64);
 }
 
 namespace detail {
 DecodeResult decodeSRfeB64Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_rfe_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SRfeB64Sop1>(opcode);
 }
 } // namespace detail
 
-SAndSaveexecB64Sop1::SAndSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_and_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndSaveexecB64Sop1)),
+Sop1SdstSsrc0SdstExecSccSdstExecInOperands::Sop1SdstSsrc0SdstExecSccSdstExecInOperands(
+    std::in_place_index_t<1>, std::string_view mnemonic, const MachineInst *inst,
+    InstructionExecutionId id)
+    : Sop1(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
       ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
       sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
@@ -884,15 +981,22 @@ SAndSaveexecB64Sop1::SAndSaveexecB64Sop1(const MachineInst *inst)
   src_operands_[1] = &sdst_exec_in;
   num_src_ = 2;
   num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   sdst_exec.apply_fieldless_caps(false, false, false);
   scc.apply_fieldless_caps(false, false, false);
   sdst_exec_in.apply_fieldless_caps(false, false, false);
   flags_ |= WRITES_EXEC;
+}
+
+SAndSaveexecB64Sop1::SAndSaveexecB64Sop1(const MachineInst *inst)
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_and_saveexec_b64", inst,
+                                                 InstructionExecutionId::SAndSaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_AND_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -900,8 +1004,9 @@ DecodeResult decodeSAndSaveexecB64Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_and_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndSaveexecB64Sop1>(opcode);
 }
 } // namespace detail
@@ -921,16 +1026,18 @@ SOrSaveexecB64Sop1::SOrSaveexecB64Sop1(const MachineInst *inst)
   src_operands_[1] = &sdst_exec_in;
   num_src_ = 2;
   num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   sdst_exec.apply_fieldless_caps(false, false, false);
   scc.apply_fieldless_caps(false, false, false);
   sdst_exec_in.apply_fieldless_caps(false, false, false);
   flags_ |= WRITES_EXEC;
   flags_ |= RESULT_OR;
+  set_amdgpu_operation(amdgpu::Operation::S_OR_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -938,36 +1045,17 @@ DecodeResult decodeSOrSaveexecB64Sop1(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_or_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SOrSaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SXorSaveexecB64Sop1::SXorSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_xor_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXorSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_xor_saveexec_b64", inst,
+                                                 InstructionExecutionId::SXorSaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_XOR_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -975,36 +1063,18 @@ DecodeResult decodeSXorSaveexecB64Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_xor_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SXorSaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn2SaveexecB64Sop1::SAndn2SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn2_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn2SaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN2_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -1012,36 +1082,18 @@ DecodeResult decodeSAndn2SaveexecB64Sop1(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn2_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn2SaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SOrn2SaveexecB64Sop1::SOrn2SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_orn2_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn2SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_orn2_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn2SaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ORN2_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -1049,36 +1101,18 @@ DecodeResult decodeSOrn2SaveexecB64Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_orn2_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SOrn2SaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SNandSaveexecB64Sop1::SNandSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_nand_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNandSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_nand_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SNandSaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_NAND_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -1086,36 +1120,17 @@ DecodeResult decodeSNandSaveexecB64Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_nand_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SNandSaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SNorSaveexecB64Sop1::SNorSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_nor_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNorSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_nor_saveexec_b64", inst,
+                                                 InstructionExecutionId::SNorSaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_NOR_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -1123,36 +1138,18 @@ DecodeResult decodeSNorSaveexecB64Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_nor_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SNorSaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SXnorSaveexecB64Sop1::SXnorSaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_xnor_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXnorSaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_xnor_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SXnorSaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_XNOR_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -1160,8 +1157,9 @@ DecodeResult decodeSXnorSaveexecB64Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_xnor_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SXnorSaveexecB64Sop1>(opcode);
 }
 } // namespace detail
@@ -1177,11 +1175,13 @@ SQuadmaskB32Sop1::SQuadmaskB32Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_QUADMASK_B32);
 }
 
 namespace detail {
@@ -1189,8 +1189,9 @@ DecodeResult decodeSQuadmaskB32Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_quadmask_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SQuadmaskB32Sop1>(opcode);
 }
 } // namespace detail
@@ -1206,12 +1207,14 @@ SQuadmaskB64Sop1::SQuadmaskB64Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_QUADMASK_B64);
 }
 
 namespace detail {
@@ -1219,8 +1222,9 @@ DecodeResult decodeSQuadmaskB64Sop1(const MachineInst *opcode,
                                     const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_quadmask_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SQuadmaskB64Sop1>(opcode);
 }
 } // namespace detail
@@ -1237,6 +1241,8 @@ SMovrelsB32Sop1::SMovrelsB32Sop1(const MachineInst *inst)
   num_src_ = 2;
   num_dst_ = 1;
   m0.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_MOVRELS_B32);
+  flags_ |= RELATIVE_SGPR_SOURCE;
 }
 
 namespace detail {
@@ -1244,8 +1250,9 @@ DecodeResult decodeSMovrelsB32Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_movrels_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SMovrelsB32Sop1>(opcode);
 }
 } // namespace detail
@@ -1262,6 +1269,8 @@ SMovrelsB64Sop1::SMovrelsB64Sop1(const MachineInst *inst)
   num_src_ = 2;
   num_dst_ = 1;
   m0.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_MOVRELS_B64);
+  flags_ |= RELATIVE_SGPR_SOURCE;
 }
 
 namespace detail {
@@ -1269,8 +1278,9 @@ DecodeResult decodeSMovrelsB64Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_movrels_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SMovrelsB64Sop1>(opcode);
 }
 } // namespace detail
@@ -1286,11 +1296,14 @@ SMovreldB32Sop1::SMovreldB32Sop1(const MachineInst *inst)
   src_operands_[1] = &m0;
   num_src_ = 2;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   m0.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_MOVRELD_B32);
+  flags_ |= RELATIVE_SGPR_DESTINATION;
 }
 
 namespace detail {
@@ -1298,8 +1311,9 @@ DecodeResult decodeSMovreldB32Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_movreld_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SMovreldB32Sop1>(opcode);
 }
 } // namespace detail
@@ -1315,12 +1329,15 @@ SMovreldB64Sop1::SMovreldB64Sop1(const MachineInst *inst)
   src_operands_[1] = &m0;
   num_src_ = 2;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand::make_literal32(
         64,
         static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
         Operand::Literal32Widening::ZeroExtend);
+  }
   m0.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_MOVRELD_B64);
+  flags_ |= RELATIVE_SGPR_DESTINATION;
 }
 
 namespace detail {
@@ -1328,8 +1345,9 @@ DecodeResult decodeSMovreldB64Sop1(const MachineInst *opcode,
                                    const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_movreld_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SMovreldB64Sop1>(opcode);
 }
 } // namespace detail
@@ -1345,47 +1363,31 @@ SAbsI32Sop1::SAbsI32Sop1(const MachineInst *inst)
   dst_operands_[1] = &scc;
   num_src_ = 1;
   num_dst_ = 2;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   scc.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_ABS_I32);
 }
 
 namespace detail {
 DecodeResult decodeSAbsI32Sop1(const MachineInst *opcode, const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_abs_i32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAbsI32Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn1SaveexecB64Sop1::SAndn1SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn1_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn1SaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN1_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -1393,36 +1395,18 @@ DecodeResult decodeSAndn1SaveexecB64Sop1(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn1_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn1SaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SOrn1SaveexecB64Sop1::SOrn1SaveexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_orn1_saveexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn1SaveexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_orn1_saveexec_b64",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn1SaveexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ORN1_SAVEEXEC_B64);
 }
 
 namespace detail {
@@ -1430,36 +1414,17 @@ DecodeResult decodeSOrn1SaveexecB64Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_orn1_saveexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SOrn1SaveexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn1WrexecB64Sop1::SAndn1WrexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_wrexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1WrexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn1_wrexec_b64", inst,
+                                                 InstructionExecutionId::SAndn1WrexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN1_WREXEC_B64);
 }
 
 namespace detail {
@@ -1467,36 +1432,17 @@ DecodeResult decodeSAndn1WrexecB64Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn1_wrexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn1WrexecB64Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn2WrexecB64Sop1::SAndn2WrexecB64Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_wrexec_b64", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2WrexecB64Sop1)),
-      sdst(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(64, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand::make_literal32(
-        64,
-        static_cast<uint32_t>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32),
-        Operand::Literal32Widening::ZeroExtend);
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<1>, "s_andn2_wrexec_b64", inst,
+                                                 InstructionExecutionId::SAndn2WrexecB64Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN2_WREXEC_B64);
 }
 
 namespace detail {
@@ -1504,8 +1450,9 @@ DecodeResult decodeSAndn2WrexecB64Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn2_wrexec_b64", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn2WrexecB64Sop1>(opcode);
 }
 } // namespace detail
@@ -1519,10 +1466,12 @@ SBitreplicateB64B32Sop1::SBitreplicateB64B32Sop1(const MachineInst *inst)
   src_operands_[0] = &ssrc0;
   num_src_ = 1;
   num_dst_ = 1;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
+  set_amdgpu_operation(amdgpu::Operation::S_BITREPLICATE_B64_B32);
 }
 
 namespace detail {
@@ -1530,15 +1479,17 @@ DecodeResult decodeSBitreplicateB64B32Sop1(const MachineInst *opcode,
                                            const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_bitreplicate_b64_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SBitreplicateB64B32Sop1>(opcode);
 }
 } // namespace detail
 
-SAndSaveexecB32Sop1::SAndSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_and_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndSaveexecB32Sop1)),
+Sop1SdstSsrc0SdstExecSccSdstExecInOperands::Sop1SdstSsrc0SdstExecSccSdstExecInOperands(
+    std::in_place_index_t<0>, std::string_view mnemonic, const MachineInst *inst,
+    InstructionExecutionId id)
+    : Sop1(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
       ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
       sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
@@ -1551,14 +1502,21 @@ SAndSaveexecB32Sop1::SAndSaveexecB32Sop1(const MachineInst *inst)
   src_operands_[1] = &sdst_exec_in;
   num_src_ = 2;
   num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   sdst_exec.apply_fieldless_caps(false, false, false);
   scc.apply_fieldless_caps(false, false, false);
   sdst_exec_in.apply_fieldless_caps(false, false, false);
   flags_ |= WRITES_EXEC;
+}
+
+SAndSaveexecB32Sop1::SAndSaveexecB32Sop1(const MachineInst *inst)
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_and_saveexec_b32", inst,
+                                                 InstructionExecutionId::SAndSaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_AND_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1566,8 +1524,9 @@ DecodeResult decodeSAndSaveexecB32Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_and_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndSaveexecB32Sop1>(opcode);
 }
 } // namespace detail
@@ -1587,15 +1546,17 @@ SOrSaveexecB32Sop1::SOrSaveexecB32Sop1(const MachineInst *inst)
   src_operands_[1] = &sdst_exec_in;
   num_src_ = 2;
   num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
+  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255) {
     ssrc0 = Operand(
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
+  }
   sdst_exec.apply_fieldless_caps(false, false, false);
   scc.apply_fieldless_caps(false, false, false);
   sdst_exec_in.apply_fieldless_caps(false, false, false);
   flags_ |= WRITES_EXEC;
   flags_ |= RESULT_OR;
+  set_amdgpu_operation(amdgpu::Operation::S_OR_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1603,35 +1564,17 @@ DecodeResult decodeSOrSaveexecB32Sop1(const MachineInst *opcode,
                                       const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_or_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SOrSaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SXorSaveexecB32Sop1::SXorSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_xor_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXorSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_xor_saveexec_b32", inst,
+                                                 InstructionExecutionId::SXorSaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_XOR_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1639,35 +1582,18 @@ DecodeResult decodeSXorSaveexecB32Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_xor_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SXorSaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn2SaveexecB32Sop1::SAndn2SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn2_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn2SaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN2_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1675,35 +1601,18 @@ DecodeResult decodeSAndn2SaveexecB32Sop1(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn2_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn2SaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SOrn2SaveexecB32Sop1::SOrn2SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_orn2_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn2SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_orn2_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn2SaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ORN2_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1711,35 +1620,18 @@ DecodeResult decodeSOrn2SaveexecB32Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_orn2_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SOrn2SaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SNandSaveexecB32Sop1::SNandSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_nand_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNandSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_nand_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SNandSaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_NAND_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1747,35 +1639,17 @@ DecodeResult decodeSNandSaveexecB32Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_nand_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SNandSaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SNorSaveexecB32Sop1::SNorSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_nor_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SNorSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_nor_saveexec_b32", inst,
+                                                 InstructionExecutionId::SNorSaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_NOR_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1783,35 +1657,18 @@ DecodeResult decodeSNorSaveexecB32Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_nor_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SNorSaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SXnorSaveexecB32Sop1::SXnorSaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_xnor_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SXnorSaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_xnor_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SXnorSaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_XNOR_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1819,35 +1676,18 @@ DecodeResult decodeSXnorSaveexecB32Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_xnor_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SXnorSaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn1SaveexecB32Sop1::SAndn1SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn1_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SAndn1SaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN1_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1855,35 +1695,18 @@ DecodeResult decodeSAndn1SaveexecB32Sop1(const MachineInst *opcode,
                                          const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn1_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn1SaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SOrn1SaveexecB32Sop1::SOrn1SaveexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_orn1_saveexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SOrn1SaveexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_orn1_saveexec_b32",
+                                                 inst,
+                                                 InstructionExecutionId::SOrn1SaveexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ORN1_SAVEEXEC_B32);
 }
 
 namespace detail {
@@ -1891,35 +1714,17 @@ DecodeResult decodeSOrn1SaveexecB32Sop1(const MachineInst *opcode,
                                         const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_orn1_saveexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SOrn1SaveexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn1WrexecB32Sop1::SAndn1WrexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn1_wrexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn1WrexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn1_wrexec_b32", inst,
+                                                 InstructionExecutionId::SAndn1WrexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN1_WREXEC_B32);
 }
 
 namespace detail {
@@ -1927,35 +1732,17 @@ DecodeResult decodeSAndn1WrexecB32Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn1_wrexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn1WrexecB32Sop1>(opcode);
 }
 } // namespace detail
 
 SAndn2WrexecB32Sop1::SAndn2WrexecB32Sop1(const MachineInst *inst)
-    : Sop1("s_andn2_wrexec_b32", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::SAndn2WrexecB32Sop1)),
-      sdst(32, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->sdst),
-      ssrc0(32, OperandType::OPR_SSRC_NOLDS, reinterpret_cast<const OpEncoding *>(inst)->ssrc0),
-      sdst_exec(64, OperandType::OPR_SDST_EXEC, 126),
-      scc(1, OperandType::OPR_SSRC_SPECIAL_SCC, 253),
-      sdst_exec_in(64, OperandType::OPR_SDST_EXEC, 126) {
-  dst_operands_[0] = &sdst;
-  src_operands_[0] = &ssrc0;
-  dst_operands_[1] = &sdst_exec;
-  dst_operands_[2] = &scc;
-  src_operands_[1] = &sdst_exec_in;
-  num_src_ = 2;
-  num_dst_ = 3;
-  if (reinterpret_cast<const OpEncoding *>(inst)->ssrc0 == 255)
-    ssrc0 = Operand(
-        32, OperandType::OPR_SIMM32,
-        static_cast<int>(reinterpret_cast<const Sop1InstLiteralMachineInst *>(inst)->simm32));
-  sdst_exec.apply_fieldless_caps(false, false, false);
-  scc.apply_fieldless_caps(false, false, false);
-  sdst_exec_in.apply_fieldless_caps(false, false, false);
-  flags_ |= WRITES_EXEC;
+    : Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index<0>, "s_andn2_wrexec_b32", inst,
+                                                 InstructionExecutionId::SAndn2WrexecB32Sop1) {
+  set_amdgpu_operation(amdgpu::Operation::S_ANDN2_WREXEC_B32);
 }
 
 namespace detail {
@@ -1963,8 +1750,9 @@ DecodeResult decodeSAndn2WrexecB32Sop1(const MachineInst *opcode,
                                        const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_andn2_wrexec_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SAndn2WrexecB32Sop1>(opcode);
 }
 } // namespace detail
@@ -1981,6 +1769,8 @@ SMovrelsd2B32Sop1::SMovrelsd2B32Sop1(const MachineInst *inst)
   num_src_ = 2;
   num_dst_ = 1;
   m0.apply_fieldless_caps(false, false, false);
+  set_amdgpu_operation(amdgpu::Operation::S_MOVRELSD_2_B32);
+  flags_ |= RELATIVE_SGPR_SOURCE | RELATIVE_SGPR_DESTINATION;
 }
 
 namespace detail {
@@ -1988,8 +1778,9 @@ DecodeResult decodeSMovrelsd2B32Sop1(const MachineInst *opcode,
                                      const DecodeErrorEmitter &emit_error) {
   Result validation = Sop1::validate_encoding(
       "s_movrelsd_2_b32", reinterpret_cast<const Sop1::OpEncoding *>(opcode), emit_error);
-  if (validation.failed()) [[unlikely]]
+  if (validation.failed()) [[unlikely]] {
     return Result::failure();
+  }
   return std::make_unique<SMovrelsd2B32Sop1>(opcode);
 }
 } // namespace detail

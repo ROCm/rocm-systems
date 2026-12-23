@@ -13,22 +13,22 @@ contract tier intentionally pins only small, portable semantic guarantees.
 ## Snapshot
 
 <!-- contract-coverage-snapshot
-contract_tests: 631
-contract_domains: 118
-declared_apis: 505
-covered_apis: 492
+contract_tests: 663
+contract_domains: 120
+declared_apis: 516
+covered_apis: 503
 uncovered_allowlisted: 13
-coverage_pct: 97.4
+coverage_pct: 97.5
 -->
 
-- Snapshot date: 2026-08-26
-- Snapshot commit: `920418c484`
-- Contract tests: 631
-- Contract domains: 118
-- Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 505
-- Declared HIP runtime APIs directly exercised by contract tests: 492
+- Snapshot date: 2026-12-18
+- Snapshot commit: `016379bec4b`
+- Contract tests: 663
+- Contract domains: 120
+- Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
+- Declared HIP runtime APIs directly exercised by contract tests: 503
 - Intentionally uncovered, allowlisted APIs: 13
-- Approximate declared API-name coverage: 97.4%
+- Approximate declared API-name coverage: 97.5%
 - Additional public macro exercised: `hipLaunchKernelGGL`
 - Additional non-runtime-header APIs exercised: HIPRTC (`hiprtcCreateProgram`,
   `hiprtcCompileProgram`, `hiprtcGetCodeSize`, `hiprtcGetCode`,
@@ -55,14 +55,14 @@ plan or the full covered-API listing here.
 
 ## Current allowlisted gaps
 
-The checker currently reports these 11 uncovered declared APIs, all intentionally
+The checker currently reports these 13 uncovered declared APIs, all intentionally
 allowlisted:
 
 ### External-semaphore graph nodes
 
 These APIs require a valid external semaphore node. The device-only contract harness
-cannot construct such a node without an external producer, and the add path faults when
-fed an invalid handle on some runtime paths.
+cannot construct such a node without an external producer. Invalid-argument checks for
+all eight live in `catch/unit/graph/hipGraphExternalSemaphoresNodes.cc`.
 
 - `hipGraphAddExternalSemaphoresSignalNode`
 - `hipGraphAddExternalSemaphoresWaitNode`
@@ -110,7 +110,7 @@ binaries instead of exposing portable state to assert.
 | `device_lifecycle` | 7 |
 | `device_reset` | 1 |
 | `device_texture_query` | 6 |
-| `driver_array` | 6 |
+| `driver_array` | 9 |
 | `driver_copy3d` | 5 |
 | `driver_entry_point` | 5 |
 | `driver_error` | 6 |
@@ -135,8 +135,9 @@ binaries instead of exposing portable state to assert.
 | `graph_debug` | 2 |
 | `graph_event` | 3 |
 | `graph_exec_lifecycle` | 5 |
-| `graph_generic_node` | 3 |
+| `graph_generic_node` | 6 |
 | `graph_host` | 3 |
+| `graph_id` | 8 |
 | `graph_instantiate_params` | 2 |
 | `graph_kernel` | 3 |
 | `graph_mem_nodes` | 7 |
@@ -171,7 +172,7 @@ binaries instead of exposing portable state to assert.
 | `mem_batch_copy_3d` | 4 |
 | `mem_batch_discard` | 7 |
 | `mem_location_pool` | 4 |
-| `mem_map_array` | 2 |
+| `mem_map_array` | 3 |
 | `memory` | 5 |
 | `memory_pool` | 6 |
 | `memory_pool_access` | 3 |

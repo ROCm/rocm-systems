@@ -28,6 +28,7 @@ the official docs or source code, the official sources take precedence.
 ### GIN (GPU-Initiated Networking)
 
 * [NCCL GIN and Symmetric Memory](GIN/NCCL_Gin_and_Symmetric_Memory/NCCL_Gin_and_Symmetric_Memory.md) by Anonymous, translated from Chinese.
+* [IB-CAST write-only GIN protocol](GIN/ib-cast-write-only-protocol.md) — Put stays RDMA WRITE; Signal/Get over WRITE_WITH_IMM when the NIC cannot READ or FETCH_ADD.
 
 ### Frameworks
 

@@ -12,9 +12,10 @@
 #include <concepts>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <optional>
-#include <strings.h>
 #include <string_view>
+#include <system_error>
 
 namespace hipFile {
 
@@ -33,10 +34,11 @@ public:
         const char *value{Context<Sys>::get()->getenv(key)};
         if (value == nullptr)
             return std::nullopt;
-        std::string_view sv{value};
-        T                x{};
-        auto [ptr, ec]{std::from_chars(sv.data(), sv.data() + sv.size(), x, 10)};
-        if (ec == std::errc::invalid_argument || *ptr != '\0')
+        const std::string_view sv{value};
+        const char *const      end{std::to_address(sv.end())};
+        T                      x{};
+        auto [ptr, ec]{std::from_chars(sv.data(), end, x, 10)};
+        if (ec == std::errc::invalid_argument || ptr != end)
             return std::nullopt;
         else if (ec == std::errc::result_out_of_range)
             return std::numeric_limits<T>::max();
@@ -87,13 +89,6 @@ public:
     /// true or false.
     static std::optional<bool> unsupported_file_systems();
 
-    /// @brief Control the size of the host bounce buffer used for async fallback I/O operations
-    ///
-    /// The default value is 1 MiB.
-    static constexpr const char *const ASYNC_BUFFER_SIZE{"HIPFILE_ASYNC_BUFFER_SIZE"};
-
-    static std::optional<size_t> async_buffer_size();
-
     /// @brief Allows IO operations to take place between files and host memory
     ///
     /// If enabled (default), file read/write operations allow host memory registered buffers in
@@ -103,5 +98,19 @@ public:
     /// @brief Get the value of HIPFILE_HOST from the environment
     /// @return An optional boolean if HIPFILE_HOST was set, nullopt otherwise.
     static std::optional<bool> host();
+
+    /// @brief Get the value of HIPFILE_DEVICE_STREAM_POOL_SIZE from the environment
+    ///
+    /// An optional unsigned int value if HIPFILE_DEVICE_STREAM_POOL_SIZE was set,
+    /// nullopt if HIPFILE_DEVICE_STREAM_POOL_SIZE was unset or had a value other than
+    /// a valid unsigned int.
+    static constexpr const char *const DEVICE_STREAM_POOL_SIZE{"HIPFILE_DEVICE_STREAM_POOL_SIZE"};
+
+    static std::optional<size_t> device_stream_pool_size();
 };
+
+/// @brief Get a boolean value from the environment
+///
+/// Accepts "true" or "false", ignoring case. Defined in environment.cpp.
+template <> std::optional<bool> Environment::get<bool>(const char *key);
 }
