@@ -85,8 +85,8 @@ division_round(Uint128 significand, int exponent, bool negative, bool omod,
                           : (normal_guard || normal_sticky) && rounding == (negative ? 2U : 1U));
   };
   // Test tininess after guest rounding at normal precision, before restricting the exponent
-  // (verified on MI350X across RNE and RTZ). An exact tiny result that output flushing replaces
-  // with zero is also inexact and underflows (RDNA; gfx950 rejects status with output flushing).
+  // (verified on MI350X across all four guest rounding modes). An exact tiny result that output
+  // flushing replaces with zero is also inexact and underflows (RDNA and gfx950).
   const bool tiny = highest + exponent < 1 - F::bias && !reaches_normal();
   if (exceptions && !omod && (guard || sticky || (tiny && flush_output))) {
     *exceptions |=

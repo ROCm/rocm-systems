@@ -705,22 +705,18 @@ public:
   Operand src0;
 };
 
-class VCvtNormI16F16Vop3 : public Vop3 {
+class VCvtNormI16F16Vop3 : public Vop3VdstSrc0Operands {
 public:
   VCvtNormI16F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
-  Operand vdst;
-  Operand src0;
 };
 
-class VCvtNormU16F16Vop3 : public Vop3 {
+class VCvtNormU16F16Vop3 : public Vop3VdstSrc0Operands {
 public:
   VCvtNormU16F16Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
-  Operand vdst;
-  Operand src0;
 };
 
 class VCndmaskB32Vop3 : public Vop3 {

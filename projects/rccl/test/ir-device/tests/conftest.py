@@ -395,10 +395,13 @@ def _build_gin_mpi_binary():
         "-x", "hip",
         f"--offload-arch={ARCH}", "-O0",
         "-D__HIP_PLATFORM_AMD__=1",
+        # Build include/ before the hipify tree, as for llvm_ir: <nccl_device.h>
+        # pulls in the GIN headers, and a GIN build copies the rocSHMEM headers
+        # they include there, not into the hipify tree.
         f"-I{IR_DIR}",
+        f"-I{GENERATED_INC}",
         f"-I{HIPIFY_INC}",
         f"-I{os.path.join(HIPIFY_INC, 'nccl_device')}",
-        f"-I{GENERATED_INC}",
         f"-I{gtest_inc}",
         f"-I{os.path.join(ROCM_PATH, 'include')}",
         GIN_MPI_TEST_SRC,

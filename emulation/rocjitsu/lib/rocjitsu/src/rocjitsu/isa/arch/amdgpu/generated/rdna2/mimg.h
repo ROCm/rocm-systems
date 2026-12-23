@@ -4016,6 +4016,17 @@ class ImageBvhIntersectRayMimg
 public:
   ImageBvhIntersectRayMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates =
+        amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding());
+    modifiers.image_coordinate_count = amdgpu::bvh_address_words(false, inst_.a16);
+    modifiers.bvh_resource = uint16_t(inst_.srsrc * 4);
+    modifiers.bvh_pointer_words = 1 + false;
+  }
+  void append_src_operand(std::string &out, uint8_t operand_index) const override;
+  void implicit_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;
@@ -4027,6 +4038,17 @@ class ImageBvh64IntersectRayMimg
 public:
   ImageBvh64IntersectRayMimg(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    modifiers.image_address = &vaddr;
+    modifiers.image_coordinates =
+        amdgpu::mimg_image_address_registers(inst_.nsa, false, inst_.vaddr, raw_encoding());
+    modifiers.image_coordinate_count = amdgpu::bvh_address_words(true, inst_.a16);
+    modifiers.bvh_resource = uint16_t(inst_.srsrc * 4);
+    modifiers.bvh_pointer_words = 1 + true;
+  }
+  void append_src_operand(std::string &out, uint8_t operand_index) const override;
+  void implicit_uses(RegisterSet &uses) const override;
+  bool tracks_explicit_source(uint8_t operand_index) const override;
   Operand vdata;
   Operand vaddr;
   Operand srsrc;

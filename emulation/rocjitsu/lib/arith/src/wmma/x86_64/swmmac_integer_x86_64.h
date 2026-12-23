@@ -39,7 +39,7 @@ inline U32 stage_add(U32 acc, U32 sum, bool clamp) {
 
 template <int Bits, int K, int Wave>
 inline void compute_integer(uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-                            const uint32_t *const *b, const uint32_t *const *index) {
+                            const uint32_t *const *b, const uint32_t *index) {
   constexpr int Parts = 16 / Width;
   const int key = SwmmacIndex<Bits, K, Wave>::shift(mode);
   const uint32_t sign_a = mode & RJ_INTERNAL_ARITH_WMMA_SIGNED_A ? 1u << (Bits - 1) : 0;
@@ -65,7 +65,7 @@ inline void compute_integer(uint32_t mode, uint32_t *const *d, const uint32_t *c
       U32 l = ((raw & mask) ^ sign_a) - sign_a, h = (((raw >> Bits) & mask) ^ sign_a) - sign_a;
       U32 v = (l & 0xffffu) | (h << 16);
       std::memcpy(left[pair] + row, &v, sizeof(v));
-      U32 nibbles = (load(index[0] + field.lane + row) >> (key + 2 * slot)) & 15u;
+      U32 nibbles = (load(index + field.lane + row) >> (key + 2 * slot)) & 15u;
       U32 offsets = nibbles * Parts;
       std::memcpy(select[pair] + row, &offsets, sizeof(offsets));
     }

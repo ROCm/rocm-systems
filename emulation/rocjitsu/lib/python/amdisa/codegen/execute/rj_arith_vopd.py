@@ -102,17 +102,17 @@ def gen_vopd_execution(
             lines += [
                 f'  amdgpu::arith::VectorInput{64 if wide else 32} c(registers, wf, *slot.src2, wf.exec());'
             ]
-        destination = 'd' if wide else '&result'
-        source_a = 'a.data.data()' if wide else '&a.data'
+        destination = 'd' if wide else 'result'
+        source_a = 'a.data.data()' if wide else 'a.data'
         args = f'flags, exec_mask, {modifiers}, {destination}, {source_a}'
         if not mov:
             if name == 'v_dual_fmamk_f32':
                 args += ', slot.src2_imm'
-            args += ', b.data.data()' if wide else ', &b.data'
+            args += ', b.data.data()' if wide else ', b.data'
         if name == 'v_dual_fmaak_f32':
             args += ', slot.src2_imm'
         if ternary:
-            args += ', c.data.data()' if wide else ', &c.data'
+            args += ', c.data.data()' if wide else ', c.data'
         if cnd:
             lines += [
                 '  const uint32_t condition = slot.uses_vcc ? wf.vcc_mask() :',

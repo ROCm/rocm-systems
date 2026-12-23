@@ -92,11 +92,11 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
         registers.v[6][lane] = registers.v[1][lane];
       }
       uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
-      ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_CVT_BYTE_2, registers.v + 6,
-                     registers.v, registers.v + 2, registers.v + 4),
+      ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_CVT_BYTE_2, registers.v[6],
+                     registers.v, registers.v[2], registers.v[4]),
                 RJ_INTERNAL_ARITH_SUCCESS);
-      ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_CVT_BYTE_2, registers.v + 1,
-                     registers.v, registers.v + 2, registers.v + 4),
+      ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_CVT_BYTE_2, registers.v[1],
+                     registers.v, registers.v[2], registers.v[4]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(registers.v[1][lane], registers.v[6][lane]);
@@ -196,7 +196,7 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
         uint32_t *dp = d;
         const uint32_t *ap = a, *bp = b, *sp = s;
         const int err = rj_internal_arith_v_cvt_scalef32_pk_fp4_f32_w64_gfx950(cpu | sem, 1ULL, 0,
-                                                                               &dp, &ap, &bp, &sp);
+                                                                               dp, ap, bp, sp);
         if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           ASSERT_EQ(err, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           EXPECT_EQ(d[0], row.d_init);
@@ -221,14 +221,14 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
       s[0] = src_a == 0xb6c98049U ? 0x00000000U : 0x3f800000U;
       d[0] = 0xa5a5a500U;
       ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_fp4_bf16_w64_gfx950(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, &dp,
-                    &ap, &sp),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp,
+                    ap, sp),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0], src_a == 0xb6c98049U ? 0xa5a5a5faU : 0xa5a5a570U);
       d[0] = 0xdeadbeefU;
       EXPECT_EQ(rj_internal_arith_v_cvt_scalef32_sr_pk_fp4_bf16_w64_gfx950(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, &dp,
-                    &ap, &seedp, &sp),
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp,
+                    ap, seedp, sp),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       EXPECT_EQ(d[0], 0xdeadbeefU);
     }

@@ -51,10 +51,13 @@ void check(Dual dual, Ordinary ordinary,
           uint32_t actual_status = 0x80000000U, expected_status = actual_status;
           const uint64_t flags = cpu | semantics;
           const uint32_t exec_mask = 0x55555555U;
-          const int wanted = ordinary(flags, exec_mask, modifiers, expected.v + aliasing_offset,
-                                      expected.v, expected.v + 2, expected.v + 4, &expected_status);
-          EXPECT_EQ(dual(flags, exec_mask, modifiers, actual.v + aliasing_offset, actual.v,
-                         actual.v + 2, actual.v + 4, &actual_status),
+          const int wanted =
+              ordinary(flags, exec_mask, modifiers, RegisterOperand{expected.v + aliasing_offset},
+                       RegisterOperand{expected.v}, RegisterOperand{expected.v + 2},
+                       RegisterOperand{expected.v + 4}, &expected_status);
+          EXPECT_EQ(dual(flags, exec_mask, modifiers, RegisterOperand{actual.v + aliasing_offset},
+                         RegisterOperand{actual.v + 0}, RegisterOperand{actual.v + 2},
+                         RegisterOperand{actual.v + 4}, &actual_status),
                     wanted);
           EXPECT_EQ(actual_status, expected_status);
           for (int reg = 0; reg < 8; ++reg) {
@@ -189,16 +192,20 @@ TEST(DualGfx1250, MaxNumF32) {
 // gfx1250 selection keeps the numeric-only CDNA5 policy: a signaling NaN beside 1.0
 // selects 1.0 without raising INVALID, and explicit status reporting is refused.
 TEST(DualGfx1250, NumericSelectionDoesNotReport) {
-  using Function = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                           const uint32_t *const *, uint32_t *);
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall32 =
+      int (*)(uint64_t, uint32_t, uint64_t, RegisterOperand<uint32_t>,
+              RegisterOperand<const uint32_t>, RegisterOperand<const uint32_t>, uint32_t *);
+  using Function = CaseCall32;
   const struct {
     Function function;
     bool wide;
   } cases[] = {
-      {rj_internal_arith_v_dual_min_num_f32_w32_gfx1250, false},
-      {rj_internal_arith_v_dual_max_num_f32_w32_gfx1250, false},
-      {rj_internal_arith_v_dual_min_num_f64_w32_gfx1250, true},
-      {rj_internal_arith_v_dual_max_num_f64_w32_gfx1250, true},
+      {register_case<CaseCall32, rj_internal_arith_v_dual_min_num_f32_w32_gfx1250>, false},
+      {register_case<CaseCall32, rj_internal_arith_v_dual_max_num_f32_w32_gfx1250>, false},
+      {register_case<CaseCall32, rj_internal_arith_v_dual_min_num_f64_w32_gfx1250>, true},
+      {register_case<CaseCall32, rj_internal_arith_v_dual_max_num_f64_w32_gfx1250>, true},
   };
   for (const auto &test : cases) {
     for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
@@ -293,7 +300,7 @@ TEST(DualGfx1250, Bitop2) {
         [](auto f, auto e, auto m, auto d, auto a, auto b, auto, auto) {
           const uint32_t zero[32] = {};
           const uint32_t *c = zero;
-          return rj_internal_arith_v_bitop3_b32_w32(f, e, m, d, a, b, &c);
+          return rj_internal_arith_v_bitop3_b32_w32(f, e, m, d, a, b, c);
         },
         0x96);
 }
@@ -332,25 +339,25 @@ TEST(DualGfx1250, FmaStatusPolicyAndNumericModes) {
   };
   check(
       [&](auto f, auto s) {
-        return rj_internal_arith_v_fma_f32_w32_gfx1250(f, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, s);
+        return rj_internal_arith_v_fma_f32_w32_gfx1250(f, 1, 0, r.v[3], r.v[0], r.v[1], r.v[2], s);
       },
       false);
   check(
       [&](auto f, auto s) {
-        return rj_internal_arith_v_dual_fma_f32_w32_gfx1250(f, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2,
+        return rj_internal_arith_v_dual_fma_f32_w32_gfx1250(f, 1, 0, r.v[3], r.v[0], r.v[1], r.v[2],
                                                             s);
       },
       true);
   for (bool dual : {false, true}) {
     auto fmac = dual ? rj_internal_arith_v_dual_fmac_f32_w32_gfx1250
                      : rj_internal_arith_v_fmac_f32_w32_gfx1250;
-    check([&](auto f, auto s) { return fmac(f, 1, 0, r.v + 3, r.v, r.v + 1, s); }, dual);
+    check([&](auto f, auto s) { return fmac(f, 1, 0, r.v[3], r.v[0], r.v[1], s); }, dual);
     auto fmaak = dual ? rj_internal_arith_v_dual_fmaak_f32_w32_gfx1250
                       : rj_internal_arith_v_fmaak_f32_w32_gfx1250;
-    check([&](auto f, auto s) { return fmaak(f, 1, 0, r.v + 3, r.v, r.v + 1, 0, s); }, dual);
+    check([&](auto f, auto s) { return fmaak(f, 1, 0, r.v[3], r.v[0], r.v[1], 0, s); }, dual);
     auto fmamk = dual ? rj_internal_arith_v_dual_fmamk_f32_w32_gfx1250
                       : rj_internal_arith_v_fmamk_f32_w32_gfx1250;
-    check([&](auto f, auto s) { return fmamk(f, 1, 0, r.v + 3, r.v, 0x7f800000u, r.v + 2, s); },
+    check([&](auto f, auto s) { return fmamk(f, 1, 0, r.v[3], r.v[0], 0x7f800000u, r.v[2], s); },
           dual);
   }
 }
@@ -362,8 +369,8 @@ TEST(DualGfx1250, OrdinaryFmaRejectsStrictModes) {
   r.v[0][0] = 0x40004000u;
   r.v[1][0] = 0x42004200u;
   r.v[2][0] = 0x3c003c00u;
-  const uint32_t *const *a = r.v, *const *b = r.v + 1, *const *c = r.v + 2;
-  uint32_t *const *d = r.v + 3;
+  const uint32_t *a = r.v[0], *b = r.v[1], *c = r.v[2];
+  uint32_t *d = r.v[3];
   const std::pair<const char *, std::function<int(uint64_t, uint32_t *)>> calls[] = {
       {"fma_f16_w32",
        [&](uint64_t f, uint32_t *s) {

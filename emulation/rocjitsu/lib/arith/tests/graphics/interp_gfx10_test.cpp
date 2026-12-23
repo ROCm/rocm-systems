@@ -22,9 +22,8 @@ namespace {
 using namespace rocjitsu::arith;
 
 template <auto Fn, typename Mask>
-int gfx1030_with_status(uint64_t flags, Mask mask, uint64_t mode, uint32_t *const *d,
-                        const uint32_t *const *a, const uint32_t *const *b,
-                        const uint32_t *const *c) {
+int gfx1030_with_status(uint64_t flags, Mask mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                        const uint32_t *b, const uint32_t *c) {
   uint32_t status = 0;
   return Fn(flags, mask, mode, d, a, b, c, &status);
 }
@@ -44,15 +43,15 @@ TEST(Gfx10Interpolation, Gfx1030FusedUnderflowStatus) {
     uint32_t status = RJ_INTERNAL_ARITH_EXCEPTION_INT_DIV0;
     const uint64_t flags =
         cpu | policy | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
-    ASSERT_EQ(rj_internal_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, &d, &a, &b, &c,
-                                                            &status),
-              RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(
+        rj_internal_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, d, a, b, c, &status),
+        RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(slope[63], 0x00400000u);
     EXPECT_EQ(slope[0], 0x7f80002au);
     EXPECT_EQ(status, 0x70u);
     slope[63] = 0x00800001;
-    const int rc = rj_internal_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, &d, &a, &b,
-                                                                 &c, nullptr);
+    const int rc =
+        rj_internal_arith_v_interp_p2_f32_w64_gfx1030(flags, 1ULL << 63, 0, d, a, b, c, nullptr);
     EXPECT_EQ(rc, RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(slope[63], 0x00800001u);
   }
@@ -80,7 +79,7 @@ TEST(Gfx10Interpolation, DenseFusedStatusIncludesExceptionalTail) {
       ASSERT_EQ(rj_internal_arith_v_interp_p2_f32_w64_gfx1030(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-                    UINT64_MAX, 0, &d, &a, &b, &c, &status),
+                    UINT64_MAX, 0, d, a, b, c, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80u | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT | cause);
       EXPECT_EQ(slope[0], 0x40000001u);
@@ -90,8 +89,8 @@ TEST(Gfx10Interpolation, DenseFusedStatusIncludesExceptionalTail) {
 
 // Wave64 uses both halves of EXEC and retains the shared half-source selector.
 TEST(Gfx10Interpolation, Wave64) {
-  using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, const uint32_t *const *);
+  using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                       const uint32_t *);
   const Call calls[] = {
       rj_internal_arith_v_interp_mov_f32_w64_gfx10,
       rj_internal_arith_v_interp_p1_f32_w64_gfx10,
@@ -121,7 +120,7 @@ TEST(Gfx10Interpolation, Wave64) {
                               (is_p2_half ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0) |
                               (negative ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0);
         ASSERT_EQ(calls[op](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, exec_mask,
-                            mode, &d, &ap, &bp, &cp),
+                            mode, d, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t expected = op == 0      ? 0x3f800000
                             : is_p1_half ? (negative ? 0xbf800000 : 0x40400000)
@@ -133,6 +132,45 @@ TEST(Gfx10Interpolation, Wave64) {
           EXPECT_EQ(a[lane], ((exec_mask >> lane) & 1) ? expected : original);
         }
       }
+    }
+  }
+}
+
+// VOP3 modifies LDS coefficients and implicit addends on both gfx1010 and gfx1030.
+TEST(Gfx10Interpolation, CoefficientAndImplicitAddendModifiers) {
+  constexpr uint32_t mask = 0x80000001;
+  constexpr uint64_t signs = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_C;
+  for (uint64_t cpu : test::supported_cpu_levels()) {
+    for (uint64_t semantics : test::hardware_semantics()) {
+      const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+      uint32_t a[32], b[32], c[32];
+      std::fill_n(a, 32, 0xff800123u);
+      std::fill_n(b, 32, 0x3f800000u);
+      std::fill_n(c, 32, 0x3f000000u);
+      ASSERT_EQ(rj_internal_arith_v_interp_mov_f32_w32_gfx10(
+                    flags, mask, signs | RJ_INTERNAL_ARITH_ALU_CLAMP, a, a, b, c),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(a[31], 0x7f800123u);
+      EXPECT_EQ(a[1], 0xff800123u);
+      for (auto call :
+           {rj_internal_arith_v_interp_p2_f32_w32_gfx1010,
+            gfx1030_with_status<rj_internal_arith_v_interp_p2_f32_w32_gfx1030, uint32_t>}) {
+        std::fill_n(a, 32, 0xbf400000u);
+        std::fill_n(c, 32, 0x3f000000u);
+        ASSERT_EQ(call(flags, mask, signs, c, a, b, c), RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(c[31], 0x3e800000u);
+        EXPECT_EQ(c[1], 0x3f000000u);
+      }
+      // The scaled half goes to the selected half of the aliased destination.
+      std::fill_n(a, 32, 0xba001234u);
+      std::fill_n(c, 32, 0x3f000000u);
+      constexpr uint64_t mode = signs | RJ_INTERNAL_ARITH_ALU_HIGH_A |
+                                RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+                                RJ_INTERNAL_ARITH_ALU_CLAMP;
+      ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w32_gfx10(flags, mask, mode, a, a, b, c),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(a[31], 0x38001234u);
+      EXPECT_EQ(a[1], 0xba001234u);
     }
   }
 }
@@ -152,9 +190,8 @@ TEST(Gfx10Interpolation, HalfNonfinitePolicy) {
     const uint64_t flags = semantics | RJ_INTERNAL_ARITH_FP_ROUND_DOWN;
     for (uint64_t cpu : test::supported_cpu_levels()) {
       std::fill_n(actual, 32, 0xa5a50000u);
-      ASSERT_EQ(
-          rj_internal_arith_v_interp_p2_f16_w32_gfx10(flags | cpu, ~0U, mode, &dp, &ap, &bp, &cp),
-          RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w32_gfx10(flags | cpu, ~0U, mode, dp, ap, bp, cp),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(actual[lane], 0xa5a57fc2u);
       }
@@ -194,8 +231,8 @@ void check_p2(auto call, std::span<const P2Case> cases, uint64_t flags, uint64_t
         SCOPED_TRACE(testing::Message()
                      << "cpu=" << cpu << " semantics=" << semantics << " rounding=" << rounding);
         std::fill_n(d, 32, 0xdeadU); // A zero result must overwrite the low half.
-        ASSERT_EQ(call(cpu | semantics | flags | (uint64_t(rounding) << 24), ~0u, modifiers, &dp,
-                       &ap, &bp, &cp),
+        ASSERT_EQ(call(cpu | semantics | flags | (uint64_t(rounding) << 24), ~0u, modifiers, dp, ap,
+                       bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(std::fegetround(), FE_TONEAREST);
 #if defined(__x86_64__)
@@ -263,8 +300,8 @@ TEST(Gfx10Interpolation, MixedF16CancellationAndUnderflow) {
 }
 
 TEST(Gfx10Interpolation, Arithmetic) {
-  using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, const uint32_t *const *);
+  using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                       const uint32_t *);
   const Call calls[] = {
       rj_internal_arith_v_interp_mov_f32_w32_gfx10,
       rj_internal_arith_v_interp_p1_f32_w32_gfx10,
@@ -304,8 +341,8 @@ TEST(Gfx10Interpolation, Arithmetic) {
                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT)) {
             expected = RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
-          ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, &ref, &ap, &bp, &cp), expected);
-          ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, &out, &ap, &bp, &cp), expected);
+          ASSERT_EQ(calls[op](flags, 0xaaaaaaaa, 0, ref, ap, bp, cp), expected);
+          ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, out, ap, bp, cp), expected);
           // Loose may differ in intermediate rounding and NaN payloads across CPU paths.
           const bool exact_path =
               qualified[op] ? semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE : false;
@@ -332,7 +369,7 @@ TEST(Gfx10Interpolation, Arithmetic) {
           }
           std::copy_n(a, 32, output);
           const uint32_t *alias = output;
-          ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, &out, &alias, &bp, &cp), expected);
+          ASSERT_EQ(calls[op](flags | cpu, 0xaaaaaaaa, 0, out, alias, bp, cp), expected);
           for (int lane = 0; lane < 32; ++lane) {
             const bool written =
                 expected == RJ_INTERNAL_ARITH_SUCCESS && ((0xaaaaaaaaU >> lane) & 1);
@@ -356,8 +393,8 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
   std::fill_n(b, 64, 0x3f800000u);
   const uint32_t *ap = a, *bp = b, *cp = c;
   uint32_t *dp = d;
-  using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, const uint32_t *const *);
+  using Call = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                       const uint32_t *);
   const Call calls[] = {rj_internal_arith_v_interp_p1_f32_w64_gfx1010,
                         rj_internal_arith_v_interp_p2_f32_w64_gfx1010};
   const uint32_t expected[] = {0x40800000u, 0x41000000u, 0x3f800000u};
@@ -373,7 +410,7 @@ TEST(Gfx10Interpolation, Rdna1OutputModifiersHardwareCaptures) {
                   cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                   (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
                   (flush_output ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
-              ASSERT_EQ(call(flags, 0x8000000180000001ull, uint64_t(omod) << 6, &dp, &ap, &bp, &cp),
+              ASSERT_EQ(call(flags, 0x8000000180000001ull, uint64_t(omod) << 6, dp, ap, bp, cp),
                         RJ_INTERNAL_ARITH_SUCCESS);
               // IEEE alone gates gfx1010 OMOD, including in Loose.
               const bool enabled = !ieee;
@@ -412,10 +449,10 @@ TEST(Gfx10InterpolationModel, Rdna1CoordinateAbsBeforeNeg) {
                   RJ_INTERNAL_ARITH_ALU_ABS_B | (negate ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0);
               const int status = wave == 32 ? (p2 ? rj_internal_arith_v_interp_p2_f32_w32_gfx1010
                                                   : rj_internal_arith_v_interp_p1_f32_w32_gfx1010)(
-                                                  flags, ~0u, modifiers, &dp, &ap, &bp, &cp)
+                                                  flags, ~0u, modifiers, dp, ap, bp, cp)
                                             : (p2 ? rj_internal_arith_v_interp_p2_f32_w64_gfx1010
                                                   : rj_internal_arith_v_interp_p1_f32_w64_gfx1010)(
-                                                  flags, ~0ull, modifiers, &dp, &ap, &bp, &cp);
+                                                  flags, ~0ull, modifiers, dp, ap, bp, cp);
               ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
               for (int lane = 0; lane < 64; ++lane) {
                 EXPECT_EQ(d[lane], lane < wave ? (negate ? 0xc0a00000u : 0x40e00000u) : 0xdeadbeefu)
@@ -459,10 +496,10 @@ TEST(Gfx10InterpolationModel, Rdna1CoordinateAndAddendInputFlush) {
           const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
           const int status = wave == 32 ? (p2 ? rj_internal_arith_v_interp_p2_f32_w32_gfx1010
                                               : rj_internal_arith_v_interp_p1_f32_w32_gfx1010)(
-                                              flags, ~0u, 0, &dp, &ap, &bp, &cp)
+                                              flags, ~0u, 0, dp, ap, bp, cp)
                                         : (p2 ? rj_internal_arith_v_interp_p2_f32_w64_gfx1010
                                               : rj_internal_arith_v_interp_p1_f32_w64_gfx1010)(
-                                              flags, ~0ull, 0, &dp, &ap, &bp, &cp);
+                                              flags, ~0ull, 0, dp, ap, bp, cp);
           ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < 64; ++lane) {
             EXPECT_EQ(d[lane], lane < wave ? cases[lane % cases.size()].expected : 0xdeadbeefu)
@@ -487,8 +524,8 @@ TEST(Gfx10InterpolationModel, Rdna1LooseFusedArithmeticWithOutputModifier) {
       uint32_t *dp = d;
       const auto call = p2 ? rj_internal_arith_v_interp_p2_f32_w32_gfx1010
                            : rj_internal_arith_v_interp_p1_f32_w32_gfx1010;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~0u, RJ_INTERNAL_ARITH_ALU_OMOD_2,
-                     &dp, &ap, &bp, &cp),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~0u, RJ_INTERNAL_ARITH_ALU_OMOD_2, dp,
+                     ap, bp, cp),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (uint32_t value : d) {
         EXPECT_EQ(value, 0xa9000000u); // -2^-45 after mul:2.
@@ -548,10 +585,10 @@ TEST(Gfx10Interpolation, Rdna1IsolatedProductAndSumHardwareCaptures) {
                     const int status = wave == 32
                                            ? (p2 ? rj_internal_arith_v_interp_p2_f32_w32_gfx1010
                                                  : rj_internal_arith_v_interp_p1_f32_w32_gfx1010)(
-                                                 flags, uint32_t(mask), 0, &dp, &ap, &bp, &cp)
+                                                 flags, uint32_t(mask), 0, dp, ap, bp, cp)
                                            : (p2 ? rj_internal_arith_v_interp_p2_f32_w64_gfx1010
                                                  : rj_internal_arith_v_interp_p1_f32_w64_gfx1010)(
-                                                 flags, mask, 0, &dp, &ap, &bp, &cp);
+                                                 flags, mask, 0, dp, ap, bp, cp);
                     ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
                     for (int lane = 0; lane < 64; ++lane) {
                       const uint32_t expected =
@@ -581,7 +618,7 @@ TEST(Gfx10Interpolation, LooseDirectedHalfOverflow) {
     d[0] = 0xdeadbeefU;
     ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w32_gfx10(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
                                                               RJ_INTERNAL_ARITH_FP_ROUND_ZERO,
-                                                          1, 0, &dp, &ap, &bp, &cp),
+                                                          1, 0, dp, ap, bp, cp),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0xdead7bffU);
     EXPECT_EQ(d[1], 0U);
@@ -656,7 +693,7 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
                                   : rj_internal_arith_v_interp_p1_f32_w32_gfx1030;
         const auto call64 = tc.p2 ? rj_internal_arith_v_interp_p2_f32_w64_gfx1030
                                   : rj_internal_arith_v_interp_p1_f32_w64_gfx1030;
-        ASSERT_EQ(call64(flags, mask64, tc.mode, &dp, &ap, &bp, &cp, nullptr),
+        ASSERT_EQ(call64(flags, mask64, tc.mode, dp, ap, bp, cp, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {
@@ -670,7 +707,7 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
           }
         }
         std::fill_n(d, 32, 0xdeadbeefu);
-        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, &dp, &ap, &bp, &cp, nullptr),
+        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, dp, ap, bp, cp, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {
@@ -683,7 +720,7 @@ TEST(Gfx10Interpolation, Rdna2FusedF32HardwareCaptures) {
         std::fill_n(d, 64, 0x13579bdfu);
         EXPECT_EQ(
             call64(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
-                   mask64, tc.mode, &dp, &ap, &bp, &cp, nullptr),
+                   mask64, tc.mode, dp, ap, bp, cp, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(d[0], 0x13579bdfu);
       }
@@ -707,7 +744,7 @@ TEST(Gfx10Interpolation, MovIgnoresOutputModifiersIncludingLoose) {
         std::fill_n(d, 32, 0xdeadbeefu);
         ASSERT_EQ(rj_internal_arith_v_interp_mov_f32_w32_gfx10(
                       cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0x80000001u,
-                      modifiers, &dp, &ap, &bp, &cp),
+                      modifiers, dp, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(d[lane], lane == 0 || lane == 31 ? 0x40000000u : 0xdeadbeefu);
@@ -737,15 +774,14 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
                                RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
         const uint64_t mode = RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_CLAMP;
-        ASSERT_EQ(
-            rj_internal_arith_v_interp_mov_f32_w64_gfx10(flags, ~0ULL, mode, &dp, &ap, &bp, &cp),
-            RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_interp_mov_f32_w64_gfx10(flags, ~0ULL, mode, dp, ap, bp, cp),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           EXPECT_EQ(d[lane], mov_words[lane & 3]);
         }
         EXPECT_EQ(rj_internal_arith_v_interp_mov_f32_w32_gfx10(
                       cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, ~0U, mode,
-                      &dp, &ap, &bp, &cp),
+                      dp, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(d[lane], mov_words[lane & 3]);
@@ -772,14 +808,13 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         uint32_t *dp = d;
         const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16;
-        ASSERT_EQ(
-            rj_internal_arith_v_interp_p1ll_f16_w64_gfx10(flags, ~0ULL, 0, &dp, &ap, &bp, &cp),
-            RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_interp_p1ll_f16_w64_gfx10(flags, ~0ULL, 0, dp, ap, bp, cp),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           EXPECT_EQ(d[lane], (lane & 1) ? 0x4044cbb0u : 0x3f06f663u);
         }
         ASSERT_EQ(rj_internal_arith_v_interp_p1ll_f16_w64_gfx10(
-                      flags, ~0ULL, RJ_INTERNAL_ARITH_ALU_HIGH_A, &dp, &ap, &bp, &cp),
+                      flags, ~0ULL, RJ_INTERNAL_ARITH_ALU_HIGH_A, dp, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           EXPECT_EQ(d[lane], (lane & 1) ? 0x7fc00000u : 0xffc02000u);
@@ -793,7 +828,7 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
                                                                 RJ_INTERNAL_ARITH_ALU_HIGH_A |
                                                                     RJ_INTERNAL_ARITH_ALU_NEG_B |
                                                                     RJ_INTERNAL_ARITH_ALU_ABS_C,
-                                                                &dp, &ap, &bp, &cp),
+                                                                dp, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           EXPECT_EQ(d[lane], 0xc0a00000u);
@@ -816,7 +851,7 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         uint32_t *dp = d;
         const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16;
-        ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w64_gfx10(flags, ~0ULL, 0, &dp, &ap, &bp, &cp),
+        ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w64_gfx10(flags, ~0ULL, 0, dp, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           EXPECT_EQ(d[lane], (lane & 1) ? 0xa5a57e01u : 0xa5a57f46u);
@@ -831,10 +866,9 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
           b[lane] = (lane & 1) ? 0x387ff000u : 0x387fe000u;
           d[lane] = 0x12340000u;
         }
-        ASSERT_EQ(
-            rj_internal_arith_v_interp_p2_f16_w32_gfx10(
-                flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0U, 0, &dp, &ap, &bp, &cp),
-            RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w32_gfx10(
+                      flags | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0U, 0, dp, ap, bp, cp),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(d[lane], (lane & 1) ? 0x12340400u : 0x12340000u);
         }
@@ -845,7 +879,7 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         ASSERT_EQ(
             rj_internal_arith_v_interp_p2_f16_w32_gfx10(
                 flags | RJ_INTERNAL_ARITH_FP_ROUND_UP | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                ~0U, 0, &dp, &ap, &bp, &cp),
+                ~0U, 0, dp, ap, bp, cp),
             RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(d[lane], (lane & 1) ? 0x12340400u : 0x12340000u);
@@ -855,8 +889,8 @@ TEST(Gfx10Interpolation, SharedF16AndMovHardwareCaptures) {
         std::fill_n(b, 32, 0x47800000u);
         std::fill_n(d, 32, 0x00005678u);
         ASSERT_EQ(rj_internal_arith_v_interp_p2_f16_w32_gfx10(flags | RJ_INTERNAL_ARITH_FP16_OVFL,
-                                                              ~0U, RJ_INTERNAL_ARITH_ALU_HIGH_D,
-                                                              &dp, &ap, &bp, &cp),
+                                                              ~0U, RJ_INTERNAL_ARITH_ALU_HIGH_D, dp,
+                                                              ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(d[lane], 0x7bff5678u);
@@ -940,7 +974,7 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
                                   : rj_internal_arith_v_interp_p1_f32_w32_gfx1010;
         const auto call64 = tc.p2 ? rj_internal_arith_v_interp_p2_f32_w64_gfx1010
                                   : rj_internal_arith_v_interp_p1_f32_w64_gfx1010;
-        ASSERT_EQ(call64(flags, mask64, tc.mode, &dp, &ap, &bp, &cp), RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call64(flags, mask64, tc.mode, dp, ap, bp, cp), RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 64; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {
             EXPECT_EQ(d[lane], 0xcafebabeu);
@@ -949,7 +983,7 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
           }
         }
         std::fill_n(d, 32, 0xdeadbeefu);
-        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, &dp, &ap, &bp, &cp),
+        ASSERT_EQ(call32(flags, uint32_t(mask64), tc.mode, dp, ap, bp, cp),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (!((mask64 >> lane) & 1ULL)) {

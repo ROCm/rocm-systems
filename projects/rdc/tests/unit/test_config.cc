@@ -92,6 +92,13 @@ struct Gpu {
   uint64_t gfx_max_mhz = kTopGfxMhz;
   uint64_t mem_max_mhz = kTopMemMhz;
   bool manual = false;
+  // The lowest upper limit the driver takes for each clock. It keeps a lower one staged, which
+  // fails the later limits of the other clock until a limit of that clock or the automatic level
+  // replaces it.
+  uint64_t gfx_lowest_mhz = 100;
+  uint64_t mem_lowest_mhz = 100;
+  uint64_t gfx_staged_mhz = 0;  // 0: none staged
+  uint64_t mem_staged_mhz = 0;
 };
 
 // The fakes' state, which the monitoring thread uses too.
@@ -483,6 +490,15 @@ amdsmi_status_t amdsmi_set_gpu_clk_limit(amdsmi_processor_handle processor_handl
   if (max == nullptr || limit_type != CLK_LIMIT_MAX) {
     return AMDSMI_STATUS_INVAL;
   }
+  // The driver stages the limit, then commits the limits of both clocks.
+  Gpu& g = g_gpus[gpu];
+  (clk_type == AMDSMI_CLK_TYPE_MEM ? g.mem_staged_mhz : g.gfx_staged_mhz) = clk_value;
+  if ((g.gfx_staged_mhz != 0 && g.gfx_staged_mhz < g.gfx_lowest_mhz) ||
+      (g.mem_staged_mhz != 0 && g.mem_staged_mhz < g.mem_lowest_mhz)) {
+    return AMDSMI_STATUS_INVAL;
+  }
+  g.gfx_staged_mhz = 0;
+  g.mem_staged_mhz = 0;
   *max = clk_value;
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -523,6 +539,8 @@ amdsmi_status_t amdsmi_set_gpu_perf_level(amdsmi_processor_handle processor_hand
     g_gpus[gpu].gfx_max_mhz = kTopGfxMhz;
     g_gpus[gpu].mem_max_mhz = kTopMemMhz;
     g_gpus[gpu].manual = false;
+    g_gpus[gpu].gfx_staged_mhz = 0;
+    g_gpus[gpu].mem_staged_mhz = 0;
   }
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -729,6 +747,9 @@ TEST_F(Config, ARejectedSetPutsTheChangedGpusBackToTheGroupsSetting) {
   for (uint32_t i = 0; i < kGpus; ++i) {
     EXPECT_EQ(gpu(i).cap_uw, 400 * kMicro) << "GPU " << i;
   }
+  // The GPU that rejected the power cap is left alone: its cap did not change.
+  const auto gpus = gpus_of(calls("amdsmi_set_power_cap"));
+  EXPECT_EQ(std::count(gpus.begin(), gpus.end(), 2u), 2) << "the 400 W cap and the rejected one";
   const auto got = get(kAll);
   EXPECT_EQ(got.first, RDC_ST_OK);
   EXPECT_EQ(got.second, (std::map<uint32_t, uint64_t>{{kPower, 400}}));
@@ -770,20 +791,59 @@ TEST_F(Config, ARejectedClockLimitPutsTheChangedGpusBackToTheGroupsLimit) {
 }
 
 // When the group limits the other clock, a rejected limit keeps that limit on
-// every GPU: the GPUs that took the new limit get it again after the automatic
-// level, and the GPU that rejected it stays as it was. The automatic level used
-// to take it away until the next check.
+// every GPU: the GPUs that took the new limit, and the GPU that rejected it, get
+// it again after the automatic level, and nothing stays staged on the GPU that
+// rejected it. Without the fix, the staged check on GPU 2 fails.
 TEST_F(Config, ARejectedClockLimitKeepsTheGroupsLimitOfTheOtherClock) {
   ASSERT_EQ(set(kAll, kMem, 1000), RDC_ST_OK);
-  fail("amdsmi_set_gpu_clk_limit", 2);
+  Gpu picky = gpu(2);
+  picky.gfx_lowest_mhz = 1600;  // GPU 2 rejects the limit below
+  set_gpu(2, picky);
   EXPECT_EQ(set(kAll, kGfx, 1500), RDC_ST_UNKNOWN_ERROR);
   for (uint32_t i = 0; i < kGpus; ++i) {
     EXPECT_EQ(gpu(i).gfx_max_mhz, kTopGfxMhz) << "GPU " << i;
     EXPECT_EQ(gpu(i).mem_max_mhz, 1000u) << "GPU " << i;
+    EXPECT_EQ(gpu(i).gfx_staged_mhz, 0u) << "GPU " << i;
   }
   const auto got = get(kAll);
   EXPECT_EQ(got.first, RDC_ST_OK);
   EXPECT_EQ(got.second, (std::map<uint32_t, uint64_t>{{kMem, 1000}}));
+}
+
+// The driver keeps a clock limit that it rejects staged, and the later limits of
+// the other clock on that GPU failed with it until a limit of that clock, the
+// automatic level or rdc_config_clear() replaced it.
+// The GPU that rejected the limit is put back as the GPUs that took it are: to
+// the group's limit of that clock, or to the automatic level and the group's
+// limit of the other clock. Either replaces the staged limit.
+TEST_F(Config, ARejectedClockLimitLeavesNothingStaged) {
+  ASSERT_EQ(set(kFirst, kGfx, 800), RDC_ST_OK);
+  EXPECT_EQ(set(kFirst, kGfx, 1), RDC_ST_UNKNOWN_ERROR);
+  EXPECT_EQ(gpu(0).gfx_staged_mhz, 0u);
+  EXPECT_EQ(set(kFirst, kMem, 1200), RDC_ST_OK);
+  EXPECT_EQ(gpu(0).gfx_max_mhz, 800u);
+  EXPECT_EQ(gpu(0).mem_max_mhz, 1200u);
+
+  ASSERT_EQ(clear(kFirst), RDC_ST_OK);
+  ASSERT_EQ(set(kFirst, kMem, 1200), RDC_ST_OK);
+  EXPECT_EQ(set(kFirst, kGfx, 1), RDC_ST_UNKNOWN_ERROR);
+  EXPECT_EQ(gpu(0).gfx_staged_mhz, 0u);
+  EXPECT_EQ(gpu(0).mem_max_mhz, 1200u);
+  EXPECT_EQ(set(kFirst, kMem, 1100), RDC_ST_OK);
+  EXPECT_EQ(gpu(0).mem_max_mhz, 1100u);
+  EXPECT_EQ(gpu(0).gfx_max_mhz, kTopGfxMhz);
+  const auto got = get(kFirst);
+  EXPECT_EQ(got.first, RDC_ST_OK);
+  EXPECT_EQ(got.second, (std::map<uint32_t, uint64_t>{{kMem, 1100}}));
+
+  // A rejected memory clock limit, with the group's gfx limit.
+  ASSERT_EQ(clear(kFirst), RDC_ST_OK);
+  ASSERT_EQ(set(kFirst, kGfx, 800), RDC_ST_OK);
+  EXPECT_EQ(set(kFirst, kMem, 1), RDC_ST_UNKNOWN_ERROR);
+  EXPECT_EQ(gpu(0).mem_staged_mhz, 0u);
+  EXPECT_EQ(gpu(0).gfx_max_mhz, 800u);
+  EXPECT_EQ(set(kFirst, kGfx, 900), RDC_ST_OK);
+  EXPECT_EQ(gpu(0).gfx_max_mhz, 900u);
 }
 
 // A GPU that cannot be reset does not stop the others, or its own other

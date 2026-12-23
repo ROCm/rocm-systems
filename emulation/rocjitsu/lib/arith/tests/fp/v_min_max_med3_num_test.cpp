@@ -121,7 +121,7 @@ TEST(FpMed3NumF32, SignedZero) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     {
       ASSERT_EQ(rj_internal_arith_v_med3_num_f32_w32(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~0U,
-                                                     0, &d, &a, &b, &c, nullptr),
+                                                     0, d, a, b, c, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(d[lane], 0x80000000U);

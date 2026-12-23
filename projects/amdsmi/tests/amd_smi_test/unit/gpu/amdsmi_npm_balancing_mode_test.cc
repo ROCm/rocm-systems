@@ -75,6 +75,7 @@ class NpmDiscoveredGpuEnv {
 // ---------------------------------------------------------------------
 
 TEST(GpuUnit, GetNpmBalancingModeNullHandleIsInval) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   amdsmi_npm_balancing_mode_t mode;
@@ -82,6 +83,7 @@ TEST(GpuUnit, GetNpmBalancingModeNullHandleIsInval) {
 }
 
 TEST(GpuUnit, GetNpmBalancingModeNullModeIsInval) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;  // the board directory below is never created
@@ -93,6 +95,7 @@ TEST(GpuUnit, GetNpmBalancingModeNullModeIsInval) {
 }
 
 TEST(GpuUnit, GetNpmBalancingModeDisabledStillReportsLastSelectedMode) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -110,6 +113,7 @@ TEST(GpuUnit, GetNpmBalancingModeDisabledStillReportsLastSelectedMode) {
 }
 
 TEST(GpuUnit, GetNpmBalancingModeEnabledDefaultsToPowerBalancing) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -129,6 +133,7 @@ TEST(GpuUnit, GetNpmBalancingModeEnabledDefaultsToPowerBalancing) {
 }
 
 TEST(GpuUnit, GetNpmBalancingModeEnabledMissingModeFileIsNotSupported) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -145,6 +150,7 @@ TEST(GpuUnit, GetNpmBalancingModeEnabledMissingModeFileIsNotSupported) {
 }
 
 TEST(GpuUnit, GetNpmBalancingModeGarbageValueIsUnexpectedData) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -161,6 +167,7 @@ TEST(GpuUnit, GetNpmBalancingModeGarbageValueIsUnexpectedData) {
 }
 
 TEST(GpuUnit, GetNpmBalancingModeEnabledReadsFrequencyBalancing) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -370,6 +377,7 @@ TEST(GpuUnit, SetNpmBalancingModeToleratesMissingSupportedModesFile) {
 // ---------------------------------------------------------------------
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesNullHandleIsInval) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   amdsmi_bit_field_t supported_modes;
@@ -378,6 +386,7 @@ TEST(GpuUnit, GetNpmSupportedBalancingModesNullHandleIsInval) {
 }
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesNullOutputIsInval) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;  // the board directory below is never created
@@ -389,6 +398,7 @@ TEST(GpuUnit, GetNpmSupportedBalancingModesNullOutputIsInval) {
 }
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesMissingFileIsNotSupported) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -404,6 +414,7 @@ TEST(GpuUnit, GetNpmSupportedBalancingModesMissingFileIsNotSupported) {
 }
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesNotGatedOnNpmEnablement) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -420,6 +431,7 @@ TEST(GpuUnit, GetNpmSupportedBalancingModesNotGatedOnNpmEnablement) {
 }
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesDecodesHexBitmask) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -435,6 +447,7 @@ TEST(GpuUnit, GetNpmSupportedBalancingModesDecodesHexBitmask) {
 }
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesGarbageValueIsUnexpectedData) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
@@ -460,6 +473,7 @@ TEST(GpuUnit, GetNpmSupportedBalancingModesGarbageValueIsUnexpectedData) {
 // ---------------------------------------------------------------------
 
 TEST(GpuUnit, GetNpmBalancingModeRejectsUnregisteredHandle) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   // Heap-allocated so this address cannot alias a stack slot some other test
@@ -487,6 +501,7 @@ TEST(GpuUnit, SetNpmBalancingModeRejectsUnregisteredHandle) {
 }
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesRejectsUnregisteredHandle) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;  // the board directory below is never created
@@ -499,6 +514,7 @@ TEST(GpuUnit, GetNpmSupportedBalancingModesRejectsUnregisteredHandle) {
 }
 
 TEST(GpuUnit, GetNpmSupportedBalancingModesNegativeValueIsUnexpectedData) {
+  SKIP_IF_FAKE_KFD_UNSUPPORTED();
   NpmDiscoveredGpuEnv env;
 
   FakeSysfsTree board;
