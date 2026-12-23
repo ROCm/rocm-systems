@@ -495,11 +495,13 @@ namespace hip {
     ///
     /// Returns the graph, which the caller then owns, when the origin ends a capture that is
     /// still valid. Returns null for a participant, whose departure leaves the capture running,
-    /// and for an invalidated capture, whose graph is destroyed here instead.
+    /// and for an invalidated capture, whose graph is destroyed here instead. An origin leaves
+    /// g_allCapturingStreams here, under the same lock as the decision about its graph.
     [[nodiscard]] hip::Graph* EndCapture(bool preserveInvalidated = false);
     /// Ends whatever capture this stream is in because the stream is going away: the capture
-    /// is invalidated, an origin is removed from the capture-tracking lists, and EndCapture
-    /// then disposes of the graph. A no-op for a stream that is not capturing.
+    /// is invalidated, an origin is removed from the per-mode capture lists, and EndCapture
+    /// then unregisters it and disposes of the graph. A no-op for a stream that is not
+    /// capturing.
     void AbandonCapture();
     /// Set capture status
     void SetCaptureStatus(hipStreamCaptureStatus captureStatus) {
