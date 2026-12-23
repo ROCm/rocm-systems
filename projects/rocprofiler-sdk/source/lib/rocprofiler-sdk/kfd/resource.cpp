@@ -222,16 +222,12 @@ load_acquire(const volatile uint64_t* ptr)
     return __atomic_load_n(ptr, __ATOMIC_ACQUIRE);
 }
 
-// KFD destroys a queue only after its read pointer catches the write pointer.
-// Give a copy that already retired its fence a moment to get there, and let the
-// caller skip DESTROY_QUEUE when the engine is still fetching.
+template <typename Predicate>
 bool
-read_pointer_caught_up(const volatile uint64_t*  rptr,
-                       uint64_t                  posted,
-                       std::chrono::milliseconds budget)
+wait_for_queue(Predicate done)
 {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
-    while(rptr != nullptr && load_acquire(rptr) < posted)
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{8};
+    while(!done())
     {
         if(std::chrono::steady_clock::now() >= deadline) return false;
         std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -537,7 +533,12 @@ kfd_memory_pool_t::allocate(size_t size, kfd_memory_kind_t kind, size_t alignmen
         return nullptr;
     }
     const auto allocation_size = align_up(size, KFD_PAGE_SIZE);
-    void*      ptr             = reserve_aligned(allocation_size, alignment);
+    // Match ROCr's large-buffer VA alignment so KFD can use large VRAM mappings.
+    // With 4 KiB mappings SQTT can lose packets even before a buffer fills.
+    if(kind == kfd_memory_kind_t::device && allocation_size >= KFD_HUGE_PAGE_SIZE &&
+       alignment == KFD_PAGE_SIZE)
+        alignment = KFD_HUGE_PAGE_SIZE;
+    void* ptr = reserve_aligned(allocation_size, alignment);
     if(ptr == nullptr)
     {
         ROCP_CI_LOG(ERROR) << "Could not reserve " << allocation_size << " bytes for KFD memory";
@@ -625,6 +626,12 @@ kfd_memory_pool_t::deallocate(void* ptr)
         return;
     }
     _impl->release(ptr, allocation.mapped());
+}
+
+void
+kfd_memory_pool_t::retain_until_exit(void* ptr)
+{
+    if(ptr) _impl->allocations.wlock([&](auto& entries) { entries.erase(ptr); });
 }
 
 amd_signal_t*
@@ -804,6 +811,14 @@ kfd_signal_t::wait(bool spin) const
 
 namespace
 {
+// Keep the drain signal alive for as long as the queue descriptor is mapped.
+struct aql_queue_storage_t
+{
+    amd_queue_t  descriptor;
+    amd_signal_t drained;
+};
+static_assert(sizeof(aql_queue_storage_t) <= KFD_PAGE_SIZE);
+
 amd_queue_t*
 init_aql_descriptor(void* storage, void* ring, size_t ring_size, const kfd_memory_pool_t& memory)
 {
@@ -812,12 +827,12 @@ init_aql_descriptor(void* storage, void* ring, size_t ring_size, const kfd_memor
         static_cast<hsa_ext_amd_aql_pm4_packet_t*>(ring)[i].header = HSA_PACKET_TYPE_INVALID
                                                                      << HSA_PACKET_HEADER_TYPE;
 
-    auto* descriptor                                    = static_cast<amd_queue_t*>(storage);
-    descriptor->hsa_queue.type                          = HSA_QUEUE_TYPE_MULTI;
-    descriptor->hsa_queue.features                      = HSA_QUEUE_FEATURE_KERNEL_DISPATCH;
-    descriptor->hsa_queue.base_address                  = ring;
-    descriptor->hsa_queue.size                          = static_cast<uint32_t>(packets);
-    descriptor->hsa_queue.id                            = std::numeric_limits<uint64_t>::max();
+    auto* descriptor                   = &static_cast<aql_queue_storage_t*>(storage)->descriptor;
+    descriptor->hsa_queue.type         = HSA_QUEUE_TYPE_MULTI;
+    descriptor->hsa_queue.features     = HSA_QUEUE_FEATURE_KERNEL_DISPATCH;
+    descriptor->hsa_queue.base_address = ring;
+    descriptor->hsa_queue.size         = static_cast<uint32_t>(packets);
+    descriptor->hsa_queue.id           = std::numeric_limits<uint64_t>::max();
     descriptor->read_dispatch_id_field_base_byte_offset = offsetof(amd_queue_t, read_dispatch_id);
     descriptor->max_cu_id                               = memory.max_cu_id();
     descriptor->max_wave_id                             = memory.max_wave_id();
@@ -827,6 +842,13 @@ init_aql_descriptor(void* storage, void* ring, size_t ring_size, const kfd_memor
 
 struct direct_queue_t
 {
+    enum class state_t
+    {
+        closed,
+        active,
+        destroy_failed,
+    };
+
     explicit direct_queue_t(std::shared_ptr<kfd_memory_pool_t> pool)
     : memory{std::move(pool)}
     {}
@@ -900,7 +922,7 @@ struct direct_queue_t
                         "AMDKFD_IOC_CREATE_QUEUE"))
             return false;
         queue_id = args.queue_id;
-        created  = true;
+        state    = state_t::active;
 
         // All supported targets use 64-bit doorbells (1024 slots per page).
         doorbell_size             = 8192;
@@ -925,31 +947,35 @@ struct direct_queue_t
 
     ~direct_queue_t()
     {
-        close();
+        const bool destroyed = close();
         if(doorbell_mapping) ::munmap(doorbell_mapping, doorbell_size);
-        memory->deallocate(eop);
-        memory->deallocate(cwsr);
-        memory->deallocate(pointers);
-        memory->deallocate(ring);
+        // KFD still pins the backing allocations of an undestroyed queue. Releasing
+        // them would fail with EBUSY and allow the CPU to reuse live GPU addresses.
+        for(auto* ptr : {eop, cwsr, pointers, ring})
+        {
+            if(destroyed)
+                memory->deallocate(ptr);
+            else
+                memory->retain_until_exit(ptr);
+        }
     }
 
-    // Drop the queue without DESTROY_QUEUE. Used when the engine is still
-    // fetching: the ioctl waits out KFD's preemption timeout and hangs the GPU.
-    void abandon() { created = false; }
+    bool active() const { return state == state_t::active; }
 
     bool close()
     {
-        if(!created) return true;
+        if(!active()) return state == state_t::closed;
         auto args = kfd_ioctl_destroy_queue_args{queue_id, 0};
 
         if(kfd_ioctl(memory->kfd_fd(), AMDKFD_IOC_DESTROY_QUEUE, &args) != 0)
         {
+            state = state_t::destroy_failed;
             ROCP_WARNING << "AMDKFD_IOC_DESTROY_QUEUE failed: " << std::strerror(errno)
                          << ", type=" << name() << ", queue_id=" << queue_id
                          << ", gpu_id=" << memory->gpu_id();
             return false;
         }
-        created = false;
+        state = state_t::closed;
         return true;
     }
 
@@ -985,7 +1011,7 @@ struct direct_queue_t
     volatile uint64_t*                 doorbell{nullptr};
     uint32_t                           queue_id{0};
     uint32_t                           queue_type{0};
-    bool                               created{false};
+    state_t                            state{state_t::closed};
 };
 }  // namespace
 
@@ -997,7 +1023,7 @@ struct kfd_aql_queue_t::impl
 
     bool submit(const hsa_ext_amd_aql_pm4_packet_t& packet, hsa_signal_t completion)
     {
-        if(!queue.created) return false;
+        if(!queue.active()) return false;
         wait_with_diagnostics(
             [&]() { return (write_index + 1) - load_acquire(queue.rptr) >= AQL_QUEUE_PACKETS; },
             [&]() {
@@ -1006,21 +1032,46 @@ struct kfd_aql_queue_t::impl
                           << ", rptr=" << load_acquire(queue.rptr) << ", wptr=" << write_index;
             });
 
-        const auto  slot      = write_index & (AQL_QUEUE_PACKETS - 1);
-        auto*       dst       = static_cast<hsa_ext_amd_aql_pm4_packet_t*>(queue.ring) + slot;
-        const auto* src_words = reinterpret_cast<const uint32_t*>(&packet);
-        auto*       dst_words = reinterpret_cast<uint32_t*>(dst);
+        publish(packet, completion);
+        return true;
+    }
 
-        std::memcpy(&dst_words[1], &src_words[1], AQL_PACKET_SIZE - sizeof(uint32_t));
+    template <typename Packet>
+    void publish(const Packet& packet, hsa_signal_t completion)
+    {
+        static_assert(sizeof(Packet) == AQL_PACKET_SIZE);
+        const auto slot = write_index & (AQL_QUEUE_PACKETS - 1);
+        auto*      dst  = static_cast<Packet*>(queue.ring) + slot;
+        uint32_t   header;
+        std::memcpy(&header, &packet, sizeof(header));
+        std::memcpy(reinterpret_cast<char*>(dst) + sizeof(header),
+                    reinterpret_cast<const char*>(&packet) + sizeof(header),
+                    AQL_PACKET_SIZE - sizeof(header));
         dst->completion_signal = completion;
-        reinterpret_cast<std::atomic<uint32_t>*>(dst_words)->store(src_words[0],
-                                                                   std::memory_order_release);
+        __atomic_store_n(reinterpret_cast<uint32_t*>(dst), header, __ATOMIC_RELEASE);
 
         store_release(queue.wptr, write_index + 1);
         std::atomic_thread_fence(std::memory_order_release);
         *queue.doorbell = write_index;
         ++write_index;
-        return true;
+    }
+
+    bool drain()
+    {
+        if(write_index == 0) return true;
+
+        // The CP can batch read_dispatch_id writebacks even after all packets retire.
+        // submit() leaves one slot free for this barrier, including on a stalled ring.
+        auto* signal = &static_cast<aql_queue_storage_t*>(queue.pointers)->drained;
+        signal->kind = AMD_SIGNAL_KIND_USER;
+        store_signal_value(signal, 1);
+        hsa_barrier_and_packet_t barrier{};
+        barrier.header = (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
+                         (1u << HSA_PACKET_HEADER_BARRIER) |
+                         (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                         (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+        publish(barrier, hsa_signal_t{reinterpret_cast<uintptr_t>(signal)});
+        return wait_for_queue([&] { return load_signal_value(signal) == 0; });
     }
 
     direct_queue_t queue;
@@ -1048,18 +1099,18 @@ kfd_aql_queue_t::create(std::shared_ptr<kfd_memory_pool_t> memory)
     }
 }
 
-kfd_aql_queue_t::~kfd_aql_queue_t() = default;
+kfd_aql_queue_t::~kfd_aql_queue_t() { close(); }
 
 bool
 kfd_aql_queue_t::close()
 {
     auto lock = std::unique_lock{_impl->mutex};
-    if(!read_pointer_caught_up(_impl->queue.rptr, _impl->write_index, std::chrono::seconds{8}))
+    if(_impl->queue.active() && !_impl->drain())
     {
-        ROCP_WARNING << "Leaving KFD AQL queue undestroyed: the read pointer has not "
-                        "reached the write pointer. DESTROY_QUEUE would time out and hang the GPU.";
-        _impl->queue.abandon();
-        return false;
+        ROCP_WARNING << "KFD AQL drain barrier timed out: gpu_id=" << _impl->queue.memory->gpu_id()
+                     << ", queue_id=" << _impl->queue.queue_id
+                     << ", rptr=" << load_acquire(_impl->queue.rptr)
+                     << ", wptr=" << _impl->write_index;
     }
     return _impl->queue.close();
 }
@@ -1113,16 +1164,21 @@ struct sdma_queue_t
     bool close()
     {
         auto lock = std::unique_lock{mutex};
-        if(!read_pointer_caught_up(queue.rptr, write_index, std::chrono::seconds{8}))
+        if(queue.active() &&
+           !wait_for_queue([&] { return load_acquire(queue.rptr) >= write_index; }))
         {
-            ROCP_WARNING << "Leaving KFD SDMA queue undestroyed: read pointer "
-                         << (queue.rptr != nullptr ? load_acquire(queue.rptr) : 0)
-                         << " has not reached write pointer " << write_index
-                         << ". DESTROY_QUEUE would time out and hang the GPU.";
-            queue.abandon();
-            return false;
+            ROCP_WARNING << "KFD SDMA drain timed out: gpu_id=" << queue.memory->gpu_id()
+                         << ", queue_id=" << queue.queue_id << ", rptr=" << load_acquire(queue.rptr)
+                         << ", wptr=" << write_index;
         }
         return queue.close();
+    }
+
+    void commit(size_t bytes)
+    {
+        write_index += bytes;
+        store_release(queue.wptr, write_index);
+        store_release(queue.doorbell, write_index);
     }
 
     void publish(const void* data, size_t bytes)
@@ -1133,27 +1189,20 @@ struct sdma_queue_t
             const size_t padding = queue.ring_size - offset;
             queue.wait_for_space(write_index + padding);
             std::memset(static_cast<char*>(queue.ring) + offset, 0, padding);
-            // Leave the NOP tail unpublished. Doorbelling it now lets the engine
-            // wrap and re-execute the previous packets at offset 0 before this
-            // command is written, which retires the fence while the copy is
-            // still running. Queue destroy then times out and hangs the GPU.
-            write_index += padding;
+            // Let SDMA consume the NOPs before waiting for space at the start of the ring.
+            commit(padding);
             offset = 0;
         }
         queue.wait_for_space(write_index + bytes);
         std::memcpy(static_cast<char*>(queue.ring) + offset, data, bytes);
-        write_index += bytes;
-        store_release(queue.wptr, write_index);
-        // Release-store the doorbell so the ring writes and the write pointer
-        // are visible before the engine is woken.
-        __atomic_store_n(const_cast<uint64_t*>(queue.doorbell), write_index, __ATOMIC_RELEASE);
+        commit(bytes);
     }
 
     bool copy(void* dst, const void* src, size_t size)
     {
         if(size == 0) return true;
         auto lock = std::unique_lock{mutex};
-        if(!queue.created || !dst || !src || size > max_copy_size)
+        if(!queue.active() || !dst || !src || size > max_copy_size)
         {
             ROCP_ERROR << "Invalid KFD SDMA copy: size=" << size << ", capacity=" << max_copy_size;
             return false;
@@ -1177,15 +1226,6 @@ struct sdma_queue_t
         // TODO: Enqueue copies asynchronously (a fence per copy) so the engine never idles between
         // copies and the producer does not wait on them.
         completion->wait(/*spin=*/true);
-        // The fence can retire while the engine is still fetching this submission
-        // (a wrapped ring re-executes the previous fence). Destroying the queue
-        // then times out. Wait until the read pointer catches this write.
-        if(!read_pointer_caught_up(queue.rptr, write_index, std::chrono::seconds{8}))
-        {
-            ROCP_ERROR << "SDMA copy fence retired before the read pointer caught the write "
-                          "pointer";
-            return false;
-        }
         return true;
     }
 
