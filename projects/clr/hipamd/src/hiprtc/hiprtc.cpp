@@ -42,10 +42,8 @@ const char* hiprtcGetErrorString(hiprtcResult x) {
       return "HIPRTC_ERROR_LINKING";
     default:
       LogPrintfError("Invalid HIPRTC error code: %d", x);
-      return nullptr;
+      return "Invalid HIPRTC error code";
   };
-
-  return nullptr;
 }
 
 
@@ -62,6 +60,15 @@ hiprtcResult hiprtcCreateProgram(hiprtcProgram* prog, const char* src, const cha
   }
   if (numHeaders && (headers == nullptr || headerNames == nullptr)) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
+  }
+  // src is turned into a std::string below; a NULL would throw out of this C API.
+  if (src == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
+  }
+  for (int i = 0; i < numHeaders; i++) {
+    if (headers[i] == nullptr || headerNames[i] == nullptr) {
+      HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
+    }
   }
   std::string progName;
 
@@ -98,6 +105,18 @@ hiprtcResult hiprtcCreateProgram(hiprtcProgram* prog, const char* src, const cha
 
 hiprtcResult hiprtcCompileProgram(hiprtcProgram prog, int numOptions, const char* const* options) {
   HIPRTC_INIT_API(prog, numOptions, options);
+
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
+  if (numOptions < 0 || (numOptions > 0 && options == nullptr)) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
+  }
+  for (int i = 0; i < numOptions; i++) {
+    if (options[i] == nullptr) {
+      HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
+    }
+  }
 
   auto* rtcProgram = hiprtc::RTCCompileProgram::as_RTCCompileProgram(prog);
 
@@ -140,6 +159,9 @@ hiprtcResult hiprtcCompileProgram(hiprtcProgram prog, int numOptions, const char
 hiprtcResult hiprtcAddNameExpression(hiprtcProgram prog, const char* name_expression) {
   HIPRTC_INIT_API(prog, name_expression);
 
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (name_expression == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -156,6 +178,9 @@ hiprtcResult hiprtcGetLoweredName(hiprtcProgram prog, const char* name_expressio
                                   const char** loweredName) {
   HIPRTC_INIT_API(prog, name_expression, loweredName);
 
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (name_expression == nullptr || loweredName == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -184,6 +209,9 @@ hiprtcResult hiprtcDestroyProgram(hiprtcProgram* prog) {
 hiprtcResult hiprtcGetCodeSize(hiprtcProgram prog, size_t* binarySizeRet) {
   HIPRTC_INIT_API(prog, binarySizeRet);
 
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (binarySizeRet == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -197,6 +225,9 @@ hiprtcResult hiprtcGetCodeSize(hiprtcProgram prog, size_t* binarySizeRet) {
 hiprtcResult hiprtcGetCode(hiprtcProgram prog, char* binaryMem) {
   HIPRTC_INIT_API(prog, binaryMem);
 
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (binaryMem == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -209,6 +240,9 @@ hiprtcResult hiprtcGetCode(hiprtcProgram prog, char* binaryMem) {
 
 hiprtcResult hiprtcGetProgramLog(hiprtcProgram prog, char* dst) {
   HIPRTC_INIT_API(prog, dst);
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (dst == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -221,6 +255,9 @@ hiprtcResult hiprtcGetProgramLog(hiprtcProgram prog, char* dst) {
 
 hiprtcResult hiprtcGetProgramLogSize(hiprtcProgram prog, size_t* logSizeRet) {
   HIPRTC_INIT_API(prog, logSizeRet);
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (logSizeRet == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -248,6 +285,9 @@ hiprtcResult hiprtcVersion(int* major, int* minor) {
 hiprtcResult hiprtcGetBitcode(hiprtcProgram prog, char* bitcode) {
   HIPRTC_INIT_API(prog, bitcode);
 
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (bitcode == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -263,6 +303,9 @@ hiprtcResult hiprtcGetBitcode(hiprtcProgram prog, char* bitcode) {
 hiprtcResult hiprtcGetBitcodeSize(hiprtcProgram prog, size_t* bitcode_size) {
   HIPRTC_INIT_API(prog, bitcode_size);
 
+  if (prog == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_PROGRAM);
+  }
   if (bitcode_size == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
@@ -308,6 +351,11 @@ hiprtcResult hiprtcLinkAddFile(hiprtcLinkState hip_link_state, hiprtcJITInputTyp
   HIPRTC_INIT_API(hip_link_state, input_type, file_path, num_options, options_ptr, option_values);
 
   if (hip_link_state == nullptr) {
+    HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
+  }
+
+  // file_path is turned into a std::string below; a NULL would throw out of this C API.
+  if (file_path == nullptr) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
 
