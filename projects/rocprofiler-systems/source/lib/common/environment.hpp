@@ -678,10 +678,11 @@ update_env(std::vector<std::string>& _environ, std::string_view _env_var, Tp&& _
                 return;
             }
             auto val = first->substr(std::string_view{ _env_var }.size() + 1);
-            *first =
-                (_mode == update_mode::prepend)
-                    ? fmt::format("{}={}{}{}", _env_var, _env_val_str, _join_delim, val)
-                    : fmt::format("{}={}{}{}", _env_var, val, _join_delim, _env_val_str);
+            // An empty element means "current directory" to the dynamic loader.
+            const auto delim = val.empty() ? std::string_view{} : _join_delim;
+            *first           = (_mode == update_mode::prepend)
+                                   ? fmt::format("{}={}{}{}", _env_var, _env_val_str, delim, val)
+                                   : fmt::format("{}={}{}{}", _env_var, val, delim, _env_val_str);
             return;
         }
 
