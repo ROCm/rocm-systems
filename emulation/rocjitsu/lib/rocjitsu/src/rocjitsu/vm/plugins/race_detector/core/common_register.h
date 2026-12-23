@@ -47,6 +47,8 @@ enum class MemoryEventType {
   /// A completed GFX10 VALU operand read, visible to peer writes until a barrier.
   LDS_OPERAND_READ,
 
+  /// The LDS destination write of DS_WRITE_SRC2; its source read is tracked separately.
+  LDS_TO_LDS,
 };
 
 /// Race-detector name for the decoded hardware completion-order classification.
@@ -88,7 +90,8 @@ memoryOrderForObligations(std::span<const amdgpu::MemoryCounterObligation> oblig
 }
 
 inline bool isToLds(MemoryEventType t) {
-  return t == MemoryEventType::VGPR_TO_LDS || t == MemoryEventType::GLOBAL_TO_LDS;
+  return t == MemoryEventType::VGPR_TO_LDS || t == MemoryEventType::GLOBAL_TO_LDS ||
+         t == MemoryEventType::LDS_TO_LDS;
 }
 
 inline bool isFromLds(MemoryEventType t) {
@@ -109,6 +112,7 @@ inline amdgpu::WaitCounterType defaultWaitCounterType(MemoryEventType t) {
     return amdgpu::WaitCounterType::VMCNT;
   case MemoryEventType::LDS_TO_VGPR:
   case MemoryEventType::VGPR_TO_LDS:
+  case MemoryEventType::LDS_TO_LDS:
   case MemoryEventType::GLOBAL_TO_SGPR:
   case MemoryEventType::GLOBAL_TO_TTMP:
   case MemoryEventType::SCALAR_TO_GLOBAL:
@@ -132,6 +136,7 @@ inline MemoryOrderClass defaultMemoryOrder(MemoryEventType t) {
     return MemoryOrderClass::VMEM;
   case MemoryEventType::LDS_TO_VGPR:
   case MemoryEventType::VGPR_TO_LDS:
+  case MemoryEventType::LDS_TO_LDS:
     return MemoryOrderClass::LDS;
   case MemoryEventType::GLOBAL_TO_SGPR:
   case MemoryEventType::GLOBAL_TO_TTMP:
