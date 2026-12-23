@@ -114,6 +114,26 @@ class FatalMlApiTraceError(MlApiTraceError):
 class MlApiTraceInputError(FatalMlApiTraceError):
     """Invalid trace columns, null values, or unsupported marker wire."""
 
+    def __init__(
+        self,
+        reason: str,
+        source_label: str = "",
+        columns: Optional[List[str]] = None,
+        stacked_cell: str = "",
+    ) -> None:
+        self.reason = reason
+        self.source_label = source_label
+        self.columns = columns
+        self.stacked_cell = stacked_cell
+        super().__init__(
+            _exception_detail(
+                reason=reason,
+                source_label=source_label,
+                columns=columns,
+                stacked_cell=stacked_cell,
+            )
+        )
+
 
 class UnaccountedKernelError(MlApiTraceError):
     """Dispatch unmatched on Correlation_ID and GUID."""
@@ -299,4 +319,11 @@ def analysis_message(error: MlApiTraceError) -> str:
             missing_passes=error.missing_passes,
             kernel_name_sets=error.kernel_name_sets,
         )
+    if isinstance(error, MlApiTraceInputError):
+        if error.reason == "missing_columns":
+            return f"{error.source_label} is missing required columns {error.columns}"
+        if error.reason == "null_values":
+            return f"{error.source_label} has null values in {error.columns}"
+        if error.reason == "stacked_wire":
+            return f"Stacked marker wire is not supported: {error.stacked_cell}"
     return str(error)

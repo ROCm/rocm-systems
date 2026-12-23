@@ -123,9 +123,7 @@ def apply_parsed_function_columns(trace_df: pd.DataFrame) -> pd.DataFrame:
     for function_value in trace_df["Function"]:
         stacked_cell = stacked_marker_function_cell(function_value)
         if stacked_cell is not None:
-            raise MlApiTraceInputError(
-                f"Stacked marker wire is not supported: {stacked_cell}"
-            )
+            raise MlApiTraceInputError("stacked_wire", stacked_cell=stacked_cell)
     parsed_rows = trace_df["Function"].map(parse_marker_function)
     parsed_df = pd.DataFrame(list(parsed_rows), index=trace_df.index)
     return pd.concat([trace_df, parsed_df], axis=1)
