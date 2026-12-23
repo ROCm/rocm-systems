@@ -945,6 +945,31 @@ TEST(ServerReplies, GpuGroupsTakeOnlyTheGroupTypesOfTheCApi) {
   }
 }
 
+// A raw gRPC client can send any resource type: one that rdc_instance_resource_type_t does not
+// have (casting it to the enum is undefined) fails with RDC_ST_BAD_PARAMETER before the library.
+TEST(ServerReplies, InstanceProfilesTakeOnlyTheResourceTypesOfTheCApi) {
+  auto get = [](uint32_t type, rdc_status_t expected) {
+    in_child([&] {
+      RdcAPIServiceImpl service;
+      ::grpc::ServerContext context;
+      ::rdc::GetInstanceProfileRequest request;
+      ::rdc::GetInstanceProfileResponse reply;
+      request.set_resource_type(type);
+      ASSERT_TRUE(service.GetInstanceProfile(&context, &request, &reply).ok());
+      EXPECT_EQ(reply.status(), expected) << "for resource type " << type;
+      EXPECT_EQ(g_calls, expected == RDC_ST_OK ? 1 : 0) << "for resource type " << type;
+    });
+  };
+  for (const uint32_t type :
+       {static_cast<uint32_t>(RDC_ACCELERATOR_RESOURCE_MAX), 1000u, 0xFFFFFFFFu}) {
+    get(type, RDC_ST_BAD_PARAMETER);
+  }
+  for (const uint32_t type :
+       {static_cast<uint32_t>(RDC_ACCELERATOR_XCC), static_cast<uint32_t>(RDC_ACCELERATOR_JPEG)}) {
+    get(type, RDC_ST_OK);
+  }
+}
+
 // The diagnostic replies are streams, which only a server can write: the
 // service runs on an abstract Unix socket in the child, named for the process
 // and a random number (abstract names are shared by a network namespace).

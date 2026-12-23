@@ -507,8 +507,9 @@ protected:
   uint32_t encoded_format(uint32_t modern) {
     if (GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna2) {
       constexpr std::array<uint32_t, 6> packed{36, 43, 44, 45, 48, 49};
-      if (modern >= 30 && modern < 36)
+      if (modern >= 30 && modern < 36) {
         return packed[modern - 30];
+      }
       return modern >= 36 ? modern + 14 : modern;
     }
     if (arch_is_cdna_4_or_lower(GetParam())) {
@@ -734,15 +735,16 @@ protected:
     };
     if (GetParam() == IsaFamily::Rdna1 || GetParam() == IsaFamily::Rdna2) {
       const auto opm = static_cast<uint8_t>(d16);
-      if (typed)
+      if (typed) {
         return decode(rdna1::build_mtbuf(
             op,
             {.idxen = idxen, .format = id, .vdata = 8, .srsrc = 1, .opm = opm, .soffset = 128}));
+      }
       return decode(rdna1::build_mubuf(
           op, {.idxen = idxen, .opm = opm, .vdata = 8, .srsrc = 1, .soffset = 128}));
     }
     op += d16 ? 8 : 0;
-    if (GetParam() == IsaFamily::Rdna4)
+    if (GetParam() == IsaFamily::Rdna4) {
       return decode(rdna4::build_vbuffer(op + (typed ? 128 : 0),
                                          {.soffset = rdna4::OPR_SREG_M0_NULL,
                                           .vdata = 8,
@@ -750,9 +752,11 @@ protected:
                                           .scope = 3,
                                           .format = static_cast<uint8_t>(typed ? id : 0),
                                           .idxen = idxen}));
-    if (typed)
+    }
+    if (typed) {
       return decode(rdna3::build_mtbuf(
           op, {.format = id, .vdata = 8, .srsrc = 1, .idxen = idxen, .soffset = 128}));
+    }
     return decode(rdna3::build_mubuf(op, {.vdata = 8, .srsrc = 1, .idxen = idxen, .soffset = 128}));
   }
 
@@ -937,8 +941,9 @@ TEST_P(BufferFormatExecutionTest, MissingStoreChannelsFollowConfiguredPolicyForA
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaIntegerStoresSaturateForTypedAndD16Sources) {
-  if (arch_is_cdna_4_or_lower(GetParam()))
+  if (arch_is_cdna_4_or_lower(GetParam())) {
     GTEST_SKIP() << "This case exercises RDNA format conversions";
+  }
   struct Case {
     uint32_t format, bytes;
     uint64_t ordinary, d16;
@@ -997,8 +1002,9 @@ TEST_P(BufferFormatExecutionTest, RdnaIntegerStoresSaturateForTypedAndD16Sources
 }
 
 TEST_P(BufferFormatExecutionTest, BgraStoresPackNormalizedAndIntegerChannels) {
-  if (arch_is_cdna_4_or_lower(GetParam()))
+  if (arch_is_cdna_4_or_lower(GetParam())) {
     GTEST_SKIP() << "This case exercises RDNA format conversions";
+  }
   struct Case {
     uint32_t format, expected;
     bool normalized;
@@ -1033,8 +1039,9 @@ TEST_P(BufferFormatExecutionTest, BgraStoresPackNormalizedAndIntegerChannels) {
 }
 
 TEST_P(BufferFormatExecutionTest, ScaledStoresNormalizeOnRdnaForTypedAndD16Sources) {
-  if (arch_is_cdna_4_or_lower(GetParam()))
+  if (arch_is_cdna_4_or_lower(GetParam())) {
     GTEST_SKIP() << "This case exercises RDNA format conversions";
+  }
   wf->set_exec(1);
   const auto vb = wf->vgpr_alloc().base;
   for (uint32_t format : {44u, 45u}) {
@@ -1212,8 +1219,9 @@ TEST_P(BufferFormatExecutionTest, ZeroSelectorsRejectUnqualifiedFormatsThroughBo
       : GetParam() == rocjitsu::IsaFamily::Rdna1 ? amdgpu::BufferFormatEncoding::Rdna1
       : GetParam() == rocjitsu::IsaFamily::Rdna2 ? amdgpu::BufferFormatEncoding::Rdna2
                                                  : amdgpu::BufferFormatEncoding::Gfx11;
-  if (encoding != amdgpu::BufferFormatEncoding::Gfx9)
+  if (encoding != amdgpu::BufferFormatEncoding::Gfx9) {
     GTEST_SKIP() << "RDNA supports all defined DST_SEL store patterns";
+  }
   const std::array<uint32_t, 4> components{bits(1), bits(2), bits(3), bits(4)};
   for (uint32_t format : {20u, 21u, 13u, 50u, 46u}) {
     SCOPED_TRACE(format);
@@ -1310,8 +1318,9 @@ TEST_P(BufferFormatExecutionTest, NarrowStoreRoutingUsesQualifiedSelectorPattern
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaNarrowLoadSelectorsWrapOnlyForUntypedFormats) {
-  if (arch_is_cdna_4_or_lower(GetParam()))
+  if (arch_is_cdna_4_or_lower(GetParam())) {
     GTEST_SKIP() << "This case exercises RDNA format conversions";
+  }
   wf->set_exec(1);
   for (uint32_t format : {5u, 18u, 58u, 59u, 30u}) {
     const uint32_t channels = format == 5 ? 1 : format == 18 ? 2 : 3;
@@ -1379,8 +1388,9 @@ TEST_P(BufferFormatExecutionTest, RdnaNarrowLoadSelectorsWrapOnlyForUntypedForma
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaNarrowTypedStoresBypassDescriptorSwizzle) {
-  if (arch_is_cdna_4_or_lower(GetParam()))
+  if (arch_is_cdna_4_or_lower(GetParam())) {
     GTEST_SKIP() << "This case exercises RDNA format conversions";
+  }
   wf->set_exec(1);
   for (bool d16 : {false, true}) {
     descriptor(18, 4, 0); // A typed format supplies identity despite this DST_SEL.
@@ -1514,8 +1524,9 @@ TEST_P(BufferFormatExecutionTest, RdnaSwizzledTransfersKeepPayloadContiguousFrom
 
 TEST_P(BufferFormatExecutionTest, RdnaAddTidSwizzleRepeatsForEachDword) {
   const bool rdna4 = GetParam() == rocjitsu::IsaFamily::Rdna4;
-  if (!rdna4 && GetParam() != rocjitsu::IsaFamily::Rdna3)
+  if (!rdna4 && GetParam() != rocjitsu::IsaFamily::Rdna3) {
     GTEST_SKIP() << "measured on gfx1100 and gfx1201";
+  }
   // Measured on gfx1100 and gfx1201: lane 1 of an ADD_TID buffer_load_b32 at OFFSET 1 reads
   // three bytes from its swizzled start and the fourth from the next dword row, 4 * 8 bytes
   // further on. gfx1201 does the same with 16-byte swizzle elements.
@@ -1523,12 +1534,14 @@ TEST_P(BufferFormatExecutionTest, RdnaAddTidSwizzleRepeatsForEachDword) {
   auto decoder = Decoder::create(GetParam());
   const auto sb = wf->sgpr_alloc().base, vb = wf->vgpr_alloc().base;
   constexpr uint32_t base = 0x1000, stride = 16;
-  for (uint32_t addr = base; addr < base + 0x100; addr += 4)
+  for (uint32_t addr = base; addr < base + 0x100; addr += 4) {
     memory.write32(addr, (addr & 0xff) | ((addr + 1) & 0xff) << 8 | ((addr + 2) & 0xff) << 16 |
                              ((addr + 3) & 0xff) << 24);
+  }
   for (uint32_t unit : {4u, 16u}) {
-    if (unit == 16 && !rdna4)
+    if (unit == 16 && !rdna4) {
       continue;
+    }
     SCOPED_TRACE(testing::Message() << "unit=" << unit);
     cu->write_sgpr(sb, 0);
     cu->write_sgpr(sb + 4, base);
@@ -2014,8 +2027,9 @@ TEST_P(BufferFormatExecutionTest, D16StoresExpandSignedHalvesAndOddLoadsPreserve
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaD16NormalizedLoadsRoundDirectlyToBinary16) {
-  if (!arch_is_rdna(GetParam()))
+  if (!arch_is_rdna(GetParam())) {
     GTEST_SKIP() << "RDNA normalized loads";
+  }
   struct Case {
     uint32_t format, input, expected;
   };
@@ -2033,14 +2047,16 @@ TEST_P(BufferFormatExecutionTest, RdnaD16NormalizedLoadsRoundDirectlyToBinary16)
       memory.write32(0x1000 + lane * 4, c.input);
     }
     issue(true, true);
-    for (uint32_t lane : {0u, 2u})
+    for (uint32_t lane : {0u, 2u}) {
       EXPECT_EQ(cu->read_vgpr(vb + 8, lane) & 0xffffu, c.expected);
+    }
   }
 }
 
 TEST_P(BufferFormatExecutionTest, RdnaD16UnsignedScaledLoadSaturatesFiniteOverflow) {
-  if (!arch_is_rdna(GetParam()))
+  if (!arch_is_rdna(GetParam())) {
     GTEST_SKIP() << "RDNA USCALED conversion";
+  }
   descriptor(9, 4);
   const uint32_t vb = wf->vgpr_alloc().base;
   for (uint32_t lane : {0u, 2u}) {
@@ -2048,8 +2064,9 @@ TEST_P(BufferFormatExecutionTest, RdnaD16UnsignedScaledLoadSaturatesFiniteOverfl
     memory.write32(0x1000 + lane * 4, lane ? 65535u : 65520u);
   }
   issue(true, true);
-  for (uint32_t lane : {0u, 2u})
+  for (uint32_t lane : {0u, 2u}) {
     EXPECT_EQ(cu->read_vgpr(vb + 8, lane) & 0xffffu, 0x7bffu);
+  }
 }
 
 TEST_P(BufferFormatExecutionTest, D16Float32LoadsTruncateInsteadOfRoundingToNearest) {

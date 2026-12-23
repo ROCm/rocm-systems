@@ -99,8 +99,10 @@ counters()
 [[nodiscard]] perf_counter::device_counters
 resolve_counters(std::vector<perf_counter::counter_metadata> requested)
 {
-    auto definitions = requested;
-    definitions.push_back({ k_valu_add_id, "SQ_INSTS_VALU_ADD" });
+    auto  definitions   = requested;
+    auto& valu_add      = definitions.emplace_back();
+    valu_add.counter_id = k_valu_add_id;
+    valu_add.name       = "SQ_INSTS_VALU_ADD";
     const perf_counter::counter_definitions names{ definitions };
 
     perf_counter::device_counters counters;
