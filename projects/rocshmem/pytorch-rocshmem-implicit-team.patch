@@ -1,0 +1,12 @@
+diff --git a/torch/distributed/_symmetric_memory/_rocshmem_triton.py b/torch/distributed/_symmetric_memory/_rocshmem_triton.py
+--- a/torch/distributed/_symmetric_memory/_rocshmem_triton.py
++++ b/torch/distributed/_symmetric_memory/_rocshmem_triton.py
+@@ -26,7 +26,7 @@
+ 
+ _ROCM_VERSION = tuple(int(v) for v in (torch.version.rocm or "0.0").split(".")[:2])
+ # ROCm >= 10.4 rocSHMEM reduce, alltoall and broadcast take no team and use the world team.
+-_ROCSHMEM_IMPLICIT_TEAM = _ROCM_VERSION >= (10, 4)
++_ROCSHMEM_IMPLICIT_TEAM = _ROCM_VERSION >= (10, 3)
+ 
+ 
+ class RocshmemLibFinder:
