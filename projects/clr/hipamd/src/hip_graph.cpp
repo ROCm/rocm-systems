@@ -1495,9 +1495,8 @@ hipError_t hipStreamBeginCaptureToGraph(hipStream_t stream, hipGraph_t graph,
     HIP_RETURN(hipErrorInvalidValue);
   }
   hip::Graph* g = reinterpret_cast<hip::Graph*>(graph);
-  // A capturing stream owns the graph it records into until the capture ends, and a moved
-  // graph is already owned by its parent, so capturing into one is not supported.
-  if (!hip::Graph::isGraphValid(g) || g->IsMovedIntoNode()) {
+  // A moved graph can be captured into: its parent keeps owning it (see Stream::EndCapture).
+  if (!hip::Graph::isGraphValid(g)) {
     HIP_RETURN(hipErrorInvalidValue);
   }
   // Each capture owns the graph it records into, so a second capture into the same graph
@@ -3763,11 +3762,11 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       // MOVE takes the caller's graph object itself, so it is only legal for a standalone
       // graph that is not already owned by a node, and only when it is not the destination
       // and does not already contain it. CLONE copies the graph before the node is inserted,
-      // so it is unrestricted: cloning a graph into itself embeds a snapshot of it.
-      // A graph that an active capture records into is owned by the capturing stream until
-      // the capture ends, so it cannot be moved either.
+      // so it is unrestricted: cloning a graph into itself embeds a snapshot of it. A graph
+      // that an active capture records into can be moved: the capture keeps recording into
+      // it, and the node owns it from then on (see Stream::EndCapture).
       if (ownership == hipGraphChildGraphOwnershipMove &&
-          (childGraph->IsOwnedByNode() || ihipGraphIsActiveCaptureGraph(childGraph) ||
+          (childGraph->IsOwnedByNode() ||
            ihipGraphIsSelfOrDescendant(reinterpret_cast<hip::Graph*>(graph), childGraph))) {
         HIP_RETURN(hipErrorInvalidValue);
       }
