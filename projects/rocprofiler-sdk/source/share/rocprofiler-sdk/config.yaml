@@ -14388,8 +14388,8 @@ rocprofiler-sdk:
             100*reduce(SQ_THREAD_CYCLES_VALU,sum)/(reduce(SQ_ACTIVE_INST_VALU,sum)*MAX_WAVE_SIZE)
     - name: SIMD_UTILIZATION
       description: >-
-        Fraction of cycles with wave activity [0,1], averaged across compute units (CUs) or
-        workgroup processors (WGPs), depending on the architecture.
+        Fraction of cycles with at least one wave resident [0,1], averaged across SIMDs on gfx9
+        and across workgroup processors (WGPs) on gfx11 and later.
       properties: []
       definitions:
         - architectures:
