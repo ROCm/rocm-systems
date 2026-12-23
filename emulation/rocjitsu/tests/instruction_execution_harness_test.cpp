@@ -1635,6 +1635,61 @@ TEST(Gfx1250MemoryExecutionHarness, MixedFlatGlobalScratchAndLdsPreserveCanaries
   check_mixed_flat_global_scratch_lds<cdna5::Isa>(rocjitsu::IsaFamily::Cdna5);
 }
 
+// Globally addressable scratch: one wave's generic private pointer, shared as through LDS, reaches
+// that wave's scratch from another wave whose own scratch lies above it, so the pointer falls below
+// the reader's own window, or does not exist.
+TEST(Gfx1250MemoryExecutionHarness, FlatReachesAnotherWavesScratchThroughItsPrivatePointer) {
+  constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ULL;
+  constexpr uint64_t kWriterScratch = 0x800000;
+  constexpr uint32_t kLane = 3, kOffset = 0x40, kValue = 0x5ca1ab1e, kCanary = 0xdeadbeef;
+  for (const uint64_t reader_scratch : {uint64_t{0x900000}, uint64_t{0}}) {
+    SCOPED_TRACE(reader_scratch);
+    amdgpu::GpuMemory memory("cross_wave_scratch_memory");
+    amdgpu::L2Cache l2("cross_wave_scratch_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna5;
+    cfg.num_wf_slots = 2;
+    cfg.sgprs_per_wf = 128;
+    cfg.vgprs_per_wf = 256;
+    MemoryTestCu<cdna5::Isa> cu("cross_wave_scratch", cfg, &memory, &l2);
+    cu.set_apertures(0, 0, kPrivateBase, kPrivateBase + (uint64_t{1} << 57) - 1);
+    auto *writer = cu.dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    auto *reader = cu.dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(writer, nullptr);
+    ASSERT_NE(reader, nullptr);
+    writer->set_scratch_base(kWriterScratch);
+    writer->set_scratch_lane_size(0x100);
+    reader->set_scratch_base(reader_scratch);
+    reader->set_scratch_lane_size(reader_scratch ? 0x100 : 0);
+    const uint64_t pointer = amdgpu::encode_flat_scratch_base(kPrivateBase, kWriterScratch, 32) +
+                             (uint64_t{kLane} << 52) + kOffset;
+    auto decoder = Decoder::create(cfg.arch);
+    const auto run = [&](amdgpu::Wavefront &wave, uint16_t opcode, uint8_t vdst, uint8_t vsrc) {
+      const uint32_t vb = wave.vgpr_alloc().base;
+      wave.set_exec(uint64_t{1} << kLane);
+      cu.write_vgpr(vb, kLane, static_cast<uint32_t>(pointer));
+      cu.write_vgpr(vb + 1, kLane, static_cast<uint32_t>(pointer >> 32));
+      const auto words =
+          cdna5::build_vflat(opcode, {.saddr = 124, .vdst = vdst, .vsrc = vsrc, .vaddr = 0});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu.execute_instruction(inst.get(), wave).succeeded());
+      ASSERT_EQ(cu.route_memory_inst(inst, wave), amdgpu::VmAccessOutcome::Complete);
+      cu.flush_all();
+      EXPECT_TRUE(wave.wait_counters().empty());
+    };
+    cu.write_vgpr(writer->vgpr_alloc().base + 2, kLane, kValue);
+    run(*writer, cdna5::kFlatStoreB32Vflat, 0, 2);
+    EXPECT_EQ(memory.read32(amdgpu::scratch_lane_address(kWriterScratch, kOffset, kLane, 32)),
+              kValue);
+    cu.write_vgpr(reader->vgpr_alloc().base + 3, kLane, kCanary);
+    run(*reader, cdna5::kFlatLoadB32Vflat, 3, 0);
+    EXPECT_EQ(cu.read_vgpr(reader->vgpr_alloc().base + 3, kLane), kValue);
+    writer->halt();
+    reader->halt();
+  }
+}
+
 TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
   amdgpu::GpuMemory memory("unaligned_scratch_memory");
   amdgpu::L2Cache l2("unaligned_scratch_l2");

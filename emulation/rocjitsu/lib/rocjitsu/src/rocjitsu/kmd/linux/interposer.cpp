@@ -8121,13 +8121,15 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
           dev.gc_double_offchip_lds_buf = 64;
         }
         // VA aperture — libdrm's VA manager (amdgpu_vamgr_init) needs a sane
-        // range. Mirror the KFD GPUVM aperture used elsewhere.
-        dev.virtual_address_offset = 0x200000;       // 2 MiB
-        dev.virtual_address_max = 0x800000000000ULL; // 47-bit canonical
-        dev.virtual_address_alignment = 0x1000;      // 4 KiB
-        dev.pte_fragment_size = 0x200000;            // 2 MiB
-        dev.gart_page_size = 0x1000;                 // 4 KiB
-        dev.high_va_offset = 0xffff800000000000ULL;
+        // range. Mirror the KFD GPUVM aperture: virtual_address_max is its
+        // exclusive end, and the high range starts past the hole.
+        dev.virtual_address_offset = 0x200000; // 2 MiB
+        dev.virtual_address_max = rocjitsu::kmd::gpuvm_low_half_end(
+            rocjitsu::kmd::gpu_translates_57_bit_va(gpu->gfx_target_version));
+        dev.virtual_address_alignment = 0x1000; // 4 KiB
+        dev.pte_fragment_size = 0x200000;       // 2 MiB
+        dev.gart_page_size = 0x1000;            // 4 KiB
+        dev.high_va_offset = ~(dev.virtual_address_max - 1);
         dev.high_va_max = 0xffffffffffffffffULL;
 
         // Older libdrm headers use a shorter trailing struct. The kernel ABI

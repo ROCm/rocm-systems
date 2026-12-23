@@ -5208,6 +5208,33 @@ TEST_F(KfdIoctlCdna5Test, AperturesMatchTheGc121DriverInProcessAperturesAndSnaps
   EXPECT_NE(~significant_bits & (7ULL << 57), 0u);
 }
 
+// AMDGPU_INFO_DEV_INFO takes the GPUVM width from each GPU's published target version.
+// A device block that omits it gets the pre-GC 12.1 range from both interfaces.
+TEST_F(KfdIoctlCdna5Test, GpuvmLimitFollowsEachPublishedTargetVersion) {
+  auto first_soc = load_standalone_soc(CDNA5_CONFIG_PATH);
+  auto second_soc = load_standalone_soc(CDNA5_CONFIG_PATH);
+  ASSERT_NE(first_soc, nullptr);
+  ASSERT_NE(second_soc, nullptr);
+  std::vector<rocjitsu::config::KfdDeviceConfig> devices(2, loaded_.device);
+  devices[1].gpu_id++;
+  devices[1].location_id++;
+  devices[1].drm_render_minor++;
+  devices[1].gfx_target_version = 0;
+  rocjitsu::SimulatedKfd driver({first_soc.get(), second_soc.get()},
+                                {devices[0].gpu_id, devices[1].gpu_id});
+  ASSERT_TRUE(driver.setup_topology(devices, first_soc->num_xcds()));
+  ASSERT_GE(driver.open(), 0);
+  std::array<kfd_process_device_apertures, 2> apertures{};
+  kfd_ioctl_get_process_apertures_new_args args{};
+  args.kfd_process_device_apertures_ptr = reinterpret_cast<uint64_t>(apertures.data());
+  args.num_of_nodes = apertures.size();
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_GET_PROCESS_APERTURES_NEW, &args), 0);
+  ASSERT_EQ(args.num_of_nodes, apertures.size());
+  EXPECT_EQ(apertures[0].gpuvm_limit, (1ULL << 56) - 1);
+  EXPECT_EQ(apertures[1].gpuvm_limit, (1ULL << 47) - 1);
+  driver.close();
+}
+
 TEST_F(KfdIoctlTest, QueueDeletionReportsOnlyTheOwningDeviceToTheDebugger) {
   constexpr uint32_t kSecondGpuId = kGpuId + 1;
   auto first_soc = load_standalone_soc(CONFIG_PATH);

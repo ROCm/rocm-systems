@@ -8560,6 +8560,42 @@ TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+namespace {
+
+// Both interfaces of one device describe the same GPU VA: the KFD reports the last valid low
+// address and libdrm's VA manager receives the exclusive end, with the upper half past the hole.
+void expect_kfd_and_drm_gpuvm_end(uint64_t low_half_end) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  std::array<kfd_process_device_apertures, 8> apertures{};
+  kfd_ioctl_get_process_apertures_new_args args{};
+  args.kfd_process_device_apertures_ptr = reinterpret_cast<uint64_t>(apertures.data());
+  args.num_of_nodes = apertures.size();
+  ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_GET_PROCESS_APERTURES_NEW, &args), 0);
+  ASSERT_GE(args.num_of_nodes, 1u);
+  drm_amdgpu_info_device device{};
+  ASSERT_TRUE(query_drm_device_info(drm, &device));
+  EXPECT_EQ(apertures[0].gpuvm_limit, low_half_end - 1);
+  EXPECT_EQ(device.virtual_address_max, apertures[0].gpuvm_limit + 1);
+  EXPECT_EQ(device.high_va_offset, ~(low_half_end - 1));
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+} // namespace
+
+// gfx1250 translates 57-bit VAs, so a mapping above 2^47 fits in both interfaces.
+TEST(InterposerDrmTest, Gfx1250KfdAndDrmReportTheSameGpuvmEnd) {
+  expect_kfd_and_drm_gpuvm_end(uint64_t{1} << 56);
+}
+
+// GC 12.0, like every GC version before 12.1, translates 48-bit VAs.
+TEST(InterposerDrmTest, Gfx1201KfdAndDrmReportTheSameGpuvmEnd) {
+  expect_kfd_and_drm_gpuvm_end(uint64_t{1} << 47);
+}
+
 TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);

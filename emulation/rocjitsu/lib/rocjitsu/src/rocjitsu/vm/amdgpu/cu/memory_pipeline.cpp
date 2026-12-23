@@ -2553,8 +2553,8 @@ VmAccessOutcome GlobalMemPipeline::initiate_global_access(VectorMemState &d, Wav
 
 VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wavefront &wf,
                                                          uint64_t request_lanes) {
-  if (d.requires_scratch_backing && (d.scratch_lane_mask & request_lanes) &&
-      wf.scratch_base() == 0) {
+  if (d.requires_scratch_backing && !d.backing_from_pointer &&
+      (d.scratch_lane_mask & request_lanes) && wf.scratch_base() == 0) {
     wf.set_unreported_memory_failure("private access without scratch backing");
     return VmAccessOutcome::Faulted;
   }

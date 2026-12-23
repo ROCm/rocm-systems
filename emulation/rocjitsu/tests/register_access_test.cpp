@@ -1417,13 +1417,15 @@ TEST(RegisterAccessTest, LanePair32ReadsGfx1250FlatScratchBase) {
   constexpr uint64_t kPrivateBase = 0x1000000000000000ull;
   fx.wf->set_scratch_base(kScratchBase);
   fx.wf->set_apertures(0, 0, kPrivateBase, kPrivateBase + 0xffff, /*override_launch=*/true);
-  cdna5::Operand flat_scratch_base(
-      64, cdna5::OperandType::OPR_SRC,
-      static_cast<int>(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO));
-
-  const OperandPair32 pair = RegisterAccess(*fx.wf).read_lane_pair32(flat_scratch_base, 0);
-  EXPECT_EQ(pair.lo, 0x7f489800u);
-  EXPECT_EQ(pair.hi, 0x100003ffu);
+  // Either selector supplies the whole base to a 64-bit source.
+  for (const auto selector : {cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO,
+                              cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_HI}) {
+    SCOPED_TRACE(static_cast<int>(selector));
+    cdna5::Operand flat_scratch_base(64, cdna5::OperandType::OPR_SRC, static_cast<int>(selector));
+    const OperandPair32 pair = RegisterAccess(*fx.wf).read_lane_pair32(flat_scratch_base, 0);
+    EXPECT_EQ(pair.lo, 0x7f489800u);
+    EXPECT_EQ(pair.hi, 0x100003ffu);
+  }
 }
 
 TEST(RegisterAccessTest, ReplicatedScalarPairObservesOnlyOneScalarWord) {

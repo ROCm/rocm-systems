@@ -226,6 +226,9 @@ inline uint64_t resolve_src_scalar64(const Wavefront &wf, int ev, int m0_ev) {
     return RegisterAccess(wf).read_sgpr64(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
   }
   observe_scalar_selector_alias(wf, ev, 2, false);
+  if (is_cdna5_flat_scratch_base(wf.cu().arch(), ev)) {
+    return flat_scratch_base_operand(wf);
+  }
   if (scalar_pair_crosses_register_region(wf, ev)) {
     wf.report_undefined_behavior("64-bit scalar source crosses a register region");
     return 0u;
@@ -251,7 +254,7 @@ inline uint64_t resolve_src_scalar64(const Wavefront &wf, int ev, int m0_ev) {
       return wf.exec_raw();
     }
     if (ev == static_cast<int>(kFlatScratchBaseSelectorFirst)) {
-      return flat_scratch_base_operand(wf); // SRC_FLAT_SCRATCH_BASE
+      return wf.scratch_base(); // SRC_FLAT_SCRATCH_BASE
     }
     wf.report_instruction_execution_error(InstructionExecutionError::InvalidInstructionEncoding);
     return 0u;

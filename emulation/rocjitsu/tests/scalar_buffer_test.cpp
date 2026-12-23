@@ -527,6 +527,8 @@ TEST(Gfx1250AddrCalcTest, ScalarBufferUsesWideDescriptorAndUnscaledStride) {
   ASSERT_NE(wf, nullptr);
   const auto sb = wf->sgpr_alloc().base;
   constexpr uint64_t base = 0x123456789abc000ull;
+  // Bit 56 of the 57-bit base is set, so loads address its canonical form.
+  constexpr uint64_t address = 0xff23456789abc000ull;
   const auto descriptor = [&](uint64_t records, uint32_t stride) {
     cu->write_sgpr(sb, uint32_t(base));
     cu->write_sgpr(sb + 1, uint32_t(base >> 32) | (uint32_t(records & 127) << 25));
@@ -541,17 +543,17 @@ TEST(Gfx1250AddrCalcTest, ScalarBufferUsesWideDescriptorAndUnscaledStride) {
   state.num_dwords = 4;
   state.elem_size = 4;
   descriptor(3, 4);
-  EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, 16, &state), base + 4);
+  EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, 16, &state), address + 4);
   EXPECT_EQ(state.load_dword_mask, 3u);
   descriptor((uint64_t{1} << 40) | 3, 4);
-  EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, 16, &state), base + 4);
+  EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, 16, &state), address + 4);
   EXPECT_EQ(state.load_dword_mask, 15u);
   descriptor(3, 4);
   inst.soffset = 4;
   cu->write_sgpr(sb + 4, 5);
   inst.scale_offset = 1; // This bit has no effect on buffer loads.
   inst.ioffset = 7;
-  EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, 16, &state), base + 8);
+  EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, 16, &state), address + 8);
   EXPECT_EQ(state.load_dword_mask, 1u);
   for (uint32_t size : {1u, 2u}) {
     state.num_dwords = 1;
@@ -560,10 +562,11 @@ TEST(Gfx1250AddrCalcTest, ScalarBufferUsesWideDescriptorAndUnscaledStride) {
     inst.ioffset = 3;
     inst.soffset = cdna5::OPR_SREG_M0_NULL;
     descriptor(4, 0);
-    EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, size, &state), base + (size == 1 ? 3 : 2));
+    EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, size, &state),
+              address + (size == 1 ? 3 : 2));
     EXPECT_EQ(state.load_dword_mask, 1u);
     inst.ioffset = 4;
-    EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, size, &state), base + 4);
+    EXPECT_EQ(cdna5::smem_calculate_address(inst, *wf, size, &state), address + 4);
     EXPECT_EQ(state.load_dword_mask, 0u);
   }
   wf->halt();

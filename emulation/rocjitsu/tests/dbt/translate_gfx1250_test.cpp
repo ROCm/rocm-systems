@@ -48,6 +48,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
@@ -15839,6 +15840,41 @@ TEST(BinaryTranslatorE2E, Gfx1250RewritesScalarFlatScratchBase64BitSourceForA0) 
   EXPECT_FALSE(rewrite_trace->copied_original);
   EXPECT_TRUE(rewrite_trace->semantic_lowering);
   EXPECT_TRUE(rewrite_trace->changed);
+}
+
+// Native B0 code and its A0 translation build the same pointer: on the model, either selector
+// supplies the whole flat-scratch base to a 64-bit source.
+TEST(BinaryTranslatorE2E, Gfx1250ScalarFlatScratchBaseMatchesAcrossTheA0Rewrite) {
+  constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ULL, kScratchBase = 0x800000;
+  const auto native = cdna5::build_sop1(
+      cdna5::kSMovB64Sop1, {.ssrc0 = static_cast<uint8_t>(kFlatScratchBaseHiSelector), .sdst = 10});
+  const auto translated = translate_gfx1250_b0_to_a0_words({native[0]});
+  ASSERT_GE(translated.size(), 1u);
+  ASSERT_EQ(translated[0] & 0xffu, kFlatScratchBaseLoSelector);
+  for (const uint32_t word : {native[0], translated[0]}) {
+    SCOPED_TRACE(word == native[0] ? "native B0" : "translated A0");
+    rocjitsu::amdgpu::GpuMemory memory("flat_scratch_base_memory");
+    rocjitsu::amdgpu::L2Cache cache("flat_scratch_base_cache");
+    rocjitsu::amdgpu::ComputeUnitCore::Config config{};
+    config.arch = rocjitsu::IsaFamily::Cdna5;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 104;
+    config.vgprs_per_wf = 32;
+    auto cu =
+        rocjitsu::amdgpu::ComputeUnitCore::create("flat_scratch_base", config, &memory, &cache);
+    ASSERT_NE(cu, nullptr);
+    auto *wave = cu->dispatch_wf(0, 0, config.sgprs_per_wf, config.vgprs_per_wf);
+    ASSERT_NE(wave, nullptr);
+    wave->set_scratch_base(kScratchBase);
+    wave->set_apertures(0, 0, kPrivateBase, kPrivateBase + (uint64_t{1} << 57) - 1,
+                        /*override_launch=*/true);
+    const std::array<uint32_t, 1> words{word};
+    auto inst = rocjitsu::Decoder::create(config.arch)->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+    EXPECT_EQ(rocjitsu::amdgpu::RegisterAccess(*wave).read_sgpr64(wave->sgpr_alloc().base + 10),
+              rocjitsu::amdgpu::encode_flat_scratch_base(kPrivateBase, kScratchBase, 32));
+  }
 }
 
 // A 64-bit read in the first scalar source position of a two-source encoding.

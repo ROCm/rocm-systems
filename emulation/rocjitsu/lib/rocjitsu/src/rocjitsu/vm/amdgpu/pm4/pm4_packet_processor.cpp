@@ -4,7 +4,6 @@
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
 #include "rocjitsu/isa/isa_family.h"
 
-#include "rocjitsu/isa/arch/amdgpu/shared/buffer_address.h"
 #include "rocjitsu/vm/amdgpu/atomic_op.h"
 #include "rocjitsu/vm/amdgpu/circular_ring_reader.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
@@ -250,13 +249,15 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         const uint64_t base = address(0);
         uint64_t source = base + uint64_t{dword_offset} * sizeof(uint32_t);
         auto bytes = std::as_writable_bytes(registers);
+        // GPU VAs are 57 bits on GC 12.1 and 48 bits before it.
+        const unsigned va_bits = context.arch == rocjitsu::IsaFamily::Cdna5 ? 57 : 48;
         // Native rings use raw VAs. Indexed loads can also supply a full VA.
-        if (!queue.submission_queue || (base >> 48) != 0) {
+        if (!queue.submission_queue || (base >> va_bits) != 0) {
           return access->read(source, bytes);
         }
 
-        // DRM maps the two halves of a 48-bit packet address in separate VA ranges.
-        constexpr uint64_t high_half = uint64_t{1} << 47;
+        // DRM maps the two halves of a packet address in separate VA ranges.
+        const uint64_t high_half = uint64_t{1} << (va_bits - 1);
         if (source + bytes.size() > 2 * high_half) {
           return VmAccessOutcome::Faulted;
         }
@@ -269,7 +270,10 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
           source = high_half;
           bytes = bytes.subspan(low_bytes);
         }
-        return access->read(addr_calc::buffer_virtual_address(source), bytes);
+        const unsigned unused_bits = 64 - va_bits;
+        return access->read(
+            static_cast<uint64_t>(static_cast<int64_t>(source << unused_bits) >> unused_bits),
+            bytes);
       };
       const uint32_t opcode =
           type == 2 || header == 0xffff1000 ? uint32_t(Pm4Opcode::Nop) : (header >> 8) & 0xff;

@@ -92,6 +92,16 @@ constexpr uint32_t gc_ip_version_for_gfx_target_version(uint32_t gfx_target_vers
   }
 }
 
+/// End of the lower half of the GPU virtual address space. The KFD reports one less as the
+/// GPUVM limit and AMDGPU_INFO_DEV_INFO reports it as virtual_address_max.
+constexpr uint64_t gpuvm_low_half_end(bool va57) { return uint64_t{1} << (va57 ? 56 : 47); }
+
+/// Whether a GPU translates 57-bit virtual addresses: GC 12.1 does, earlier GC versions
+/// translate 48-bit ones.
+constexpr bool gpu_translates_57_bit_va(uint32_t gfx_target_version) {
+  return gc_ip_version_for_gfx_target_version(gfx_target_version) >= make_gc_ip_version(12, 1, 0);
+}
+
 inline std::string gfx_target_name(uint32_t gfx_target_version) {
   auto ip = decode_gfx_target_version(gfx_target_version);
   constexpr char kHexDigits[] = "0123456789abcdef";

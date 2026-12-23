@@ -1111,8 +1111,10 @@ public:
     const Wavefront &wf = wavefront();
     const bool is_register_pair =
         op.size_bits() >= 64 &&
-        (op.vgpr_base(wf).has_value() || (scalar_mode == ScalarPairMode::Preserve &&
-                                          is_src_scalar_register_pair(op.encoding_value())));
+        (op.vgpr_base(wf).has_value() ||
+         (scalar_mode == ScalarPairMode::Preserve &&
+          (is_src_scalar_register_pair(op.encoding_value()) ||
+           is_cdna5_flat_scratch_base(wf.cu().arch(), op.encoding_value()))));
     if (is_register_pair) {
       const uint64_t pair = read_lane64(op, lane);
       return {static_cast<uint32_t>(pair), static_cast<uint32_t>(pair >> 32)};

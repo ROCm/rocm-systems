@@ -864,7 +864,7 @@ ROCm application
 | ioctl | Handler | Notes |
 |-------|---------|-------|
 | `GET_VERSION` | `get_version_ioctl` | Returns the implemented KFD UAPI version 1.18; the shared header describes 1.19, whose metadata-ring queue creation is unsupported |
-| `GET_PROCESS_APERTURES_NEW` | `get_process_apertures_ioctl` | Returns `gpu_apertures(ordinal)` — LDS/scratch shifted by `kApertureStride` per GPU, with per-instance `gpu_id`; CDNA5 reports the GC 12.1 windows (4 GiB LDS at 2^61, 2^57-byte private at 2^60, GPUVM limit 2^56-1) on every GPU |
+| `GET_PROCESS_APERTURES_NEW` | `get_process_apertures_ioctl` | Returns `gpu_apertures(ordinal)` with per-instance `gpu_id`. LDS/scratch shift by `kApertureStride` per GPU, except on gfx10, which reports the same SH_MEM_BASES tags on every GPU; CDNA5 reports the GC 12.1 windows (4 GiB LDS at 2^61, 2^57-byte private at 2^60) on every GPU. The GPUVM limit is 2^56-1 for a GPU whose published target version is GC 12.1 or later and 2^47-1 otherwise; with no published topology, the SOC architecture decides |
 | `ACQUIRE_VM` | `acquire_vm_ioctl` | No-op (VM is always acquired) |
 | `ALLOC_MEMORY_OF_GPU` | `alloc_memory_ioctl` | Allocates fixed-size backing and assigns a GPU VA, with owner and backing lifetime tracked separately |
 | `FREE_MEMORY_OF_GPU` | `free_memory_ioctl` | Retires the allocation's grants and mappings, then releases its backing after outstanding users finish |
