@@ -2041,6 +2041,9 @@ graph:
   Unit_hipDeviceGraphMemTrim_Positive_AfterChildGraphDestroy:
     <<: *level_default
     tags: [exec]
+  Unit_hipDeviceGraphMemTrim_Positive_RepeatedAllocFreeNoLeak:
+    <<: *level_default
+    tags: [exec]
   Unit_hipDrvGraphExecMemsetNodeSetParams_BasicPositive:
     <<: *level_default
     tags: [exec]

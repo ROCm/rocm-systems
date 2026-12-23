@@ -147,6 +147,94 @@ HIP_TEST_CASE(Unit_hipDeviceGraphMemTrim_Positive_AfterChildGraphDestroy) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Repeatedly launches a graph that allocates, uses and frees a large buffer, trimming graph
+ *    memory after every launch so each launch needs fresh physical memory. The cumulative
+ *    allocation is many times the device memory, so any memory the runtime fails to return on
+ *    free or trim surfaces as hipErrorOutOfMemory:
+ *    -# A new graph exec is instantiated for every iteration.
+ *    -# One graph exec is relaunched after every trim.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipDeviceGraphMemTrim.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipDeviceGraphMemTrim_Positive_RepeatedAllocFreeNoLeak) {
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  size_t free_mem = 0, total_mem = 0;
+  HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
+
+  // Large allocations make a leak reach the limit in few iterations. 2 MiB keeps the size a
+  // multiple of the allocation granularity.
+  constexpr size_t kAlign = 2ull << 20;
+  const size_t size = std::min<size_t>(1ull << 30, free_mem / 4) / kAlign * kAlign;
+  REQUIRE(size > 0);
+  // 128 GiB cumulative, or 8x device memory if larger. A per-launch leak exhausts device memory
+  // and whatever the OS can page it to before that.
+  const size_t cumulative = std::max<size_t>(128ull << 30, total_mem * 8);
+  const int iterations = static_cast<int>(cumulative / size);
+  INFO("alloc size " << (size >> 20) << " MiB, iterations " << iterations);
+
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+  int* result = nullptr;
+  HIP_CHECK(hipMalloc(&result, sizeof(int)));
+
+  // Captures alloc -> memset -> copy the first element out -> free.
+  auto capture_graph = [&](hipGraph_t* graph) {
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    void* buffer = nullptr;
+    HIP_CHECK(hipMallocAsync(&buffer, size, stream));
+    HIP_CHECK(hipMemsetD32Async(reinterpret_cast<hipDeviceptr_t>(buffer), 0x5a5a5a5a,
+                                kAlign / sizeof(int), stream));
+    HIP_CHECK(hipMemcpyAsync(result, buffer, sizeof(int), hipMemcpyDeviceToDevice, stream));
+    HIP_CHECK(hipFreeAsync(buffer, stream));
+    HIP_CHECK(hipStreamEndCapture(stream, graph));
+  };
+
+  auto launch_and_check = [&](hipGraphExec_t graph_exec, int iteration) {
+    HIP_CHECK(hipMemsetAsync(result, 0, sizeof(int), stream));
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    int value = 0;
+    HIP_CHECK(hipMemcpyAsync(&value, result, sizeof(int), hipMemcpyDeviceToHost, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    INFO("iteration " << iteration);
+    REQUIRE(value == 0x5a5a5a5a);
+    HIP_CHECK(hipDeviceGraphMemTrim(device));
+  };
+
+  SECTION("New graph exec per iteration") {
+    for (int i = 0; i < iterations; ++i) {
+      hipGraph_t graph;
+      capture_graph(&graph);
+      hipGraphExec_t graph_exec;
+      HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+      launch_and_check(graph_exec, i);
+      HIP_CHECK(hipGraphExecDestroy(graph_exec));
+      HIP_CHECK(hipGraphDestroy(graph));
+    }
+  }
+  SECTION("Graph exec relaunched after trim") {
+    hipGraph_t graph;
+    capture_graph(&graph);
+    hipGraphExec_t graph_exec;
+    HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    for (int i = 0; i < iterations; ++i) {
+      launch_and_check(graph_exec, i);
+    }
+    HIP_CHECK(hipGraphExecDestroy(graph_exec));
+    HIP_CHECK(hipGraphDestroy(graph));
+  }
+
+  HIP_CHECK(hipFree(result));
+  HIP_CHECK(hipStreamDestroy(stream));
+}
+
+/**
  * End doxygen group GraphTest.
  * @}
  */
