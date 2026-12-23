@@ -199,14 +199,34 @@ nlohmann::ordered_json hbmLocationToJson(const HbmLocation& hbm)
     return j;
 }
 
+nlohmann::ordered_json dramLocationToJson(const DramLocation& dram)
+{
+    nlohmann::ordered_json j = nlohmann::ordered_json::object();
+    if (dram.bank_address.has_value())
+    {
+        j["bank_address"] = *dram.bank_address;
+    }
+    if (dram.bank_group.has_value())
+    {
+        j["bank_group"] = *dram.bank_group;
+    }
+    if (dram.row.has_value())
+    {
+        j["row"] = *dram.row;
+    }
+    if (dram.column.has_value())
+    {
+        j["column"] = *dram.column;
+    }
+    return j;
+}
+
 nlohmann::ordered_json errorLocationToJson(
     const ErrorLocation& loc, const std::optional<std::string>& instance)
 {
     nlohmann::ordered_json j;
     j["instance"] = instance ? nlohmann::ordered_json(*instance)
                              : nlohmann::ordered_json(nullptr);
-    j["socket"] = loc.socket.has_value() ? nlohmann::ordered_json(*loc.socket)
-                                         : nlohmann::ordered_json(nullptr);
     j["socket_id"] = loc.socket_id.has_value()
                          ? nlohmann::ordered_json(*loc.socket_id)
                          : nlohmann::ordered_json(nullptr);
@@ -216,6 +236,8 @@ nlohmann::ordered_json errorLocationToJson(
                                    : nlohmann::ordered_json(nullptr);
     j["hbm"] = loc.hbm.has_value() ? hbmLocationToJson(*loc.hbm)
                                    : nlohmann::ordered_json(nullptr);
+    j["dram"] = loc.dram.has_value() ? dramLocationToJson(*loc.dram)
+                                     : nlohmann::ordered_json(nullptr);
     return j;
 }
 
@@ -245,11 +267,11 @@ nlohmann::ordered_json to_json(const DecodedMca& d)
                   loc["instance"] = d.instance
                                         ? nlohmann::ordered_json(*d.instance)
                                         : nlohmann::ordered_json(nullptr);
-                  loc["socket"] = nullptr;
                   loc["socket_id"] = nullptr;
                   loc["die"] = nullptr;
                   loc["cpu"] = nullptr;
                   loc["hbm"] = nullptr;
+                  loc["dram"] = nullptr;
                   return loc;
               }();
     j["error_type"] = d.error_type ? nlohmann::ordered_json(*d.error_type)

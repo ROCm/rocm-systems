@@ -334,7 +334,7 @@ struct BootAfidResult
             r["error_type"] = nullptr;
             r["severity"] = nullptr;
             r["description"] = nullptr;
-            r["socket"] = nullptr;
+            r["socket_id"] = nullptr;
             r["aid"] = nullptr;
             r["additional_data"] = nullptr;
             reports.push_back(std::move(r));

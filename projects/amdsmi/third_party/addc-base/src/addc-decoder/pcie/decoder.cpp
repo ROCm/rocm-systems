@@ -3,9 +3,12 @@
 #include "addc/decoder/pcie/decoder.hpp"
 
 #include "addc-common/base64.hpp"
+#include "registers.hpp"
 #include "addc/cper/amd_section_ids.hpp"
 #include "addc/detail/format.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <ranges>
@@ -257,6 +260,34 @@ void appendAfidsForSetBits(std::vector<int>& afids, uint32_t bits,
     return sub["value"].get<uint32_t>();
 }
 
+[[nodiscard]] std::vector<uint8_t> jsonBytes(const nlohmann::json& body,
+                                             std::string_view key)
+{
+    const std::string k{key};
+    if (!body.contains(k) || !body[k].contains("data"))
+    {
+        return {};
+    }
+    return decodeJsonBytes(body[k]["data"]).value_or(
+        std::vector<uint8_t>{});
+}
+
+// Severity labels from highest to lowest.
+inline constexpr std::array<std::string_view, 4> kSeverityOrder = {
+    "fatal", "non-fatal", "corrected", "informational"};
+
+// The highest severity in a list of severity labels.
+void raiseSeverity(std::size_t& rank, const nlohmann::ordered_json& list)
+{
+    for (const auto& s : list)
+    {
+        const auto it = std::ranges::find(kSeverityOrder,
+                                          s.get_ref<const std::string&>());
+        rank = std::min(rank, static_cast<std::size_t>(
+                                  it - kSeverityOrder.begin()));
+    }
+}
+
 } // namespace
 
 DecodedPcie decode_pcie(const nlohmann::json& pcie_body, uint8_t revision_major)
@@ -319,6 +350,8 @@ DecodedPcie decode_pcie(const nlohmann::json& pcie_body, uint8_t revision_major)
 
     // -- event_report -------------------------------------------------------
     auto& er = result.event_report;
+    // The single highest severity of AER, DPC and flit logging, set below.
+    er["error_severity"] = "informational";
 
     if (pcie_body.contains("portType") && pcie_body["portType"].is_object())
     {
@@ -440,10 +473,34 @@ DecodedPcie decode_pcie(const nlohmann::json& pcie_body, uint8_t revision_major)
 
     // The parser omits AER Info when its validation bit (7) is clear.
     const bool has_aer = aerInfo.is_object() && !aerInfo.empty();
+    std::size_t severity_rank = kSeverityOrder.size() - 1U;
     if (has_aer)
     {
+        raiseSeverity(severity_rank, aer_report["error_severity"]);
         er["aer_info"] = aer_report;
     }
+
+    // The parser omits each of these when its validation bit is clear.
+    const auto cap_bytes = jsonBytes(pcie_body, "capabilityStructure");
+    if (pcie_body.contains("capabilityStructure"))
+    {
+        er["pcie_capability"] = pcie::decode_capability(cap_bytes);
+    }
+    if (pcie_body.contains("dpcInfo"))
+    {
+        auto dpc = pcie::decode_dpc(jsonBytes(pcie_body, "dpcInfo"), cap_bytes);
+        raiseSeverity(severity_rank, dpc["error_severity"]);
+        er["dpc"] = std::move(dpc);
+    }
+    if (pcie_body.contains("flitLoggingDepth"))
+    {
+        auto flit = pcie::decode_flit_logging(
+            static_cast<uint32_t>(jsonU64(pcie_body, "flitLoggingDepth")),
+            jsonBytes(pcie_body, "flitLoggingInfo"));
+        raiseSeverity(severity_rank, flit["error_severity"]);
+        er["flit_logging"] = std::move(flit);
+    }
+    er["error_severity"] = std::string{kSeverityOrder[severity_rank]};
 
     // -- data_array ---------------------------------------------------------
     auto& da = result.data_array;

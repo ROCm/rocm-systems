@@ -117,7 +117,9 @@ struct McaBankDump
     };
 }
 
-/// MCA crashdump: up to 32 banks, each a 512-byte slot.
+/// MCA crashdump banks. A legacy EPYC section has 32 banks, each in a
+/// 512-byte slot; a packed section has registerArraySize / 128 banks of 128
+/// bytes each.
 struct CrashdumpData
 {
     static constexpr std::size_t kNumBanks = 32u;
@@ -156,7 +158,8 @@ struct EpycProcessorContext
     uint32_t ucode{};        ///< Microcode version (header offset 4)
     uint64_t ppin{};         ///< PPIN (header offset 8)
 
-    /// types 1, 2: 16KB buffer parsed as up to 32 MCA banks (blob offset 16).
+    /// types 1, 2: MCA banks (blob offset 16), legacy 32 x 512B slots or
+    /// registerArraySize / 128 packed banks.
     std::optional<CrashdumpData> crashdump;
 
     /// type 3: 8 outbound message registers (blob offset 16, 8 Ã— 4B LE).
@@ -165,10 +168,12 @@ struct EpycProcessorContext
     ///   msg[2..7] = payload (varies by code type + sub type)
     std::optional<std::array<uint32_t, 8>> outbound_msg;
 
-    /// types 1, 2, 3: DfOrigWdtAddr dump (blob offset 16400, 128B).
+    /// DfOrigWdtAddr dump, 128B: legacy blob offset 16400, packed section
+    /// blob offset 16 + registerArraySize.
     std::optional<std::array<uint8_t, 128>> df_wdt_addr;
 
-    /// types 1, 2, 3: DBG_LOG frames (blob offset 16912, variable).
+    /// DBG_LOG frames until the section end: legacy blob offset 16912, packed
+    /// section blob offset 528 + registerArraySize.
     std::vector<DbgLogGroup> dbg_logs;
 };
 

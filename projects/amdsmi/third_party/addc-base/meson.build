@@ -2,7 +2,7 @@ project(
     'addc-base',
     'c',
     'cpp',
-    version: '3.6.0',
+    version: '3.7.0',
     default_options: [
         'cpp_std=c++20',
         'c_std=c11',
@@ -177,6 +177,7 @@ addc_decoder_base_src = files(
     'src/addc-decoder/dbglog/venice.cpp',
     'src/addc-decoder/outbound/msg.cpp',
     'src/addc-decoder/pcie/decoder.cpp',
+    'src/addc-decoder/pcie/registers.cpp',
     'src/addc-decoder/wdt/decoder.cpp',
 )
 if enable_venice
@@ -364,6 +365,14 @@ pcie_section_fields_test = executable(
 )
 test('pcie-section-fields', pcie_section_fields_test)
 
+pcie_dpc_flit_test = executable(
+    'pcie-dpc-flit-test',
+    'tests/pcie_dpc_flit.cpp',
+    dependencies: [addc_cper_parser_dep, addc_decoder_base_dep],
+    cpp_args: base_product_cpp_args,
+)
+test('pcie-dpc-flit', pcie_dpc_flit_test)
+
 ia32x64_contexts_test = executable(
     'ia32x64-contexts-test',
     'tests/ia32x64_contexts.cpp',
@@ -422,6 +431,13 @@ if enable_cpu_project or enable_mi300_gpu_project
         cpp_args: base_product_cpp_args,
     )
     test('epyc-crashdump-dispatch', epyc_crashdump_dispatch_test)
+    epyc_crashdump_layout_test = executable(
+        'epyc-crashdump-layout-test',
+        'tests/epyc_crashdump_layout.cpp',
+        dependencies: addc_cper_pipeline_dep,
+        cpp_args: base_product_cpp_args,
+    )
+    test('epyc-crashdump-layout', epyc_crashdump_layout_test)
 endif
 
 parser_classification_test = executable(

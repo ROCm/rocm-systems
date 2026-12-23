@@ -355,14 +355,18 @@ inline constexpr std::size_t kContextHeaderSize = 16u;
 /// marks corruption and ends the walk. Block 40 with zero fields is one
 /// 256-byte instance. A non-zero `block25_instances` replaces the header
 /// count of block 25 (Uncore Trace DRB), which EPYC pads to a fixed count.
+/// A frame that runs past the end of `blob` is dropped, unless
+/// `zero_fill_tail` is set: then up to 64KB past the end read as zero, like
+/// the zero padding after the last frame of a fixed-size section.
 [[nodiscard]] inline std::vector<DbgLogGroup> parse_dbg_log_frames(
     std::span<const uint8_t> blob, std::size_t offset,
-    uint16_t block25_instances = 0u)
+    uint16_t block25_instances = 0u, bool zero_fill_tail = false)
 {
     std::vector<DbgLogGroup> groups;
-    if (blob.size() <= offset + 4u)
+    if (blob.size() < offset + 4u)
         return groups;
     const std::size_t payload_size = blob.size() - offset;
+    const std::size_t fill = zero_fill_tail ? 65536u : 0u;
     std::size_t off = 0u;
     while (off + 4u <= payload_size)
     {
@@ -382,7 +386,7 @@ inline constexpr std::size_t kContextHeaderSize = 16u;
 
         const std::size_t frame_bytes =
             4u + static_cast<std::size_t>(eff_num) * eff_bsz;
-        if (frame_bytes == 0u || off + frame_bytes > payload_size)
+        if (frame_bytes == 0u || off + frame_bytes > payload_size + fill)
             break;
         DbgLogGroup grp;
         grp.block_id = block_id;
@@ -392,13 +396,15 @@ inline constexpr std::size_t kContextHeaderSize = 16u;
         {
             const std::size_t inst_off =
                 base + 4u + static_cast<std::size_t>(ni) * eff_bsz;
-            if (inst_off + eff_bsz > blob.size())
-                break;
-            const auto first =
-                blob.begin() + static_cast<std::ptrdiff_t>(inst_off);
-            grp.instances.push_back(DbgLogInstance{
-                .data = std::vector<uint8_t>{first, first + eff_bsz},
-            });
+            std::vector<uint8_t> data(eff_bsz, 0u);
+            if (inst_off < blob.size())
+            {
+                const std::size_t avail =
+                    std::min<std::size_t>(eff_bsz, blob.size() - inst_off);
+                std::copy_n(blob.begin() + static_cast<std::ptrdiff_t>(inst_off),
+                            avail, data.begin());
+            }
+            grp.instances.push_back(DbgLogInstance{.data = std::move(data)});
         }
         if (!grp.instances.empty())
             groups.push_back(std::move(grp));
@@ -407,7 +413,7 @@ inline constexpr std::size_t kContextHeaderSize = 16u;
     return groups;
 }
 
-/// Parse one McaBankDump from a 512-byte slot at `offset` within `data`.
+/// Parse one 128-byte McaBankDump at `offset` within `data`.
 /// Out-of-bounds reads return 0.
 [[nodiscard]] inline McaBankDump parse_mca_bank(std::span<const uint8_t> data,
                                                 std::size_t offset) noexcept

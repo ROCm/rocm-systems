@@ -76,9 +76,10 @@ constexpr std::size_t kOffCtxArrSz = kOffCtxBase + 2U;
 constexpr std::size_t kOffCtxUcode = kOffCtxBase + 4U;
 constexpr std::size_t kOffCtxPpin = kOffCtxBase + 8U;
 constexpr std::size_t kCtxMinSize = kOffCtxBase + 16U; // through Ppin
-// sizeof(AMD_CRASHDUMP_PROCESSOR_CONTEXT) = 16 + 16384 + 128 + 384 + 48496 =
-// 65408
-constexpr std::size_t kProcessorContextSize = 65408U;
+// The legacy AMD_CRASHDUMP_PROCESSOR_CONTEXT is 16 + 16384 + 128 + 384 +
+// 48496 = 65408 bytes. A packed (dynamic) section is sized by its
+// registerArraySize and DBG_LOG and can be longer, so the whole rest of the
+// section body is kept.
 
 // --- Portable LE readers -----------------------------------------------------
 
@@ -185,11 +186,9 @@ nlohmann::json parse_amd_epyc_crashdump(
         const uint32_t ucode = read_u32_le(body, kOffCtxUcode);
         const uint64_t ppin = read_u64_le(body, kOffCtxPpin);
 
-        // Raw ProcessorContext bytes -> base64 (entire struct, capped at known
-        // size).
-        const std::size_t ctx_avail =
+        // Raw ProcessorContext bytes -> base64 (rest of the section body).
+        const std::size_t ctx_len =
             (body.size() > kOffCtxBase) ? body.size() - kOffCtxBase : 0U;
-        const std::size_t ctx_len = std::min(ctx_avail, kProcessorContextSize);
         const auto ctx_span = body.subspan(kOffCtxBase, ctx_len);
         const auto effective_ctx_arr_sz = static_cast<uint16_t>(
             std::min<std::size_t>(declared_ctx_arr_sz,

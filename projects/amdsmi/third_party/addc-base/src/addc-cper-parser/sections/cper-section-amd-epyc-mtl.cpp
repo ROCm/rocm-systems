@@ -4,6 +4,7 @@
 
 #include "../base64.hpp"
 #include "../endian.hpp"
+#include "addc/cper/amd_section_ids.hpp"
 #include "addc/detail/format.hpp"
 
 namespace addc::cper::sections
@@ -21,6 +22,10 @@ namespace
 bool matches_amd_epyc_mtl(const RecordHeader& /*header*/,
                           const SectionDescriptor& desc) noexcept
 {
+    if (desc.section_type == kAmdMtlGuid)
+    {
+        return true;
+    }
     // Match on d2==0x1022 and EPYC Venice or newer (program_gen=1, ras_gen>=3).
     if (desc.section_type.d2 != 0x1022U)
     {

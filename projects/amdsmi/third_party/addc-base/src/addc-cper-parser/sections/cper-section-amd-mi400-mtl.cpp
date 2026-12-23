@@ -49,8 +49,9 @@ bool matches_amd_mi400_mtl(
     const RecordHeader& /*header*/,
     const SectionDescriptor& desc) noexcept
 {
-    if (desc.section_type.d2 != 0x1022U ||
-        (desc.section_type.d1 & ~kMpxIdMask) != 0U ||
+    const bool legacy_guid = desc.section_type.d2 == 0x1022U &&
+                             (desc.section_type.d1 & ~kMpxIdMask) == 0U;
+    if ((!legacy_guid && desc.section_type != kAmdMtlGuid) ||
         desc.section_length != kMpxSectionBytes)
     {
         return false;
@@ -82,25 +83,30 @@ nlohmann::json parse_amd_mi400_mtl(
 {
     nlohmann::json j;
 
-    const Guid& guid = desc.section_type;
+    // With the static section type GUID, the scalable GUID is in the FRU ID.
+    const bool static_guid = desc.section_type == kAmdMtlGuid;
+    const Guid& guid = static_guid ? desc.fru_id : desc.section_type;
     const uint64_t die_mp_id = guidDieOrMpId(guid);
 
-    j["scalableGuid"] = {
-        {"sectionType", addc::format("0x{:08x}", guid.d1)},
-        {"mpxId", (guid.d1 & kMpxIdMask) >> 11U},
-        {"vendorId", addc::format("0x{:04x}", guid.d2)},
-        {"cpuId", addc::format("0x{:04x}", guid.d3)},
-        {"gpuDeviceId", addc::format("0x{:04x}", guidGpuDeviceId(guid))},
-        {"dieOrMpId",
-         {
-             {"raw", die_mp_id},
-             {"iodIndex", die_mp_id & 0xFU},
-             {"ccdIndex", (die_mp_id >> 4U) & 0x1FU},
-             {"xcdIndex", (die_mp_id >> 9U) & 0x1FU},
-             {"mpIndex", (die_mp_id >> 14U) & 0x3FU},
-             {"socketOrCardIndex", (die_mp_id >> 43U) & 0x1FU},
-         }},
-    };
+    if (!static_guid || (desc.sec_valid_mask & 0x1U) != 0U)
+    {
+        j["scalableGuid"] = {
+            {"sectionType", addc::format("0x{:08x}", guid.d1)},
+            {"mpxId", (guid.d1 & kMpxIdMask) >> 11U},
+            {"vendorId", addc::format("0x{:04x}", guid.d2)},
+            {"cpuId", addc::format("0x{:04x}", guid.d3)},
+            {"gpuDeviceId", addc::format("0x{:04x}", guidGpuDeviceId(guid))},
+            {"dieOrMpId",
+             {
+                 {"raw", die_mp_id},
+                 {"iodIndex", die_mp_id & 0xFU},
+                 {"ccdIndex", (die_mp_id >> 4U) & 0x1FU},
+                 {"xcdIndex", (die_mp_id >> 9U) & 0x1FU},
+                 {"mpIndex", (die_mp_id >> 14U) & 0x3FU},
+                 {"socketOrCardIndex", (die_mp_id >> 43U) & 0x1FU},
+             }},
+        };
+    }
 
     j["loggingEnabled"] = addc::format("0x{:08x}", read_u32_le(body, 0U));
     j["tailOffset"] = addc::format("0x{:x}", read_u16_le(body, 4U));

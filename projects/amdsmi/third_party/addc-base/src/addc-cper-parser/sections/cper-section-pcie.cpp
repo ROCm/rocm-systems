@@ -954,19 +954,16 @@ nlohmann::json parse_pcie(std::span<const uint8_t> body,
         j["aerInfo"] = buildAerInfo(safe_span(112U, 96U), aer_offset, context);
     }
 
-    // DPC info (92 bytes at 208) - stored as raw base64
+    // DPC info (92 bytes at 208) - stored as raw base64; the PCIe decoder
+    // decodes the registers.
     if (valid(kDpcInfoValid))
     {
         j["dpcInfo"] = nlohmann::json{
             {"data", detail::encode_binary(safe_span(208U, 92U), context)}};
     }
 
-    // Flit logging
-    // TODO: Decode flit logging info into structured fields (flit mode, flit
-    // log entries,
-    //       etc.) per PCIe 6.0+ spec. Currently raw base64 only - no decoding
-    //       in either software decoder. See PCIe Gen 6 spec section on Flit
-    //       Mode Logging.
+    // Flit logging - stored as raw base64; the PCIe decoder decodes the
+    // entries (addc-decoder/pcie/registers.cpp).
     if (valid(kFlitLoggingValid))
     {
         const uint16_t flit_depth =

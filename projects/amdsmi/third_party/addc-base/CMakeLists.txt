@@ -216,6 +216,7 @@ set(_srcs
     src/addc-decoder/dbglog/venice.cpp
     src/addc-decoder/outbound/msg.cpp
     src/addc-decoder/pcie/decoder.cpp
+    src/addc-decoder/pcie/registers.cpp
     src/addc-decoder/wdt/decoder.cpp
 )
 if(ADDC_ENABLE_VENICE)
@@ -344,6 +345,9 @@ if(ADDC_ENABLE_TESTS)
     addc_add_test(pcie-section-fields-test pcie-section-fields
         SOURCES tests/pcie_section_fields.cpp
         LIBS addc_cper_parser addc_decoder_base DEFS ${_addc_product_defs})
+    addc_add_test(pcie-dpc-flit-test pcie-dpc-flit
+        SOURCES tests/pcie_dpc_flit.cpp
+        LIBS addc_cper_parser addc_decoder_base DEFS ${_addc_product_defs})
     addc_add_test(ia32x64-contexts-test ia32x64-contexts
         SOURCES tests/ia32x64_contexts.cpp LIBS addc_cper_parser)
     addc_add_test(parser-boundary-test parser-boundary
@@ -367,6 +371,9 @@ if(ADDC_ENABLE_TESTS)
     if(_addc_cpu_project OR _addc_mi300_gpu_project)
         addc_add_test(epyc-crashdump-dispatch-test epyc-crashdump-dispatch
             SOURCES tests/epyc_crashdump_dispatch.cpp LIBS addc_cper_pipeline
+            DEFS ${_addc_product_defs})
+        addc_add_test(epyc-crashdump-layout-test epyc-crashdump-layout
+            SOURCES tests/epyc_crashdump_layout.cpp LIBS addc_cper_pipeline
             DEFS ${_addc_product_defs})
     endif()
     addc_add_test(parser-classification-test parser-classification

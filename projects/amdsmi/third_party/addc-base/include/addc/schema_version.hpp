@@ -7,6 +7,6 @@
 namespace addc
 {
 
-inline constexpr std::string_view kSchemaVersion = "3.6.0";
+inline constexpr std::string_view kSchemaVersion = "3.7.0";
 
 } // namespace addc

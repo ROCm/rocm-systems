@@ -35,14 +35,22 @@ struct HbmLocation
     std::optional<uint32_t> sid;
 };
 
+struct DramLocation
+{
+    std::optional<uint32_t> bank_address;
+    std::optional<uint32_t> bank_group;
+    std::optional<uint32_t> row;
+    std::optional<uint32_t> column;
+};
+
 struct ErrorLocation
 {
-    std::optional<uint32_t> socket;
-    // Physical socket ID; null when unknown.
+    // Socket ID; null when unknown.
     std::optional<uint32_t> socket_id;
     std::optional<std::string> die;
     std::optional<CpuLocation> cpu;
     std::optional<HbmLocation> hbm;
+    std::optional<DramLocation> dram;
 };
 
 struct DecodedMca

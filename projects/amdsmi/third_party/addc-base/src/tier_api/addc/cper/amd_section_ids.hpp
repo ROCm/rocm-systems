@@ -36,4 +36,13 @@ inline constexpr Guid kAmdGpuRuntimeGuid{
     0x48f6U,
     {0x81U, 0xa2U, 0xacU, 0x69U, 0x17U, 0x80U, 0x55U, 0x1dU}};
 
+/// AMD MPx Trace Log (MTL) section type GUID. Newer firmware uses this static
+/// GUID; earlier firmware identifies MTL by vendor ID 0x1022 in the GUID's
+/// second field. Both are accepted.
+inline constexpr Guid kAmdMtlGuid{
+    0x5280ed21U,
+    0x4337U,
+    0x427fU,
+    {0xb6U, 0x0bU, 0x66U, 0xf8U, 0x4fU, 0xd6U, 0x4bU, 0x85U}};
+
 } // namespace addc::cper
