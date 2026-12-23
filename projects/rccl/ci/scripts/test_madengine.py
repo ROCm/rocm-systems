@@ -101,6 +101,7 @@ OVERLAY_DOCKERFILES = {
 }
 OVERLAY_LIBS = {CANDIDATE: "rccl_libs", BASELINE: "rccl_libs_baseline"}
 SGLANG_MAD_DOCKERFILE = "docker/sglang_disagg_inference_full_overlay.ubuntu.amd.Dockerfile"
+SGLANG_SERVING_MAD_DOCKERFILE = "docker/pyt_infx.ubuntu.amd.Dockerfile"
 
 # Must not predate ROCm/madengine#213: the A/B runs madengine inside salloc.
 # Nor #246: before it every container got --cap-add SYS_ADMIN, which
@@ -110,6 +111,10 @@ MADENGINE_REF = "32b9f30a609be88020a7083097700541a158d451"  # develop, has #190,
 MAD_REPO = "https://github.com/ROCm/MAD.git"
 MAD_REF = "36339bd825f9c3772e35a54adfeba9635d6765da"  # mad-rccl, has MAD#279, #280 and #284
 MAD_BRANCH = "mad-rccl"
+# For the single-node serving workloads only: MAD_REF predates ROCm/MAD#285,
+# which added run_infx.sh, and moving it would change what every other
+# workload runs.
+SGLANG_SERVING_MAD_REF = "a48542e1cb41d21f7329ba251a7f47f1d211b222"  # mad-rccl, MAD#285
 
 # Primus is not vendored in MAD; tools/fetch_primus.sh checks it out into
 # scripts/Primus, and the MaxText images COPY that tree in. Pinned rather than
@@ -123,6 +128,30 @@ MAD_BRANCH = "mad-rccl"
 # tying us to v26.7.0.
 PRIMUS_URL = "https://github.com/AMD-AGI/Primus"
 PRIMUS_REF = "v26.7.0"
+
+# Shared by the single-node sglang workloads.
+SGLANG_SERVING_ENV = {
+    # INFO: at WARN the servers print no version banner to verify the swap by.
+    "NCCL_DEBUG": "INFO",
+    "NCCL_DEBUG_SUBSYS": "INIT,NET",
+    "MAD_SYSTEM_GPU_ARCHITECTURE": "gfx950",
+    # MAD_DATAHOME names the mounted weights; nothing may be downloaded.
+    "HF_HUB_OFFLINE": "1",
+    "HF_HOME": "/tmp/hf_home",
+    "HF_HUB_CACHE": "/tmp/hf_cache",
+    # As for deepseek-r1-sglang-disagg: part of meta64 has less VRAM per GPU.
+    "SGLANG_ENABLE_TP_MEMORY_INBALANCE_CHECK": "0",
+    # A server that never comes up otherwise holds the node for 90 minutes.
+    "SGLANG_SERVER_START_TIMEOUT": "3600",
+}
+# MAD passes --dataset-name random, which samples ShareGPT and downloads it;
+# the last one wins. Token ids are sent as they are, so a prompt is exactly
+# as long as asked for.
+SGLANG_SERVING_BENCH_ARGS = {"--dataset-name": "random-ids", "--tokenize-prompt": True}
+SGLANG_SERVING_DOCKER_OPTIONS = (
+    "--privileged --group-add render --shm-size 64G "
+    "--security-opt seccomp=unconfined --cap-add IPC_LOCK --ulimit memlock=-1"
+)
 
 WORKLOAD_CONFIGS = {
     "llama-3.1-70b-training": {
@@ -420,6 +449,182 @@ WORKLOAD_CONFIGS = {
             "--ulimit nofile=1048576:1048576 "
             "-v /sys:/sys:ro -v /run/udev:/run/udev:ro -e SLURM_JOB_ID",
     },
+    # The next two serve one model on one node, so all their RCCL traffic is
+    # intra-node. The server flags and env are InferenceX's MI355X recipes for
+    # two points that send large messages through RCCL; plain tensor-parallel
+    # points mostly bypass it (SGLang's AllReduce there is its own
+    # shared-memory one). The message sizes below were logged under
+    # InferenceX's own load. The load here is a different one: a fixed-length
+    # sweep point replaces its timed replay of agentic traces, so that both
+    # phases do the same work and can be compared. Do not compare the numbers
+    # with InferenceX's.
+    #
+    # Prompts are as long as --chunked-prefill-size, because it is the full
+    # prefill chunks that make the large messages; output is short because
+    # speculative decoding is noisier than prefill.
+    #
+    # GLM-5.2 with decode-context parallelism: Send/Recv and AllGather of
+    # hundreds of MB.
+    "glm-5.2-dcp-sglang": {
+        "type": "inference",
+        "schedule": "weekly",
+        "family": "sglang",
+        "mad_ref": SGLANG_SERVING_MAD_REF,
+        "model_repo": "sglang-glm-5.2-dcp",
+        # The recipe's image is the rocm720 build of the same day: the
+        # candidate librccl is kpack-split, and a pre-kpack HIP runtime
+        # segfaults on it. The 20261021 build that DeepSeek-V4.1-Flash uses
+        # below cannot capture this server's decode graphs (`lse` unassigned).
+        "base_image": "lmsysorg/sglang-rocm:v0.5.22-rocm10-mi35x-20261028",
+        "gpu_target": "gfx950",
+        "metric_key": "throughput_tot",
+        "metric_unit": "input + output tok/s of the whole node",
+        "multiple_results": "perf_GLM-5.2-MXFP4.csv",
+        "precisions": ["isl32768_osl256_con16"],
+        "tags": ["pyt", "sglang", "inference", "glm-5.2"],
+        "server": {
+            "benchmark": "serving",
+            "model": "amd/GLM-5.2-MXFP4",
+            "tp": 4,
+            "inp": 32768,
+            "out": 256,
+            "max_concurrency": 16,
+            "num_prompts": 160,
+            "dtype": "auto",
+            "env": {
+                "PYTHONNOUSERSITE": "1",
+                "SGLANG_TIMEOUT_KEEP_ALIVE": "900",
+                "SGLANG_OPT_USE_TOPK_V2": "true",
+            },
+            "extra_args": {
+                "--trust-remote-code": True,
+                "--kv-cache-dtype": "fp8_e4m3",
+                "--dsa-prefill-backend": "triton",
+                "--dsa-decode-backend": "triton",
+                "--tool-call-parser": "glm47",
+                "--reasoning-parser": "glm45",
+                "--chunked-prefill-size": 32768,
+                "--mem-fraction-static": 0.85,
+                "--speculative-algorithm": "EAGLE",
+                "--speculative-num-steps": 5,
+                "--speculative-eagle-topk": 1,
+                "--speculative-num-draft-tokens": 6,
+                "--watchdog-timeout": 1800,
+                "--enable-metrics": True,
+                "--expert-parallel-size": 4,
+                "--decode-context-parallel-size": 4,
+                "--max-running-requests": 32,
+                "--cuda-graph-max-bs-decode": 32,
+            },
+            "bench_args": SGLANG_SERVING_BENCH_ARGS,
+        },
+        "model_mounts": {"/apps/models_blog/GLM-5.2-MXFP4": "/models/GLM-5.2-MXFP4"},
+        "env_vars": {
+            **SGLANG_SERVING_ENV,
+            "MAD_DATAHOME": "/models/GLM-5.2-MXFP4",
+        },
+        "mount_host_ib_libs": False,
+        # The weights are staged on Ruby only.
+        "clusters": ["ruby"],
+        "required_nodes": 1,
+        "slurm_partition": "meta64",
+        "gpus_per_node": 8,
+        "time_limit": "03:00:00",
+        "docker_run_options": SGLANG_SERVING_DOCKER_OPTIONS,
+    },
+    # DeepSeek-V4.1-Flash with DP-attention: AllGather and Broadcast of up to
+    # 168 MB.
+    "deepseek-v4.1-flash-dp-sglang": {
+        "type": "inference",
+        "schedule": "weekly",
+        "family": "sglang",
+        "mad_ref": SGLANG_SERVING_MAD_REF,
+        "model_repo": "sglang-deepseek-v4.1-flash-dp",
+        "base_image": "lmsysorg/sglang-rocm:v0.5.22-rocm10-mi35x-20261021",
+        "gpu_target": "gfx950",
+        "metric_key": "throughput_tot",
+        "metric_unit": "input + output tok/s of the whole node",
+        "multiple_results": "perf_DeepSeek-V4.1-Flash.csv",
+        "precisions": ["isl32768_osl256_con64"],
+        "tags": ["pyt", "sglang", "inference", "deepseek-v4.1-flash"],
+        "server": {
+            "benchmark": "serving",
+            "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+            "tp": 2,
+            "inp": 32768,
+            "out": 256,
+            "max_concurrency": 64,
+            "num_prompts": 640,
+            "dtype": "auto",
+            "env": {
+                "PYTHONNOUSERSITE": "1",
+                "PYTHONUNBUFFERED": "1",
+                "SGLANG_TIMEOUT_KEEP_ALIVE": "900",
+                "SGLANG_DEFAULT_THINKING": "1",
+                "SGLANG_DSV41_REASONING_EFFORT": "high",
+                "SGLANG_ENABLE_DSV41_ENGRAM_HOST_TABLE": "1",
+                "SGLANG_DSV41_ENGRAM_HOST_TABLE_LAYOUT": "per_rank",
+                "SGLANG_USE_AITER": "1",
+                "SGLANG_USE_ROCM700A": "0",
+                "TRITON_HIP_USE_ASYNC_COPY": "0",
+                "ROCM_QUICK_REDUCE_QUANTIZATION": "INT8",
+                "SGLANG_OPT_HIP_OPUS_SPARSE_PREFILL": "true",
+                "SGLANG_OPT_HIP_FLYDSL_MXFP8": "1",
+                "SGLANG_HIP_FP4_INDEXER_ROWGROUP": "1",
+                "TORCH_BLAS_PREFER_HIPBLASLT": "1",
+                "HSA_NO_SCRATCH_RECLAIM": "0",
+                "GPU_MAX_HW_QUEUES": "5",
+                "SGLANG_SHARED_EXPERT_TP1": "1",
+                "SGLANG_DP_USE_GATHERV": "1",
+                "SGLANG_DP_USE_REDUCE_SCATTER": "1",
+                "SGLANG_AITER_CAPTURE_COPY_IN": "1",
+                "SGLANG_HIP_DSV41_INDEX_K_PAGE8": "1",
+            },
+            "extra_args": {
+                "--trust-remote-code": True,
+                "--speculative-algorithm": "DSPARK",
+                "--speculative-dspark-block-size": 5,
+                "--enforce-shared-experts-fusion": True,
+                "--fp8-gemm-backend": "aiter",
+                "--cuda-graph-max-bs-decode": 64,
+                "--enable-decoder-swa-bounded-replay": True,
+                "--cuda-graph-backend-prefill": "disabled",
+                "--reasoning-parser": "auto",
+                "--tool-call-parser": "auto",
+                "--watchdog-timeout": 3600,
+                "--enable-metrics": True,
+                "--data-parallel-size": 2,
+                "--enable-dp-attention": True,
+                "--enable-dp-lm-head": True,
+                "--enable-prefill-delayer": True,
+                "--enable-dp-attention-local-control-broadcast": True,
+                "--tokenizer-worker-num": 2,
+                "--prefill-delayer-token-usage-low-watermark": 0.7,
+                "--load-balance-method": "total_requests",
+                "--mem-fraction-static": 0.85,
+                "--chunked-prefill-size": 32768,
+                "--prefill-decode-interval": 16,
+                "--swa-prefix-tails": 4096,
+                "--max-running-requests": 64,
+            },
+            "bench_args": SGLANG_SERVING_BENCH_ARGS,
+        },
+        "model_mounts": {
+            "/apps/models_blog/DeepSeek-V4.1-Flash": "/models/DeepSeek-V4.1-Flash",
+        },
+        "env_vars": {
+            **SGLANG_SERVING_ENV,
+            "MAD_DATAHOME": "/models/DeepSeek-V4.1-Flash",
+        },
+        "mount_host_ib_libs": False,
+        # The weights are staged on Ruby only.
+        "clusters": ["ruby"],
+        "required_nodes": 1,
+        "slurm_partition": "meta64",
+        "gpus_per_node": 8,
+        "time_limit": "03:00:00",
+        "docker_run_options": SGLANG_SERVING_DOCKER_OPTIONS,
+    },
 }
 
 CLUSTER_CONFIGS = {
@@ -607,7 +812,18 @@ def fetch_primus(mad_dir: Path) -> Path:
     return primus_dir
 
 
-def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
+def write_sglang_config(work_dir: Path, workload_name: str, workload_config: dict) -> Path:
+    """Put the workload's server block where MAD's run_infx.sh reads configs from.
+
+    As JSON, which YAML contains, so the driver needs no PyYAML.
+    """
+    path = work_dir / "scripts" / "sglang" / "configs" / f"{workload_name}.yaml"
+    path.write_text(json.dumps([workload_config["server"]], indent=2) + "\n")
+    return path
+
+
+def install_madengine(work_dir: Path, family: str = "megatron",
+                      mad_ref: str = MAD_REF) -> Path:
     """Clone and install madengine into the current Python environment."""
     madengine_dir = work_dir / "madengine"
     mad_dir = work_dir / "MAD"
@@ -628,7 +844,7 @@ def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
         )
 
     if not mad_dir.exists():
-        log.info("Cloning MAD (%s) at %s...", MAD_BRANCH, MAD_REF[:12])
+        log.info("Cloning MAD (%s) at %s...", MAD_BRANCH, mad_ref[:12])
         subprocess.run(
             ["git", "clone", "--depth=1", "--branch", MAD_BRANCH, MAD_REPO, str(mad_dir)],
             check=True,
@@ -640,14 +856,14 @@ def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
             ["git", "-C", str(mad_dir), "rev-parse", "HEAD"],
             capture_output=True, text=True, check=True,
         ).stdout.strip()
-        if not head.startswith(MAD_REF[:12]):
-            log.info("MAD HEAD %s != pinned %s, fetching...", head[:12], MAD_REF[:12])
+        if not head.startswith(mad_ref[:12]):
+            log.info("MAD HEAD %s != pinned %s, fetching...", head[:12], mad_ref[:12])
             subprocess.run(
-                ["git", "-C", str(mad_dir), "fetch", "--depth=1", "origin", MAD_REF],
+                ["git", "-C", str(mad_dir), "fetch", "--depth=1", "origin", mad_ref],
                 check=True,
             )
             subprocess.run(
-                ["git", "-C", str(mad_dir), "checkout", MAD_REF],
+                ["git", "-C", str(mad_dir), "checkout", mad_ref],
                 check=True,
             )
         else:
@@ -667,6 +883,9 @@ def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
     elif family == "sglang-disagg":
         scripts_src = mad_dir / "scripts" / "sglang_disagg"
         scripts_name = "sglang_disagg"
+    elif family == "sglang":
+        scripts_src = mad_dir / "scripts" / "sglang"
+        scripts_name = "sglang"
     else:
         scripts_src = mad_dir / "scripts" / "primus_megatron-lm"
         if not scripts_src.is_dir():
@@ -686,12 +905,17 @@ def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
         if family == "maxtext":
             raise RuntimeError(
                 f"MAD jax-maxtext scripts not found at {scripts_src} -- "
-                f"MAD pin {MAD_REF[:12]} predates ROCm/MAD#228"
+                f"MAD pin {mad_ref[:12]} predates ROCm/MAD#228"
             )
         if family == "sglang-disagg":
             raise RuntimeError(
                 f"MAD sglang_disagg scripts not found at {scripts_src} -- "
-                f"MAD pin {MAD_REF[:12]} does not carry them"
+                f"MAD pin {mad_ref[:12]} does not carry them"
+            )
+        if family == "sglang":
+            raise RuntimeError(
+                f"MAD sglang scripts not found at {scripts_src} -- "
+                f"MAD pin {mad_ref[:12]} does not carry them"
             )
         log.error("MAD primus scripts not found — expected at %s", scripts_src)
 
@@ -699,8 +923,22 @@ def install_madengine(work_dir: Path, family: str = "megatron") -> Path:
         fetch_primus(mad_dir)
     if family == "sglang-disagg" and not (mad_dir / SGLANG_MAD_DOCKERFILE).is_file():
         raise RuntimeError(
-            f"MAD pin {MAD_REF[:12]} has no {SGLANG_MAD_DOCKERFILE}"
+            f"MAD pin {mad_ref[:12]} has no {SGLANG_MAD_DOCKERFILE}"
         )
+
+    if family == "sglang":
+        # run_infx.sh sources ../scripts/common/infx_run_lib.sh.
+        common = mad_dir / "scripts" / "common"
+        for needed in (scripts_src / "run_infx.sh", common / "infx_run_lib.sh",
+                       mad_dir / SGLANG_SERVING_MAD_DOCKERFILE):
+            if not needed.is_file():
+                raise RuntimeError(
+                    f"MAD pin {mad_ref[:12]} has no {needed.relative_to(mad_dir)} -- "
+                    "it predates ROCm/MAD#285"
+                )
+        common_dst = work_dir / "scripts" / "common"
+        if not common_dst.exists():
+            subprocess.run(["cp", "-r", str(common), str(common_dst)], check=True)
 
     result = subprocess.run(
         ["madengine", "--version"],
@@ -1492,19 +1730,20 @@ def base_identity(from_ref: str) -> str:
 SGLANG_SWAP_TOOLS = "RUN pip install --no-cache-dir patchelf==0.18.0.0\n"
 
 
-def sglang_recipe(mad_dir: Path, from_ref: str) -> str:
+def sglang_recipe(mad_dir: Path, from_ref: str,
+                  dockerfile: str = SGLANG_MAD_DOCKERFILE) -> str:
     """MAD's sglang Dockerfile on *from_ref*, plus what the RCCL swap needs.
 
     The base becomes a literal FROM rather than the ARG default, so no build
     argument can move it off the digest both A/B images were pinned to.
     """
-    text = (mad_dir / SGLANG_MAD_DOCKERFILE).read_text()
+    text = (mad_dir / dockerfile).read_text()
     pinned, count = re.subn(
         r"(?m)^FROM \$\{?BASE_DOCKER\}?\s*$", f"FROM {from_ref}", text
     )
     if count != 1:
         raise RuntimeError(
-            f"{SGLANG_MAD_DOCKERFILE} at MAD {MAD_REF[:12]} has {count} "
+            f"MAD's {dockerfile} has {count} "
             f"`FROM $BASE_DOCKER` lines, expected 1"
         )
     return f"{pinned}\n{SGLANG_SWAP_TOOLS}"
@@ -1619,7 +1858,7 @@ def stage_rccl_overlay(
             f"FROM {from_ref or base_image}\n\n{MAXTEXT_PRIMUS_PAYLOAD}\n"
             f"COPY {libs}/ /tmp/rccl_ci/\n{swap}\nENV NCCL_DEBUG=WARN\n"
         )
-    elif family == "sglang-disagg":
+    elif family in ("sglang-disagg", "sglang"):
         # MAD's recipe plus the swap, as for MaxText: the sgl-dev base does
         # not have the Primus image's layout, so the targets are discovered
         # rather than assumed.
@@ -1627,8 +1866,11 @@ def stage_rccl_overlay(
             bridge=_soname_bridge_discovered(rccl_needed),
             kpack=has_kpack_files,
         )
+        mad_dockerfile = (SGLANG_MAD_DOCKERFILE if family == "sglang-disagg"
+                          else SGLANG_SERVING_MAD_DOCKERFILE)
+        recipe = sglang_recipe(work_dir / "MAD", from_ref or base_image, mad_dockerfile)
         dockerfile.write_text(
-            f"{sglang_recipe(work_dir / 'MAD', from_ref or base_image)}\n"
+            f"{recipe}\n"
             f"COPY {libs}/ /tmp/rccl_ci/\n{swap}\nENV NCCL_DEBUG=WARN\n"
         )
     elif uses_kpack:
@@ -1750,6 +1992,8 @@ def generate_manifest(
         scripts_dir = work_dir / "scripts" / "jax-maxtext"
     elif family == "sglang-disagg":
         scripts_dir = work_dir / "scripts" / "sglang_disagg"
+    elif family == "sglang":
+        scripts_dir = work_dir / "scripts" / "sglang"
     else:
         scripts_dir = work_dir / "scripts" / "primus_megatron-lm"
         if not scripts_dir.is_dir():
@@ -1765,6 +2009,9 @@ def generate_manifest(
             model_args += f" {extra_args}"
     elif family == "sglang-disagg":
         model_args = workload_config["model_args"]
+    elif family == "sglang":
+        model_args = (f"--model_repo {workload_config['server']['model']} "
+                      f"--config configs/{workload_name}.yaml --variant all")
     else:
         model_args = f"--model_repo {model_repo}"
 
@@ -1824,6 +2071,9 @@ def generate_manifest(
         for host_path, container_path in cluster_config["model_mounts"].items():
             docker_run_opts += f" -v {host_path}:{container_path}:ro"
 
+    for host_path, container_path in workload_config.get("model_mounts", {}).items():
+        docker_run_opts += f" -v {host_path}:{container_path}:ro"
+
     # When --skip-overlay-build is used the base image still has its
     # bundled RCCL.  Bind-mount the CI-built librccl.so (and kpack
     # files if present) over the container's copies so we actually
@@ -1833,7 +2083,7 @@ def generate_manifest(
         # do not exist, and `docker run -v` CREATES a missing source as an empty
         # root-owned directory rather than refusing -- so the run would look
         # healthy while measuring the image's own RCCL. Refuse instead.
-        if family in ("maxtext", "sglang-disagg"):
+        if family in ("maxtext", "sglang-disagg", "sglang"):
             raise RuntimeError(
                 f"--skip-overlay-build is not supported for the {family} family: "
                 "the bind-mount targets are Primus-image paths absent from "
@@ -1902,7 +2152,8 @@ def generate_manifest(
                 "name": model_repo,
                 "tags": workload_config.get("tags", ["pyt", "pretrain", "training"]),
                 "dockerfile": "N/A (overlay image)",
-                "scripts": f"scripts/{scripts_dir.name}/run.sh",
+                "scripts": f"scripts/{scripts_dir.name}/"
+                           + ("run_infx.sh" if family == "sglang" else "run.sh"),
                 "n_gpus": "-1",
                 "owner": "",
                 "training_precision": workload_config.get("training_precision", ""),
@@ -1929,7 +2180,7 @@ def generate_manifest(
             "target": "slurm",
             "slurm": slurm_config,
             "distributed": {
-                "launcher": "sglang-disagg" if family == "sglang-disagg" else "primus",
+                "launcher": family if family in ("sglang-disagg", "sglang") else "primus",
                 "backend": "nccl",
                 "port": 29500,
                 "nnodes": nodes,
@@ -1974,6 +2225,14 @@ def generate_manifest(
             "docker_gpus": gpu_indices,
         },
     }
+
+    if nodes == 1:
+        # madengine would submit a job of its own for one node; RUN_ONE_NODE
+        # starts it on the allocated node instead, and there it only runs the
+        # container.
+        deployment = manifest["deployment_config"]
+        del deployment["slurm"]
+        deployment.update(target="docker", gpus_per_node=gpus_per_node)
 
     manifest_path = (run_dir or work_dir) / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2))
@@ -2142,7 +2401,7 @@ def repro_env(
         "MADENGINE_REF": MADENGINE_REF,
         "MAD_REPO": MAD_REPO,
         "MAD_BRANCH": MAD_BRANCH,
-        "MAD_REF": MAD_REF,
+        "MAD_REF": workload_config.get("mad_ref", MAD_REF),
         "PRIMUS_REF": PRIMUS_REF if family == "maxtext" else "",
         "REPRO_PARTITION": cluster_config.get(
             "slurm_partition", workload_config["slurm_partition"]
@@ -2179,9 +2438,7 @@ the refs, image digests and cluster settings. The run's own numbers are in the
    maps to `nobody`.
 4. `salloc -p "$REPRO_PARTITION" -N "$REPRO_NODES" --exclusive -t "$REPRO_TIME_LIMIT" $REPRO_SALLOC_ARGS`
    (unquoted: the cluster's QoS, account and GPU options, if it needs any),
-   then inside it: `madengine run --manifest-file manifest.repro.json --live-output`
-   madengine runs in place in the allocation; node 0 builds the image from
-   `overlay_ctx/` and the other nodes load it.
+   then inside it: {run_step}
 
 - The baseline phase is `manifest.baseline.repro.json`. Run it from a second copy
   of this directory: each phase writes `perf.csv` and `slurm_output/` to its cwd.
@@ -2193,6 +2450,17 @@ the refs, image digests and cluster settings. The run's own numbers are in the
 - `BASE_DIGEST` is what `BASE_IMAGE` pointed to when CI ran; both phases'
   images build from it.
 """
+
+
+REPRO_RUN_STEP = """\
+`madengine run --manifest-file manifest.repro.json --live-output`
+   madengine runs in place in the allocation; node 0 builds the image from
+   `overlay_ctx/` and the other nodes load it."""
+REPRO_RUN_STEP_ONE_NODE = """\
+`srun --ntasks=1 bash run_one_node.sh "$PWD" manifest.repro.json`
+   Not `madengine run` itself: for one node it would submit a job of its own.
+   The script runs it on the allocated node, which builds the image from
+   `overlay_ctx/`; step 3 is not needed."""
 
 
 def write_repro_bundle(
@@ -2249,7 +2517,10 @@ def write_repro_bundle(
         "# Source before running; see REPRO.md.\n"
         + "".join(f"export {k}={shlex.quote(v)}\n" for k, v in values.items())
     )
-    readme_values = {"CI_RUN_URL": "", "CI_RUN_ID": "(local run)", **values}
+    if nodes == 1:
+        (bundle / "run_one_node.sh").write_text(RUN_ONE_NODE)
+    readme_values = {"CI_RUN_URL": "", "CI_RUN_ID": "(local run)", **values,
+                     "run_step": REPRO_RUN_STEP_ONE_NODE if nodes == 1 else REPRO_RUN_STEP}
     (bundle / "REPRO.md").write_text(REPRO_README.format(**readme_values))
     log.info("Repro bundle written to: %s", bundle)
     return bundle
@@ -2285,6 +2556,36 @@ else
     echo "  skip $(hostname -s): no passwordless sudo"
 fi
 exit 0
+"""
+
+# A one-node phase: what madengine's own per-node task does in a multi-node run.
+# $1 is the phase directory, $2 the manifest in it. The container writes as root,
+# which a root-squashed NFS refuses, so it works in a node-local copy; the
+# workspace is left to CLEANUP_IMAGES. `-u MAD_DOCKER_BUILDS`: with it set,
+# node 0 also saves the image for nodes that are not there.
+RUN_ONE_NODE = """\
+#!/bin/bash
+run_dir="$1"
+manifest="$2"
+base="${SLURM_TMPDIR:-/tmp}"
+[ -d "$base" ] && [ -w "$base" ] || base=/tmp
+ws=$(mktemp -d "$base/madengine_job_${SLURM_JOB_ID}_XXXXXX") || exit 1
+logs="$run_dir/slurm_output"
+mkdir -p "$logs" || exit 1
+set -o pipefail
+tar -C "$run_dir" --exclude=./slurm_output -cf - . | tar -C "$ws" -xf - || exit 1
+cd "$ws" || exit 1
+log="$logs/madengine_${SLURM_JOB_ID}_node_0"
+echo "Running on $(hostname -s) in $ws; output in $log.out"
+env -u MAD_DOCKER_BUILDS RANK=0 NNODES=1 MAD_COLLECT_METRICS=true \\
+    madengine run --manifest-file "$manifest" --live-output > "$log.out" 2> "$log.err"
+status=$?
+[ "$status" -eq 0 ] || tail -n 40 "$log.out" "$log.err"
+for f in perf*.csv perf*.json; do
+    [ -f "$f" ] || continue
+    cp "$f" "$run_dir/" || status=1
+done
+exit "$status"
 """
 
 # Run on every node after both phases. Container output is root-owned, so the
@@ -2399,6 +2700,13 @@ def run_ab_in_one_allocation(
         ]
         release_memory = work_dir / "ab" / "release_host_memory.sh"
         release_memory.write_text(RELEASE_HOST_MEMORY)
+    run_phase = "madengine run -m manifest.json -o perf.csv --live-output --verbose"
+    if nodes == 1:
+        one_node = work_dir / "ab" / "run_one_node.sh"
+        one_node.parent.mkdir(parents=True, exist_ok=True)
+        one_node.write_text(RUN_ONE_NODE)
+        run_phase = ("srun --nodes=1 --ntasks=1 --overlap bash "
+                     f'{shlex.quote(str(one_node))} "$PWD" manifest.json')
     for phase, run_dir in phases:
         script_lines += ["", f'echo "===== phase: {phase} ====="']
         if workload_config.get("family") == "sglang-disagg":
@@ -2408,7 +2716,7 @@ def run_ab_in_one_allocation(
             )
         script_lines += [
             f"cd {shlex.quote(str(run_dir))} || exit 1",
-            "madengine run -m manifest.json -o perf.csv --live-output --verbose",
+            run_phase,
             "echo $? > " + shlex.quote(str(run_dir / "exit_code")),
         ]
     cleanup = work_dir / "ab" / "cleanup_images.sh"
@@ -2683,14 +2991,21 @@ def _row_precision(row: dict) -> str:
 
     An inference sweep has no precision; its rows are named
     ``<model>_<xPyD>_isl<I>_osl<O>_con<C>``, and the point is what the two
-    phases have in common.
+    phases have in common. MAD's single-node sglang runner names the model
+    only and reports the point in columns.
     """
     precision = (row.get("training_precision")
                  or row.get("multi_results", {}).get("precision", ""))
     if precision:
         return precision
     point = _SWEEP_POINT_RE.search(row.get("model", ""))
-    return point.group(1) if point else ""
+    if point:
+        return point.group(1)
+    columns = row.get("multi_results", {})
+    lengths = [columns.get(k) for k in ("inp", "out", "max_concurrency")]
+    if not all(lengths):
+        return ""
+    return "isl{}_osl{}_con{}".format(*lengths)
 
 
 def _usable_metric(val: float) -> bool:
@@ -2971,9 +3286,10 @@ def metrics_prove_completion(family: str, phase_results: dict) -> bool:
     MaxText: its wrapper parses a crashed run's partial steps too and exits
     with the training's own code, so metrics do not prove completion. Nor for
     sglang-disagg: MAD's benchmark keeps the points of the iterations that
-    finished when a later one fails, and its parser marks them SUCCESS.
+    finished when a later one fails, and its parser marks them SUCCESS. Nor for
+    sglang: run_infx.sh fails a run that lost too many requests, metrics or not.
     """
-    if family in ("maxtext", "sglang-disagg") or not phase_results:
+    if family in ("maxtext", "sglang-disagg", "sglang") or not phase_results:
         return False
     rows = [r for phase_rows in phase_results.values() for r in phase_rows]
     return (
@@ -3329,12 +3645,11 @@ def main() -> None:
     args = parser.parse_args()
     setup_report.notify(args.notify_email, args.teams_webhook, report_subject(args))
     setup_report.step("Check arguments")
-    # madengine runs inside our allocation only for multi-node workloads; a
-    # single-node phase gets its own sbatch, possibly on other nodes.
-    if args.nodes < 2:
-        parser.error("--nodes must be at least 2 for a same-node A/B")
-
     workload_config = WORKLOAD_CONFIGS[args.workload]
+    # The multi-node workloads measure the network too; one node would record
+    # something else under their name.
+    if args.nodes < 2 and workload_config.get("required_nodes") != 1:
+        parser.error(f"--nodes must be at least 2 for {args.workload}")
     cluster_config = CLUSTER_CONFIGS[args.cluster]
 
     # Before anything takes an allocation. The workflow's `nodes` input
@@ -3344,9 +3659,8 @@ def main() -> None:
     required_nodes = workload_config.get("required_nodes")
     if required_nodes is not None and args.nodes != required_nodes:
         log.error(
-            "%s is only supported at %d nodes (got %d): its parallelism and "
-            "per_device_batch_size were validated at that scale and the memory "
-            "headroom does not survive a different one.",
+            "%s is only supported at %d node(s) (got %d): its parallelism and "
+            "memory headroom were validated at that scale only.",
             args.workload, required_nodes, args.nodes,
         )
         sys.exit(1)
@@ -3422,7 +3736,10 @@ def main() -> None:
     # Step 2: Install madengine
     setup_report.step("Install madengine")
     family = workload_config.get("family", "megatron")
-    install_madengine(work_dir, family=family)
+    install_madengine(work_dir, family=family,
+                      mad_ref=workload_config.get("mad_ref", MAD_REF))
+    if family == "sglang":
+        write_sglang_config(work_dir, args.workload, workload_config)
     check_mad_knobs(work_dir, workload_config)
 
     primus_dir = work_dir / "MAD" / "scripts" / "Primus" if family == "maxtext" else None
