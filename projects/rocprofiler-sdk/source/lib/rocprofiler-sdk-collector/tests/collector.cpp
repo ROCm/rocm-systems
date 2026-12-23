@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
@@ -118,18 +119,36 @@ have_session_daemon()
     return false;
 }
 
+// ROCPROFILER_COLLECTOR_TESTS_REQUIRED=1 (set in CI where LTTng is installed): a missing
+// prerequisite fails the test instead of skipping it, so that the tests cannot pass by not
+// running.
+bool
+collector_tests_required()
+{
+    const auto* value = std::getenv("ROCPROFILER_COLLECTOR_TESTS_REQUIRED");
+    return value != nullptr && value[0] != '\0' && std::string_view{value} != "0";
+}
+
+#define SKIP_OR_FAIL(MESSAGE)                                                                      \
+    do                                                                                             \
+    {                                                                                              \
+        if(collector_tests_required())                                                             \
+            FAIL() << MESSAGE << " (ROCPROFILER_COLLECTOR_TESTS_REQUIRED is set)";                 \
+        GTEST_SKIP() << MESSAGE;                                                                   \
+    } while(0)
+
 #define SKIP_WITHOUT_SESSION_DAEMON()                                                              \
     do                                                                                             \
     {                                                                                              \
         if(!have_session_daemon())                                                                 \
-            GTEST_SKIP() << "lttng-sessiond not found (set ROCPROFILER_COLLECTOR_LTTNG_PREFIX)";   \
+            SKIP_OR_FAIL("lttng-sessiond not found (set ROCPROFILER_COLLECTOR_LTTNG_PREFIX)");     \
     } while(0)
 
 #define SKIP_WITHOUT_TEST_APP()                                                                    \
     do                                                                                             \
     {                                                                                              \
         if(std::strlen(test_app) == 0)                                                             \
-            GTEST_SKIP() << "collector-test-app not built (no lttng-ust development files)";       \
+            SKIP_OR_FAIL("collector-test-app not built (no lttng-ust development files)");         \
     } while(0)
 
 // The per-process trace directories (trace/ust/pid/<name>-<pid>-<date>) with a metadata
