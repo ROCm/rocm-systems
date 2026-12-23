@@ -1840,7 +1840,6 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
     return Interval{static_cast<int>(range.address), static_cast<int>(end)};
   };
   IntervalSet intervals;
-  intervals.reserve(issue.lds_ranges.size());
   for (const auto &range : issue.lds_ranges) {
     const auto clipped = clipped_range(range);
     if (!clipped) {
