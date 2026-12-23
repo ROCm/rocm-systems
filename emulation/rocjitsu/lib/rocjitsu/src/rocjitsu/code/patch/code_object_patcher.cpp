@@ -1418,8 +1418,10 @@ struct MovedStorage {
 }
 
 // Whether @p obj has no code (ElfAssumption::ContainsCode). ROCr starts a kernel wherever a loaded
-// descriptor's entry points, whatever the section flags, so a descriptor is code. An unreadable
-// symbol table counts as code, so the checks that follow report it.
+// descriptor's entry points, whatever the section flags, so a descriptor is code: an object
+// declares_kernel_descriptor() matches, or a defined STT_AMDGPU_HSA_KERNEL symbol, which ROCr loads
+// whatever its name or binding. An unreadable symbol table counts as code, so the checks that
+// follow report it.
 [[nodiscard]] bool contains_no_code(const AmdGpuCodeObject &obj) {
   if (!std::ranges::all_of(obj.allocated_executable_sections(),
                            [](const Section *section) { return section->size() == 0; })) {
@@ -1448,7 +1450,9 @@ struct MovedStorage {
     }
     const std::span<const char> strtab = symbol_string_table(image, *shdrs, symtab);
     if (std::ranges::any_of(*symbols, [&](const Elf64_Sym &symbol) {
-          return symbol.st_shndx != SHN_UNDEF && declares_kernel_descriptor(symbol, strtab);
+          return symbol.st_shndx != SHN_UNDEF &&
+                 (elf_symbol_type(symbol.st_info) == kElfSymbolTypeAmdGpuHsaKernel ||
+                  declares_kernel_descriptor(symbol, strtab));
         })) {
       return false;
     }
@@ -1467,7 +1471,7 @@ struct MovedStorage {
   const std::vector<const Section *> &text = obj.text_sections();
   const std::vector<const Section *> &executable = obj.allocated_executable_sections();
   if (text.size() != 1 || executable.size() != 1 || text.front() != executable.front() ||
-      !text.front()->sectionHeaderIndex()) {
+      !text.front()->sectionHeaderIndex() || text.front()->size() == 0) {
     return ElfAssumption::OneExecutableText;
   }
 
@@ -1624,7 +1628,8 @@ std::string_view elf_assumption_message(ElfAssumption assumption) {
   case ElfAssumption::ContainsCode:
     return "nothing to rewrite: the code object contains no code";
   case ElfAssumption::OneExecutableText:
-    return "the code object does not have exactly one allocated executable section named .text";
+    return "the code object does not have exactly one allocated executable section named .text, "
+           "or that .text is empty";
   case ElfAssumption::WellFormedTables:
     return "the code object has a header, relocation or symbol table rocjitsu cannot read";
   case ElfAssumption::RelocationsRocrAccepts:

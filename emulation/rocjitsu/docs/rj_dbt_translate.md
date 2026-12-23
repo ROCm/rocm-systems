@@ -140,21 +140,24 @@ that keeps an empty executable `.init`, or an empty non-executable `.text`
 that a linker script retained.
 
 For an input with code, translation and final verification require exactly
-one `SHF_ALLOC | SHF_EXECINSTR` section, named `.text`, and every kernel entry
-inside it. Inputs with another allocated executable section, or with executable
-bytes only in a differently named section, fail closed instead of leaving an
-unaudited stream in the output object. Executable bytes outside `.text` that no
-kernel entry names are not detected, in a non-executable section or in none.
-An input with no `.text` at all is refused too, unless it has no code. An
-object whose executable sections hold no bytes and that defines no
-`STT_OBJECT` kernel descriptor (a `.kd` of type `STT_AMDGPU_HSA_KERNEL` is not
-recognized) is data-only, with `.text` empty or, as lld `--gc-sections` leaves
-a module of device globals, absent. Same-target translation copies it
-unchanged with a `data-only` warning and checks nothing else about it: ROCr's
-loader applies its own checks, such as its relocation rules, to the unchanged
-bytes. Any other translation refuses it. An input with code that is not a
-linked shared object (`ET_DYN`) is refused. Translation checks these and the
-other ELF layout assumptions in `dbi-design.md` with
+one `SHF_ALLOC | SHF_EXECINSTR` section, named `.text`, and the entry of every
+`STT_OBJECT` kernel descriptor inside it. The entry of an
+`STT_AMDGPU_HSA_KERNEL` descriptor is not checked, so when `.text` holds bytes,
+code such a descriptor names outside `.text` is copied untranslated. Inputs
+with another allocated executable section, or with executable bytes only in a
+differently named section, fail closed instead of leaving an unaudited stream
+in the output object. Executable bytes outside `.text` that no kernel entry
+names are not detected, in a non-executable section or in none.
+An input with no `.text` at all, or an empty one, is refused too, unless it
+has no code. An object whose executable sections hold no bytes and that defines
+no kernel descriptor ROCr loads (an `STT_OBJECT` named `*.kd`, or any
+`STT_AMDGPU_HSA_KERNEL` symbol) is data-only, with `.text` empty or, as lld
+`--gc-sections` leaves a module of device globals, absent. Same-target
+translation copies it unchanged with a `data-only` warning and checks nothing
+else about it: ROCr's loader applies its own checks, such as its relocation
+rules, to the unchanged bytes. Any other translation refuses it. An input with
+code that is not a linked shared object (`ET_DYN`) is refused. Translation
+checks these and the other ELF layout assumptions in `dbi-design.md` with
 `RewritableCodeObject::verify()` before it examines any record.
 
 Executable entries use the same preservation contract as translation and ELF

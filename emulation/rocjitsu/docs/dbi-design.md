@@ -506,18 +506,19 @@ built from a verified object. `ElfAssumption` in `code_object_patcher.h` names
 each assumption and the code that relies on it:
 
 - **Contains code.** An allocated executable section holds bytes, or a
-  non-local `STT_OBJECT` symbol named `<kernel>.kd` defines a kernel
-  descriptor. ROCr starts a kernel wherever a descriptor's entry points,
-  whatever the section flags, so an object with such a descriptor and no
-  executable `.text` is refused, not passed through. A `.kd` of type
-  `STT_AMDGPU_HSA_KERNEL`, which ROCr also loads, is not recognized here. An
+  symbol defines a kernel descriptor ROCr loads: a non-local `STT_OBJECT`
+  named `<kernel>.kd`, or any defined `STT_AMDGPU_HSA_KERNEL` symbol, whatever
+  its name or binding. ROCr starts a kernel wherever a descriptor's entry
+  points, whatever the section flags, so an object with a descriptor and no
+  executable bytes in `.text` is refused, not passed through. An
   object with neither, such as a module of device globals, has nothing to
   rewrite; `verify()` checks nothing else, and each tool decides what to do:
   DBT passes a same-target one through unchanged with a `data-only` warning,
   and DBI, checked edits, fault injection and ConSan refuse it with a
   `NothingToRewrite` error.
-- **One executable `.text`.** Exactly one section is named `.text`, exactly one
-  allocated section is executable, and they are the same section. Growth moves
+- **One executable `.text`.** Exactly one section is named `.text`, it holds
+  bytes, exactly one allocated section is executable, and they are the same
+  section. Growth moves
   every other allocated section above `.text` as data, so a branch into a second
   executable section would not follow it. DBT translates, and checked edits
   decode, `.text` only.

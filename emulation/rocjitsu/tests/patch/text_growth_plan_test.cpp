@@ -1341,8 +1341,8 @@ TEST(ElfAssumptions, RequireOneExecutableSectionNamedText) {
   }
 }
 
-// .text replaced by data at the same place, as when the linker drops an empty .text, or kept but
-// empty.
+// .text replaced by data at the same place, as when the linker drops an empty .text, kept but
+// empty, or kept with its bytes but not executable.
 constexpr SectionSpec kTextAsData = {.name = ".rodata",
                                      .flags = SHF_ALLOC,
                                      .vaddr = kTextVaddr,
@@ -1355,6 +1355,12 @@ constexpr SectionSpec kEmptyText = {.name = ".text",
                                     .offset = kTextOffset,
                                     .size = 0,
                                     .align = 4};
+constexpr SectionSpec kTextNotExecutable = {.name = ".text",
+                                            .flags = SHF_ALLOC,
+                                            .vaddr = kTextVaddr,
+                                            .offset = kTextOffset,
+                                            .size = kTextSize,
+                                            .align = 4};
 
 struct CodeFreeLayout {
   SectionSpec text = kTextAsData;
@@ -1390,24 +1396,30 @@ std::vector<uint8_t> make_code_free_elf(const CodeFreeLayout &layout) {
 }
 
 // An object whose executable sections hold no bytes and that defines no kernel descriptor ROCr
-// loads has nothing to rewrite, whatever else it holds. ROCr starts a kernel wherever a loaded
-// descriptor's entry points, so a descriptor without executable .text is an unsupported layout.
+// loads has nothing to rewrite, whatever else it holds. ROCr loads an STT_OBJECT named `*.kd` that
+// is not local, and any STT_AMDGPU_HSA_KERNEL symbol, and starts a kernel wherever a descriptor's
+// entry points, so a descriptor without executable bytes in .text is an unsupported layout.
 TEST(ElfAssumptions, ReportAnObjectWithNoCode) {
   struct Case {
     std::string_view name;
     CodeFreeLayout layout;
     ElfAssumption expected;
   };
-  const auto descriptor = [](uint16_t section, uint8_t bind) {
+  const auto descriptor = [](uint16_t section, uint8_t bind, uint8_t type = kElfSymbolTypeObject,
+                             std::string_view name = "kernel.kd",
+                             uint64_t size = sizeof(amdhsa::kernel_descriptor_t)) {
     return SymbolSpec{.section = section,
                       .value = kDataVaddr,
-                      .name = "kernel.kd",
-                      .type = kElfSymbolTypeObject,
-                      .size = sizeof(amdhsa::kernel_descriptor_t),
+                      .name = name,
+                      .type = type,
+                      .size = size,
                       .bind = bind};
   };
-  for (const SectionSpec &text : {kTextAsData, kEmptyText}) {
-    SCOPED_TRACE(text.name);
+  // A code object V2 kernel symbol names a 256-byte amd_kernel_code_t, and its st_size may be 0.
+  constexpr uint64_t kLegacyKernelCodeSize = 256;
+  constexpr uint8_t kHsaKernel = kElfSymbolTypeAmdGpuHsaKernel;
+  for (const SectionSpec &text : {kTextAsData, kEmptyText, kTextNotExecutable}) {
+    SCOPED_TRACE(std::string(text.name) + (text.size == 0 ? ", empty" : ""));
     const std::array cases = {
         Case{"data only", {.text = text}, ElfAssumption::ContainsCode},
         Case{"executable LOAD",
@@ -1425,12 +1437,31 @@ TEST(ElfAssumptions, ReportAnObjectWithNoCode) {
         Case{"undefined kernel descriptor symbol",
              {.text = text, .symbol = descriptor(SHN_UNDEF, kElfSymbolBindGlobal)},
              ElfAssumption::ContainsCode},
-        // Without .text there is no executable section to hold the kernel; with an empty one the
-        // descriptor's entry is not in .text.
+        Case{"undefined STT_AMDGPU_HSA_KERNEL symbol",
+             {.text = text, .symbol = descriptor(SHN_UNDEF, kElfSymbolBindGlobal, kHsaKernel)},
+             ElfAssumption::ContainsCode},
         Case{"kernel descriptor",
              {.text = text, .symbol = descriptor(kDataIndex, kElfSymbolBindGlobal)},
-             text.size == 0 ? ElfAssumption::ScannableKernelDescriptors
-                            : ElfAssumption::OneExecutableText},
+             ElfAssumption::OneExecutableText},
+        Case{"STT_AMDGPU_HSA_KERNEL descriptor",
+             {.text = text, .symbol = descriptor(kDataIndex, kElfSymbolBindGlobal, kHsaKernel)},
+             ElfAssumption::OneExecutableText},
+        Case{"local STT_AMDGPU_HSA_KERNEL descriptor",
+             {.text = text, .symbol = descriptor(kDataIndex, kElfSymbolBindLocal, kHsaKernel)},
+             ElfAssumption::OneExecutableText},
+        Case{"STT_AMDGPU_HSA_KERNEL symbol not named *.kd",
+             {.text = text,
+              .symbol = descriptor(kDataIndex, kElfSymbolBindGlobal, kHsaKernel, "kernel")},
+             ElfAssumption::OneExecutableText},
+        Case{"STT_AMDGPU_HSA_KERNEL symbol of size 0",
+             {.text = text,
+              .symbol = descriptor(kDataIndex, kElfSymbolBindGlobal, kHsaKernel, "kernel.kd", 0)},
+             ElfAssumption::OneExecutableText},
+        Case{"STT_AMDGPU_HSA_KERNEL symbol for an amd_kernel_code_t",
+             {.text = text,
+              .symbol = descriptor(kDataIndex, kElfSymbolBindGlobal, kHsaKernel, "kernel.kd",
+                                   kLegacyKernelCodeSize)},
+             ElfAssumption::OneExecutableText},
     };
     for (const Case &test : cases) {
       SCOPED_TRACE(test.name);
