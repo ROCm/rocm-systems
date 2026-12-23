@@ -1,5 +1,24 @@
-// Copyright Advanced Micro Devices, Inc.
-// SPDX-License-Identifier: MIT
+/*
+ * Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
 #include "ualoe_cdev.h"
 
@@ -11,14 +30,17 @@
 #include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/queue.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
+#include "telemetry_dataset.h"
 #include "ualoe_cb.h"
 #include "ualoe_lib.h"
 #include "ualoe_log.h"
@@ -27,8 +49,8 @@
 struct ualoe_cdev_handle {
   int fd;
   int dev_id;
-  bool use_mmap;
   bool telem_allocated;
+  bool require_versioned_snapshot;
   unsigned category_mask;
   size_t snap_size;
   LIST_ENTRY(ualoe_cdev_handle) lentry;
@@ -82,9 +104,19 @@ _Static_assert(offsetof(struct cfg_l2ping_netport_result, non_ifoe_failures) ==
 _Static_assert(offsetof(struct cfg_l2ping_netport_result, flags) ==
                    offsetof(ualoe_ping_netport_result_t, flags),
                "flags field offset mismatch");
-_Static_assert(CFG_L2PING_NETPORT_INVALID_RESULT == UALOE_PING_NETPORT_INVALID_RESULT,
-               "INVALID_RESULT flag value mismatch between kernel UAPI and "
+_Static_assert(CFG_L2PING_NETPORT_REQ_INVALID == UALOE_PING_NETPORT_REQ_INVALID,
+               "REQ_INVALID flag value mismatch between kernel UAPI and "
                "library headers");
+_Static_assert(CFG_L2PING_NETPORT_RESP_INVALID == UALOE_PING_NETPORT_RESP_INVALID,
+               "RESP_INVALID flag value mismatch between kernel UAPI and "
+               "library headers");
+_Static_assert(CFG_L2PING_NETPORT_NON_IFOE_INVALID == UALOE_PING_NETPORT_NON_IFOE_INVALID,
+               "NON_IFOE_INVALID flag value mismatch between kernel UAPI and "
+               "library headers");
+_Static_assert(CFG_L2PING_NETPORT_VC_SHIFT == UALOE_PING_NETPORT_VC_SHIFT,
+               "VC shift mismatch between kernel UAPI and library headers");
+_Static_assert(CFG_L2PING_NETPORT_VC_MASK == UALOE_PING_NETPORT_VC_MASK,
+               "VC mask mismatch between kernel UAPI and library headers");
 
 /* Validate that cfg_l2ping_accel_result and ualoe_ping_accel_result_t
  * have the same memory layout so we can cast between them */
@@ -97,6 +129,22 @@ _Static_assert(offsetof(struct cfg_l2ping_accel_result, id) ==
 _Static_assert(offsetof(struct cfg_l2ping_accel_result, netports) ==
                    offsetof(ualoe_ping_accel_result_t, netports),
                "netports field offset mismatch");
+
+_Static_assert(UALOE_L2PING_MAX_PINGS == CFG_L2PING_MAX_PINGS,
+               "L2 ping count limit mismatch between kernel UAPI and library "
+               "headers");
+_Static_assert(UALOE_L2PING_MAX_VCS == CFG_L2PING_MAX_VCS,
+               "L2 ping VC limit mismatch between kernel UAPI and library "
+               "headers");
+
+/* The L2 ping ioctl numbers encode these sizes, so a uapi.h that does not
+ * match the driver's fails here rather than with EINVAL at run time */
+_Static_assert(sizeof(struct cfg_l2ping_config) == 36,
+               "cfg_l2ping_config size mismatch with the driver");
+#ifdef __LP64__
+_Static_assert(sizeof(struct cfg_l2ping_update) == 48,
+               "cfg_l2ping_update size mismatch with the driver");
+#endif
 
 /**
  * ualoe_cdev_find_any - Find any cbl-cfg misc device path
@@ -132,7 +180,7 @@ static int ualoe_cdev_find_any(char** cdev_name) {
 
 int ualoe_cdev_open(const char* pci_addr, ualoe_handle_t* handle) {
   struct ualoe_cdev_handle* cdev_handle;
-  int ctrl_fd, dev_id, rc;
+  int ctrl_fd, dev_id = 0, rc;
   char devpath[PATH_MAX];
   char* ctrl_cdev;
 
@@ -183,6 +231,46 @@ int ualoe_cdev_open(const char* pci_addr, ualoe_handle_t* handle) {
   return 0;
 }
 
+int ualoe_cdev_open_by_id(int dev_id, ualoe_handle_t* handle) {
+  struct ualoe_cdev_handle* cdev_handle;
+  char devpath[PATH_MAX];
+  struct stat st;
+  int fd;
+  int len;
+  int rc;
+
+  if (dev_id < 0 || !handle) return EINVAL;
+  len = snprintf(devpath, sizeof(devpath), "/dev/cbl-cfg-ifoe.cfg.%d", dev_id);
+  if (len < 0 || (size_t)len >= sizeof(devpath)) return ENAMETOOLONG;
+
+  fd = open(devpath, O_RDWR | O_CLOEXEC);
+  if (fd < 0) return errno;
+  if (fstat(fd, &st)) {
+    rc = errno;
+    close(fd);
+    return rc;
+  }
+  if (!S_ISCHR(st.st_mode)) {
+    ualoe_log_error("Telemetry device %s is not a character device\n", devpath);
+    close(fd);
+    return ENODEV;
+  }
+
+  cdev_handle = calloc(1, sizeof(*cdev_handle));
+  if (!cdev_handle) {
+    close(fd);
+    return ENOMEM;
+  }
+  cdev_handle->fd = fd;
+  cdev_handle->dev_id = dev_id;
+  cdev_handle->require_versioned_snapshot = true;
+  pthread_mutex_lock(&cdev_handle_lock);
+  LIST_INSERT_HEAD(&open_cdev_handles, cdev_handle, lentry);
+  pthread_mutex_unlock(&cdev_handle_lock);
+  *handle = fd;
+  return 0;
+}
+
 int ualoe_cdev_close(ualoe_handle_t handle) {
   struct ualoe_cdev_handle* cdev_handle;
   int rc;
@@ -213,23 +301,32 @@ int ualoe_cdev_reset(ualoe_handle_t handle) {
 
 int ualoe_cdev_get_version(ualoe_handle_t handle, ualoe_version_t* lib_version,
                            ualoe_version_t* fw_version, ualoe_version_t* telemetry_version) {
-  struct cfg_version_cmd cmd;
+  struct cfg_version_cmd cmd = {0};
   int rc;
 
   rc = ioctl(handle, CFG_GET_VERSION, &cmd);
   if (rc == -1) return errno;
 
+  /* struct cfg_version_cmd is the frozen ioctl ABI; newer fields (tweak,
+   * build_name, fw_protocol_version) are only available via netlink.
+   */
   if (lib_version != NULL) {
+    memset(lib_version, 0, sizeof(*lib_version));
     lib_version->major = UALOE_LIB_VERSION_MAJOR;
     lib_version->minor = UALOE_LIB_VERSION_MINOR;
     lib_version->patch = UALOE_LIB_VERSION_PATCH;
   }
   if (fw_version != NULL) {
+    memset(fw_version, 0, sizeof(*fw_version));
     fw_version->major = cmd.fw_version.major;
     fw_version->minor = cmd.fw_version.minor;
     fw_version->patch = cmd.fw_version.patch;
+    memcpy(fw_version->revision, cmd.fw_revision.id,
+           sizeof(fw_version->revision) < sizeof(cmd.fw_revision.id) ? sizeof(fw_version->revision)
+                                                                     : sizeof(cmd.fw_revision.id));
   }
   if (telemetry_version != NULL) {
+    memset(telemetry_version, 0, sizeof(*telemetry_version));
     telemetry_version->major = cmd.telemetry_version.major;
     telemetry_version->minor = cmd.telemetry_version.minor;
     telemetry_version->patch = cmd.telemetry_version.patch;
@@ -249,7 +346,10 @@ int ualoe_cdev_get_capabilities(ualoe_handle_t handle, ualoe_capabilities_t* cap
   capabilities->max_accelerators = cfg_capabilities.max_accelerators;
   capabilities->num_netports_per_station = cfg_capabilities.num_netports_per_station;
   capabilities->num_paths_per_station = cfg_capabilities.num_paths_per_station;
-
+  /* cfg_capabilities does not contain serdes_lanes_per_station */
+  capabilities->num_serdes_lanes_per_station = 0;
+  /* cfg_capabilities does not contain telemetry_categories */
+  capabilities->telemetry_categories = 0;
   return 0;
 }
 
@@ -296,14 +396,16 @@ free_active_accel:
 
 int ualoe_cdev_set_ifoe_config(ualoe_handle_t handle, ifoe_virt_mode_e virt_mode,
                                ifoe_encap_type_e encap_type, ifoe_failover_mode_e failover_mode,
-                               ifoe_loopback_mode_e loopback_mode) {
+                               ifoe_loopback_mode_e loopback_mode, unsigned num_vcs) {
   struct cfg_ifoe_config config;
   int rc;
 
-  config.v_mode = (enum cfg_ifoe_virt_mode)virt_mode;
-  config.e_type = (enum cfg_ifoe_encap_type)encap_type;
-  config.f_mode = (enum cfg_ifoe_failover_mode)failover_mode;
-  config.loopback_mode = (enum cfg_ifoe_loopback_mode)loopback_mode;
+  config.v_mode = virt_mode;
+  config.e_type = encap_type;
+  config.f_mode = failover_mode;
+  config.loopback_mode = loopback_mode;
+  /* The ioctl always carries the field: unspecified means two VCs */
+  config.num_vcs = num_vcs ? num_vcs : 2;
 
   rc = ioctl(handle, CFG_SET_IFOE_CONFIG, &config);
   if (rc == -1) return errno;
@@ -315,7 +417,7 @@ int ualoe_cdev_next_config_phase(ualoe_handle_t handle, ualoe_config_phase_e nex
   enum cfg_config_phase n_phase;
   int rc;
 
-  n_phase = (enum cfg_config_phase)next_phase;
+  n_phase = next_phase;
   rc = ioctl(handle, CFG_NEXT_CONFIG_PHASE, &n_phase);
   if (rc == -1) return errno;
 
@@ -329,29 +431,29 @@ int ualoe_cdev_get_current_config_phase(ualoe_handle_t handle, ualoe_config_phas
   rc = ioctl(handle, CFG_GET_CURRENT_CONFIG_PHASE, &curr_phase);
   if (rc == -1) return errno;
 
-  *phase = (ualoe_config_phase_e)curr_phase;
+  *phase = curr_phase;
   return 0;
 }
 
 int ualoe_cdev_enable_accelerators(ualoe_handle_t handle, unsigned bitmask_size,
                                    uint32_t enable_accelerator_bitmask[]) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
-int ualoe_cdev_config_crypto(ualoe_handle_t handle, ualoe_crypto_mode_e mode) { return 0; }
+int ualoe_cdev_config_crypto(ualoe_handle_t handle, ualoe_crypto_mode_e mode) { return EOPNOTSUPP; }
 
 int ualoe_cdev_set_tx_crypto_key(ualoe_handle_t handle, ualoe_crypto_key_id_e key_id,
                                  ualoe_crypto_key_t* key) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ualoe_cdev_disable_rx_crypto_key(ualoe_handle_t handle, ualoe_crypto_key_id_e key_id) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ualoe_cdev_set_rx_crypto_key(ualoe_handle_t handle, ualoe_crypto_key_id_e key_id,
                                  ualoe_crypto_key_t* key) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_get_station_list(ualoe_handle_t handle, unsigned desc_count,
@@ -384,117 +486,61 @@ out:
 
 int ifoe_cdev_station_ctrl(ualoe_handle_t handle, unsigned station_idx,
                            ifoe_station_state_e state) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_station_get_state(ualoe_handle_t handle, unsigned station_idx,
                                 ifoe_station_state_t* state) {
-  /* TODO: Remove hardcoded mock */
-  state->state = IFOE_STATION_DISABLED;
-  state->link_down = false;
-  state->dx_isolated = false;
-  state->bandwidth = 0xFFFFFFFF;
-  state->logical_idx = 0xFFFFFFFF;
-  state->physical_idx = 0xFFFFFFFF;
-  state->netport_count = UALOE_MAX_NETPORTS_PER_IFOE_STATION;
-
-  for (int i = 0; i < UALOE_MAX_NETPORTS_PER_IFOE_STATION; i++) {
-    state->netports[i].logical_idx = 0xFFFFFFFF;
-    state->netports[i].fault = false;
-    state->netports[i].streams_failover = 0xFFFFFFFF;
-    state->netports[i].streams_paused = 0xFFFFFFFF;
-  }
-
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_set_path_to_port_map(ualoe_handle_t handle, bool specify_station,
                                    bool specify_accelerator, bool reenable_streams,
                                    unsigned station_idx, unsigned accelerator_id,
                                    unsigned path_count, unsigned map[]) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_get_path_to_port_map(ualoe_handle_t handle, unsigned station_idx,
                                    unsigned accelerator_id, unsigned path_count, unsigned map[]) {
-  /* TODO: Remove hardcoded mock */
-  for (int i = 0; i < path_count; i++) map[i] = 0xFFFFFFFF;
-
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_get_netport_list(ualoe_handle_t handle, unsigned desc_count,
                                ifoe_netport_desc_t descs[]) {
-  /* TODO: Remove hardcoded mock */
-  for (int i = 0; i < desc_count; i++) {
-    strncpy(descs[i].name.text, "DESC", UALOE_LABEL_SIZE - 1);
-    descs[i].name.text[UALOE_LABEL_SIZE - 1] = '\0';
-    descs[i].logical_idx = 0xFFFFFFFF;
-    strncpy(descs[i].station_name.text, "STATION", UALOE_LABEL_SIZE - 1);
-    descs[i].station_name.text[UALOE_LABEL_SIZE - 1] = '\0';
-    descs[i].station_idx = 0xFFFFFFFF;
-    descs[i].station_rel_netport_idx = 0xFFFFFFFF;
-  }
-
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_netport_ctrl(ualoe_handle_t handle, unsigned netport_idx,
                            ifoe_netport_state_e state) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_netport_set_addr(ualoe_handle_t handle, unsigned netport_idx,
                                ifoe_network_addr_type_e addr_type, uint8_t mac_addr[],
                                uint32_t ip_addr) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_netport_set_accelerator_addr_map(ualoe_handle_t handle, unsigned netport_idx,
                                                ifoe_network_addr_type_e map_addr_type,
                                                unsigned map_count,
                                                ifoe_accelerator_addr_map_t map[]) {
-  return 0;
+  return EOPNOTSUPP;
 }
 
 int ifoe_cdev_netport_get_state(ualoe_handle_t handle, unsigned netport_idx,
                                 ifoe_netport_state_t* state) {
-  /* TODO: Remove hardcoded mock */
-  uint8_t arr[UALOE_MAC_ADDRESS_SIZE] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-
-  state->state = IFOE_NETPORT_POWEROFF;
-  state->autoneg_enabled = false;
-  state->parallel_detect_enabled = false;
-  state->link_flags = 0xFFFFFFFFFFFFFFFF;
-  state->link_technology = UALOE_ETH_TECH_400GBASE_KR4;
-  state->fec_mode = UALOE_FEC_MODE_RS;
-  state->loopback_mode = UALOE_NETPORT_LOOPBACK_NONE;
-
-  memcpy(state->ifoe_mac_addr, arr, sizeof(uint8_t) * UALOE_MAC_ADDRESS_SIZE);
-  memcpy(state->permanent_mac_addr, arr, sizeof(uint8_t) * UALOE_MAC_ADDRESS_SIZE);
-
-  return 0;
+  return EOPNOTSUPP;
 }
 
-_Static_assert((int)UALOE_TELEMETRY_CATEGORY_MAX >= (int)CFG_TELEMETRY_CATEGORY_MAX,
-               "UALOE_TELEMETRY_CATEGORY_MAX must be >= CFG_TELEMETRY_CATEGORY_MAX");
+_Static_assert((int)UALOE_TELEMETRY_CATEGORY_MAX >= (int)TELEMETRY_SRC_CATEGORY_COUNT,
+               "UALOE_TELEMETRY_CATEGORY_MAX must be >= TELEMETRY_SRC_CATEGORY_COUNT");
 
-int ualoe_cdev_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
-                               ualoe_telemetry_t** telemetry) {
-  struct ualoe_cdev_handle* cdev_handle;
+static int ualoe_cdev_telemetry_alloc_dsets(ualoe_telemetry_t** telemetry, unsigned category_mask) {
   ualoe_telemetry_dataset_t* dset;
-  ualoe_telemetry_instance_t* instance;
-  struct cfg_set_telemetry cfg_set_tele;
-  long page_size;
-  int i, j, rc;
-  void* probe;
+  int i, rc;
 
-  rc = ualoe_cdev_find_handle(handle, &cdev_handle);
-  if (rc) return rc;
-
-  if (cdev_handle->use_mmap && cdev_handle->category_mask != 0) return EINVAL;
-
-  /* 1) allocate ualoe_telemetry_*t */
   *telemetry = calloc(1, sizeof(ualoe_telemetry_t));
   if (!*telemetry) return ENOMEM;
 
@@ -514,76 +560,12 @@ int ualoe_cdev_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
     dset->instances = (ualoe_telemetry_instance_t*)&dset[1];
 
     (*telemetry)->datasets[i] = dset;
-
-    for (j = 0; j < CFG_TELEMETRY_MAX_INSTANCES; j++) {
-      instance = &dset->instances[j];
-
-      /* allocate memory for array of items */
-      instance->items = calloc(1, sizeof(instance->items[0]) * CFG_TELEMETRY_MAX_ITEMS);
-      if (!instance->items) {
-        rc = ENOMEM;
-        goto free_dsets;
-      }
-    }
   }
 
-  cfg_set_tele.dev_id = cdev_handle->dev_id;
-  cfg_set_tele.category_mask = category_mask;
-  rc = ioctl(handle, CFG_SET_TELEMETRY, &cfg_set_tele);
-  if (rc == -1) {
-    rc = errno;
-    goto free_dsets;
-  }
-
-  /* Probe mmap to decide whether mmap is supported. */
-  page_size = ualoe_get_page_size();
-  probe = mmap(NULL, page_size, PROT_READ, MAP_SHARED, handle, 0);
-  if (probe != MAP_FAILED) {
-    /* mmap path: read snapshot header to learn full size */
-    const struct cfg_telem_snapshot_hdr* snap_hdr = probe;
-    size_t const_end, dyn_end, total;
-
-    if (ADD_OVERFLOW((size_t)snap_hdr->const_offset, (size_t)snap_hdr->const_size, &const_end) ||
-        ADD_OVERFLOW((size_t)snap_hdr->dyn_offset, (size_t)snap_hdr->dyn_size, &dyn_end)) {
-      munmap(probe, page_size);
-      ualoe_log_error("mmap probe: snapshot header offsets overflow\n");
-      rc = EIO;
-      goto free_dsets;
-    }
-
-    total = const_end > dyn_end ? const_end : dyn_end;
-
-    /* PAGE_ALIGN: round up to page boundary */
-    total = (total + page_size - 1) & ~(page_size - 1);
-
-    munmap(probe, page_size);
-
-    if (total == 0) {
-      ualoe_log_error("mmap probe: snapshot header has zero size\n");
-      rc = EIO;
-      goto free_dsets;
-    }
-
-    cdev_handle->use_mmap = true;
-    cdev_handle->category_mask = category_mask;
-    cdev_handle->snap_size = total;
-  } else {
-    cdev_handle->use_mmap = false;
-  }
-
-  cdev_handle->telem_allocated = true;
   return 0;
 
 free_dsets:
-  for (i = 0; i < UALOE_TELEMETRY_CATEGORY_MAX; i++) {
-    if ((*telemetry)->datasets[i] != NULL) {
-      for (j = 0; j < CFG_TELEMETRY_MAX_INSTANCES; j++) {
-        if ((*telemetry)->datasets[i]->instances[j].items != NULL)
-          free((*telemetry)->datasets[i]->instances[j].items);
-      }
-      free((*telemetry)->datasets[i]);
-    }
-  }
+  for (i = 0; i < UALOE_TELEMETRY_CATEGORY_MAX; i++) free((*telemetry)->datasets[i]);
   free(*telemetry);
   /* clear the out-parameter so callers that key cleanup off a non-NULL
    * telemetry pointer (e.g. `if (telemetry != NULL) ualoe_telemetry_free()`)
@@ -593,120 +575,125 @@ free_dsets:
   return rc;
 }
 
-static int ualoe_cdev_telemetry_mmap_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry,
-                                         struct ualoe_cdev_handle* cdev_handle) {
-  void* buf;
+static int ualoe_cdev_telemetry_probe(ualoe_handle_t handle, bool require_versioned, size_t* size) {
+  size_t valid_len;
+  long page_size;
+  void* probe;
   int rc;
 
-  /* Telemetry has not been allocated beforehand */
-  if (cdev_handle->category_mask == 0 || cdev_handle->snap_size == 0) return EINVAL;
+  page_size = ualoe_get_page_size();
+  if (page_size <= 0) return EIO;
+  probe = mmap(NULL, page_size, PROT_READ, MAP_SHARED, handle, 0);
+  if (probe == MAP_FAILED) return errno;
 
-  buf = mmap(NULL, cdev_handle->snap_size, PROT_READ, MAP_SHARED, handle, 0);
-  if (buf == MAP_FAILED) return errno;
+  rc = ualoe_telem_snapshot_validate(probe, page_size, require_versioned, false, &valid_len);
+  munmap(probe, page_size);
+  if (rc) {
+    if (rc == EPROTONOSUPPORT)
+      ualoe_log_error(
+          "Telemetry mmap layout is incompatible with "
+          "this library\n");
+    else
+      ualoe_log_error("Telemetry mmap snapshot header is invalid\n");
+    return rc;
+  }
 
-  rc = ualoe_telem_parse(buf, cdev_handle->snap_size, cdev_handle->category_mask, telemetry);
-  munmap(buf, cdev_handle->snap_size);
-  return rc;
+  /* PAGE_ALIGN: round up to page boundary */
+  if (!valid_len || valid_len > SIZE_MAX - ((size_t)page_size - 1)) {
+    ualoe_log_error("mmap probe: snapshot size is invalid\n");
+    return EIO;
+  }
+  *size = (valid_len + page_size - 1) & ~(page_size - 1);
+
+  return 0;
 }
 
-static int ualoe_cdev_telemetry_ioctl_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry,
-                                          struct ualoe_cdev_handle* cdev_handle) {
-  struct cfg_telemetry cfg_tele;
-  int i, j, rc;
-
-  cfg_tele.datasets = calloc(CFG_TELEMETRY_CATEGORY_MAX, sizeof(struct cfg_telemetry_dataset));
-  if (!cfg_tele.datasets) return ENOMEM;
-
-  for (i = 0; i < CFG_TELEMETRY_CATEGORY_MAX; i++) {
-    cfg_tele.datasets[i].instances =
-        calloc(CFG_TELEMETRY_MAX_INSTANCES, sizeof(struct cfg_telemetry_instance));
-    if (!cfg_tele.datasets[i].instances) {
-      rc = ENOMEM;
-      goto out_free_instances;
-    }
-
-    for (j = 0; j < CFG_TELEMETRY_MAX_INSTANCES; j++) {
-      cfg_tele.datasets[i].instances[j].items =
-          calloc(CFG_TELEMETRY_MAX_ITEMS, sizeof(struct cfg_telemetry_item));
-      if (!cfg_tele.datasets[i].instances[j].items) {
-        rc = ENOMEM;
-        goto out_free_instances;
-      }
-    }
+int ualoe_cdev_telemetry_alloc_validate(unsigned category_mask, ualoe_telemetry_t** telemetry) {
+  if (category_mask == 0 || category_mask >= (1U << UALOE_TELEMETRY_CATEGORY_MAX)) {
+    ualoe_log_error("%s: category_mask (0x%x) outside valid range [1, 0x%x]\n", __func__,
+                    category_mask, (1U << UALOE_TELEMETRY_CATEGORY_MAX) - 1);
+    return EINVAL;
   }
-  cfg_tele.dev_id = cdev_handle->dev_id;
-
-  rc = ioctl(handle, CFG_GET_TELEMETRY, &cfg_tele);
-  if (rc == -1) {
-    rc = errno;
-    goto out_free_instances;
+  if (telemetry == NULL) {
+    ualoe_log_error("%s: telemetry parameter is NULL\n", __func__);
+    return EINVAL;
   }
+  return 0;
+}
 
-  /* Validate telemetry structure matches driver response */
-  for (i = 0; i < CFG_TELEMETRY_CATEGORY_MAX; i++) {
-    /* Check if firmware returned unrequested category */
-    if (cfg_tele.datasets[i].instance_count > 0 && telemetry->datasets[i] == NULL) {
-      ualoe_log_error(
-          "Failed to get telemetry, firmware returned category %d "
-          "which was not requested in the original category_mask.\n",
-          i);
-      rc = EINVAL;
-      goto out_free_instances;
+int ualoe_cdev_telemetry_alloc(ualoe_handle_t handle, unsigned category_mask,
+                               ualoe_telemetry_t** telemetry) {
+  struct ualoe_cdev_handle* cdev_handle;
+  struct cfg_set_telemetry cfg_set_tele;
+  int rc;
+
+  rc = ualoe_cdev_telemetry_alloc_validate(category_mask, telemetry);
+  if (rc) return rc;
+  rc = ualoe_cdev_find_handle(handle, &cdev_handle);
+  if (rc) return rc;
+  if (cdev_handle->telem_allocated) return EBUSY;
+
+  cfg_set_tele.dev_id = cdev_handle->dev_id;
+  cfg_set_tele.category_mask = category_mask;
+  rc = ioctl(handle, CFG_SET_TELEMETRY, &cfg_set_tele);
+  if (rc == -1) return errno;
+  return ualoe_cdev_telemetry_alloc_mmap(handle, category_mask, telemetry);
+}
+
+int ualoe_cdev_telemetry_alloc_mmap(ualoe_handle_t handle, unsigned category_mask,
+                                    ualoe_telemetry_t** telemetry) {
+  struct ualoe_cdev_handle* cdev_handle;
+  size_t snap_size = 0;
+  int rc;
+
+  rc = ualoe_cdev_telemetry_alloc_validate(category_mask, telemetry);
+  if (rc) return rc;
+  rc = ualoe_cdev_find_handle(handle, &cdev_handle);
+  if (rc) return rc;
+
+  *telemetry = NULL;
+
+  if (cdev_handle->telem_allocated) return EBUSY;
+
+  rc = ualoe_cdev_telemetry_probe(handle, cdev_handle->require_versioned_snapshot, &snap_size);
+  if (rc) return rc;
+
+  rc = ualoe_cdev_telemetry_alloc_dsets(telemetry, category_mask);
+  if (rc) return rc;
+
+  cdev_handle->snap_size = snap_size;
+  cdev_handle->category_mask = category_mask;
+  cdev_handle->telem_allocated = true;
+  return 0;
+}
+
+static int ualoe_cdev_telemetry_mmap_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry,
+                                         struct ualoe_cdev_handle* cdev_handle) {
+  size_t next_size;
+  void* buf;
+  int attempt;
+  int rc;
+
+  for (attempt = 0; attempt < 3; attempt++) {
+    size_t mapped_size = cdev_handle->snap_size;
+
+    buf = mmap(NULL, mapped_size, PROT_READ, MAP_SHARED, handle, 0);
+    if (buf == MAP_FAILED) {
+      if (errno != EINVAL) return errno;
+    } else {
+      rc = ualoe_telem_parse(buf, mapped_size, cdev_handle->category_mask,
+                             cdev_handle->require_versioned_snapshot, telemetry);
+      munmap(buf, mapped_size);
+      return rc;
     }
 
-    /* Check if requested category has no data from firmware */
-    if (telemetry->datasets[i] != NULL && cfg_tele.datasets[i].instance_count == 0) {
-      ualoe_log_error(
-          "Failed to get telemetry, category %d was requested "
-          "but firmware returned no data for this category.\n",
-          i);
-      rc = EINVAL;
-      goto out_free_instances;
-    }
+    /* The snapshot may have changed size since the probe. */
+    rc = ualoe_cdev_telemetry_probe(handle, cdev_handle->require_versioned_snapshot, &next_size);
+    if (rc) return rc;
+    if (next_size == mapped_size) return EINVAL;
+    cdev_handle->snap_size = next_size;
   }
-
-  /* copy driver cfg_tele into userspace telemetry */
-  for (i = 0; i < CFG_TELEMETRY_CATEGORY_MAX; i++) {
-    /* Skip NULL datasets (filtered categories) */
-    if (telemetry->datasets[i] == NULL) continue;
-
-    telemetry->datasets[i]->category = (ualoe_telemetry_category_e)cfg_tele.datasets[i].category;
-    telemetry->datasets[i]->generation_count = cfg_tele.datasets[i].generation_count;
-    telemetry->datasets[i]->timestamp = cfg_tele.datasets[i].timestamp;
-    telemetry->datasets[i]->instance_count = cfg_tele.datasets[i].instance_count;
-
-    for (j = 0; j < telemetry->datasets[i]->instance_count; j++) {
-      /* TODO test with populated 'text' strings */
-      if (cfg_tele.datasets[i].instances[j].name.text[0] != '\0') {
-        strncpy(telemetry->datasets[i]->instances[j].name.text,
-                cfg_tele.datasets[i].instances[j].name.text, UALOE_LABEL_SIZE - 1);
-        telemetry->datasets[i]->instances[j].name.text[UALOE_LABEL_SIZE - 1] = '\0';
-      }
-
-      telemetry->datasets[i]->instances[j].logical_idx =
-          cfg_tele.datasets[i].instances[j].logical_id;
-      telemetry->datasets[i]->instances[j].item_count =
-          cfg_tele.datasets[i].instances[j].item_count;
-      for (int k = 0; k < telemetry->datasets[i]->instances[j].item_count; k++) {
-        telemetry->datasets[i]->instances[j].items[k].id =
-            cfg_tele.datasets[i].instances[j].items[k].id;
-        telemetry->datasets[i]->instances[j].items[k].value =
-            cfg_tele.datasets[i].instances[j].items[k].value;
-      }
-    }
-  }
-
-out_free_instances:
-  for (i = 0; i < CFG_TELEMETRY_CATEGORY_MAX; i++) {
-    if (cfg_tele.datasets[i].instances != NULL) {
-      for (j = 0; j < CFG_TELEMETRY_MAX_INSTANCES; j++)
-        free(cfg_tele.datasets[i].instances[j].items);
-      free(cfg_tele.datasets[i].instances);
-    }
-  }
-  free(cfg_tele.datasets);
-
-  return rc;
+  return EAGAIN;
 }
 
 int ualoe_cdev_telemetry_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry) {
@@ -716,10 +703,14 @@ int ualoe_cdev_telemetry_get(ualoe_handle_t handle, ualoe_telemetry_t* telemetry
   rc = ualoe_cdev_find_handle(handle, &cdev_handle);
   if (rc) return rc;
 
-  if (cdev_handle->use_mmap)
-    return ualoe_cdev_telemetry_mmap_get(handle, telemetry, cdev_handle);
-  else
-    return ualoe_cdev_telemetry_ioctl_get(handle, telemetry, cdev_handle);
+  if (telemetry == NULL) {
+    ualoe_log_error("%s: telemetry cannot be NULL\n", __func__);
+    return EINVAL;
+  }
+
+  if (!cdev_handle->telem_allocated) return EINVAL;
+
+  return ualoe_cdev_telemetry_mmap_get(handle, telemetry, cdev_handle);
 }
 
 int ualoe_cdev_telemetry_free(ualoe_handle_t handle, ualoe_telemetry_t* telemetry) {
@@ -730,16 +721,12 @@ int ualoe_cdev_telemetry_free(ualoe_handle_t handle, ualoe_telemetry_t* telemetr
   rc = ualoe_cdev_find_handle(handle, &cdev_handle);
   if (rc) return rc;
 
-  if (cdev_handle->use_mmap) {
-    if (cdev_handle->category_mask == 0) return EINVAL;
-    cdev_handle->category_mask = 0;
-  } else {
-    /* ioctl fallback: tell driver to free DMA resources */
-    rc = ioctl(handle, CFG_FREE_TELEMETRY, &cdev_handle->dev_id);
-    if (rc == -1) return errno;
+  if (telemetry == NULL) {
+    ualoe_log_error("%s: telemetry cannot be NULL\n", __func__);
+    return EINVAL;
   }
 
-  cdev_handle->telem_allocated = false;
+  if (!cdev_handle->telem_allocated) return EINVAL;
 
   for (i = UALOE_TELEMETRY_CATEGORY_MAX - 1; i >= 0; i--) {
     /* Skip NULL datasets (filtered categories) */
@@ -751,6 +738,8 @@ int ualoe_cdev_telemetry_free(ualoe_handle_t handle, ualoe_telemetry_t* telemetr
   }
   free(telemetry);
 
+  cdev_handle->telem_allocated = false;
+
   return 0;
 }
 
@@ -761,11 +750,41 @@ bool ualoe_cdev_is_telem_allocated(ualoe_handle_t handle) {
   return cdev_handle->telem_allocated;
 }
 
+/* Free the results of a ping test, leaving the context with none */
+static void ualoe_cdev_l2ping_free_results(ualoe_ping_t* ping) {
+  unsigned i;
+
+  if (ping->accels) {
+    for (i = 0; i < ping->num_accelerators; i++) free(ping->accels[i].netports);
+    free(ping->accels);
+  }
+  ping->accels = NULL;
+  ping->num_accelerators = 0;
+}
+
+/* Finish a configured ping test that will not be used, so that the driver
+ * releases it and can configure another one. If that fails, the driver keeps
+ * the test and refuses to configure another one with EBUSY, so report it. */
+static void ualoe_cdev_l2ping_abandon(ualoe_handle_t handle, int dev_id, unsigned ping_handle) {
+  struct cfg_l2ping_fini cfg_fini = {.dev_id = dev_id, .handle = ping_handle};
+  int err;
+
+  if (ioctl(handle, CFG_IFOE_L2PING_FINI, &cfg_fini) == 0) return;
+
+  /* EINVAL means that the driver had already released the test */
+  err = errno;
+  if (err != EINVAL)
+    ualoe_log_error(
+        "Failed to finish L2 ping test %u that could not be "
+        "started, err %d (%s): the device keeps it\n",
+        ping_handle, err, strerror(err));
+}
+
 int ualoe_cdev_l2ping_start(ualoe_handle_t handle, ualoe_ping_spec_t* spec, ualoe_ping_t** ping) {
   struct ualoe_cdev_handle* cdev_handle;
-  struct cfg_l2ping_config cfg_config;
+  struct cfg_l2ping_config cfg_config = {0};
   struct cfg_l2ping_start cfg_start;
-  int i, rc;
+  int rc;
 
   rc = ualoe_cdev_find_handle(handle, &cdev_handle);
   if (rc) return rc;
@@ -789,7 +808,10 @@ int ualoe_cdev_l2ping_start(ualoe_handle_t handle, ualoe_ping_spec_t* spec, ualo
 
   /* Allocate ping context structure */
   *ping = calloc(1, sizeof(ualoe_ping_t));
-  if (!*ping) return ENOMEM;
+  if (!*ping) {
+    rc = ENOMEM;
+    goto err_fini;
+  }
 
   /* Copy spec into context */
   memcpy(&(*ping)->spec, spec, sizeof(ualoe_ping_spec_t));
@@ -799,27 +821,9 @@ int ualoe_cdev_l2ping_start(ualoe_handle_t handle, ualoe_ping_spec_t* spec, ualo
   (*ping)->progress = 0;
   (*ping)->total = 0;
 
-  /* Store output fields from driver */
+  /* Store the handle. ualoe_l2ping_update() sizes the results from the
+   * driver once the test is complete. */
   (*ping)->handle = cfg_config.handle;
-  (*ping)->num_accelerators = cfg_config.num_accelerators;
-  (*ping)->num_netports = cfg_config.num_netports;
-
-  /* Allocate array of accelerator results */
-  (*ping)->accels = calloc(cfg_config.num_accelerators, sizeof(ualoe_ping_accel_result_t));
-  if (!(*ping)->accels) {
-    rc = ENOMEM;
-    goto err_free_ping;
-  }
-
-  /* Allocate netport results array for each accelerator */
-  for (i = 0; i < cfg_config.num_accelerators; i++) {
-    (*ping)->accels[i].netports =
-        calloc(cfg_config.num_netports, sizeof(ualoe_ping_netport_result_t));
-    if (!(*ping)->accels[i].netports) {
-      rc = ENOMEM;
-      goto err_free_netports;
-    }
-  }
 
   /* Start the ping test */
   cfg_start.dev_id = cdev_handle->dev_id;
@@ -828,35 +832,33 @@ int ualoe_cdev_l2ping_start(ualoe_handle_t handle, ualoe_ping_spec_t* spec, ualo
   rc = ioctl(handle, CFG_IFOE_L2PING_START, &cfg_start);
   if (rc == -1) {
     rc = errno;
-    goto err_free_netports;
+    goto err_free_ping;
   }
 
   return 0;
 
-err_free_netports:
-  for (i = i - 1; i >= 0; i--) free((*ping)->accels[i].netports);
-  free((*ping)->accels);
 err_free_ping:
   free(*ping);
   *ping = NULL;
+err_fini:
+  ualoe_cdev_l2ping_abandon(handle, cdev_handle->dev_id, cfg_config.handle);
   return rc;
 }
 
 int ualoe_cdev_l2ping_update(ualoe_handle_t handle, ualoe_ping_t* ping) {
   struct ualoe_cdev_handle* cdev_handle;
-  struct cfg_l2ping_update cfg_update;
-  int i, rc;
+  struct cfg_l2ping_update cfg_update = {0};
+  unsigned i;
+  int rc;
 
   rc = ualoe_cdev_find_handle(handle, &cdev_handle);
   if (rc) return rc;
 
-  /* Populate ioctl structure */
+  /* Query the progress and, once known, the dimensions of the results. All
+   * the dimensions must be 0 for a query, and reserved must be 0. */
   cfg_update.dev_id = cdev_handle->dev_id;
   cfg_update.handle = ping->handle;
-  cfg_update.num_accelerators = 0;
-  cfg_update.num_netports = 0;
 
-  /* Call driver to get updated results */
   rc = ioctl(handle, CFG_IFOE_L2PING_UPDATE, &cfg_update);
   if (rc == -1) return errno;
 
@@ -865,48 +867,54 @@ int ualoe_cdev_l2ping_update(ualoe_handle_t handle, ualoe_ping_t* ping) {
   ping->progress = cfg_update.progress;
   ping->total = cfg_update.total;
 
-  ping->num_accelerators = cfg_update.num_accelerators;
-  ping->num_netports = cfg_update.num_netports;
+  /* The results can only be read once the test is complete */
+  if (!cfg_update.complete) return 0;
 
-  /* Only allocate inner headers once complete */
-  if (cfg_update.complete) {
-    /* Allocate array of accelerator results if not already allocated */
-    if (!ping->accels) {
-      ping->accels = calloc(cfg_update.num_accelerators, sizeof(ualoe_ping_accel_result_t));
-      if (!ping->accels) {
-        rc = ENOMEM;
-        goto ping_complete;
-      }
-    }
+  if (!ping->accels) {
+    /* Size the results from the query of the completed test. Keep the
+     * number of netports and VCs even if there are no results to read,
+     * for example because no accelerator took part in the test, while
+     * num_accelerators stays the size of accels. */
+    ping->num_netports = cfg_update.num_netports;
+    ping->num_vcs = cfg_update.num_vcs;
+    if (!cfg_update.num_accelerators || !cfg_update.num_netports || !cfg_update.num_vcs) return 0;
 
-    /* Allocate netport results array for each accelerator if not already allocated */
-    for (i = 0; i < cfg_update.num_accelerators; i++) {
+    ping->accels = calloc(cfg_update.num_accelerators, sizeof(ualoe_ping_accel_result_t));
+    if (!ping->accels) return ENOMEM;
+    ping->num_accelerators = cfg_update.num_accelerators;
+
+    for (i = 0; i < ping->num_accelerators; i++) {
+      ping->accels[i].netports =
+          calloc(ping->num_netports, ping->num_vcs * sizeof(ualoe_ping_netport_result_t));
       if (!ping->accels[i].netports) {
-        ping->accels[i].netports =
-            calloc(cfg_update.num_netports, sizeof(ualoe_ping_netport_result_t));
-        if (!ping->accels[i].netports) {
-          rc = ENOMEM;
-          goto free_netports;
-        }
+        rc = ENOMEM;
+        goto err_free_results;
       }
     }
-    cfg_update.num_accelerators = ping->num_accelerators;
-    cfg_update.num_netports = ping->num_netports;
-    /* Safe cast - validated by _Static_assert at compile time */
-    cfg_update.accels = (struct cfg_l2ping_accel_result*)ping->accels;
+  } else if (cfg_update.num_accelerators != ping->num_accelerators ||
+             cfg_update.num_netports != ping->num_netports || cfg_update.num_vcs != ping->num_vcs) {
+    /* The results do not have the dimensions they were allocated with */
+    rc = EPROTO;
+    goto err_free_results;
+  }
 
-    /* Call driver again to get results, but now with allocated structs */
-    rc = ioctl(handle, CFG_IFOE_L2PING_UPDATE, &cfg_update);
-    if (rc == -1) goto free_netports;
+  /* Read the results, with the dimensions of the arrays as the capacity */
+  cfg_update.num_accelerators = ping->num_accelerators;
+  cfg_update.num_netports = ping->num_netports;
+  cfg_update.num_vcs = ping->num_vcs;
+  /* Safe cast - validated by _Static_assert at compile time */
+  cfg_update.accels = (struct cfg_l2ping_accel_result*)ping->accels;
+
+  rc = ioctl(handle, CFG_IFOE_L2PING_UPDATE, &cfg_update);
+  if (rc == -1) {
+    rc = errno;
+    goto err_free_results;
   }
 
   return 0;
 
-free_netports:
-  for (i = i - 1; i >= 0; i--) free(ping->accels[i].netports);
-  free(ping->accels);
-
-ping_complete:
+err_free_results:
+  ualoe_cdev_l2ping_free_results(ping);
   return rc;
 }
 
@@ -914,7 +922,6 @@ int ualoe_cdev_l2ping_fini(ualoe_handle_t handle, ualoe_ping_t* ping) {
   struct ualoe_cdev_handle* cdev_handle;
   struct cfg_l2ping_fini cfg_fini;
   int rc;
-  int i;
 
   rc = ualoe_cdev_find_handle(handle, &cdev_handle);
   if (rc) return rc;
@@ -923,19 +930,15 @@ int ualoe_cdev_l2ping_fini(ualoe_handle_t handle, ualoe_ping_t* ping) {
   cfg_fini.dev_id = cdev_handle->dev_id;
   cfg_fini.handle = ping->handle;
 
-  rc = ioctl(handle, CFG_IFOE_L2PING_FINI, &cfg_fini);
-  if (rc == -1) return errno;
+  rc = ioctl(handle, CFG_IFOE_L2PING_FINI, &cfg_fini) == -1 ? errno : 0;
+  /* EINVAL: the driver has no test with this handle any more */
+  if (rc && rc != EINVAL) return rc;
 
-  /* Free allocated memory */
-  for (i = ping->num_accelerators - 1; i >= 0; i--) {
-    if (ping->accels[i].netports) free(ping->accels[i].netports);
-  }
+  /* Free allocated memory, which may never have been allocated */
+  ualoe_cdev_l2ping_free_results(ping);
+  free(ping);
 
-  if (ping->accels) free(ping->accels);
-
-  if (ping) free(ping);
-
-  return 0;
+  return rc;
 }
 
 int ualoe_cdev_register_event_callback(ualoe_handle_t handle, ualoe_event_callback_t callback,
