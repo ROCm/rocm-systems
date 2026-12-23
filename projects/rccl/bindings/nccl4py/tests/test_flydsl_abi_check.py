@@ -232,7 +232,7 @@ def test_target_mismatch_raises(monkeypatch):
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
     monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError,
-                       match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCH=gfx942"):
+                       match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCHS?=gfx942"):
         B.check_target("x.bc", "gfx942")
     assert B.check_target("x.bc", "gfx942", strict=False) == ("gfx950", "gfx942")
 
@@ -274,7 +274,7 @@ def test_resolve_checks_the_target_before_slimming(monkeypatch, tmp_path):
     # A gfx950 bitcode on a gfx942 node: the cov matches, the chip does not.
     slimmed, disassembled = [], []
     ir = {"cpu": "gfx950"}
-    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "find_bitcode", lambda chip=None: tmp_path / "librccl_device.bc")
     monkeypatch.setattr(B, "_disassemble", lambda bc: disassembled.append(bc) or _ir(ir["cpu"]))
     monkeypatch.setattr(
         B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
