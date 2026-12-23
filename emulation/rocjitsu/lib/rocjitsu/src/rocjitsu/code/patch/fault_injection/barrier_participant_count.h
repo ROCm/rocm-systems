@@ -27,8 +27,10 @@ struct BarrierCountPlan {
   /// @brief Runtime assumptions for preview and emission. The view has static storage.
   std::string_view warning() const {
     return "Assumes descriptor allocation of the named ID, multi-wave workgroups and matching "
-           "wave participation. Later M0 readers can observe the changed count. Execution may "
-           "hang.";
+           "wave participation. All participating waves must initialize the ID before the first "
+           "signal. A late s_barrier_init clears earlier signals. Check that the original kernel "
+           "completes under the same conditions. Later M0 readers can observe the changed count. "
+           "The mutant may hang.";
   }
   uint32_t target_count() const { return count_; }
   const std::vector<uint8_t> &replacement() const { return replacement_; }

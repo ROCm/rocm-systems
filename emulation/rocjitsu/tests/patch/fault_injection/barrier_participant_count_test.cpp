@@ -81,6 +81,10 @@ TEST(BarrierParticipantCount, ReplacesFullMovAndPreservesSiblingAndLifecycle) {
     EXPECT_NE(warning.find("descriptor allocation"), std::string_view::npos);
     EXPECT_NE(warning.find("multi-wave workgroups"), std::string_view::npos);
     EXPECT_NE(warning.find("wave participation"), std::string_view::npos);
+    EXPECT_NE(warning.find("initialize the ID before the first signal"), std::string_view::npos);
+    EXPECT_NE(warning.find("late s_barrier_init clears earlier signals"), std::string_view::npos);
+    EXPECT_NE(warning.find("original kernel completes under the same conditions"),
+              std::string_view::npos);
     EXPECT_NE(warning.find("Later M0 readers"), std::string_view::npos);
     EXPECT_NE(warning.find("may hang"), std::string_view::npos);
     const NamedBarrierLifecycle &run = plan.value().lifecycle();
@@ -184,7 +188,10 @@ TEST(BarrierParticipantCount, RejectsUnprovenSetupOrIncompleteRun) {
   };
   reject({0xbe805181u, 0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u, 0xbfb00000u});
   EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
-  for (uint32_t literal : {1u, 0x400001u, 0xc0000u, 0xc0011u, 0xc0041u, 0x800c0001u}) {
+  // Truncating the count to six bits would turn 0x004c0001 into a valid count of 12.
+  for (uint32_t literal :
+       {1u, 0x00400001u, 0x004c0001u, 0xc0000u, 0xc0011u, 0xc0041u, 0x800c0001u}) {
+    SCOPED_TRACE(literal);
     std::vector<uint32_t> words = kRun;
     words[1] = literal;
     reject(words);

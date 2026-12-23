@@ -249,6 +249,13 @@ The caller must check descriptor allocation of the ID, multi-wave workgroup
 size and actual wave participation. The change can release waves early or
 hang execution. Host emission leaves execution and detector results unverified.
 
+All participating waves must initialize the same barrier ID before the first
+signal. A late `s_barrier_init` clears earlier signals, so even the original
+kernel can hang. Offline checks establish instruction order within each wave
+but cannot verify this ordering across waves. Before attributing a timeout
+to the changed count, check that the original kernel completes under the
+same conditions.
+
 The default builtin profile of `BarrierIdScope` uses only the six split-pair rows of the Drop table. It
 requires a user kernel with canonical inline pairs in single basic blocks.
 Ordinary instructions between the signal and wait are preserved. Dynamic,
