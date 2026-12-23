@@ -38,6 +38,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
@@ -515,4 +516,122 @@ TEST(rocprofiler_lib, buffer_registration_lambda_with_result)
     EXPECT_GT(cb_data.client_thread.handle, 0);
     EXPECT_EQ(cb_data.current_depth, 0);
     EXPECT_EQ(cb_data.max_depth, 0);
+}
+
+namespace
+{
+namespace healthy_client
+{
+int
+tool_init(rocprofiler_client_finalize_t, void*)
+{
+    return 0;
+}
+
+void
+tool_fini(void*)
+{
+    std::fputs("healthy client finalized\n", stderr);
+}
+
+rocprofiler_tool_configure_result_t*
+configure(uint32_t, const char*, uint32_t, rocprofiler_client_id_t* client_id)
+{
+    client_id->name  = "healthy-client";
+    static auto _cfg = rocprofiler_tool_configure_result_t{
+        sizeof(rocprofiler_tool_configure_result_t), &tool_init, &tool_fini, nullptr};
+    return &_cfg;
+}
+}  // namespace healthy_client
+}  // namespace
+
+// A client whose initialize returns non-zero is disabled without affecting the other clients or
+// the process (ROCM-28657)
+TEST(rocprofiler_lib, registration_client_init_failure_disables_client)
+{
+    static auto failing_ctx = rocprofiler_context_id_t{0};
+
+    static rocprofiler_tool_initialize_t failing_init = [](rocprofiler_client_finalize_t,
+                                                           void*) -> int {
+        if(rocprofiler_create_context(&failing_ctx) != ROCPROFILER_STATUS_SUCCESS) std::_Exit(2);
+        return -1;
+    };
+
+    static rocprofiler_tool_finalize_t failing_fini = [](void*) { std::_Exit(3); };
+
+    static rocprofiler_configure_func_t failing_configure =
+        [](uint32_t,
+           const char*,
+           uint32_t,
+           rocprofiler_client_id_t* client_id) -> rocprofiler_tool_configure_result_t* {
+        client_id->name  = "failing-client";
+        static auto _cfg = rocprofiler_tool_configure_result_t{
+            sizeof(rocprofiler_tool_configure_result_t), failing_init, failing_fini, nullptr};
+        return &_cfg;
+    };
+
+    EXPECT_EXIT(
+        ([]() {
+            if(rocprofiler_force_configure(&healthy_client::configure) !=
+               ROCPROFILER_STATUS_SUCCESS)
+                std::_Exit(4);
+
+            // rocprofiler-sdk is initialized, so this takes the anytime initialization path
+            rocprofiler_force_configure(failing_configure);
+
+            int init_status = 0;
+            rocprofiler_is_initialized(&init_status);
+            if(init_status != 1) std::_Exit(5);
+
+            if(rocprofiler_start_context(failing_ctx) != ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND)
+                std::_Exit(6);
+
+            // the atexit finalization should still finalize the healthy client but not the
+            // failing one
+            std::exit(EXIT_SUCCESS);
+        }()),
+        ::testing::ExitedWithCode(EXIT_SUCCESS),
+        "healthy client finalized");
+}
+
+// A client which calls std::exit() from its initialize function while another client is
+// registered must not deadlock on the registration mutex (ROCM-28657)
+TEST(rocprofiler_lib, registration_client_exit_during_init_does_not_deadlock)
+{
+    static constexpr int expected_exit_code = 7;
+
+    static rocprofiler_client_id_t*      exiting_client_id = nullptr;
+    static rocprofiler_client_finalize_t exiting_fini_func = nullptr;
+
+    static rocprofiler_tool_initialize_t exiting_init = [](rocprofiler_client_finalize_t fini_func,
+                                                           void*) -> int {
+        // mirrors rocprofv3, whose atexit handler invokes its client finalizer
+        exiting_fini_func = fini_func;
+        std::atexit([]() { exiting_fini_func(*exiting_client_id); });
+        std::exit(expected_exit_code);
+    };
+
+    static rocprofiler_configure_func_t exiting_configure =
+        [](uint32_t,
+           const char*,
+           uint32_t,
+           rocprofiler_client_id_t* client_id) -> rocprofiler_tool_configure_result_t* {
+        client_id->name   = "exiting-client";
+        exiting_client_id = client_id;
+        static auto _cfg  = rocprofiler_tool_configure_result_t{
+            sizeof(rocprofiler_tool_configure_result_t), exiting_init, nullptr, nullptr};
+        return &_cfg;
+    };
+
+    EXPECT_EXIT(([]() {
+                    if(rocprofiler_force_configure(&healthy_client::configure) !=
+                       ROCPROFILER_STATUS_SUCCESS)
+                        std::_Exit(4);
+
+                    rocprofiler_force_configure(exiting_configure);
+
+                    std::_Exit(5);
+                }()),
+                ::testing::ExitedWithCode(expected_exit_code),
+                "");
 }

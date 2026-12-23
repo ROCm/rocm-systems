@@ -741,6 +741,24 @@ get_registration_mutex()
     return _v;
 }
 
+// true while this thread is inside a client's initialize function, which runs with the
+// registration mutex held
+bool&
+get_invoking_client_initialize()
+{
+    static thread_local bool _v = false;
+    return _v;
+}
+
+void
+disable_client(std::optional<client_library>& itr)
+{
+    context::stop_client_contexts(itr->internal_client_id);
+    context::deactivate_client_contexts(itr->internal_client_id);
+    context::deregister_client_contexts(itr->internal_client_id);
+    itr.reset();
+}
+
 bool
 invoke_client_configure(std::optional<client_library>& itr)
 {
@@ -852,10 +870,28 @@ invoke_client_initializer(std::optional<client_library>& itr)
                                  sdk::utility::as_hex(itr->configure_result->initialize),
                                  sdk::utility::as_hex(itr->configure_result->finalize));
         context::push_client(itr->internal_client_id.handle);
-        itr->configure_result->initialize(client_fini_func, itr->configure_result->tool_data);
+        int _init_rc = 0;
+        {
+            auto _invoking_scope =
+                common::scope_destructor{[]() { get_invoking_client_initialize() = false; },
+                                         []() { get_invoking_client_initialize() = true; }};
+            _init_rc = itr->configure_result->initialize(client_fini_func,
+                                                         itr->configure_result->tool_data);
+        }
         context::pop_client(itr->internal_client_id.handle);
         // set to nullptr so initialize only gets called once
         itr->configure_result->initialize = nullptr;
+
+        if(_init_rc != 0)
+        {
+            ROCP_ERROR << fmt::format("rocprofiler-sdk client '{}' failed to initialize (return "
+                                      "code={}). It has been disabled and its finalize function "
+                                      "will not be invoked",
+                                      itr->get_name(),
+                                      _init_rc);
+            disable_client(itr);
+            return false;
+        }
     }
 
     return true;
@@ -1061,6 +1097,16 @@ void
 invoke_client_finalizer(rocprofiler_client_id_t client_id)
 {
     ROCP_INFO << __FUNCTION__ << "(client_id=" << client_id.handle << ")";
+
+    // e.g. a client calling std::exit() from its initialize function runs the atexit handlers on
+    // this thread, which already holds the registration mutex
+    if(get_invoking_client_initialize())
+    {
+        ROCP_WARNING << fmt::format("ignoring finalization request for client (id={}) made from "
+                                    "within a client initialize function",
+                                    client_id.handle);
+        return;
+    }
 
     auto _lk = scoped_lock_t{get_registration_mutex()};
 
