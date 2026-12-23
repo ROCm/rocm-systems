@@ -226,25 +226,48 @@ private:
     protected:
         void sink_it_(const spdlog::details::log_msg& msg) override
         {
-            while(m_log_lock.exchange(true, std::memory_order_acquire))
-            {
-                std::this_thread::yield();
-            }
+            const sink_guard guard{ m_log_lock };
             spdlog::logger::sink_it_(msg);
-            m_log_lock.store(false, std::memory_order_release);
         }
 
         void flush_() override
         {
-            while(m_log_lock.exchange(true, std::memory_order_acquire))
-            {
-                std::this_thread::yield();
-            }
+            const sink_guard guard{ m_log_lock };
             spdlog::logger::flush_();
-            m_log_lock.store(false, std::memory_order_release);
         }
 
     private:
+        // Holds the sink spinlock with cancellation disabled: a sink write is a
+        // cancellation point, and logging must not be one (noexcept callers).
+        class sink_guard
+        {
+        public:
+            explicit sink_guard(std::atomic<bool>& lock)
+            : m_lock{ lock }
+            {
+                pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &m_cancel_state);
+                while(m_lock.exchange(true, std::memory_order_acquire))
+                {
+                    std::this_thread::yield();
+                }
+            }
+
+            ~sink_guard()
+            {
+                m_lock.store(false, std::memory_order_release);
+                pthread_setcancelstate(m_cancel_state, nullptr);
+            }
+
+            sink_guard(const sink_guard&)            = delete;
+            sink_guard& operator=(const sink_guard&) = delete;
+            sink_guard(sink_guard&&)                 = delete;
+            sink_guard& operator=(sink_guard&&)      = delete;
+
+        private:
+            std::atomic<bool>& m_lock;
+            int                m_cancel_state{ PTHREAD_CANCEL_ENABLE };
+        };
+
         std::atomic<bool>& m_log_lock;
     };
 
