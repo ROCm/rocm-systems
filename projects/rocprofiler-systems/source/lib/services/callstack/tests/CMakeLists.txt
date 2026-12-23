@@ -8,6 +8,7 @@ add_library(
     callstack-service-tests
     OBJECT
     test_dl_module_watcher.cpp
+    test_dwarf_unwinder.cpp
     test_module_map.cpp
     test_module_stream.cpp
     test_ring_table.cpp
