@@ -113,6 +113,7 @@ __device__ void llvm_amdgcn_raw_buffer_store_b8(
 enum class CachePolicy {
   Standard,    // Normal C++ load/store (L1 and L2 cached)
   Global,      // Like Standard, but through the global address space (no flat)
+  Streaming,   // Like Global, but non-temporal (nt)
   SystemScope  // Bypass L1 and L2 (sc0 sc1 / glc slc / scope:SYS)
 };
 
@@ -144,7 +145,9 @@ __device__ __forceinline__ void put_writeback_async() {
 // Maps a CachePolicy to the AMDGCN buffer instruction aux bits (sc0/sc1).
 __host__ __device__ constexpr uint32_t cache_policy_aux(CachePolicy p) {
 #if defined(__gfx942__) || defined(__gfx950__)
-  return p == CachePolicy::SystemScope ? 0b10001 : 0b00000;  // sc1|sc0 : wave scope
+  return p == CachePolicy::SystemScope ? 0b10001   // sc1|sc0
+         : p == CachePolicy::Streaming ? 0b00010   // nt
+                                       : 0b00000;  // wave scope
 #elif defined(__GFX12__)
   return p == CachePolicy::SystemScope ? 0b11000 : 0b00000;  // scope:SYS|temporal:RT : CU_RT
 #else
@@ -232,6 +235,9 @@ struct AsmAccess {
     } else if constexpr (LoadPolicy == CachePolicy::Global) {
       using GT = const type __attribute__((address_space(1)));
       return *(GT*)src;
+    } else if constexpr (LoadPolicy == CachePolicy::Streaming) {
+      using GT = const type __attribute__((address_space(1)));
+      return __builtin_nontemporal_load((GT*)src);
 #if ROCSHMEM_HAS_B128_SYS
     } else if constexpr (sizeof(T) == 16) {
       return __builtin_bit_cast(type, load_b128_sys(src));
@@ -256,6 +262,9 @@ struct AsmAccess {
     } else if constexpr (StorePolicy == CachePolicy::Global) {
       using GT  = type __attribute__((address_space(1)));
       *(GT*)dst = val;
+    } else if constexpr (StorePolicy == CachePolicy::Streaming) {
+      using GT = type __attribute__((address_space(1)));
+      __builtin_nontemporal_store(val, (GT*)dst);
 #if ROCSHMEM_HAS_B128_SYS
     } else if constexpr (sizeof(T) == 16) {
       store_b128_sys(dst, __builtin_bit_cast(u32x4_t, val));

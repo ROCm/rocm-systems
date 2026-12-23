@@ -539,6 +539,17 @@ __device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, in
       // out-of-order vmcnt and wait for vmcnt(0) inside the loop, which
       // serializes the pipeline. The builtin is a real s_waitcnt the pass sees.
       __builtin_amdgcn_s_waitcnt(0);
+      // Write-back puts stream here: nt stores add about 5% one-wave bandwidth
+      // (gfx950) and keep a large payload from displacing the caller's L2 lines.
+      constexpr CachePolicy PipeSP =
+          StorePolicy == CachePolicy::Global ? CachePolicy::Streaming : StorePolicy;
+      auto store_batch = [&](const T(&r)[Unroll], int base) {
+#pragma unroll
+        for (int u = 0; u < Unroll; ++u) {
+          AsmAccess<ChunkT, LoadPolicy, PipeSP>::store_buffer(
+              dst_rsrc, static_cast<uint32_t>((base + tid + u * stride) * ChunkSize), r[u]);
+        }
+      };
       T next[Unroll];
       load_batch(regs, offset);
       while (true) {
