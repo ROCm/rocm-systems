@@ -173,12 +173,18 @@ def _required_trace_columns(
     ]
     if missing_columns:
         raise MlApiTraceInputError(
-            f"{source_label} is missing required columns {missing_columns}"
+            "missing_columns",
+            source_label=source_label,
+            columns=missing_columns,
         )
     kept_columns = list(required_columns)
     null_columns = [column for column in kept_columns if frame[column].isna().any()]
     if null_columns:
-        raise MlApiTraceInputError(f"{source_label} has null values in {null_columns}")
+        raise MlApiTraceInputError(
+            "null_values",
+            source_label=source_label,
+            columns=null_columns,
+        )
     return frame[kept_columns]
 
 
