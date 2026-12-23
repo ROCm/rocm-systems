@@ -217,8 +217,20 @@ def test_target_cpu_keeps_its_suffix(monkeypatch, cpu):
     assert B.bitcode_target_chip("x.bc") == cpu
 
 
+def test_flydsl_target_chip_is_none_when_the_backend_cannot_say(monkeypatch):
+    # FlyDSL is installed but get_backend() fails, as on a node with no GPU.
+    class NoGpu:
+        def __init__(self):
+            raise RuntimeError("no AMD GPU found")
+
+    _install_fake_flydsl(monkeypatch, None)
+    monkeypatch.setattr(sys.modules["flydsl.compiler.backends"], "get_backend", NoGpu)
+    assert B.flydsl_target_chip() is None
+
+
 def test_target_mismatch_raises(monkeypatch):
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError,
                        match=r"built for gfx950.*compiles\s+for gfx942(.|\n)*BITCODE_LIB_ARCH=gfx942"):
         B.check_target("x.bc", "gfx942")
@@ -227,6 +239,7 @@ def test_target_mismatch_raises(monkeypatch):
 
 def test_base_chip_bitcode_is_refused_for_a_suffixed_chip(monkeypatch):
     monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx1250")
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError, match="built for gfx1250"):
         B.check_target("x.bc", "gfx1250-strict")
 
@@ -238,21 +251,47 @@ def test_target_match_or_unknown_passes(monkeypatch, bc_chip, chip):
     assert B.check_target("x.bc", chip) == (bc_chip, chip)
 
 
+def test_chip_that_disagrees_with_flydsl_raises(monkeypatch):
+    # FlyDSL compiles for its own chip whatever chip= says, so a gfx942
+    # bitcode must not pass because the caller named gfx942 on a gfx950 node.
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx942")
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: "gfx950")
+    with pytest.raises(B.RcclBitcodeError, match="chip=gfx942 disagrees(.|\n)*gfx950"):
+        B.check_target("x.bc", "gfx942")
+    # Agreeing with FlyDSL, or left to it, the bitcode is what is compared.
+    with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
+        B.check_target("x.bc", "gfx950")
+    with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
+        B.check_target("x.bc")
+    assert B.check_target("x.bc", "gfx942", strict=False) == ("gfx942", "gfx942")
+
+
+def _ir(cpu):
+    return _COV600_IR + f'attributes #0 = {{ "target-cpu"="{cpu}" }}\n'
+
+
 def test_resolve_checks_the_target_before_slimming(monkeypatch, tmp_path):
     # A gfx950 bitcode on a gfx942 node: the cov matches, the chip does not.
-    slimmed = []
+    slimmed, disassembled = [], []
+    ir = {"cpu": "gfx950"}
     monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
-    monkeypatch.setattr(B, "check_abi", lambda bc: (600, 600))
-    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx950")
+    monkeypatch.setattr(B, "_disassemble", lambda bc: disassembled.append(bc) or _ir(ir["cpu"]))
     monkeypatch.setattr(
         B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
+    _install_fake_flydsl(monkeypatch, Backend055())  # cov 600 on gfx950
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: None)
     with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
         B.resolve(["ncclCoopSize"], chip="gfx942")
-    # Without an explicit chip, FlyDSL's (gfx950 here) is the one compared.
-    _install_fake_flydsl(monkeypatch, Backend050())
-    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx942")
+    # Without chip=, FlyDSL's chip (gfx950 here) is the one compared.
+    monkeypatch.setattr(B, "flydsl_target_chip", lambda: "gfx950")
+    ir["cpu"] = "gfx942"
     with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
         B.resolve(["ncclCoopSize"])
+    with pytest.raises(B.RcclBitcodeError, match="disagrees"):
+        B.resolve(["ncclCoopSize"], chip="gfx942")
     assert not slimmed
-    assert B.resolve(["ncclCoopSize"], chip="gfx942") == tmp_path / "slim.bc"
     assert B.resolve(["ncclCoopSize"], check=False) == tmp_path / "slim.bc"
+    ir["cpu"] = "gfx950"
+    disassembled.clear()
+    assert B.resolve(["ncclCoopSize"]) == tmp_path / "slim.bc"
+    assert len(disassembled) == 1  # one llvm-dis run serves both checks
