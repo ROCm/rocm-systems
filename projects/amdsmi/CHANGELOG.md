@@ -17,6 +17,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **A clock limit that the GPU rejects no longer fails every later clock limit on that GPU**.  
+  - `amdsmi_set_gpu_clk_limit()` and `amdsmi_set_gpu_od_clk_info()` stage the limit in `pp_od_clk_voltage` and then commit it. When the commit failed, as for a maximum below the minimum, the driver kept the rejected limit staged, and every later commit on that GPU, including one for another clock, failed with it. After a failed stage or commit, AMD SMI now stages the clock's levels again as `pp_od_clk_voltage` showed them before.
+
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 

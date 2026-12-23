@@ -1147,6 +1147,34 @@ static rsmi_status_t set_dev_range(uint32_t dv_ind, std::string range) {
   return amd::smi::ErrnoToRsmiStatus(ret);
 }
 
+// The lines that stage levels `levels` of a clock again as pp_od_clk_voltage shows them now:
+// "<letter> <level> <MHz>". A level that it does not show is left out.
+static std::vector<std::string> od_undo(uint32_t dv_ind, rsmi_clk_type_t type,
+                                        const std::string& letter,
+                                        const std::vector<uint32_t>& levels) {
+  std::vector<std::string> undo;
+  std::vector<std::string> lines;
+  if (amd::smi::GetDevValueVec(amd::smi::kDevPowerODVoltage, dv_ind, &lines) !=
+      RSMI_STATUS_SUCCESS) {
+    return undo;
+  }
+  for (uint32_t level : levels) {
+    uint64_t mhz = 0;
+    if (amd::smi::od_clock_level_mhz(lines, type, level, &mhz)) {
+      undo.push_back(letter + ' ' + std::to_string(level) + ' ' + std::to_string(mhz) + '\n');
+    }
+  }
+  return undo;
+}
+
+// Stages `stage` in pp_od_clk_voltage and commits it, and stages `undo` if that fails
+// (amd::smi::od_stage_and_commit()).
+static rsmi_status_t stage_and_commit(uint32_t dv_ind, const std::string& stage,
+                                      const std::vector<std::string>& undo) {
+  return amd::smi::od_stage_and_commit(
+      [dv_ind](const std::string& value) { return set_dev_range(dv_ind, value); }, stage, undo);
+}
+
 rsmi_status_t rsmi_perf_determinism_mode_set(uint32_t dv_ind, uint64_t clkvalue) {
   TRY DEVICE_MUTEX std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << " | ======= start =======";
@@ -1636,17 +1664,9 @@ rsmi_status_t rsmi_dev_clk_extremum_set(uint32_t dv_ind, rsmi_freq_ind_t level, 
   sysvalue += ' ' + std::to_string(clkvalue);
   sysvalue += '\n';
 
-  ret = set_dev_range(dv_ind, sysvalue);
-  if (ret != RSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-
-  ret = set_dev_range(dv_ind, "c");
-  if (ret != RSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-
-  return RSMI_STATUS_SUCCESS;
+  const std::vector<std::string> undo =
+      od_undo(dv_ind, clkType, clk_char_map[clkType], {static_cast<uint32_t>(level)});
+  return stage_and_commit(dv_ind, sysvalue, undo);
   CATCH
 }
 
@@ -1749,16 +1769,9 @@ rsmi_status_t rsmi_dev_od_clk_info_set(uint32_t dv_ind, rsmi_freq_ind_t level, u
     default:
       return RSMI_STATUS_INVALID_ARGS;
   }
-  ret = set_dev_range(dv_ind, sysvalue);
-  if (ret != RSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-  ret = set_dev_range(dv_ind, "c");
-  if (ret != RSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-
-  return RSMI_STATUS_SUCCESS;
+  const std::vector<std::string> undo =
+      od_undo(dv_ind, clkType, clk_char_map[clkType], {static_cast<uint32_t>(level)});
+  return stage_and_commit(dv_ind, sysvalue, undo);
   CATCH
 }
 
