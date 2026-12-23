@@ -244,10 +244,15 @@ class OverlappingMarkerRangeError(FatalMlApiTraceError):
         self.second_start = second_start
         self.second_end = second_end
         super().__init__(
-            "Overlapping marker ranges on "
-            f"Thread_Id={thread_id}: "
-            f"{first_name} [{first_start}, {first_end}] and "
-            f"{second_name} [{second_start}, {second_end}]"
+            _exception_detail(
+                thread_id=thread_id,
+                first_name=first_name,
+                first_start=first_start,
+                first_end=first_end,
+                second_name=second_name,
+                second_start=second_start,
+                second_end=second_end,
+            )
         )
 
 
@@ -285,9 +290,12 @@ class KernelSequenceLengthMismatchError(FatalMlApiTraceError):
         self.start_count = start_count
         self.end_count = end_count
         super().__init__(
-            "Kernel name and timestamp lists have unequal lengths for "
-            f"Operator_Name={operator_name} names={name_count} "
-            f"starts={start_count} ends={end_count}"
+            _exception_detail(
+                operator_name=operator_name,
+                name_count=name_count,
+                start_count=start_count,
+                end_count=end_count,
+            )
         )
 
 
@@ -304,9 +312,11 @@ class MarkerNotNestedError(FatalMlApiTraceError):
         self.thread_id = thread_id
         self.start_timestamp = start_timestamp
         super().__init__(
-            "Marker was not nested for "
-            f"Operator_Name={operator_name} Thread_Id={thread_id} "
-            f"Start_Timestamp={start_timestamp}"
+            _exception_detail(
+                operator_name=operator_name,
+                thread_id=thread_id,
+                start_timestamp=start_timestamp,
+            )
         )
 
 
@@ -326,4 +336,21 @@ def analysis_message(error: MlApiTraceError) -> str:
             return f"{error.source_label} has null values in {error.columns}"
         if error.reason == "stacked_wire":
             return f"Stacked marker wire is not supported: {error.stacked_cell}"
+    if isinstance(error, OverlappingMarkerRangeError):
+        return (
+            f"Overlapping marker ranges on Thread_Id={error.thread_id}: "
+            f"{error.first_name} [{error.first_start}, {error.first_end}] and "
+            f"{error.second_name} [{error.second_start}, {error.second_end}]"
+        )
+    if isinstance(error, KernelSequenceLengthMismatchError):
+        return (
+            "Kernel name and timestamp lists have unequal lengths for "
+            f"Operator_Name={error.operator_name} names={error.name_count} "
+            f"starts={error.start_count} ends={error.end_count}"
+        )
+    if isinstance(error, MarkerNotNestedError):
+        return (
+            f"Marker was not nested for Operator_Name={error.operator_name} "
+            f"Thread_Id={error.thread_id} Start_Timestamp={error.start_timestamp}"
+        )
     return str(error)
