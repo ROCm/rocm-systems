@@ -6,6 +6,7 @@
 
 #include "hip_comgr_helper.hpp"
 #include <atomic>
+#include <cstring>
 #if defined(_WIN32)
 #include <process.h>
 #else
@@ -243,6 +244,18 @@ bool CheckIfBundled(std::string_view llvm_bitcode) {
   std::string_view magic = llvm_bitcode.substr(0, bundle_magic_string_size);
   return magic.compare(CLANG_OFFLOAD_BUNDLER_MAGIC_STR) == 0;
 }
+
+bool IsSpirvModule(std::string_view image) {
+  // Header words: magic, version (0 | major | minor | 0), generator, id bound, schema (0)
+  constexpr uint32_t kSpirvMagic = 0x07230203;
+  uint32_t header[5];
+  if (image.size() < sizeof(header)) {
+    return false;
+  }
+  std::memcpy(header, image.data(), sizeof(header));
+  return header[0] == kSpirvMagic && (header[1] & 0xff0000ffu) == 0 && header[4] == 0;
+}
+
 // Unbundle Bitcode using COMGR action
 // Supports only 1 Bundle Entry ID for now
 bool UnbundleUsingComgr(std::string_view source, const std::string& isa,
@@ -281,6 +294,7 @@ bool UnbundleUsingComgr(std::string_view source, const std::string& isa,
 
   if (amd::Comgr::do_action(AMD_COMGR_ACTION_UNBUNDLE, action.get(), linkinput.get(),
                             output.get()) != AMD_COMGR_STATUS_SUCCESS) {
+    extractBuildLog(output, buildLog);
     return false;
   }
 
@@ -337,6 +351,7 @@ bool convertSPIRVToLLVMBC(const comgr_helper::ComgrDataSetUniqueHandle& linkInpu
 
   if (amd::Comgr::do_action(AMD_COMGR_ACTION_TRANSLATE_SPIRV_TO_BC, action.get(), linkInputs.get(),
                             linkOutputs.get()) != AMD_COMGR_STATUS_SUCCESS) {
+    extractBuildLog(linkOutputs, buildLog);
     return false;
   }
 
@@ -888,7 +903,8 @@ bool LinkProgram::AddLinkerDataImpl(std::string_view link_data, hipJitInputType 
     if (!helpers::UnbundleUsingComgr(link_data, isa_, link_options_, build_log_,
                                      llvm_code_object_storage, bundleEntryIDs,
                                      bundleEntryIDsCount)) {
-      LogError("Error in hip Linker: Unable to unbundle SPIRV Bitcode");
+      LogPrintfError("Error in hip Linker: Unable to unbundle SPIRV Bitcode: %s",
+                     build_log_.c_str());
       return false;
     }
     llvm_code_object_view =
@@ -903,12 +919,25 @@ bool LinkProgram::AddLinkerDataImpl(std::string_view link_data, hipJitInputType 
     if (!helpers::UnbundleUsingComgr(link_data, isa_, link_options_, build_log_,
                                      llvm_code_object_storage, bundleEntryIDs,
                                      bundleEntryIDsCount)) {
-      LogError("Error in hip Linker: Unable to unbundle LLVM Bundled Bitcode using COMGR");
+      LogPrintfError("Error in hip Linker: Unable to unbundle LLVM Bundled Bitcode: %s",
+                     build_log_.c_str());
       return false;
     }
     llvm_code_object_view =
         std::string_view(llvm_code_object_storage.data(), llvm_code_object_storage.size());
     input_type = hipJitInputLLVMBitcode;
+  }
+
+  // The SPIR-V reader in comgr may exit the process on non-SPIR-V input
+  if (input_type == hipJitInputSpirv && !helpers::IsSpirvModule(llvm_code_object_view)) {
+    if (is_bundled_ && llvm_code_object_view.empty()) {
+      LogPrintfError("Error in hip Linker: offload bundle has no %s entry",
+                     helpers::SPIRV_BUNDLE_ENTRY_ID);
+    } else {
+      LogPrintfError("Error in hip Linker: input '%s' is not a SPIR-V module",
+                     link_file_name.c_str());
+    }
+    return false;
   }
 
   if ((data_kind_ = GetCOMGRDataKind(input_type)) == AMD_COMGR_DATA_KIND_UNDEF) {
@@ -966,7 +995,7 @@ bool LinkProgram::LinkComplete(void** bin_out, size_t* size_out) {
     // Convert SPIRV Unbundled code object to LLVM Bitcode
     if (!helpers::convertSPIRVToLLVMBC(link_input_, isa_, link_options_, build_log_,
                                        link_output)) {
-      LogError("Error in hip Linker: unable to convert SPIRV to BC");
+      LogPrintfError("Error in hip Linker: unable to convert SPIRV to BC: %s", build_log_.c_str());
       return false;
     }
 
