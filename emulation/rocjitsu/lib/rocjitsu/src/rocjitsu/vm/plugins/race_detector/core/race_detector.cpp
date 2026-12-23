@@ -3,7 +3,6 @@
 
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include <algorithm>
-#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -37,14 +36,9 @@ RaceDetector::RaceDetector(int nWaves, Dim3d workgroupId,
     waveRaceStates.emplace_back(WaveId{i}, this, counterCapacities);
   }
   acquired_.assign(static_cast<size_t>(nWaves) * clockSize(), 0);
-  // Each wave starts in epoch 1, and in handoff epoch 1 of each kind, so 0
-  // means nothing acquired.
+  // Epochs start at one. Zero in any handoff entry means nothing acquired.
   for (int i = 0; i < nWaves; ++i) {
-    const WaveId wave{i};
-    acquired(wave, wave) = 1;
-    for (int kind = 0; kind < kArrivalKinds; ++kind) {
-      acquiredRow(wave)[handoffIndex(static_cast<BarrierCellArrival>(kind), wave)] = 1;
-    }
+    acquired(WaveId{i}, WaveId{i}) = 1;
   }
   exitClock_.assign(clockSize(), 0);
   ended_.assign(nWaves, false);
@@ -151,21 +145,6 @@ void joinClock(std::span<uint32_t> into, std::span<const uint32_t> from) {
 
 } // namespace
 
-void RaceDetector::joinReleased(std::span<uint32_t> clock, WaveId wave,
-                                std::optional<BarrierCellArrival> arrival) const {
-  // Hold back the wave's own handoff epochs, except that of `arrival`.
-  std::array<uint32_t, kArrivalKinds> held;
-  for (int kind = 0; kind < kArrivalKinds; ++kind) {
-    held[kind] = clock[handoffIndex(static_cast<BarrierCellArrival>(kind), wave)];
-  }
-  joinClock(clock, acquiredRow(wave));
-  for (int kind = 0; kind < kArrivalKinds; ++kind) {
-    if (static_cast<BarrierCellArrival>(kind) != arrival) {
-      clock[handoffIndex(static_cast<BarrierCellArrival>(kind), wave)] = held[kind];
-    }
-  }
-}
-
 RaceDetector::BarrierRoundState *RaceDetector::findRound(BarrierRoundId round) {
   for (BarrierRoundState &state : rounds_) {
     if (state.open && state.id == round) {
@@ -213,7 +192,7 @@ void RaceDetector::closeRound(BarrierRoundState &state) {
 
 void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {
   BarrierRoundState &state = roundState(round);
-  joinReleased(state.clock, wave);
+  joinClock(state.clock, acquiredRow(wave));
   state.signalled |= uint64_t{1} << wave.value;
   // Events the wave completes from now on wait for its next signal, and so do
   // the LDS operands it reads from now on.
@@ -237,7 +216,7 @@ void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const W
         if ((endedWaves_ & bit) == 0 || (state.signalled & bit) != 0) {
           continue;
         }
-        joinReleased(state.clock, WaveId{wave});
+        joinClock(state.clock, acquiredRow(WaveId{wave}));
       }
     }
   }
@@ -295,7 +274,7 @@ void RaceDetector::waveEnded(WaveId wave) {
   assert(!ended_[wave.value]);
   ended_[wave.value] = true;
   endedWaves_ |= uint64_t{1} << wave.value;
-  joinReleased(exitClock_, wave);
+  joinClock(exitClock_, acquiredRow(wave));
   stopAwaiting(wave, std::nullopt);
   --liveWaves_;
   // The ended wave no longer holds back any other wave's retirement. Where it
@@ -354,10 +333,7 @@ void RaceDetector::acquire(WaveId accessor, std::span<const uint32_t> clock) {
     }
   }
   // Handoff epochs order events but retire none, so they have no coverage.
-  const auto row = acquiredRow(accessor);
-  for (int index = waveCount(); index < clockSize(); ++index) {
-    row[index] = std::max(row[index], clock[index]);
-  }
+  joinClock(acquiredRow(accessor).subspan(waveCount()), clock.subspan(waveCount()));
 }
 
 void RaceDetector::leaveCoverageMinimum(WaveId owner) {
@@ -406,8 +382,7 @@ bool RaceDetector::ldsAccessOrderedBefore(WaveId accessor, EventId eventId) cons
 bool RaceDetector::handedOffTo(WaveId accessor, EventId eventId) const {
   const WaveId owner = events_.waveId(eventId);
   const std::optional<BarrierCellArrival> kind = events_.handoffKind(eventId);
-  return kind && owner != accessor &&
-         acquiredRow(accessor)[handoffIndex(*kind, owner)] >= events_.handoffEpoch(eventId);
+  return kind && acquiredRow(accessor)[handoffIndex(*kind, owner)] >= events_.handoffEpoch(eventId);
 }
 
 bool RaceDetector::unorderedWith(EventId eventId, WaveId accessor,
@@ -419,9 +394,10 @@ bool RaceDetector::unorderedWith(EventId eventId, WaveId accessor,
     // The LDS bytes are safe only when the two operations share a proven FIFO
     // completion class: operations in the same non-UNORDERED class complete in
     // issue order. An explicit wait that completed the older access also makes
-    // them safe. A read's destination VGPR remains independently protected by
-    // its wait-counter obligations.
-    return !events_.ldsAccessComplete(eventId) &&
+    // them safe, and so does acquiring the older access's handoff back. A
+    // read's destination VGPR remains independently protected by its
+    // wait-counter obligations.
+    return !events_.ldsAccessComplete(eventId) && !handedOffTo(accessor, eventId) &&
            (currentMemoryOrder == MemoryOrderClass::UNORDERED ||
             events_.ldsOrder(eventId) != currentMemoryOrder);
   }
@@ -440,28 +416,29 @@ RaceDetector::BarrierCell &RaceDetector::barrierCell(uint32_t address) {
 
 void RaceDetector::barrierCellArrived(WaveId wave, uint32_t address, BarrierCellArrival kind,
                                       bool completed) {
-  // With no other wave there is nothing to order, and events retire when
-  // they complete.
-  if (waveCount() == 1) {
-    return;
-  }
-  uint32_t &handoffEpoch = acquiredRow(wave)[handoffIndex(kind, wave)];
-  waveRaceStates[wave.value].handOffPending(kind, handoffEpoch);
+  // Each arrival advances the wave's epoch, so it already has a unique stamp.
+  // Publish it only in this kind's slot in the cell. Even the issuing wave
+  // must acquire the handoff before its own clock can carry it.
+  const uint32_t epoch = acquired(wave, wave);
+  waveRaceStates[wave.value].handOffPending(kind, epoch);
   BarrierCell &cell = barrierCell(address);
-  joinReleased(cell.open, wave, kind);
-  // Events the wave completes from now on wait for its next release, and so
-  // do the LDS operands it reads from now on. Accesses it issues from now on
-  // wait for its next arrival of this kind.
+  joinClock(cell.open, acquiredRow(wave));
+  const int index = handoffIndex(kind, wave);
+  cell.open[index] = epoch;
   ++acquired(wave, wave);
-  ++handoffEpoch;
   waveRaceStates[wave.value].forgetLdsOperandReads();
   if (completed) {
     joinClock(cell.done, cell.open);
     std::ranges::fill(cell.open, 0);
   }
   if (kind == BarrierCellArrival::Ds) {
+    // A returning arrival observes the phase, but issuing it does not wait
+    // for the wave's own DS operations. Keep their previous ordering.
     refreshStaleCoverage();
+    uint32_t &ownDs = acquiredRow(wave)[index];
+    const uint32_t previous = ownDs;
     acquire(wave, cell.done);
+    ownDs = previous;
   }
 }
 

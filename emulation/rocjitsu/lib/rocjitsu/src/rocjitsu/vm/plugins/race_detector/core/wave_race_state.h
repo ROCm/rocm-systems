@@ -230,10 +230,9 @@ public:
   /// released by it, later ones are not.
   void forgetLdsOperandReads() { directLdsReadWidths.clear(); }
 
-  /// Hand off, in the wave's handoff epoch `epoch` of `kind`, the wave's
-  /// in-flight LDS accesses that an arrival of `kind` at an LDS barrier cell is
-  /// ordered after, so they have executed in LDS when the arrival does (CDNA5
-  /// ISA 11.2.2):
+  /// Stamp the in-flight LDS accesses ordered before this arrival of `kind`
+  /// with the wave's current `epoch`. They have executed in LDS when the
+  /// arrival does (CDNA5 ISA 11.2.2):
   /// - Ds: its DS operations, and the LDS lanes of its FLAT operations. The
   ///   arrive "is ordered with other LDS operations", "LDS instructions are
   ///   kept in order" (CDNA5 ISA 5.7.1.4), and "FLAT and LDS instructions

@@ -58,12 +58,9 @@ class EventRegistry {
     /// or 0 until it has. The wave's next barrier signal or barrier-cell
     /// arrival releases the event to other waves.
     uint32_t releaseEpoch = 0;
-    /// Set when an LDS barrier arrival that the event's LDS access is ordered
-    /// before handed it off while the access was in flight (see RaceDetector,
-    /// LDS barrier cells): the kind of that arrival and the owning wave's
-    /// handoff epoch of that kind. Only arrivals of that kind carry the
-    /// handoff, so it is kept apart from `releaseEpoch`, which every release
-    /// of the wave carries.
+    /// Kind and wave epoch of the arrival that handed off the pending LDS
+    /// access. Compare this stamp only with handoffs of that kind, separately
+    /// from the release of the completed access.
     std::optional<BarrierCellArrival> handoffKind = std::nullopt;
     uint32_t handoffEpoch = 0;
   };
@@ -125,9 +122,7 @@ public:
     e.status = retain_lds ? EventStatus::WAVE_COMPLETE : EventStatus::RETIRED;
   }
 
-  /// Hand an event whose LDS access is in flight off to other waves, at an LDS
-  /// barrier arrival of `kind` in the owning wave's handoff epoch `epoch` of
-  /// that kind.
+  /// Record the kind and wave epoch of the arrival that handed off the access.
   void markHandedOff(EventId id, BarrierCellArrival kind, uint32_t epoch) {
     auto &e = get(id);
     assert(e.status == EventStatus::ACTIVE && e.releaseEpoch == 0);
@@ -259,9 +254,7 @@ public:
   const InstructionSnapshot &instruction(EventId id) const { return get(id).instruction; }
   void setReleaseEpoch(EventId id, uint32_t epoch) { get(id).releaseEpoch = epoch; }
   uint32_t releaseEpoch(EventId id) const { return get(id).releaseEpoch; }
-  /// The kind of barrier arrival that handed the event off while its LDS
-  /// access was in flight, if one did, and the owning wave's handoff epoch of
-  /// that kind.
+  /// The arrival that handed the access off while it was in flight, if any.
   std::optional<BarrierCellArrival> handoffKind(EventId id) const { return get(id).handoffKind; }
   uint32_t handoffEpoch(EventId id) const { return get(id).handoffEpoch; }
 
