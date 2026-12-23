@@ -31,8 +31,8 @@ chunk, with its own signals and flags:
 Checks, per share mode: the result against an exact reference (inputs are
 small integers, so fp32 sums are exact), on the host after the launch and
 in the kernel after every iteration; launches skewed by rank; several
-iterations per launch; controls that must fail (stage 3 writes the wrong
-chunk; one corrupted element); a soak; and every signal counter against
+iterations per launch; controls that must fail (one corrupted input element;
+one corrupted output element); a soak; and every signal counter against
 what the host expects. ``--bench`` times each stage for both share modes.
 
 Two hosts on one 8-GPU node (``--fake-hosts 2`` sets NCCL_HOSTID per rank, so
@@ -130,9 +130,8 @@ def _make_kernel(L, H, share):
 
     @flyc.kernel
     def k_two_level(p_lo: fx.Int32, p_hi: fx.Int32, chunk_vecs: fx.Int32, sub_vecs: fx.Int32,
-                    h: fx.Int32, l: fx.Int32, it0: fx.Int32, shift: fx.Int32,
-                    skew_lo: fx.Int32, skew_hi: fx.Int32, iters: fx.Int32, warm: fx.Int32,
-                    verify: fx.Int32):
+                    h: fx.Int32, l: fx.Int32, it0: fx.Int32, skew_lo: fx.Int32,
+                    skew_hi: fx.Int32, iters: fx.Int32, warm: fx.Int32, verify: fx.Int32):
         """``iters`` allreduces, the first being iteration ``it0`` of the run.
 
         Iteration i reduces the inputs scaled by ``i % 3 + 1``, so data from
@@ -164,14 +163,14 @@ def _make_kernel(L, H, share):
         # CTA b's slice of chunk l; the world window holds the partials,
         # [parity][host], one chunk each.
         mine = chunk * _u64(l) + sub * _u64(b)
-        dst = out_off + chunk * _u64((l + shift) % L) + sub * _u64(b)
+        final = out_off + mine          # the same offset in every local rank's output
 
         def lsa_ptr(offset, peer):
             return fx.Uint64(ops.get_peer_pointer_team(hwin, offset, fx.Int32(L), l,
                                                        fx.Int32(1), peer))
 
         ins = [lsa_ptr(mine, fx.Int32(q)) for q in range(L)]
-        outs = [lsa_ptr(dst, (l + k) % L) for k in range(1, L)]
+        outs = [lsa_ptr(final, (l + k) % L) for k in range(1, L)]
         my_flags = flags + _u64(b) * (MAX_LOCAL * 8)
         entry_flags = my_flags + FLAG_SET
         wrong = fx.inttoptr(fx.PointerType.get(fx.Int64.ir_type, fx.AddressSpace.Global, 8),
@@ -235,18 +234,17 @@ def _make_kernel(L, H, share):
                 acc2 = _load_vec(wbuf + base + off2)
                 for hh in fx.range_constexpr(1, H):
                     acc2 = acc2 + _load_vec(wbuf + base + chunk * hh + off2)
-                _store_vec(hbuf + out_off + mine + off2, acc2)
+                _store_vec(hbuf + final + off2, acc2)
             _publish()
             tc = _clock()
 
-            # Stage 3: final chunk to every other local rank. ``shift`` != 0
-            # is the control: the chunk lands in the wrong place.
+            # Stage 3: final chunk to every other local rank.
             if fx.const_expr(sdma):
                 if t == 0:
                     hteam = (fx.Int32(L), l, fx.Int32(1))
                     sbase = _load_u64(state, SBASE + b) + 1
                     for k in fx.range_constexpr(1, L):
-                        _put(hnet, hteam, (l + k) % L, hwin, dst, out_off + mine, sub,
+                        _put(hnet, hteam, (l + k) % L, hwin, final, final, sub,
                              b * MAX_LOCAL + l, coop)
                     for k in fx.range_constexpr(1, L):
                         _wait(hnet, coop, b * MAX_LOCAL + (l + k) % L, sbase)
@@ -256,7 +254,7 @@ def _make_kernel(L, H, share):
             else:
                 for e3 in fx.range(t, sub_vecs, THREADS):
                     off3 = _u64(e3) * VEC
-                    v3 = _load_vec(hbuf + out_off + mine + off3)
+                    v3 = _load_vec(hbuf + final + off3)
                     for q in fx.range_constexpr(L - 1):
                         _store_vec(outs[q] + off3, v3)
                 _publish()
@@ -298,10 +296,10 @@ def _make_kernel(L, H, share):
 
     @flyc.jit
     def launch(a0: fx.Int32, a1: fx.Int32, chunk_vecs: fx.Int32, sub_vecs: fx.Int32,
-               h: fx.Int32, l: fx.Int32, it0: fx.Int32, shift: fx.Int32,
-               s0: fx.Int32, s1: fx.Int32, iters: fx.Int32, warm: fx.Int32, verify: fx.Int32,
+               h: fx.Int32, l: fx.Int32, it0: fx.Int32, s0: fx.Int32, s1: fx.Int32,
+               iters: fx.Int32, warm: fx.Int32, verify: fx.Int32,
                blocks: fx.Int32 = 1, stream: fx.Stream = fx.Stream(None)):
-        k_two_level(a0, a1, chunk_vecs, sub_vecs, h, l, it0, shift, s0, s1, iters, warm,
+        k_two_level(a0, a1, chunk_vecs, sub_vecs, h, l, it0, s0, s1, iters, warm,
                     verify).launch(grid=(blocks, 1, 1), block=(THREADS, 1, 1), stream=stream)
 
     return launch
@@ -492,12 +490,12 @@ class TwoLevelRank:
         self.ref[:n].copy_(reference(self.nranks, n, self.device))
         self.state[WRONG] = 0
 
-    def launch(self, nbytes, share, shift=0, skew=0, iters=1, warm=0, verify=False):
+    def launch(self, nbytes, share, skew=0, iters=1, warm=0, verify=False):
         chunk_vecs, sub_vecs, nb = self.shape(nbytes)
         fn = _kernel(self.local, self.hosts, share)
         fn(*_halves(self.params.data_ptr()), fx.Int32(chunk_vecs), fx.Int32(sub_vecs),
-           fx.Int32(self.h), fx.Int32(self.l), fx.Int32(self.iterations), fx.Int32(shift),
-           *_halves(skew), fx.Int32(iters), fx.Int32(warm), fx.Int32(int(verify)), blocks=nb)
+           fx.Int32(self.h), fx.Int32(self.l), fx.Int32(self.iterations), *_halves(skew),
+           fx.Int32(iters), fx.Int32(warm), fx.Int32(int(verify)), blocks=nb)
         self.iterations += iters
         for b in range(nb):
             for hs in range(self.hosts):
@@ -559,11 +557,18 @@ def rank_main(rank, nranks, uid, backend, barrier, local, sizes, shares, soak_ro
         if not ok:
             failures.append(f"rank {rank}: {name}")
 
-    def run(nbytes, share, shift=0, skew=0, iters=1):
-        """(wrong elements in the final output, wrong elements over all iterations)."""
+    def run(nbytes, share, skew=0, iters=1, corrupt_input=False):
+        """(wrong elements in the final output, wrong elements over all iterations).
+
+        With ``corrupt_input``, rank 0 adds 1 to the last element of its input
+        after the reference is taken. That element is in the last chunk, so it
+        goes through all three stages before it reaches every rank's output.
+        """
         g.prepare(nbytes)
+        if corrupt_input and rank == 0:
+            g.hbuf[:nbytes].view(torch.float32)[-1] += 1
         g.barrier()
-        g.launch(nbytes, share, shift, skew, iters=iters, verify=True)
+        g.launch(nbytes, share, skew, iters=iters, verify=True)
         g.barrier()
         return g.mismatches(nbytes), g.wrong_in_kernel()
 
@@ -584,14 +589,15 @@ def rank_main(rank, nranks, uid, backend, barrier, local, sizes, shares, soak_ro
             check(f"{share} {nbytes} B pipelined", run(nbytes, share, skew=skew,
                                                        iters=PIPELINED))
 
-    # Controls: the checks must catch a chunk shared to the wrong place and a
-    # single corrupted element.
+    # Controls: the checks must catch one wrong input element on every rank,
+    # once per iteration in the kernel, and a single corrupted output element.
     say("controls")
     nbytes = max(sizes)
     for share in shares:
-        final, every = run(nbytes, share, shift=1)
-        expect(f"control {share}: chunk shared to the wrong place not detected "
-               f"({final} at the end, {every} in the kernel)", final > 0 and every > 0)
+        final, every = run(nbytes, share, iters=PIPELINED, corrupt_input=True)
+        expect(f"control {share}: one corrupted input element counted as {final} at the end "
+               f"and {every} in the kernel over {PIPELINED} iterations",
+               final == 1 and every == PIPELINED)
     final, _ = run(nbytes, shares[0])
     g.output(nbytes)[(rank * 131) % (nbytes // 4)] += 1
     expect(f"control: one corrupted element counted as {g.mismatches(nbytes) - final}",
