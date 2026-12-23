@@ -8,10 +8,8 @@
 #include "services/callstack/sampler.hpp"
 #include "common/spin_mutex.hpp"
 #include "logger/debug.hpp"
-#include "services/callstack/clock_kind.hpp"
 #include "services/callstack/display_name.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
-#include "services/callstack/types.hpp"
 #include "services/threads/types.hpp"
 
 #include <fmt/format.h>
@@ -36,9 +34,6 @@ namespace rocprofsys::services::callstack
 
 namespace
 {
-
-// rocprof-sys's timeline clock, for the timestamps of the stream's module records.
-constexpr clock_kind k_clock = clock_kind::boottime;
 
 [[nodiscard]] sampler::config
 validated(sampler::config cfg)
@@ -264,10 +259,8 @@ sampler::build_streaming_config()
 {
     return streaming_pipeline::config{
         .sink          = m_cfg.sink,
-        .chunk_bytes   = k_default_chunk_bytes,
         .total_counter = &m_total,
         .lost_counter  = &m_lost,
-        .clock         = k_clock,
     };
 }
 

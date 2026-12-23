@@ -19,7 +19,6 @@
  */
 
 #include "services/callstack/chunk_framer.hpp"
-#include "services/callstack/clock_kind.hpp"
 #include "services/callstack/dl_module_watcher.hpp"
 #include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/snapshot_ring.hpp"
@@ -59,24 +58,18 @@ public:
     {
         /** Output sink the framer flushes 1 MiB chunks into. Required. */
         sink_fn sink;
-        /** Soft flush threshold in bytes forwarded to chunk_framer. */
-        std::uint32_t chunk_bytes = k_default_chunk_bytes;
         /** Optional cumulative received-sample counter (relaxed); must outlive the
          * pipeline. */
         std::atomic<std::size_t>* total_counter = nullptr;
         /** Optional cumulative lost-sample counter (relaxed); must outlive the pipeline.
          */
         std::atomic<std::size_t>* lost_counter = nullptr;
-        /** Clock of the module record timestamps. */
-        clock_kind clock = clock_kind::monotonic;
     };
 
     /**
      * @brief Construct a pipeline that emits via @p cfg.sink.
      * @param cfg Pipeline configuration.
-     * @throws std::invalid_argument if @p cfg.sink is null, or if any
-     *         underlying component constructor throws (e.g. chunk_bytes
-     *         below chunk_framer's minimum).
+     * @throws std::invalid_argument if @p cfg.sink is null.
      */
     explicit streaming_pipeline(config cfg);
 

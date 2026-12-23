@@ -5,24 +5,15 @@
 
 /**
  * @file types.hpp
- * @brief The sink that takes the sampler's byte stream, and the default chunk size.
+ * @brief The sink that takes the sampler's byte stream.
  */
 
 #include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <span>
 
 namespace rocprofsys::services::callstack
 {
-
-/**
- * @brief Default target chunk size (1 MiB) used by chunk_framer.
- *
- * It is here, so that a user of the constant does not have to include
- * chunk_framer.hpp.
- */
-inline constexpr std::uint32_t k_default_chunk_bytes = 1U << 20;
 
 /**
  * Sink for the encoded byte stream that the streaming pipeline produces.

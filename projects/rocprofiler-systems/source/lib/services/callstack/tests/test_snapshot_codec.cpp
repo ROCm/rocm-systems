@@ -236,9 +236,9 @@ protected:
     void SetUp() override { m_framer.start(); }
 
     std::vector<bytes_t> m_units;
-    chunk_framer         m_framer{ {}, [this](std::span<const std::byte> unit) {
-                              m_units.emplace_back(unit.begin(), unit.end());
-                          } };
+    chunk_framer         m_framer{ [this](std::span<const std::byte> unit) {
+        m_units.emplace_back(unit.begin(), unit.end());
+    } };
     reader                   m_reader;
     snapshot_encoder         m_encoder;
     snapshot_window          m_window;

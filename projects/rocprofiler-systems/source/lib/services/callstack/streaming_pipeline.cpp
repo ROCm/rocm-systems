@@ -27,20 +27,11 @@ static_assert(snapshot_encoder::k_full_prefix_bytes + k_snapshot_stack_bytes <=
                   k_max_record_body_bytes,
               "a full snapshot of the largest stack copy must fit into one record");
 
-chunk_framer::config
-make_framer_cfg(const streaming_pipeline::config& cfg)
-{
-    return chunk_framer::config{
-        .chunk_bytes = cfg.chunk_bytes,
-    };
-}
-
 }  // namespace
 
 streaming_pipeline::streaming_pipeline(config cfg)
 : m_cfg(std::move(cfg))
-, m_framer(make_framer_cfg(m_cfg), m_cfg.sink)
-, m_maps{ m_cfg.clock }
+, m_framer(m_cfg.sink)
 {
     if(!m_cfg.sink)
     {

@@ -5,10 +5,9 @@
 // for the contract.
 
 #include "services/callstack/dl_module_watcher.hpp"
-#include "services/callstack/clock_kind.hpp"
+#include "common/clocks.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/self_exe.hpp"
-#include "services/callstack/time.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -220,16 +219,15 @@ append_added(const std::vector<module_info>& current, const module_key_set& know
 
 }  // namespace
 
-dl_module_watcher::dl_module_watcher(clock_kind clock) noexcept
-: m_clock{ clock }
-{}
+dl_module_watcher::dl_module_watcher() noexcept = default;
 
 dl_module_watcher::~dl_module_watcher() = default;
 
 std::uint64_t
-dl_module_watcher::now_wall_ns() const noexcept
+dl_module_watcher::now_wall_ns() noexcept
 {
-    return clock_now_ns(m_clock);
+    // Must be the clock of the sample timestamps: the two are compared.
+    return clocks::timeline::now_ns();
 }
 
 std::vector<module_info>

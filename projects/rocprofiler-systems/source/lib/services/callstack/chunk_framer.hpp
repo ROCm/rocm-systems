@@ -5,7 +5,7 @@
 
 /**
  * @file chunk_framer.hpp
- * @brief Serializes records into 1-MiB-target chunks per the wire format
+ * @brief Serializes records into chunks of up to 1 MiB per the wire format
  *        and hands each completed chunk to a sink_fn.
  *
  * Each emission is one chunk of [chunk_header | records body] (no
@@ -13,7 +13,7 @@
  *
  * Layout invariants:
  *   * Records never span a chunk: if appending the next record would
- *     overflow chunk_bytes, the current chunk is sealed and a new one
+ *     overflow k_chunk_bytes, the current chunk is sealed and a new one
  *     started first.
  *   * Each record is [u8 type | u16 body_size | body], with no padding.
  *   * The chunk header is only chunk_seq; one sink call carries one
@@ -48,18 +48,18 @@ static_assert(std::endian::native == std::endian::little,
               "sampling wire format is little-endian; this build assumes a "
               "little-endian host");
 
-// k_default_chunk_bytes is in types.hpp, so that a user of the constant does not have
-// to include this header.
+/** @brief Largest size of a chunk, its header included (1 MiB). */
+inline constexpr std::uint32_t k_chunk_bytes = 1U << 20;
 
 /** @brief Wire size of a record header: u8 type, u16 body_size. */
 inline constexpr std::uint32_t k_record_header_bytes = 3;
 
-/** @brief Smallest chunk_bytes: a chunk header and one record header. */
-inline constexpr std::uint32_t k_min_chunk_bytes =
-    sizeof(chunk_header) + k_record_header_bytes;
-
 /** @brief u16 record body_size limit. */
 inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
+
+static_assert(sizeof(chunk_header) + k_record_header_bytes + k_max_record_body_bytes <=
+                  k_chunk_bytes,
+              "a chunk must hold its header and a record of the largest body");
 
 /**
  * @brief Serializes records into framed chunks and emits each completed
@@ -68,7 +68,7 @@ inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
  * See file header for invariants.
  *
  * @note The chunk buffer is held inline as a cache-line aligned std::array of
- *       k_default_chunk_bytes (1 MiB), so a chunk_framer instance is
+ *       k_chunk_bytes (1 MiB), so a chunk_framer instance is
  *       roughly 1 MiB in size. The class is one-per-streaming_pipeline
  *       (i.e. one-per-sampler), so total footprint at the design
  *       scale of one sampler per process is negligible. Avoid creating
@@ -79,43 +79,18 @@ inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
 class chunk_framer
 {
 public:
-    /** @brief Construction parameters. */
-    struct config
-    {
-        /** Soft flush threshold in bytes; defaults to k_default_chunk_bytes (1 MiB). */
-        std::uint32_t chunk_bytes = k_default_chunk_bytes;
-    };
-
     /**
      * @brief Construct a framer that will emit through @p sink.
-     * @param cfg  Chunk-size target. cfg.chunk_bytes
-     *             acts as a soft flush threshold and must be in the
-     *             closed range [k_min_chunk_bytes, k_default_chunk_bytes];
-     *             the underlying buffer is always sized at
-     *             k_default_chunk_bytes (1 MiB).
      * @param sink Callback invoked once per completed chunk. Must
      *             not be null.
-     * @throws std::invalid_argument if sink is null, chunk_bytes is
-     *         below k_min_chunk_bytes, or chunk_bytes exceeds
-     *         k_default_chunk_bytes.
+     * @throws std::invalid_argument if sink is null.
      */
-    chunk_framer(config cfg, sink_fn sink)
-    : m_cfg(cfg)
-    , m_sink(std::move(sink))
+    explicit chunk_framer(sink_fn sink)
+    : m_sink(std::move(sink))
     {
         if(!m_sink)
         {
             throw std::invalid_argument("chunk_framer: sink_fn must not be null");
-        }
-        if(m_cfg.chunk_bytes < k_min_chunk_bytes)
-        {
-            throw std::invalid_argument(
-                "chunk_framer: chunk_bytes too small for header + footer");
-        }
-        if(m_cfg.chunk_bytes > k_default_chunk_bytes)
-        {
-            throw std::invalid_argument(
-                "chunk_framer: chunk_bytes exceeds inline buffer capacity");
         }
     }
 
@@ -149,8 +124,7 @@ public:
      * @param rec Record to append.
      * @throws std::logic_error if called before start().
      * @throws std::runtime_error if the encoded record body exceeds
-     *         k_max_record_body_bytes (u16 limit) or, somehow, exceeds
-     *         the configured chunk capacity.
+     *         k_max_record_body_bytes (u16 limit).
      * @throws Whatever the sink throws when a full chunk is emitted.
      */
     void write(const record_variant& rec)
@@ -195,15 +169,10 @@ private:
         }
 
         const std::uint32_t record_total = k_record_header_bytes + body_size;
-        if(static_cast<std::uint32_t>(m_chunk_pos) + record_total > m_cfg.chunk_bytes)
+        if(static_cast<std::uint32_t>(m_chunk_pos) + record_total > k_chunk_bytes)
         {
             seal_and_emit_chunk();
             open_chunk();
-            if(sizeof(chunk_header) + record_total > m_cfg.chunk_bytes)
-            {
-                throw std::runtime_error(
-                    "chunk_framer: single record larger than chunk capacity");
-            }
         }
     }
 
@@ -276,8 +245,7 @@ private:
 
     void write_record(const record_variant& rec, std::uint32_t body_size)
     {
-        // Caller (write()) guarantees the record fits within the soft cap,
-        // which is itself <= the inline buffer capacity.
+        // Caller (write()) guarantees the record fits into the chunk buffer.
         std::byte* cur = m_chunk_buf.data() + m_chunk_pos;
         put(cur, static_cast<std::uint8_t>(type_of(rec)));
         put(cur, static_cast<std::uint16_t>(body_size));
@@ -371,9 +339,8 @@ private:
     // ---- state -------------------------------------------------------------
 
     static constexpr std::size_t k_cache_line_bytes = 64;
-    using chunk_buffer = std::array<std::byte, k_default_chunk_bytes>;
+    using chunk_buffer = std::array<std::byte, k_chunk_bytes>;
 
-    config        m_cfg;
     sink_fn       m_sink;
     std::uint64_t m_chunk_seq = 0;
     std::size_t   m_chunk_pos = 0;

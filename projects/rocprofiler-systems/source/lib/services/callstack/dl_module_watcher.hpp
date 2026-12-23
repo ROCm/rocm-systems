@@ -13,7 +13,6 @@
  * that was mapped at the sample's time, also after a dlopen or dlclose.
  */
 
-#include "services/callstack/clock_kind.hpp"
 #include "services/callstack/records.hpp"
 
 #include <cstdint>
@@ -38,9 +37,7 @@ namespace rocprofsys::services::callstack
 class dl_module_watcher
 {
 public:
-    /** @param clock Clock of the record timestamps. It must be the clock of the sample
-     *  timestamps. */
-    explicit dl_module_watcher(clock_kind clock = clock_kind::monotonic) noexcept;
+    dl_module_watcher() noexcept;
     ~dl_module_watcher();
 
     dl_module_watcher(const dl_module_watcher&)            = delete;
@@ -52,7 +49,7 @@ public:
      * @brief Walk loaded modules now, populate the known-set, and
      *        return the initial module list.
      * @return A populated maps_init_record. wall_ns is set to
-     *         the observation time in the configured clock.
+     *         the observation time.
      */
     [[nodiscard]] maps_init_record snapshot();
 
@@ -66,8 +63,7 @@ public:
      * When the dynamic linker's load/unload counters (dlpi_adds/dlpi_subs)
      * are unchanged since the last walk, poll() returns without walking.
      *
-     * Timestamps are read from the configured clock, the clock of sample timestamps. An
-     * add is stamped with the previous observation time so that samples
+     * An add is stamped with the previous observation time so that samples
      * taken between the dlopen and this poll still resolve to the new
      * module; a remove is stamped with the observation time. If the same
      * base_va is both removed and re-added in one poll, the add is stamped
@@ -91,13 +87,12 @@ public:
 
 private:
     [[nodiscard]] std::vector<module_info> collect_current_modules() const;
-    [[nodiscard]] std::uint64_t            now_wall_ns() const noexcept;
+    [[nodiscard]] static std::uint64_t     now_wall_ns() noexcept;
 
     /** (dlpi_adds, dlpi_subs) at the last walk; changes iff a library was loaded or
      * unloaded. */
     using generation_stamp = std::pair<unsigned long long, unsigned long long>;
 
-    clock_kind                      m_clock;
     std::vector<module_info>        m_known;
     std::optional<generation_stamp> m_generation;
     std::uint64_t                   m_last_observed_ns = 0;
