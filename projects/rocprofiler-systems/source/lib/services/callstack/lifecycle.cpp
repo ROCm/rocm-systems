@@ -36,7 +36,7 @@ on_resume_fn g_on_resume = nullptr;
 }  // namespace
 
 void
-setup(std::uint32_t sample_freq_hz, sink_fn sink, on_resume_fn on_resume)
+setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume)
 {
     auto* instance = sampler_object::get();
     if(instance == nullptr)

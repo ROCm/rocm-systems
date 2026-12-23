@@ -9,12 +9,14 @@
 #include "common/spin_mutex.hpp"
 #include "logger/debug.hpp"
 #include "services/callstack/display_name.hpp"
+#include "services/callstack/signal_capture.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 #include "services/threads/types.hpp"
 
 #include <fmt/format.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -38,9 +40,11 @@ namespace
 [[nodiscard]] sampler::config
 validated(sampler::config cfg)
 {
-    if(cfg.sample_freq_hz == 0)
+    if(!std::isfinite(cfg.sample_freq_hz) || cfg.sample_freq_hz < k_min_sample_freq_hz)
     {
-        throw std::invalid_argument("sample_freq_hz must be > 0");
+        throw std::invalid_argument(fmt::format(
+            "sample_freq_hz must be a finite number of at least {} Hz, not {}",
+            k_min_sample_freq_hz, cfg.sample_freq_hz));
     }
     return cfg;
 }

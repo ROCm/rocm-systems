@@ -28,10 +28,10 @@ using on_resume_fn = void (*)(std::uint64_t resume_ns);
  * @throws std::runtime_error When the sampler cannot sample, e.g. the application
  *         already handles its real-time signal (a std::system_error for a failed system
  *         call).
- * @throws std::invalid_argument When sample_freq_hz is 0.
+ * @throws std::invalid_argument When sample_freq_hz is not finite or is below 1e-9 Hz.
  */
 void
-setup(std::uint32_t sample_freq_hz, sink_fn sink, on_resume_fn on_resume);
+setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume);
 
 /// Pauses sampling; no-op without a running sampler. Callable from any thread.
 void

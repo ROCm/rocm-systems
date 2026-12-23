@@ -35,6 +35,8 @@
 #include "services/callstack/snapshot_ring.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -44,6 +46,26 @@
 
 namespace rocprofsys::services::callstack
 {
+
+/** @brief Lowest sample frequency in Hz: a technical limit, so that the period in
+ * nanoseconds fits into 64 bits. */
+inline constexpr double k_min_sample_freq_hz = 1.0e-9;
+
+/**
+ * @brief Period of the sample timers.
+ *
+ * Rounded up, so that it is never 0: that would turn a timer off without an error.
+ *
+ * @param freq_hz Finite sample frequency in Hz, at least k_min_sample_freq_hz.
+ * @return 1 / freq_hz, rounded up to whole nanoseconds.
+ */
+[[nodiscard]] inline std::chrono::nanoseconds
+timer_period(double freq_hz) noexcept
+{
+    constexpr double k_ns_per_second = 1.0e9;
+    return std::chrono::nanoseconds{ static_cast<std::chrono::nanoseconds::rep>(
+        std::ceil(k_ns_per_second / freq_hz)) };
+}
 
 /**
  * @brief Captures call stacks with per-thread timers + a signal handler.
@@ -65,14 +87,14 @@ public:
      * this object as the one active capture. The previous disposition of the signal
      * is restored by the destructor.
      *
-     * @param freq_hz Per-thread sample frequency in Hz, > 0. Timer period = 1 / freq_hz.
+     * @param freq_hz Per-thread sample frequency in Hz, see timer_period().
      * @throws std::system_error If the eventfd cannot be created, the signal
      *         handler cannot be installed, or the application already installed its own
      *         handler (or SIG_IGN) for the capture signal (EBUSY).
      * @throws std::logic_error If another signal_capture is already active
      *         (the process-wide handler routes to one of them at a time).
      */
-    explicit signal_capture(std::uint32_t freq_hz);
+    explicit signal_capture(double freq_hz);
 
     ~signal_capture();
 
@@ -182,7 +204,7 @@ private:
         std::unique_ptr<snapshot_window> window;
     };
 
-    std::uint32_t                           m_freq_hz;
+    std::chrono::nanoseconds                m_period;
     int                                     m_wake_fd = -1;
     bool                                    m_armed   = true;
     std::unordered_map<pid_t, thread_state> m_timers;

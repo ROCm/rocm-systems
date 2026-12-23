@@ -96,7 +96,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cmath>
 #include <csignal>
 #include <cstddef>
 #include <cstdio>
@@ -855,9 +854,8 @@ rocprofsys_init_tooling_hidden(void)
         if(use_callstack_sampling)
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
-            services::callstack::setup(
-                static_cast<std::uint32_t>(std::lround(config::get_sampling_freq())),
-                &store_callstack_chunk, &record_sampling_resume);
+            services::callstack::setup(config::get_sampling_freq(),
+                                       &store_callstack_chunk, &record_sampling_resume);
         }
 
         rocprofiler_sdk::set_session(get_control_session());

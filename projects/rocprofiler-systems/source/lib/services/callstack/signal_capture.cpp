@@ -333,8 +333,8 @@ std::atomic<bool> g_capture_active{ false };
 
 }  // namespace
 
-signal_capture::signal_capture(std::uint32_t freq_hz)
-: m_freq_hz{ freq_hz }
+signal_capture::signal_capture(double freq_hz)
+: m_period{ timer_period(freq_hz) }
 {
     bool expected = false;
     if(!g_capture_active.compare_exchange_strong(expected, true,
@@ -391,7 +391,7 @@ signal_capture::~signal_capture()
 void
 signal_capture::arm_timer(timer_t timer) const noexcept
 {
-    const std::uint64_t period_ns = k_ns_per_sec / m_freq_hz;
+    const auto period_ns = static_cast<std::uint64_t>(m_period.count());
 
     itimerspec its{};
     its.it_interval.tv_sec  = static_cast<time_t>(period_ns / k_ns_per_sec);

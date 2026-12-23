@@ -4,6 +4,7 @@
 #include "services/callstack/reader.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/sampler.hpp"
+#include "services/callstack/signal_capture.hpp"
 #include "services/callstack/snapshot_codec.hpp"
 
 #include <gtest/gtest.h>
@@ -13,8 +14,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <new>
 #include <span>
+#include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <pthread.h>
@@ -80,8 +84,8 @@ struct stack_ranges : record_handler_interface
     std::vector<range> ranges;
 };
 
-constexpr std::uint32_t k_freq_hz = 1'000;
-constexpr std::size_t   k_samples = 5;
+constexpr double      k_freq_hz = 1'000.0;
+constexpr std::size_t k_samples = 5;
 
 /// Has @p UsedBytes on its stack until the sampler has some samples.
 template <std::size_t UsedBytes>
@@ -142,7 +146,54 @@ sample_thread(const stack_memory& stack)
     }
     return handler.ranges;
 }
+
+/// Whether a sampler refuses to be made with @p freq_hz.
+[[nodiscard]] bool
+is_rejected_frequency(double freq_hz)
+{
+    try
+    {
+        const sampler recorder{ sampler::config{ .sample_freq_hz = freq_hz,
+                                                 .sink = [](auto /*unit*/) {} } };
+    } catch(const std::invalid_argument&)
+    {
+        return true;
+    }
+    return false;
+}
 }  // namespace
+
+TEST(callstack_sampler_test, timer_period_is_rounded_up_to_whole_nanoseconds)
+{
+    constexpr std::array k_periods{
+        std::pair{ 0.3, 3'333'333'334LL },
+        std::pair{ 1.5, 666'666'667LL },
+        std::pair{ 300.0, 3'333'334LL },
+        std::pair{ 2.0e9, 1LL },
+        std::pair{ k_min_sample_freq_hz, 1'000'000'000'000'000'000LL },
+    };
+
+    for(const auto& [freq_hz, period_ns] : k_periods)
+    {
+        EXPECT_EQ(timer_period(freq_hz).count(), period_ns) << freq_hz << " Hz";
+    }
+}
+
+TEST(callstack_sampler_test, frequency_without_a_period_is_rejected)
+{
+    constexpr std::array k_rejected{
+        0.0,
+        -1.0,
+        1.0e-10,
+        std::numeric_limits<double>::infinity(),
+        std::numeric_limits<double>::quiet_NaN(),
+    };
+
+    for(const double freq_hz : k_rejected)
+    {
+        EXPECT_TRUE(is_rejected_frequency(freq_hz)) << freq_hz << " Hz";
+    }
+}
 
 TEST(callstack_sampler_test, short_stack_is_copied_up_to_its_end)
 {

@@ -69,10 +69,10 @@ public:
     struct config
     {
         /**
-         * Target per-thread sample rate in Hertz; timer period = 1 / freq. Each
-         * thread's timer measures wall time.
+         * Target per-thread sample rate in Hertz, at least k_min_sample_freq_hz; see
+         * timer_period(). Each thread's timer measures wall time.
          */
-        std::uint32_t sample_freq_hz = 0;
+        double sample_freq_hz = 0.0;
 
         /**
          * Streaming sink. The sampler passes every sample through
@@ -88,7 +88,8 @@ public:
      * Validates @p cfg. Does not arm any timer yet.
      *
      * @param cfg Configuration (see sampler::config).
-     * @throws std::invalid_argument When sample_freq_hz is zero.
+     * @throws std::invalid_argument When sample_freq_hz is not finite or is below
+     *         k_min_sample_freq_hz.
      * @throws std::system_error, std::logic_error As signal_capture::signal_capture().
      */
     explicit sampler(config cfg);
