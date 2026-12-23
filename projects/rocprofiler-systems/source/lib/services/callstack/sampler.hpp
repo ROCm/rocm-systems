@@ -10,15 +10,15 @@
  *   * One POSIX timer per application thread that the thread registry publishes;
  *     its signal handler copies the registers and the top of the stack into a
  *     per-thread ring.
- *   * One internal worker thread drains all rings, unwinds each snapshot
- *     with libdwfl and streams the frame chains, encoded on the wire
- *     format, to a host-supplied sink (see config::sink).
+ *   * One internal worker thread drains all rings and streams the raw
+ *     snapshots, encoded on the wire format, to a host-supplied sink (see
+ *     config::sink). The stacks are unwound in post-processing.
  *   * The worker attaches and detaches threads as the registry starts and ends
  *     them.
  *
- * This class is the HOT PATH. It does NO symbol resolution, NO
+ * This class is the HOT PATH. It does NO unwinding, NO symbol resolution, NO
  * user-facing filtering, and NO user callbacks during sampling.
- * All work is fixed-cost decode + encode.
+ * All work is fixed-cost encode.
  *
  * Concurrency
  *   * The worker thread is the only caller into the sink. Readers of
@@ -26,13 +26,12 @@
  *     synchronises-with subsequent reads.
  *   * Stats counters use std::atomic with relaxed ordering.
  *
- * The sampler owns the signal_capture, the DWARF unwinder it drains against, and
- * the streaming_pipeline (the per-sample sink).
+ * The sampler owns the signal_capture and the streaming_pipeline (the per-sample
+ * sink).
  */
 
 #include "common/spin_mutex.hpp"
 #include "services/callstack/display_name.hpp"
-#include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/signal_capture.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 #include "services/callstack/types.hpp"
@@ -85,9 +84,6 @@ public:
          * persistence and any memory bound).
          */
         sink_fn sink;
-
-        /** Where the stacks are unwound (experiment). */
-        unwind_mode mode = unwind_mode::runtime;
     };
 
     /**
@@ -259,24 +255,6 @@ public:
     }
 
     /**
-     * @brief Samples whose DWARF unwind read stack memory outside the
-     *        captured snapshot window.
-     *
-     * Those words come from the sampled process's live memory, which may
-     * differ from the memory at sample time, so a high count relative to
-     * total_samples() means parts of the stacks may be stale.
-     * Counted over every sampled thread, so one thread with a deep stack (even
-     * an idle one) raises it.
-     *
-     * @return Count for the current or last run.
-     */
-    [[nodiscard]] std::uint64_t unwinder_live_stack_samples() const noexcept
-    {
-        return unwinder_live_stack_total() -
-               m_live_stack_samples_at_start.load(std::memory_order_relaxed);
-    }
-
-    /**
      * @brief Threads whose timer could not be created.
      *
      * A failed attach (fd/mmap/timer exhaustion, a full tid table) leaves that
@@ -323,12 +301,6 @@ private:
 
     void rollback_start() noexcept;
 
-    // The unwinder's count since construction; it cannot be reset.
-    [[nodiscard]] std::uint64_t unwinder_live_stack_total() const noexcept
-    {
-        return m_unwinder.has_value() ? m_unwinder->live_stack_read_samples() : 0;
-    }
-
     enum class request_kind
     {
         attach,
@@ -356,7 +328,6 @@ private:
     void worker_loop() noexcept;
 
     config                            m_cfg;
-    std::optional<dwarf_unwinder>     m_unwinder;
     signal_capture                    m_capture;
     std::optional<streaming_pipeline> m_streaming;
     streaming_pipeline::stats         m_final_stream_stats{};
@@ -369,8 +340,6 @@ private:
     std::atomic<std::uint64_t>        m_attached_threads{ 0 };
     std::atomic<std::uint64_t>        m_failed_attaches{ 0 };
     std::atomic<bool>                 m_worker_failed{ false };
-    // unwinder_live_stack_total() when the current run started.
-    std::atomic<std::uint64_t> m_live_stack_samples_at_start{ 0 };
     // Worker only: the first failed attach is logged, the others are only counted.
     bool m_attach_failure_logged = false;
     // Guards m_capture topology and m_streaming lifetime between the worker's

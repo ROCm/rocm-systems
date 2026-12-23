@@ -5,7 +5,6 @@
 #include "services/callstack/records.hpp"
 #include "services/callstack/sampler.hpp"
 #include "services/callstack/snapshot_codec.hpp"
-#include "services/callstack/unwind_mode.hpp"
 
 #include <gtest/gtest.h>
 
@@ -123,8 +122,7 @@ sample_thread(const stack_memory& stack)
     const auto store = [&units](std::span<const std::byte> unit) {
         units.emplace_back(unit.begin(), unit.end());
     };
-    sampler recorder{ sampler::config{
-        .sample_freq_hz = k_freq_hz, .sink = store, .mode = unwind_mode::snapshot } };
+    sampler recorder{ sampler::config{ .sample_freq_hz = k_freq_hz, .sink = store } };
     recorder.start();
 
     pthread_attr_t attributes{};

@@ -21,10 +21,8 @@
  * robust code does anyway). The handler stamps the samples with
  * CLOCK_BOOTTIME.
  *
- * drain_into runs the off-handler unwind over the snapshot's saved GPRs
- * + stack copy + stack base and emits the full innermost-first frame chain; a
- * snapshot whose unwind yields nothing falls back to a single leaf-IP frame so
- * no sample is dropped.
+ * drain_into hands each snapshot (saved GPRs + stack copy + stack base) to the
+ * streaming pipeline, which writes it raw; nothing is unwound here.
  *
  * Declarations only; the async-signal-safety-critical bodies (the handler, the
  * timer arming, the ucontext access) live in signal_capture.cpp.
@@ -32,12 +30,10 @@
  * x86_64.
  */
 
-#include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
-#include "services/callstack/unwind_mode.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -130,19 +126,12 @@ public:
     /**
      * @brief Drain every per-thread ring once into @p pipeline.
      *
-     * For each snapshot runs the off-handler unwind over the retained GPRs + stack copy
-     * and emits the full innermost-first frame chain. When the unwind yields zero frames
-     * (for example a truncated stack copy), falls back to a single leaf-IP frame so no
-     * sample is dropped. Per-ring lost (overflow) deltas are forwarded via
-     * pipeline.on_lost.
+     * Writes each snapshot, after the modules loaded up to its time. Per-ring lost
+     * (overflow) deltas are forwarded via pipeline.on_lost.
      *
      * @param pipeline  Concrete per-sample sink owned by the driver.
-     * @param unwinder  Sampler-owned unwinder; unused with unwind_mode::snapshot.
-     * @param mode      Whether the samples are unwound here, written as raw
-     *                  snapshots, or both.
      */
-    void drain_into(streaming_pipeline& pipeline, dwarf_unwinder* unwinder,
-                    unwind_mode mode);
+    void drain_into(streaming_pipeline& pipeline);
 
     /** @brief Disarm every per-thread timer (best-effort); rings stay allocated. */
     void disable_all() noexcept;
@@ -180,10 +169,6 @@ public:
     }
 
 private:
-    /** Unwind @p snap and pass its frames to @p pipeline. */
-    void unwind_into(streaming_pipeline& pipeline, dwarf_unwinder& unwinder, pid_t tid,
-                     const snapshot& snap);
-
     /** Arm @p timer at the configured frequency. */
     void arm_timer(timer_t timer) const noexcept;
 
@@ -202,10 +187,6 @@ private:
     int                                     m_wake_fd = -1;
     bool                                    m_armed   = true;
     std::unordered_map<pid_t, thread_state> m_timers;
-
-    // Reused per-drain scratch for unwind() output; avoids a per-sample
-    // allocation on the drain hot path.
-    std::vector<std::uint64_t> m_frame_buf;
 
     /** A detached thread's ring, kept until no handler can still be writing to it. */
     struct retired_ring

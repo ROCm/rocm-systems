@@ -67,13 +67,7 @@ own_stack_end()
 sampler::sampler(config cfg)
 : m_cfg{ validated(std::move(cfg)) }
 , m_capture{ m_cfg.sample_freq_hz }
-{
-    // Opens every loaded library, so not without need.
-    if(m_cfg.mode != unwind_mode::snapshot)
-    {
-        m_unwinder.emplace();
-    }
-}
+{}
 
 sampler::~sampler()
 {
@@ -126,8 +120,6 @@ sampler::start()
         m_lost.store(0, std::memory_order_relaxed);
         m_attached_threads.store(0, std::memory_order_relaxed);
         m_failed_attaches.store(0, std::memory_order_relaxed);
-        m_live_stack_samples_at_start.store(unwinder_live_stack_total(),
-                                            std::memory_order_relaxed);
         m_attach_failure_logged = false;
 
         m_shutdown.store(false, std::memory_order_relaxed);
@@ -217,8 +209,7 @@ sampler::stop()
 void
 sampler::drain_once()
 {
-    m_capture.drain_into(*m_streaming, m_unwinder.has_value() ? &*m_unwinder : nullptr,
-                         m_cfg.mode);
+    m_capture.drain_into(*m_streaming);
 }
 
 streaming_pipeline::config
@@ -232,7 +223,6 @@ sampler::build_streaming_config()
         .total_counter      = &m_total,
         .lost_counter       = &m_lost,
         .clock              = k_clock,
-        .mode               = m_cfg.mode,
     };
 }
 

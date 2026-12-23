@@ -28,7 +28,6 @@
 #include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/temporal_diff_filter.hpp"
 #include "services/callstack/types.hpp"
-#include "services/callstack/unwind_mode.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -90,8 +89,6 @@ public:
         std::atomic<std::size_t>* lost_counter = nullptr;
         /** Clock of the module record timestamps. */
         clock_kind clock = clock_kind::monotonic;
-        /** With `snapshot`, total_counter counts on_snapshot() calls. */
-        unwind_mode mode = unwind_mode::runtime;
     };
 
     /**

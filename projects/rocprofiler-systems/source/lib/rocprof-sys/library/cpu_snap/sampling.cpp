@@ -138,13 +138,12 @@ post_process()
 
     auto const lost    = sampler->lost_samples();
     auto const dropped = sampler->streaming_dropped_samples();
-    auto const summary = fmt::format(
-        "{}: {} samples on {} threads; {} lost to a full signal ring, "
-        "{} dropped by the pipeline, {} internal errors, {} failed attaches, "
-        "{} unwound partly from live stack memory",
-        services::callstack::k_cpu_snap_display_name, sampler->total_samples(),
-        sampler->attached_threads(), lost, dropped, sampler->streaming_internal_errors(),
-        sampler->failed_attaches(), sampler->unwinder_live_stack_samples());
+    auto const summary =
+        fmt::format("{}: {} samples on {} threads; {} lost to a full signal ring, "
+                    "{} dropped by the pipeline, {} internal errors, {} failed attaches",
+                    services::callstack::k_cpu_snap_display_name,
+                    sampler->total_samples(), sampler->attached_threads(), lost, dropped,
+                    sampler->streaming_internal_errors(), sampler->failed_attaches());
     // This line is the only report of lost and dropped samples.
     if(lost > 0 || dropped > 0)
     {

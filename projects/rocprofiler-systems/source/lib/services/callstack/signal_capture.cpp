@@ -30,7 +30,6 @@
 
 #include "services/callstack/signal_capture.hpp"
 #include "common/clocks.hpp"
-#include "services/callstack/frame_limits.hpp"
 #include "services/callstack/perf_regs.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_codec.hpp"
@@ -45,7 +44,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -69,7 +67,6 @@ namespace
 {
 
 constexpr int           k_signal_rt_offset     = 4;  // capture signal SIGRTMIN + 4
-constexpr std::uint32_t k_callchain_depth      = k_default_callchain_depth;
 constexpr std::uint32_t k_stack_snapshot_bytes = k_snapshot_stack_bytes;
 // Whole pages, so that a slot shares none with the next one.
 constexpr std::uint32_t k_slot_stack_bytes = k_snapshot_window_bytes;
@@ -338,7 +335,6 @@ std::atomic<bool> g_capture_active{ false };
 
 signal_capture::signal_capture(std::uint32_t freq_hz)
 : m_freq_hz{ freq_hz }
-, m_frame_buf(k_callchain_depth)
 {
     bool expected = false;
     if(!g_capture_active.compare_exchange_strong(expected, true,
@@ -535,66 +531,24 @@ signal_capture::wake() noexcept
 }
 
 void
-signal_capture::unwind_into(streaming_pipeline& pipeline, dwarf_unwinder& unwinder,
-                            pid_t tid, const snapshot& snap)
-{
-    const std::uint64_t leaf = snap.regs[k_perf_slot_rip];
-
-    // The regs are already packed in PERF_REG_X86_* slot order (RSP at slot 7,
-    // RIP at slot 8), and stack_base_addr is the interrupted RSP that the stack
-    // copy starts at -- so no repacking is needed.
-    const machine_snapshot ms{
-        .ready_frames = {},
-        .regs         = snap.regs.data(),
-        .stack_addr   = snap.stack_base_addr,
-        .stack =
-            std::span<const std::byte>{ reinterpret_cast<const std::byte*>(snap.stack),
-                                        snap.stack_size },
-    };
-    const std::size_t n_frames =
-        unwinder.unwind(ms, std::span<std::uint64_t>{ m_frame_buf });
-
-    if(n_frames > 0)
-    {
-        pipeline.on_sample(
-            tid, snap.ts_ns,
-            std::span<const std::uint64_t>{ m_frame_buf.data(), n_frames });
-    }
-    else
-    {
-        // Unwind produced nothing (e.g. truncated / short stack copy): fall back
-        // to the single leaf IP so the sample is not lost.
-        pipeline.on_sample(tid, snap.ts_ns, std::span<const std::uint64_t>{ &leaf, 1 });
-    }
-}
-
-void
-signal_capture::drain_into(streaming_pipeline& pipeline, dwarf_unwinder* unwinder,
-                           unwind_mode mode)
+signal_capture::drain_into(streaming_pipeline& pipeline)
 {
     std::uint64_t modules_known_at = 0;
     for(auto& [tid, st] : m_timers)
     {
         snapshot_ring& ring = *st.ring;
-        if(mode != unwind_mode::runtime && st.window == nullptr)
+        if(st.window == nullptr)
         {
             st.window = std::make_unique<snapshot_window>();
         }
         for(const snapshot* snap = ring.pop(); snap != nullptr; snap = ring.pop())
         {
-            if(mode != unwind_mode::runtime && snap->ts_ns > modules_known_at)
+            if(snap->ts_ns > modules_known_at)
             {
                 // The reader unwinds this snapshot with the modules it has read so far.
                 modules_known_at = pipeline.poll_modules();
             }
-            if(mode != unwind_mode::snapshot)
-            {
-                unwind_into(pipeline, *unwinder, tid, *snap);
-            }
-            if(mode != unwind_mode::runtime)
-            {
-                pipeline.on_snapshot(tid, *st.window, *snap);
-            }
+            pipeline.on_snapshot(tid, *st.window, *snap);
             ring.consume();
         }
 
