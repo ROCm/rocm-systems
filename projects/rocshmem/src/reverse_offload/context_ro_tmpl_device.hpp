@@ -34,6 +34,7 @@
 #include "log.hpp"
 #include <hip/hip_fp16.h>
 #include <hip/hip_bf16.h>
+#include <type_traits>
 
 namespace rocshmem {
 
@@ -42,7 +43,8 @@ struct GetROType {};
 
 template <>
 struct GetROType<char> {
-  static constexpr ro_net_types Type{RO_NET_CHAR};
+  static constexpr ro_net_types Type{
+      std::is_signed_v<char> ? RO_NET_SIGNED_CHAR : RO_NET_UNSIGNED_CHAR};
 };
 
 template <>

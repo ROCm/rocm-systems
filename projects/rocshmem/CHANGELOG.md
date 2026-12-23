@@ -1,6 +1,26 @@
 # Changelog for rocSHMEM
 ## Unreleased - rocSHMEM 3.10.0 for ROCm 10.4
 
+### Added
+* Type support for `half`, `bfloat16`, `int8`, `int16`, `int32`, `int64`, `uint8`, `uint16`, `uint32`,
+  `uint64`, `size` (`size_t`) and `ptrdiff` (`ptrdiff_t`):
+  * RMA:
+    * Device: `rocshmem_{ctx_}<TYPE>_{put,get}{_nbi}{_wave,_wg}`, `rocshmem_{ctx_}<TYPE>_{p,g}`
+    * Host: `rocshmem_{ctx_}<TYPE>_{put,get}{_nbi}`, `rocshmem_{ctx_}<TYPE>_{p,g}`
+  * RMA with signal (device): `rocshmem_{ctx_}<TYPE>_put_signal{_nbi}{_wave,_wg}`
+  * Point-to-point synchronization (device and host):
+    `rocshmem_<TYPE>_wait_until{_all,_any,_some}{_vector}` and `rocshmem_<TYPE>_test`
+  * Collectives:
+    * Device: `rocshmem_{ctx_}<TYPE>_{alltoall,broadcast}_{wave,wg}`, `rocshmem_ctx_<TYPE>_fcollect_{wave,wg}`
+      and `rocshmem_<TYPE>_alltoallv_wg`
+    * Host: `rocshmem_ctx_<TYPE>_broadcast`
+* Reduction support for the types above and for `char`, `schar`, `uchar`, `ushort`, `uint`, `ulong` and `ulonglong`:
+  * Device: `rocshmem_ctx_<TYPE>_<OP>_reduce{_scatter}_{wave,wg}`
+  * Host: `rocshmem_ctx_<TYPE>_<OP>_reduce{_scatter}`
+  * `<OP>` is `sum`, `min`, `max` or `prod` for all types, plus `and`, `or` and `xor` for integer types.
+    `half` and `bfloat16` support only `sum`, `min`, `max` and `prod`.
+  * `bfloat16` reductions are not available when rocSHMEM is built with HIP 7.16 or 7.17, due to a
+    compiler bug.
 
 ### Changed
 * **Breaking (device bitcode only):** the `extern "C"` wrappers in `librocshmem_device_<arch>.bc` for alltoall,
@@ -42,20 +62,6 @@
   * Env vars renamed: `ROCSHMEM_TDM_TILE_BYTES`/`ROCSHMEM_TDM_PUT_THRESHOLD`/
     `ROCSHMEM_TDM_GET_THRESHOLD` -> `ROCSHMEM_LDS_STAGE_TILE_BYTES`/
     `ROCSHMEM_LDS_STAGE_PUT_THRESHOLD`/`ROCSHMEM_LDS_STAGE_GET_THRESHOLD`.
-* Type Support:
-    * `half`, `bfloat16`, `int8`, `int16`, `int32`, `int64`,
-      `uint8`, `uint16`, `uint32`, `uint64`, `size_t`, `ptrdiff_t`:
-        * RMA:
-             * `rocshmem_{ctx_}<TYPE>_{put,get,p,g}{_nbi}{_wave}{_wg}`
-        * RMA with signal:
-             * `rocshmem_{ctx_}<TYPE>_put_signal{_nbi}{_wave}{_wg}`
-        * Point-to-point synchronization:
-             * `rocshmem_{ctx_}<TYPE>_{wait_until,test}{_all,_any,_some}{_vector}`
-        * Collectives:
-             * `rocshmem_{ctx_}<TYPE>_{broadcast,fcollect,alltoall}{_wave}{_wg}`
-             * `rocshmem_{ctx_}<TYPE>_alltoallv_wg`
-             * `rocshmem_{ctx_}<TYPE>_{and,or,xor,min,max,sum,prod}_reduce{_scatter}{_wave}{_wg}`
-                * Note: `rocshmem_{ctx_}bfloat16_{and,or,xor,min,max,sum,prod}_reduce{_scatter}{_wave}{_wg}` are unsupported on ROCm versions 10.0, 10.1, and 10.2
 
 ### Resolved issues
 * Fixed `rocshmem_fence` on the RO backend taking a host proxy round trip from every calling thread.
@@ -112,19 +118,6 @@
     * `rocshmem_signal_add` and `rocshmem_ctx_signal_add`
     * `rocshmem_signal_set` and `rocshmem_ctx_signal_set`
     * `rocshmem_signal_wait_until`
-* Type Support:
-    * `half`, `bfloat16`, `int8`, `int16`, `int32`, `int64`,
-      `uint8`, `uint16`, `uint32`, `uint64`, `size_t`, `ptrdiff_t`:
-        * RMA:
-             * `rocshmem_{ctx_}<TYPE>_{put,get,p,g}{_nbi}{_wave}{_wg}`
-        * RMA with signal:
-             * `rocshmem_{ctx_}<TYPE>_put_signal{_nbi}{_wave}{_wg}`
-        * Point-to-point synchronization:
-             * `rocshmem_{ctx_}<TYPE>_{wait_until,test}{_all,_any,_some}{_vector}`
-        * Collectives:
-             * `rocshmem_{ctx_}<TYPE>_{broadcast,fcollect,alltoall}{_wave}{_wg}`
-             * `rocshmem_{ctx_}<TYPE>_alltoallv_wg`
-             * `rocshmem_{ctx_}<TYPE>_{and,or,xor,min,max,sum,prod}_reduce{_scatter}{_wave}{_wg}`
 
 ### Deprecated
 * Deprecated `rocshmem_signal_fetch_wg` and `rocshmem_signal_fetch_wave`.
