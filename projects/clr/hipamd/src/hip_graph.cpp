@@ -3226,15 +3226,11 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
         HIP_RETURN(hipErrorGraphExecUpdateFailure);
       }
 
-      if (!oldGraphExecNodes[i]->HasSameTopology(newGraphNode)) {
+      const hipGraphExecUpdateResult compatibility =
+          oldGraphExecNodes[i]->CheckUpdateCompatibility(newGraphNode);
+      if (compatibility != hipGraphExecUpdateSuccess) {
         *hErrorNode_out = reinterpret_cast<hipGraphNode_t>(newGraphNode);
-        *updateResult_out = hipGraphExecUpdateErrorTopologyChanged;
-        HIP_RETURN(hipErrorGraphExecUpdateFailure);
-      }
-
-      if (!oldGraphExecNodes[i]->HasSameAttributes(newGraphNode)) {
-        *hErrorNode_out = reinterpret_cast<hipGraphNode_t>(newGraphNode);
-        *updateResult_out = hipGraphExecUpdateErrorAttributesChanged;
+        *updateResult_out = compatibility;
         HIP_RETURN(hipErrorGraphExecUpdateFailure);
       }
 

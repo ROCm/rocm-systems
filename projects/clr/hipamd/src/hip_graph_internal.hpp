@@ -527,13 +527,14 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   virtual Graph* GetChildGraph() { return nullptr; }
   void SetParentGraph(Graph* graph) { parentGraph_ = graph; }
   virtual hipError_t SetParams(GraphNode* node) { return hipSuccess; }
-  // Default true: only child-graph nodes carry nested topology to compare.
-  virtual bool HasSameTopology(const GraphNode* node) const { return true; }
+  // Reports why an exec update cannot replace this node with a node of the same type. Default
+  // success: only child graphs carry nested topology, and only kernel nodes (and child graphs
+  // holding them) have attributes that an update cannot change.
+  virtual hipGraphExecUpdateResult CheckUpdateCompatibility(const GraphNode* node) const {
+    return hipGraphExecUpdateSuccess;
+  }
   // Default false: conservatively forces SetParams for node types without an override.
   virtual bool HasSameParams(const GraphNode* node) const { return false; }
-  // Default true: only kernel nodes (and child graphs holding them) have attributes that an
-  // exec update cannot change.
-  virtual bool HasSameAttributes(const GraphNode* node) const { return true; }
   virtual GraphMemcpyNodeKind GetMemcpyNodeKind() const { return GraphMemcpyNodeKind::None; }
   virtual void SetCapturedPriority(int priority) {}
   virtual void GenerateDOT(std::ostream& fout, hipGraphDebugDotFlags flag) {}
@@ -1695,7 +1696,7 @@ class ChildGraphNode : public GraphNode {
   hipError_t EnqueueCommands(hip::Stream* stream) override;
 
   hipError_t SetParams(const Graph* childGraph) {
-    if (!HasSameTopology(childGraph)) {
+    if (CheckUpdateCompatibility(childGraph) != hipGraphExecUpdateSuccess) {
       return hipErrorInvalidValue;
     }
     return SetParamsInternal(childGraph, false);
@@ -1709,25 +1710,24 @@ class ChildGraphNode : public GraphNode {
   //! Set by the parent exec's BeginAQLPacketUpdates with its kernarg-reuse decision.
   void SetParentKernargReuse(bool allow) { parentAllowsKernargReuse_ = allow; }
 
-  bool HasSameTopology(const Graph* childGraph) const {
+  //! Compares the nested graphs and reports the first mismatch. The topology of this graph is
+  //! compared before its nodes, so a topology change takes precedence over an attribute change.
+  hipGraphExecUpdateResult CheckUpdateCompatibility(const Graph* childGraph) const {
     const std::vector<Node>& newNodes = childGraph->GetNodes();
     const std::vector<Node>& oldNodes = childGraph_->GetNodes();
     if (newNodes.size() != oldNodes.size()) {
-      return false;
+      return hipGraphExecUpdateErrorTopologyChanged;
     }
 
     std::unordered_map<Node, Node> nodeMap;
     nodeMap.reserve(newNodes.size());
     for (size_t i = 0; i < newNodes.size(); ++i) {
       if (oldNodes[i]->GetType() != newNodes[i]->GetType()) {
-        return false;
+        return hipGraphExecUpdateErrorTopologyChanged;
       }
       if (oldNodes[i]->GetType() == hipGraphNodeTypeMemcpy &&
           oldNodes[i]->GetMemcpyNodeKind() != newNodes[i]->GetMemcpyNodeKind()) {
-        return false;
-      }
-      if (!oldNodes[i]->HasSameTopology(newNodes[i])) {
-        return false;
+        return hipGraphExecUpdateErrorTopologyChanged;
       }
       nodeMap.emplace(newNodes[i], oldNodes[i]);
     }
@@ -1735,28 +1735,22 @@ class ChildGraphNode : public GraphNode {
     for (size_t i = 0; i < newNodes.size(); ++i) {
       if (!HasMatchingDependencies(oldNodes[i]->GetDependencies(), newNodes[i]->GetDependencies(),
                                    nodeMap)) {
-        return false;
+        return hipGraphExecUpdateErrorTopologyChanged;
       }
     }
-    return true;
-  }
 
-  bool HasSameTopology(const GraphNode* node) const override {
-    const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
-    return HasSameTopology(childGraphNode->childGraph_);
-  }
-
-  //! Requires HasSameTopology() to hold, so both child graphs pair their nodes by index.
-  bool HasSameAttributes(const GraphNode* node) const override {
-    const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
-    const std::vector<Node>& newNodes = childGraphNode->childGraph_->GetNodes();
-    const std::vector<Node>& oldNodes = childGraph_->GetNodes();
-    for (size_t i = 0; i < oldNodes.size(); ++i) {
-      if (!oldNodes[i]->HasSameAttributes(newNodes[i])) {
-        return false;
+    for (size_t i = 0; i < newNodes.size(); ++i) {
+      const hipGraphExecUpdateResult result = oldNodes[i]->CheckUpdateCompatibility(newNodes[i]);
+      if (result != hipGraphExecUpdateSuccess) {
+        return result;
       }
     }
-    return true;
+    return hipGraphExecUpdateSuccess;
+  }
+
+  hipGraphExecUpdateResult CheckUpdateCompatibility(const GraphNode* node) const override {
+    const ChildGraphNode* childGraphNode = static_cast<const ChildGraphNode*>(node);
+    return CheckUpdateCompatibility(childGraphNode->childGraph_);
   }
 
   virtual std::string GetLabel(hipGraphDebugDotFlags flag) override {
@@ -2103,8 +2097,11 @@ class GraphKernelNode : public GraphNode {
     return static_cast<size_t>(g.x) * g.y * g.z * static_cast<size_t>(b.x) * b.y * b.z;
   }
 
-  bool HasSameAttributes(const GraphNode* node) const override {
-    return IsCooperative() == static_cast<const GraphKernelNode*>(node)->IsCooperative();
+  hipGraphExecUpdateResult CheckUpdateCompatibility(const GraphNode* node) const override {
+    if (IsCooperative() != static_cast<const GraphKernelNode*>(node)->IsCooperative()) {
+      return hipGraphExecUpdateErrorAttributesChanged;
+    }
+    return hipGraphExecUpdateSuccess;
   }
 
   bool HasSameParams(const GraphNode* node) const override {
