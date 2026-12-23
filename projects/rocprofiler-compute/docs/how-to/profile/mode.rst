@@ -58,7 +58,7 @@ Run ``rocprof-compute profile -h`` for more details. See
 
 .. warning::
 
-   **On RDNA3.5 and RDNA4 GPUs, profiling requires power-gating changes.**
+   **On RDNA3, RDNA3.5 and RDNA4 GPUs, profiling requires power-gating changes.**
 
    The default ``AUTO`` performance level can gate the perfmon
    clock. While that clock is gated, counters such as ``TCP_REQ`` report zero

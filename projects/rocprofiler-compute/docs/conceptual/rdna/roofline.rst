@@ -52,9 +52,14 @@ Roofline performance rates
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      Roofline is not supported on RDNA3.
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-roofline-performance-rates-gfx115x
          :file: _templates/metrics_table.j2
@@ -71,9 +76,14 @@ Roofline plot points
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      Roofline is not supported on RDNA3.
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-roofline-plot-points-gfx115x
          :file: _templates/metrics_table.j2

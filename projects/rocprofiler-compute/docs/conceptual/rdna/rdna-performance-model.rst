@@ -17,7 +17,7 @@ achieved application performance on AMD RDNA architectures including:
 * RDNA4 architecture based discrete GPUs (gfx1200 and gfx1201)
 
 These chapters cover RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx1200 and gfx1201).
-RDNA3.5 and RDNA4 require power-gating changes before profiling. See
+All three architectures require power-gating changes before profiling. See
 :ref:`profiling power-gating requirements <profile-rdna-power-gating>`.
 
 .. warning::
@@ -39,24 +39,30 @@ The table provides key details for the RDNA architectures covered by these chapt
 
 .. list-table::
    :header-rows: 1
-   :widths: 24 38 38
+   :widths: 19 27 27 27
 
    * - Architecture
+     - RDNA3
      - RDNA3.5
      - RDNA4
    * - GPUs/APUs
+     - Navi 31 (gfx1100), Navi 32 (gfx1101), Navi 33 (gfx1102), and Phoenix and Hawk Point APUs (gfx1103)
      - Strix Halo, Strix Point, Gorgon Halo, Gorgon Point and Krackan Point (gfx115x)
      - Navi 44 (gfx1200) and Navi 48 (gfx1201)
    * - Chip packaging
+     - Discrete GPU with dedicated VRAM (gfx1100, gfx1101 and gfx1102). APU with shared system memory (gfx1103)
      - APU with shared system memory
      - Discrete GPU with dedicated VRAM
    * - Device memory in the tool
+     - VRAM through GCEA (gfx1100, gfx1101 and gfx1102). System memory through GCEA (gfx1103)
      - System memory through GCEA
      - VRAM
    * - Compute organization
+     - A GPU has up to 6 shader engines on gfx1100, 3 on gfx1101, 2 on gfx1102, and 1 on gfx1103. Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
      - Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
      - On RDNA4, a GPU has up to 4 shader engines, and each shader engine has up to 8 WGPs (16 CUs). Each WGP pairs two CUs. Wave32 is the primary mode, and Wave64 is supported
    * - Matrix operations
+     - This profiler has no WMMA metrics on gfx110x
      - This profiler has limited WMMA support on gfx115x
      - WMMA support, including FP8, BF8, FP16, and BF16.
 
@@ -66,9 +72,18 @@ hardware blocks. Refer to the following top-level block diagram for each archite
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. image:: ../../data/conceptual/RDNA3_Block_Diagram.png
+         :alt: AMD RDNA3 generation series block diagram - host CPU, system and device memory, memory controller, L2/L1 caches, global data share, command processors, ultra-threaded dispatch, and processor array of WGPs with CUs, LDS, instruction and constant caches
+         :align: center
+
+      For more details on AMD RDNA3 architecture, see page 5 of the `RDNA3 shader instruction set architecture <https://docs.amd.com/v/u/en-US/rdna3-shader-instruction-set-architecture-feb-2023_0#page=5>`__.
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. image:: ../../data/conceptual/RDNA3_Block_Diagram.png
          :alt: AMD RDNA3 generation series block diagram - host CPU, system and device memory, memory controller, L2/L1 caches, global data share, command processors, ultra-threaded dispatch, and processor array of WGPs with CUs, LDS, instruction and constant caches
@@ -127,6 +142,6 @@ as gfx115x. Roofline benchmarking is not supported on RDNA3 (gfx110x).
 .. note::
 
    * The :doc:`command-processor` and :doc:`gcea` chapters have no gfx120x metrics.
-   * The :doc:`roofline` and :doc:`memory-chart` chapters group their metric tables for both architectures.
+   * The :doc:`roofline` and :doc:`memory-chart` chapters group their metric tables by architecture.
    * A missing metric does not mean that the hardware block is missing.
    * ROCm Compute Profiler currently has limited support for WMMA on gfx115x.

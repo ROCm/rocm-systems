@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler - RDNA3.5 (gfx115x) and RDNA4 (gfx120x) GCEA and DRAM interface metrics
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GCEA, DRAM, RDNA3.5, gfx115x, RDNA4, gfx120x
+   :description: ROCm Compute Profiler - RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx120x) GCEA and DRAM interface metrics
+   :keywords: ROCm Compute Profiler, RDNA, gfx110x, gfx115x, GCEA, DRAM, RDNA3, RDNA3.5, RDNA4, gfx120x
 
 .. _rdna-gcea:
 
@@ -9,11 +9,11 @@ Graphics Core Efficiency Arbiter (GCEA)
 =========================================
 
 Graphics Core Efficiency Arbiter (GCEA) names the stage where traffic leaves the on-chip cache hierarchy after GL2.
-On RDNA3.5, the published tables are the DRAM read and write interfaces, the system arbiter (SARB), and the return path toward system memory.
+On RDNA3 and RDNA3.5, the published tables are the DRAM read and write interfaces, the system arbiter (SARB), and the return path from memory. Device memory is VRAM on gfx1100, gfx1101 and gfx1102, and system memory on gfx1103 and gfx115x.
 On RDNA4, GCEA sends requests toward the Infinity Cache (MALL) and VRAM.
 Use these panels when analyzing bandwidth limits or memory-controller behavior after GL2.
 
-The sections below list the metric tables for both generations.
+The sections below list the metric tables for each architecture.
 
 For on-chip GL2 cache tables, see :doc:`gl2-cache`.
 
@@ -27,9 +27,15 @@ DRAM read interface
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-dram-read-interface-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-dram-read-interface-gfx115x
          :file: _templates/metrics_table.j2
@@ -47,9 +53,15 @@ DRAM write interface
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-dram-write-interface-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-dram-write-interface-gfx115x
          :file: _templates/metrics_table.j2
@@ -67,9 +79,15 @@ System arbiter (SARB)
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-system-arbiter-sarb-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-system-arbiter-sarb-gfx115x
          :file: _templates/metrics_table.j2
@@ -87,9 +105,15 @@ Return interface
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-return-interface-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-return-interface-gfx115x
          :file: _templates/metrics_table.j2
