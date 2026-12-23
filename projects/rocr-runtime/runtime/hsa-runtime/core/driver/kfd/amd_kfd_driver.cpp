@@ -813,8 +813,12 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
    */
   handle->vaddr = mem;
 #else
-  // Windows KFD and DRM handles are equivalent, so targetHandle already owns the allocation.
-  handle->vaddr = nullptr;
+  /*
+   * On Windows the import returns the same thunk allocation as mem, and hsaKmtMemHandleFree does
+   * not release it. Keep mem in handle->vaddr so DestroyMemoryHandle frees the allocation with
+   * hsaKmtFreeMemory; otherwise every VMM physical handle leaks its backing memory.
+   */
+  handle->vaddr = mem;
 #endif
   /*
    * Do not hold a shareable dmabuf_fd open for the lifetime of the handle. It is created lazily

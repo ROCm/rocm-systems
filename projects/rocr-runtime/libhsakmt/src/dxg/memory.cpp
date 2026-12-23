@@ -388,6 +388,10 @@ HSAKMT_STATUS hsaKmtFreeMemoryInternal(void *MemoryAddress,
     if (it->second.dmabuf_fd >= 0) {
 #if defined(__linux__)
       close(it->second.dmabuf_fd);
+#else
+      // hsaKmtExportDMABufHandle caches the shared NT handle here and hands it out borrowed.
+      // An open NT handle keeps the resource alive, so close it with the allocation.
+      CloseHandle(reinterpret_cast<HANDLE>(static_cast<intptr_t>(it->second.dmabuf_fd)));
 #endif
       it->second.dmabuf_fd = -1;
     }
@@ -1395,16 +1399,35 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryVaUnmap(HsaMemoryObjectHandle Handle,
 	return HSAKMT_STATUS_SUCCESS;
 }
 
-HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFree(HsaMemoryObjectHandle Handle)
-{
-	CHECK_DXG_OPEN();
-	// On DXG, handle cleanup is managed through the DXG memory management path.
-	// Validate the handle and return success.
-	wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
-	if (!gpu_mem) {
-		return HSAKMT_STATUS_INVALID_HANDLE;
-	}
-	return HSAKMT_STATUS_SUCCESS;
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFree(HsaMemoryObjectHandle Handle) {
+  CHECK_DXG_OPEN();
+  // On DXG, handle cleanup is managed through the DXG memory management path.
+  // Validate the handle and return success.
+  wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
+  if (!gpu_mem) {
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  }
+#if !defined(__linux__)
+  // A handle hsaKmtHandleImport created for a memory-only import (VMM access to a shareable
+  // handle) owns its GpuMemory and allocation_map_ entry: release them. Any other handle is an
+  // alias of an allocation owned elsewhere and is released by hsaKmtFreeMemory.
+  const void* key = nullptr;
+  {
+    std::lock_guard<std::mutex> guard(*allocation_map_lock_);
+    wsl::thunk::GpuMemoryDescFlags flags;
+    flags.reserved = gpu_mem->Flags();
+    if (flags.is_imported_vram_vmem) {
+      for (const auto& entry : *allocation_map_) {
+        if (entry.second.handle == Handle) {
+          key = entry.first;
+          break;
+        }
+      }
+    }
+  }
+  if (key != nullptr) return hsaKmtFreeMemoryInternal(const_cast<void*>(key), 0, true);
+#endif
+  return HSAKMT_STATUS_SUCCESS;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFreePreserveMetadata(HsaMemoryObjectHandle Handle)
