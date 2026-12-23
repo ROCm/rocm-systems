@@ -1,6 +1,6 @@
 lds.ai:
   name: LDS Arithmetic Intensity
-  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum) + 8192 * SQ_WMMA_VALU_INSTS_sum) / SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu)
+  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_INSTS_VEC32_VALU_WMMA_sum) + 8192 * SQ_INSTS_VEC32_VALU_WMMA_sum) / SUM((SQC_LDS_IDX_ACTIVE_sum - SQC_LDS_BANK_CONFLICT_sum) * 4 * $lds_banks_per_cu)
   unit: FLOPs/Byte
   description: >-
     Floating-point operations per byte transferred between the WGP and LDS for
