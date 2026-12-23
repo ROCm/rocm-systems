@@ -2162,7 +2162,7 @@ configure_disabled_settings(const std::shared_ptr<settings>& _config)
     _handle_use_option(env_vars::USE_RCCLP, "rcclp");
     _handle_use_option(env_vars::USE_AMD_SMI, "amd_smi");
 
-#if defined(ROCPROFSYS_USE_OMPT) || ROCPROFSYS_USE_OMPT == 0
+#if !defined(ROCPROFSYS_USE_OMPT) || ROCPROFSYS_USE_OMPT == 0
     _config->find(std::string{ env_vars::USE_OMPT })->second->set_hidden(true);
     for(const auto& itr : _config->disable_category("ompt"))
     {
