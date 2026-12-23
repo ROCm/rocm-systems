@@ -486,7 +486,6 @@ WORKLOAD_CONFIGS = {
                 "SGLANG_OPT_USE_TOPK_V2": "true",
             },
             "extra_args": {
-                "--trust-remote-code": True,
                 "--kv-cache-dtype": "fp8_e4m3",
                 "--dsa-prefill-backend": "triton",
                 "--dsa-decode-backend": "triton",
@@ -568,7 +567,6 @@ WORKLOAD_CONFIGS = {
                 "SGLANG_HIP_DSV41_INDEX_K_PAGE8": "1",
             },
             "extra_args": {
-                "--trust-remote-code": True,
                 "--speculative-algorithm": "DSPARK",
                 "--speculative-dspark-block-size": 5,
                 "--enforce-shared-experts-fusion": True,
