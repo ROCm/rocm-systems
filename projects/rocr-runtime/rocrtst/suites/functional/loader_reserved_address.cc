@@ -157,8 +157,36 @@ void LoaderReservedAddressTest::LoadAtAddressTest(void) {
                                            nullptr, &placed));
   ASSERT_SUCCESS(loader_.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
       placed, gpu, reader_, nullptr, address, span, &placed_lco));
+
+  // The loader supports queries before freeze too. Do not cache the host address:
+  // the runtime can change the host mapping when it freezes the executable.
+  auto check_mapping = [&](hsa_executable_t expected) {
+    const void* host_base = nullptr;
+    ASSERT_SUCCESS(loader_.hsa_ven_amd_loader_query_host_address(address, &host_base));
+    ASSERT_NE(host_base, nullptr);
+    for (size_t offset : {size_t{0}, load_size / 2, load_size - 1}) {
+      const auto* device = static_cast<const char*>(address) + offset;
+      const void* host = nullptr;
+      hsa_executable_t owner = {0};
+      ASSERT_SUCCESS(loader_.hsa_ven_amd_loader_query_host_address(device, &host));
+      EXPECT_EQ(host, static_cast<const char*>(host_base) + offset);
+      ASSERT_SUCCESS(loader_.hsa_ven_amd_loader_query_executable(device, &owner));
+      EXPECT_EQ(owner.handle, expected.handle);
+    }
+  };
+  auto check_unmapped = [&](const void* device) {
+    const void* host = nullptr;
+    hsa_executable_t owner = {0};
+    EXPECT_EQ(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+              loader_.hsa_ven_amd_loader_query_host_address(device, &host));
+    EXPECT_EQ(HSA_STATUS_ERROR_INVALID_ARGUMENT,
+              loader_.hsa_ven_amd_loader_query_executable(device, &owner));
+  };
+  check_mapping(placed);
   ASSERT_SUCCESS(hsa_executable_freeze(normal, nullptr));
   ASSERT_SUCCESS(hsa_executable_freeze(placed, nullptr));
+  check_mapping(placed);
+  if (load_size < span) check_unmapped(static_cast<const char*>(address) + load_size);
 
   uint64_t normal_base = 0, placed_base = 0, image_size = 0, placed_size = 0;
   ASSERT_SUCCESS(loader_.hsa_ven_amd_loader_loaded_code_object_get_info(
@@ -179,7 +207,31 @@ void LoaderReservedAddressTest::LoadAtAddressTest(void) {
                         reinterpret_cast<const void*>(placed_base), image_size));
 
   EXPECT_SUCCESS(hsa_executable_destroy(normal));
+  check_mapping(placed);
+
+  // Two executables can use the same caller-owned mapping. Preserve the first
+  // live owner, then reveal the second one when the first is destroyed.
+  hsa_executable_t alias = {0};
+  ASSERT_SUCCESS(hsa_executable_create_alt(profile(), HSA_DEFAULT_FLOAT_ROUNDING_MODE_DEFAULT,
+                                           nullptr, &alias));
+  ASSERT_SUCCESS(loader_.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+      alias, gpu, reader_, nullptr, address, span, nullptr));
+  ASSERT_SUCCESS(hsa_executable_freeze(alias, nullptr));
+  check_mapping(placed);
   EXPECT_SUCCESS(hsa_executable_destroy(placed));
+  check_mapping(alias);
+  EXPECT_SUCCESS(hsa_executable_destroy(alias));
+  check_unmapped(address);
+
+  hsa_executable_t reused = {0};
+  ASSERT_SUCCESS(hsa_executable_create_alt(profile(), HSA_DEFAULT_FLOAT_ROUNDING_MODE_DEFAULT,
+                                           nullptr, &reused));
+  ASSERT_SUCCESS(loader_.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+      reused, gpu, reader_, nullptr, address, span, nullptr));
+  ASSERT_SUCCESS(hsa_executable_freeze(reused, nullptr));
+  check_mapping(reused);
+  EXPECT_SUCCESS(hsa_executable_destroy(reused));
+  check_unmapped(address);
 
   // The mapping is still owned by the application after the executable is destroyed.
   EXPECT_SUCCESS(hsa_amd_vmem_unmap(address, span));

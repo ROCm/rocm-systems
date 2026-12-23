@@ -52,6 +52,8 @@
 #include <link.h>
 #endif
 #include <list>
+#include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -787,6 +789,16 @@ private:
   Context* context;
   std::vector<std::shared_ptr<Executable>> executables;
   amd::hsa::common::ReaderWriterLock rw_lock_;
+
+  // Protected by rw_lock_. Only frozen executables have immutable segment ranges.
+  // Retain creation order for mutable executables and exceptional overlapping mappings.
+  std::map<uint64_t, Segment*> frozen_segments_;
+  std::set<size_t> unindexed_;
+
+  Executable* RegisterExecutable(std::shared_ptr<ExecutableImpl> exec);
+  void IndexExecutable(ExecutableImpl* exec);
+  void UnindexExecutable(ExecutableImpl* exec);
+  Executable* ResolveAddress(uint64_t device_address, uint64_t& host_address);
 
 public:
   AmdHsaCodeLoader(Context* context_)

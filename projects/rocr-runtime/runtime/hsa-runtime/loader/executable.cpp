@@ -54,6 +54,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <atomic>
 #include <fstream>
 #include <map>
@@ -355,8 +356,8 @@ Executable* AmdHsaCodeLoader::CreateExecutable(
 {
   WriterLockGuard<ReaderWriterLock> writer_lock(rw_lock_);
 
-  executables.push_back(std::make_shared<ExecutableImpl>(profile, context, executables.size(), default_float_rounding_mode));
-  return executables.back().get();
+  return RegisterExecutable(std::make_shared<ExecutableImpl>(
+      profile, context, executables.size(), default_float_rounding_mode));
 }
 
 Executable* AmdHsaCodeLoader::CreateExecutable(
@@ -367,7 +368,19 @@ Executable* AmdHsaCodeLoader::CreateExecutable(
 {
   WriterLockGuard<ReaderWriterLock> writer_lock(rw_lock_);
 
-  executables.push_back(std::make_shared<ExecutableImpl>(profile, std::move(isolated_context), executables.size(), default_float_rounding_mode));
+  return RegisterExecutable(std::make_shared<ExecutableImpl>(
+      profile, std::move(isolated_context), executables.size(), default_float_rounding_mode));
+}
+
+Executable* AmdHsaCodeLoader::RegisterExecutable(std::shared_ptr<ExecutableImpl> exec) {
+  const auto id = exec->id();
+  executables.push_back(std::move(exec));
+  try {
+    unindexed_.insert(id);
+  } catch (...) {
+    executables.pop_back();
+    throw;
+  }
   return executables.back().get();
 }
 
@@ -403,6 +416,43 @@ static void RemoveCodeObjectInfoFromDebugMap(link_map* map) {
   memset(map, 0, sizeof(link_map));
 }
 
+void AmdHsaCodeLoader::IndexExecutable(ExecutableImpl* exec) {
+  // A predecessor lookup is sufficient only for disjoint half-open ranges. If a
+  // caller-supplied mapping overlaps, keep this executable on the ordered path
+  // so we return the same first match as the original executable walk.
+  try {
+    for (const auto& obj : exec->loaded_code_objects) {
+      for (auto* seg : obj->LoadedSegments()) {
+        const auto base = reinterpret_cast<uintptr_t>(seg->Address(seg->VAddr()));
+        auto next = frozen_segments_.lower_bound(base);
+        if (next != frozen_segments_.end() && next->second == seg) continue;  // shared v1 segment
+        if (!seg->Size() ||
+            (next != frozen_segments_.end() && next->first - base < seg->Size()) ||
+            (next != frozen_segments_.begin() &&
+             base - std::prev(next)->first < std::prev(next)->second->Size())) {
+          UnindexExecutable(exec);
+          return;
+        }
+        frozen_segments_.emplace_hint(next, base, seg);
+      }
+    }
+  } catch (const std::bad_alloc&) {
+    // Freeze has already succeeded. An optional index must not change its result.
+    UnindexExecutable(exec);
+    return;
+  }
+  unindexed_.erase(exec->id());
+}
+
+void AmdHsaCodeLoader::UnindexExecutable(ExecutableImpl* exec) {
+  for (const auto& obj : exec->loaded_code_objects) {
+    for (auto* seg : obj->LoadedSegments()) {
+      auto it = frozen_segments_.find(reinterpret_cast<uintptr_t>(seg->Address(seg->VAddr())));
+      if (it != frozen_segments_.end() && it->second == seg) frozen_segments_.erase(it);
+    }
+  }
+}
+
 hsa_status_t AmdHsaCodeLoader::FreezeExecutable(Executable *executable, const char *options) {
   hsa_status_t  status = executable->Freeze(options);
   if (status != HSA_STATUS_SUCCESS) {
@@ -411,6 +461,7 @@ hsa_status_t AmdHsaCodeLoader::FreezeExecutable(Executable *executable, const ch
 
   // Assuming runtime atomic implements C++ std::memory_order
   WriterLockGuard<ReaderWriterLock> writer_lock(rw_lock_);
+  IndexExecutable(static_cast<ExecutableImpl*>(executable));
   atomic::Store(&_amdgpu_r_debug.r_state, r_debug::RT_ADD, std::memory_order_relaxed);
   atomic::Fence(std::memory_order_acq_rel);
   _loader_debug_state();
@@ -437,7 +488,9 @@ void AmdHsaCodeLoader::DestroyExecutable(Executable *executable) {
   atomic::Store(&_amdgpu_r_debug.r_state, r_debug::RT_CONSISTENT, std::memory_order_release);
   _loader_debug_state();
 
-  executables[static_cast<ExecutableImpl*>(executable)->id()].reset();
+  auto* exec = static_cast<ExecutableImpl*>(executable);
+  if (!unindexed_.erase(exec->id())) UnindexExecutable(exec);
+  executables[exec->id()].reset();
 }
 
 hsa_status_t AmdHsaCodeLoader::IterateExecutables(
@@ -505,22 +558,46 @@ hsa_status_t AmdHsaCodeLoader::QuerySegmentDescriptors(
   return HSA_STATUS_SUCCESS;
 }
 
-uint64_t AmdHsaCodeLoader::FindHostAddress(uint64_t device_address)
-{
-  ReaderLockGuard<ReaderWriterLock> reader_lock(rw_lock_);
-  if (device_address == 0) {
-    return 0;
-  }
+// The caller holds the loader read lock through the lookup and use of the result.
+Executable* AmdHsaCodeLoader::ResolveAddress(uint64_t device_address, uint64_t& host_address) {
+  host_address = 0;
+  if (!device_address) return nullptr;
 
-  for (const auto &exec : executables) {
-    if (exec != nullptr) {
-      uint64_t host_address = exec->FindHostAddress(device_address);
-      if (host_address != 0) {
-        return host_address;
+  auto it = frozen_segments_.upper_bound(device_address);
+  ExecutableImpl* owner = nullptr;
+  if (it != frozen_segments_.begin()) {
+    --it;
+    auto* seg = it->second;
+    const auto offset = device_address - it->first;
+    if (offset < seg->Size()) {
+      auto* host = seg->Owner()->context()->SegmentHostAddress(
+          seg->ElfSegment(), seg->Agent(), seg->Ptr(), offset);
+      if (host) {
+        host_address = reinterpret_cast<uintptr_t>(host);
+        owner = seg->Owner();
       }
     }
   }
-  return 0;
+
+  // Before freeze a load may still add segments. Use the executable's own
+  // read lock for these queries, without acquiring the loader lock from load.
+  for (auto id : unindexed_) {
+    if (owner && id > owner->id()) break;
+    auto* exec = executables[id].get();
+    if (const auto addr = exec->FindHostAddress(device_address)) {
+      host_address = addr;
+      return exec;
+    }
+  }
+  return owner;
+}
+
+uint64_t AmdHsaCodeLoader::FindHostAddress(uint64_t device_address)
+{
+  ReaderLockGuard<ReaderWriterLock> reader_lock(rw_lock_);
+  uint64_t host_address = 0;
+  ResolveAddress(device_address, host_address);
+  return host_address;
 }
 
 void AmdHsaCodeLoader::PrintHelp(std::ostream& out)
@@ -1368,21 +1445,10 @@ std::string LoadedCodeObjectImpl::getUri() const {
 
 hsa_executable_t AmdHsaCodeLoader::FindExecutable(uint64_t device_address)
 {
-  hsa_executable_t execHandle = {0};
   ReaderLockGuard<ReaderWriterLock> reader_lock(rw_lock_);
-  if (device_address == 0) {
-    return execHandle;
-  }
-
-  for (const auto &exec : executables) {
-    if (exec != nullptr) {
-      uint64_t host_address = exec->FindHostAddress(device_address);
-      if (host_address != 0) {
-        return Executable::Handle(exec.get());
-      }
-    }
-  }
-  return execHandle;
+  uint64_t host_address = 0;
+  auto* exec = ResolveAddress(device_address, host_address);
+  return exec ? Executable::Handle(exec) : hsa_executable_t{0};
 }
 
 uint64_t ExecutableImpl::FindHostAddress(uint64_t device_address)

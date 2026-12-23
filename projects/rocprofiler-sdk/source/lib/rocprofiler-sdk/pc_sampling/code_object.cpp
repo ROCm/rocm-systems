@@ -99,16 +99,13 @@ void
 executable_freeze_internal(hsa_executable_t executable)
 {
     rocprofiler::code_object::iterate_loaded_code_objects(
-        [&](const rocprofiler::code_object::hsa::code_object& code_object) {
-            if(code_object.hsa_executable == executable)
-            {
-                const auto& code_object_rocp = code_object.rocp_data;
-                CodeobjTableTranslatorSynchronized::Get()->insert(
-                    address_range_t{code_object_rocp.load_base,
-                                    code_object_rocp.load_size,
-                                    code_object_rocp.code_object_id});
-                flush_pc_sampling_buffers(code_object);
-            }
+        executable, [&](const rocprofiler::code_object::hsa::code_object& code_object) {
+            const auto& code_object_rocp = code_object.rocp_data;
+            CodeobjTableTranslatorSynchronized::Get()->insert(
+                address_range_t{code_object_rocp.load_base,
+                                code_object_rocp.load_size,
+                                code_object_rocp.code_object_id});
+            flush_pc_sampling_buffers(code_object);
         });
 }
 
@@ -130,16 +127,13 @@ void
 executable_destroy_internal(hsa_executable_t executable)
 {
     rocprofiler::code_object::iterate_loaded_code_objects(
-        [&](const rocprofiler::code_object::hsa::code_object& code_object) {
-            if(code_object.hsa_executable == executable)
-            {
-                flush_pc_sampling_buffers(code_object);
-                const auto& code_object_rocp = code_object.rocp_data;
-                CodeobjTableTranslatorSynchronized::Get()->remove(
-                    address_range_t{code_object_rocp.load_base,
-                                    code_object_rocp.load_size,
-                                    code_object_rocp.code_object_id});
-            }
+        executable, [&](const rocprofiler::code_object::hsa::code_object& code_object) {
+            flush_pc_sampling_buffers(code_object);
+            const auto& code_object_rocp = code_object.rocp_data;
+            CodeobjTableTranslatorSynchronized::Get()->remove(
+                address_range_t{code_object_rocp.load_base,
+                                code_object_rocp.load_size,
+                                code_object_rocp.code_object_id});
         });
 }
 
