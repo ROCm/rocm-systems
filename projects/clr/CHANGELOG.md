@@ -20,6 +20,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
 
+### Added
+
+* `hipPointerGetAttribute` and `hipDrvPointerGetAttributes` support `HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE`. It returns the memory pool of a live stream-ordered allocation and `nullptr` for memory not allocated from a pool. A pointer freed back to its pool returns `hipErrorInvalidValue`, as in CUDA.
+
 ### Resolved issues
 
 * Fixed `hipMemset3D` and `hipMemset3DAsync` overwriting intervening rows in cropped full-width subvolumes. Direct, asynchronous and captured fills honor the allocation slice height, and reject invalid slice heights or out-of-allocation strided spans.
