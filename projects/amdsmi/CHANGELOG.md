@@ -6,10 +6,21 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added the vPod-configured accelerator state to fabric info**.  
+  - `amd-smi fabric` and `amdsmi_get_gpu_fabric_info()` report `VPOD_CONFIGURED` for an accelerator that is in a vPod but has not finished configuration (driver 66.2.0 or later). `CONFIGURED` now means configured in a pPod only.
+
 ### Changed
 
 - **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
   - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
+
+### Upcoming Changes
+
+- **Deprecated the `CONFIGURED` fabric accelerator state**.  
+  - `CONFIGURED` is now an alias of `PPOD_CONFIGURED` and is slated for removal in a future ROCm release.
+    Use `PPOD_CONFIGURED` or `VPOD_CONFIGURED` in new code. Python and CLI output still show `CONFIGURED` for this state.
 
 ### Resolved Issues
 
@@ -43,9 +54,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
-
-- **Added the vPod-configured accelerator state to fabric info**.  
-  - `amd-smi fabric` and `amdsmi_get_gpu_fabric_info()` report `VPOD_CONFIGURED` for an accelerator that is in a vPod but has not finished configuration (driver 66.2.0 or later). `CONFIGURED` now means configured in a pPod only.
 
 - **Added more GPU board and baseboard temperature types**.  
   - `amd-smi metric` and `amd-smi monitor` show the new GPU board node, voltage regulator and baseboard sensors, and `amd-smi node` shows the new baseboard sensors (ABI: AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST grows from 175 to 181).
@@ -380,10 +388,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
 ### Upcoming Changes
-
-- **Deprecated the `CONFIGURED` fabric accelerator state**.  
-  - `CONFIGURED` is now an alias of `PPOD_CONFIGURED` and is slated for removal in a future ROCm release.
-    Use `PPOD_CONFIGURED` or `VPOD_CONFIGURED` in new code. Python and CLI output still show `CONFIGURED` for this state.
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  
   - Use `amdsmi_get_gpu_driver_info_v2()` and `amdsmi_driver_info_v2_t` instead; they report the same driver name, version, and date. The Python function emits a `DeprecationWarning`.
