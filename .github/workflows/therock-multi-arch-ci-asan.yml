@@ -8,10 +8,8 @@
 # the results summary. rocm-systems is passed in as the external repo.
 #
 # TheRock is pinned like the other callers in this repo. The pin must include
-# ROCm/TheRock#10638, which added the inputs this call uses, and
-# ROCm/TheRock#10835, which lets an explicit empty pull_request_opt_in_label
-# run on every pull request. Both pins (`uses:` and `ref:`) must stay on the
-# same commit.
+# ROCm/TheRock#10638, which added the inputs this call uses. Both pins (`uses:`
+# and `ref:`) must stay on the same commit.
 #
 # The default family is gfx90a, which has no sandbox runner, so it uses its
 # normal runner (linux-gfx90a-1gpu-ossci-rocm). Pull requests name gfx90a in
@@ -77,15 +75,14 @@ permissions:
 
 jobs:
   ci:
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@122ec544798f8c45957da445b53c6b7c6e9491fd # 2026-12-18
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # A string, not a boolean: the called workflow only reads the literals
       # "true" and "false" as an explicit choice.
       run_rocm_tests: "true"
-      # Pull requests run host-ASAN unless they carry ci:no-host-asan. An
-      # explicit empty opt-in disables the opt-in check; omitting the input
-      # would fall back to ci:asan in the called workflow.
+      # Pull requests run host-ASAN unless they carry ci:no-host-asan. Keep the
+      # explicit empty opt-in: omitting the input would require ci:asan.
       pull_request_opt_in_label: ""
       pull_request_opt_out_label: ci:no-host-asan
       # Every stage in BUILD_TOPOLOGY.toml except math-libs, fortran-bindings
@@ -104,7 +101,7 @@ jobs:
       baseline_run_id: ${{ inputs.baseline_run_id || '' }}
       baseline_repository: ${{ inputs.baseline_repository || (inputs.baseline_run_id != '' && github.repository) || '' }}
       repository: ROCm/TheRock
-      ref: 122ec544798f8c45957da445b53c6b7c6e9491fd # 2026-12-18
+      ref: db79f1c16c4abfcf4ff25ce90a388f3636cc794f # 2026-12-23
       external_repo: >-
         {
           "repository": "${{ github.repository }}",

@@ -528,7 +528,7 @@ required exports.
 ### Config schema
 
 The `config_schema` string describes the accepted config keys. Each key
-maps to an object with a `type` (`string`, `number`, or `boolean`), an
+maps to an object with a `type` (`string`, `number`, `boolean`, or `object`), an
 optional `description`, an optional `default`, and an optional boolean
 `optional`. A missing key with a `default` receives that value, including when
 `optional` is also `true`. A missing key with `optional: true` and no default
@@ -545,6 +545,8 @@ remains absent. All other keys are required. Example:
 The loader validates supplied values first, applies defaults to missing keys,
 omits missing optional keys, checks for required keys, and passes the resolved
 JSON object to `rocjitsu_plugin_create`.
+For `object` values the loader checks the outer type, and the plugin validates
+the contents.
 
 ## Plugin output
 
@@ -677,6 +679,15 @@ The older `onAmdgpuReadSgpr` hook continues to expose physical SGPR indices for
 compatibility. New consumers that need architectural identity should use the
 typed scalar-register hooks. Scalar writes have only the typed callback.
 
+### Named barrier thresholds
+
+A plugin can implement `AmdgpuNamedBarrierThresholdObserver` to observe the
+threshold separately from the signal count. `onAmdgpuNamedBarrierThreshold`
+reports an absolute assignment by INIT or SIGNAL, a decrement by LEAVE, or a
+LEAVE at zero. The hook runs before the same instruction can signal or
+complete a round. An INIT or SIGNAL preserving the current threshold needs
+no threshold callback.
+
 ### Dispatch threading
 
 Callback policy is derived from the plugins contained by an
@@ -690,10 +701,11 @@ group divides hooks by frequency and synchronization cost:
   the default hot-hook policy, an infrequent callback can still overlap a
   high-frequency callback. Recursive acquisition lets a callback synchronously
   read registers and fire register-observation hooks without deadlocking.
-- The barrier signal, state-read and wait callbacks (`onAmdgpuBarrierSignaled`,
+- The barrier callbacks for threshold changes, signals, state reads and waits
+  (`onAmdgpuNamedBarrierThreshold`, `onAmdgpuBarrierSignaled`,
   `onAmdgpuBarrierStateRead` and `onAmdgpuBarrierWaitPassed`) fire as
-  instructions execute. Like the
-  high-frequency callbacks below, they take the mutex only when a plugin
+  instructions execute. Like the high-frequency callbacks below, they take
+  the mutex only when a plugin
   requires serial hot hooks, and otherwise can run concurrently across
   simulation partitions, with each other and with every other callback. A
   plugin that shares state between them and the completion callbacks must

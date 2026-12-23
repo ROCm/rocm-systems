@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_flush.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "util/diagnostic.h"
@@ -36,12 +37,12 @@ namespace rocjitsu::plugins::race_detector {
 ///      event is retired as soon as it completes.
 ///
 /// Barrier ordering: for a direct handoff, the detector requires the issuing
-/// wave to complete its LDS access before signalling, and the accessing wave
-/// to pass its wait before accessing those bytes. Each round of a
+/// wave to complete its LDS access before signalling or leaving, and the
+/// accessing wave to pass its wait before accessing those bytes. Each round of a
 /// barrier is a release/acquire channel, tracked with a vector clock over the
 /// workgroup's waves:
-///   - Each wave has an epoch, advanced by each of its signals and each of its
-///     arrivals at an LDS barrier cell. An event records that epoch when its
+///   - Each wave advances its epoch when it signals, leaves a named barrier
+///     or arrives at an LDS barrier cell. An event records that epoch when its
 ///     LDS access completes (EventRegistry::releaseEpoch), even if its
 ///     register result remains pending.
 ///   - A signal releases into the round everything the wave has completed or
@@ -50,6 +51,9 @@ namespace rocjitsu::plugins::race_detector {
 ///     not signalled, which cannot complete until it ends (CDNA5 ISA 5.6). A
 ///     round it had signalled can complete without its end, and orders only
 ///     what that signal released.
+///   - A named barrier's threshold carries the releases of waves that
+///     lowered it. A completed round snapshots those releases when it
+///     notifies its members, before any of their waits pass.
 ///   - A wave that reads the signal count of a round in progress (with
 ///     S_GET_BARRIER_STATE) acquires what the signals counted so far released
 ///     into it, as passing the wait acquires a completed round.
@@ -120,8 +124,8 @@ public:
   void markEventWaveComplete(EventId);
 
   /// Record that an event's LDS access has completed, in its wave's current
-  /// barrier epoch. The wave's next barrier signal or barrier-cell arrival
-  /// releases it to other waves.
+  /// barrier epoch. The next signal, named barrier departure or barrier-cell
+  /// arrival releases it to other waves.
   void stampReleaseEpoch(EventId);
 
   /// Hand an event whose LDS access is in flight off to other waves, at an LDS
@@ -230,6 +234,14 @@ public:
   /// everything the wave has completed or acquired.
   void barrierSignaled(WaveId wave, BarrierRoundId round);
 
+  /// Release the wave's completed and acquired accesses through its departure
+  /// from named barrier `id`. A departure at zero can notify on its own.
+  void namedBarrierLeft(WaveId wave, uint32_t id, bool alreadyZero);
+
+  /// Discard earlier threshold reductions when INIT or SIGNAL assigns a count.
+  /// Completed rounds keep the releases they already captured.
+  void replaceNamedThreshold(uint32_t id);
+
   /// `round` completed. `armed` lists the waves whose completion bit the
   /// round set, whose next wait on this barrier it releases; not every wave
   /// it notified. A notified wave whose bit an earlier round left set is not
@@ -270,6 +282,24 @@ public:
 
   /// Rounds that have not completed, or that a member has yet to wait for.
   size_t openBarrierRounds() const { return openRounds_; }
+
+  // -- LDS flush (gfx1250) --
+
+  /// Track the LDS writes that need a flush before a copy (LdsFlushTracker).
+  void enableLdsFlush() {
+    ldsFlush_.emplace(waveCount(), [this](WaveId accessor, EventId event) {
+      return ldsAccessOrderedBefore(accessor, event);
+    });
+  }
+  /// The flush tracker, or null when enableLdsFlush() was not called.
+  LdsFlushTracker *ldsFlush() { return ldsFlush_ ? &*ldsFlush_ : nullptr; }
+
+  /// Whether the LDS access of `event` is ordered before an access by `accessor`.
+  ///
+  /// For the wave that issued the access, it is ordered once a wait completes it; for another
+  /// wave, once a barrier or an LDS barrier cell orders it. A retired event is ordered for every
+  /// wave.
+  bool ldsAccessOrderedBefore(WaveId accessor, EventId event) const;
 
   /// The most waves a workgroup can have; barrier rounds keep a bit per wave.
   static constexpr int kMaxWaves = 64;
@@ -378,6 +408,9 @@ private:
   /// arrival of another kind are not ordered after the accesses handed off.
   void joinReleased(std::span<uint32_t> clock, WaveId wave,
                     std::optional<BarrierCellArrival> arrival = std::nullopt) const;
+
+  /// Publish through a signal or departure and start a fresh epoch for later accesses.
+  void releaseToBarrier(WaveId wave, std::span<uint32_t> clock);
 
   /// One LDS barrier cell some wave has arrived at.
   struct BarrierCell {
@@ -511,6 +544,9 @@ private:
   int liveWaves_ = 0;
   /// The join of the clocks of the waves that ended.
   std::vector<uint32_t> exitClock_;
+  /// Allocated on the first LEAVE. Slot id - 1 holds the releases for the
+  /// current threshold, which can outlive several rounds of counted signals.
+  std::vector<std::vector<uint32_t>> departureClocks_;
   /// Bit per wave that ended.
   uint64_t endedWaves_ = 0;
   std::vector<bool> ended_;
@@ -519,6 +555,7 @@ private:
   /// Kept for the life of the workgroup and searched linearly, by each arrival
   /// and by each LDS load once a cell exists: a kernel has a handful.
   std::vector<BarrierCell> cells_;
+  std::optional<LdsFlushTracker> ldsFlush_;
 };
 
 } // namespace rocjitsu::plugins::race_detector

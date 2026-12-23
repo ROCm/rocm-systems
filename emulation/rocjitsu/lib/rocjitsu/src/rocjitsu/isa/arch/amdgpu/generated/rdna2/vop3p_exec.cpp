@@ -42,10 +42,9 @@ void VPkMulLoU16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
                              ((inst_.op_sel_hi & 1) ? 0u : RJ_INTERNAL_ARITH_PK_HI_A_LOW) |
                              ((inst_.op_sel & 2) ? RJ_INTERNAL_ARITH_PK_LO_B_HIGH : 0u) |
                              ((inst_.op_sel_hi & 2) ? 0u : RJ_INTERNAL_ARITH_PK_HI_B_LOW);
-  amdgpu::arith::execute_binary32(wf, rj_internal_arith_v_pk_mul_lo_u16_w32_gfx942,
-                                  rj_internal_arith_v_pk_mul_lo_u16_w64_gfx942,
-                                  wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1,
-                                  /*destination_bytes=*/0xF,
+  amdgpu::arith::execute_binary32(wf, rj_internal_arith_v_pk_mul_lo_u16_w32,
+                                  rj_internal_arith_v_pk_mul_lo_u16_w64, wf.cu().arithmetic_flags(),
+                                  modifiers, vdst, src0, src1, /*destination_bytes=*/0xF,
                                   amdgpu::packed_integer_negations(wf.cu().arch(), inst_));
 }
 

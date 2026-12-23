@@ -781,7 +781,7 @@ void BlitKernel::SubmitDependentSignalBarriers(uint64_t barrier_start_index,
     if (queue_->IsDeviceMemRingBuf() && queue_->needsPcieOrdering()) {
       store_fence();
     }
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
     __atomic_store_n(&(queue_buffer[barrier_start_index & queue_bitmask_].header),
                      kBarrierPacketHeader, __ATOMIC_RELEASE);
 #else
@@ -825,7 +825,7 @@ void BlitKernel::SubmitDependentSignalBarriers(uint64_t barrier_start_index,
       if (queue_->IsDeviceMemRingBuf() && queue_->needsPcieOrdering()) {
         store_fence();
       }
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
       __atomic_store_n(&(queue_buffer[barrier_index & queue_bitmask_].header),
                        kBarrierPacketHeader, __ATOMIC_RELEASE);
 #else
@@ -1112,7 +1112,7 @@ void BlitKernel::PublishBarrierMarker(hsa_signal_t completion_signal, uint64_t w
   if (queue_->IsDeviceMemRingBuf() && queue_->needsPcieOrdering()) {
     store_fence();
   }
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   __atomic_store_n(&(queue_buffer[write_index & queue_bitmask_].header), kEpochMarkerHeader,
                    __ATOMIC_RELEASE);
 #else
@@ -1460,7 +1460,7 @@ void BlitKernel::PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
     // Ensure the packet body is written as header may get reordered when writing over PCIE
     store_fence();
   }
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   __atomic_store_n(&(queue_buffer[index & queue_bitmask_].full_header),
                     kDispatchPacketHeader | packet.setup << 16, __ATOMIC_RELEASE);
 #else
@@ -1611,7 +1611,7 @@ void BlitKernel::WriteNoOpBarriers(uint64_t index, uint64_t count) {
     const uint16_t header = (HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE) |
         (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
         (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
     __atomic_store_n(&buffer[slot].header, header, __ATOMIC_RELEASE);
 #else
     std::atomic_ref<uint16_t> atomic_header(buffer[slot].header);

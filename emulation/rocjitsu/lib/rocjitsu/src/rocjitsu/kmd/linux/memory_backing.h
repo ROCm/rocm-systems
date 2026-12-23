@@ -24,7 +24,13 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
+struct procmap_query;
+
 namespace rocjitsu {
+
+class ProcReader;
+/// Inspect one VMA, falling back to the maps text on older kernels.
+bool query_mapping(ProcReader maps, uintptr_t address, procmap_query &vma);
 
 /// @brief Flags shared by token mapping and the public VM mapper.
 /// @details MAP_SHARED is required; the placement flags are optional.
@@ -65,8 +71,10 @@ int create_memory_backing(size_t size, bool preallocate = false,
 int populate_backing_file(int fd, const void *data, size_t size, bool reserve_space = false);
 
 class PrivateKfdFd;
+struct FileIdentity;
 /// Publish a read-only maps image when only standard slots are available.
-int publish_private_snapshot(PrivateKfdFd &output, const void *data, size_t size);
+int publish_private_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
+                             const void *data, size_t size);
 
 /// Consume the pinned input and obtain write access for a private GEM handle.
 int make_prime_writable(int captured, uint32_t flags, uint32_t gpu_id);

@@ -42,7 +42,7 @@
 
 #include "core/inc/amd_aql_queue.h"
 
-#ifdef __linux__
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>

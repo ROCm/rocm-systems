@@ -49,4 +49,9 @@ shutdown();
 
 void
 post_process();
+
+/// @brief Flush the log and end the process with a failure exit code after a causal
+/// setup error that leaves nothing to profile.
+[[noreturn]] void
+exit_failed_setup();
 }  // namespace rocprofsys::causal::sampling

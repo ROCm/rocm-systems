@@ -524,6 +524,13 @@ inline uint8_t sdwa_dst_byte_mask(uint32_t dst_sel, uint32_t dst_unused) {
 ///
 /// The arithmetic entry point has already applied numerical output controls.
 /// Preserved destination bytes are neither clamped nor reported as architectural writes.
+inline void write_selected_lane(amdgpu::Wavefront &wf, const Operand &op, uint32_t lane,
+                                uint32_t value, uint32_t selection, uint32_t unused) {
+  const uint8_t byte_mask = sdwa_dst_byte_mask(selection, unused);
+  const uint32_t placed = sdwa_dst_merge(value, 0, selection, unused);
+  amdgpu::RegisterAccess(wf).write_lane_masked(op, lane, placed, byte_mask);
+}
+
 template <typename Inst, typename Op>
 inline void write_lane(Inst &inst, amdgpu::Wavefront &wf, const Op &op, uint32_t lane,
                        uint32_t value) {
@@ -536,9 +543,7 @@ inline void write_lane(Inst &inst, amdgpu::Wavefront &wf, const Op &op, uint32_t
                 }) {
     if (inst.inst_.src0 == amdgpu::SRC_SDWA && op.is_vgpr() &&
         inst.dst_operand(0) == static_cast<const Operand *>(&op)) {
-      const uint8_t byte_mask = sdwa_dst_byte_mask(inst.sdwa_dst_sel_, inst.sdwa_dst_unused_);
-      const uint32_t placed = sdwa_dst_merge(value, 0, inst.sdwa_dst_sel_, inst.sdwa_dst_unused_);
-      amdgpu::RegisterAccess(wf).write_lane_masked(op, lane, placed, byte_mask);
+      write_selected_lane(wf, op, lane, value, inst.sdwa_dst_sel_, inst.sdwa_dst_unused_);
       return;
     }
   }
