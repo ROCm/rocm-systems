@@ -316,6 +316,56 @@ static HipCopyKindExt ToCopyKindExt(uint32_t cl_kind) {
 std::unordered_map<uintptr_t, std::vector<HipGraphNodeInfoExt>> g_graph_exec_nodes;
 std::mutex g_graph_exec_mtx;
 
+// Per-(graph-exec, launch) match cursors for graph dispatch records. A graph
+// launch reports one activity record per kernel dispatch, all sharing the
+// launch's correlation id, and a graph may contain several nodes of the same
+// kernel (e.g. the same kernel launched twice with different dims). Matching
+// every record at the first node with the same kernel name would report the
+// first node's dims/args for all of them (#18262), so each record consumes the
+// next unused node with its kernel name. Keying the cursors by the launch's
+// correlation id — instead of resetting on a stale end timestamp — keeps
+// interleaved concurrent launches of the same exec on different streams
+// independent, and an entry is erased once all of its nodes have been consumed
+// so the map cannot grow without bound.
+struct GraphLaunchMatchKey {
+  uintptr_t exec;            // hipGraphExec_t as uintptr_t
+  activity_correlation_id_t correlation_id;  // launch's record slot id
+  bool operator<(const GraphLaunchMatchKey& o) const noexcept {
+    return exec < o.exec || (exec == o.exec && correlation_id < o.correlation_id);
+  }
+};
+
+struct GraphExecMatchState {
+  std::vector<uint8_t> used;  // per-node "already matched" flags, node order
+};
+
+// Newest correlation id observed per exec. Correlation ids are monotonically
+// increasing record-slot numbers, so once a launch's entry is fully consumed
+// and its id falls behind the newest id seen for the exec, the entry is
+// strictly older and can be swept — while still keeping the just-reported
+// launch's entry alive so late/duplicate records for it take the fallback
+// branch instead of re-consuming a node.
+std::unordered_map<uintptr_t, activity_correlation_id_t> g_graph_exec_last_corr;
+
+// Ordered map: distinct (exec, correlation_id) keys must never alias each
+// other's used vectors, and the sweep below relies on deterministic ordering.
+using GraphExecMatchMap = std::map<GraphLaunchMatchKey, GraphExecMatchState>;
+GraphExecMatchMap g_graph_exec_match;
+
+// Erase every match-map entry belonging to one exec handle. Callers must hold
+// g_graph_exec_mtx. Used when a graph exec is re-instantiated or destroyed so
+// a recycled handle starts clean and the map cannot accumulate stale entries.
+void EraseGraphExecMatchStateLocked(uintptr_t exec) {
+  for (auto it = g_graph_exec_match.begin(); it != g_graph_exec_match.end();) {
+    if (it->first.exec == exec) {
+      it = g_graph_exec_match.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  g_graph_exec_last_corr.erase(exec);
+}
+
 // ============================================================
 // GPU ops callback — same logic as reference ReportActivityCallback.
 // correlation_id == slot index → direct array lookup, no map needed.
@@ -408,10 +458,71 @@ int HipActivityCallbackExt(activity_domain_t domain, uint32_t op_id, void* data)
       std::lock_guard<std::mutex> lk(g_graph_exec_mtx);
       auto it = g_graph_exec_nodes.find(reinterpret_cast<uintptr_t>(exec));
       if (it != g_graph_exec_nodes.end() && ar->kernel_name) {
-        for (const auto& ni : it->second) {
-          if (ni.gpu.op == HIP_OP_DISPATCH_EXT &&
-              ni.gpu.kernel_name &&
-              strcmp(ni.gpu.kernel_name, ar->kernel_name) == 0) {
+        // A graph may hold several nodes of the same kernel with different
+        // dims/args. Reports for one launch share a correlation id and arrive
+        // in AQL packet order, so each record must consume the next unused
+        // node with its kernel name instead of always matching the first one
+        // (#18262). Keying the match state by (exec, correlation_id) keeps
+        // interleaved concurrent launches of the same exec on different
+        // streams independent — each launch gets its own used-vector cursors.
+        // correlation_id == 0 means the record carries no usable launch id
+        // (e.g. a non-profiled path); fall back to the pre-#18262 behavior of
+        // always matching the first node so valid ids are never corrupted.
+        const bool keyed = (ar->correlation_id != 0);
+        GraphExecMatchState* state = nullptr;
+        if (keyed) {
+          GraphLaunchMatchKey key{reinterpret_cast<uintptr_t>(exec),
+                                  ar->correlation_id};
+          auto mit = g_graph_exec_match.find(key);
+          if (mit == g_graph_exec_match.end()) {
+            mit = g_graph_exec_match
+                      .emplace(key, GraphExecMatchState{
+                                          std::vector<uint8_t>(it->second.size(), 0)})
+                      .first;
+          }
+          state = &mit->second;
+        }
+        // Prefer the first matching node that has not been consumed yet; if
+        // every matching node is already used (more records than nodes for
+        // this launch), fall back to the first matching node so the dispatch
+        // record still reports real dims/args instead of zeros.
+        size_t fallback_idx = it->second.size();
+        size_t matched_idx  = it->second.size();
+        for (size_t n = 0; n < it->second.size(); ++n) {
+          const auto& ni = it->second[n];
+          if (ni.gpu.op != HIP_OP_DISPATCH_EXT || !ni.gpu.kernel_name ||
+              strcmp(ni.gpu.kernel_name, ar->kernel_name) != 0) {
+            continue;
+          }
+          if (fallback_idx == it->second.size()) fallback_idx = n;
+          if (keyed && n < state->used.size() && state->used[n]) continue;
+          if (keyed) {
+            state->used[n] = 1;
+          }
+          matched_idx = n;
+          gact->grid_x  = ni.gpu.grid_x;
+          gact->grid_y  = ni.gpu.grid_y;
+          gact->grid_z  = ni.gpu.grid_z;
+          gact->block_x = ni.gpu.block_x;
+          gact->block_y = ni.gpu.block_y;
+          gact->block_z = ni.gpu.block_z;
+          if (ni.gpu.kernel_args && ni.gpu.kernel_args_size > 0) {
+            uint8_t* copy = new uint8_t[ni.gpu.kernel_args_size];
+            std::memcpy(copy, ni.gpu.kernel_args, ni.gpu.kernel_args_size);
+            gact->kernel_args      = copy;
+            gact->kernel_args_size = ni.gpu.kernel_args_size;
+          }
+          break;
+        }
+        if (keyed) {
+          if (fallback_idx == it->second.size()) {
+            // No node with this kernel name at all — nothing to copy.
+          } else if (matched_idx == it->second.size()) {
+            // Every matching node is already consumed (more records than nodes
+            // for this launch). Fall back to the first matching node's payload
+            // so the dispatch record still reports real dims/args instead of
+            // zeros — the pre-#18262 behavior.
+            const auto& ni = it->second[fallback_idx];
             gact->grid_x  = ni.gpu.grid_x;
             gact->grid_y  = ni.gpu.grid_y;
             gact->grid_z  = ni.gpu.grid_z;
@@ -424,7 +535,54 @@ int HipActivityCallbackExt(activity_domain_t domain, uint32_t op_id, void* data)
               gact->kernel_args      = copy;
               gact->kernel_args_size = ni.gpu.kernel_args_size;
             }
-            break;
+          }
+          // Sweep fully-consumed launches from the match map so it cannot grow
+          // without bound. A launch whose last node was just consumed is kept
+          // for one more report window (late/duplicate records for the same
+          // correlation id still take the fallback branch above instead of
+          // re-consuming a node); anything older is erased. Entries are keyed
+          // per (exec, correlation_id), and correlation ids are monotonically
+          // increasing slot numbers, so an entry is stale once its id falls
+          // behind the newest observed id for this exec by more than one.
+          GraphLaunchMatchKey key{reinterpret_cast<uintptr_t>(exec),
+                                  ar->correlation_id};
+          auto mit = g_graph_exec_match.find(key);
+          if (mit != g_graph_exec_match.end()) {
+            bool all_used = !mit->second.used.empty();
+            for (uint8_t u : mit->second.used) {
+              if (!u) { all_used = false; break; }
+            }
+            if (!all_used) {
+              // Track the newest correlation id seen for this exec so fully
+              // consumed older entries can be swept.
+              g_graph_exec_last_corr[reinterpret_cast<uintptr_t>(exec)] =
+                  ar->correlation_id;
+            }
+          }
+          auto last_it = g_graph_exec_last_corr.find(
+              reinterpret_cast<uintptr_t>(exec));
+          if (last_it != g_graph_exec_last_corr.end()) {
+            const activity_correlation_id_t last_corr = last_it->second;
+            for (auto it2 = g_graph_exec_match.begin();
+                 it2 != g_graph_exec_match.end();) {
+              if (it2->first.exec != reinterpret_cast<uintptr_t>(exec)) {
+                ++it2;
+                continue;
+              }
+              bool all_used = !it2->second.used.empty();
+              for (uint8_t u : it2->second.used) {
+                if (!u) { all_used = false; break; }
+              }
+              // Keep the entry while it is the newest launch for this exec, or
+              // while it is the one just reported (fallback window); erase
+              // fully-consumed entries that are strictly older.
+              if (all_used && it2->first.correlation_id != ar->correlation_id &&
+                  it2->first.correlation_id < last_corr) {
+                it2 = g_graph_exec_match.erase(it2);
+              } else {
+                ++it2;
+              }
+            }
           }
         }
       }
@@ -2490,12 +2648,16 @@ void HipCaptureKernelArgsPackedExt(hipGpuActivityExt* gact, hipFunction_t func,
 void HipStoreGraphExecNodesExt(hipGraphExec_t exec, std::vector<HipGraphNodeInfoExt> nodes) {
   std::lock_guard<std::mutex> lk(g_graph_exec_mtx);
   g_graph_exec_nodes[reinterpret_cast<uintptr_t>(exec)] = std::move(nodes);
+  // Drop every match cursor for this exec (one per in-flight launch) so a
+  // recycled exec handle starts clean.
+  EraseGraphExecMatchStateLocked(reinterpret_cast<uintptr_t>(exec));
 }
 
 // ================================================================================================
 void HipEraseGraphExecNodesExt(hipGraphExec_t exec) {
   std::lock_guard<std::mutex> lk(g_graph_exec_mtx);
   g_graph_exec_nodes.erase(reinterpret_cast<uintptr_t>(exec));
+  EraseGraphExecMatchStateLocked(reinterpret_cast<uintptr_t>(exec));
 }
 
 const std::vector<HipGraphNodeInfoExt>* HipGetGraphExecNodesExt(hipGraphExec_t exec) {

@@ -93,6 +93,9 @@ if(HIP_PLATFORM MATCHES "amd")
     hipGraphInstantiateNullStreamFence.cc
     # hipExtMemcpyBatchAsync and its graph node are AMD extensions
     hipGraphExtMemcpyBatchNode.cc
+    # Built-in HIP profiler regression test (#18262) — uses the AMD-only
+    # hip/amd_detail/hip_profiler_ext.h extension API.
+    hipGraphProfilerNodeReuse.cc
   )
   set(TEST_SRC ${TEST_SRC} ${AMD_SRC})
 endif()
