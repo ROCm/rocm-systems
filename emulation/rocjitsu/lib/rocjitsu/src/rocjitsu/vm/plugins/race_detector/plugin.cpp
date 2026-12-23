@@ -479,6 +479,8 @@ util::FailureOr<std::string_view> event_description(const EventRegistry &events,
     return "transfer from LDS into global memory";
   case LDS_OPERAND_READ:
     return "read from LDS";
+  case LDS_TO_LDS:
+    return "write from an LDS source";
   case GLOBAL_TO_VGPR:
   case VGPR_TO_GLOBAL:
   case GLOBAL_TO_SGPR:
@@ -1308,11 +1310,12 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
                                  ? activeLdsLanes & access.flat_local_lane_mask
                                  : activeLdsLanes) &
                                 ~(access.flat_dds_lane_mask | access.flat_local_oob_lane_mask);
+    const bool src2Write = d.is_ds_write_src2();
     LdsAccess ldsAccess{
         .uses_flat_lds = routed.has_value(),
         .read_modify_write =
             (routed.has_value() || access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL) &&
-            d.atomic_op != amdgpu::AtomicOp::NONE};
+            d.atomic_op != amdgpu::AtomicOp::NONE && !src2Write};
     ldsAccess.aligned_atomic_bytes = ldsAccess.read_modify_write ? d.elem_size : 0;
     // The DS barrier arrives update an LDS barrier cell (CDNA5 ISA 11.2.2).
     // Each arrival is reported through onAmdgpuLdsBarrierArrived() once the
@@ -1320,7 +1323,9 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     ldsAccess.barrier_arrive =
         ldsAccess.read_modify_write && d.atomic_op == amdgpu::AtomicOp::BARRIER_ARRIVE;
     const auto ldsOrder = ldsAccess.order(memoryOrder);
-    auto type = d.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
+    const auto type = src2Write   ? MemoryEventType::LDS_TO_LDS
+                      : d.is_load ? MemoryEventType::LDS_TO_VGPR
+                                  : MemoryEventType::VGPR_TO_LDS;
     if (amdgpu::cdna1_ds_atomic_nullified(d, arch, wf.vgpr_alloc())) {
       if (!obligations.empty()) {
         rs->registerEvent(instruction, type, obligations, memoryOrder);
