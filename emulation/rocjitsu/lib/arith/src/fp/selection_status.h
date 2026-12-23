@@ -9,14 +9,17 @@
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
-template <int Width>
-auto selection_operand(const uint32_t *const *source, int lane, uint64_t modifiers, int operand) {
+template <int Width, typename Source>
+auto selection_operand(Source source, int lane, uint64_t modifiers, int operand) {
   using F = IeeeFormat<Width>;
-  typename F::Bits raw = source[0][lane];
+  typename F::Bits raw;
+  if constexpr (Width == 64) {
+    raw = source[0][lane] | (uint64_t(source[1][lane]) << 32);
+  } else {
+    raw = source[lane];
+  }
   if constexpr (Width == 16) {
     raw = uint16_t(raw >> ((modifiers & (RJ_INTERNAL_ARITH_ALU_HIGH_A << operand)) ? 16 : 0));
-  } else if constexpr (Width == 64) {
-    raw |= uint64_t(source[1][lane]) << 32;
   }
   if (modifiers & (RJ_INTERNAL_ARITH_ALU_ABS_A << operand)) {
     raw &= F::sign - 1;
@@ -47,10 +50,10 @@ bool selection_overflows(typename IeeeFormat<Width>::Bits a, typename IeeeFormat
   return select_a ? large_a : large_b;
 }
 
-template <int Width, bool Legacy, bool Maximum, bool PropagateNaN, typename Mask, typename Numeric>
-int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
-                          const uint32_t *const *a, const uint32_t *const *b, uint32_t *status,
-                          Numeric numeric) {
+template <int Width, bool Legacy, bool Maximum, bool PropagateNaN, typename Mask, typename Dest,
+          typename Source, typename Numeric>
+int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, Dest d, Source a, Source b,
+                          uint32_t *status, Numeric numeric) {
   const bool dpp = modifiers >> 32;
   const bool sdwa = modifiers & RJ_INTERNAL_ARITH_ALU_SDWA;
   const bool qualified = (!dpp || Width != 64) && (!sdwa || (Legacy && Width != 64));
@@ -89,13 +92,13 @@ int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_
         }
         const auto half_mode = dpp_half_wave_instruction_flags(modifiers, half);
         if (half_mode & RJ_INTERNAL_ARITH_DPP8) {
-          dpp8_source(flags, lanes, half_mode, permuted + half * 32, a[0] + half * 32);
+          dpp8_source(flags, lanes, half_mode, permuted + half * 32, a + half * 32);
         } else {
-          lanes = dpp16_source(flags, lanes, half_mode, permuted + half * 32, a[0] + half * 32);
+          lanes = dpp16_source(flags, lanes, half_mode, permuted + half * 32, a + half * 32);
         }
         writes |= Mask{lanes} << (half * 32);
       }
-      const uint32_t *source[] = {permuted};
+      const uint32_t *source = permuted;
       return rdna_binary_selection<Width, Legacy, Maximum, PropagateNaN>(
           flags, writes, uint32_t(modifiers), d, source, b, status, numeric);
     }

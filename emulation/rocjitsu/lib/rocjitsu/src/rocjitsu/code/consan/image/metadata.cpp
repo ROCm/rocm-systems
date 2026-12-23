@@ -14,6 +14,7 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <string>
 
 namespace rocjitsu::consan {
 namespace {
@@ -23,16 +24,21 @@ bool matches_target(const amdhsa::MetadataValue &root, std::string_view processo
   if (target == nullptr || target->kind != amdhsa::MetadataValue::Kind::String) {
     return false;
   }
+  // Newer producers name the architecture by version, which for gfx942 is
+  // amdgpu9.42 and for gfx90a is amdgpu9.0a. Both spellings name the same ISA.
+  if (processor.size() <= 5 || !processor.starts_with("gfx")) {
+    return false;
+  }
+  const std::string name(processor);
+  const std::string version = name.substr(3, name.size() - 5) + "." + name.substr(name.size() - 2);
   // An omitted triple environment and "unknown" are equivalent. Keep the
   // complete processor match: feature suffixes need their own ELF ABI checks.
-  for (const std::string_view prefix : {"amdgcn-amd-amdhsa--", "amdgcn-amd-amdhsa-unknown-"}) {
-    if (target->string.starts_with(prefix) && target->string.substr(prefix.size()) == processor) {
-      return true;
+  for (const std::string &architecture : {std::string("amdgcn"), "amdgpu" + version}) {
+    for (const char *environment : {"-amd-amdhsa--", "-amd-amdhsa-unknown-"}) {
+      if (target->string == architecture + environment + name) {
+        return true;
+      }
     }
-  }
-  // This producer spelling names the same concrete ISA, not a target suffix.
-  if (processor == "gfx1250" && target->string == "amdgpu12.50-amd-amdhsa-unknown-gfx1250") {
-    return true;
   }
   return false;
 }
@@ -153,8 +159,9 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                             rocjitsu::amdhsa::COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT) +
          1) *
         8;
-    if (!sgprs || *sgprs > allocated_sgprs)
+    if (!sgprs || *sgprs > allocated_sgprs) {
       return false;
+    }
   }
   if (is_cdna && policy == MetadataPolicy::Selected) {
     const uint32_t accumulator_base =
@@ -168,11 +175,11 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
   }
   if (!entry.text_field_is(".name", kernel.kernel_name) ||
       !entry.text_field_is(".symbol", kernel.kernel_name + ".kd") || !kernarg ||
-      *kernarg != kernel.descriptor.kernarg_size || !alignment ||
-      !std::has_single_bit(*alignment) || (policy == MetadataPolicy::Selected && *alignment < 8) ||
-      !sgprs || (policy == MetadataPolicy::Selected && *sgprs == 0) || *sgprs > 106 ||
-      !valid_vgprs || entry.integer_field(".wavefront_size") != wave_size ||
-      !supports_wave(*target, wave_size) ||
+      (kernel.descriptor.kernarg_size != 0 && *kernarg != kernel.descriptor.kernarg_size) ||
+      !alignment || !std::has_single_bit(*alignment) ||
+      (policy == MetadataPolicy::Selected && *alignment < 8) || !sgprs ||
+      (policy == MetadataPolicy::Selected && *sgprs == 0) || *sgprs > 106 || !valid_vgprs ||
+      entry.integer_field(".wavefront_size") != wave_size || !supports_wave(*target, wave_size) ||
       entry.integer_field(".group_segment_fixed_size") !=
           kernel.descriptor.group_segment_fixed_size ||
       entry.integer_field(".private_segment_fixed_size") !=
@@ -237,6 +244,7 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
     previous_end = uint64_t{*offset} + *size;
   }
   resources = {.code_object_abi = code_object_abi,
+               .kernarg_bytes = *kernarg,
                .sgprs = *sgprs,
                .vgprs = *vgprs,
                .maximum_workgroup_size = *maximum,

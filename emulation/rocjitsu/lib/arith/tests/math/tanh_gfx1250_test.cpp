@@ -44,8 +44,6 @@ template <bool Half> void check() {
               }
             }
             const auto before = actual;
-            const uint32_t *a[] = {actual.data()};
-            uint32_t *d[] = {actual.data()};
             constexpr uint32_t exec_mask = 0xaaaaaabfU;
             const uint64_t mode =
                 uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
@@ -56,7 +54,7 @@ template <bool Half> void check() {
             const bool strict =
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-            ASSERT_EQ(call(cpu | semantics, exec_mask, mode, d, a, &status),
+            ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.data(), actual.data(), &status),
                       strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                              : RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(status, 0x55U);
@@ -139,10 +137,9 @@ TEST(Gfx1250Tanh, LooseAccuracy) {
       for (int lane = 0; lane < 32; ++lane) {
         input[lane] = std::bit_cast<uint32_t>(float(first + lane - 32768) / 2048.0f);
       }
-      const uint32_t *a[] = {input};
-      uint32_t *d[] = {output};
-      ASSERT_EQ(rj_internal_arith_v_tanh_f32_w32_gfx1250(cpu, UINT32_MAX, 0, d, a, nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          rj_internal_arith_v_tanh_f32_w32_gfx1250(cpu, UINT32_MAX, 0, output, input, nullptr),
+          RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         const float reference = std::tanh(std::bit_cast<float>(input[lane]));
         max_error =

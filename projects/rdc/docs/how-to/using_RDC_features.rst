@@ -319,6 +319,11 @@ retired-page, temperature, or power condition, and can optionally reset the GPU 
   triggers: ``0`` to print a message, or ``1`` to reset the GPU. A command sets one condition,
   so give exactly one of ``-M``, ``-T`` and ``-P``.
 
+  With ``-A 1``, RDC resets a GPU once per violation: again only after a check finds the
+  condition no longer met, or after the policy is set again. A GPU reset also resets the other
+  partitions of the GPU and the other GPUs of its XGMI hive. After a reset, RDC waits 5 seconds
+  before it checks the next GPU.
+
 - To list the policies defined on a group, use:
 
   .. code-block:: shell
@@ -326,7 +331,7 @@ retired-page, temperature, or power condition, and can optionally reset the GPU 
     $ rdci policy -g <gpu_group> --get
 
   For a group without a policy, it prints ``No policy is set on GPU group <gpu_group>`` and
-  exits with an error.
+  exits with status 0.
 
 - To clear the policies defined on a group, use:
 

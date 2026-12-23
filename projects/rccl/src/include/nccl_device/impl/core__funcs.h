@@ -299,7 +299,9 @@ NCCL_DEVICE_INLINE void* ncclGetResourceBufferPeerPointer(ncclDevComm const& com
 }
 #endif
 
-#ifdef __CUDACC__
+// RCCL: no AMD target has multimem (NCCL_ARCH_HAS_MULTIMEM is 0), so the multimem resource-buffer pointers are not
+// built on HIP. A HIP caller fails to compile instead of storing through an unmapped multicast address.
+#if defined(__CUDACC__) && !defined(__HIP_PLATFORM_AMD__)
 NCCL_DEVICE_INLINE void* ncclGetResourceBufferMultimemPointer(ncclDevComm const& comm, ncclDevResourceHandle h,
                                                               ncclMultimemHandle mm) {
   void* ptr = mm.mcBasePtr;
@@ -309,7 +311,7 @@ NCCL_DEVICE_INLINE void* ncclGetResourceBufferMultimemPointer(ncclDevComm const&
 }
 #endif
 
-#if __CUDACC__
+#if defined(__CUDACC__) && !defined(__HIP_PLATFORM_AMD__)
 NCCL_DEVICE_INLINE void* ncclGetResourceBufferLsaMultimemPointer(ncclDevComm const& comm, ncclDevResourceHandle h) {
   return ncclGetResourceBufferMultimemPointer(comm, h, comm.lsaMultimem);
 }

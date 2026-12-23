@@ -61,8 +61,8 @@ void check(Call call, int kind) {
         }
         auto output = input;
         uint32_t status = 0x80000000;
-        const int result = call(cpu | semantics | (uint64_t(rounding) << 24), ~0U, 0, output.v + 3,
-                                input.v, input.v + 1, input.v + 2, &status);
+        const int result = call(cpu | semantics | (uint64_t(rounding) << 24), ~0U, 0, output.v[3],
+                                input.v[0], input.v[1], input.v[2], &status);
         const bool strict =
             semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
             semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
@@ -112,14 +112,14 @@ void check(Call call, int kind) {
                                           : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
     const uint64_t flags = semantics | (uint64_t((sample / 8) % 4) << 24);
     auto expected = input;
-    ASSERT_EQ(call(flags, exec_mask, mode, expected.v + aliasing_offset, expected.v, expected.v + 1,
-                   expected.v + 2, nullptr),
+    ASSERT_EQ(call(flags, exec_mask, mode, expected.v[aliasing_offset], expected.v[0],
+                   expected.v[1], expected.v[2], nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (auto cpu : cpus) {
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu);
       auto output = input;
-      ASSERT_EQ(call(flags | cpu, exec_mask, mode, output.v + aliasing_offset, output.v,
-                     output.v + 1, output.v + 2, nullptr),
+      ASSERT_EQ(call(flags | cpu, exec_mask, mode, output.v[aliasing_offset], output.v[0],
+                     output.v[1], output.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = 0; reg < 4; ++reg) {
         for (int lane = 0; lane < 32; ++lane) {

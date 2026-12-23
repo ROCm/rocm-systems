@@ -26,7 +26,7 @@ inline uint32_t packed_half_instruction_flags(uint32_t mode, bool high) {
 // Return whether a selected active FP16 operand is NaN. Read no inactive lanes.
 template <typename Mask, int Count>
 inline bool packed_f16_has_nan(Mask exec_mask, uint32_t mode,
-                               const uint32_t *const *const (&inputs)[Count]) {
+                               const uint32_t *const (&inputs)[Count]) {
   for (int lane = 0; lane < int(sizeof(Mask) * 8); ++lane) {
     if (!((exec_mask >> lane) & 1)) {
       continue;
@@ -35,7 +35,7 @@ inline bool packed_f16_has_nan(Mask exec_mask, uint32_t mode,
       const uint32_t selected = packed_half_instruction_flags(mode, half) >> 9;
       for (int operand = 0; operand < Count; ++operand) {
         const int shift = ((selected >> operand) & 1) * 16;
-        if (((inputs[operand][0][lane] >> shift) & 0x7fffU) > 0x7c00U) {
+        if (((inputs[operand][lane] >> shift) & 0x7fffU) > 0x7c00U) {
           return true;
         }
       }

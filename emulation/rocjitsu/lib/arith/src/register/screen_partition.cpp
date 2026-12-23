@@ -26,8 +26,8 @@ const uint32_t screen_partition_table[32] = {
 
 // Map each low-byte rectangle selector to its four-bit shader-engine coverage.
 int rj_internal_arith_v_screen_partition_4se_b32_w64(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a) {
+                                                     uint64_t instruction_flags, uint32_t *d,
+                                                     const uint32_t *a) {
   using namespace rocjitsu::arith;
 
   if (int error = validate(flags, instruction_flags)) {
@@ -43,24 +43,24 @@ int rj_internal_arith_v_screen_partition_4se_b32_w64(uint64_t flags, uint64_t ex
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    screen_partition_x86_64_v4(exec_mask, d[0], a[0]);
+    screen_partition_x86_64_v4(exec_mask, d, a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    screen_partition_x86_64_v3(exec_mask, d[0], a[0]);
+    screen_partition_x86_64_v3(exec_mask, d, a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   uint32_t result[64];
   for (int lane = 0; lane < 64; ++lane) {
-    uint32_t selector = a[0][lane] & 255;
+    uint32_t selector = a[lane] & 255;
     result[lane] = (screen_partition_table[selector >> 3] >> ((selector & 7) * 4)) & 15;
   }
   for (int lane = 0; lane < 64; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;

@@ -18,7 +18,7 @@ namespace {
 // Validation errors leave D unchanged.
 template <int Bits, int K, int WaveSize = 32>
 int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-           const uint32_t *const *b, const uint32_t *const *index) {
+           const uint32_t *const *b, const uint32_t *index) {
   const uint32_t known = RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B |
                          RJ_INTERNAL_ARITH_WMMA_CLAMP |
                          rocjitsu::arith::SwmmacIndex<Bits, K, WaveSize>::mask;
@@ -77,7 +77,7 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -91,16 +91,16 @@ int rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w32(uint64_t flags, uint64_t ins
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w32(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
+                                                    uint32_t *const *d, const uint32_t *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<4, 32>(flags, instruction_flags, d, a, b, index);
+  return swmmac<4, 32>(flags, instruction_flags, d, &a, b, index);
 }
 
 // Evaluate gfx12 Wave32 INT4 sparse WMMA (K=64) into INT32 D.
@@ -109,7 +109,7 @@ int rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w32(uint64_t flags, uint64_t ins
 int rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -123,46 +123,45 @@ int rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(uint64_t flags, uint64_t ins
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w64(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
+                                                    uint32_t *const *d, const uint32_t *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<8, 32, 64>(flags, instruction_flags, d, a, b, index);
+  return swmmac<8, 32, 64>(flags, instruction_flags, d, &a, b, index);
 }
 
 // Evaluate gfx12 Wave64 INT4 sparse WMMA (K=32) into INT32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w64(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
-                                                    const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    uint32_t *const *d, const uint32_t *a,
+                                                    const uint32_t *b, const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<4, 32, 64>(flags, instruction_flags, d, a, b, index);
+  return swmmac<4, 32, 64>(flags, instruction_flags, d, &a, &b, index);
 }
 
 // Evaluate gfx12 Wave64 INT4 sparse WMMA (K=64) into INT32 D.
 // D is the input accumulator; index supplies valid 2:4 metadata.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w64(uint64_t flags, uint64_t instruction_flags,
-                                                    uint32_t *const *d, const uint32_t *const *a,
+                                                    uint32_t *const *d, const uint32_t *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  return swmmac<4, 64, 64>(flags, instruction_flags, d, a, b, index);
+  return swmmac<4, 64, 64>(flags, instruction_flags, d, &a, b, index);
 }

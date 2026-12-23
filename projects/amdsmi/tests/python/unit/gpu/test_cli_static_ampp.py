@@ -10,15 +10,26 @@ the NOT_SUPPORTED fallback. Follows the same load-from-source-tree / stub the
 """
 
 import copy
+import importlib.util
 import os
+import sys
+import types
 import unittest
 from argparse import Namespace
 
-from common.common import cli_search_order, fake_module, find_cli_dir, load_cli_module, stub_modules
+from common.common import (
+    cli_search_order,
+    fake_module,
+    find_cli_dir,
+    load_cli_module,
+    stub_modules,
+    stub_modules_at_import,
+)
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 _CLI_DIR = find_cli_dir(*cli_search_order(_THIS_DIR))
 STATIC_PATH = os.path.join(_CLI_DIR, "subcommands", "static.py") if _CLI_DIR else ""
+HELPERS_PATH = os.path.join(_CLI_DIR, "amdsmi_helpers.py") if _CLI_DIR else ""
 
 _STATUS_NOT_SUPPORTED = 2
 _STATUS_NO_DATA = 40
@@ -75,6 +86,95 @@ class _FakeLibraryException(Exception):
 
     def get_error_info(self, detailed=True):
         return self._message
+
+
+class _FakeInitFlagsForHelpersImport:
+    INIT_ALL_PROCESSORS = 0xFFFFFFFF
+    INIT_AMD_GPUS = 1
+    INIT_AMD_CPUS = 2
+    INIT_AMD_NICS = 4
+
+
+class _FakeClkTypeForHelpersImport:
+    """Enough ``AmdSmiClkType`` members for ``amdsmi_helpers`` to import."""
+
+    SYS = "SYS"
+    MEM = "MEM"
+    DF = "DF"
+    SOC = "SOC"
+    DCEF = "DCEF"
+    VCLK0 = "VCLK0"
+    VCLK1 = "VCLK1"
+    DCLK0 = "DCLK0"
+    DCLK1 = "DCLK1"
+
+
+def _import_real_amdsmi_helpers():
+    """Load the REAL ``AMDSMIHelpers`` class so ``_FakeHelpers`` below can
+    delegate ``format_ampp_field`` to it instead of hand-duplicating
+    ``AMPP_FIELD_DISPLAY_OVERRIDES`` -- otherwise this file's copy could
+    silently drift from the shipped table/formatting. Same pattern as
+    ``test_cli_ampp_configure.py``'s ``_import_real_amdsmi_helpers()``.
+    """
+    if not HELPERS_PATH:
+        return None
+
+    wrapper = fake_module(
+        "amdsmi.amdsmi_wrapper",
+        AMDSMI_STATUS_INVAL=1,
+        AMDSMI_STATUS_UNEXPECTED_SIZE=2,
+        AMDSMI_STATUS_UNEXPECTED_DATA=3,
+        AMDSMI_STATUS_NOT_SUPPORTED=_STATUS_NOT_SUPPORTED,
+    )
+    interface = fake_module(
+        "amdsmi.amdsmi_interface",
+        amdsmi_wrapper=wrapper,
+        AmdSmiInitFlags=_FakeInitFlagsForHelpersImport,
+        AmdSmiClkType=_FakeClkTypeForHelpersImport,
+        AmdSmiLibraryException=_FakeLibraryException,
+        AmdSmiParameterException=_FakeLibraryException,
+        AMDSMI_MAX_STRING_LENGTH=256,
+        amdsmi_init=lambda _flag: None,
+        amdsmi_shut_down=lambda: None,
+        amdsmi_get_processor_handles=lambda: [],
+        amdsmi_get_socket_handles=lambda: [object()],
+        amdsmi_get_processor_handles_by_type=lambda _socket, _type: {
+            "processor_handles": [object()]
+        },
+        AmdSmiProcessorType=types.SimpleNamespace(AMD_AINIC="AMD_AINIC"),
+    )
+    exception = fake_module(
+        "amdsmi.amdsmi_exception",
+        AmdSmiException=_FakeLibraryException,
+        AmdSmiLibraryException=_FakeLibraryException,
+        AmdSmiParameterException=_FakeLibraryException,
+    )
+    amdsmi_pkg = fake_module("amdsmi", amdsmi_interface=interface, amdsmi_exception=exception)
+    # amdsmi_helpers does "from amdsmi_init import *", so the stub must expose
+    # the two names it uses: a real amdsmi_init import mutates global state
+    # (sys.tracebacklimit, signal handlers, atexit).
+    init_mod = fake_module("amdsmi_init", amdsmi_interface=interface, amdsmi_exception=exception)
+
+    restore = stub_modules_at_import(
+        {
+            "amdsmi": amdsmi_pkg,
+            "amdsmi.amdsmi_interface": interface,
+            "amdsmi.amdsmi_exception": exception,
+            "amdsmi_init": init_mod,
+        }
+    )
+    try:
+        spec = importlib.util.spec_from_file_location("_real_amdsmi_helpers", HELPERS_PATH)
+        module = importlib.util.module_from_spec(spec)
+        if _CLI_DIR not in sys.path:
+            sys.path.insert(0, _CLI_DIR)
+        spec.loader.exec_module(module)
+        return module.AMDSMIHelpers
+    finally:
+        restore()
+
+
+_RealAMDSMIHelpers = _import_real_amdsmi_helpers()
 
 
 def _build_fake_modules(holder):
@@ -155,7 +255,16 @@ class _FakeLogger:
 
 
 class _FakeHelpers:
-    """Minimal helpers stub for the single-GPU ampp path."""
+    """Minimal helpers stub for the single-GPU ampp path.
+
+    ``format_ampp_field`` delegates to the real ``AMDSMIHelpers`` (loaded by
+    ``_import_real_amdsmi_helpers()`` above) instead of a hand-duplicated copy
+    of ``AMPP_FIELD_DISPLAY_OVERRIDES``, so this test can't silently pass
+    against a stale table.
+    """
+
+    def format_ampp_field(self, field):
+        return _RealAMDSMIHelpers.format_ampp_field(field)
 
     def handle_gpus(self, args, _logger, _func):
         return False, args.gpu
@@ -208,6 +317,8 @@ class TestCliStaticAmpp(unittest.TestCase):
     def setUpClass(cls):
         if not os.path.isfile(STATIC_PATH):
             raise unittest.SkipTest(f"amd-smi CLI static.py not found at {STATIC_PATH}")
+        if _RealAMDSMIHelpers is None:
+            raise unittest.SkipTest(f"amd-smi CLI amdsmi_helpers.py not found at {HELPERS_PATH}")
         cls.holder = {
             "get_profiles": lambda: ("1.0", copy.deepcopy(_PROFILES)),
             "get_fields": lambda name: copy.deepcopy(_FIELDS_BY_PROFILE[name]),
@@ -415,3 +526,147 @@ class TestCliStaticAmpp(unittest.TestCase):
             v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
         )
         self.assertEqual(profile_0["fields"], {"SomeCount": "5 "})
+
+    def test_known_field_override_renames_and_decodes_value(self):
+        # The real driver's sysfs field name is lowercase (see
+        # is_node_scoped_field()'s literal "node_" prefix check in
+        # rocm_smi_ampp.cc) -- the override must match it case-insensitively.
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_balancing_mode",
+                "unit": "-",
+                "value": 2,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("human")
+        ampp_dict = static_dict["ampp"]
+        profile_0 = next(
+            v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
+        )
+        self.assertEqual(
+            profile_0["fields"],
+            {"node_power_management_balancing_mode": "2 (1=Power, 2=Frequency)"},
+        )
+
+    def test_unknown_value_for_overridden_field_falls_back_to_raw_rendering(self):
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_balancing_mode",
+                "unit": "-",
+                "value": 9,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("human")
+        ampp_dict = static_dict["ampp"]
+        profile_0 = next(
+            v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
+        )
+        self.assertEqual(
+            profile_0["fields"], {"node_power_management_balancing_mode": "9 - (min=1, max=2)"}
+        )
+
+    def test_node_power_limit_override_renames_only_without_decoding(self):
+        # NODE_POWER_LIMIT is the rename-only case (continuous Watts value,
+        # no value_labels) -- confirm the display name changes but the
+        # value/unit/min/max rendering stays the original raw format.
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_limit",
+                "unit": "W",
+                "value": 16000,
+                "limit_min": 8000,
+                "limit_max": 16000,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("human")
+        ampp_dict = static_dict["ampp"]
+        profile_0 = next(
+            v for v in ampp_dict.values() if isinstance(v, dict) and v.get("name") == "profile_0"
+        )
+        self.assertEqual(
+            profile_0["fields"], {"node_power_management_limit": "16000 W (min=8000, max=16000)"}
+        )
+
+    def test_json_output_renamed_field_keeps_raw_name_and_value(self):
+        # Display renaming/decoding is human-readable output only; JSON must
+        # keep the field exactly as the library returned it, even for a
+        # field the human-readable view renames.
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "node_power_balancing_mode",
+                "unit": "-",
+                "value": 2,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("json")
+        field = static_dict["ampp"]["profiles"][0]["fields"][0]
+        self.assertEqual(
+            field,
+            {
+                "name": "node_power_balancing_mode",
+                "unit": "-",
+                "value": 2,
+                "limit_min": 1,
+                "limit_max": 2,
+                "has_limits": True,
+            },
+        )
+
+    def test_json_output_decode_only_field_name_unchanged(self):
+        # JSON keeps the driver's name byte-for-byte, including case;
+        # only the human-readable view normalizes/decodes it.
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "Boost_Mode",
+                "unit": "-",
+                "value": 1,
+                "limit_min": 0,
+                "limit_max": 0,
+                "has_limits": False,
+            }
+        ]
+        static_dict = self._run_ampp("json")
+        field = static_dict["ampp"]["profiles"][0]["fields"][0]
+        self.assertEqual(field["name"], "Boost_Mode")
+        self.assertEqual(field["value"], 1)
+
+    def test_json_output_field_without_override_unaffected(self):
+        self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
+        self.holder["get_fields"] = lambda _name: [
+            {
+                "name": "ppt0_limit",
+                "unit": "W",
+                "value": 300,
+                "limit_min": 100,
+                "limit_max": 700,
+                "has_limits": True,
+            }
+        ]
+        static_dict = self._run_ampp("json")
+        field = static_dict["ampp"]["profiles"][0]["fields"][0]
+        self.assertEqual(
+            field,
+            {
+                "name": "ppt0_limit",
+                "unit": "W",
+                "value": 300,
+                "limit_min": 100,
+                "limit_max": 700,
+                "has_limits": True,
+            },
+        )

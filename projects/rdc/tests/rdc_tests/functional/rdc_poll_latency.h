@@ -31,12 +31,6 @@ class TestRdcPollLatency : public TestBase {
  public:
   TestRdcPollLatency();
 
-  // @Brief: Destructor for test case of TestRdcPollLatency
-  virtual ~TestRdcPollLatency();
-
-  // @Brief: Setup the environment for measurement
-  virtual void SetUp();
-
   // @Brief: Core measurement execution
   virtual void Run();
 
@@ -45,9 +39,6 @@ class TestRdcPollLatency : public TestBase {
 
   // @Brief: Display  results
   virtual void DisplayResults() const;
-
-  // @Brief: Display information about what this test does
-  virtual void DisplayTestInfo(void);
 
  private:
   std::string report_;
