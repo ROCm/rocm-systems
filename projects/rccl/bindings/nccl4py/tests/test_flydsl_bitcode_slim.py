@@ -19,6 +19,7 @@ import shutil
 import stat
 import subprocess
 import types
+import warnings
 from pathlib import Path
 
 import pytest
@@ -40,10 +41,13 @@ B = _load()
 
 @pytest.fixture(autouse=True)
 def slim_cache_dir(monkeypatch, tmp_path):
-    # Keep slims out of the real ~/.cache.
+    # Keep slims out of the real ~/.cache, and per-process fallbacks out of /tmp.
     d = tmp_path / "slim-cache"
     monkeypatch.setenv(B.SLIM_CACHE_ENV, str(d))
     monkeypatch.delenv(B.B128_STORE_ENV, raising=False)
+    (tmp_path / "tmp").mkdir()
+    monkeypatch.setattr(B.tempfile, "tempdir", str(tmp_path / "tmp"))
+    monkeypatch.setattr(B, "_fallback_dir", None)
     return d
 
 
@@ -194,6 +198,44 @@ def test_cache_dir_defaults_under_xdg_cache_home(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership and modes")
+def test_unusable_default_falls_back_to_a_private_per_process_dir(monkeypatch, tmp_path):
+    # Like a login node whose /home belongs to a regular user: the default
+    # location fails the parent check, so the loader warns and goes on.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.delenv(B.SLIM_CACHE_ENV)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(shared))
+    with pytest.warns(RuntimeWarning, match=rf"writable by others(.|\n)*{B.SLIM_CACHE_ENV}"):
+        d = B._slim_cache_dir()
+    assert d.parent == tmp_path / "tmp"
+    assert d.stat().st_mode & 0o777 == 0o700
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # warned once per process
+        assert B._slim_cache_dir() == d
+
+
+def test_default_that_cannot_be_created_falls_back(monkeypatch, tmp_path):
+    not_a_dir = tmp_path / "file"
+    not_a_dir.write_text("")
+    monkeypatch.delenv(B.SLIM_CACHE_ENV)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(not_a_dir))
+    with pytest.warns(RuntimeWarning, match="cannot create"):
+        assert B._slim_cache_dir().parent == tmp_path / "tmp"
+
+
+def test_explicit_cache_dir_never_falls_back(monkeypatch, tmp_path):
+    # Ignoring a directory the user named would hide the misconfiguration.
+    not_a_dir = tmp_path / "file"
+    not_a_dir.write_text("")
+    monkeypatch.setenv(B.SLIM_CACHE_ENV, str(not_a_dir / "cache"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(B.RcclBitcodeError, match="cannot create"):
+            B._slim_cache_dir()
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership and modes")
 def test_cache_dir_must_be_private(monkeypatch, tmp_path, slim_cache_dir):
     assert B._slim_cache_dir().stat().st_mode & 0o777 == 0o700
     shared = tmp_path / "shared"
@@ -318,6 +360,18 @@ def test_each_out_call_builds_its_own_store_mode(fake_bc, fake_tools, monkeypatc
                        ("atomic", "store atomic")):
         assert B.slim_bitcode(fake_bc, ["keep"], out=out, store_mode=mode) == out
         assert want in out.read_text(), mode
+
+
+def test_slim_lands_in_the_fallback_dir(fake_bc, fake_tools, monkeypatch, tmp_path):
+    _fake_build(monkeypatch, _PINNED)
+    not_a_dir = tmp_path / "file"
+    not_a_dir.write_text("")
+    monkeypatch.delenv(B.SLIM_CACHE_ENV)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(not_a_dir))
+    with pytest.warns(RuntimeWarning, match="for this process instead"):
+        slim = B.slim_bitcode(fake_bc, ["keep"])
+    assert slim.parent.parent == tmp_path / "tmp"
+    assert "store atomic" in slim.read_text()
 
 
 # ---------------------------------------------------------------------------

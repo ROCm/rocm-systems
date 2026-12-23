@@ -28,6 +28,7 @@ Three jobs, in order:
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import os
 import re
@@ -35,6 +36,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import warnings
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
@@ -331,22 +333,62 @@ def _mkdir_private(d: Path) -> None:
         p.mkdir(mode=0o700, exist_ok=True)
 
 
-def _slim_cache_dir() -> Path:
-    """The per-user directory for slimmed bitcode, created with mode 0700.
+_fallback_dir: Path | None = None
 
-    ``$NCCL4PY_FLYDSL_CACHE_DIR``, else ``$XDG_CACHE_HOME/nccl4py/flydsl``,
-    else ``~/.cache/nccl4py/flydsl``.  File names in it are predictable, so it
-    must belong to this user and be closed to everyone else, and no one else
-    may be able to swap it: the path is resolved, and every directory above it
-    must belong to root or this user and be closed to others, unless it has
-    the sticky bit.  Group write is allowed only for this user's private group.
+
+def _slim_cache_dir() -> Path:
+    """The directory for slimmed bitcode.
+
+    ``$NCCL4PY_FLYDSL_CACHE_DIR`` if set, which must pass the checks in
+    ``_checked_cache_dir``.  Otherwise the per-user
+    ``$XDG_CACHE_HOME/nccl4py/flydsl``, else ``~/.cache/nccl4py/flydsl``; when
+    that cannot be created or fails the checks (on a host whose ``/home``
+    belongs to a regular user, say), a private per-process directory, with a
+    warning.  An explicit directory that fails still raises: ignoring it
+    would hide the misconfiguration.
     """
     root = os.environ.get(SLIM_CACHE_ENV)
     if root:
-        d = Path(root)
-    else:
+        return _checked_cache_dir(Path(root))
+    try:
         xdg = os.environ.get("XDG_CACHE_HOME")
         d = (Path(xdg) if xdg else Path.home() / ".cache") / "nccl4py" / "flydsl"
+        return _checked_cache_dir(d)
+    except (RcclBitcodeError, RuntimeError) as e:  # RuntimeError: no home directory
+        return _per_process_dir(e)
+
+
+def _per_process_dir(why: Exception) -> Path:
+    """A private directory for this process's slims, removed at exit; warns once.
+
+    Its slims are as correct as the shared directory's, but FlyDSL's JIT
+    cache hashes the link path, so kernels that link RCCL recompile in every
+    process.
+    """
+    global _fallback_dir
+    if _fallback_dir is None or not _fallback_dir.is_dir():
+        _fallback_dir = Path(tempfile.mkdtemp(prefix="nccl4py_flydsl_"))
+        atexit.register(shutil.rmtree, _fallback_dir, True)
+        warnings.warn(
+            f"{why}\nUsing {_fallback_dir} for this process instead. FlyDSL's "
+            "JIT cache keys on the link path, so kernels that link RCCL "
+            f"recompile in every process; set ${SLIM_CACHE_ENV} to a private "
+            "directory to reuse them.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    return _fallback_dir
+
+
+def _checked_cache_dir(d: Path) -> Path:
+    """Create ``d`` with mode 0700, resolve it, and check no one else can touch it.
+
+    File names in it are predictable, so it must belong to this user and be
+    closed to everyone else, and no one else may be able to swap it: the path
+    is resolved, and every directory above it must belong to root or this
+    user and be closed to others, unless it has the sticky bit.  Group write
+    is allowed only for this user's private group.
+    """
     try:
         _mkdir_private(d)
         d = d.resolve(strict=True)
@@ -452,7 +494,9 @@ def slim_bitcode(
     different lowerings never alias.
 
     Without ``out``, the slim goes to a stable path in the per-user cache
-    directory (see ``_slim_cache_path``), and a later process reuses it.
+    directory (see ``_slim_cache_path``), and a later process reuses it;
+    where that directory is unusable, to a per-process one (see
+    ``_slim_cache_dir``).
     ``cache=False`` rebuilds it.  A call with ``out`` always builds that file:
     calls naming the same ``out`` overwrite one another, so none is cached.
     """
