@@ -13,6 +13,17 @@
 #include <future>
 #include <thread>
 
+#define HIP_CHECK(error)                                                                           \
+  do {                                                                                             \
+    const hipError_t localError = (error);                                                         \
+    if (localError != hipSuccess) {                                                                \
+      std::fprintf(stderr, "error: '%s' (%d) from %s at %s:%d\n", hipGetErrorString(localError),   \
+                   localError, #error, __FILE__, __LINE__);                                        \
+      std::fflush(stderr);                                                                         \
+      std::_Exit(EXIT_FAILURE);                                                                    \
+    }                                                                                              \
+  } while (0)
+
 namespace {
 
 constexpr int kDeviceId = 0;
@@ -23,17 +34,10 @@ __device__ int deviceSymbol;
 
 __global__ void storeValue(int* output) { *output = kKernelValue; }
 
-void check(hipError_t status, const char* operation) {
-  if (status != hipSuccess) {
-    std::fprintf(stderr, "%s: %s (%d)\n", operation, hipGetErrorString(status), status);
-    std::fflush(stderr);
-    // The other thread may still be in HIP, so skip runtime teardown on failure.
-    std::_Exit(EXIT_FAILURE);
-  }
-}
-
 }  // namespace
 
+// When two host threads first use the same module on a device, hipMemcpyToSymbol can
+// race with a kernel launch. Both operations must succeed and produce the expected values.
 int main(int argc, char** argv) {
   if (argc != 2) {
     std::fprintf(stderr, "Expected a launch delay in microseconds.\n");
@@ -47,40 +51,40 @@ int main(int argc, char** argv) {
     return EXIT_FAILURE;
   }
 
-  check(hipSetDevice(kDeviceId), "launcher hipSetDevice");
+  HIP_CHECK(hipSetDevice(kDeviceId));
   int* output{};
-  check(hipMalloc(&output, sizeof(*output)), "hipMalloc");
-  check(hipMemset(output, 0, sizeof(*output)), "hipMemset");
+  HIP_CHECK(hipMalloc(&output, sizeof(*output)));
+  HIP_CHECK(hipMemset(output, 0, sizeof(*output)));
   hipStream_t stream{};
-  check(hipStreamCreateWithFlags(&stream, hipStreamDefault), "hipStreamCreateWithFlags");
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamDefault));
 
-  std::promise<void> copyReady;
-  auto copyReadyFuture = copyReady.get_future();
+  // Start the clock just before the copy, after the worker has selected its device.
+  // If the launcher wakes up late, it should wait only for the remaining delay.
+  using Clock = std::chrono::steady_clock;
+  std::promise<Clock::time_point> copyStart;
+  auto copyStartFuture = copyStart.get_future();
   std::thread copy([&] {
-    check(hipSetDevice(kDeviceId), "copy worker hipSetDevice");
-    copyReady.set_value();
-    check(hipMemcpyToSymbol(HIP_SYMBOL(deviceSymbol), &kSymbolValue, sizeof(kSymbolValue)),
-          "hipMemcpyToSymbol");
+    HIP_CHECK(hipSetDevice(kDeviceId));
+    copyStart.set_value(Clock::now());
+    HIP_CHECK(hipMemcpyToSymbol(HIP_SYMBOL(deviceSymbol), &kSymbolValue, sizeof(kSymbolValue)));
   });
-  copyReadyFuture.get();
-  // A sleep can round the entire delay sweep to the same timer tick.
-  const auto launchAt = std::chrono::steady_clock::now() + std::chrono::microseconds(launchDelayUs);
-  while (std::chrono::steady_clock::now() < launchAt) {
+
+  const auto launchAt = copyStartFuture.get() + std::chrono::microseconds(launchDelayUs);
+  while (Clock::now() < launchAt) {
     std::this_thread::yield();
   }
 
   storeValue<<<1, 1, 0, stream>>>(output);
-  check(hipGetLastError(), "storeValue launch");
+  HIP_CHECK(hipGetLastError());
   copy.join();
-  check(hipDeviceSynchronize(), "hipDeviceSynchronize");
-  check(hipStreamDestroy(stream), "hipStreamDestroy");
+  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipStreamDestroy(stream));
 
   int kernelValue{};
-  check(hipMemcpy(&kernelValue, output, sizeof(kernelValue), hipMemcpyDeviceToHost), "hipMemcpy");
+  HIP_CHECK(hipMemcpy(&kernelValue, output, sizeof(kernelValue), hipMemcpyDeviceToHost));
   int symbolValue{};
-  check(hipMemcpyFromSymbol(&symbolValue, HIP_SYMBOL(deviceSymbol), sizeof(symbolValue)),
-        "hipMemcpyFromSymbol");
-  check(hipFree(output), "hipFree");
+  HIP_CHECK(hipMemcpyFromSymbol(&symbolValue, HIP_SYMBOL(deviceSymbol), sizeof(symbolValue)));
+  HIP_CHECK(hipFree(output));
 
   if (kernelValue != kKernelValue || symbolValue != kSymbolValue) {
     std::fprintf(stderr, "Kernel: got %d, expected %d; symbol: got %d, expected %d.\n", kernelValue,

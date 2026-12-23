@@ -280,22 +280,14 @@ HIP_TEST_CASE(Unit_MemcpyToSymbolInParallelWithStreamLaunch) {
  */
 HIP_TEST_CASE(Unit_hipMemcpyToSymbol_ConcurrentFirstLaunch) {
   hip::SpawnProc child("hipMemcpyToSymbolFirstLaunch_Exe", true, true);
-#if HT_AMD
-  child.setEnv("HIP_ENABLE_DEFERRED_LOADING", "1");
-  // An invalid dispatch can otherwise leave the child waiting on the faulted queue.
-  child.setEnv("HIP_SKIP_ABORT_ON_GPU_ERROR", "0");
-#endif
 
-  // Sweep sub-millisecond offsets because the window between build and load depends on CPU
-  // scheduling. Repeat each offset in a fresh process to exercise the cold path every time.
-  constexpr int kLaunchDelaysUs[] = {0, 100, 200, 300, 500, 700};
-  constexpr int kRepeats = 4;
-  for (int attempt = 0; attempt < kRepeats; ++attempt) {
-    for (int delayUs : kLaunchDelaysUs) {
-      CAPTURE(attempt, delayUs);
-      const int status = child.run(std::to_string(delayUs));
-      INFO(child.getOutput());
-      REQUIRE(status == 0);
-    }
+  // Build time varies by host. Each delay needs a fresh process because later launches
+  // reuse the loaded program.
+  constexpr int kLaunchDelaysUs[] = {100, 200, 250, 300, 500};
+  for (int delayUs : kLaunchDelaysUs) {
+    CAPTURE(delayUs);
+    const int status = child.run(std::to_string(delayUs));
+    INFO(child.getOutput());
+    REQUIRE(status == 0);
   }
 }

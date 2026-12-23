@@ -954,6 +954,7 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
 }
 
 hipError_t FatBinaryInfo::BuildProgram(const int device_id) {
+  // Check for Device Id bounds and empty program to return gracefully
   DeviceIdCheck(device_id);
   // build() sets CL_BUILD_SUCCESS before load() initializes the kernel handles.
   std::scoped_lock lock(fb_lock_);
@@ -962,6 +963,7 @@ hipError_t FatBinaryInfo::BuildProgram(const int device_id) {
     return hipErrorInvalidKernelFile;
   }
 
+  // If Program was already built skip this step and return success
   if (dev_programs_[device_id]->IsProgramBuilt(*g_devices[device_id]->devices()[0]) == false) {
     constexpr bool kOptionChangeable = true;
     constexpr bool kNewDevProg = false;
