@@ -10,13 +10,13 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-static_assert((uint64_t(ArithmeticSemantics::Loose) << 16) == RJ_ARITH_SEMANTICS_LOOSE);
+static_assert((uint64_t(ArithmeticSemantics::Loose) << 16) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
 static_assert((uint64_t(ArithmeticSemantics::BitExactBestEffort) << 16) ==
-              RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
 static_assert((uint64_t(ArithmeticSemantics::BitExactStrict) << 16) ==
-              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT);
 static_assert((uint64_t(ArithmeticSemantics::BitExactStrictWithFpStatus) << 16) ==
-              RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
 
 } // namespace
 
@@ -51,7 +51,7 @@ ArithmeticExecution::ArithmeticExecution(ArithmeticPolicy policy, uint64_t cpu_f
       flags_(cpu_flags | (static_cast<uint64_t>(policy.semantics) << 16)) {}
 
 void ArithmeticExecution::limit_cpu_level(uint64_t max_level) {
-  flags_ = (flags_ & ~(RJ_CPU_LEVEL_MASK | RJ_CPU_FEATURES_MASK)) |
-           rj_arith_limit_cpu_flags(configured_cpu_, max_level);
+  flags_ = (flags_ & ~(RJ_INTERNAL_CPU_LEVEL_MASK | RJ_INTERNAL_CPU_FEATURES_MASK)) |
+           rj_internal_arith_limit_cpu_flags(configured_cpu_, max_level);
 }
 } // namespace rocjitsu::amdgpu

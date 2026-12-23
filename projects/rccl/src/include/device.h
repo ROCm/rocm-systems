@@ -237,7 +237,8 @@ static_assert(NCCL_LL_CLEAN_MASK % NCCL_STEPS == 0, "Invalid NCCL_LL_CLEAN_MASK 
 static_assert((NCCL_GPU_PRODUCER & (NCCL_P2P_WRITE | NCCL_P2P_READ | NCCL_DIRECT_NIC | NCCL_NVLS_MIN_POLL)) == 0,
               "NCCL_GPU_PRODUCER must not share a bit with another conn flag");
 
-// RCCL: gfx950 Simple polls a head/tail step with a sys-scope acquire unless a peer GPU kernel publishes it.
+// RCCL: a step polled by device code needs system scope unless a peer GPU kernel publishes it: gfx950 Simple's head/tail
+// acquire, and LL's send head poll on every arch.
 __host__ __device__ constexpr bool ncclConnStepNeedsSysAcquire(int connFlags) {
   return (connFlags & NCCL_GPU_PRODUCER) == 0;
 }
@@ -969,6 +970,24 @@ extern bool const ncclDevKernelForFuncIsSpecialized[/*funcIndex*/];
 ncclResult_t ncclLaunchOneRank(void* dst, void const* src, size_t nElts, struct ncclDevRedOpFull redOp,
                                ncclDataType_t type, cudaStream_t stream, cudaEvent_t launchCompletionEvent,
                                void const* acc = nullptr);
+
+// [RCCL] Kernels of the fp8 ReduceScatter summed in float (see rcclFp8WidenedReduceScatter). type is ncclFloat8e4m3
+// or ncclFloat8e5m2, in the device's own encoding (FNUZ on gfx942); every fp8 result is rounded once, without
+// saturation where the device has HIP's fp8 types.
+// Flat path. Widen: dst[r * chunk + i] = float(src[r * rowStride + i]) for r < nRows, i < chunk.
+// Narrow: dst[i] = fp8(src[i] / divisor) for i < n. divisor is nRanks for avg, 1 for sum: a correctly rounded divide,
+// unlike a multiply by a rounded 1/nRanks, keeps an exact tie a tie.
+ncclResult_t rcclLaunchFp8Widen(float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                ncclDataType_t type, cudaStream_t stream);
+ncclResult_t rcclLaunchFp8Narrow(void* dst, float const* src, size_t n, float divisor, ncclDataType_t type,
+                                 cudaStream_t stream);
+// Two-level path. SumSlices: dst[i] = sum over s < nSlices of float(src[s * n + i]) (src is fp8).
+// SumNarrow: dst[i] = fp8(sum over s < nSlices of slice s / divisor), slice `self` read from selfSrc[i] and the others
+// from src[s * n + i].
+ncclResult_t rcclLaunchFp8SumSlices(float* dst, void const* src, size_t nSlices, size_t n, ncclDataType_t type,
+                                    cudaStream_t stream);
+ncclResult_t rcclLaunchFp8SumNarrow(void* dst, float const* src, float const* selfSrc, size_t self, size_t nSlices,
+                                    size_t n, float divisor, ncclDataType_t type, cudaStream_t stream);
 
 // `ncclNvlsSupported()` needs to be in sync with "func_valid" in "src/device/generate.py"
 inline bool ncclNvlsSupported(int devRedOp, int type) {

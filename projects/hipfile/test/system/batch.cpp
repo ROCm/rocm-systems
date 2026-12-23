@@ -21,6 +21,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <span>
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -499,7 +500,8 @@ TEST_F(BatchTest, GetStatusWithSmallEventBufferReturnsRemainingEventsLater)
         ASSERT_EQ(hipFileBatchIOGetStatus(batch_handle, 1, &nr, events.data(), nullptr), HIPFILE_SUCCESS);
         ASSERT_GT(nr, 0);
         ASSERT_LE(nr, events.size());
-        all_events.insert(all_events.end(), events.begin(), events.begin() + nr);
+        const auto received{std::span{events}.first(nr)};
+        all_events.insert(all_events.end(), received.begin(), received.end());
     }
     expectCompleteEvents(all_events, op_count);
 }

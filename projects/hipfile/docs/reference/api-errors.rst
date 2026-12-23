@@ -33,6 +33,15 @@ transferred. A return value of ``-1`` signals a system error; check
 corresponding ``hipFileOpError_t`` code. Use ``IS_HIPFILE_ERR`` and
 ``HIPFILE_ERRSTR`` (passing the absolute value) to inspect such errors.
 
+When the kernel fails a fastpath read or write, the HIP Runtime (ROCm 10.3 or
+later) also records an error as the calling thread's last HIP error. hipFile
+clears that HIP error when it returns ``-1`` (corresponding to a POSIX error)
+or when it completes the I/O on the fallback path.
+
+When ``-hipFileHipDriverError`` is returned, a HIP Runtime call failed, and its
+error stays set; retrieve it with ``hipGetLastError()`` or
+``hipPeekAtLastError()``.
+
 Error types
 ===============
 

@@ -97,7 +97,7 @@ TEST(OlderPackedInteger, Arithmetic) {
         rdna1::kVMed3I16Vop3, rdna1::kVMed3U16Vop3}},
       {rocjitsu::IsaFamily::Rdna2,
        &rdna2::execution_backend(),
-       true,
+       false,
        {rdna2::build_vop3(rdna2::kVAddNcU16Vop3, {.vdst = 0, .clamp = 1, .src0 = 256, .src1 = 257}),
         rdna2::build_vop3(rdna2::kVMadU16Vop3,
                           {.vdst = 0, .op_sel = 1, .src0 = 256, .src1 = 257, .src2 = 258}),
@@ -230,6 +230,8 @@ TEST(OlderPackedInteger, Arithmetic) {
           // Distinct high/low triples catch lost selectors and destination-byte mismatches.
           const bool cdna = family.arch == rocjitsu::IsaFamily::Cdna1 ||
                             family.arch == rocjitsu::IsaFamily::Cdna2;
+          // MI210 keeps VDST[31:16] for MIN3/MAX3/MED3 16-bit; CDNA1 is unmeasured.
+          const bool clears_high = family.arch == rocjitsu::IsaFamily::Cdna1;
           const uint32_t prefix = cdna ? 0xd0000000U : 0xd4000000U;
           const uint16_t low[] = {1, 1, 9, 9, 2, 2};
           const uint16_t high[] = {0x8000, 4, 4, 0xffff, 0xffff, 0x8000};
@@ -238,7 +240,7 @@ TEST(OlderPackedInteger, Arithmetic) {
               const bool high_half = opsel != 0;
               const uint32_t value = high_half ? high[operation] : low[operation];
               const uint32_t expected =
-                  high_half ? (value << 16) | 9U : (cdna ? 0U : 0xffff0000U) | value;
+                  high_half ? (value << 16) | 9U : (clears_high ? 0U : 0xffff0000U) | value;
               for (unsigned lane = 0; lane < lanes; ++lane) {
                 cu->write_vgpr(base, lane, 0xffff0009);
                 cu->write_vgpr(base + 1, lane, 0x00040002);
@@ -262,8 +264,8 @@ TEST(OlderPackedInteger, Arithmetic) {
     }
   }
 }
-// gfx1150's inherited MOV copies selected raw halves, ignoring encoded ABS/NEG.
-TEST(OlderPackedInteger, Gfx1150MovePreservesRawHalves) {
+// Gfx1151 applies ABS before NEG to the selected half, preserving its other bits.
+TEST(OlderPackedInteger, Gfx1151MoveAppliesSignsToSelectedHalf) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   for (unsigned lanes : {32U, 64U}) {
     {
@@ -307,7 +309,13 @@ TEST(OlderPackedInteger, Gfx1150MovePreservesRawHalves) {
             }
             ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
             for (unsigned lane = 0; lane < lanes; ++lane) {
-              const uint32_t half = opsel & 1 ? 0x8123U : 0x7fedU;
+              uint32_t half = opsel & 1 ? 0x8123U : 0x7fedU;
+              if (signs & 1) {
+                half &= 0x7fffU;
+              }
+              if (signs & 2) {
+                half ^= 0x8000U;
+              }
               const uint32_t expected = opsel & 8 ? (half << 16) | 0x7fedU : 0x81230000U | half;
               EXPECT_EQ(cu->read_vgpr(base, lane),
                         ((exec_mask & ~4ULL) >> lane) & 1 ? expected : 0x81237fedU)

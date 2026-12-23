@@ -36,23 +36,32 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // Guest ROUND affects only the deferred output of a fixed-rounding SDWA core.
 // Ordinary encodings retain it for their core's own output modifiers.
 inline uint64_t sdwa_fixed_round_flags(uint64_t flags, uint64_t mode) {
-  return mode & RJ_ARITH_ALU_SDWA ? flags & ~RJ_ARITH_FP_ROUND_MASK : flags;
+  return mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
+}
+
+// GFX10 half TRANS applies OMOD and CLAMP in the arithmetic core. A
+// second SDWA pass would erase the sign of a newly underflowed result.
+template <typename Call> inline int with_native_sdwa_output(uint64_t mode, Call evaluate) {
+  if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (mode >> 32)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return evaluate(mode & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA));
 }
 
 // Finalize an already-scaled half result using the inherited SDWA encoding rules.
 // The arithmetic call validates all other controls before any output is finalized.
 template <typename Mask, typename Call>
-inline int with_sdwa_half_finalization(uint64_t flags, Mask exec_mask, uint64_t mode,
-                                       uint32_t *const *d, Call evaluate) {
-  if (!(mode & RJ_ARITH_ALU_SDWA)) {
+inline int with_sdwa_half_finalization(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
+                                       Call evaluate) {
+  if (!(mode & RJ_INTERNAL_ARITH_ALU_SDWA)) {
     return evaluate(mode);
   }
   if (mode >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  const int error = evaluate(mode & ~uint64_t(RJ_ARITH_ALU_SDWA));
+  const int error = evaluate(mode & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA));
   if (!error && exec_mask) {
-    finalize_sdwa_half_wave(flags, exec_mask, int(sizeof(Mask) * 8), uint32_t(mode), d[0]);
+    finalize_sdwa_half_wave(flags, exec_mask, int(sizeof(Mask) * 8), uint32_t(mode), d);
   }
   return error;
 }
@@ -60,19 +69,20 @@ inline int with_sdwa_half_finalization(uint64_t flags, Mask exec_mask, uint64_t 
 // Defer legacy SDWA output controls until a validated arithmetic call succeeds.
 // The core still owns qualification, operand modifiers, guest arithmetic and FP status.
 template <SdwaOutput Output, typename Mask, typename Call>
-inline int with_sdwa_output(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
+inline int with_sdwa_output(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
                             Call evaluate) {
-  if (!(mode & RJ_ARITH_ALU_SDWA)) {
+  if (!(mode & RJ_INTERNAL_ARITH_ALU_SDWA)) {
     return evaluate(mode);
   }
   if (mode >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   const uint64_t core_mode =
-      mode & ~uint64_t(RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP);
+      mode & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
+                       RJ_INTERNAL_ARITH_ALU_CLAMP);
   const int error = evaluate(core_mode);
   if (!error && exec_mask) {
-    scale_sdwa_wave(flags, exec_mask, int(sizeof(Mask) * 8), uint32_t(mode), d[0], Output);
+    scale_sdwa_wave(flags, exec_mask, int(sizeof(Mask) * 8), uint32_t(mode), d, Output);
   }
   return error;
 }

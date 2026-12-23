@@ -39,6 +39,10 @@ add_subdirectory(causal)
 add_subdirectory(components)
 add_subdirectory(coverage)
 
+if(ROCPROFSYS_BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
+
 set(ndebug_sources
     ${CMAKE_CURRENT_LIST_DIR}/components/mpi_gotcha.cpp
     ${CMAKE_CURRENT_LIST_DIR}/components/backtrace_metrics.cpp

@@ -164,6 +164,8 @@ struct LegacyDataRoute {
   // local write with no proven extent cannot authorize a raw backing path.
   std::size_t first_extent_bytes = 0;
   LegacyDeferredCandidate candidate = LegacyDeferredCandidate::None;
+  // Authorizes only the strict atomic path. Ordinary peer writes stay deferred.
+  bool synchronous_peer_atomic = false;
 };
 
 /// @brief Complete frontend contribution to one legacy address-space binding.
@@ -832,8 +834,8 @@ public:
   /// The mapping lease pins sealed driver RAM, which can copy directly. Other
   /// mappings keep guarded writes and staged reads: a write to one host page
   /// faults on its first store, and a refused read leaves its destination intact.
-  bool try_copy_contiguous(uint64_t addr, void *bytes, size_t size, uint32_t vmid,
-                           bool into_memory) const {
+  bool try_copy_contiguous(uint64_t addr, void *bytes, size_t size, uint32_t vmid, bool into_memory,
+                           const VmLocalGrantView *grant = nullptr) const {
     if (size == 0 || size > GpuVmAccess::kMaxContiguousBytes ||
         size > PAGE_SIZE - (addr & PAGE_MASK)) {
       return false;
@@ -844,7 +846,8 @@ public:
       }
       const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
       const LegacyHostExtent *extent = contiguous_extent(*pte, addr, size);
-      if (!extent) {
+      // Grant publication can change while waiting for the mapping lease.
+      if (!extent || (grant && !grant->covers(addr, size))) {
         return false;
       }
       uint8_t *host = extent->host_ptr + ((addr & PAGE_MASK) - extent->gpu_page_offset);

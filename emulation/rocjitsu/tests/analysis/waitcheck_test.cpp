@@ -5065,6 +5065,67 @@ TEST(WaitcheckTest, ReportsFlatToVmemLoadOverwriteOnUnresolvedDsCounter) {
   }
 }
 
+TEST(WaitcheckTest, CdnaMatrixVectorSourcesAlsoCoverUnbiasedSelectors) {
+  for (uint32_t selector : {128u, 384u, 258u}) {
+    // global_load_dword v128, v[8:9], off. The MFMA A operand reads
+    // v[128:129] even if its VGPR selector bit is missing.
+    const std::vector<uint32_t> code{0xdc508000u, 0x807f0008u, 0xd3c98000u, 0x02020800u | selector};
+    const auto report = analyze_waitcnts(code, rocjitsu::IsaFamily::Cdna4);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (selector == 258) {
+      // A reads v[2:3]. The same selector 128 in C is an inline zero.
+      EXPECT_TRUE(report.passed()) << diagnostic_summary(report);
+      continue;
+    }
+    ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+    EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 128, 1}));
+    EXPECT_EQ(report.diagnostics.front().required_count, 0u);
+  }
+}
+
+TEST(WaitcheckTest, LegacyWideSourcesCanStraddleTheAccumulatorBank) {
+  for (bool matrix : {false, true}) {
+    for (bool crosses : {false, true}) {
+      // ds_read_b32 acc0, v1 followed by a two-word FLAT address or a
+      // 16-register MFMA C operand. The last in-bank tuple stops at v255.
+      std::vector<uint32_t> code{0xda6c0000u, 1};
+      if (matrix) {
+        const uint32_t c = 256u + (crosses ? 248u : 240u);
+        code.insert(code.end(), {0xd3de0040u, 256u | (258u << 9) | (c << 18)});
+      } else {
+        code.insert(code.end(), {0xdc500000u, crosses ? 255u : 254u});
+      }
+      WaitcheckKernelInfo kernel;
+      kernel.code_size = code.size() * sizeof(uint32_t);
+      kernel.min_vgprs = kernel.max_vgprs = kernel.max_memory_vgprs = 256;
+      kernel.max_memory_acc_vgprs = 256;
+      const auto arch = matrix ? rocjitsu::IsaFamily::Cdna4 : rocjitsu::IsaFamily::Cdna3;
+      const auto report = analyze_waitcnts_for_kernel(TestCodeObject(code), arch, kernel);
+      ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+      ASSERT_EQ(report.diagnostics.size(), crosses ? 1u : 0u) << diagnostic_summary(report);
+      if (crosses) {
+        EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::ACC_VGPR, 0, 1}));
+      }
+    }
+  }
+}
+
+TEST(WaitcheckTest, LegacyScalarLoadProtectsBothXnackMaskWords) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    for (uint32_t selector : {104u, 105u}) {
+      // s_load_dwordx2 xnack_mask, s[0:1], 0 followed by s_mov_b32 s2, xnack_mask_{lo,hi}.
+      std::vector<uint32_t> program{0xc0061a00u, 0, 0xbe820000u | selector};
+      const auto report = analyze_waitcnts(program, arch);
+      ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+      EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::Ds);
+      EXPECT_EQ(report.diagnostics[0].reg.index, selector);
+      EXPECT_EQ(report.diagnostics[0].required_count, 0u);
+      program.insert(program.end() - 1, 0xbf8cc07fu); // s_waitcnt lgkmcnt(0).
+      EXPECT_TRUE(analyze_waitcnts(program, arch).passed());
+    }
+  }
+}
+
 TEST(WaitcheckTest, AcceptsGfx942FlatToScratchOverwriteAfterLgkmcntWaitLikeLlvm) {
   // LLVM SIInsertWaitcnts relies on same-class VMEM loads writing VGPR
   // results in order.  The lgkmcnt wait retires the older generic FLAT load's
@@ -8540,6 +8601,63 @@ TEST(WaitcheckTest, Wave32PathStateLimitKeepsMissingWait) {
   EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [](const auto &diag) {
     return diag.reg == RegisterRef{RegClass::VGPR, 1, 1} && diag.access == WaitcheckAccessKind::Def;
   })) << diagnostic_summary(report);
+}
+
+TEST(WaitcheckTest, Gfx942ChecksConsumerInsideNeutralRun) {
+  const std::vector<uint32_t> program{
+      0xbf880001, 0xbf800000,             // EXEC guard: use lane-aware replay.
+      0xbf068106, 0xbf850002,             // Skip the load if s6 == 1.
+      0xe05c1000, 0x80040402,             // buffer_load_dwordx4 v[4:7]
+      0xbf800000, 0x7e080280, 0xbf800000, // v_mov_b32 v4, 0 inside a neutral run
+      0xbf068106, 0xbf850001, 0xbf8c0f70, // Drain whenever the load issued.
+      0xbf800000, 0x7e0a0280, 0xbf810000, // v_mov_b32 v5, 0 is safe.
+  };
+  const auto image = waitcheck_test::make_gfx942_code_object(program);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+  EXPECT_EQ(report.diagnostics.front().section_offset, 7u * sizeof(uint32_t));
+}
+
+TEST(WaitcheckTest, Gfx950ChecksSharedCalleeConsumerInsideNeutralRun) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna4;
+  for (bool waited : {false, true}) {
+    SCOPED_TRACE(waited);
+    std::vector<uint32_t> program{
+        0xbf880001u,
+        0xbf800000u,                                         // s_cbranch_execz +1; s_nop 0
+        build_s_call_b64(30, waited ? 5 : 4, kArch).value(), // First call: no pending load.
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7]
+    };
+    if (waited) {
+      append_gfx950_s_waitcnt_vmcnt_0(program);
+    }
+    program.push_back(build_s_call_b64(30, 1, kArch).value()); // Second call.
+    program.push_back(build_s_endpgm(kArch).value());
+    const uint64_t overwrite_offset = (program.size() + 1) * sizeof(uint32_t);
+    program.insert(program.end(), {
+                                      0xbf800000u, // s_nop 0
+                                      0x7e080280u, // v_mov_b32 v4, 0
+                                      0xbf800000u, // s_nop 0
+                                      build_s_setpc_b64(30, kArch).value(),
+                                  });
+    const std::vector<uint8_t> image =
+        waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const WaitcheckReport report = analyze_waitcnts(object, kArch);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (waited) {
+      EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+    } else {
+      ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+      EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+      EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::Def);
+      EXPECT_EQ(report.diagnostics.front().section_offset, overwrite_offset);
+    }
+  }
 }
 
 TEST(WaitcheckTest, UnrelatedScalarExecAndKeepsGuardedWaitProof) {

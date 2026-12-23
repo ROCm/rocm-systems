@@ -503,8 +503,9 @@ TEST(AqlDispatchTest, InstructionFailuresDoNotCompleteDispatchOrBarrier) {
         EXPECT_EQ(observations->completed_workgroups, 0u);
         EXPECT_EQ(observations->completed_dispatches, 0u);
         ASSERT_EQ(detectors.size(), observations->launches);
-        for (const auto &detector : detectors)
+        for (const auto &detector : detectors) {
           EXPECT_TRUE(detector.expired());
+        }
         for (uint32_t cu = 0; cu < 2; ++cu) {
           EXPECT_TRUE(f.cu(cu)->is_idle());
           EXPECT_TRUE(f.cu(cu)->can_accept_workgroup(10, 60 * 1024));
@@ -1337,7 +1338,7 @@ TEST(Pm4DispatchTest, NativeRingFetchesRaw57BitBranchTarget) {
     f.mem()->write64(leaf_table + (page >> 12) * sizeof(uint64_t),
                      page | (uint64_t{1} << 63) | 0x71);
   }
-  const auto space = f.soc_ptr->gpu_vm().register_unrouted_gfx12_address_space(
+  const auto space = f.soc_ptr->gpu_vm().register_unrouted_gfx_address_space(
       77, root, std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*f.mem()));
   ASSERT_TRUE(space);
   const auto setpc = build_s_setpc_b64(0, f.cu()->arch());
@@ -1836,8 +1837,9 @@ TEST(AqlDispatchTest, ForcedCloseCancelsWavesAndReclaimsLdsWithoutCompletion) {
     EXPECT_EQ(observed->completed_dispatches, 0u);
     EXPECT_EQ(completion_signal_value(f.mem(), 0x3000), 1);
     ASSERT_EQ(detectors.size(), observed->launches);
-    for (const auto &detector : detectors)
+    for (const auto &detector : detectors) {
       EXPECT_TRUE(detector.expired());
+    }
     EXPECT_TRUE(f.cu(0)->is_idle());
     EXPECT_TRUE(f.cu(1)->is_idle());
     EXPECT_TRUE(f.cp()->cluster_lds_targets(1, 0, 3).empty());
@@ -1858,8 +1860,9 @@ TEST(AqlDispatchTest, ForcedCloseCancelsWavesAndReclaimsLdsWithoutCompletion) {
     EXPECT_EQ(observed->completed_dispatches, 1u);
     EXPECT_EQ(observed->launches, observed->cancellations + observed->halts);
     ASSERT_EQ(detectors.size(), observed->launches);
-    for (const auto &detector : detectors)
+    for (const auto &detector : detectors) {
       EXPECT_TRUE(detector.expired());
+    }
   }
 }
 
@@ -1993,8 +1996,9 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
     EXPECT_EQ(observed->completed_workgroups, 2u);
     EXPECT_EQ(observed->completed_dispatches, 1u);
     ASSERT_EQ(detectors.size(), 3u);
-    for (const auto &detector : detectors)
+    for (const auto &detector : detectors) {
       EXPECT_TRUE(detector.expired());
+    }
     EXPECT_EQ(completion_signal_value(f.mem(), 0x3000), 0);
     EXPECT_FALSE(f.cp()->queue_faulted_for_test(1, process_id));
     EXPECT_TRUE(f.cu(0)->is_idle());

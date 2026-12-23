@@ -56,10 +56,10 @@ template <bool Bf16, bool Rdna3, bool Packed, int Groups>
       for (int p = 0; p < N / 2; ++p) {
         int pair = step / 2 + p;
         __m256i b_packed = load<__m256i>(b[group][pair] + 8 * half);
-        __m256i bh[2] = {
-            bit_xor(bit_and(b_packed, splat(0xffff)),
-                    splat(flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0)),
-            bit_xor(shift_right(b_packed, 16), splat(flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0))};
+        __m256i bh[2] = {bit_xor(bit_and(b_packed, splat(0xffff)),
+                                 splat(flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0)),
+                         bit_xor(shift_right(b_packed, 16),
+                                 splat(flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0))};
         RJ_ARITH_UNROLL(2)
         for (int h = 0; h < 2; ++h) {
           int j = 2 * p + h;
@@ -76,7 +76,9 @@ template <bool Bf16, bool Rdna3, bool Packed, int Groups>
         for (int j = 0; j < N; ++j) {
           int pair = (step + j) / 2, shift = 16 * (j % 2);
           uint32_t neg_a =
-              (flags & (j % 2 ? RJ_ARITH_WMMA_NEG_HI_A : RJ_ARITH_WMMA_NEG_LO_A)) ? 0x8000u : 0u;
+              (flags & (j % 2 ? RJ_INTERNAL_ARITH_WMMA_NEG_HI_A : RJ_INTERNAL_ARITH_WMMA_NEG_LO_A))
+                  ? 0x8000u
+                  : 0u;
           int abits = int(((a[pair][row] >> shift) & 0xffffu) ^ neg_a);
           int amag = abits & 0x7fff;
           if (amag > row_max) {
@@ -107,8 +109,8 @@ inline void decode_a_stage(int step, uint32_t flags, const uint32_t *const (&a)[
   using namespace exact_dot;
   constexpr int N = Rdna3 ? 2 : 4;
   constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
-  __m256i neg_lo_a = splat(flags & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0);
-  __m256i neg_hi_a = splat(flags & RJ_ARITH_WMMA_NEG_HI_A ? 0x8000 : 0);
+  __m256i neg_lo_a = splat(flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0);
+  __m256i neg_hi_a = splat(flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_A ? 0x8000 : 0);
   __m256i mask_lo = splat(0xffff);
   __m256i mask_mag = splat(0x7fff);
   __m256i a_max[2] = {splat(0), splat(0)};
@@ -165,8 +167,8 @@ inline void decode_b_stage(int step, uint32_t flags, const uint32_t *const (&b)[
   using namespace exact_dot;
   constexpr int N = Rdna3 ? 2 : 4;
   constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
-  __m256i neg_lo_b = splat(flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0);
-  __m256i neg_hi_b = splat(flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0);
+  __m256i neg_lo_b = splat(flags & RJ_INTERNAL_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0);
+  __m256i neg_hi_b = splat(flags & RJ_INTERNAL_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0);
   __m256i mask_lo = splat(0xffff);
   __m256i mask_mag = splat(0x7fff);
   __m256i b_max[2] = {splat(0), splat(0)};
@@ -554,7 +556,7 @@ void wmma_exact_x86_64_v3(uint32_t instruction_flags, bool saturate, uint32_t *c
     lane = Rdna3 ? 16 * (row % (Lanes / 16))
                  : 16 * (row / 8) + (Lanes == 64 ? 32 * ((row / 4) % 2) : 0);
   };
-  int high = instruction_flags & RJ_ARITH_WMMA_HIGH_C_D ? 16 : 0;
+  int high = instruction_flags & RJ_INTERNAL_ARITH_WMMA_HIGH_C_D ? 16 : 0;
   constexpr int FactorGroups = wmma_groups<Lanes, Rdna3>();
   alignas(32) uint32_t a_staged[Rdna3 ? 8 : 1][16];
   const uint32_t *left[8], *right[FactorGroups][8];
@@ -598,10 +600,10 @@ void wmma_exact_x86_64_v3(uint32_t instruction_flags, bool saturate, uint32_t *c
       if constexpr (Packed) {
         v = bit_and(shift_right(v, splat(Rdna3 ? high : 16 * (reg % 2))), splat(0xffff));
       }
-      if (instruction_flags & RJ_ARITH_WMMA_ABS_C) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
         v = bit_and(v, splat(Packed ? 0x7fff : 0x7fffffff));
       }
-      if (instruction_flags & RJ_ARITH_WMMA_NEG_C) {
+      if (instruction_flags & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
         v = bit_xor(v, splat(Packed ? 0x8000 : int(0x80000000U)));
       }
       c_init[col / 8][row] = v;

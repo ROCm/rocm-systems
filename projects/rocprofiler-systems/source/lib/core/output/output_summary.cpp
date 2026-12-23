@@ -52,13 +52,14 @@ struct file_type
     std::string_view viewer_hint;
 };
 
-inline constexpr std::array<file_type, 4> k_file_types{ {
+inline constexpr std::array<file_type, 5> k_file_types{ {
     { .extension   = ".pftrace",
       .name        = "perfetto",
       .viewer_hint = "https://ui.perfetto.dev" },
     { .extension = ".db", .name = "rocpd", .viewer_hint = "sqlite3 / ROCm Optiq" },
     { .extension = ".txt", .name = "text", .viewer_hint = "cat" },
     { .extension = ".json", .name = "json", .viewer_hint = "jq" },
+    { .extension = ".coz", .name = "coz", .viewer_hint = "Coz: Causal Profiling" },
 } };
 
 using rows_by_pid_t = std::map<pid_t, std::vector<std::string>>;

@@ -53,7 +53,9 @@ class RdcNotification {
   // the listeners are removed whatever the result.
   virtual rdc_status_t remove_event_listeners(const std::vector<RdcFieldKey>& fields) = 0;
 
-  // Blocking
+  // Reads the events that have arrived, waiting up to timeout_ms for one. Returns
+  // RDC_ST_NO_DATA when none came, also without an AMD SMI call while no GPU has its events
+  // open.
   virtual rdc_status_t listen(rdc_evnt_notification_t* events, uint32_t* num_events,
                               uint32_t timeout_ms) = 0;
 

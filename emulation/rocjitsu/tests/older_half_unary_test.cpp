@@ -214,36 +214,40 @@ TEST(OlderHalfUnary, Bindings) {
   };
   // The baseline contracts are older profiles, CDNA3, CDNA5, and CDNA4.
   const rocjitsu::test::Unary32 calls[4][14] = {
-      {rj_arith_v_trunc_f16_w32_gfx908, rj_arith_v_ceil_f16_w32_gfx908,
-       rj_arith_v_rndne_f16_w32_gfx908, rj_arith_v_floor_f16_w32_gfx908,
-       rj_arith_v_frexp_mant_f16_w32_gfx908, nullptr, rj_arith_v_rcp_f16_w32_gfx908,
-       rj_arith_v_rsq_f16_w32_gfx908, rj_arith_v_sqrt_f16_w32_gfx908, rj_arith_v_exp_f16_w32_gfx908,
-       rj_arith_v_log_f16_w32_gfx908, rj_arith_v_sin_f16_w32_gfx908, rj_arith_v_cos_f16_w32_gfx908,
-       rj_arith_v_fract_f16_w32_gfx908},
-      {rj_arith_v_trunc_f16_w32_gfx942, rj_arith_v_ceil_f16_w32_gfx942,
-       rj_arith_v_rndne_f16_w32_gfx942, rj_arith_v_floor_f16_w32_gfx942,
-       rj_arith_v_frexp_mant_f16_w32_gfx942, nullptr, rj_arith_v_rcp_f16_w32_gfx942,
-       rj_arith_v_rsq_f16_w32_gfx942, rj_arith_v_sqrt_f16_w32_gfx942, rj_arith_v_exp_f16_w32_gfx942,
-       rj_arith_v_log_f16_w32_gfx942, rj_arith_v_sin_f16_w32_gfx942, rj_arith_v_cos_f16_w32_gfx942,
-       rj_arith_v_fract_f16_w32_gfx942},
-      {rj_arith_v_trunc_f16_w32_gfx1250, rj_arith_v_ceil_f16_w32_gfx1250,
-       rj_arith_v_rndne_f16_w32_gfx1250, rj_arith_v_floor_f16_w32_gfx1250,
-       rj_arith_v_frexp_mant_f16_w32_gfx1250, nullptr, rj_arith_v_rcp_f16_w32_gfx1250,
-       rj_arith_v_rsq_f16_w32_gfx1250, rj_arith_v_sqrt_f16_w32_gfx1250,
-       rj_arith_v_exp_f16_w32_gfx1250, rj_arith_v_log_f16_w32_gfx1250,
-       rj_arith_v_sin_f16_w32_gfx1250, rj_arith_v_cos_f16_w32_gfx1250,
-       rj_arith_v_fract_f16_w32_gfx1250},
-      {rj_arith_v_trunc_f16_w32_gfx950, rj_arith_v_ceil_f16_w32_gfx950,
-       rj_arith_v_rndne_f16_w32_gfx950, rj_arith_v_floor_f16_w32_gfx950,
-       rj_arith_v_frexp_mant_f16_w32_gfx950, nullptr, rj_arith_v_rcp_f16_w32_gfx950,
-       rj_arith_v_rsq_f16_w32_gfx950, rj_arith_v_sqrt_f16_w32_gfx950, rj_arith_v_exp_f16_w32_gfx950,
-       rj_arith_v_log_f16_w32_gfx950, rj_arith_v_sin_f16_w32_gfx950, rj_arith_v_cos_f16_w32_gfx950,
-       rj_arith_v_fract_f16_w32_gfx950},
+      {rj_internal_arith_v_trunc_f16_w32_gfx908, rj_internal_arith_v_ceil_f16_w32_gfx908,
+       rj_internal_arith_v_rndne_f16_w32_gfx908, rj_internal_arith_v_floor_f16_w32_gfx908,
+       rj_internal_arith_v_frexp_mant_f16_w32_gfx908, nullptr,
+       rj_internal_arith_v_rcp_f16_w32_gfx908, rj_internal_arith_v_rsq_f16_w32_gfx908,
+       rj_internal_arith_v_sqrt_f16_w32_gfx908, rj_internal_arith_v_exp_f16_w32_gfx908,
+       rj_internal_arith_v_log_f16_w32_gfx908, rj_internal_arith_v_sin_f16_w32_gfx908,
+       rj_internal_arith_v_cos_f16_w32_gfx908, rj_internal_arith_v_fract_f16_w32_gfx908},
+      {rj_internal_arith_v_trunc_f16_w32_gfx942, rj_internal_arith_v_ceil_f16_w32_gfx942,
+       rj_internal_arith_v_rndne_f16_w32_gfx942, rj_internal_arith_v_floor_f16_w32_gfx942,
+       rj_internal_arith_v_frexp_mant_f16_w32_gfx942, nullptr,
+       rj_internal_arith_v_rcp_f16_w32_gfx942, rj_internal_arith_v_rsq_f16_w32_gfx942,
+       rj_internal_arith_v_sqrt_f16_w32_gfx942, rj_internal_arith_v_exp_f16_w32_gfx942,
+       rj_internal_arith_v_log_f16_w32_gfx942, rj_internal_arith_v_sin_f16_w32_gfx942,
+       rj_internal_arith_v_cos_f16_w32_gfx942, rj_internal_arith_v_fract_f16_w32_gfx942},
+      {rj_internal_arith_v_trunc_f16_w32_gfx1250, rj_internal_arith_v_ceil_f16_w32_gfx1250,
+       rj_internal_arith_v_rndne_f16_w32_gfx1250, rj_internal_arith_v_floor_f16_w32_gfx1250,
+       rj_internal_arith_v_frexp_mant_f16_w32_gfx1250, nullptr,
+       rj_internal_arith_v_rcp_f16_w32_gfx1250, rj_internal_arith_v_rsq_f16_w32_gfx1250,
+       rj_internal_arith_v_sqrt_f16_w32_gfx1250, rj_internal_arith_v_exp_f16_w32_gfx1250,
+       rj_internal_arith_v_log_f16_w32_gfx1250, rj_internal_arith_v_sin_f16_w32_gfx1250,
+       rj_internal_arith_v_cos_f16_w32_gfx1250, rj_internal_arith_v_fract_f16_w32_gfx1250},
+      {rj_internal_arith_v_trunc_f16_w32_gfx950, rj_internal_arith_v_ceil_f16_w32_gfx950,
+       rj_internal_arith_v_rndne_f16_w32_gfx950, rj_internal_arith_v_floor_f16_w32_gfx950,
+       rj_internal_arith_v_frexp_mant_f16_w32_gfx950, nullptr,
+       rj_internal_arith_v_rcp_f16_w32_gfx950, rj_internal_arith_v_rsq_f16_w32_gfx950,
+       rj_internal_arith_v_sqrt_f16_w32_gfx950, rj_internal_arith_v_exp_f16_w32_gfx950,
+       rj_internal_arith_v_log_f16_w32_gfx950, rj_internal_arith_v_sin_f16_w32_gfx950,
+       rj_internal_arith_v_cos_f16_w32_gfx950, rj_internal_arith_v_fract_f16_w32_gfx950},
   };
   // RDNA1/2 use separate half integral and FREXP mantissa contracts.
   const rocjitsu::test::Unary32 gfx10_integral_and_mantissa[] = {
-      rj_arith_v_trunc_f16_w32, rj_arith_v_ceil_f16_w32, rj_arith_v_rndne_f16_w32,
-      rj_arith_v_floor_f16_w32, rj_arith_v_frexp_mant_f16_w32_gfx10};
+      rj_internal_arith_v_trunc_f16_w32, rj_internal_arith_v_ceil_f16_w32,
+      rj_internal_arith_v_rndne_f16_w32, rj_internal_arith_v_floor_f16_w32,
+      rj_internal_arith_v_frexp_mant_f16_w32_gfx10};
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
     const bool cdna =
@@ -363,35 +367,39 @@ TEST(OlderHalfUnary, Bindings) {
                   // Compare the same semantics: Loose may ignore directed intermediate rounding.
                   uint64_t flags =
                       (semantics == ArithmeticSemantics::Loose
-                           ? RJ_ARITH_SEMANTICS_LOOSE
-                           : RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
+                           ? RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
+                           : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
                       (op >= 6 && op <= 12 ? 0 : uint64_t(wave->fp_round_mode_f16_f64()) << 24);
-                  flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-                  flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-                  flags |= wave->ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
-                  flags |= !gfx1250 && !wave->dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
-                  flags |= wave->fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
+                  flags |= (denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
+                  flags |= (denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+                  flags |= wave->ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
+                  flags |=
+                      !gfx1250 && !wave->dx10_clamp() ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0;
+                  flags |= wave->fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0;
                   const bool gfx10_fract = op == 13 && (family.arch == rocjitsu::IsaFamily::Rdna1 ||
                                                         family.arch == rocjitsu::IsaFamily::Rdna2);
                   uint64_t modifiers =
-                      uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 | (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                      (test.abs ? RJ_ARITH_ALU_ABS_A : 0) | (test.neg ? RJ_ARITH_ALU_NEG_A : 0) |
+                      uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+                      (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                      (test.abs ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
+                      (test.neg ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0) |
                       (sdwa && (gfx10_fract || family.arch == rocjitsu::IsaFamily::Cdna3 ||
                                 family.arch == rocjitsu::IsaFamily::Cdna4)
-                           ? RJ_ARITH_ALU_SDWA
+                           ? RJ_INTERNAL_ARITH_ALU_SDWA
                            : 0);
                   const int profile = family.arch == rocjitsu::IsaFamily::Cdna4   ? 3
                                       : gfx1250                                   ? 2
                                       : family.arch == rocjitsu::IsaFamily::Cdna3 ? 1
                                                                                   : 0;
-                  auto call = gfx10_fract ? rj_arith_v_fract_f16_w32_gfx10 : calls[profile][op];
+                  auto call =
+                      gfx10_fract ? rj_internal_arith_v_fract_f16_w32_gfx10 : calls[profile][op];
                   if (gfx10 && op < 5) {
                     const bool integral_sdwa = sdwa && op < 4;
                     // Loose integral SDWA preserves its prior numeric contract.
                     if (!integral_sdwa || semantics != ArithmeticSemantics::Loose) {
                       call = gfx10_integral_and_mantissa[op];
                       if (integral_sdwa) {
-                        modifiers |= RJ_ARITH_ALU_SDWA;
+                        modifiers |= RJ_INTERNAL_ARITH_ALU_SDWA;
                       }
                     }
                   }

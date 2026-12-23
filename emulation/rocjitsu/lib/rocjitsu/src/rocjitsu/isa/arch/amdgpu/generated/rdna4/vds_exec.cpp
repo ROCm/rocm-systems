@@ -1253,7 +1253,7 @@ void DsConsumeVds::execute_impl(amdgpu::Wavefront &wf) {
   d->wg_id = wf.wg_id();
   d->wf_id = wf.wf_id();
   uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  uint64_t addr = uint64_t{wf.lds_base()} + wf.m0() + offset;
+  uint64_t addr = uint64_t{wf.lds_base()} + offset;
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (exec & (1ULL << lane)) {
       d->per_lane_addr[lane] = addr;
@@ -1277,7 +1277,7 @@ void DsAppendVds::execute_impl(amdgpu::Wavefront &wf) {
   d->wg_id = wf.wg_id();
   d->wf_id = wf.wf_id();
   uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  uint64_t addr = uint64_t{wf.lds_base()} + wf.m0() + offset;
+  uint64_t addr = uint64_t{wf.lds_base()} + offset;
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (exec & (1ULL << lane)) {
       d->per_lane_addr[lane] = addr;
@@ -2928,21 +2928,21 @@ void DsLoadAddtidB32Vds::execute_impl(amdgpu::Wavefront &wf) {
 void DsPermuteB32Vds::execute_impl(amdgpu::Wavefront &wf) {
   const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
   amdgpu::arith::execute_ds_permute<false, false>(
-      wf, rj_arith_ds_permute_b32_w32, rj_arith_ds_permute_b32_w64_gfx12,
+      wf, rj_internal_arith_ds_permute_b32_w32, rj_internal_arith_ds_permute_b32_w64_gfx12,
       wf.cu().arithmetic_flags(), vdst, addr, data0, offset);
 }
 
 void DsBpermuteB32Vds::execute_impl(amdgpu::Wavefront &wf) {
   const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
   amdgpu::arith::execute_ds_permute<true, false>(
-      wf, rj_arith_ds_bpermute_b32_w32, rj_arith_ds_bpermute_b32_w64_gfx12,
+      wf, rj_internal_arith_ds_bpermute_b32_w32, rj_internal_arith_ds_bpermute_b32_w64_gfx12,
       wf.cu().arithmetic_flags(), vdst, addr, data0, offset);
 }
 
 void DsBpermuteFiB32Vds::execute_impl(amdgpu::Wavefront &wf) {
   const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
   amdgpu::arith::execute_ds_permute<true, true>(
-      wf, rj_arith_ds_bpermute_fi_b32_w32, rj_arith_ds_bpermute_fi_b32_w64,
+      wf, rj_internal_arith_ds_bpermute_fi_b32_w32, rj_internal_arith_ds_bpermute_fi_b32_w64,
       wf.cu().arithmetic_flags(), vdst, addr, data0, offset);
 }
 

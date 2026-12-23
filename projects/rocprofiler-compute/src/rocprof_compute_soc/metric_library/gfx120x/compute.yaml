@@ -84,7 +84,7 @@ compute.lds_parameter_load_insts:
   description: LDS parameter load instructions.
 compute.total_flops:
   name: Performance (GFLOPs)
-  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum) + 8192 * SQ_WMMA_VALU_INSTS_sum) / (SUM(End_Timestamp - Start_Timestamp) / 1e9) / 1e9
+  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_INSTS_VEC32_VALU_WMMA_sum) + 8192 * SQ_INSTS_VEC32_VALU_WMMA_sum) / (SUM(End_Timestamp - Start_Timestamp) / 1e9) / 1e9
   unit: GFLOP/s
   description: >-
     Estimated floating-point operations on the vector ALU and Wave Matrix
@@ -96,8 +96,8 @@ compute.total_insts:
   description: Instructions executed across all wavefronts.
 compute.valu_flops:
   name: VALU FLOPs
-  # SQ_WMMA_VALU_INSTS counts per vec32, the unit of SQ_INSTS_VALU for gfx120x compute.
-  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_WMMA_VALU_INSTS_sum)) / SUM(End_Timestamp - Start_Timestamp)
+  # SQ_INSTS_VEC32_VALU_WMMA counts once per WMMA wave instruction, the same unit as SQ_INSTS_VALU.
+  formula: SUM($wave_size * (SQ_INSTS_VALU_sum - SQ_INSTS_VEC32_VALU_WMMA_sum)) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
   description: >-
     Estimated floating-point operations on the vector ALU, excluding Wave Matrix
@@ -127,7 +127,7 @@ compute.valu_insts:
     floating-point operation count.
 compute.wmma_flops_f16_16x16x16:
   name: WMMA FLOPs (F16->F32 16x16x16)
-  formula: 8192 * SUM(SQ_WMMA_VALU_INSTS_sum) / SUM(End_Timestamp - Start_Timestamp)
+  formula: 8192 * SUM(SQ_INSTS_VEC32_VALU_WMMA_sum) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
   description: >-
     Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate
@@ -143,6 +143,6 @@ compute.wmma_inst_cycles:
     Sequencer cycles of work for Wave Matrix Multiply Accumulate instructions.
 compute.wmma_insts:
   name: WMMA Instructions
-  formula: SUM(SQ_WMMA_VALU_INSTS_sum)
+  formula: SUM(SQ_INSTS_VEC32_VALU_WMMA_sum)
   unit: Instructions
   description: Wave Matrix Multiply Accumulate instructions issued.

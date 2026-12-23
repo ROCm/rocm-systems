@@ -645,6 +645,7 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx1200
         experimental: true
+        sdk_counter_definitions: true
         l2_banks: 16
         perfmon_config:
           SQ: 8
@@ -680,6 +681,7 @@ mi_gpu_spec:
               physical: 29839  # 0x748F
       - gpu_arch: gfx1201
         experimental: true
+        sdk_counter_definitions: true
         l2_banks: 32
         perfmon_config:
           SQ: 8

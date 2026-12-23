@@ -48,8 +48,8 @@ void sparse_matrix_i8_kernel(uint64_t controls, bool clamp, bool clamp_per_pass,
                              const uint32_t *const *index) {
   constexpr int lanes = Wmma ? 32 : 64;
   alignas(64) uint32_t by_k[K][M], result[M][M];
-  const uint32_t a_sign = !Wmma || (controls & RJ_ARITH_WMMA_SIGNED_A) ? 0x80u : 0u;
-  const uint32_t b_sign = !Wmma || (controls & RJ_ARITH_WMMA_SIGNED_B) ? 0x80u : 0u;
+  const uint32_t a_sign = !Wmma || (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_A) ? 0x80u : 0u;
+  const uint32_t b_sign = !Wmma || (controls & RJ_INTERNAL_ARITH_WMMA_SIGNED_B) ? 0x80u : 0u;
   // The same byte position supplies all columns. Decode B directly into the order used by the dot.
   for (int k = 0; k < K; ++k) {
     const int first = sparse_matrix_b_index<M, Wmma>(0, k);
