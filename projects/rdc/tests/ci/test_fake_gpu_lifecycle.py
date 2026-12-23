@@ -117,6 +117,77 @@ def test_embedded_rdc_stops_with_a_config_set(tools):
     assert r.stdout.strip().endswith("ok"), r.stdout
 
 
+# Prints HSA_TOOLS_LIB as the process sees it: before librdc.so loads, once it has loaded, after
+# an embedded handle starts, and after a second handle starts once the program set it again.
+_HSA_TOOLS_LIB = r"""
+import ctypes, sys
+libc = ctypes.CDLL(None)
+libc.getenv.restype = ctypes.c_char_p
+libc.getenv.argtypes = [ctypes.c_char_p]
+libc.setenv.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
+def show(when):
+    value = libc.getenv(b"HSA_TOOLS_LIB")
+    print("HSA_TOOLS_LIB", when, value.decode() if value is not None else "unset")
+show("before")
+ctypes.CDLL(sys.argv[2])
+show("loaded")
+lib = ctypes.CDLL(sys.argv[1])
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+first, second = ctypes.c_void_p(), ctypes.c_void_p()
+call("rdc_init", ctypes.c_uint64(0))
+call("rdc_start_embedded", 1, ctypes.byref(first))  # RDC_OPERATION_MODE_MANUAL
+show("started")
+if libc.setenv(b"HSA_TOOLS_LIB", b"set-by-the-program", 1) != 0:
+    sys.exit("setenv failed")
+call("rdc_start_embedded", 1, ctypes.byref(second))
+show("second")
+call("rdc_stop_embedded", second)
+call("rdc_stop_embedded", first)
+call("rdc_shutdown")
+"""
+
+
+def test_rdc_removes_hsa_tools_lib_when_it_loads_and_not_at_a_handle_start(tools):
+    # HSA_TOOLS_LIB breaks rocprofiler-sdk, so RDC removes it, once, when librdc.so loads. A handle
+    # start no longer removes it: the threads of other handles can read the environment then.
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    librdc = _first_file(os.path.join(PREFIX, "lib", "librdc.so"))
+    for path, name in ((bootstrap, "librdc_bootstrap.so"), (librdc, "librdc.so")):
+        if path is None:
+            _missing(name)
+    tools_lib = "/opt/rocm/lib/librocprofiler64.so.1"
+    env = dict(
+        os.environ,
+        LD_PRELOAD=tools[2],
+        RDC_FAKE_GPUS="2",
+        RDC_DISABLE_ROCP="yes",
+        HSA_TOOLS_LIB=tools_lib,
+    )
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _HSA_TOOLS_LIB, bootstrap, librdc],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("embedded child hung (killed)")
+    assert r.returncode == 0, f"embedded child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    seen = dict(
+        line.split()[1:3] for line in r.stdout.splitlines() if line.startswith("HSA_TOOLS_LIB ")
+    )
+    assert seen == {
+        "before": tools_lib,
+        "loaded": "unset",
+        "started": "unset",
+        "second": "set-by-the-program",
+    }, r.stdout
+
+
 def test_rdcd_stops_with_a_config_set(tools, tmp_path):
     d = Rdcd(tools, tmp_path).start()
     try:

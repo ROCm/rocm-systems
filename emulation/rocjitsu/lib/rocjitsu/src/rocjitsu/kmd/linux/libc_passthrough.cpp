@@ -51,6 +51,8 @@ void LibcPassthrough::resolve_once() {
   dup3 = util::lookup_symbol<decltype(dup3)>(handle, "dup3");
   fcntl = util::lookup_symbol<decltype(fcntl)>(handle, "fcntl");
   fopen = util::lookup_symbol<decltype(fopen)>(handle, "fopen");
+  fclose = util::lookup_symbol<decltype(fclose)>(handle, "fclose");
+  pclose = util::lookup_symbol<decltype(pclose)>(handle, "pclose");
   freopen = util::lookup_symbol<decltype(freopen)>(handle, "freopen");
   opendir = util::lookup_symbol<decltype(opendir)>(handle, "opendir");
   readdir = util::lookup_symbol<decltype(readdir)>(handle, "readdir");
@@ -121,6 +123,7 @@ void LibcPassthrough::resolve_once() {
   getsockname = util::lookup_symbol<decltype(getsockname)>(handle, "getsockname");
   sendmsg = util::lookup_symbol<decltype(sendmsg)>(handle, "sendmsg");
   recvmsg = util::lookup_symbol<decltype(recvmsg)>(handle, "recvmsg");
+  recvmmsg = util::lookup_symbol<decltype(recvmmsg)>(handle, "recvmmsg");
   shmget = util::lookup_symbol<decltype(shmget)>(handle, "shmget");
   shmat = util::lookup_symbol<decltype(shmat)>(handle, "shmat");
   shmdt = util::lookup_symbol<decltype(shmdt)>(handle, "shmdt");
@@ -173,7 +176,10 @@ LibcPassthrough &libc_passthrough() {
   return real;
 }
 
-int create_scratch_fd(const char *name) {
+int create_scratch_fd(const char *name, bool *discarded) {
+  if (discarded) {
+    *discarded = false;
+  }
   const auto &host = libc_passthrough();
   const int fd = host_call(host.memfd_create, ::memfd_create, name, MFD_CLOEXEC);
   if (fd >= 0 || errno != ENOSYS) {
@@ -187,6 +193,9 @@ int create_scratch_fd(const char *name) {
   // even if the application masks it during creation.
   if (scratch >= 0 && fchmod(scratch, 0600) < 0) {
     const int error = errno;
+    if (discarded) {
+      *discarded = true;
+    }
     host_close_fd(scratch);
     errno = error;
     return -1;

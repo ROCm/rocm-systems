@@ -9,7 +9,7 @@
 #include "stats.h"
 
 #include <stdexcept>
-#ifdef AIS_TESTING
+#ifdef HIPFILE_TESTING
 #include <mutex>
 #endif
 #include <concepts>
@@ -39,7 +39,7 @@ template <typename T> struct Context {
     Context &operator=(const Context &) = delete;
     Context &operator=(Context &&)      = delete;
     ~Context()                          = delete;
-#ifdef AIS_TESTING
+#ifdef HIPFILE_TESTING
     inline static T         *replacement = nullptr;
     inline static std::mutex m;
 
@@ -91,7 +91,7 @@ private:
 #endif
 };
 
-#ifdef AIS_TESTING
+#ifdef HIPFILE_TESTING
 template <typename T> struct ContextOverride {
     /// @brief Override a context.
     ///        The context will be restored upon destruction.

@@ -346,12 +346,21 @@ std::vector<F16OutputCase> f16_output_cases() {
                             std::pair{"Med3", rdna3::kVMed3F16Vop3},
                             std::pair{"Minmax", rdna3::kVMinmaxF16Vop3},
                             std::pair{"Maxmin", rdna3::kVMaxminF16Vop3}});
-  // DIV_FIXUP preserves the pre-migration output ordering on CDNA4. gfx950 is
-  // unmeasured; gfx1201 captures on nearby boundary vectors instead round to
-  // F16 before applying OMOD. These cases pin the current emulator behavior,
-  // not an architectural result for gfx950.
-  for (const auto &[name, opcode] : {std::pair{"DivFixup", cdna4::kVDivFixupF16Vop3},
-                                     std::pair{"DivFixupLegacy", cdna4::kVDivFixupLegacyF16Vop3}}) {
+  // MI350X (gfx950) captures calibrate V_DIV_FIXUP_F16 active mul:2: RTZ caps
+  // 0x7bff * 2 at 0x7bff, and output flushing flushes a subnormal quotient to
+  // +0.0 before doubling (div_cvt_micro lane 269: plain 0x8273 -> mul:2 0x0000
+  // at MODE=0x50). Uncaptured div:2 and V_DIV_FIXUP_LEGACY_F16 active OMOD
+  // retain the Loose best-effort fallback in default mode 1.
+  cases.push_back({"Gfx950DivFixupCalibratedMul2FlushesSubnormalBeforeDoubling",
+                   rocjitsu::IsaFamily::Cdna4,
+                   cdna4::kVDivFixupF16Vop3,
+                   {0x0273, 0x0aa0, 0xbb95},
+                   0x50,
+                   1,
+                   0});
+  for (const auto &[name, opcode, mul2_rtz] :
+       {std::tuple{"DivFixup", cdna4::kVDivFixupF16Vop3, uint16_t{0x7bff}},
+        std::tuple{"DivFixupLegacy", cdna4::kVDivFixupLegacyF16Vop3, uint16_t{0x7c00}}}) {
     cases.push_back({std::string("Gfx950") + name + "PinsCurrentDiv2UnderflowOrdering",
                      rocjitsu::IsaFamily::Cdna4,
                      opcode,
@@ -359,13 +368,15 @@ std::vector<F16OutputCase> f16_output_cases() {
                      0,
                      3,
                      0});
-    cases.push_back({std::string("Gfx950") + name + "PinsCurrentMul2RtzOrdering",
+    cases.push_back({std::string("Gfx950") + name +
+                         (opcode == cdna4::kVDivFixupF16Vop3 ? "CalibratedMul2RtzMaxFinite"
+                                                             : "PinsCurrentMul2RtzOrdering"),
                      rocjitsu::IsaFamily::Cdna4,
                      opcode,
                      {0x7bff, 0x3c00, 0x3c00},
                      0x0c,
                      1,
-                     0x7c00});
+                     mul2_rtz});
   }
   return cases;
 }

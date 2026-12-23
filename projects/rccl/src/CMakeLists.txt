@@ -32,23 +32,25 @@ set(SRC_FILES
   config/algorithm_registry.cc
   config/collconfig.cc
   algorithms/dda/all_gather/dda_all_gather_fabric.cu
+  algorithms/dda/all_gather/dda_all_gather_fabric_hier.cu
   algorithms/dda/all_gather/dda_all_gather_fabric_ll.cu
   algorithms/dda/all_gather/dda_all_gather_fabric_ll128.cu
   algorithms/dda/all_gather/dda_all_gather_ipc.cu
   algorithms/dda/all_reduce/dda_all_reduce_fabric.cu
   algorithms/dda/all_reduce/dda_all_reduce_fabric_ll.cu
-  algorithms/dda/all_reduce/dda_all_reduce_fabric_ll128.cu
   algorithms/dda/all_reduce/dda_all_reduce_ipc.cu
   algorithms/dda/alltoall/dda_alltoall_fabric.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll128.cu
   algorithms/dda/alltoall/dda_alltoall_ipc.cu
+  algorithms/dda/broadcast/dda_broadcast_ipc.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll128.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric_ll.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric_ll128.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_ipc.cu
+  algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.cu
   debug.cc
   dev_runtime.cc
   dev_runtime_internal.h
@@ -167,11 +169,11 @@ set(SRC_FILES
   algorithms/dda/device/dda_kernel_params.h
   algorithms/dda/all_gather/all_gather_dda.h
   algorithms/dda/all_gather/all_gather_dda_fabric.h
+  algorithms/dda/all_gather/all_gather_dda_fabric_hier.h
   algorithms/dda/all_gather/all_gather_dda_fabric_ll.h
   algorithms/dda/all_gather/all_gather_dda_fabric_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda.h
   algorithms/dda/all_reduce/all_reduce_dda_fabric.h
-  algorithms/dda/all_reduce/all_reduce_dda_fabric_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda_ll.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128_twoshot.h
@@ -231,8 +233,8 @@ set(SRC_FILES
   algorithms/dda/broadcast/dda_broadcast.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128_twoshot.h
   algorithms/dda/dda_init_detail.h
-  algorithms/dda/dda_ll_region.h
   algorithms/dda/reduce_scatter/dda_reduce_scatter.h
+  algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h
   include/debug.h
   include/dev_runtime.h
   include/device.h
@@ -267,6 +269,7 @@ set(SRC_FILES
   include/graph.h
   include/group.h
   include/hier_host.h
+  include/hier_scale_in.h
   include/hip_rocm_version_info.h
   include/ib_gid_utils.h
   include/ibvcore.h
@@ -1070,6 +1073,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "collectives\\.cc$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "diagnostics/device/p2p\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "transport/p2p_prime\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "direct_a2a_all_reduce\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_ipc\\.cu\\.cpp$")
@@ -1082,9 +1086,9 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_anvil_conn_check_device\\.cc$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric_ll\\.cu\\.cpp$")
-  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric_ll128\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric_hier\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric_ll128\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric\\.cu\\.cpp$")
@@ -1092,6 +1096,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric_ll128\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric_ll128\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_fabric_ll128\\.cu\\.cpp$")
   # ce_reduce.cc is now pure host code (a dispatcher calling into the
@@ -1413,10 +1418,15 @@ if (ENABLE_ROCSHMEM_GIN)
         "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
       # dmabuf probe: rccl's gin_ibv_is_dmabuf_supported takes a PD, but the
       # rocshmem original's did not. Thread qp.pd (in scope at the create_qp call)
-      # down into mlx5_umem_reg, and give the probe that PD arg.
+      # down into mlx5_umem_reg, and give the probe that PD arg. The signature is
+      # matched on its last parameters only: clang-format wraps it, and a
+      # substitution that silently misses leaves `pd` undeclared.
       COMMAND sed -i
-        "s|struct ibv_context \\*ctx, void\\* addr, size_t size) {|struct ibv_context *ctx, struct ibv_pd* pd, void* addr, size_t size) {|;s|mlx5_umem_reg(mlx5dv, qp.ctx, umem_buffer|mlx5_umem_reg(mlx5dv, qp.ctx, qp.pd, umem_buffer|;s|ibv\\.is_dmabuf_supported()|ibv.is_dmabuf_supported(pd)|"
+        "s|void\\* addr, size_t size) {|struct ibv_pd* pd, void* addr, size_t size) {|;s|mlx5_umem_reg(mlx5dv, qp.ctx, umem_buffer|mlx5_umem_reg(mlx5dv, qp.ctx, qp.pd, umem_buffer|;s|ibv\\.is_dmabuf_supported()|ibv.is_dmabuf_supported(pd)|"
         "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
+      COMMAND grep -qF "struct ibv_pd* pd, void* addr, size_t size) {" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
+      COMMAND grep -qF "mlx5_umem_reg(mlx5dv, qp.ctx, qp.pd, umem_buffer" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
+      COMMAND grep -qF "ibv.is_dmabuf_supported(pd)" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
       # Route every remaining ibv.<method>( call to the matching gin_ibv_<method>(
       # shim entry point (create_ah, destroy_ah, flow_label_to_udp_sport,
       # is_dmabuf_supported). \bibv\. is unambiguous here — the only matches are

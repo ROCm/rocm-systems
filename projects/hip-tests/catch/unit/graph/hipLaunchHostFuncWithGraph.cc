@@ -5,6 +5,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 
 #include <hip_test_common.hh>
 #include <hip_test_kernels.hh>
@@ -862,6 +863,145 @@ HIP_TEST_CASE(Unit_hipLaunchHostFunc_KernelWritesPinnedMem_HostNodeReads) {
   HIP_CHECK(hipHostFree(h_out));
   HIP_CHECK(hipHostFree(h_cb_last));
   HIP_CHECK(hipHostFree(h_cb_first));
+}
+
+namespace {
+__global__ void add_one(int* counter) { atomicAdd(counter, 1); }
+
+void count_callback(void* callbacks) {
+  static_cast<std::atomic<int>*>(callbacks)->fetch_add(1, std::memory_order_relaxed);
+}
+
+constexpr int kCallbackLaunches = 64;
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ *    - A host node joining two parallel kernel branches, followed by a kernel, launched many
+ *      times: the callback must run once per launch, and every kernel must run.
+ *      Sections: each launch waited on, back-to-back launches, a disabled branch kernel and an
+ *      updated branch kernel.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipLaunchHostFuncWithGraph.cc
+ */
+HIP_TEST_CASE(Unit_hipGraphAddHostNode_CallbackRunsEveryLaunch) {
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+  LinearAllocGuard<int> counter_alloc(LinearAllocs::hipMalloc, sizeof(int));
+  int* counter = counter_alloc.ptr();
+  HIP_CHECK(hipMemset(counter, 0, sizeof(int)));
+  std::atomic<int> callbacks{0};
+
+  hipGraph_t graph{};
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  void* kernel_args[] = {&counter};
+  hipKernelNodeParams kernel_params{};
+  kernel_params.func = reinterpret_cast<void*>(add_one);
+  kernel_params.gridDim = dim3(1);
+  kernel_params.blockDim = dim3(1);
+  kernel_params.kernelParams = kernel_args;
+  hipGraphNode_t branch_a{}, branch_b{};
+  HIP_CHECK(hipGraphAddKernelNode(&branch_a, graph, nullptr, 0, &kernel_params));
+  HIP_CHECK(hipGraphAddKernelNode(&branch_b, graph, nullptr, 0, &kernel_params));
+  hipHostNodeParams host_params{count_callback, &callbacks};
+  hipGraphNode_t branches[] = {branch_a, branch_b};
+  hipGraphNode_t host_node{};
+  HIP_CHECK(hipGraphAddHostNode(&host_node, graph, branches, 2, &host_params));
+  hipGraphNode_t tail{};
+  HIP_CHECK(hipGraphAddKernelNode(&tail, graph, &host_node, 1, &kernel_params));
+  hipGraphExec_t graph_exec{};
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+
+  int kernels_per_launch = 3;
+  bool wait_each_launch = true;
+  SECTION("Each launch waited on") {}
+  SECTION("Back-to-back launches") { wait_each_launch = false; }
+  SECTION("Branch kernel disabled") {
+    HIP_CHECK(hipGraphNodeSetEnabled(graph_exec, branch_b, 0));
+    kernels_per_launch = 2;
+  }
+  SECTION("Branch kernel updated") {
+    HIP_CHECK(hipGraphExecKernelNodeSetParams(graph_exec, branch_b, &kernel_params));
+  }
+
+  for (int launch = 1; launch <= kCallbackLaunches; ++launch) {
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    if (wait_each_launch) {
+      HIP_CHECK(hipStreamSynchronize(stream));
+      INFO("launch " << launch);
+      REQUIRE(callbacks.load() == launch);
+    }
+  }
+  HIP_CHECK(hipStreamSynchronize(stream));
+  REQUIRE(callbacks.load() == kCallbackLaunches);
+  int kernels_run = 0;
+  HIP_CHECK(hipMemcpy(&kernels_run, counter, sizeof(int), hipMemcpyDeviceToHost));
+  REQUIRE(kernels_run == kernels_per_launch * kCallbackLaunches);
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Captures kernels forked onto a second stream and joined back, then hipLaunchHostFunc
+ *      between two kernels, and launches the graph many times, each launch waited on and then
+ *      back to back: the host function must run once per launch, and every kernel must run.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipLaunchHostFuncWithGraph.cc
+ */
+HIP_TEST_CASE(Unit_hipLaunchHostFunc_CallbackRunsEveryLaunch) {
+  StreamGuard main_stream_guard(Streams::created);
+  StreamGuard side_stream_guard(Streams::created);
+  hipStream_t main_stream = main_stream_guard.stream();
+  hipStream_t side_stream = side_stream_guard.stream();
+  LinearAllocGuard<int> counter_alloc(LinearAllocs::hipMalloc, sizeof(int));
+  int* counter = counter_alloc.ptr();
+  HIP_CHECK(hipMemset(counter, 0, sizeof(int)));
+  std::atomic<int> callbacks{0};
+  hipEvent_t fork_event{}, join_event{};
+  HIP_CHECK(hipEventCreateWithFlags(&fork_event, hipEventDisableTiming));
+  HIP_CHECK(hipEventCreateWithFlags(&join_event, hipEventDisableTiming));
+
+  HIP_CHECK(hipStreamBeginCapture(main_stream, hipStreamCaptureModeGlobal));
+  add_one<<<1, 1, 0, main_stream>>>(counter);
+  HIP_CHECK(hipEventRecord(fork_event, main_stream));
+  HIP_CHECK(hipStreamWaitEvent(side_stream, fork_event, 0));
+  add_one<<<1, 1, 0, side_stream>>>(counter);
+  HIP_CHECK(hipEventRecord(join_event, side_stream));
+  add_one<<<1, 1, 0, main_stream>>>(counter);
+  HIP_CHECK(hipStreamWaitEvent(main_stream, join_event, 0));
+  HIP_CHECK(hipLaunchHostFunc(main_stream, count_callback, &callbacks));
+  add_one<<<1, 1, 0, main_stream>>>(counter);
+  hipGraph_t graph{};
+  HIP_CHECK(hipStreamEndCapture(main_stream, &graph));
+  constexpr int kKernelsPerLaunch = 4;
+
+  hipGraphExec_t graph_exec{};
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  for (int launch = 1; launch <= kCallbackLaunches; ++launch) {
+    HIP_CHECK(hipGraphLaunch(graph_exec, main_stream));
+    HIP_CHECK(hipStreamSynchronize(main_stream));
+    INFO("launch " << launch);
+    REQUIRE(callbacks.load() == launch);
+  }
+  for (int launch = 0; launch < kCallbackLaunches; ++launch) {
+    HIP_CHECK(hipGraphLaunch(graph_exec, main_stream));
+  }
+  HIP_CHECK(hipStreamSynchronize(main_stream));
+  REQUIRE(callbacks.load() == 2 * kCallbackLaunches);
+  int kernels_run = 0;
+  HIP_CHECK(hipMemcpy(&kernels_run, counter, sizeof(int), hipMemcpyDeviceToHost));
+  REQUIRE(kernels_run == 2 * kKernelsPerLaunch * kCallbackLaunches);
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipEventDestroy(join_event));
+  HIP_CHECK(hipEventDestroy(fork_event));
 }
 
 /**

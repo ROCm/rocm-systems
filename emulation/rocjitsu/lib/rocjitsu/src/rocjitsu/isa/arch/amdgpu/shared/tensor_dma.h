@@ -808,14 +808,22 @@ inline bool materialize_observed_addresses(const void *context, std::span<uint64
 }
 
 /// @brief Merge the LDS bytes a transfer touches into runs, in element order.
-/// @details Loads write every element; out-of-tensor elements are zero-filled.
-/// Stores read only in-bounds elements. Bytes outside the wave's LDS allocation
-/// are omitted.
+/// @details Loads write every element; out-of-tensor elements are zero-filled,
+/// in runs marked zero_fill that do not merge with copied elements. Stores read
+/// only in-bounds elements. Bytes outside the wave's LDS allocation are omitted.
 inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState &state) {
   std::vector<TensorDmaLdsRange> ranges;
   if (state.dense_lds_base) {
-    for_each_dense_lds_range(state, [&](uint32_t address, uint32_t, uint32_t bytes) {
-      ranges.push_back({.address = address, .bytes = bytes});
+    const uint32_t copied_bytes =
+        static_cast<uint32_t>(state.dense_in_bounds_count() * state.desc.elem_size);
+    for_each_dense_lds_range(state, [&](uint32_t address, uint32_t offset, uint32_t bytes) {
+      const uint32_t copied = offset < copied_bytes ? std::min(bytes, copied_bytes - offset) : 0;
+      if (copied != 0) {
+        ranges.push_back({.address = address, .bytes = copied});
+      }
+      if (copied < bytes) {
+        ranges.push_back({.address = address + copied, .bytes = bytes - copied, .zero_fill = true});
+      }
     });
     return ranges;
   }
@@ -825,10 +833,13 @@ inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState
     if (lds_bytes == 0 || (state.store_from_lds && !element.in_bounds)) {
       continue;
     }
-    if (!ranges.empty() && ranges.back().address + ranges.back().bytes == element.lds_address) {
+    const bool zero_fill = !state.store_from_lds && !element.in_bounds;
+    if (!ranges.empty() && ranges.back().address + ranges.back().bytes == element.lds_address &&
+        ranges.back().zero_fill == zero_fill) {
       ranges.back().bytes += lds_bytes;
     } else {
-      ranges.push_back({.address = element.lds_address, .bytes = lds_bytes});
+      ranges.push_back(
+          {.address = element.lds_address, .bytes = lds_bytes, .zero_fill = zero_fill});
     }
   }
   return ranges;
@@ -840,14 +851,30 @@ inline std::vector<TensorDmaLdsRange> tensor_dma_lds_ranges(const TensorDmaState
 /// store's LDS source bytes. A NULL descriptor has no elements and
 /// reports no LDS ranges; the emulator still counts it on TENSORcnt, which is an
 /// assumption rather than established hardware behavior.
-inline void report_issued_tensor_dma(Wavefront &wf, const TensorDmaState &state) {
+inline void report_issued_tensor_dma(const Instruction &inst, Wavefront &wf,
+                                     const TensorDmaState &state) {
   if (!wf.cu().observes_tensor_dma_issue()) {
+    return;
+  }
+  // Use one range when the tile has neither padding nor zero-filled rows.
+  if (state.dense_lds_base && !state.desc.pad &&
+      state.desc.tile_dims[1] <= state.desc.tensor_dims[1]) {
+    const TensorDmaLdsRange range{
+        .address = *state.dense_lds_base,
+        .bytes = static_cast<uint32_t>(state.payload.size()),
+    };
+    wf.cu().report_tensor_dma_issue({
+        .is_load = !state.store_from_lds,
+        .lds_ranges = std::span(&range, 1),
+        .instruction = &inst,
+    });
     return;
   }
   const std::vector<TensorDmaLdsRange> lds_ranges = tensor_dma_lds_ranges(state);
   wf.cu().report_tensor_dma_issue({
       .is_load = !state.store_from_lds,
       .lds_ranges = lds_ranges,
+      .instruction = &inst,
   });
 }
 
@@ -1004,7 +1031,8 @@ inline size_t try_coalesced_transfer(TensorDmaState &state, Wavefront &wf) {
 }
 
 template <bool Coalesce = true>
-inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront &wf) {
+inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront &wf,
+                                               const Instruction *inst = nullptr) {
   if (state.outcome != VmAccessOutcome::Complete && state.outcome != VmAccessOutcome::Unavailable) {
     return state.outcome;
   }
@@ -1062,6 +1090,10 @@ inline VmAccessOutcome resume_tensor_dma_state(TensorDmaState &state, Wavefront 
     }
     if (!state.store_from_lds) {
       copy_tensor_lds(state, wf);
+      // The barrier arrival can overwrite bytes inside the tile.
+      if (inst) {
+        wf.cu().report_lds_destination_written(*inst);
+      }
     }
     if (state.desc.atomic_barrier) {
       arrive_atomic_barrier(state.desc, wf);
@@ -1138,7 +1170,7 @@ util::Result execute_tensor_dma(Inst &inst, Wavefront &wf, bool store_from_lds) 
     }
     // Only a fresh instruction reaches this block: a deferred transfer resumes
     // from its retained state, so each instruction is reported once.
-    report_issued_tensor_dma(wf, *state);
+    report_issued_tensor_dma(inst, wf, *state);
     if (wf.instruction_execution_failed()) [[unlikely]] {
       return util::Result::failure();
     }
@@ -1148,7 +1180,7 @@ util::Result execute_tensor_dma(Inst &inst, Wavefront &wf, bool store_from_lds) 
   if (!state.desc.active()) {
     return util::Result::success();
   }
-  state.outcome = resume_tensor_dma_state(state, wf);
+  state.outcome = resume_tensor_dma_state(state, wf, &inst);
   report_completed_tensor_dma(inst, wf, state);
   return util::Result::success();
 }
@@ -1165,7 +1197,7 @@ inline VmAccessOutcome tensor_dma_outcome(const Instruction &inst) {
 
 inline VmAccessOutcome resume_tensor_dma(Instruction &inst, Wavefront &wf) {
   tensor_dma_detail::TensorDmaState &state = *inst.data_as<tensor_dma_detail::TensorDmaState>();
-  state.outcome = tensor_dma_detail::resume_tensor_dma_state(state, wf);
+  state.outcome = tensor_dma_detail::resume_tensor_dma_state(state, wf, &inst);
   tensor_dma_detail::report_completed_tensor_dma(inst, wf, state);
   if (wf.instruction_execution_failed()) [[unlikely]] {
     return VmAccessOutcome::Malformed;

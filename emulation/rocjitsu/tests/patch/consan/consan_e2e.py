@@ -19,6 +19,7 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    PUBLICATION_CASES,
     REPEATED_RECORDING_SECOND_LANES,
     SITE_SELECTION,
     TENSOR_TILES,
@@ -200,6 +201,72 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'artifact').exists()
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
+        if case in PUBLICATION_CASES:
+            sampled_out = case == 'publication_sampled_out'
+            upper_exec = case == 'publication_upper_exec'
+            unresolved = case == 'publication_earlier_ds_wait' or upper_exec
+            wrong_token = case == 'publication_wrong_token'
+            conflict = case == 'publication_no_release' or wrong_token
+            order = {
+                'publication_no_release': 'acquire',
+                'publication_earlier_ds_wait': 'unknown',
+            }.get(case, 'acq_rel')
+            command = [self.args.analyze, capture, '--fail-on-findings']
+            first = self.run('analyze', command, expected=int(conflict))
+            assert first == self.run('analyze-replay', command, expected=int(conflict))
+            (execution,) = json.loads(first)['executions']
+            assert (
+                execution['publication_isolated']
+                and execution['publication_addend_proven']
+                and execution['publication_outcomes_usable']
+            )
+            assert execution['publication_modifiers_closed'] == (not upper_exec)
+            assert execution['cross_wave_pairs'] == int(conflict)
+            assert execution['ordered_pairs'] == int(case == 'publication')
+            assert execution['ordering_unresolved_pairs'] == int(unresolved)
+            assert execution['ordering_uncertain'] is unresolved
+            assert execution['coverage_complete'] == (not (unresolved or sampled_out))
+            assert len(execution['possible_token_stores']) == 4
+            if upper_exec:
+                assert execution['publication_outcomes'] == []
+                assert execution['integrity_events'] == 2
+                assert {
+                    issue['wave']
+                    for issue in execution['issues']
+                    if issue['reason'] == 'invalid_publication_outcome'
+                } == {0, 1}
+                return
+            if sampled_out:
+                assert execution['workgroup_selection'] == {
+                    'stride': 2,
+                    'offset': 0,
+                    'selected_x': [],
+                    'observed_x': [],
+                }
+            (observed,) = json.loads((self.directory / 'inspect.stdout').read_text())[
+                'executions'
+            ]
+            expected_by_wave = {
+                row['wave']: tuple(row['publication'][2:6]) for row in observed['rows']
+            }
+            outcomes = execution['publication_outcomes']
+            assert len(outcomes) == len(expected_by_wave)
+            assert {
+                event['wave']: (
+                    event['address'],
+                    event['old'],
+                    event['new'],
+                    event['preceding_sequence'],
+                )
+                for event in outcomes
+            } == expected_by_wave
+            assert sorted((e['old'], e['new']) for e in outcomes) == [(0, 1), (1, 2)]
+            assert outcomes[1]['address'] == outcomes[0]['address'] + (
+                4 if wrong_token else 0
+            )
+            assert all(e['order'] == order for e in outcomes)
+            assert {e['wave'] for e in outcomes} == {0, 1}
+            return
         quota = self.args.address_groups_per_site or 4
         second_lane = REPEATED_RECORDING_SECOND_LANES.get(case)
         repeated_recording = second_lane is not None

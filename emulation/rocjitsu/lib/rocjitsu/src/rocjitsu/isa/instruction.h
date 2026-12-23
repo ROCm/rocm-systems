@@ -176,7 +176,9 @@ enum InstFlags : uint64_t {
   /// @brief Memory data uses D16 register packing, including whole packed tuples.
   /// @details This describes register data layout, not whether a particular
   /// destination preserves bytes. A packed pair can write a complete DWORD.
-  D16_MEMORY_DATA = (1ULL << 56)
+  D16_MEMORY_DATA = (1ULL << 56),
+  /// The target cannot supply a repeatable value for an explicit VALU source.
+  NONDETERMINISTIC_VALU_SOURCE = (1ULL << 57)
 };
 
 class BasicBlock;
@@ -324,8 +326,9 @@ public:
   /// @details Decoded operands are immutable after construction, except for
   /// temporary read delegation through ScopedOperandDelegate on the execution
   /// thread. The decoded instruction must not execute concurrently while bound.
-  /// Decoded instructions without active DynamicInstState may be reused across
-  /// waves. Executors must read register values,
+  /// Completed heap-allocated decodes may outlive the decoder and CU that
+  /// produced them and run on other CUs of the same ISA family and target.
+  /// Do not retain references to an issuing CU or wave. Read register values,
   /// EXEC and other execution state from the current context, and restore any
   /// temporary operand delegates before returning. Put persistent per-issue
   /// state in DynamicInstState; retire_data() must hide completed state before

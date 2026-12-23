@@ -89,10 +89,10 @@ inline uint64_t conversion64_reference(int op, uint64_t raw, uint32_t mode) {
     output = conversion_encode(negative, magnitude, 0, 52, 1023);
   } else {
     uint64_t sign = op == 4 ? 0x80000000ULL : 0x8000000000000000ULL;
-    if (mode & RJ_ARITH_ALU_ABS_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
       raw &= ~sign;
     }
-    if (mode & RJ_ARITH_ALU_NEG_A) {
+    if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
       raw ^= sign;
     }
     // Classify NaN and range before converting to integer, avoiding undefined out-of-range C++
@@ -117,22 +117,22 @@ inline uint64_t conversion64_reference(int op, uint64_t raw, uint32_t mode) {
   }
   int fraction = conversion64_wide_output(op) ? 52 : 23;
   int bias = conversion64_wide_output(op) ? 1023 : 127;
-  if (op == 5 && (mode & RJ_ARITH_ALU_OMOD_HALF)) {
+  if (op == 5 && (mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF)) {
     uint32_t magnitude = uint32_t(output) & 0x7fffffff;
     if ((raw & 0x7fffffffffffffffULL) < 0x3810000000000000ULL || magnitude < 0x00800000) {
       output = 0;
-    } else if ((mode & RJ_ARITH_ALU_OMOD_HALF) == RJ_ARITH_ALU_OMOD_HALF &&
+    } else if ((mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) == RJ_INTERNAL_ARITH_ALU_OMOD_HALF &&
                magnitude < 0x01000000) {
       output &= 0x80000000;
     }
   }
-  if (conversion64_wide_output(op) && (mode & RJ_ARITH_ALU_OMOD_HALF) &&
+  if (conversion64_wide_output(op) && (mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) &&
       !(output & 0x7fffffffffffffffULL)) {
     output = 0;
   }
   const int scales[] = {0, 1, 2, -1};
   output = conversion_reencode(output, fraction, bias, fraction, bias, scales[(mode >> 6) & 3]);
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     uint64_t one = uint64_t(bias) << fraction;
     uint64_t infinity = uint64_t(2 * bias + 1) << fraction;
     if (output >= (uint64_t(2 * bias + 2) << fraction) || output > infinity) {

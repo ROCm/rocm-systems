@@ -342,8 +342,8 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_FusedSdmaSignalPath) {
   EXPECT_TRUE(d_fused.download());
 }
 
-// H7: PutValue SDMA scalar path.
-__global__ void kernelPutValueSdma(TemplateHarness* h) {
+// H7: PutValue of a 64-bit scalar, no signal.
+__global__ void kernelPutValueScalar(TemplateHarness* h) {
   if (threadIdx.x != 0) return;
   ncclGinCtx ginCtx{};
   ginCtx.handle = &h->ctx;
@@ -354,19 +354,6 @@ __global__ void kernelPutValueSdma(TemplateHarness* h) {
       ginCtx, ncclCoopThread{}, 1, reinterpret_cast<ncclGinWindow_t>(&h->dstMh), 0,
       static_cast<uint64_t>(0xAABBCCDDEEFF0011ULL), sig, ncclGinSignalInc, 0, false, nullptr,
       cuda::thread_scope_system, cuda::thread_scope_system);
-}
-
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaScalar) {
-  DeviceBuffer<uint8_t> d_dst(8);
-  d_dst.zero();
-  DeviceBuffer<PeerAddrs> d_peer(1);
-  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> d_q(1);
-  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> d_row(2);
-  DeviceBuffer<TemplateHarness> d_h(1);
-  TemplateHarness host{};
-  uploadHarness(&d_h, &host, &d_dst, &d_dst, &d_peer, &d_q, &d_row, 0);
-  kernelPutValueSdma<<<1, 1>>>(d_h.ptr);
-  syncAndCheck();
 }
 
 // H8: Flush quiet on dirty queue with non-null handle (stub quiet).
@@ -1394,9 +1381,6 @@ static uint64_t downloadU64(const DeviceBuffer<uint8_t>& buf) {
   return v;
 }
 
-// Peer 1, one channel, sdmaChannel 0: markSdmaDirty sets bit peer * numCh + effCh.
-constexpr uint64_t kPeer1DirtyBit = 1ULL << 1;
-
 // mapDst gives peer 1 a copy of dst; fusedSignal lets an SDMA put carry its SignalInc, on OSS7 only.
 struct SdmaSignalEnv {
   DeviceBuffer<uint8_t> src{1};
@@ -1429,18 +1413,6 @@ struct SdmaSignalEnv {
     resetThreadfenceCount();
   }
 };
-
-// sizeof(T) > sdmaThreshold takes the SDMA path and marks dirty; at the threshold it stays on IPC and leaves it clean.
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_ThresholdPicksSdmaOrIpcPath) {
-  for (const int threshold : {0, static_cast<int>(sizeof(uint64_t))}) {
-    SCOPED_TRACE(::testing::Message() << "sdmaThreshold=" << threshold);
-    SdmaSignalEnv env(threshold, /*mapDst=*/true, /*fusedSignal=*/false);
-    kernelPutValueSdma<<<1, 1>>>(env.h.ptr);
-    syncAndCheck();
-    EXPECT_EQ(downloadU64(env.dst), 0xAABBCCDDEEFF0011ULL);
-    EXPECT_EQ(env.dirty.download(), threshold == 0 ? kPeer1DirtyBit : 0ULL);
-  }
-}
 
 static void setStubRecordOnly(bool on) {
   sdma_anvil::SdmaStubLog log{};
@@ -1590,50 +1562,51 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFusedSignalsLastSegment) {
   }
 }
 
-// Unfused SDMA-path PutValue: a hit lands, marks dirty and quiets; a dst resolve miss drops the value and skips quiet.
-// A hit fences in fenceBeforeSignal and again in signalPeer; a miss issued no SDMA, so only signalPeer fences.
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaPathSignalQuietsOnlyOnHit) {
-  constexpr uint64_t kVal = 0x1122334455667788ULL;
-  for (const bool mapDst : {true, false}) {
-    SCOPED_TRACE(::testing::Message() << "mapDst=" << mapDst);
-    SdmaSignalEnv env(/*threshold=*/0, mapDst, /*fusedSignal=*/false);
-    kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal);
+// At any threshold PutValue stores directly: the record-only stub logs no put, the value lands, no queue is marked.
+TEST_F(GinAnvilSdmaTemplateTest, PutValue_StoresDirectlyAtAnyThreshold) {
+  for (const int threshold : {0, static_cast<int>(sizeof(uint64_t))}) {
+    SCOPED_TRACE(::testing::Message() << "sdmaThreshold=" << threshold);
+    SdmaSignalEnv env(threshold, /*mapDst=*/true, /*fusedSignal=*/false);
+    StubRecordOnlyScope recordOnly;
+    ASSERT_TRUE(readStubLog().recordOnly);
+    kernelPutValueScalar<<<1, 1>>>(env.h.ptr);
     syncAndCheck();
-    EXPECT_EQ(downloadU64(env.dst), mapDst ? kVal : 0ULL);
-    EXPECT_EQ(env.dirty.download(), mapDst ? kPeer1DirtyBit : 0ULL);
-    EXPECT_EQ(env.signals.download(), 1ULL);
-    EXPECT_EQ(readQuietCount(), mapDst ? 1ULL : 0ULL);
-    EXPECT_EQ(readThreadfenceCount(), mapDst ? 2ULL : 1ULL);
+    EXPECT_EQ(readStubLog().count, 0U);
+    EXPECT_EQ(downloadU64(env.dst), 0xAABBCCDDEEFF0011ULL);
+    EXPECT_EQ(env.dirty.download(), 0ULL);
   }
 }
 
-// Fused SDMA-path PutValue issues one putSignal to the remote signal and skips the fence, quiet and signalPeer.
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_SdmaFusedSignalSkipsSignalPeer) {
-  if (!sdmaIsOss7()) {
-    GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
+// Above the threshold a signalled PutValue still stores directly and signals through signalPeer, never fused into
+// an SDMA put, even where fusion is on. Only a strong signal drains the peer's queue. A dst resolve miss drops the
+// value but still signals.
+TEST_F(GinAnvilSdmaTemplateTest, PutValue_AboveThresholdSignalsAfterDirectStore) {
+  constexpr uint64_t kVal = 0x1122334455667788ULL;
+  for (const bool fusedSignal : {false, true}) {
+    for (const bool strong : {false, true}) {
+      for (const bool mapDst : {true, false}) {
+        SCOPED_TRACE(::testing::Message() << "fusedSignal=" << fusedSignal << " strong=" << strong
+                                          << " mapDst=" << mapDst);
+        SdmaSignalEnv env(/*threshold=*/0, mapDst, fusedSignal);
+        sdma_anvil::SdmaStubLog log{};
+        {
+          StubRecordOnlyScope recordOnly;
+          ASSERT_TRUE(readStubLog().recordOnly);
+          kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal, /*signalId=*/1, strong);
+          syncAndCheck();
+          log = readStubLog();
+        }
+        const unsigned nQuiet = strong ? 1U : 0U;
+        ASSERT_EQ(log.count, nQuiet);
+        if (strong) EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubQuiet);
+        EXPECT_EQ(downloadU64(env.dst), mapDst ? kVal : 0ULL);
+        EXPECT_EQ(env.dirty.download(), 0ULL);
+        EXPECT_EQ(env.signals.copyTo()[1], 1ULL);
+        EXPECT_EQ(readQuietCount(), static_cast<unsigned long long>(nQuiet));
+        EXPECT_EQ(readThreadfenceCount(), 1ULL);
+      }
+    }
   }
-  constexpr uint64_t kVal = 0x5A5A5A5A5A5A5A5AULL;
-  SdmaSignalEnv env(/*threshold=*/0, /*mapDst=*/true, /*fusedSignal=*/true);
-  sdma_anvil::SdmaStubLog log{};
-  {
-    StubRecordOnlyScope recordOnly;
-    ASSERT_TRUE(readStubLog().recordOnly);
-    kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal, /*signalId=*/1);
-    syncAndCheck();
-    log = readStubLog();
-  }
-  ASSERT_EQ(log.count, 1U);
-  EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPutSignal);
-  EXPECT_EQ(log.calls[0].dst, static_cast<void*>(env.dst.ptr));
-  EXPECT_EQ(log.calls[0].size, sizeof(uint64_t));
-  EXPECT_EQ(log.calls[0].signal, env.signals.ptr + 1) << "signal_remote_addrs[peer 1] + signalId * 8";
-  EXPECT_EQ(env.dirty.download(), kPeer1DirtyBit);
-  EXPECT_EQ(env.signals.copyTo()[1], 0ULL);
-  EXPECT_EQ(readQuietCount(), 0ULL);
-  EXPECT_EQ(readThreadfenceCount(), 0ULL);
-  kernelPutValueIpcSignalQuiesce<<<1, 1>>>(env.h.ptr, kVal, /*signalId=*/1);  // Copying stub: the value must land.
-  syncAndCheck();
-  EXPECT_EQ(downloadU64(env.dst), kVal);
 }
 
 // H26: system-fence count on each signal path. On the clean-queue IPC SignalInc
@@ -1902,13 +1875,13 @@ TEST_F(GinAnvilSdmaTemplateTest, ResetSignal_VaClearsWindowCell) {
   EXPECT_EQ(f.d_signals.copyTo(), (std::vector<uint64_t>{7, 7}));
 }
 
-// Fused SDMA signal, indexed or VA. A weak one is a single putSignal. A strong
+// Fused SDMA signal on a Put, indexed or VA. A weak one is a single putSignal. A strong
 // one quiets the peer's queues and fences first, then still fuses, so the put
 // it carries is never waited on. The stub putSignal does not bump the cell, so
 // cells left at 0 show signalPeer did not run. useSdmaFusedSignal compiles to
 // false off gfx1250, where these cases would pass without reaching the fused path.
-static void checkFusedSignal(bool va, bool putValue, bool strong) {
-  SCOPED_TRACE(::testing::Message() << "va=" << va << " putValue=" << putValue << " strong=" << strong);
+static void checkFusedSignal(bool va, bool strong) {
+  SCOPED_TRACE(::testing::Message() << "va=" << va << " strong=" << strong);
   StrongSignalFixture f(0);
   DeviceBuffer<uintptr_t> d_sigAddrs(2);
   uintptr_t sigAddrs[2] = {reinterpret_cast<uintptr_t>(f.d_signals.ptr),
@@ -1922,9 +1895,7 @@ static void checkFusedSignal(bool va, bool putValue, bool strong) {
     StubRecordOnlyScope recordOnly;
     ASSERT_TRUE(readStubLog().recordOnly);
     if (va) {
-      kernelPutVaSignal<<<1, 1>>>(f.d_h.ptr, putValue, StrongSignalFixture::kBytes / 2, strong);
-    } else if (putValue) {
-      kernelPutValueIpcSignalQuiesce<<<1, 1>>>(f.d_h.ptr, kVaPutValue, /*signalId=*/1, strong);
+      kernelPutVaSignal<<<1, 1>>>(f.d_h.ptr, /*putValue=*/false, StrongSignalFixture::kBytes / 2, strong);
     } else {
       kernelPutSignalQuiesce<<<1, 1>>>(f.d_h.ptr, /*hasWins=*/true, StrongSignalFixture::kBytes / 2,
                                        /*signalId=*/1, /*hasCounter=*/false, ncclGinSignalInc, strong);
@@ -1951,9 +1922,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_StrongQuietsPeerQueuesFirst) {
     GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   for (const bool va : {false, true}) {
-    for (const bool putValue : {false, true}) {
-      checkFusedSignal(va, putValue, /*strong=*/true);
-    }
+    checkFusedSignal(va, /*strong=*/true);
   }
 }
 
@@ -1962,9 +1931,7 @@ TEST_F(GinAnvilSdmaTemplateTest, FusedSdmaSignal_WeakIssuesOnlyPutSignal) {
     GTEST_SKIP() << "fused SDMA signal needs SDMA_IS_OSS7 (gfx1250)";
   }
   for (const bool va : {false, true}) {
-    for (const bool putValue : {false, true}) {
-      checkFusedSignal(va, putValue, /*strong=*/false);
-    }
+    checkFusedSignal(va, /*strong=*/false);
   }
 }
 
