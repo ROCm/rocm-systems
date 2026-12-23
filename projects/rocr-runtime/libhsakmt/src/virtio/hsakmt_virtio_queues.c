@@ -174,14 +174,20 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateQueueV2(HSAuint32 NodeId, HSA_QUEUE_TYPE Ty
   }
   vHsaQueueResource result = rsp->vqueue_res;
   if (result.host_doorbell_offset > vhsakmt_doorbell_page_size() - sizeof(uint64_t) ||
-      result.host_doorbell_offset % sizeof(uint32_t))
+      result.host_doorbell_offset % sizeof(uint32_t)) {
+    vhsa_err("%s: invalid host queue offsets after create; host queue may require cleanup\n",
+             __FUNCTION__);
     return -EIO;
+  }
   if (Type != HSA_QUEUE_COMPUTE_AQL &&
       (result.host_write_offset > vhsakmt_queue_page_size() - sizeof(uint64_t) ||
        result.host_read_offset > vhsakmt_queue_page_size() - sizeof(uint64_t) ||
        result.host_write_offset % sizeof(uint64_t) ||
-       result.host_read_offset % sizeof(uint64_t)))
+       result.host_read_offset % sizeof(uint64_t))) {
+    vhsa_err("%s: invalid host queue offsets after create; host queue may require cleanup\n",
+             __FUNCTION__);
     return -EIO;
+  }
 
   /* Map doorbell */
   if (req.doorbell_blob_id) {
@@ -320,6 +326,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtGetQueueInfo(HSA_QUEUEID QueueId, HsaQueueInfo* Q
   CHECK_VIRTIO_KFD_OPEN();
 
   if (!QueueId || !QueueInfo) return HSAKMT_STATUS_INVALID_PARAMETER;
+  /* The host reply contains host virtual addresses, which are invalid in the guest. */
   memset(QueueInfo, 0, sizeof(*QueueInfo));
   return HSAKMT_STATUS_NOT_SUPPORTED;
 }

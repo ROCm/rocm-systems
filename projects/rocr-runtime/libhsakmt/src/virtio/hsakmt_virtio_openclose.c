@@ -50,11 +50,16 @@ static HSAKMT_STATUS vhsakmt_openKFD_cmd(vhsakmt_device_handle dev) {
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
   if (!rsp) return -HSAKMT_STATUS_NO_MEMORY;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  HSAKMT_STATUS ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  if (ret) return ret;
+  if (rsp->ret) return rsp->ret;
   if (!rsp->open_kfd_rsp.vm_start || !rsp->open_kfd_rsp.vm_size) {
     vhsa_err("%s: failed to get KFD VM area\n", __FUNCTION__);
     return -HSAKMT_STATUS_ERROR;
   }
+
+  dev->wire_features = rsp->open_kfd_rsp.features;
+  dev->wire_features_valid = true;
 
   vhsakmt_set_vm_area(dev, rsp->open_kfd_rsp.vm_start, rsp->open_kfd_rsp.vm_size);
   if (vhsakmt_reserve_va(dev->vm_start, dev->vm_size)) {
@@ -121,6 +126,8 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtOpenKFD(void) {
   vhsakmt_device_handle dev;
 
   if (dev_list) {
+    /* A child must exec before reopening: inherited mutexes and host RPC state
+     * cannot safely be torn down or reused after fork. */
     CHECK_VIRTIO_KFD_OPEN();
   }
   dev = vhsakmt_device_init();
