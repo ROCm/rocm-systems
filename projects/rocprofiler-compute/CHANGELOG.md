@@ -50,6 +50,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
 
+* When ML API trace analysis reports a warning or error, it now prints a short line and writes the details to ml_api_trace_diagnostics.txt in the current working directory.
+
 ### Removed
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.
