@@ -52,7 +52,7 @@ TEST(SwmmacF32F16K32W32, Arithmetic) {
       std::fill_n(r.v[16], 32, 0xeeddc988U);
       ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, capture.mode, r.v + 24, r.v,
-                    r.v + 8, r.v + 16),
+                    r.v + 8, r.v[16]),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[24][0], capture.expected);
     }
@@ -155,7 +155,7 @@ TEST(SwmmacF32F16K32W32, Arithmetic) {
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = selected_input;
           ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v + 20),
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v[20]),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {

@@ -25,8 +25,8 @@ TEST(CompareSdwaGfx10, StatusMasksAndValidation) {
                                     RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   uint64_t result = ~last;
   uint32_t state = 0x20;
-  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, last, unordered, &result, &a,
-                                                       &b, &state),
+  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, last, unordered, &result, a, b,
+                                                       &state),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, last);
   EXPECT_EQ(state, 0x21u);
@@ -39,15 +39,15 @@ TEST(CompareSdwaGfx10, StatusMasksAndValidation) {
     EXPECT_EQ(result, 0x1234u);
     EXPECT_EQ(state, 0x21u);
   }
-  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, last, unordered, &result, &a,
-                                                       &b, nullptr),
+  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, last, unordered, &result, a, b,
+                                                       nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, last, unordered, &result,
-                                                       nullptr, &b, &state),
+                                                       nullptr, b, &state),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(result, 0x1234u);
   EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                       last, unordered, &result, &a, &b, nullptr),
+                                                       last, unordered, &result, a, b, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, last);
   EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, 0, unordered, &result, nullptr,
@@ -76,12 +76,12 @@ TEST(CompareSdwaGfx10, StatusMasksAndValidation) {
   EXPECT_EQ(vgpr[32], 0x80000000u);
   EXPECT_EQ(vgpr[30], 0xdeadbeefu);
   EXPECT_EQ(vgpr[33], 0xdeadbeefu);
-  EXPECT_EQ(rj_internal_arith_v_cmp_u_f16_w64_gfx1150(status_flags, last, unordered, &result, &a,
-                                                      &b, &state),
+  EXPECT_EQ(rj_internal_arith_v_cmp_u_f16_w64_gfx1150(status_flags, last, unordered, &result, a, b,
+                                                      &state),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(rj_internal_arith_v_cmp_u_f16_w64_gfx12(
                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, last, unordered,
-                &result, &a, &b, &state),
+                &result, a, b, &state),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 
@@ -91,11 +91,11 @@ TEST(CompareDppGfx12, ActiveExplicitNullIsRejectedBeforeWrites) {
   constexpr uint64_t mode = RJ_INTERNAL_ARITH_DPP8;
   constexpr uint64_t report = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
   uint32_t result = 0x55;
-  EXPECT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx12(report, 1, mode, &result, &a, &a, nullptr),
+  EXPECT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx12(report, 1, mode, &result, a, a, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(result, 0x55u);
   EXPECT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx12(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                     1, mode, &result, &a, &a, nullptr),
+                                                     1, mode, &result, a, a, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, 1u);
   EXPECT_EQ(
@@ -105,13 +105,19 @@ TEST(CompareDppGfx12, ActiveExplicitNullIsRejectedBeforeWrites) {
 }
 
 TEST(CompareRdnaStatus, ExplicitStorageIndependentOfDx10AndData) {
+  using rocjitsu::arith::test::register_case;
+  using rocjitsu::arith::test::RegisterOperand;
+  using CaseCall64 =
+      int (*)(uint64_t, uint64_t, uint64_t, uint64_t *, RegisterOperand<const uint32_t>,
+              RegisterOperand<const uint32_t>, uint32_t *);
   uint32_t input[64]{};
   const uint32_t *operands[]{input, input};
-  for (auto fn :
-       {rj_internal_arith_v_cmp_f_f64_w64_gfx10, rj_internal_arith_v_cmpx_t_f64_w64_gfx1150,
-        rj_internal_arith_v_cmp_eq_f32_w64_gfx10, rj_internal_arith_v_cmp_u_f64_w64_gfx12}) {
+  for (auto fn : {register_case<CaseCall64, rj_internal_arith_v_cmp_f_f64_w64_gfx10>,
+                  register_case<CaseCall64, rj_internal_arith_v_cmpx_t_f64_w64_gfx1150>,
+                  register_case<CaseCall64, rj_internal_arith_v_cmp_eq_f32_w64_gfx10>,
+                  register_case<CaseCall64, rj_internal_arith_v_cmp_u_f64_w64_gfx12>}) {
     for (uint64_t dx10 : {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF}}) {
-      if (dx10 && fn == rj_internal_arith_v_cmp_u_f64_w64_gfx12) {
+      if (dx10 && fn == register_case<CaseCall64, rj_internal_arith_v_cmp_u_f64_w64_gfx12>) {
         continue;
       }
       const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | dx10;
@@ -910,7 +916,7 @@ TEST(CompareGfx10StatusAliasing, Arithmetic) {
   ASSERT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx10(
                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                     RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                (1U << 31) | 1U, RJ_INTERNAL_ARITH_ALU_CLAMP, &result, r.v, r.v + 2, r.v[2]),
+                (1U << 31) | 1U, RJ_INTERNAL_ARITH_ALU_CLAMP, &result, r.v[0], r.v[2], r.v[2]),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, 1U);
   EXPECT_EQ(r.v[2][0], 0x3f800001U);

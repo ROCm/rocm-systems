@@ -17,11 +17,17 @@
 #include <gtest/gtest.h>
 #include <random>
 #include <stdint.h>
+#include <type_traits>
 
 namespace rocjitsu::arith::test {
+using ScalarCompareCall = int (*)(uint64_t, uint64_t, uint32_t *, uint64_t, uint64_t, uint32_t *);
+template <bool Floating>
+using ScalarPredicate =
+    std::conditional_t<Floating, bool (*)(double, double), bool (*)(uint64_t, uint64_t)>;
+
 // Check scalar predicates, SCC aliases, and FP-status expectations for the supplied entry point.
-template <int Width, bool Floating, typename Call, typename Predicate>
-void check_scalar_compare(Call call, Predicate predicate) {
+template <int Width, bool Floating>
+void check_scalar_compare(ScalarCompareCall call, ScalarPredicate<Floating> predicate) {
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {
       for (bool flush : {false, true}) {

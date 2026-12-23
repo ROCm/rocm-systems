@@ -49,7 +49,7 @@
 
 #include <cstring>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
     #include <amdgpu_drm.h>
 #endif
 
@@ -322,6 +322,15 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
             ? 1
             : kmt_alloc_flags.ui32.Uncached);
 
+  // A signal batch arena of up to a block comes from the region's signal heap (below). With
+  // HSA_DISABLE_FRAGMENT_ALLOCATOR=1 it gets an allocation of its own instead, uncached like a
+  // heap block.
+  const bool fragment_alloc_disabled =
+      core::Runtime::runtime_singleton_->flag().disable_fragment_alloc();
+  const bool signal_heap_arena = (alloc_flags & core::MemoryRegion::AllocateSignalArena) &&
+                                 size <= m_region.fragment_block_size();
+  if (signal_heap_arena && fragment_alloc_disabled) kmt_alloc_flags.ui32.Uncached = 1;
+
   kmt_alloc_flags.ui32.QueueObject =
       (alloc_flags & core::MemoryRegion::AllocateQueueObject ? 1
                                                              : kmt_alloc_flags.ui32.QueueObject);
@@ -343,9 +352,15 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
              : kmt_alloc_flags.ui32.Contiguous);
   }
 
+  // Signal batch arenas are sub-allocated from the region's signal heap
+  if (signal_heap_arena && !fragment_alloc_disabled && !kmt_alloc_flags.ui32.NoAddress) {
+    mem = m_region.signal_fragment_alloc(size);
+    populate_handle();
+    return HSA_STATUS_SUCCESS;
+  }
+
   if (!kmt_alloc_flags.ui32.NoAddress) {
-    bool subAllocEnabled =
-        !core::Runtime::runtime_singleton_->flag().disable_fragment_alloc();
+    bool subAllocEnabled = !fragment_alloc_disabled;
     // Avoid modifying executable or queue allocations.
     bool useSubAlloc = subAllocEnabled;
     useSubAlloc &=
@@ -578,7 +593,7 @@ hsa_status_t KfdDriver::ExportMemoryHandleImpl(const core::Agent& agent,
       }
       return HSA_STATUS_SUCCESS;
     }
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
     if (handle.dmabuf_fd != -1) {
       *dmabuf_fd = handle.dmabuf_fd;
       return HSA_STATUS_SUCCESS;
@@ -774,7 +789,7 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
   core::DriverMemoryHandle targetHandle = {};
   hsa_status_t ret = ImportMemoryHandle(agent, &targetHandle, core::ShareType::DMABUF_FD,
                                         &source_handle, mem);
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   rocr::os::DmaBufClose(&source_fd);
 #endif
   if (ret != HSA_STATUS_SUCCESS)
@@ -785,7 +800,7 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
 
   // handle->handle is replaced by the imported BO; handle->size carries over from allocation.
   handle->handle = targetHandle.handle;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   /*
    * Keep the original KFD allocation alive in handle->vaddr; DestroyMemoryHandle releases it.
    *

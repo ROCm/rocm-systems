@@ -16,17 +16,20 @@ __global__ void bad_access(int *data, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   // A wild, never-mapped device address. The store below faults.
   int *wild = reinterpret_cast<int *>(0x0000dead0000ULL);
-  if (i < n)
+  if (i < n) {
     wild[i] = data[i] + 1;
+  }
 }
 
 int main() {
   const int n = 64;
   int *d = nullptr;
-  if (hipMalloc(&d, n * sizeof(int)) != hipSuccess)
+  if (hipMalloc(&d, n * sizeof(int)) != hipSuccess) {
     return 1;
-  if (hipMemset(d, 0, n * sizeof(int)) != hipSuccess)
+  }
+  if (hipMemset(d, 0, n * sizeof(int)) != hipSuccess) {
     return 2;
+  }
   bad_access<<<dim3(1), dim3(64)>>>(d, n);
   (void)hipDeviceSynchronize();
   hipFree(d);

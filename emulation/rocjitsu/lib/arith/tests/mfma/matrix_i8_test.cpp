@@ -18,12 +18,13 @@
 #include <vector>
 namespace {
 using namespace rocjitsu::arith::test;
+using SingleFactorEntry = decltype(&rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a);
 using Entry = decltype(&rj_internal_arith_v_mfma_i32_16x16x32_i8_w64);
 
 // Use an independent scalar int64 reference for the established integer model.
 template <int M, int K, int Batch, bool Wmma = false, int ABlockLanes = 0,
           bool IgnoreSaturation = false, bool Gfx950 = false, int PassK = K>
-void arithmetic(Entry entry, bool saturate_mfma = false) {
+void arithmetic(auto entry, bool saturate_mfma = false) {
   SCOPED_TRACE(::testing::Message() << M << 'x' << M << 'x' << K << " batches=" << Batch
                                     << " MFMA saturation=" << saturate_mfma);
   constexpr int Lanes = Wmma ? 32 : 64;
@@ -147,7 +148,8 @@ void arithmetic(Entry entry, bool saturate_mfma = false) {
             c[reg] = storage[2 * Inputs + reg].data();
             d[reg] = storage[aliasing_offset + reg].data();
           }
-          ASSERT_EQ(entry(cpu | semantics | overflow_mode, controls, d, a, b, c),
+          ASSERT_EQ(entry(cpu | semantics | overflow_mode, controls, d, RegisterOperand{a},
+                          RegisterOperand{b}, c),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; ++reg) {
             for (int lane = 0; lane < Lanes; ++lane) {
@@ -213,7 +215,7 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
 // near-limit inputs match. With FP16_OVFL=0 the same inputs wrap.
 TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
   struct Form {
-    Entry entry;
+    SingleFactorEntry entry;
     int outputs;
     uint32_t wrapped;
   };
@@ -227,7 +229,6 @@ TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
     std::array<uint32_t, 64> ab;
     ab.fill(0x7f7f7f7fu);
     std::vector<std::array<uint32_t, 64>> acc_storage(form.outputs);
-    const uint32_t *src[] = {ab.data()};
     std::vector<const uint32_t *> acc(form.outputs);
     std::vector<uint32_t *> dst(form.outputs);
     for (int reg = 0; reg < form.outputs; ++reg) {
@@ -241,7 +242,7 @@ TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
         }
         const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                                (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
-        ASSERT_EQ(form.entry(flags, 0, dst.data(), src, src, acc.data()),
+        ASSERT_EQ(form.entry(flags, 0, dst.data(), ab.data(), ab.data(), acc.data()),
                   RJ_INTERNAL_ARITH_SUCCESS);
         const uint32_t expected = saturate ? 0x7fffffffu : form.wrapped;
         for (const auto &reg : acc_storage) {
@@ -260,26 +261,17 @@ TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
 // every 4-element K pass and MI300A (gfx942) after every 16, so the first pass clamps to
 // 0x7fffffff and the later negative passes count down from there.
 TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
-  struct Form {
-    Entry entry;
-    int inputs, outputs;
-    uint32_t saturated;
-  };
-  for (const Form form : {
-           Form{rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 1, 16, 0x7fff03fbu},
-           Form{rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 1, 4, 0x7ffe07f7u},
-           Form{rj_internal_arith_v_mfma_i32_16x16x32_i8_w64, 2, 4, 0x7ffc0fefu},
-       }) {
+  auto check = [&](auto entry, int outputs, uint32_t saturated) {
     std::array<uint32_t, 64> a, b;
     a.fill(0x7f7f7f7fu);
     for (int lane = 0; lane < 64; ++lane) {
       b[lane] = lane < 32 ? 0x7f7f7f7fu : 0x81818181u;
     }
     const uint32_t *src_a[] = {a.data(), a.data()}, *src_b[] = {b.data(), b.data()};
-    std::vector<std::array<uint32_t, 64>> acc_storage(form.outputs);
-    std::vector<const uint32_t *> acc(form.outputs);
-    std::vector<uint32_t *> dst(form.outputs);
-    for (int reg = 0; reg < form.outputs; ++reg) {
+    std::vector<std::array<uint32_t, 64>> acc_storage(outputs);
+    std::vector<const uint32_t *> acc(outputs);
+    std::vector<uint32_t *> dst(outputs);
+    for (int reg = 0; reg < outputs; ++reg) {
       dst[reg] = acc_storage[reg].data();
       acc[reg] = dst[reg];
     }
@@ -290,9 +282,10 @@ TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
         }
         const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                                (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
-        ASSERT_EQ(form.entry(flags, 0, dst.data(), src_a, src_b, acc.data()),
-                  RJ_INTERNAL_ARITH_SUCCESS);
-        const uint32_t expected = saturate ? form.saturated : 0x7ffffc17u;
+        ASSERT_EQ(
+            entry(flags, 0, dst.data(), RegisterOperand{src_a}, RegisterOperand{src_b}, acc.data()),
+            RJ_INTERNAL_ARITH_SUCCESS);
+        const uint32_t expected = saturate ? saturated : 0x7ffffc17u;
         for (const auto &reg : acc_storage) {
           for (uint32_t value : reg) {
             ASSERT_EQ(value, expected) << "CPU " << cpu << " saturate " << saturate;
@@ -300,7 +293,10 @@ TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
         }
       }
     }
-  }
+  };
+  check(rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a, 16, 0x7fff03fbu);
+  check(rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a, 4, 0x7ffe07f7u);
+  check(rj_internal_arith_v_mfma_i32_16x16x32_i8_w64, 4, 0x7ffc0fefu);
 }
 
 TEST(DenseIntegerMatrix, SingleBatchBlgpBroadcastPreservedOnGfx942Only) {
@@ -344,13 +340,12 @@ TEST(DenseIntegerMatrix, MfmaK4PreservesPartiallyOverlappingAccumulators) {
   constexpr int Lanes = 64;
   constexpr int MaxRegisters = 32;
   struct Shape {
-    Entry entry;
+    SingleFactorEntry entry;
     int registers;
   };
   constexpr Shape shapes[] = {{rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64, 32},
                               {rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64, 16}};
   const std::array<uint32_t, Lanes> zero{};
-  const std::array<const uint32_t *, 1> inputs{zero.data()};
   for (const Shape &shape : shapes) {
     const int adjacent = (shape.registers - 1) * Lanes + 16;
     const int layouts[][3] = {{0, adjacent, Lanes}, {adjacent, 0, Lanes}, {0, 0, Lanes - 16}};
@@ -374,7 +369,7 @@ TEST(DenseIntegerMatrix, MfmaK4PreservesPartiallyOverlappingAccumulators) {
           }
         }
         ASSERT_EQ(shape.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0,
-                              d.data(), inputs.data(), inputs.data(), c.data()),
+                              d.data(), zero.data(), zero.data(), c.data()),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(actual, expected);
       }

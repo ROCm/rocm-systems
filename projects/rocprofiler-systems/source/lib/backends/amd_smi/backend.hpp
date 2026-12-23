@@ -227,8 +227,8 @@ public:
     //   backend<Wrapper>       – add throwing forwarder here
     //   session_gpu_queries    – extend concept (device.hpp)
     //   device<Backend>        – add domain-converting method (device.hpp)
-    //   gpu_backend_contract   – extend collector concept (collectors/gpu/device.hpp)
-    //   collector device       – add method (collectors/gpu/device.hpp)
+    //   gpu_backend_contract   – extend reader concept (readers/gpu/device.hpp)
+    //   reader device          – add method (readers/gpu/device.hpp)
     //   mock_wrapper.hpp       – add stub
     //   mock_gpu_backend.hpp   – add stub
 

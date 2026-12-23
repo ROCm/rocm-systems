@@ -19,7 +19,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 template <bool Bf16, int WaveSize, bool Packed>
 inline void swmmac16_prepare(SwmmacFloatInputs &input, uint32_t mode, uint32_t *const *d,
                              const uint32_t *const *a, const uint32_t *const *b,
-                             const uint32_t *const *index) {
+                             const uint32_t *index) {
   // Widen one raw FP16/BF16 value without applying operand modifiers.
   auto decode = [](uint16_t x) { return Bf16 ? bf16_to_float(x) : f16_to_float(x); };
   int key = rocjitsu::arith::SwmmacIndex<16, 32, WaveSize>::shift(mode);
