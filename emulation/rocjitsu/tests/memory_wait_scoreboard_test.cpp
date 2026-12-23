@@ -11113,7 +11113,9 @@ TEST(MemoryWaitFootprintTest, PermutationControlsShareExecutionSelectorValues) {
   ASSERT_NE(wf, nullptr);
   wf->set_exec_raw(1ull << 32);
   wf->set_vcc_raw(1ull << 32);
-  wf->set_apertures(3ull << 32, 4ull << 32, 5ull << 32, 6ull << 32, /*override_launch=*/true);
+  // GFX11 selects the low word for a 32-bit permutation control.
+  wf->set_apertures(0x700000003ull, 0x800000004ull, 0x900000005ull, 0xa00000006ull,
+                    /*override_launch=*/true);
   wf->set_exec(1);
   for (unsigned lane = 0; lane < 32; ++lane) {
     cu->write_vgpr(wf->vgpr_alloc().base + 8, lane, lane);

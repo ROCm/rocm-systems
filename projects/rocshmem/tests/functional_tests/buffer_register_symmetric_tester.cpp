@@ -37,11 +37,91 @@
 
 using namespace rocshmem;
 
+#if HIP_VERSION >= 70200000
+/*
+ * Device-side rocshmem_ptr() queries for the registered buffer, compared
+ * against the host-side results in check_shmem_ptr().
+ */
+constexpr int kNumPtrQueries = 5;
+
+__global__ void SymmPtrQueryKernel(const unsigned char* alias, size_t length, const void* original,
+                                   int peer, uintptr_t* out) {
+  if (threadIdx.x != 0 || blockIdx.x != 0) {
+    return;
+  }
+  out[0] = reinterpret_cast<uintptr_t>(rocshmem_ptr(alias, peer));
+  out[1] = reinterpret_cast<uintptr_t>(rocshmem_ptr(alias + length / 2, peer));
+  out[2] = reinterpret_cast<uintptr_t>(rocshmem_ptr(alias + length - 1, peer));
+  out[3] = reinterpret_cast<uintptr_t>(rocshmem_ptr(alias + length, peer));
+  out[4] = reinterpret_cast<uintptr_t>(rocshmem_ptr(original, peer));
+}
+#endif
+
 namespace {
 
 unsigned char source_pattern(int pe, size_t worker, size_t byte) {
   return static_cast<unsigned char>((static_cast<size_t>(pe) + worker + byte) & 0xff);
 }
+
+#if HIP_VERSION >= 70200000
+/*
+ * rocshmem_ptr() on a symmetrically registered buffer:
+ * - inside the registration, the host result is non-NULL and equals the
+ *   device result (the device translation table is the reference);
+ * - for this PE it is the address itself;
+ * - one byte past the end, and at the user's original (non-alias) address,
+ *   both host and device return NULL.
+ */
+bool check_shmem_ptr(unsigned char* alias, size_t length, void* original, int my_pe, int n_pes,
+                     hipStream_t stream) {
+  const int peer = (my_pe + 1) % n_pes;
+
+  uintptr_t* dev_out = nullptr;
+  CHECK_HIP(hipMalloc(&dev_out, kNumPtrQueries * sizeof(uintptr_t)));
+  hipLaunchKernelGGL(SymmPtrQueryKernel, dim3(1), dim3(1), 0, stream, alias, length, original, peer,
+                     dev_out);
+  CHECK_HIP(hipStreamSynchronize(stream));
+  uintptr_t dev[kNumPtrQueries];
+  CHECK_HIP(hipMemcpy(dev, dev_out, sizeof(dev), hipMemcpyDeviceToHost));
+  CHECK_HIP(hipFree(dev_out));
+
+  const void* queries[kNumPtrQueries]    = {alias, alias + length / 2, alias + length - 1,
+                                            alias + length, original};
+  const bool expect_null[kNumPtrQueries] = {false, false, false, true, true};
+
+  bool ok = true;
+  for (int i = 0; i < kNumPtrQueries; ++i) {
+    uintptr_t host = reinterpret_cast<uintptr_t>(rocshmem_ptr(queries[i], peer));
+    if (expect_null[i]) {
+      if (host != 0 || dev[i] != 0) {
+        std::fprintf(stderr,
+                     "[PE %d] rocshmem_ptr query %d (outside registration): "
+                     "host %p, device %p, expected NULL\n",
+                     my_pe, i, reinterpret_cast<void*>(host), reinterpret_cast<void*>(dev[i]));
+        ok = false;
+      }
+    } else if (host == 0 || host != dev[i]) {
+      std::fprintf(stderr,
+                   "[PE %d] rocshmem_ptr query %d (inside registration): "
+                   "host %p, device %p\n",
+                   my_pe, i, reinterpret_cast<void*>(host), reinterpret_cast<void*>(dev[i]));
+      ok = false;
+    }
+
+    if (!expect_null[i]) {
+      void* self = rocshmem_ptr(queries[i], my_pe);
+      if (self != queries[i]) {
+        std::fprintf(stderr,
+                     "[PE %d] rocshmem_ptr query %d for self returned %p, "
+                     "expected %p\n",
+                     my_pe, i, self, queries[i]);
+        ok = false;
+      }
+    }
+  }
+  return ok;
+}
+#endif
 
 __global__ void BufferRegisterSymmetricTest(unsigned char* dest, const unsigned char* source,
                                             size_t message_size, ShmemContextType ctx_type) {
@@ -346,6 +426,10 @@ void BufferRegisterSymmetricTester::verifyResults(uint64_t size) {
         return;
       }
     }
+  }
+
+  if (!check_shmem_ptr(alias_, allocation_size_, original_, args.myid, args.numprocs, stream)) {
+    pass_ = false;
   }
 #endif
 }

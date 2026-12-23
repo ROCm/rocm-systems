@@ -50,7 +50,7 @@ void check_inherited(Call call, Call reference) {
             const uint64_t flags = cpu | semantics | fp;
             const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 1;
             const int result =
-                call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &state);
+                call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0], &state);
             if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -61,8 +61,8 @@ void check_inherited(Call call, Call reference) {
             }
             // Only SQRT shares its inherited exception policy. CDNA keeps the other SFUs silent.
             uint32_t reference_state = expected_state;
-            ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v + aliasing_offset,
-                                        expected.v, &reference_state));
+            ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v[aliasing_offset],
+                                        expected.v[0], &reference_state));
             EXPECT_EQ(state, InheritsSqrtStatus ? reference_state : expected_state);
             for (int reg = 0; reg < 2; ++reg) {
               for (int lane = 0; lane < Lanes; ++lane) {
@@ -106,7 +106,7 @@ template <int Lanes, bool Gfx1250, typename Call> void check_rcp_iflag(Call call
               auto actual = input;
               uint32_t state = 0x80000000U;
               const int result = call(cpu | semantics | fp, exec_mask, mode,
-                                      actual.v + aliasing_offset, actual.v, &state);
+                                      actual.v[aliasing_offset], actual.v[0], &state);
               if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                   semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
                 EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -272,7 +272,7 @@ TEST(CdnaMath, Gfx1250SfuRefusesMode3) {
         a[0] = c.input;
         const uint32_t *ap = a;
         uint32_t *dp = d;
-        EXPECT_EQ(c.call(cpu | reporting, 1, 0, &dp, &ap, &status),
+        EXPECT_EQ(c.call(cpu | reporting, 1, 0, dp, ap, &status),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(d[0], 0xcafef00du);
         EXPECT_EQ(status, seed);
@@ -331,7 +331,7 @@ void check_integral_sdwa(Call call, uint32_t expected) {
           (Bits == 16 ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0U);
       const Mask exec_mask = Mask(1) | (Mask(1) << (Lanes - 1));
       uint32_t status = 0x12345678U;
-      ASSERT_EQ(call(flags, exec_mask, mode, data.v + aliasing_offset, data.v, &status), 0);
+      ASSERT_EQ(call(flags, exec_mask, mode, data.v[aliasing_offset], data.v[0], &status), 0);
       for (int lane = 0; lane < Lanes; ++lane) {
         const uint32_t output = Bits == 16 ? (expected << 16) | 0x3e00U : expected;
         EXPECT_EQ(data.v[aliasing_offset][lane],
@@ -404,7 +404,7 @@ template <int Lanes, typename Call> void check_sdwa(Call call, uint32_t bits, ui
         const Mask exec_mask = Mask(1) | (Mask(1) << (Lanes - 1));
         uint32_t status = 0x80000000U;
         const int error =
-            call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v, &status);
+            call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0], &status);
         EXPECT_EQ(status, 0x80000000U);
         if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
             semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
@@ -480,8 +480,9 @@ void check_gfx950(Call call, Call reference) {
   input.v[0][1] = 0xbf800000U;
   input.v[0][2] = 0U;
   input.v[0][3] = 0x80000000U;
-  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
-                                   RJ_INTERNAL_ARITH_ALU_CLAMP};
+  const uint64_t modes[] = {
+      0, RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_CLAMP,
+      RJ_INTERNAL_ARITH_ALU_OMOD_HALF, RJ_INTERNAL_ARITH_ALU_OMOD_4};
   const uint64_t fp_modes[] = {0, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                                RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                    RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -494,16 +495,18 @@ void check_gfx950(Call call, Call reference) {
           uint32_t state = 0x80000000U, expected_state = state;
           const uint64_t flags = cpu | semantics | fp;
           const Mask exec_mask = Mask(0xaaaaaaaaaaaaaaaaULL) | 3;
-          const int result = call(flags, exec_mask, mode, actual.v + 1, actual.v, &state);
+          const int result = call(flags, exec_mask, mode, actual.v[1], actual.v[0], &state);
           if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
             actual.expect_preserved(input, 0, 0);
             EXPECT_EQ(state, expected_state);
             continue;
           }
+          const bool uncaptured_omod =
+              !ActiveOmodCaptured &&
+              (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) == RJ_INTERNAL_ARITH_ALU_OMOD_4;
           const bool active_omod =
-              !ActiveOmodCaptured && (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-              !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
+              uncaptured_omod && !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
               (!DenormGatesOmod || (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
           if (active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -515,7 +518,7 @@ void check_gfx950(Call call, Call reference) {
               active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
                   ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
                   : flags;
-          ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v + 1, expected.v,
+          ASSERT_EQ(result, reference(ref_flags, exec_mask, mode, expected.v[1], expected.v[0],
                                       &expected_state));
           EXPECT_EQ(state, expected_state);
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -558,36 +561,79 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
   check_gfx950<64, false, false>(rj_internal_arith_v_cos_f32_w64_gfx950,
                                  rj_internal_arith_v_cos_f32_w64);
 
-  // Active SDWA OMOD (IEEE=0) is captured on RCP/RSQ_F32 with preserved FP32 subnormals (0x0f0),
-  // while denormal-flushing FP32 modes (including 0x000) and uncaptured EXP_F32 SDWA OMOD reject
-  // mode 2 without writing destination lanes.
+  // Active SDWA mul:2 (IEEE=0) is captured across all 7 FP32 SFUs and all FP32 denormal modes
+  // (preserving sNaNs at IEEE=0 on V_SIN_F32 SDWA and gating V_SIN_F32 OMOD on output flush), and
+  // SDWA mul:4 / div:2 remain qualified on V_RCP_F32 and V_RSQ_F32 when FP32 input/output
+  // subnormals are preserved (MODE=0x0f0, #17188), rejecting denormal-flushing presets and other
+  // SFUs without writing destination lanes.
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     const uint64_t m2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-    const uint64_t sdwa_omod = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
+    const uint64_t sdwa_omod2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
+    const uint64_t sdwa_omod4 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_4;
+    const uint64_t sdwa_div2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
     rocjitsu::arith::test::Registers<2, 64> r;
+    for (uint64_t flush : {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS},
+                           uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+                           uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}}) {
+      r.v[0][0] = 0x40800000U;
+      ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2 | flush, 1ULL, sdwa_omod2, r.v[1], r.v[0],
+                                                       nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[1][0], 0x3f000000U);
+      ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2 | flush, 1ULL, sdwa_omod2, r.v[1], r.v[0],
+                                                       nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[1][0], 0x3f800000U);
+      r.v[0][0] = 0x00000000U;
+      ASSERT_EQ(rj_internal_arith_v_exp_f32_w64_gfx950(m2 | flush, 1ULL, sdwa_omod2, r.v[1], r.v[0],
+                                                       nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[1][0], 0x40000000U);
+    }
+    // Regression for #17188: preserved-subnormal MODE=0x0f0 accepts SDWA mul:4 and div:2 on
+    // V_RCP_F32 and V_RSQ_F32, while denormal-flushing modes (including 0x000) and other SFUs
+    // reject them without modifying destination lanes.
     r.v[0][0] = 0x40800000U;
-    ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
-              RJ_INTERNAL_ARITH_SUCCESS);
-    EXPECT_EQ(r.v[1][0], 0x3f000000U);
-    ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
+    ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2, 1ULL, sdwa_omod4, r.v[1], r.v[0], nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[1][0], 0x3f800000U);
+    ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2, 1ULL, sdwa_div2, r.v[1], r.v[0], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x3e000000U);
+    ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2, 1ULL, sdwa_omod4, r.v[1], r.v[0], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x40000000U);
+    ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2, 1ULL, sdwa_div2, r.v[1], r.v[0], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x3e800000U);
     for (uint64_t flush : {uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS},
                            uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
                            uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                     RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}}) {
       for (auto fn :
            {rj_internal_arith_v_rcp_f32_w64_gfx950, rj_internal_arith_v_rsq_f32_w64_gfx950}) {
-        r.v[1][0] = 0xdeadbeefU;
-        EXPECT_EQ(fn(m2 | flush, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
-                  RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-        EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+        for (uint64_t mod : {sdwa_omod4, sdwa_div2}) {
+          r.v[1][0] = 0xdeadbeefU;
+          EXPECT_EQ(fn(m2 | flush, 1ULL, mod, r.v[1], r.v[0], nullptr),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+        }
       }
     }
-    r.v[1][0] = 0xdeadbeefU;
-    EXPECT_EQ(rj_internal_arith_v_exp_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v + 1, r.v, nullptr),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+    for (uint64_t mod : {sdwa_omod4, sdwa_div2}) {
+      r.v[1][0] = 0xdeadbeefU;
+      EXPECT_EQ(rj_internal_arith_v_exp_f32_w64_gfx950(m2, 1ULL, mod, r.v[1], r.v[0], nullptr),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+    }
+    // MI350X V_SIN_F32 SDWA mul:2 preserves sNaN at IEEE=0 even when OMOD is active (FLUSH_OUT=1).
+    r.v[0][0] = 0x7f800001U;
+    ASSERT_EQ(
+        rj_internal_arith_v_sin_f32_w64_gfx950(m2 | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                               1ULL, sdwa_omod2, r.v[1], r.v[0], nullptr),
+        RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x7f800001U);
   }
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
@@ -598,8 +644,8 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
       uint32_t state = 0x10U;
       const uint64_t flags = cpu | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
       ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w64_gfx950(
-                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 3ULL, 0, r.v + 1,
-                    r.v, &state),
+                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 3ULL, 0, r.v[1],
+                    r.v[0], &state),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[1][0], ieee ? 0x7fc00123U : 0x7f800123U);
       EXPECT_EQ(r.v[1][1], 0x7f800000U);
@@ -607,13 +653,41 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
 
       uint32_t mode2_state = 0x10U;
       ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
-                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U, 0, r.v + 1, r.v,
+                    flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U, 0, r.v[1], r.v[0],
                     &mode2_state),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(mode2_state, 0x10U);
+      // VOP3 mul:2 and div:2 are captured on V_RCP_IFLAG_F32 (gated only on IEEE=0, even when
+      // output denormals are preserved); uncaptured VOP3 mul:4 and active SDWA OMOD reject mode 2.
+      r.v[0][2] = 0x40000000U;
+      for (uint64_t ftz : {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+        ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[1], r.v[0], &mode2_state),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[1][2], ieee ? 0x3f000000U : 0x3f800000U);
+        ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v[1], r.v[0], &mode2_state),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[1][2], ieee ? 0x3f000000U : 0x3e800000U);
+        if (!ieee) {
+          EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                        flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                        RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v[1], r.v[0], &mode2_state),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          if (ftz) {
+            EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                          flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                          RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[1], r.v[0],
+                          &mode2_state),
+                      RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          }
+        }
+      }
       EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
                     flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3U, 0,
-                    r.v + 1, r.v, &mode2_state),
+                    r.v[1], r.v[0], &mode2_state),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
   }
@@ -645,7 +719,7 @@ TEST(HalfUnaryLoose, RoundingAndIntermediateOverflow) {
         r.v[0][0] = test.input;
         uint32_t status = 0x100;
         ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | test.flags, 1U, test.mode,
-                            r.v + 1, r.v, &status),
+                            r.v[1], r.v[0], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         const uint16_t value = uint16_t(r.v[1][0]);
         EXPECT_TRUE(value == test.loose || value == test.staged) << cpu << '/' << test.input;
@@ -677,7 +751,7 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
       uint32_t status = 0x20U;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                     Mask(3), RJ_INTERNAL_ARITH_ALU_OMOD_2, omod_r.v + 1, omod_r.v, &status),
+                     Mask(3), RJ_INTERNAL_ARITH_ALU_OMOD_2, omod_r.v[1], omod_r.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(omod_r.v[1][0], 0x00000000U);
       EXPECT_EQ(omod_r.v[1][1], 0x7f800001U);
@@ -698,7 +772,7 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
           (uint64_t(0x8) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) | RJ_INTERNAL_ARITH_DPP_BANK_MASK;
       uint32_t status = 0x10U;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(1) | (Mask(1) << 48),
-                     row3_only, w64_dpp.v + 1, w64_dpp.v, &status),
+                     row3_only, w64_dpp.v[1], w64_dpp.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(w64_dpp.v[1][0], 0xdeadbeefU);
       EXPECT_EQ(w64_dpp.v[1][48], 0x80000000U);
@@ -717,7 +791,7 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
                                  RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK;
         uint32_t status = 0x10U;
         EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, Mask(2), rs_mode,
-                       rs.v + 1, rs.v, &status),
+                       rs.v[1], rs.v[0], &status),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(rs.v[1][0], 0xdeadbeefU);
         EXPECT_EQ(rs.v[1][1], 0xdeadbeefU);
@@ -735,7 +809,7 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
       uint32_t status = 0x20U;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                     Mask(1), 0, inactive_snan.v + 1, inactive_snan.v, &status),
+                     Mask(1), 0, inactive_snan.v[1], inactive_snan.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(inactive_snan.v[1][0], 0x00000000U);
       EXPECT_EQ(inactive_snan.v[1][1], 0xdeadbeefU);
@@ -766,7 +840,7 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
                     (flush_out ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
                 uint32_t status = 0x20U;
                 uint32_t *dst = r.v[alias];
-                ASSERT_EQ(call(flags, exec, mode, &dst, r.v, &status), RJ_INTERNAL_ARITH_SUCCESS);
+                ASSERT_EQ(call(flags, exec, mode, dst, r.v[0], &status), RJ_INTERNAL_ARITH_SUCCESS);
 
                 const bool clamp = (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) != 0;
                 const bool omod_active = !ieee && ((mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) != 0);
@@ -811,7 +885,7 @@ template <int Lanes, bool Gfx950, typename Call> void check_cdna_retired_legacy_
                                 (uint64_t(0xb1) << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
                                 RJ_INTERNAL_ARITH_DPP_ROW_MASK | RJ_INTERNAL_ARITH_DPP_BANK_MASK;
       uint32_t status = 0x10U;
-      const int err = call(cpu | semantics, ~Mask(0), dpp_mode, dpp_r.v + 1, dpp_r.v, &status);
+      const int err = call(cpu | semantics, ~Mask(0), dpp_mode, dpp_r.v[1], dpp_r.v[0], &status);
       EXPECT_EQ(status, 0x10U);
       if (report) {
         EXPECT_EQ(err, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);

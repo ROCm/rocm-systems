@@ -144,8 +144,9 @@ class Bench_gfx12(benchmark_base.Bench_base):
             extern "C" __global__ void wmma_f16(int iter, float *dummy)
             {
                 // Input: 8 F32 registers (16 x f16)
-                vec8<float> a;
-                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] = threadIdx.x;
+                vec16<_Float16> a;
+                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] = a[8] = \
+                    a[9] = a[10] = a[11] = a[12] = a[13] = a[14] = a[15] = threadIdx.x;
 
                 // Input: negate 'bool' (const int) per matrix
                 // 0 -- none, 1 -- neg
@@ -156,7 +157,7 @@ class Bench_gfx12(benchmark_base.Bench_base):
                 const int A_reuse = 0;
 
                 // Output: 4 F32 registers (8 x f16)
-                vec4<float> result = {0};
+                vec8<_Float16> result = {0};
 
                 // gfx1250: V_WMMA_F16_16X16X32_F16_w32 ops: 16x16x32x2 = 16384
                 for(int i = 0; i < iter; ++i)
@@ -179,8 +180,9 @@ class Bench_gfx12(benchmark_base.Bench_base):
             extern "C" __global__ void wmma_bf16(int iter, float *dummy)
             {
                 // Input: 8 i32 registers (16 x bf16)
-                vec8<int> a;
-                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] =threadIdx.x;
+                vec16<__bf16> a;
+                a[0] = a[1] = a[2] = a[3] = a[4] = a[5] = a[6] = a[7] = a[8] = \
+                    a[9] = a[10] = a[11] = a[12] = a[13] = a[14] = a[15] = threadIdx.x;
 
                 // Input: negate 'bool' (const int) per matrix
                 // 0 -- none, 1 -- neg
@@ -191,7 +193,7 @@ class Bench_gfx12(benchmark_base.Bench_base):
                 const int A_reuse = 0;
 
                 // Output: 4 i32 registers (8 x bf16)
-                vec4<int> result = {0};
+                vec8<__bf16> result = {0};
 
                 // gfx1250: V_WMMA_BF16_16X16X32_BF16_w32 ops: 16x16x32x2 = 16384
                 for(int i = 0; i < iter; ++i)

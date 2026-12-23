@@ -153,6 +153,11 @@ HIP_TEST_CASE(Unit_hipDrvMemcpy2DUnaligned_NegTst) {
     pCopy.dstPitch = cols * sizeof(int);
     HIP_CHECK_ERROR(hipDrvMemcpy2DUnaligned(&pCopy), hipErrorInvalidValue);
   }
+
+  SECTION("pCopy == nullptr") {
+    HIP_CHECK_ERROR(hipDrvMemcpy2DUnaligned(nullptr), hipErrorInvalidValue);
+  }
+
   HIP_CHECK(hipFree(srcH));
   HIP_CHECK(hipFree(srcD));
   HIP_CHECK(hipFree(dstD));
