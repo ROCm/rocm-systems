@@ -46,7 +46,12 @@ int vhsakmt_reserve_va(uint64_t start, uint64_t size) {
   return 0;
 }
 
-void vhsakmt_dereserve_va(uint64_t start, uint64_t size) { munmap((void*)start, size); }
+void vhsakmt_dereserve_va(uint64_t start, uint64_t size) {
+  vhsakmt_device_handle dev = vhsakmt_dev();
+  if (dev && dev->vgdev && __atomic_load_n(&dev->vgdev->transport_error, __ATOMIC_ACQUIRE))
+    return;
+  munmap((void*)start, size);
+}
 
 void vhsakmt_set_scratch_area(vhsakmt_device_handle dev, uint32_t node, uint64_t start,
                               uint64_t size) {

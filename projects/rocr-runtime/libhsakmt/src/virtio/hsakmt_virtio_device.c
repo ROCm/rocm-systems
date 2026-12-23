@@ -28,27 +28,7 @@ int vhsakmt_require_wire_features(vhsakmt_device_handle dev, uint64_t features) 
   int ret = 0;
 
   pthread_mutex_lock(&dev->vhsakmt_mutex);
-  if (!dev->wire_features_valid) {
-    struct vhsakmt_ccmd_query_info_req req = {
-        .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(req)),
-        .type = VHSAKMT_CCMD_QUERY_OPEN_KFD,
-        .open_kfd_args.cur_vm_start = dev->vm_start,
-    };
-    struct vhsakmt_ccmd_query_info_rsp* rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(*rsp));
-    if (!rsp) {
-      ret = -ENOMEM;
-    } else {
-      rsp->ret = -EOPNOTSUPP;
-      memset(&rsp->open_kfd_rsp, 0, sizeof(rsp->open_kfd_rsp));
-      ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-      if (!ret) ret = rsp->ret;
-      if (!ret && rsp->hdr.len < sizeof(*rsp)) ret = -EOPNOTSUPP;
-      if (!ret) {
-        dev->wire_features = rsp->open_kfd_rsp.features;
-        dev->wire_features_valid = true;
-      }
-    }
-  }
+  if (!dev->wire_features_valid) ret = -EOPNOTSUPP;
   if (!ret && (dev->wire_features & features) != features) ret = -EOPNOTSUPP;
   pthread_mutex_unlock(&dev->vhsakmt_mutex);
   return ret;
