@@ -708,12 +708,23 @@ function(dl_fat_object_flags OUT_VAR)
     PARENT_SCOPE)
 endfunction()
 
-# dl_add_fat_object(<name> <source> [SUPPRESS_WARNINGS] [DEPFILE_TRACKING]
+# The fat-object depfiles hold absolute paths, which Ninja reads the same under
+# either CMP0116 setting. Unset, the policy draws a dev warning because this file
+# is included from src/. dl_add_fat_object keeps the setting it is defined with,
+# and include() scopes it to this file.
+if(POLICY CMP0116)
+  cmake_policy(SET CMP0116 NEW)
+endif()
+
+# dl_add_fat_object(<name> <source> [SUPPRESS_WARNINGS]
 #                   [GPU_TARGETS ...] [DEFINES ...] [EXTRA_FLAGS ...]
 #                   [EXTRA_DEPENDS ...])
 # Builds ${DEVICE_BUILD_DIR}/<name>.o and appends it to DEVICE_LINKER_OBJECTS.
 # GPU_TARGETS (bare names, e.g. gfx942) limits the object to those of the
 # build's targets; if none of them are being built, the object is skipped.
+# On CMake >= 3.20 a compiler depfile tracks the headers the object includes.
+# DEPFILE_TRACKING, which used to turn that on per object, is accepted and
+# ignored.
 function(dl_add_fat_object NAME SRC)
   cmake_parse_arguments(FO "SUPPRESS_WARNINGS;DEPFILE_TRACKING" ""
     "GPU_TARGETS;DEFINES;EXTRA_FLAGS;EXTRA_DEPENDS" ${ARGN})
@@ -742,8 +753,10 @@ function(dl_add_fat_object NAME SRC)
     list(APPEND _flags -w)
   endif()
   # Only <source> is a DEPENDS, so without a depfile a header edit leaves the
-  # object stale. CMake < 3.20 has no DEPFILE for custom commands.
-  if(FO_DEPFILE_TRACKING AND CMAKE_VERSION VERSION_GREATER_EQUAL "3.20")
+  # object stale. The Makefile generators take a custom-command DEPFILE from
+  # CMake 3.20 on; below that, touch <source> or delete the object after a
+  # header edit.
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.20")
     list(APPEND _flags -MD -MF "${DEVICE_BUILD_DIR}/${NAME}.d")
     set(_depfile DEPFILE "${DEVICE_BUILD_DIR}/${NAME}.d")
   endif()
@@ -781,7 +794,7 @@ file(WRITE "${DEVICE_BUILD_DIR}/fat_object_toolchain.txt"
   "rocm_version=${_fo_rocm_version}\n")
 
 dl_add_fat_object(onerank ${HIPIFY_DIR}/src/device/onerank.cu.cpp)
-dl_add_fat_object(collectives ${HIPIFY_DIR}/src/collectives.cc DEPFILE_TRACKING)
+dl_add_fat_object(collectives ${HIPIFY_DIR}/src/collectives.cc)
 dl_add_fat_object(direct_a2a_all_reduce
   ${HIPIFY_DIR}/src/algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.cu.cpp)
 
@@ -881,7 +894,6 @@ if(ENABLE_RCCL_EP_IN_LIBRCCL)
       "librccl_ep.so.")
   endif()
   dl_add_fat_object(rccl_ep_capi ${_rccl_ep_dir}/python/rccl_ep_capi.hip
-    DEPFILE_TRACKING
     GPU_TARGETS ${_rccl_ep_targets}
     DEFINES ROCM_VERSION=${ROCM_VERSION}
     EXTRA_FLAGS -I${_rccl_ep_dir})
