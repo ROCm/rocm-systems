@@ -15,7 +15,7 @@ inline Lanes<32> half_to_float(Lanes<32> raw, uint64_t flags, uint32_t mode, boo
   namespace model = conversion_model;
   namespace fmt = model::fp_format;
   auto policy = conversion_detail::float_policy<fmt::F16, fmt::F32>(flags, mode, quiet_nan);
-  raw = (raw >> ((mode & RJ_ARITH_ALU_HIGH_A) ? 16 : 0)) & V(0xffffU);
+  raw = (raw >> ((mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0)) & V(0xffffU);
   raw = model::source_modifier::apply<fmt::F16>(raw, 0, policy.abs, policy.neg);
   raw = model::input_denormal::flush_input<fmt::F16>(raw, policy.input);
 #if defined(__AVX512F__)

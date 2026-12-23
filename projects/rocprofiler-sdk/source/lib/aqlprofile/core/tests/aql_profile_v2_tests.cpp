@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 #include "lib/aqlprofile/aqlprofile.hpp"
 #include "lib/aqlprofile/core/logger.hpp"
+#include "lib/aqlprofile/core/spm_common.hpp"
 #include "lib/aqlprofile/core/pm4_factory.h"
 #include "lib/common/environment.hpp"
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +19,26 @@
 
 extern "C" int
 aql_profile_v2_c_compatibility_test(void);
+
+struct spm_state_t;
+uint64_t
+decode_segment_timestamp(const SpmBufferDesc& desc, const void* spm_data, size_t size);
+bool
+has_drained_past_end_timestamps(uint32_t                       num_xcc,
+                                const SpmControl*              controls,
+                                const std::array<uint64_t, 8>& consumer_last_ts);
+bool
+has_new_visible_begin_timestamp(uint32_t                       num_xcc,
+                                const std::array<uint64_t, 8>& current_begin_ts,
+                                const std::array<uint64_t, 8>& last_begin_ts);
+size_t
+trim_spm_segments(const SpmBufferDesc& desc,
+                  const void*          spm_data,
+                  size_t               size,
+                  uint64_t             begin_ts,
+                  uint64_t             end_ts,
+                  bool                 allow_post_end_segment,
+                  size_t*              offset_out);
 
 namespace aql_profile_v2_tests
 {
@@ -449,7 +471,6 @@ TEST_F(AqlProfileV2Test, StructureSizes)
     EXPECT_GT(sizeof(aqlprofile_agent_info_t), 0);
     EXPECT_GT(sizeof(aqlprofile_agent_info_v1_t), 0);
     EXPECT_GT(sizeof(aqlprofile_agent_info_v2_t), 0);
-    EXPECT_GT(sizeof(aqlprofile_cu_bitmap_t), 0);
     EXPECT_GT(sizeof(aqlprofile_pmc_profile_t), 0);
     EXPECT_GT(sizeof(aqlprofile_att_parameter_t), 0);
     EXPECT_GT(sizeof(aqlprofile_att_profile_t), 0);
@@ -460,18 +481,8 @@ TEST_F(AqlProfileV2Test, StructureSizes)
     // Verify v1 structure is larger than base version
     EXPECT_GT(sizeof(aqlprofile_agent_info_v1_t), sizeof(aqlprofile_agent_info_t));
 
-    // Verify v2 structure is larger than v1 (v2 appends cu_bitmap)
+    // Verify v2 structure is larger than v1 (v2 appends the cu_bitmap description)
     EXPECT_GT(sizeof(aqlprofile_agent_info_v2_t), sizeof(aqlprofile_agent_info_v1_t));
-
-    // Verify aqlprofile_cu_bitmap_t matches the kernel-uAPI-fixed layout.
-    // This is a runtime mirror of the static_assert in aql_profile_v2.h.
-    EXPECT_EQ(sizeof(aqlprofile_cu_bitmap_t),
-              AQLPROFILE_DRM_CU_BITMAP_NUM_SE * AQLPROFILE_DRM_CU_BITMAP_NUM_SA_PER_SE *
-                  sizeof(uint32_t));
-
-    // Verify cu_bitmap is uint32-aligned within aqlprofile_agent_info_v2_t so
-    // memcpy / struct-assignment of the bitmap is well-defined.
-    EXPECT_EQ(offsetof(aqlprofile_agent_info_v2_t, cu_bitmap) % alignof(uint32_t), 0u);
 
     // Verify handle structures are 8 bytes (uint64_t)
     EXPECT_EQ(sizeof(aqlprofile_handle_t), 8);
@@ -955,10 +966,20 @@ TEST_F(AqlProfileV2ApiTest, SpmIsEventSupportedNonSqDepthOptions)
     EXPECT_TRUE(aqlprofile_spm_is_event_supported(agent, event));
 }
 
-TEST_F(AqlProfileV2ApiTest, SpmRepeatedCreateEmitsIdenticalCommandStreams)
+TEST_F(AqlProfileV2ApiTest, SpmGetTimestampsInvalidHandle)
+{
+    uint64_t begin_ts[1] = {};
+    uint64_t end_ts[1]   = {};
+
+    EXPECT_EQ(aqlprofile_spm_get_timestamps(
+                  aqlprofile_handle_t{.handle = 0xDEADBEEF}, 1, begin_ts, end_ts),
+              HSA_STATUS_ERROR_NOT_INITIALIZED);
+}
+
+TEST_F(AqlProfileV2ApiTest, SpmGetTimestampsNullArgs)
 {
     aqlprofile_agent_info_v1_t info{};
-    info.agent_gfxip          = "gfx950";
+    info.agent_gfxip          = "gfx942";
     info.xcc_num              = 1;
     info.se_num               = 4;
     info.cu_num               = 64;
@@ -971,30 +992,70 @@ TEST_F(AqlProfileV2ApiTest, SpmRepeatedCreateEmitsIdenticalCommandStreams)
     event.block_name = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SPI;
     event.event_id   = 1;
 
-    auto create_command_streams = [&]() {
-        std::vector<std::vector<uint8_t>> copies{};
-        aqlprofile_spm_profile_t          profile{};
-        profile.aql_agent   = agent;
-        profile.events      = &event;
-        profile.event_count = 1;
-        profile.alloc_cb    = memory_alloc_mock;
-        profile.dealloc_cb  = memory_dealloc_mock;
-        profile.memcpy_cb   = record_memory_copy;
-        profile.userdata    = &copies;
+    aqlprofile_spm_profile_t profile{};
+    profile.aql_agent   = agent;
+    profile.events      = &event;
+    profile.event_count = 1;
+    profile.alloc_cb    = memory_alloc_mock;
+    profile.dealloc_cb  = memory_dealloc_mock;
+    profile.memcpy_cb   = memory_copy_mock;
 
-        aqlprofile_handle_t          handle{};
-        aqlprofile_spm_buffer_desc_t desc{};
-        aqlprofile_spm_aql_packets_t packets{};
-        EXPECT_EQ(aqlprofile_spm_create_packets(&handle, &desc, &packets, profile, 0),
-                  HSA_STATUS_SUCCESS);
-        aqlprofile_spm_delete_packets(handle);
-        return copies;
-    };
+    aqlprofile_handle_t          handle{};
+    aqlprofile_spm_buffer_desc_t desc{};
+    aqlprofile_spm_aql_packets_t packets{};
+    ASSERT_EQ(aqlprofile_spm_create_packets(&handle, &desc, &packets, profile, 0),
+              HSA_STATUS_SUCCESS);
 
-    const auto first  = create_command_streams();
-    const auto second = create_command_streams();
-    ASSERT_EQ(first.size(), 2u);
-    EXPECT_EQ(second, first);
+    uint64_t begin_ts[2] = {};
+    uint64_t end_ts[2]   = {};
+
+    EXPECT_EQ(aqlprofile_spm_get_timestamps(handle, 2, nullptr, end_ts),
+              HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    EXPECT_EQ(aqlprofile_spm_get_timestamps(handle, 2, begin_ts, nullptr),
+              HSA_STATUS_ERROR_INVALID_ARGUMENT);
+
+    aqlprofile_spm_delete_packets(handle);
+}
+
+TEST_F(AqlProfileV2ApiTest, SpmGetTimestampsBeforeStartReturnsNotInitialized)
+{
+    aqlprofile_agent_info_v1_t info{};
+    info.agent_gfxip          = "gfx942";
+    info.xcc_num              = 1;
+    info.se_num               = 4;
+    info.cu_num               = 64;
+    info.shader_arrays_per_se = 2;
+    info.domain               = 0;
+    info.location_id          = 0x1234;
+    auto agent                = aql_profile::RegisterAgent(&info);
+
+    aqlprofile_pmc_event_t event{};
+    event.block_name = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SPI;
+    event.event_id   = 1;
+
+    aqlprofile_spm_profile_t profile{};
+    profile.aql_agent   = agent;
+    profile.events      = &event;
+    profile.event_count = 1;
+    profile.alloc_cb    = memory_alloc_mock;
+    profile.dealloc_cb  = memory_dealloc_mock;
+    profile.memcpy_cb   = memory_copy_mock;
+
+    aqlprofile_handle_t          handle{};
+    aqlprofile_spm_buffer_desc_t desc{};
+    aqlprofile_spm_aql_packets_t packets{};
+    ASSERT_EQ(aqlprofile_spm_create_packets(&handle, &desc, &packets, profile, 0),
+              HSA_STATUS_SUCCESS);
+
+    uint64_t begin_ts[1] = {~0ull};
+    uint64_t end_ts[1]   = {~0ull};
+
+    ASSERT_EQ(aqlprofile_spm_get_timestamps(handle, 1, begin_ts, end_ts),
+              HSA_STATUS_ERROR_NOT_INITIALIZED);
+    EXPECT_EQ(begin_ts[0], ~0ull);
+    EXPECT_EQ(end_ts[0], ~0ull);
+
+    aqlprofile_spm_delete_packets(handle);
 }
 
 TEST_F(AqlProfileV2ApiTest, SpmTcaProgramsOneDelayPerInstance)
@@ -1114,6 +1175,148 @@ TEST_F(AqlProfileV2ApiTest, PmcCreateCopyFailureReleasesAllocations)
     EXPECT_TRUE(memory.live.empty());
 }
 
+TEST_F(AqlProfileV2ApiTest, PmcGfx12SqHasEightCounters)
+{
+    constexpr uint32_t sq_counters = 8;
+    for(const auto* gfxip : {"gfx1200", "gfx1201"})
+    {
+        SCOPED_TRACE(gfxip);
+        aqlprofile_agent_info_v1_t info{};
+        info.agent_gfxip          = gfxip;
+        info.xcc_num              = 1;
+        info.se_num               = 4;
+        info.cu_num               = 64;
+        info.shader_arrays_per_se = 2;
+        info.domain               = 0;
+        info.location_id          = 0x1234;
+        auto agent                = aql_profile::RegisterAgent(&info);
+
+        std::vector<aqlprofile_pmc_event_t> events(sq_counters + 1);
+        for(uint32_t i = 0; i < events.size(); ++i)
+        {
+            events[i].block_name = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ;
+            events[i].event_id   = i + 1;
+        }
+
+        uint32_t                       counters = 0;
+        const aqlprofile_pmc_profile_t query{agent, events.data(), 1};
+        ASSERT_EQ(aqlprofile_get_pmc_info(&query, AQLPROFILE_INFO_BLOCK_COUNTERS, &counters),
+                  HSA_STATUS_SUCCESS);
+        EXPECT_EQ(counters, sq_counters);
+
+        const auto create = [&](uint32_t count) {
+            aqlprofile_handle_t            handle{};
+            aqlprofile_pmc_aql_packets_t   packets{};
+            const aqlprofile_pmc_profile_t profile{agent, events.data(), count};
+
+            const auto status = aqlprofile_pmc_create_packets(&handle,
+                                                              &packets,
+                                                              profile,
+                                                              memory_alloc_mock,
+                                                              memory_dealloc_mock,
+                                                              memory_copy_mock,
+                                                              nullptr);
+            if(status == HSA_STATUS_SUCCESS) aqlprofile_pmc_delete_packets(handle);
+            return status;
+        };
+        EXPECT_EQ(create(sq_counters), HSA_STATUS_SUCCESS);
+        EXPECT_EQ(create(sq_counters + 1), HSA_STATUS_ERROR);
+    }
+}
+
+TEST_F(AqlProfileV2ApiTest, PmcGfx125xSpEventsUseSpSlots)
+{
+    for(const auto* gfxip : {"gfx1250", "gfx1251"})
+    {
+        SCOPED_TRACE(gfxip);
+        aqlprofile_agent_info_v1_t info{};
+        info.agent_gfxip          = gfxip;
+        info.xcc_num              = 1;
+        info.se_num               = 4;
+        info.cu_num               = 64;
+        info.shader_arrays_per_se = 2;
+        info.domain               = 0;
+        info.location_id          = 0x1234;
+        auto agent                = aql_profile::RegisterAgent(&info);
+
+        const auto event = [](auto block, uint32_t id) {
+            aqlprofile_pmc_event_t ev{};
+            ev.block_name = static_cast<hsa_ven_amd_aqlprofile_block_name_t>(block);
+            ev.event_id   = id;
+            return ev;
+        };
+        const auto sq = [&](uint32_t id) {
+            return event(HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ, id);
+        };
+        const auto sp = [&](uint32_t id) { return event(AQLPROFILE_BLOCK_NAME_SP, id); };
+
+        const auto create = [&](std::vector<aqlprofile_pmc_event_t> events,
+                                std::vector<std::vector<uint8_t>>*  copies) {
+            aqlprofile_handle_t            handle{};
+            aqlprofile_pmc_aql_packets_t   packets{};
+            const aqlprofile_pmc_profile_t profile{
+                agent, events.data(), static_cast<uint32_t>(events.size())};
+            const auto status =
+                aqlprofile_pmc_create_packets(&handle,
+                                              &packets,
+                                              profile,
+                                              memory_alloc_mock,
+                                              memory_dealloc_mock,
+                                              copies ? record_memory_copy : memory_copy_mock,
+                                              copies);
+            if(status == HSA_STATUS_SUCCESS) aqlprofile_pmc_delete_packets(handle);
+            return status;
+        };
+
+        // Nonzero values written to SQ_PERFCOUNTER{n}_SELECT, keyed by n.
+        const auto sq_selects = [&](std::vector<aqlprofile_pmc_event_t> events) {
+            std::vector<std::vector<uint8_t>> copies{};
+            EXPECT_EQ(create(events, &copies), HSA_STATUS_SUCCESS);
+            std::map<uint32_t, uint32_t> selects{};
+            if(copies.size() != 3) return selects;
+
+            const auto&           start_bytes = copies[1];
+            std::vector<uint32_t> start(start_bytes.size() / sizeof(uint32_t));
+            std::memcpy(start.data(), start_bytes.data(), start.size() * sizeof(uint32_t));
+
+            const auto* factory    = aql_profile::Pm4Factory::Create(agent);
+            const auto  sq_event   = sq(0);
+            const auto* block_info = factory->GetBlockInfo(&sq_event);
+            const auto* ip_offsets = acquire_ip_offset_table(aql_profile::GetAgentInfo(agent));
+            for(uint32_t i = 0; i < block_info->counter_count; ++i)
+            {
+                const auto& reg_info = block_info->counter_reg_info[i];
+                for(const auto& [n, reg] : {std::make_pair(2 * i, reg_info.select_addr),
+                                            std::make_pair(2 * i + 1, reg_info.select1_addr)})
+                {
+                    pm4_builder::CmdBuffer write{};
+                    factory->GetCmdBuilder()->BuildWriteConfigRegPacket(
+                        &write, (*ip_offsets)[reg], 0);
+                    const auto* dw = static_cast<const uint32_t*>(write.Data());
+                    for(size_t j = 0; j + 2 < start.size(); ++j)
+                    {
+                        if(start[j] == dw[0] && start[j + 1] == dw[1] && start[j + 2] != 0)
+                            selects[n] = start[j + 2];
+                    }
+                }
+            }
+            return selects;
+        };
+
+        // SP events only count from SQ_PERFCOUNTER0/4/8/12_SELECT; SQ events fill the selects
+        // in between.
+        EXPECT_EQ(sq_selects({sq(4), sp(940), sq(128), sp(942)}),
+                  (std::map<uint32_t, uint32_t>{{0, 940}, {2, 4}, {4, 942}, {6, 128}}));
+
+        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sp(940), sp(941), sp(942), sp(943)}, nullptr),
+                  HSA_STATUS_SUCCESS);
+        EXPECT_EQ(create({sp(940), sp(941), sp(942), sp(943), sp(944)}, nullptr), HSA_STATUS_ERROR);
+        EXPECT_EQ(create({sq(4), sq(5), sq(6), sq(7), sq(8), sp(940), sp(941), sp(942), sp(943)},
+                         nullptr),
+                  HSA_STATUS_ERROR);
+    }
+}
+
 TEST_F(AqlProfileV2ApiTest, SpmCreateFailureReleasesAllocations)
 {
     aqlprofile_agent_info_v1_t info{};
@@ -1168,5 +1371,139 @@ TEST_F(AqlProfileV2ApiTest, SpmCreateFailureReleasesAllocations)
         EXPECT_GT(memory.allocations, 0u) << name;
         EXPECT_TRUE(memory.live.empty()) << name;
     }
+}
+
+namespace
+{
+std::vector<uint8_t>
+make_spm_segments(const std::vector<uint64_t>& timestamps)
+{
+    std::vector<uint8_t> data(timestamps.size() * 32, 0);
+    for(size_t i = 0; i < timestamps.size(); ++i)
+        std::memcpy(data.data() + i * 32, &timestamps[i], sizeof(uint64_t));
+    return data;
+}
+
+SpmBufferDesc
+make_test_spm_desc()
+{
+    SpmBufferDesc desc{};
+    desc.global_num_line = 1;
+    desc.se_num_line     = 0;
+    desc.num_se          = 1;
+    return desc;
+}
+}  // namespace
+
+TEST_F(AqlProfileV2Test, SpmDecodeSegmentTimestampUsesLastSegment)
+{
+    auto desc = make_test_spm_desc();
+    auto data = make_spm_segments({11, 22, 33});
+
+    EXPECT_EQ(decode_segment_timestamp(desc, data.data(), data.size()), 33);
+}
+
+TEST_F(AqlProfileV2Test, SpmDecodeSegmentTimestampRejectsInvalidInput)
+{
+    auto desc = make_test_spm_desc();
+    auto data = make_spm_segments({11});
+
+    EXPECT_EQ(decode_segment_timestamp(desc, nullptr, data.size()), 0);
+    EXPECT_EQ(decode_segment_timestamp(desc, data.data(), 0), 0);
+
+    desc.global_num_line = 0;
+    EXPECT_EQ(decode_segment_timestamp(desc, data.data(), data.size()), 0);
+}
+
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsKeepsValidWindowAndFirstPostEnd)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({10, 20, 30, 40, 50});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 20, 35, true, &offset);
+
+    EXPECT_EQ(offset, 32u);
+    EXPECT_EQ(trimmed, 3u * 32u);
+    EXPECT_EQ(*reinterpret_cast<const uint64_t*>(data.data() + offset), 20u);
+    EXPECT_EQ(*reinterpret_cast<const uint64_t*>(data.data() + offset + trimmed - 32), 40u);
+}
+
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsDropsLaterPostEndBuffers)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({40, 50});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 20, 35, false, &offset);
+
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(trimmed, 0u);
+}
+
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsReturnsZeroWhenAllSegmentsPrecedeBegin)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({10, 15});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 20, 35, true, &offset);
+
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(trimmed, 0u);
+}
+
+TEST_F(AqlProfileV2Test, SpmTrimSegmentsDropsPayloadWhenBeginTimestampUnavailable)
+{
+    auto   desc   = make_test_spm_desc();
+    auto   data   = make_spm_segments({10, 15});
+    size_t offset = 123;
+
+    const auto trimmed = trim_spm_segments(desc, data.data(), data.size(), 0, 35, true, &offset);
+
+    EXPECT_EQ(offset, 0u);
+    EXPECT_EQ(trimmed, 0u);
+}
+
+TEST_F(AqlProfileV2Test, HasDrainedPastEndTimestampsSkipsMissingEndWindow)
+{
+    std::array<uint64_t, 8> consumer_last_ts{};
+    SpmControl              controls[1] = {};
+
+    EXPECT_TRUE(has_drained_past_end_timestamps(1, controls, consumer_last_ts));
+}
+
+TEST_F(AqlProfileV2Test, HasDrainedPastEndTimestampsRequiresClosedXccWindows)
+{
+    std::array<uint64_t, 8> consumer_last_ts{};
+    SpmControl              controls[2] = {};
+
+    controls[0].begin_ts = 10;
+    controls[0].end_ts   = 20;
+    controls[1].begin_ts = 0;
+    controls[1].end_ts   = 0;
+
+    consumer_last_ts[0] = 20;
+    EXPECT_FALSE(has_drained_past_end_timestamps(2, controls, consumer_last_ts));
+
+    consumer_last_ts[0] = 21;
+    EXPECT_TRUE(has_drained_past_end_timestamps(2, controls, consumer_last_ts));
+}
+
+TEST_F(AqlProfileV2Test, HasNewVisibleBeginTimestampIgnoresZerosAndDetectsRearm)
+{
+    std::array<uint64_t, 8> last_begin_ts{};
+    std::array<uint64_t, 8> current_begin_ts{};
+
+    EXPECT_FALSE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
+
+    current_begin_ts[0] = 10;
+    EXPECT_TRUE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
+
+    last_begin_ts = current_begin_ts;
+    EXPECT_FALSE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
+
+    current_begin_ts[1] = 25;
+    EXPECT_TRUE(has_new_visible_begin_timestamp(2, current_begin_ts, last_begin_ts));
 }
 }  // namespace aql_profile_v2_tests

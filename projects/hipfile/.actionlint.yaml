@@ -1,0 +1,23 @@
+# Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+#
+# SPDX-License-Identifier: MIT
+
+# actionlint configuration for the hipFile workflows
+# (https://github.com/rhysd/actionlint)
+#
+# actionlint only finds a configuration in the repository's top-level .github
+# directory, so pass this one explicitly, from the top of the monorepo:
+#
+#   actionlint -config-file projects/hipfile/.actionlint.yaml \
+#     .github/workflows/hipfile-*.yml
+
+self-hosted-runner:
+  labels:
+    # hipFile's self-hosted runners, which have the GPUs and storage that the
+    # system and stress tests need
+    - AIS
+    # actionlint 1.7.12 predates GitHub's Ubuntu 26.04 runner and reports its
+    # label as unknown. It's a hosted runner, not a self-hosted one, but this
+    # is the only way to tell actionlint about a label. Remove it once a
+    # release knows the label.
+    - ubuntu-26.04

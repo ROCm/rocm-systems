@@ -2,7 +2,7 @@
   "snapshot": {
     "header": "include/amd_smi/amdsmi.h",
     "version": "27.3.0",
-    "header_sha256": "92b7695c0be5443253466738c4486c5069007c234b2fdd842d50522f70874d97",
+    "header_sha256": "e50b44ec0d8873374e058c3f1fb1f0ca41958aeba8f888948dad6d325e1a4353",
     "note": "Source provenance only; comparison uses declarations and binding type fingerprints, not the whole-file digest. Bound means binding presence, not consumer readiness."
   },
   "reasons": {
@@ -37,7 +37,7 @@
     "amdsmi_asic_info_t": "319d9ad0519f7efcae5d3111b5bbd15d425965cf8087941547de2008dddc51f6",
     "amdsmi_bdf_t": "d4aa48714ae04d9955ea904e72381f7967d5d41c53285a4b267da52be40c8082",
     "amdsmi_board_info_t": "1c34692c8bbc1be7f92272b895573288abfc040db5c98556f867d67b96ca9e00",
-    "amdsmi_card_form_factor_t": "8747e18028f04d72f62fe8aac73329f230c51e30888c0556207d0ac0009700d2",
+    "amdsmi_card_form_factor_t": "212464f510fc62790280b28ce7d0d12951d96817b9de33a7732bac0f8861b389",
     "amdsmi_clk_info_t": "f8a2fccf14111d1aafd4c1fca8b3114754ee164690b7cb6782fc4dfffaa1bb71",
     "amdsmi_clk_type_t": "fc2524f6becf43177ccdcc85d0fd91d4ae2f1c60e4563ad631e5b591ba99db3e",
     "amdsmi_dpm_policy_entry_t": "403c418be2b53ad970d79728f4d6eaf20eaca08a724f9701779f9ed4fd76d487",
@@ -68,7 +68,7 @@
     "amdsmi_socket_handle": "65b7cbfdd8f2452bd1ea9c018ee70f955bd4863db9b03c0e60ffa7f435896b38",
     "amdsmi_status_t": "2d634f8cae86d1d6673ee9e8c18acf672cfa52a6634881986f4c3e20c26161da",
     "amdsmi_temperature_metric_t": "7f8ce5452203f851b20e00fcd9e3c56690dc4b67ee9cf8e43e7ddf6f5a4c5591",
-    "amdsmi_temperature_type_t": "9ea39fc78a2ce2055f71c467068524765dd7542daace9a883045b89ad14ab40f",
+    "amdsmi_temperature_type_t": "70de72851bc73141d42cc3f46cfccf7fb02c96a872d85a2e98f3b08f1b803b20",
     "amdsmi_topology_nearest_t": "4552639eda7fd0ebe3c5994492784f212a7975af6505bc2d99a02def0ca1df77",
     "amdsmi_vbios_info_t": "06037a8883d6d3ccd76f8706248e72ecc356722daf75b43062b452048f32b750",
     "amdsmi_version_t": "1641f107d7e47afd3d53f484e7b2e51163f36d61d4b789d7e4b717b2735dbe08",

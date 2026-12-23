@@ -43,6 +43,71 @@ fn each_supported_address_family_produces_complete_mip_storage() {
 }
 
 #[test]
+fn mip_count_is_bounded_by_native_storage_and_spatial_extent() {
+    for (family, mip_levels) in [(0x91, 17), (0x98, 18)] {
+        let oversized = SurfaceRequest {
+            width: 1 << (mip_levels - 1),
+            mip_levels,
+            ..request(family, ResourceType::Texture2D)
+        };
+        assert_eq!(compute(oversized), Err(rocaddr3::Error::InvalidRequest));
+    }
+
+    let array = SurfaceRequest {
+        width: 3,
+        height: 2,
+        slices: 8,
+        mip_levels: 4,
+        ..request(0x98, ResourceType::Texture2D)
+    };
+    assert_eq!(compute(array), Err(rocaddr3::Error::InvalidRequest));
+    let volume = SurfaceRequest {
+        resource_type: ResourceType::Texture3D,
+        ..array
+    };
+    assert_eq!(compute(volume).unwrap().mips.len(), 4);
+}
+
+#[test]
+fn gfx12_full_mip_chain_with_or_without_a_tail() {
+    // At the native limit some modes have no mip tail at all.
+    for resource_type in [
+        ResourceType::Texture1D,
+        ResourceType::Texture2D,
+        ResourceType::Texture3D,
+    ] {
+        let full = SurfaceRequest {
+            width: 65_536,
+            height: 1,
+            slices: 1,
+            mip_levels: 17,
+            ..request(0x98, resource_type)
+        };
+        for layout in [compute(full).unwrap(), compute_linear(full, 0).unwrap()] {
+            assert_eq!(layout.mips.len(), 17);
+            let mut mapper = SurfaceMapper::new(full, &layout).unwrap();
+            let mut last = [u64::MAX];
+            mapper.map_row(16, 0, 0, 0, &mut last).unwrap();
+            assert!(last[0] + 4 <= layout.size);
+        }
+    }
+}
+
+#[test]
+fn gfx12_swizzle_size_bound_uses_the_smallest_eligible_mode() {
+    // Native tiled candidates cost 16,640, 32,768, 65,536 and 262,144 bytes.
+    // The third fits twice the second but exceeds twice the minimum.
+    let texture = SurfaceRequest {
+        width: 33,
+        height: 79,
+        slices: 1,
+        mip_levels: 2,
+        ..request(0x98, ResourceType::Texture2D)
+    };
+    assert_eq!(compute(texture).unwrap().size, 32_768);
+}
+
+#[test]
 fn family_linear_layout_matches_its_row_and_slice_pitches() {
     for family in [0x8d, 0x8f, 0x91, 0x98] {
         let request = SurfaceRequest {
@@ -250,4 +315,49 @@ fn gfx12_large_linear_surface_sizes_do_not_wrap() {
 #[test]
 fn gfx12_large_tiled_surface_sizes_do_not_wrap() {
     check_gfx12_large_surface_sizes(false);
+}
+
+#[test]
+fn mapper_respects_the_last_complete_element_in_both_layouts() {
+    use rocaddr3::Error;
+
+    let request = SurfaceRequest {
+        mip_levels: 1,
+        slices: 1,
+        ..request(0x98, ResourceType::Texture2D)
+    };
+    for mut layout in [
+        compute(request).unwrap(),
+        compute_linear(request, 96).unwrap(),
+    ] {
+        let mut mapper = SurfaceMapper::new(request, &layout).unwrap();
+        let mut offset = [0];
+        mapper.map_row(0, 1, 1, 0, &mut offset).unwrap();
+        assert_eq!(
+            mapper.map_row(1, 0, 0, 0, &mut offset),
+            Err(Error::InvalidRequest)
+        );
+        assert_eq!(
+            mapper.map_row(0, 0, 0, 0, &mut []),
+            Err(Error::InvalidRequest)
+        );
+
+        // The caller can supply a smaller backing extent. Both the AddrLib
+        // path and explicit linear pitch path must check the whole texel.
+        layout.size = offset[0] + 4;
+        let mut exact = SurfaceMapper::new(request, &layout).unwrap();
+        let mut row = [0; 2];
+        exact.map_row(0, 0, 1, 0, &mut row).unwrap();
+        assert_eq!(row[1], offset[0]);
+
+        layout.size -= 1;
+        let mut short = SurfaceMapper::new(request, &layout).unwrap();
+        assert_eq!(short.map_row(0, 0, 1, 0, &mut row), Err(Error::NoLayout));
+
+        layout.mips.clear();
+        assert!(matches!(
+            SurfaceMapper::new(request, &layout),
+            Err(Error::InvalidRequest)
+        ));
+    }
 }

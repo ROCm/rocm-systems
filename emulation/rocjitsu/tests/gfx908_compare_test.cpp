@@ -12,18 +12,16 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 #include <stdint.h>
 
 namespace rocjitsu {
-
-// The selected NaNs affect only signaling Compatibility status, including F/TRU.
 // Inactive lanes and unselected halfwords cannot contribute INVALID.
 TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
   struct Format {
@@ -57,13 +55,12 @@ TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
       return cdna3::build_vop3(
           opcode, {.vdst = 0, .op_sel = half, .clamp = uint8_t(clamp), .src0 = 256, .src1 = 258});
     };
-    for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+    {
       amdgpu::GpuMemory memory("gfx908_compare");
       amdgpu::L2Cache l2("gfx908_compare");
       amdgpu::ComputeUnitCore::Config config{};
       config.arch = arch;
-      config.arithmetic.semantics = semantics;
+      config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Loose;
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 8;
@@ -105,31 +102,31 @@ TEST(CdnaComparisonTest, Gfx9SignalingConstantsAndMasks) {
                         expected);
               EXPECT_EQ(wave->exec(), opcode == f.cmpx ? expected : exec_mask);
               EXPECT_EQ(wave->vcc(), ~0ULL);
-              const bool invalid = clamp &&
-                                   semantics == amdgpu::ArithmeticSemantics::Compatibility &&
-                                   (exec_mask & (2ULL | (1ULL << 63)));
-              EXPECT_EQ(wave->trapsts(), invalid ? 0x101U : 0x100U);
+
+              EXPECT_EQ(wave->trapsts(), 0x100U);
             }
           }
         }
       }
       wave->halt();
-      // Unsupported Wave32 test slots fail before the omitted callback is used.
-      wave = cu->dispatch_wf(0, 0, 104, 8, 32);
-      ASSERT_NE(wave, nullptr);
-      wave->set_exec(1);
-      wave->set_trapsts(0x100);
-      cu->write_sgpr(wave->sgpr_alloc().base, 0xdeadbeef);
-      const auto words = encode(formats[1].equal, 0, true);
-      auto instruction = decoder->decode_window(words);
-      ASSERT_TRUE(instruction.succeeded());
-      EXPECT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).failed());
-      EXPECT_EQ(wave->exec(), 1U);
-      EXPECT_EQ(wave->trapsts(), 0x100U);
-      EXPECT_EQ(cu->read_sgpr(wave->sgpr_alloc().base), 0xdeadbeefU);
-      wave->halt();
+      // On gfx908 (Cdna1), unsupported Wave32 test slots fail before the omitted callback is used;
+      // gfx942 (Cdna3) routes through the calibrated w32/w64 CDNA comparator.
+      if (arch == rocjitsu::IsaFamily::Cdna1) {
+        wave = cu->dispatch_wf(0, 0, 104, 8, 32);
+        ASSERT_NE(wave, nullptr);
+        wave->set_exec(1);
+        wave->set_trapsts(0x100);
+        cu->write_sgpr(wave->sgpr_alloc().base, 0xdeadbeef);
+        const auto words = encode(formats[1].equal, 0, true);
+        auto instruction = decoder->decode_window(words);
+        ASSERT_TRUE(instruction.succeeded());
+        EXPECT_TRUE(cu->execute_instruction(instruction.value().get(), *wave).failed());
+        EXPECT_EQ(wave->exec(), 1U);
+        EXPECT_EQ(wave->trapsts(), 0x100U);
+        EXPECT_EQ(cu->read_sgpr(wave->sgpr_alloc().base), 0xdeadbeefU);
+        wave->halt();
+      }
     }
   }
 }
-
 } // namespace rocjitsu

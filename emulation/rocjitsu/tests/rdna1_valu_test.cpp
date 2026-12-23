@@ -7,10 +7,10 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
 
 #include <array>
 #include <bit>
@@ -24,6 +24,8 @@ class Rdna1ValuTest : public ::testing::Test {
 protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = rocjitsu::IsaFamily::Rdna1;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;
@@ -104,14 +106,50 @@ TEST_F(Rdna1ValuTest, RowXmaskPermutesLanes) {
   }
 }
 
-TEST_F(Rdna1ValuTest, StickyExceptionsFromHalfAddAndSignalingCompare) {
+TEST_F(Rdna1ValuTest, MoveSelectorsFollowTheEffectiveDestination) {
+  wf->set_m0(2);
+  set(0, 0x01234567);
+  set(1, 0xff812345);
+  set(2, 0xaabbccdd);
+  // V_MOVRELD_B32 v0, v1 ABS. Keep the NaN payload and replace bit 31.
+  ASSERT_NO_FATAL_FAILURE(execute(0xd5c20100, 0x00000101));
+  EXPECT_EQ(get(2), 0x7f812345u);
+  // SDWA writes v2.byte2 from v1.byte0 and preserves the other bytes of v2.
+  ASSERT_NO_FATAL_FAILURE(execute(0x7e0084f9, 0x00001201));
+  EXPECT_EQ(get(2), 0x7f452345u);
+  EXPECT_EQ(get(0), 0x01234567u);
+
+  // V_CNDMASK_B32 SDWA applies NEG to the selected DWORD.
+  wf->set_vcc_raw(0);
+  ASSERT_NO_FATAL_FAILURE(execute(0x020004f9, 0x06160601));
+  EXPECT_EQ(get(0), 0x7f812345u);
+}
+
+TEST_F(Rdna1ValuTest, NarrowApertureSelectorsReturnTheLowWord) {
+  constexpr uint64_t shared = 1ull << 48, priv = 2ull << 48;
+  wf->set_apertures(shared, shared + UINT32_MAX, priv, priv + UINT32_MAX, true);
+  for (unsigned i = 0; i < 4; ++i) {
+    ASSERT_NO_FATAL_FAILURE(execute(0x7e0002eb + i)); // V_MOV_B32
+    ASSERT_NO_FATAL_FAILURE(execute(0xbe9004eb + i)); // S_MOV_B64
+    const auto s = wf->sgpr_alloc().base + 16;
+    EXPECT_EQ(get(0), (i & 1) ? UINT32_MAX : 0u);
+    EXPECT_EQ(get(0), cu->read_sgpr(s));
+    EXPECT_EQ(cu->read_sgpr(s + 1), i < 2 ? 0x10000u : 0x20000u);
+  }
+}
+
+TEST_F(Rdna1ValuTest, HalfAddAndComparePreserveStickyFlags) {
   set(1, 0x7c00);
   set(2, 0xfc00);
-  wf->set_trapsts(0x100);
+  wf->set_trapsts(0x101);
   ASSERT_NO_FATAL_FAILURE(execute(0x64000501)); // V_ADD_F16
   EXPECT_EQ(wf->trapsts(), 0x101u);
   ASSERT_NO_FATAL_FAILURE(execute(0x7e008200)); // V_CLREXCP
-  EXPECT_EQ(wf->trapsts(), 0x100u);
+  EXPECT_EQ(wf->trapsts(), 0x101u);
+  wf->set_trapsts(0x100);
+  // The active lane should compare two ordinary FP32 values.
+  set(1, 0x3f800000);
+  set(2, 0x3f800000);
   set(1, 0x7fc00000, 1);
   set(2, 0x3f800000, 1);
   ASSERT_NO_FATAL_FAILURE(execute(0xd402806a, 0x02020501)); // inactive QNaN
@@ -120,7 +158,7 @@ TEST_F(Rdna1ValuTest, StickyExceptionsFromHalfAddAndSignalingCompare) {
   ASSERT_NO_FATAL_FAILURE(execute(0xd402006a, 0x02020501)); // quiet CMP
   EXPECT_EQ(wf->trapsts(), 0x100u);
   ASSERT_NO_FATAL_FAILURE(execute(0xd402806a, 0x02020501));
-  EXPECT_EQ(wf->trapsts(), 0x101u);
+  EXPECT_EQ(wf->trapsts(), 0x100u);
 }
 
 TEST_F(Rdna1ValuTest, OutOfRangeVgprSourceReadsV0AndDestinationSuppressesCarry) {
@@ -219,5 +257,4 @@ TEST_F(Rdna1ValuTest, HalfInterpolationHonorsOverflowSaturation) {
     EXPECT_EQ(get(5), saturate ? 0xbeef7bffu : 0xbeef7c00u);
   }
 }
-
 } // namespace

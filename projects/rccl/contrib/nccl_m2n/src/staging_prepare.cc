@@ -26,6 +26,7 @@
 
 #include <cstdio>
 #include <algorithm>
+#include <vector>
 #include <cstring>
 #include "nccl.h"
 
@@ -123,6 +124,101 @@ static ncclResult_t computeMaxShardEdgeBytes(int worldRank, const size_t srcDims
   return ncclSuccess;
 }
 
+/* Proper edge coloring of the shard transfer graph, the same on every rank.
+ * Edges are stored per source shard in ascending dest order. */
+struct PipeEdgeColors {
+  std::vector<int> srcOffset;
+  std::vector<int> dst;
+  std::vector<uint8_t> color;
+  int numColors = 0;
+
+  uint8_t lookup(int ss, int ds) const {
+    if (srcOffset.empty()) return 0;
+    const auto first = dst.begin() + srcOffset[ss];
+    const auto last = dst.begin() + srcOffset[ss + 1];
+    const auto it = std::lower_bound(first, last, ds);
+    return (it != last && *it == ds) ? color[it - dst.begin()] : 0;
+  }
+};
+
+static ncclResult_t computePipeEdgeColors(int worldRank, const size_t srcDims[], const size_t srcStrides[],
+                                          const ncclReshardShardLayout_t& srcShardLayout, int srcShardCount,
+                                          const size_t dstDims[], const size_t dstStrides[],
+                                          const ncclReshardShardLayout_t& dstShardLayout, int dstShardCount,
+                                          int ndims, PipeEdgeColors* out) {
+  const int S = srcShardCount;
+  const int D = dstShardCount;
+  out->srcOffset.assign((size_t)S + 1, 0);
+  out->dst.clear();
+  std::vector<int> edgeSrc;
+  std::vector<int> srcDegree(S, 0);
+  std::vector<int> dstDegree(D, 0);
+  for (int ss = 0; ss < S; ss++) {
+    for (int ds = 0; ds < D; ds++) {
+      ncclReshardTransferPlan plan;
+      NCCL_M2N_CHECK(computeTransferPlanChecked(srcDims, srcStrides, srcShardLayout, ss, dstDims, dstStrides,
+                                                dstShardLayout, ds, ndims, /*elementsPerChunk=*/1, &plan));
+      if (plan.totalInnerTransfers > 0) {
+        out->dst.push_back(ds);
+        edgeSrc.push_back(ss);
+        srcDegree[ss]++;
+        dstDegree[ds]++;
+      }
+    }
+    out->srcOffset[(size_t)ss + 1] = (int)out->dst.size();
+  }
+  int K = 1;
+  for (int d : srcDegree) K = std::max(K, d);
+  for (int d : dstDegree) K = std::max(K, d);
+  NCCL_M2N_CHECK_ARG(K <= UINT8_MAX, worldRank, "computePipeEdgeColors: max shard degree %d exceeds %d colors", K,
+                     UINT8_MAX);
+
+  /* When the first color a free at ss is taken at ds, swap a and b along the alternating path from ds.
+   * srcEnd[ss * K + c] / dstEnd[ds * K + c] is the edge of color c at that shard, or -1. */
+  const int E = (int)out->dst.size();
+  out->color.assign((size_t)E, 0);
+  std::vector<int> srcEnd((size_t)S * K, -1);
+  std::vector<int> dstEnd((size_t)D * K, -1);
+  std::vector<int> path;
+  for (int e = 0; e < E; e++) {
+    const int ss = edgeSrc[e];
+    const int ds = out->dst[e];
+    int a = 0;
+    while (srcEnd[(size_t)ss * K + a] >= 0) a++;
+    int b = 0;
+    while (dstEnd[(size_t)ds * K + b] >= 0) b++;
+    if (dstEnd[(size_t)ds * K + a] >= 0) {
+      path.clear();
+      int node = ds;
+      bool atDst = true;
+      int c = a;
+      for (;;) {
+        const int pe = atDst ? dstEnd[(size_t)node * K + c] : srcEnd[(size_t)node * K + c];
+        if (pe < 0) break;
+        path.push_back(pe);
+        node = atDst ? edgeSrc[pe] : out->dst[pe];
+        atDst = !atDst;
+        c = (c == a) ? b : a;
+      }
+      for (int pe : path) {
+        srcEnd[(size_t)edgeSrc[pe] * K + out->color[pe]] = -1;
+        dstEnd[(size_t)out->dst[pe] * K + out->color[pe]] = -1;
+      }
+      for (int pe : path) {
+        const uint8_t swapped = (uint8_t)(out->color[pe] == a ? b : a);
+        out->color[pe] = swapped;
+        srcEnd[(size_t)edgeSrc[pe] * K + swapped] = pe;
+        dstEnd[(size_t)out->dst[pe] * K + swapped] = pe;
+      }
+    }
+    srcEnd[(size_t)ss * K + a] = e;
+    dstEnd[(size_t)ds * K + a] = e;
+    out->color[e] = (uint8_t)a;
+  }
+  out->numColors = K;
+  return ncclSuccess;
+}
+
 static int countOverlappingDstShards(const size_t srcDims[], const size_t srcStrides[], const ncclReshardShardLayout_t& srcShardLayout,
                                      int srcShardIdx, const size_t dstDims[], const size_t dstStrides[],
                                      const ncclReshardShardLayout_t& dstShardLayout, int dstShardCount, int ndims) {
@@ -151,6 +247,14 @@ static int countOverlappingSrcShards(const size_t srcDims[], const size_t srcStr
     }
   }
   return count;
+}
+
+static int stagingRingNodeStep(const ncclReshardRepLoadBalancer* lb) {
+  return (lb->strided && lb->numInjectionDomains > 0) ? lb->numInjectionDomains : 1;
+}
+
+static bool stagingNodeInRing(const ncclReshardRepLoadBalancer* lb, int node, int myNode) {
+  return (node - myNode) % stagingRingNodeStep(lb) == 0;
 }
 
 static ncclResult_t validateRankStagingCounts(
@@ -249,7 +353,7 @@ static ncclResult_t validateRankStagingCounts(
 
       int sourceRepSlots = firstNodeLocalReps > 0 ? firstNodeLocalReps : numLocalReps;
       int activeSourceSlots = sourceRepSlots;
-      for (int node = firstRepNodeDest; node >= 0 && node <= myNode; node++) {
+      for (int node = firstRepNodeDest; node >= 0 && node <= myNode; node += stagingRingNodeStep(lb)) {
         int nodeLocalReps = 0;
         for (int rep = targetRepStart; rep < targetRepEnd; rep++) {
           int repRank = getMeshRank(dstTensor, fullDstInfo, dstInfo.shardIdx, rep);
@@ -283,7 +387,8 @@ static ncclResult_t validateRankStagingCounts(
       bool hasRingNext = false;
       for (int rep = targetRepStart; rep < targetRepEnd; rep++) {
         int repRank = getMeshRank(dstTensor, fullDstInfo, dstInfo.shardIdx, rep);
-        if ((repRank - dstNodeAnchor) / gpusPerDomain > myNode) {
+        const int repNode = (repRank - dstNodeAnchor) / gpusPerDomain;
+        if (repNode > myNode && stagingNodeInRing(lb, repNode, myNode)) {
           hasRingNext = true;
           break;
         }
@@ -498,6 +603,13 @@ ncclResult_t buildStagingTransferDescriptor(
   }
 
   const size_t epc_dummy = 1;
+  PipeEdgeColors pipeEdgeColors;
+  if (reshardGetCopyAlgorithm() == RESHARD_COPY_ALGO_PIPE) {
+    NCCL_M2N_CHECK(computePipeEdgeColors(worldRank, srcDims, srcStrides, srcShardLayout, srcShardCount, dstDims,
+                                         dstStrides, dstShardLayout, dstShardCount, ndims, &pipeEdgeColors));
+    desc->pipeEdgeColorCount = pipeEdgeColors.numColors;
+  }
+  auto pipeEdgeColor = [&](int ss, int ds) -> uint8_t { return pipeEdgeColors.lookup(ss, ds); };
 
   /* ============================================================
    * 5. SOURCE SIDE: populate targets[] (hierarchical leader pick).
@@ -527,11 +639,17 @@ ncclResult_t buildStagingTransferDescriptor(
 
       int numSourcesToDstShard = 0;
       int myPosition = 0;
+      uint8_t dstSourceColors[MAX_SOURCES] = {};
       for (int ss = 0; ss < srcShardCount; ss++) {
         ncclReshardTransferPlan check;
         NCCL_M2N_CHECK(computeTransferPlanChecked(srcDims, srcStrides, srcShardLayout, ss, dstDims, dstStrides,
                                                   dstShardLayout, dstShard, ndims, epc_dummy, &check));
         if (check.totalInnerTransfers > 0) {
+          NCCL_M2N_CHECK_ARG(numSourcesToDstShard < MAX_SOURCES, worldRank,
+                             "[STAGING] dst shard %d has more than MAX_SOURCES=%d source shards; "
+                             "validateStagingPlanLimits should have rejected this plan",
+                             dstShard, MAX_SOURCES);
+          dstSourceColors[numSourcesToDstShard] = pipeEdgeColor(ss, dstShard);
           if (ss < srcInfo.shardIdx) {
             myPosition++;
           }
@@ -575,6 +693,7 @@ ncclResult_t buildStagingTransferDescriptor(
 
       desc->destNumSources[ti] = numSourcesToDstShard;
       desc->sourceIndexOnDest[ti] = myPosition;
+      memcpy(desc->destSourceColor[ti], dstSourceColors, sizeof(dstSourceColors));
       desc->destNumRdmaSources[ti] = leaderSourceEnd - leaderSourceStart;
       desc->rdmaSourceIndexOnDest[ti] = myPosition - leaderSourceStart;
 
@@ -666,7 +785,7 @@ ncclResult_t buildStagingTransferDescriptor(
     int mySourceStart = 0, mySourceEnd = 0;
     int sourceRepSlots = firstNodeLocalReps > 0 ? firstNodeLocalReps : numLocalReps;
     int activeSourceSlots = sourceRepSlots;
-    for (int node = firstRepNodeDest; node >= 0 && node <= myNode; node++) {
+    for (int node = firstRepNodeDest; node >= 0 && node <= myNode; node += stagingRingNodeStep(&lb)) {
       int nodeLocalReps = 0;
       for (int rep = targetRepStart; rep < targetRepEnd; rep++) {
         int rr = getMeshRank(dstTensor, &fullDstInfo, dstInfo.shardIdx, rep);
@@ -746,7 +865,7 @@ ncclResult_t buildStagingTransferDescriptor(
     for (int rep = targetRepStart; rep < targetRepEnd; rep++) {
       int rr = getMeshRank(dstTensor, &fullDstInfo, dstInfo.shardIdx, rep);
       int rrNode = rankNode(rr);
-      if (rrNode < myNode && (ringPrevNode == -1 || rrNode > ringPrevNode)) {
+      if (rrNode < myNode && stagingNodeInRing(&lb, rrNode, myNode) && (ringPrevNode == -1 || rrNode > ringPrevNode)) {
         ringPrevNode = rrNode;
       }
     }
@@ -768,7 +887,7 @@ ncclResult_t buildStagingTransferDescriptor(
     for (int rep = targetRepStart; rep < targetRepEnd; rep++) {
       int rr = getMeshRank(dstTensor, &fullDstInfo, dstInfo.shardIdx, rep);
       int rrNode = rankNode(rr);
-      if (rrNode > myNode && (ringNextNode == -1 || rrNode < ringNextNode)) {
+      if (rrNode > myNode && stagingNodeInRing(&lb, rrNode, myNode) && (ringNextNode == -1 || rrNode < ringNextNode)) {
         ringNextNode = rrNode;
       }
     }
@@ -839,23 +958,6 @@ ncclResult_t buildStagingTransferDescriptor(
       }
     }
 
-    auto sourceTargetIndexForDstShard = [&](int ss, int targetDstShard) -> int {
-      int srcTargetCount = 0;
-      for (int ds = 0; ds < dstShardCount; ds++) {
-        ncclReshardTransferPlan dsPlan;
-        computeTransferPlan(srcDims, srcStrides, srcShardLayout, ss, dstDims, dstStrides, dstShardLayout, ds, ndims,
-                            epc_dummy, &dsPlan);
-        if (dsPlan.totalInnerTransfers == 0) {
-          continue;
-        }
-        if (ds == targetDstShard) {
-          return srcTargetCount;
-        }
-        srcTargetCount++;
-      }
-      return 0;
-    };
-
     /* Populate sources[] in shard order, classifying RDMA vs LSA. */
     desc->numSources = 0;
     for (int idx = 0; idx < numAllSources; idx++) {
@@ -875,12 +977,14 @@ ncclResult_t buildStagingTransferDescriptor(
       NCCL_M2N_CHECK(computeTransferPlanChecked(srcDims, srcStrides, srcShardLayout, ss, dstDims, dstStrides, dstShardLayout,
                                                 dstInfo.shardIdx, ndims, epc_dummy, &plan));
 
-      if (desc->numSources >= MAX_SOURCES) {
-        break;
-      }
+      NCCL_M2N_CHECK_ARG(desc->numSources < MAX_SOURCES, worldRank,
+                         "[STAGING] dst shard %d has more than MAX_SOURCES=%d source shards; "
+                         "validateStagingPlanLimits should have rejected this plan",
+                         dstInfo.shardIdx, MAX_SOURCES);
 
       int si = desc->numSources++;
       StagingPeerDescriptor* sd = &desc->sources[si];
+      desc->sourceColor[si] = pipeEdgeColor(ss, dstInfo.shardIdx);
 
       if (isMyRdma) {
         if (ringPrevRank != -1) {
@@ -918,7 +1022,6 @@ ncclResult_t buildStagingTransferDescriptor(
           int ringPrevLsaCount = ringPrevNumRdma * (ringPrevNumLocalReps - 1);
           desc->targetIndexOnSource[si] = ringPrevLsaCount + k;
           desc->rdmaTargetIndexOnSource[si] = k;
-          desc->channelTargetIndexOnSource[si] = sourceTargetIndexForDstShard(ss, dstInfo.shardIdx);
           desc->sourceNumTargets[si] = ringPrevNumRdma * ringPrevNumLocalReps;
           desc->sourceNumRdmaTargets[si] = ringPrevNumRdma;
         } else {
@@ -985,7 +1088,6 @@ ncclResult_t buildStagingTransferDescriptor(
           sourceNumTargetsCount = srcTargetCount;
           desc->targetIndexOnSource[si] = myTargetIdxOnSource;
           desc->rdmaTargetIndexOnSource[si] = myTargetIdxOnSource;
-          desc->channelTargetIndexOnSource[si] = desc->targetIndexOnSource[si];
           desc->sourceNumTargets[si] = sourceNumTargetsCount;
           desc->sourceNumRdmaTargets[si] = sourceNumTargetsCount;
         }
@@ -1057,8 +1159,6 @@ ncclResult_t buildStagingTransferDescriptor(
         }
 
         desc->targetIndexOnSource[si] = handlerTargetIdxOnSource;
-        desc->channelTargetIndexOnSource[si] =
-          (ringPrevRank != -1) ? sourceTargetIndexForDstShard(ss, dstInfo.shardIdx) : handlerTargetIdxOnSource;
         desc->sourceNumTargets[si] = providerNumRdma * std::max(0, numLocalReps - 1);
         desc->sourceLsaHeadIndexOnProvider[si] = lsaTargetIdxOnProvider;
       }
@@ -1112,6 +1212,9 @@ ncclResult_t buildStagingTransferDescriptor(
 
         desc->destNumSources[ti] = numAllSources;
         desc->sourceIndexOnDest[ti] = idx;
+        for (int k = 0; k < numAllSources; k++) {
+          desc->destSourceColor[ti][k] = pipeEdgeColor(allSourceShards[k], dstInfo.shardIdx);
+        }
 
         RESHARD_TRACE(worldRank,
                       "  DST lsa_target[%d]: repRank=%d "
@@ -1147,6 +1250,9 @@ ncclResult_t buildStagingTransferDescriptor(
 
         desc->destNumSources[ti] = numAllSources;
         desc->sourceIndexOnDest[ti] = idx;
+        for (int k = 0; k < numAllSources; k++) {
+          desc->destSourceColor[ti][k] = pipeEdgeColor(allSourceShards[k], dstInfo.shardIdx);
+        }
         desc->destNumRdmaSources[ti] = ringNextNumRdma;
         desc->rdmaSourceIndexOnDest[ti] = idx - ringNextSrcStart;
         NCCL_M2N_CHECK_ARG(
@@ -1361,7 +1467,6 @@ ncclResult_t buildStagingDirectTransferDescriptor(ncclComm_t globalComm, void* s
 
       desc->targetIndexOnSource[si] = overlappingBeforeMe * numTargetReps + (dstInfo.repIdx - targetRepStart);
       desc->rdmaTargetIndexOnSource[si] = desc->targetIndexOnSource[si];
-      desc->channelTargetIndexOnSource[si] = desc->targetIndexOnSource[si];
       desc->sourceNumTargets[si] = totalOverlapping * numTargetReps;
       desc->sourceNumRdmaTargets[si] = desc->sourceNumTargets[si];
     }

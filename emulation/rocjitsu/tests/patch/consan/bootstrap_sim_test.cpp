@@ -53,6 +53,7 @@ constexpr uint64_t kOpaqueContext = 0x90000;
 constexpr uint64_t kReport = 0xa0000;
 
 constexpr std::string_view kTopology = R"({
+  "config_version": 1,
   "max_ticks":100000,"num_threads":1,"vm":{"arch":"rdna3"},
   "topology":{"root":{"name":"soc","type":"soc","children":[
     {"name":"vram","type":"gpu_memory"},
@@ -152,7 +153,7 @@ protected:
            test::TargetMode target_mode = {"gfx1100", 32}, uint32_t threads = 64,
            bool target_fixture = false, uint32_t output_words_per_wave = 1,
            bool seed_counters = false, uint32_t workgroups = 1,
-           std::unique_ptr<ExecutionPlugin> observer = {}) {
+           std::unique_ptr<ExecutionPlugin> observer = {}, uint32_t input_value = 7) {
 #ifdef CONSAN_FIXTURE_DIR
     const std::vector<uint8_t> original =
         test::read_fixture(target_fixture ? test::target_fixture_path(target_mode, fixture)
@@ -249,7 +250,8 @@ protected:
       ASSERT_EQ(kernels.size(), 1u);
       CodeObjectPatcher redirect(moved);
       ASSERT_TRUE(redirect.redirect_kernel_entry(kernels[0].descriptor_file_offset,
-                                                 input.kernel.entry_text_offset, bootstrap_offset));
+                                                 input.kernel.entry_text_offset, bootstrap_offset,
+                                                 section.size(), arch));
       image = std::move(redirect).emit();
     }
 
@@ -301,7 +303,6 @@ protected:
     const uint64_t descriptor = object.kernel_descriptor_offset("lds_producer_consumer");
     ASSERT_NE(descriptor, 0u);
     std::array<uint8_t, 16> arguments{};
-    const uint32_t input_value = 7;
     std::memcpy(arguments.data(), &input_value, sizeof(input_value));
     std::memcpy(arguments.data() + 4, &waves_per_workgroup, sizeof(waves_per_workgroup));
     std::memcpy(arguments.data() + 8, &kOutput, sizeof(kOutput));
@@ -387,6 +388,7 @@ protected:
     (void)output_words_per_wave;
     (void)workgroups;
     (void)observer;
+    (void)input_value;
 #endif
   }
 };
@@ -710,6 +712,52 @@ std::vector<ObservedAccess> published_accesses(const RunResult &result, bool exh
     }
   }
   return accesses;
+}
+
+TEST_F(ConSanBootstrapSim, TerminalDeallocationCoversAccessAndBypassPathsOnce) {
+  const test::TargetMode target = {.target = "gfx1250", .wave_size = 32};
+  for (const uint32_t input : {0u, 7u}) {
+    SCOPED_TRACE(input);
+    RunResult before, after;
+    ASSERT_NO_FATAL_FAILURE(
+        run("native-47", Bootstrap::None, before, target, 64, true, 1, false, 1, {}, input));
+    ASSERT_NO_FATAL_FAILURE(
+        run("native-47", Bootstrap::Instrumented, after, target, 64, true, 1, false, 1, {}, input));
+    expect_guest_state(before, after);
+    const std::vector<ObservedAccess> records = published_accesses(after);
+    EXPECT_EQ(records.size(), input == 0 ? 0u : 2u);
+    const uint64_t stride = report_row_bytes(after.manifest.sites.size(), false);
+    for (uint32_t wave = 0; wave < 2; ++wave) {
+      const uint64_t row = kReportHeaderBytes + wave * stride;
+      EXPECT_EQ(wire::read_u32(after.report, row + wire::kRowStatus), kCompletedRowStatus);
+      EXPECT_EQ(wire::read_u32(after.report, row + wire::kRowFinalSequence), input == 0 ? 0u : 1u);
+    }
+  }
+}
+
+TEST_P(ConSanTargetSim, OriginalDrainDataflowPreservesSeparatedAndRepeatedBarriers) {
+  const test::TargetMode target = GetParam();
+  for (const uint32_t fixture : {43u, 45u}) {
+    for (const uint32_t input : {6u, 7u}) {
+      SCOPED_TRACE(fixture);
+      SCOPED_TRACE(input);
+      const std::string name = "native-" + std::to_string(fixture);
+      RunResult before, after;
+      ASSERT_NO_FATAL_FAILURE(run(name, Bootstrap::None, before, target, 2 * target.wave_size, true,
+                                  1, false, 1, {}, input));
+      ASSERT_NO_FATAL_FAILURE(run(name, Bootstrap::Instrumented, after, target,
+                                  2 * target.wave_size, true, 1, false, 1, {}, input));
+      expect_guest_state(before, after);
+      const uint64_t stride = report_row_bytes(after.manifest.sites.size(), true);
+      for (uint32_t wave = 0; wave < 2; ++wave) {
+        const uint64_t row = kReportHeaderBytes + wave * stride;
+        EXPECT_EQ(*wire::read_u32(after.report, row + wire::kRowStatus) & kCompletedRowStatus,
+                  kCompletedRowStatus);
+        EXPECT_EQ(wire::read_u32(after.report, row + wire::kRowFinalPhase),
+                  fixture == 43 ? 1u : input);
+      }
+    }
+  }
 }
 
 TEST_P(ConSanTargetSim, AssemblyAliasPreservesAllGuestRegistersAndPublishesBothWaves) {
@@ -1122,6 +1170,86 @@ TEST_P(ConSanTargetSim, RepeatedAddressGroupExhaustionIsSeparateFromOccupiedBank
 #endif
 }
 
+TEST_P(ConSanTargetSim, DualInstructionsPreserveAliasedAddressesAndEveryResultWord) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size + 1;
+  for (const uint32_t width : {4u, 8u}) {
+    for (const std::string_view spacing : {"normal", "stride64"}) {
+      for (const bool high : {false, true}) {
+        const std::string fixture = "width-dual-b" + std::to_string(width * 8) + "-" +
+                                    std::string(spacing) + (high ? "-high" : "-values");
+        SCOPED_TRACE(fixture);
+        RunResult before, after;
+        ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, threads, true, 4));
+        ASSERT_NO_FATAL_FAILURE(
+            run(fixture, Bootstrap::Instrumented, after, target, threads, true, 4));
+        expect_guest_state(before, after);
+        std::vector<uint32_t> expected;
+        for (uint32_t wave = 0; wave < 3; ++wave) {
+          std::array<uint32_t, 4> words = {7u + wave, 0x89abcdefu,
+                                           width == 8 ? 0x13579bdfu : 0x76543210u,
+                                           width == 8 ? 0xfedcba98u : 0xa5a5a5a5u};
+          if (high && wave == 2) {
+            words.fill(0);
+          }
+          expected.insert(expected.end(), words.begin(), words.end());
+        }
+        EXPECT_EQ(before.full_output, expected);
+        EXPECT_EQ(after.full_output, expected);
+        const std::vector<ObservedAccess> records = published_accesses(after);
+        EXPECT_EQ(records.size(), high ? 4u : 6u);
+        for (const ObservedAccess &record : records) {
+          EXPECT_EQ(record.offset, record.wave * 64u);
+          EXPECT_EQ(record.mask, high ? uint64_t{1} << (target.wave_size - 1) : 1u);
+        }
+        const uint32_t stride = static_cast<uint32_t>(report_row_bytes(2, false));
+        for (uint32_t wave = 0; wave < 3; ++wave) {
+          EXPECT_EQ(wire::read_u32(after.report,
+                                   kReportHeaderBytes + wave * stride + wire::kRowFinalSequence),
+                    high && wave == 2 ? 0u : 2u);
+        }
+      }
+    }
+  }
+}
+
+#ifdef CONSAN_ANALYZER_ENABLED
+TEST_P(ConSanTargetSim, DualStoreCollisionHasTwoRealBaseGroupsAndOppositeOrdinals) {
+  const test::TargetMode target = GetParam();
+  for (const uint32_t width : {4u, 8u}) {
+    const std::string fixture =
+        "width-dual-b" + std::to_string(width * 8) + "-normal-cross-ordinal-collision";
+    SCOPED_TRACE(fixture);
+    RunResult before, after;
+    ASSERT_NO_FATAL_FAILURE(
+        run(fixture, Bootstrap::None, before, target, target.wave_size, true, 4));
+    ASSERT_NO_FATAL_FAILURE(
+        run(fixture, Bootstrap::Instrumented, after, target, target.wave_size, true, 4));
+    expect_guest_state(before, after);
+    const CapturedExecution execution = {
+        .serial = 41,
+        .dimensions = {{target.wave_size, 1, 1}, {target.wave_size, 1, 1}},
+        .group_bytes = after.manifest.entry.prepared_group_bytes,
+        .arguments = {},
+        .report = after.report};
+    const LdsRaceExecutionResult result = analyze_lds_race_execution(after.manifest, execution, 4);
+    EXPECT_TRUE(result.coverage_complete);
+    EXPECT_EQ(result.valid_observations, 4u);
+    EXPECT_EQ(result.cross_wave_pairs, 0u);
+    EXPECT_EQ(result.collision_groups, 1u);
+    EXPECT_EQ(result.collision_lane_pairs, 1u);
+    ASSERT_EQ(result.collision_examples.size(), 1u);
+    const LdsRaceFinding &finding = result.collision_examples.front();
+    EXPECT_EQ(finding.first.offset, 5u * width);
+    EXPECT_EQ(finding.second.offset, 5u * width);
+    EXPECT_EQ(finding.first.mask, 1u);
+    EXPECT_EQ(finding.second.mask, 2u);
+    EXPECT_EQ(finding.first.range_id, 1u);
+    EXPECT_EQ(finding.second.range_id, 0u);
+  }
+}
+#endif
+
 TEST_P(ConSanTargetSim, NativeWidthsPreserveEveryWordAndAllGuestState) {
   const test::TargetMode target = GetParam();
   const uint32_t wave_size = target.wave_size;
@@ -1187,8 +1315,9 @@ public:
   bool requires_serial_hot_hooks() const override { return true; }
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
                                         amdgpu::Wavefront &wave) override {
-    if (instruction.mnemonic() == mnemonic_ && wave.exec())
+    if (instruction.mnemonic() == mnemonic_ && wave.exec()) {
       masks_.at(wave.wave_in_group()).push_back(wave.exec());
+    }
   }
 
 private:
@@ -1344,8 +1473,9 @@ TEST_P(ConSanGroupFlatSim, GroupFlatUsesTheOriginalPointerAndGuestBarrier) {
                                       "load-readread",      "store-overlap", "store-adjacent",
                                       "store-ordered",      "store-tail",    "load-helper",
                                       "load-helperordered", "store-helper",  "store-helperordered"};
-  if (std::string_view(target.target) == "gfx1250")
+  if (std::string_view(target.target) == "gfx1250") {
     forms.insert(forms.end(), {"load-scalar", "store-scalar", "load-backward", "store-backward"});
+  }
   for (const std::string_view form : forms) {
     const bool store = form.starts_with("store-");
     const std::string_view scenario = form.substr(form.find('-') + 1);
@@ -1614,8 +1744,9 @@ public:
   bool requires_serial_hot_hooks() const override { return true; }
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
                                         amdgpu::Wavefront &wave) override {
-    if (!wave.exec())
+    if (!wave.exec()) {
       return;
+    }
     switch (instruction.amdgpu_operation()) {
     case amdgpu::Operation::DS_STORE_B8:
     case amdgpu::Operation::DS_WRITE_B8:
@@ -1741,8 +1872,9 @@ TEST_P(ConSanTargetSim, B96PreservesThreeWordsAndRecordsThePreGuestAddressOnce) 
       EXPECT_EQ(before_counts[wave], (std::array<unsigned, 2>{count, count}));
       EXPECT_EQ(after_counts[wave], before_counts[wave]);
       std::array<uint32_t, 4> words{7 + wave, 0x89abcdefu, 0x13579bdfu, 0xa5a5a5a5u};
-      if (!count)
+      if (!count) {
         words.fill(0);
+      }
       expected.insert(expected.end(), words.begin(), words.end());
     }
     EXPECT_EQ(before.full_output, expected);
@@ -1803,13 +1935,15 @@ public:
   bool observes_memory_routing() const override { return true; }
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &inst,
                                         amdgpu::Wavefront &wave) override {
-    if (inst.mnemonic() == mnemonic_)
+    if (inst.mnemonic() == mnemonic_) {
       trace_.issued_exec.push_back(wave.exec());
+    }
   }
   void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
                                   const Instruction &, amdgpu::Wavefront &wave) override {
-    if (access.mnemonic != mnemonic_)
+    if (access.mnemonic != mnemonic_) {
       return;
+    }
     EXPECT_EQ(access.bytes_per_lane(), width_);
     EXPECT_EQ(wave.wave_in_group(), 0u);
     ASSERT_EQ(trace_.issued_exec.size(), 1u);
@@ -1817,8 +1951,9 @@ public:
     trace_.routed_masks.push_back(access.request_lane_mask);
     ASSERT_EQ(access.addresses.size(), access.wavefront_size);
     for (uint32_t lane = 0; lane < access.wavefront_size; ++lane) {
-      if ((access.request_lane_mask & (uint64_t{1} << lane)) == 0)
+      if ((access.request_lane_mask & (uint64_t{1} << lane)) == 0) {
         continue;
+      }
       const uint32_t offset = scenario_ == "overlap" || scenario_ == "adjacent" ? 32 * (lane % 4)
                               : scenario_ == "short" && lane >= 4               ? 0
                                                                                 : 16 * lane;
@@ -1845,8 +1980,9 @@ TEST_F(ConSanBootstrapSim, TransposeIssuesOnceAndRoutesPhysicalSourceLanes) {
                                          : "ds_load_tr" + std::to_string(bits) + "_" + payload;
       for (const std::string_view scenario :
            {"full", "partial", "empty", "overlap", "adjacent", "short"}) {
-        if (cdna4 && scenario == "short")
+        if (cdna4 && scenario == "short") {
           continue;
+        }
         SCOPED_TRACE(target.target);
         SCOPED_TRACE(mnemonic);
         SCOPED_TRACE(scenario);
@@ -1873,21 +2009,24 @@ TEST_F(ConSanBootstrapSim, TransposeIssuesOnceAndRoutesPhysicalSourceLanes) {
           }
         }
         expect_guest_state(before, after);
-        if (cdna4 && scenario == "partial")
+        if (cdna4 && scenario == "partial") {
           continue; // ISA result is undefined; replay checks the diagnostic.
+        }
         ASSERT_EQ(after.full_output.size(), 4 * threads);
         for (uint32_t thread = 0; thread < threads; ++thread) {
           const auto expected =
               test::transpose_output(thread % target.wave_size, bits, cdna4, scenario);
-          for (uint32_t word = 0; word < 4; ++word)
+          for (uint32_t word = 0; word < 4; ++word) {
             EXPECT_EQ(after.full_output[4 * thread + word], expected[word])
                 << thread << " word " << word;
+          }
         }
         if (scenario == "short") {
           for (uint32_t lane = threads; lane < target.wave_size; ++lane) {
             const auto expected = test::transpose_output(lane, bits, cdna4, scenario);
-            for (uint32_t word = 0; word < width / 4; ++word)
+            for (uint32_t word = 0; word < width / 4; ++word) {
               EXPECT_EQ(after.waves[0].vgpr(8 + word, lane), expected[word]) << lane;
+            }
           }
         }
       }
@@ -1903,8 +2042,9 @@ public:
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
                                         amdgpu::Wavefront &wave) override {
     const std::string_view name = instruction.mnemonic();
-    if (wave.exec() && name.starts_with("ds_") && name.find("_d16") != std::string_view::npos)
+    if (wave.exec() && name.starts_with("ds_") && name.find("_d16") != std::string_view::npos) {
       instructions_.at(wave.wave_in_group()).emplace_back(name);
+    }
   }
 
 private:
@@ -1944,12 +2084,14 @@ TEST_P(ConSanTargetSim, D16AccessesSelectSubwordsAndExecuteEachGuestFormOnce) {
     ASSERT_EQ(after.full_output.size(), 4 * waves);
     for (uint32_t wave = 0; wave < waves; ++wave) {
       const bool empty = (peer && wave == 1) || (signed_byte && wave == 2);
-      if (empty)
+      if (empty) {
         EXPECT_TRUE(before_trace[wave].empty());
-      else
+      } else {
         EXPECT_EQ(before_trace[wave], operations);
-      if (peer)
+      }
+      if (peer) {
         continue;
+      }
       const std::array<uint32_t, 4> expected =
           empty ? std::array<uint32_t, 4>{}
                 : test::d16_output(target.target, wave, halfword, signed_byte);
@@ -2017,6 +2159,71 @@ TEST_F(ConSanBootstrapSim, MixedWidthBarrierPreservesTheIndependentCrossWaveValu
   EXPECT_EQ(records[1].offset, 4u);
   EXPECT_EQ(after.manifest.sites[0].width, 8u);
   EXPECT_EQ(after.manifest.sites[1].width, 4u);
+}
+
+TEST_P(ConSanTargetSim, WorkgroupXyzPreservesGuestInputsAndOneDimensionalRows) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  const bool ttmp =
+      std::string_view(target.target) == "gfx1201" || std::string_view(target.target) == "gfx1250";
+  for (const unsigned version : {4u, 5u, 6u}) {
+    for (const bool packed : {false, true}) {
+      const std::string fixture = test::xyz_fixture_name(packed, version);
+      SCOPED_TRACE(fixture);
+      RunResult before, after;
+      ASSERT_NO_FATAL_FAILURE(
+          run(fixture, Bootstrap::None, before, target, threads, true, 1, false, 2));
+      ASSERT_NO_FATAL_FAILURE(
+          run(fixture, Bootstrap::Instrumented, after, target, threads, true, 1, false, 2));
+      expect_guest_state(before, after);
+      EXPECT_EQ(before.full_output, (std::vector<uint32_t>{7, 8, 23, 24}));
+      ASSERT_EQ(after.waves.size(), 4u);
+      for (unsigned row = 0; row < 4; ++row) {
+        const ::rocjitsu::test::WavefrontSnapshot &wave = after.waves[row];
+        EXPECT_EQ(wave.sgpr(14), row / 2);
+        if (ttmp) {
+          EXPECT_EQ(wave.ttmp(7), 0u);
+          EXPECT_EQ(wave.ttmp(9), row / 2);
+        } else {
+          EXPECT_EQ(wave.sgpr(16), 0u);
+          EXPECT_EQ(wave.sgpr(17), 0u);
+        }
+        for (unsigned lane = 0; lane < target.wave_size; ++lane) {
+          EXPECT_EQ(wave.vgpr(0, lane), target.wave_size * (row % 2) + lane);
+        }
+      }
+      const std::vector<ObservedAccess> records = published_accesses(after);
+      ASSERT_EQ(records.size(), 8u);
+      for (unsigned index = 0; index < records.size(); ++index) {
+        const ObservedAccess &record = records[index];
+        EXPECT_EQ(record.workgroup, index / 4);
+        EXPECT_EQ(record.wave, index / 2 % 2);
+        EXPECT_EQ(record.site, index % 2);
+        EXPECT_EQ(record.mask, 1u);
+        EXPECT_EQ(record.offset, record.wave * 4);
+      }
+      EXPECT_TRUE(initialize_transport(after.manifest, {{threads, 2, 1}, {target.wave_size, 2, 1}},
+                                       after.manifest.entry.original_group_bytes, 0, 41, kReport)
+                      .failed());
+    }
+  }
+}
+
+TEST_F(ConSanBootstrapSim, WorkgroupXyzAcceptsExactlySixteenGfx1100Wave32Inputs) {
+  constexpr test::TargetMode target = {"gfx1100", 32};
+  constexpr std::string_view fixture = "group-packed-xyz-v5-user13";
+  RunResult before, after;
+  ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, 64, true, 1, false, 2));
+  ASSERT_NO_FATAL_FAILURE(
+      run(fixture, Bootstrap::Instrumented, after, target, 64, true, 1, false, 2));
+  expect_guest_state(before, after);
+  EXPECT_EQ(after.full_output, (std::vector<uint32_t>{7, 8, 23, 24}));
+  const std::vector<ObservedAccess> records = published_accesses(after);
+  ASSERT_EQ(records.size(), 8u);
+  for (size_t index = 0; index < records.size(); ++index) {
+    EXPECT_EQ(records[index].workgroup, index / 4);
+    EXPECT_EQ(records[index].wave, index / 2 % 2);
+  }
 }
 
 TEST_F(ConSanBootstrapSim, BoundedWorkgroupsPreserveEveryOutputRegisterAndLaunchIdentity) {

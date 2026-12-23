@@ -48,7 +48,7 @@
 #include <optional>
 #include <regex>
 #include <string>
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <link.h>
 #include <dlfcn.h>
 #include <amdgpu_drm.h>
@@ -59,6 +59,8 @@
 #define AT_SECURE 23
 #endif
 #endif
+
+#include <cinttypes>
 
 #include "core/inc/runtime.h"
 #include "core/inc/hsa_table_interface.h"
@@ -91,6 +93,7 @@ extern "C" void __sanitizer_purge_allocator(void);
 #include "core/util/memory.h"
 #include "core/util/os.h"
 #include "core/util/poll_backoff.h"
+#include "core/util/logging.h"
 #include "inc/hsa_ven_amd_aqlprofile.h"
 
 #ifndef HSA_VERSION_MAJOR
@@ -110,7 +113,7 @@ extern "C" void __sanitizer_purge_allocator(void);
 ROCPROFILER_REGISTER_DEFINE_IMPORT(hsa, ROCP_REG_VERSION)
 #endif
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 const char rocrbuildid[] __attribute__((used)) = "ROCR BUILD ID: " STRING(ROCR_BUILD_ID);
 #else
 #include "loader/executable.hpp"
@@ -121,6 +124,50 @@ extern r_debug _amdgpu_r_debug;
 namespace rocr {
 extern void _loader_debug_state();
 namespace core {
+
+// ============================================================================
+// File-scope metrics for memory and IPC tracking (fixes thread-safety bug)
+// ============================================================================
+namespace {
+// IPC attachment metrics for leak detection
+struct IPCMetrics {
+  std::atomic<uint64_t> attach_count{0};  // Total attachments ever
+  std::atomic<uint64_t> active_count{0};  // Currently active attachments
+};
+static IPCMetrics g_ipc_metrics;
+
+// Records one successful IPC attachment. Called from every success path of
+// IPCAttach so that the live count matches the number of IPCDetach calls that
+// can follow.
+static void TrackIPCAttach(void* mapped_ptr, size_t len, uint32_t num_agents) {
+  uint64_t attach_num = g_ipc_metrics.attach_count.fetch_add(1, std::memory_order_relaxed) + 1;
+  uint64_t active = g_ipc_metrics.active_count.fetch_add(1, std::memory_order_relaxed) + 1;
+
+  LogDebug(rocr::LOG_IPC,
+           "IPCAttach: mapped=%p len=%zu num_agents=%u attach_id=%" PRIu64 " active=%" PRIu64,
+           mapped_ptr, len, num_agents, attach_num, active);
+
+  if (active > 100) {
+    LogWarning(rocr::LOG_IPC | rocr::LOG_HEALTH,
+               "High IPC attachment count: active=%" PRIu64 " total=%" PRIu64
+               " POTENTIAL_LEAK ptr=%p",
+               active, attach_num, mapped_ptr);
+  }
+}
+
+// Records one IPC detachment. Saturates at zero so that an unmatched detach
+// cannot wrap the live count and trip the leak warning.
+static void TrackIPCDetach(void* ptr) {
+  uint64_t active = g_ipc_metrics.active_count.load(std::memory_order_relaxed);
+  while (active != 0 && !g_ipc_metrics.active_count.compare_exchange_weak(
+                            active, active - 1, std::memory_order_relaxed)) {
+  }
+  uint64_t remaining = (active == 0) ? 0 : active - 1;
+
+  LogDebug(rocr::LOG_IPC, "IPCDetach: ptr=%p remaining_active=%" PRIu64, ptr, remaining);
+}
+}  // anonymous namespace
+
 bool g_use_interrupt_wait;
 bool g_use_mwaitx;
 bool g_use_yielding_poll;
@@ -131,7 +178,6 @@ hsa_status_t Runtime::Acquire() {
   std::lock_guard<std::mutex> boot(bootstrap_lock());
 
   if (runtime_singleton_ == NULL) {
-    memset(log_flags, 0, sizeof(log_flags));
     runtime_singleton_ = new Runtime();
   }
 
@@ -345,26 +391,55 @@ hsa_status_t Runtime::IterateAgent(hsa_status_t (*callback)(hsa_agent_t agent, v
 hsa_status_t Runtime::AllocateMemory(const MemoryRegion* region, size_t size,
                                      MemoryRegion::AllocateFlags alloc_flags, void** address,
                                      int agent_node_id) {
+  // agent_node_id is an optional override and is 0 ("unspecified") on every
+  // public allocation path. The driver resolves the node it actually asks KFD
+  // for from the owning region unless the override applies, so both values are
+  // reported rather than guessing which one the driver chose. See
+  // core/driver/kfd/amd_kfd_driver.cpp, AllocateMemory().
+  const uint32_t owner_node = region->owner()->node_id();
+
+  ROCR_TRACE_ENTER(rocr::LOG_MEM, "region=%p size=%zu flags=0x%x node=%u agent_node=%d",
+                   (const void*)region, size, alloc_flags, owner_node, agent_node_id);
+
   size_t size_requested = size;  // region->Allocate(...) may align-up size to granularity
   DriverMemoryHandle driver_handle{};
   hsa_status_t status = region->Allocate(size, alloc_flags, agent_node_id, &driver_handle);
   // Track the allocation result so that it could be freed properly.
   if (status == HSA_STATUS_SUCCESS) {
     *address = driver_handle.vaddr;
-    std::lock_guard<std::shared_mutex> lock(memory_lock_);
-    allocation_map_[*address] =
-        AllocationRegion(region, size, size_requested, alloc_flags, driver_handle);
+
+    {
+      std::lock_guard<std::shared_mutex> lock(memory_lock_);
+      allocation_map_[*address] =
+          AllocationRegion(region, size, size_requested, alloc_flags, driver_handle);
+    }
+
+    // Logging is deliberately outside memory_lock_. Emitting a line takes the
+    // logging file lock and flushes, and memory_lock_ is the writer lock that
+    // every allocate, free and pointer query in the process contends on.
+    LogDebug(rocr::LOG_MEM,
+             "AllocateMemory: ptr=%p size=%zu requested=%zu flags=0x%x node=%u agent_node=%d",
+             *address, size, size_requested, alloc_flags, owner_node, agent_node_id);
+  } else {
+    LogWarning(rocr::LOG_MEM,
+               "AllocateMemory failed: size=%zu flags=0x%x node=%u agent_node=%d status=%d",
+               size_requested, alloc_flags, owner_node, agent_node_id, status);
   }
 
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_MEM, status);
   return status;
 }
 
 hsa_status_t Runtime::FreeMemory(void* ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_MEM, "ptr=%p", ptr);
+
   if (ptr == nullptr) {
+    ROCR_TRACE_EXIT(rocr::LOG_MEM, " -> HSA_STATUS_SUCCESS (null ptr)");
     return HSA_STATUS_SUCCESS;
   }
 
   const MemoryRegion* region = nullptr;
+  size_t size = 0;
   std::unique_ptr<std::vector<AllocationRegion::notifier_t>> notifiers;
   MemoryRegion::AllocateFlags alloc_flags = core::MemoryRegion::AllocateNoFlags;
   DriverMemoryHandle driver_handle{};
@@ -379,6 +454,7 @@ hsa_status_t Runtime::FreeMemory(void* ptr) {
       return HSA_STATUS_ERROR_INVALID_ALLOCATION;
     }
     region = it->second.region;
+    size = it->second.size;
     alloc_flags = it->second.alloc_flags;
     driver_handle = it->second.driver_handle;
 
@@ -487,6 +563,9 @@ hsa_status_t Runtime::FreeMemory(void* ptr) {
     return HSA_STATUS_ERROR;
   }
 
+  LogDebug(rocr::LOG_MEM, "FreeMemory: ptr=%p size=%zu", ptr, size);
+
+  ROCR_TRACE_EXIT(rocr::LOG_MEM, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
 
@@ -747,7 +826,7 @@ hsa_status_t Runtime::GetPreferredEngine(core::Agent* dst_agent, core::Agent* sr
   const bool src_gpu = (src_agent->device_type() == core::Agent::DeviceType::kAmdGpuDevice);
   core::Agent* copy_agent = (src_gpu) ? src_agent : dst_agent;
 
-  return copy_agent->DmaPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
+  return copy_agent->QueryPreferredEngine(*dst_agent, *src_agent, recommended_ids_mask);
 }
 
 hsa_status_t Runtime::FillMemory(void* ptr, uint32_t value, size_t count) {
@@ -1019,7 +1098,6 @@ hsa_status_t Runtime::InteropMap(uint32_t num_agents, Agent** agents, hsa_handle
 
   if (num_agents > tinyArraySize) {
     nodes = new HSAuint32[num_agents];
-    if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -1519,6 +1597,16 @@ hsa_status_t Runtime::SetPtrInfoData(const void* ptr, void* userptr) {
 
 #define IPC_SOCK_SERVER_DMABUF_FD_HANDLE_LENGTH 64
 #define IPC_SOCK_SERVER_NAME_LENGTH 32
+// hsa_amd_ipc_memory_t handle[5] is unused by the DMA-BUF export layout and
+// always zeroed by older runtimes via the memset in IPCCreate. New exporters
+// publish the IPC socket server connection token there, tagged with this
+// marker bit (tokens are 20 bits on Linux - kernel autobind names - and
+// below 2^31 for Windows pids, so the tag cannot collide with a token).
+// handle[2] keeps its legacy meaning (exporter pid). Importers connect by
+// token when the marker is present and fall back to the legacy pid-derived
+// "xhsa<pid>" socket name otherwise, preserving old-exporter -> new-importer
+// interoperability.
+#define IPC_HANDLE_TOKEN_MARKER 0x80000000u
 #define IPC_SOCK_SERVER_CONN_CLOSE_HANDLE UINT64_MAX
 void Runtime::AsyncIPCSockServerConnLoop(void*) {
   auto& ipc_sock_server_fd_ = runtime_singleton_->ipc_sock_server_fd_;
@@ -1566,6 +1654,8 @@ void Runtime::AsyncIPCSockServerConnLoop(void*) {
 }
 
 hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* handle) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "ptr=%p len=%zu handle=%p", ptr, len, (const void*)handle);
+
   static_assert(sizeof(hsa_amd_ipc_memory_t) == sizeof(HsaSharedMemoryHandle),
                 "Thunk IPC mismatch.");
 
@@ -1617,13 +1707,15 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
   uint32_t dmaBufFdHandleHi = (reinterpret_cast<uint64_t>(ptr) >> 32);
   handle->handle[0] = dmaBufFdHandleLo;
   handle->handle[1] = dmaBufFdHandleHi;
-  handle->handle[2] = os::GetProcessId();  // socket server name handle
+  handle->handle[2] = os::GetProcessId();  // legacy socket server name handle
 
   Agent* agent = Agent::Convert(info.agentOwner);
   handle->handle[3] = agent->device_type() == Agent::kAmdCpuDevice;
   // System sub allocations are not supported for now.
   if (handle->handle[3] && useFrag) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   handle->handle[4] = agent->node_id();
+  // handle[5] (the marker-tagged connection token) is stamped under
+  // ipc_sock_server_lock_ after the server is known to exist; see below.
   if (useFrag) handle->handle[6] |= 0x80000000 | fragOffset;
 
   // Work around to defer export on import call to minimize FD creation.
@@ -1696,8 +1788,9 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
     if (old_thread) {
       lock.unlock();
       // Wake up the server thread blocked in accept() by sending close signal
-      IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
-                      nullptr, false, 0);
+      IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr,
+                      nullptr, nullptr, false, 0,
+                      IPC_HANDLE_TOKEN_MARKER | ipc_sock_server_token_);
       os::WaitForThread(old_thread);
       os::CloseThread(old_thread);
       lock.lock();
@@ -1710,10 +1803,12 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
     // Re-check after unlock/relock because another thread could have created
     // the server while we were waiting for the old thread to exit.
     if (ipc_sock_server_conns_.empty() && !ipc_sock_server_thread_) {
-      char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
-      snprintf(socketName, sizeof(socketName), "xhsa%i", handle->handle[2]);
-
-      ipc_sock_server_fd_ = os::CreateIPCServer(socketName, 1);
+      // The OS layer generates a collision-free server name and returns the
+      // connection token for importers (Linux: kernel-autobound abstract
+      // socket name, unique per network namespace; Windows: process id).
+      // Pid-derived names collide across containers that share a network
+      // namespace while having separate pid namespaces.
+      ipc_sock_server_fd_ = os::CreateIPCServerUnique(&ipc_sock_server_token_, 1);
       assert(ipc_sock_server_fd_ != os::INVALID_SOCKET_VALUE &&
              "DMA buffer could not"
              "be exported for IPC!");
@@ -1728,11 +1823,23 @@ hsa_status_t Runtime::IPCCreate(void* ptr, size_t len, hsa_amd_ipc_memory_t* han
       }
     }
   }
+  // Publish the live server's connection token (tagged with the marker bit)
+  // so new importers can connect by token; handle[2] already carries the
+  // legacy pid-derived name for older importers. Read under
+  // ipc_sock_server_lock_: the token changes whenever the server is torn
+  // down and recreated. Tokens are 20 bits on Linux; a theoretical Windows
+  // pid >= 2^31 falls back to the legacy name, which is identical there.
+  if (ipc_sock_server_token_ < IPC_HANDLE_TOKEN_MARKER)
+    handle->handle[5] = IPC_HANDLE_TOKEN_MARKER | ipc_sock_server_token_;
   ipc_sock_server_conns_[reinterpret_cast<uint64_t>(ptr)] = len;
 
   // TODO: fragment block discard for better memory performance causes memory violations
   // with DMABuf export even when synchronously called. Bypass for now.
 
+  // The handle contents are a capability token and are deliberately not logged.
+  LogDebug(rocr::LOG_IPC, "IPCCreate: ptr=%p len=%zu", ptr, len);
+
+  ROCR_TRACE_EXIT(rocr::LOG_IPC, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
 
@@ -1750,12 +1857,22 @@ void Runtime::ReleaseImportHandles(HsaMemoryObjectHandle owner,
 
 int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, unsigned int numNodes,
                              HSAuint32* nodes, void** importAddress, HSAuint64* importSize,
-                             bool isDmabufSysmem, uint32_t shared_handle) {
-  char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
-  snprintf(socketName, IPC_SOCK_SERVER_NAME_LENGTH, "xhsa%i", conn_handle);
+                             bool isDmabufSysmem, uint32_t shared_handle, uint32_t token_word) {
   std::chrono::milliseconds timeout(10000);
   std::chrono::milliseconds retryInterval(1);
-  os::IPCSocket socket_fd = os::ConnectToIPCServer(socketName, timeout, retryInterval);
+  os::IPCSocket socket_fd;
+  if (token_word & IPC_HANDLE_TOKEN_MARKER) {
+    // New exporter: handle[5] carries the marker-tagged server connection
+    // token; the OS layer maps it to the name.
+    socket_fd = os::ConnectToIPCServerByToken(token_word & ~IPC_HANDLE_TOKEN_MARKER, timeout,
+                                              retryInterval);
+  } else {
+    // Legacy exporter (handle[5] zeroed): connect to the pid-derived
+    // abstract socket name, exactly as pre-token runtimes do.
+    char socketName[IPC_SOCK_SERVER_NAME_LENGTH];
+    snprintf(socketName, IPC_SOCK_SERVER_NAME_LENGTH, "xhsa%i", conn_handle);
+    socket_fd = os::ConnectToIPCServer(socketName, timeout, retryInterval);
+  }
   assert(socket_fd != os::INVALID_SOCKET_VALUE && "Connection to export DMA buffer not made!");
   if (socket_fd == os::INVALID_SOCKET_VALUE) return -1;
 
@@ -1880,6 +1997,9 @@ int Runtime::IPCClientImport(uint32_t conn_handle, uint64_t dmabuf_fd_handle, un
 
 hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, uint32_t num_agents,
                                 Agent** agents, void** mapped_ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "handle=%p len=%zu num_agents=%u", (const void*)handle, len,
+                   num_agents);
+
   static const int tinyArraySize = 8;
   void* importAddress;
   HSAuint64 importSize;
@@ -1920,7 +2040,7 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
   auto importMemory = [&](unsigned int numNodes, HSAuint32* nodes, bool isSysMem) {
     int ret = ipc_dmabuf_supported_
         ? IPCClientImport(importHandle.handle[2], dmaBufFDHandle, numNodes, nodes, &importAddress,
-                          &importSize, isSysMem, importHandle.handle[7])
+                          &importSize, isSysMem, importHandle.handle[7], importHandle.handle[5])
         : HSAKMT_CALL(hsaKmtRegisterSharedHandle(
               reinterpret_cast<const HsaSharedMemoryHandle*>(&importHandle), &importAddress,
               &importSize));
@@ -1976,7 +2096,13 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
 
     hsa_status_t err = importMemory(0, NULL, isDmabufSysMem);
     if (err != HSA_STATUS_SUCCESS) return err;
-    if (!isDmabufSysMem) return mapMemoryToNodes(0, NULL);
+    if (!isDmabufSysMem) {
+      // A success here is a third attach path and must be counted, or the live
+      // count permanently understates the attachments a detach can follow.
+      hsa_status_t map_err = mapMemoryToNodes(0, NULL);
+      if (map_err == HSA_STATUS_SUCCESS) TrackIPCAttach(*mapped_ptr, len, num_agents);
+      return map_err;
+    }
 
     // System memory DMA Buf import
     void* cpuPtr = nullptr;
@@ -2037,6 +2163,8 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     registerImport(bo, gpu_node_id, std::move(peerImports), intermediateAddr);
 
     *mapped_ptr = importAddress;
+    TrackIPCAttach(*mapped_ptr, len, num_agents);
+    ROCR_TRACE_EXIT_STATUS(rocr::LOG_IPC, HSA_STATUS_SUCCESS);
     return HSA_STATUS_SUCCESS;
   }
 
@@ -2045,7 +2173,6 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     nodes = new HSAuint32[num_agents];
   else
     nodes = (HSAuint32*)alloca(sizeof(HSAuint32) * num_agents);
-  if (nodes == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   MAKE_SCOPE_GUARD([&]() {
     if (num_agents > tinyArraySize) delete[] nodes;
@@ -2055,12 +2182,23 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     agents[i]->GetInfo((hsa_agent_info_t)HSA_AMD_AGENT_INFO_DRIVER_NODE_ID, &nodes[i]);
 
   hsa_status_t err = importMemory(num_agents, nodes, false);
-  if (err != HSA_STATUS_SUCCESS) return err;
+  if (err != HSA_STATUS_SUCCESS) {
+    LogWarning(rocr::LOG_IPC, "IPCAttach failed: len=%zu num_agents=%u status=%d", len,
+                   num_agents, err);
+    return err;
+  }
 
-  return mapMemoryToNodes(num_agents, nodes);
+  err = mapMemoryToNodes(num_agents, nodes);
+  if (err == HSA_STATUS_SUCCESS) {
+    TrackIPCAttach(*mapped_ptr, len, num_agents);
+  }
+  ROCR_TRACE_EXIT_STATUS(rocr::LOG_IPC, err);
+  return err;
 }
 
 hsa_status_t Runtime::IPCDetach(void* ptr) {
+  ROCR_TRACE_ENTER(rocr::LOG_IPC, "ptr=%p", ptr);
+
   bool ldrmImportCleaned = false;
   {  // Handle imported fragments.
     std::unique_lock<std::shared_mutex> lock(memory_lock_);
@@ -2103,6 +2241,10 @@ hsa_status_t Runtime::IPCDetach(void* ptr) {
     if (HSAKMT_CALL(hsaKmtDeregisterMemory(ptr)) != HSAKMT_STATUS_SUCCESS)
       return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
+
+  TrackIPCDetach(ptr);
+
+  ROCR_TRACE_EXIT(rocr::LOG_IPC, " -> HSA_STATUS_SUCCESS");
   return HSA_STATUS_SUCCESS;
 }
 
@@ -2477,16 +2619,6 @@ void Runtime::ConcurrentAsyncEvents::Clear() {
   asyncEventPool_.clear();
 }
 
-bool Runtime::ConcurrentAsyncEvents::GetEvent(AsyncEventItem& event) {
-  AsyncEventItem* item = event_queue_.dequeue();
-  if (item != nullptr) {
-    event = *item;
-    asyncEventPool_.free(item);
-    return true;
-  }
-  return false;
-}
-
 bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& all_events) {
   AsyncEventItem* item = nullptr;
   while (!event_queue_.empty()) {
@@ -2498,14 +2630,6 @@ bool Runtime::ConcurrentAsyncEvents::GetAllEvents(std::vector<AsyncEventItem>& a
     asyncEventPool_.free(item);
   }
   return true;
-}
-
-void Runtime::ConcurrentAsyncEvents::AddEventsBack(const std::vector<AsyncEventItem>& events) {
-  for (const auto& event : events) {
-    AsyncEventItem* item = asyncEventPool_.alloc();
-    *item = event;
-    event_queue_.enqueue(item);
-  }
 }
 
 size_t Runtime::ConcurrentAsyncEvents::Size() { return event_queue_.size(); }
@@ -2822,6 +2946,7 @@ Runtime::Runtime()
       thunkLoader_(nullptr),
       kfd_version{},
       ipc_sock_server_fd_(os::INVALID_SOCKET_VALUE),
+      ipc_sock_server_token_(0),
       ipc_sock_server_thread_(nullptr),
       ipc_sock_server_shutdown_in_progress_(false) {
   virtual_mem_api_supported_ = false;
@@ -2832,9 +2957,15 @@ Runtime::Runtime()
   g_use_mwaitx = true;
   g_use_yielding_poll = false;
   g_use_clflushopt = false;
-  ::_amdgpu_r_debug = {11, nullptr, reinterpret_cast<uintptr_t>(&_loader_debug_state),
-                       r_debug::RT_CONSISTENT, 0};
-  log_file = stderr;
+  // Assigned field by field rather than brace-initialised: glibc types r_brk
+  // and r_ldbase as integers while FreeBSD types them as a function pointer and
+  // a void*, so no single braced initialiser is valid on both.
+  ::_amdgpu_r_debug.r_version = 11;
+  ::_amdgpu_r_debug.r_map = nullptr;
+  ::_amdgpu_r_debug.r_brk =
+      reinterpret_cast<decltype(::_amdgpu_r_debug.r_brk)>(&_loader_debug_state);
+  ::_amdgpu_r_debug.r_state = r_debug::RT_CONSISTENT;
+  ::_amdgpu_r_debug.r_ldbase = 0;
 }
 
 hsa_status_t Runtime::Load() {
@@ -2850,6 +2981,11 @@ hsa_status_t Runtime::Load() {
   }
 
   flag_.Refresh();
+
+  // Initialize logging system after flags are parsed
+  rocr::log_init(flag_.log_level(), flag_.log_mask(), flag_.log_file());
+
+  LogInfo(rocr::LOG_INIT, "Runtime::Load() starting");
 
   if (flag_.device_mem_no_host_access()) {
     log_warning_n(1,
@@ -2868,7 +3004,7 @@ hsa_status_t Runtime::Load() {
     return HSA_STATUS_ERROR_NOT_INITIALIZED;
   }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   if (!thunkLoader_->CheckThunkAbi()) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
@@ -2931,8 +3067,9 @@ hsa_status_t Runtime::Load() {
   // Initialize IPC support mode
   InitIPCDmaBufSupport();
 
-  // Load svm profiler (Linux-only: relies on KFD SMI events via poll/eventfd)
-#if defined(__linux__)
+  // Load svm profiler (needs KFD SMI events via poll/eventfd, which both Linux
+  // and FreeBSD provide)
+#if defined(__linux__) || defined(__FreeBSD__)
   svm_profile_.reset(new AMD::SvmProfileControl);
 #else
   if (!flag_.svm_profile().empty()) {
@@ -2941,22 +3078,29 @@ hsa_status_t Runtime::Load() {
   }
 #endif
 
+  LogInfo(rocr::LOG_INIT, "Runtime::Load() completed: %zu GPU agents, %zu CPU agents",
+              gpu_agents_.size(), cpu_agents_.size());
+
   return HSA_STATUS_SUCCESS;
 }
 
 void Runtime::Unload() {
+  LogInfo(rocr::LOG_INIT, "Runtime::Unload() starting");
+
   // Close IPC socket server. Capture thread handle under lock to avoid race
   // with IPCCreate which may be restarting the server concurrently.
   os::Thread thread_to_close = nullptr;
+  uint32_t token_to_signal = 0;
   {
     std::lock_guard<std::mutex> lock(ipc_sock_server_lock_);
     thread_to_close = ipc_sock_server_thread_;
+    token_to_signal = ipc_sock_server_token_;
     ipc_sock_server_thread_ = nullptr;
   }
 
   if (thread_to_close) {
     IPCClientImport(os::GetProcessId(), IPC_SOCK_SERVER_CONN_CLOSE_HANDLE, 0, nullptr, nullptr,
-                    nullptr, false, 0);
+                    nullptr, false, 0, IPC_HANDLE_TOKEN_MARKER | token_to_signal);
     os::WaitForThread(thread_to_close);
     os::CloseThread(thread_to_close);
   }
@@ -3030,6 +3174,11 @@ void Runtime::Unload() {
     delete thunkLoader_;
     thunkLoader_ = nullptr;
   }
+
+  LogInfo(rocr::LOG_INIT, "Runtime::Unload() completed");
+
+  // Shutdown logging system last
+  rocr::log_shutdown();
 }
 
 void Runtime::LoadExtensions() {
@@ -3124,7 +3273,7 @@ void Runtime::CheckVirtualMemApiSupport() {
   if (kfd_version.KernelInterfaceMajorVersion > 1 ||
       (kfd_version.KernelInterfaceMajorVersion == 1 &&
        kfd_version.KernelInterfaceMinorVersion >= 15)) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
     char* error;
 
     fn_amdgpu_device_get_fd = (int (*)(HsaAMDGPUDeviceHandle device_handle))dlsym(
@@ -3157,7 +3306,7 @@ void Runtime::InitIPCDmaBufSupport() {
 
   GetSystemInfo(HSA_AMD_SYSTEM_INFO_DMABUF_SUPPORTED, &dmabuf_supported);
   if (!dmabuf_supported) return;
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
   char* error;
   fn_amdgpu_device_get_fd = (int (*)(HsaAMDGPUDeviceHandle device_handle))dlsym(
       thunkLoader()->IsDXG() ? thunkLoader()->ThunkHandle() : RTLD_DEFAULT, "amdgpu_device_get_fd");
@@ -3241,9 +3390,16 @@ void Runtime::LoadTools() {
   if (tool_names != "") {
     names = parse_tool_names(std::move(tool_names));
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
+#if defined(__FreeBSD__)
+    // issetugid() is FreeBSD's equivalent of glibc's AT_SECURE: it reports
+    // whether the process started with elevated privileges, which already
+    // subsumes the euid/egid comparisons below.
+    const bool secure = issetugid() != 0;
+#else
     const bool secure =
         (geteuid() != getuid()) || (getegid() != getgid()) || (getauxval(AT_SECURE) != 0);
+#endif
     if (secure) {
       if (!names.empty() && flag().report_tool_load_failures())
         fprintf(stderr,
@@ -4071,7 +4227,7 @@ Agent* Runtime::GetSVMPrefetchAgent(void* ptr, size_t size) {
 hsa_status_t Runtime::SvmBatchDiscard(void** ptrs, size_t* sizes, uint32_t count,
                                       uint32_t num_dep_signals, const hsa_signal_t* dep_signals,
                                       hsa_signal_t completion_signal) {
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(__FreeBSD__)
   return HSA_STATUS_ERROR;
 #else
   const size_t kPageSize = os::PageSize();
@@ -4232,7 +4388,7 @@ hsa_status_t Runtime::SvmDiscardAndPrefetchBatch(void** ptrs, size_t* sizes, uin
                                                  uint32_t num_dep_signals,
                                                  const hsa_signal_t* dep_signals,
                                                  hsa_signal_t completion_signal) {
-#if !defined(__linux__)
+#if !defined(__linux__) && !defined(__FreeBSD__)
   return HSA_STATUS_ERROR;
 #else
   const size_t kPageSize = os::PageSize();
@@ -4418,7 +4574,7 @@ hsa_status_t Runtime::VMemoryAddressReserve(void** va, size_t size, uint64_t add
     // Hint to enable THP for large host allocations which can help in performance gain
     constexpr size_t kLargePageSize = 2 * 1024 * 1024;
     if (size >= kLargePageSize) {
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
       if (madvise(aligned, size, MADV_HUGEPAGE))
         debug_warning(false && "madvise with MADV_HUGEPAGE failed");
 #endif
@@ -4500,15 +4656,23 @@ hsa_status_t Runtime::VMemoryHandleCreate(const MemoryRegion* region, size_t siz
   core::DriverMemoryHandle driver_handle = {};
   auto agentOwner = region->owner();
 
-  /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import 
-  that follows must be done using the same GPU. Rocr chooses the first enabled GPU here
-  and passes it down instead of letting thunk fall back to the default gpu node 0 */
+  /* Host memory has no DRM device of its own, so the GTT allocation and the DRM import
+  that follows must be done using the same GPU. Rocr chooses that GPU here and passes it
+  down instead of letting thunk fall back to the default gpu node 0 */
   core::Agent* agent_for_drm = agentOwner;
   core::Agent* drm_owner = nullptr;
   uint32_t alloc_node_id = 0;
   if (agentOwner->device_type() == core::Agent::DeviceType::kAmdCpuDevice) {
     if (gpu_agents().empty()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     agent_for_drm = gpu_agents()[0];
+    // The driver places GTT pages on the NUMA node of the GPU that allocates them, so
+    // prefer a GPU attached to the owning CPU agent's node.
+    for (auto gpu : gpu_agents()) {
+      if (gpu->GetNearestCpuAgent() == agentOwner) {
+        agent_for_drm = gpu;
+        break;
+      }
+    }
     drm_owner = agent_for_drm;
     alloc_node_id = agent_for_drm->node_id();
     alloc_flags |= MemoryRegion::AllocateGTTAccess;
@@ -4715,6 +4879,17 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
     if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) return HSA_STATUS_ERROR;
 
     MemoryHandle* memHandle = mappedHandle->mem_handle;
+
+    // Map imported dma-bufs through the fd so the exporting device services CPU faults.
+    // A render-node offset from any other device SIGBUSes on first access.
+    if (memHandle->imported && !memHandle->is_fabric_handle) {
+      if (!rocr::os::MapMemory(va, size, PermissionsToMemProt(perms),
+                               memHandle->driver_handle.dmabuf_fd, mappedHandle->offset)) {
+        return HSA_STATUS_ERROR;
+      }
+      permissions = perms;
+      return HSA_STATUS_SUCCESS;
+    }
 
     // For imported handles, we don't have a region/drm_owner 
     // we can import into first enabled gpu agent for getting an mmap_offset
@@ -5236,13 +5411,49 @@ hsa_status_t Runtime::VMemoryGetHandleInfo(hsa_amd_vmem_alloc_handle_t allocHand
   return HSA_STATUS_SUCCESS;
 }
 
-hsa_status_t Runtime::EnableLogging(uint8_t* flags, void* file) {
-  memcpy(log_flags, flags, sizeof(log_flags));
 
-  if (file)
-    log_file = reinterpret_cast<FILE*>(file);
-  else
-    log_file = stderr;
+hsa_status_t Runtime::EnableLogging(uint8_t* flags, void* file) {
+  // Public API: hsa_amd_enable_logging(). This is the switch for every client
+  // of ROCR, and it overrides HSA_LOG_* because it runs after the load.
+  if (flags == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  // Check if any flag is set
+  bool any_flag_set = false;
+  for (size_t i = 0; i < 8; ++i) {
+    if (flags[i] != 0) {
+      any_flag_set = true;
+      break;
+    }
+  }
+
+  if (any_flag_set) {
+    // Map the public flags to the MEM/INFO/ERROR categories
+    uint64_t mask = 0;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_AQL)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_SDMA)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_INFO)) mask |= rocr::LOG_INFO_CAT;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_MEM)) mask |= rocr::LOG_MEM;
+    if (hsa_flag_isset64(flags, HSA_AMD_LOG_FLAG_ERROR)) mask |= rocr::LOG_ERROR_CAT;
+
+    // The caller selects WHAT to log through the flags, so the level must admit
+    // every site in the selected categories. The least verbose level that does
+    // that is LOG_VERBOSE: sites in these categories run from LOG_ERROR up to
+    // LOG_VERBOSE (the entry/exit tracing macros and the signal pool traces),
+    // and any lower value here would accept the category and still emit
+    // nothing for them. Selectivity is the mask's job, not the level's.
+    //
+    // Stream, mask and level are set together under one lock (log_configure),
+    // not as three separate stores: a concurrent EnableLogging() call racing
+    // between them could otherwise leave logging on but writing to the wrong
+    // stream, or any other combination neither caller asked for.
+    rocr::log_configure(rocr::LOG_VERBOSE, mask, file ? reinterpret_cast<FILE*>(file) : stderr);
+  } else {
+    // Drop the caller's stream too, so a handle it closes after turning logging
+    // off cannot be written through. Same log_configure() call as the "on"
+    // branch, so this cannot interleave with a concurrent EnableLogging() call.
+    rocr::log_configure(rocr::LOG_NONE, rocr::g_log_state.log_mask.load(std::memory_order_relaxed),
+                        nullptr);
+  }
 
   return HSA_STATUS_SUCCESS;
 }

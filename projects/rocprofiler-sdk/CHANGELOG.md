@@ -24,6 +24,12 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 **API:**
 
 - Added `pipe_id` to the kernel dispatch completion records, `rocprofiler_callback_tracing_kernel_dispatch_data_t` and `rocprofiler_buffer_tracing_kernel_dispatch_record_t`: the hardware pipe the kernel ran on (the pipe its completion was reported on), counted from 0. It is reported for dispatches that complete through KFD dispatch-log signal-less completion (`ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS=1`), and is `ROCPROFILER_KERNEL_DISPATCH_PIPE_ID_NONE` (-1) otherwise, including on every `ROCPROFILER_KERNEL_DISPATCH_ENQUEUE` callback.
+- `rocprofiler_synchronize_context` (experimental) waits until records have been written for
+    already-submitted GPU operations and then flushes the context's buffers, so it replaces a
+    following `rocprofiler_flush_buffer` rather than preceding it, unless
+    `ROCPROFILER_SYNCHRONIZE_CONTEXT_NOFLUSH` is set. Expensive: call it once before reading a
+    buffer, not per dispatch.
+- New status code `ROCPROFILER_STATUS_ERROR_TIMEOUT`.
 
 **rocprofv3 (CLI):**
 
@@ -49,6 +55,9 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 ### Resolved issues
 
+- Fixed process attachment when a framework such as PyTorch exposes an ambient
+  `rocprofiler_configure` symbol. With attachment enabled, the listener remains available and the
+  requested attachment tool is configured as a late client without stopping existing clients.
 - Fixed `rocprofiler_configure_buffer_tracing_service` and `rocprofiler_configure_callback_tracing_service` throwing an exception for an out-of-range tracing kind. They now return `ROCPROFILER_STATUS_ERROR_KIND_NOT_FOUND`.
 - Fixed the rocprofv3 tool library aborting when it runs with an older rocprofiler-sdk, for example after attaching to a process from a different installation. Tracing kinds that the running rocprofiler-sdk does not support, including those enabled internally (external correlation requests and HIP graph tracing), are skipped with a warning.
 - Thread trace is disabled with a warning when the rocprofv3 tool library runs with a rocprofiler-sdk older than 1.5.0, instead of running with a mismatched thread trace ABI.
@@ -64,6 +73,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed rocpd reporting a counter at N times its value under `rocprofv3 --replay-mode kernel` when N `--pmc` groups list it, for example a sanity counter such as `SQ_WAVES` in every group. Every pass of a replayed dispatch shares the dispatch's record, so the `counters_collection` view, and the counter CSV and Perfetto output that `rocpd convert` builds from it, summed the passes. Passes after the first are now tagged with `replay_pass` in `rocpd_pmc_event.extdata`, the view averages a counter over the passes that collected it, and the `pmc_events` view reports each row's pass in a new `replay_pass` column. This behavior is identified by rocpd schema version 3.0.6.
 - Fixed a hang when a library that contains HIP code is loaded with `dlopen` while a HIP call on another thread loads a code object, with a tool that uses code object tracing active (such as PyTorch's Kineto integration). The code object load callback took glibc's `dl_load_lock` while HIP held its code object lock, the reverse of the order `dlopen` takes them.
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
+- Fixed a child process `fork`ed from a profiled application sometimes never returning from `fork()` and outliving the application with `/dev/kfd` open, most often when it was `fork`ed while `rocprofv3` was writing output after a termination signal. GPU use in a `fork`ed child that does not `exec` remains unsupported.
 
 ### Known issues
 

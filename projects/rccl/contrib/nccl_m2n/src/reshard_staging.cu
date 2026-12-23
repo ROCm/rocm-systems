@@ -554,7 +554,8 @@ static ncclResult_t stagingGetPipePlanEntry(StagingBufferState* staging,
                                             StagingPipePlanCacheEntry** outEntry, bool* cacheMiss) {
   NCCL_M2N_CHECK_ARG(staging != nullptr && outEntry != nullptr && cacheMiss != nullptr, rank,
                      "[STAGING] PIPE plan cache lookup requires staging, entry, and miss outputs");
-  for (int i = 0; i < STAGING_PIPE_CONTROL_SLOTS; i++) {
+  const int numSlots = reshardGetPipeControlSlots();
+  for (int i = 0; i < numSlots; i++) {
     StagingPipePlanCacheEntry& entry = staging->pipePlanCache[i];
     if (stagingPlanMatches(entry, signature)) {
       *outEntry = &entry;
@@ -564,12 +565,12 @@ static ncclResult_t stagingGetPipePlanEntry(StagingBufferState* staging,
   }
 
   int slot = -1;
-  if (preferredSlot >= 0 && preferredSlot < STAGING_PIPE_CONTROL_SLOTS &&
+  if (preferredSlot >= 0 && preferredSlot < numSlots &&
       !staging->pipePlanCache[preferredSlot].hostValid) {
     slot = preferredSlot;
   }
   if (slot < 0) {
-    for (int i = 0; i < STAGING_PIPE_CONTROL_SLOTS; i++) {
+    for (int i = 0; i < numSlots; i++) {
       if (!staging->pipePlanCache[i].hostValid) {
         slot = i;
         break;
@@ -578,7 +579,7 @@ static ncclResult_t stagingGetPipePlanEntry(StagingBufferState* staging,
   }
   if (slot < 0) {
     slot = staging->pipePlanCacheNextVictim;
-    staging->pipePlanCacheNextVictim = (staging->pipePlanCacheNextVictim + 1) % STAGING_PIPE_CONTROL_SLOTS;
+    staging->pipePlanCacheNextVictim = (staging->pipePlanCacheNextVictim + 1) % numSlots;
   }
 
   StagingPipePlanCacheEntry& entry = staging->pipePlanCache[slot];
@@ -2719,8 +2720,7 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   ncclCommProperties commProps = NCCL_COMM_PROPERTIES_INITIALIZER;
   ncclResult_t propsResult = ncclSuccess;
   NCCL_M2N_CHECK(reshardMatchCommCudaDevice(comm, &currentCudaDev, &commProps, &propsResult));
-  NCCL_M2N_CHECK(reshardCheckValidatedConfig("ncclReshard", world_rank, copyAlgo, propsResult, &commProps,
-                                             propsResult == ncclSuccess ? commProps.cudaDev : currentCudaDev));
+  NCCL_M2N_CHECK(reshardCheckValidatedConfig("ncclReshard", world_rank, copyAlgo, propsResult, &commProps));
   NCCL_M2N_CHECK(reshardRejectGraphCapture("ncclReshard", stream));
 
   /* Stream pool for default-stream callers. */
@@ -2900,7 +2900,7 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   const ReshardStagingPipeSignature stagingPipeSignature =
     stagingProcessPipeSignature(stagingMeshSignature, stagingTensorSignature);
   const int stagingControlSlotCount =
-    (copyAlgo == RESHARD_COPY_ALGO_PIPE) ? STAGING_PIPE_CONTROL_SLOTS : STAGING_DEFAULT_CONTROL_SLOTS;
+    (copyAlgo == RESHARD_COPY_ALGO_PIPE) ? reshardGetPipeControlSlots() : STAGING_DEFAULT_CONTROL_SLOTS;
   int persistentControlSlot = 0;
   bool persistentControlSlotValid = false;
   if (copyAlgo == RESHARD_COPY_ALGO_PIPE) {
@@ -2913,11 +2913,8 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
     desc.controlSlot = persistentControlSlot;
   }
   StagingBufferState* staging = nullptr;
-  const ReshardStagingRuntimeConfig& stagingConfig = reshardGetStagingRuntimeConfig();
   const int stagingPoolCapacityChannels =
-    (pipeHostRma && !stagingConfig.numChannelsExplicit) ? STAGING_PIPE_HOST_RMA_DEFAULT_NUM_CHANNELS :
-    (copyAlgo == RESHARD_COPY_ALGO_PIPE && !stagingConfig.numChannelsFixed) ? STAGING_MAX_CHANNELS :
-                                                                              requestedStagingNumCtas;
+    ::stagingPoolCapacityChannels(copyAlgo == RESHARD_COPY_ALGO_PIPE, pipeHostRma, requestedStagingNumCtas);
   /* PIPE reuses one staging allocation per communicator. Its persistent
    * control slots are shared across split and parent launches so cursor
    * slices cannot alias when a model mixes the two paths. */
@@ -2927,7 +2924,8 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
   {
     StagingProfileScope profileScope(profile.get(), STAGING_PROFILE_ENSURE_BUFFER);
     NCCL_M2N_CHECK(ensureStagingBufferPool(comm, stagingPoolKey, workStream, requestedStagingNumCtas,
-                                           stagingPoolCapacityChannels, stagingControlSlotCount, &staging));
+                                           stagingPoolCapacityChannels, stagingControlSlotCount,
+                                           copyAlgo == RESHARD_COPY_ALGO_PIPE, &staging));
   }
   const int staging_num_ctas = staging->numChannels;
   StagingBufferEventGuard stagingEvent(comm, stagingPoolKey, workStream);
@@ -3114,7 +3112,7 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
         launchDevCommB = splitComms.inB ? splitDevCommB : splitDevCommA;
       }
     } else if (copyAlgo == RESHARD_COPY_ALGO_PIPE) {
-      const int persistentControlSlots = STAGING_PIPE_CONTROL_SLOTS;
+      const int persistentControlSlots = reshardGetPipeControlSlots();
       NCCL_M2N_CHECK_ARG(resourceGinSignalCount <= std::numeric_limits<int>::max() / persistentControlSlots &&
                            resourceGinCounterCount <= std::numeric_limits<int>::max() / persistentControlSlots,
                          world_rank,
@@ -3162,6 +3160,8 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
 
   if (copyAlgo == RESHARD_COPY_ALGO_DIRECT) {
     NCCL_M2N_CHECK(stagingEnsureDirectDevParams(staging, world_rank));
+    /* Pageable copy: blocks until the previous DIRECT kernel ends, which waits for other local ranks. */
+    M2nApiUnlock apiUnlock;
     NCCL_M2N_CUDACHECK(cudaMemcpyAsync(staging->devParams, directParams.get(), sizeof(*directParams),
                                        cudaMemcpyHostToDevice, workStream));
   }
@@ -3172,7 +3172,12 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
 
   ncclResult_t launchResult = ncclSuccess;
   auto launchPipe = [&](bool splitLaunch) -> ncclResult_t {
-    ncclResult_t result = stagingEnsurePipeDevicePlan(pipePlanEntry, stagingPipeSignature, workStream, world_rank);
+    ncclResult_t result;
+    {
+      /* Pageable plan upload on a cache miss: same wait as the DIRECT params copy above. */
+      M2nApiUnlock apiUnlock;
+      result = stagingEnsurePipeDevicePlan(pipePlanEntry, stagingPipeSignature, workStream, world_rank);
+    }
     if (result == ncclSuccess) {
       if (splitLaunch) {
         result = launchStagingReshardPipeSplit(pipeLaunchParams, &pipeCall, pipePlanEntry->devParams,

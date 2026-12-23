@@ -11,16 +11,24 @@
 
 #include "hipfile.h"
 
-#include "hipfile-warnings.h"
+#include "hipfile-span.h"
 
 #include <hip/hip_runtime_api.h>
 
+#include <array>
 #include <cerrno>
-#include <cstdarg>
+#include <charconv>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <format>
+#include <iostream>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <unistd.h>
 #include <sys/stat.h>
 
@@ -29,73 +37,70 @@
 
 #define LOG_DEBUG 1
 
-// Not fixing this already buggy piece of test software.
-HIPFILE_WARN_FORMAT_NONLITERAL_OFF
-void static debug_printf(const char *format, ...)
+static void
+debug_print(std::string_view text)
 {
-#if LOG_DEBUG
-    va_list args;
-    va_start(args, format);
-    vprintf(format, args);
-    va_end(args);
-#endif
+    if constexpr (LOG_DEBUG) {
+        std::cout << text;
+    }
 }
-HIPFILE_WARN_FORMAT_NONLITERAL_ON
 
 int
 main(int argc, char *argv[])
 {
-    void                *dbufs[MAX_BATCH_IO_OPS];
-    hipFileHandle_t      fh[MAX_BATCH_IO_OPS];
-    hipFileDescr_t       fd[MAX_BATCH_IO_OPS];
-    hipFileIOParams_t    batch_params[MAX_BATCH_IO_OPS];
-    hipFileIOEvents_t    batch_events[MAX_BATCH_IO_OPS];
-    hipFileBatchHandle_t batch_handle;
-    hipFileError_t       err;
-    hipError_t           hip_err;
-    unsigned             batch_flags = 0;
-    unsigned             batch_size;
-    int                  input_batch_size;
-    const char          *fin_path;
-    const char          *fout_path;
-    struct stat          fstat;
-    int                  rc               = 0;
-    unsigned             events_completed = 0;
+    const std::span<char *> args{hipFile::argSpan(argc, argv)};
 
-    if (argc != 4) {
-        fprintf(stderr, "Usage: %s FILE_IN FILE_OUT BATCH_SIZE\n", argv[0]);
+    // Zero-initialize the arrays to make cleanup more reliable.
+    std::array<void *, MAX_BATCH_IO_OPS>            dbufs{};
+    std::array<hipFileHandle_t, MAX_BATCH_IO_OPS>   fh{};
+    std::array<hipFileDescr_t, MAX_BATCH_IO_OPS>    fd{};
+    std::array<hipFileIOParams_t, MAX_BATCH_IO_OPS> batch_params{};
+    std::array<hipFileIOEvents_t, MAX_BATCH_IO_OPS> batch_events{};
+    hipFileBatchHandle_t                            batch_handle;
+    hipFileError_t                                  err;
+    hipError_t                                      hip_err;
+    unsigned                                        batch_flags = 0;
+    unsigned                                        batch_size;
+    int                                             input_batch_size{};
+    const char                                     *fin_path;
+    const char                                     *fout_path;
+    struct stat                                     fstat;
+    int                                             rc               = 0;
+    unsigned                                        events_completed = 0;
+
+    if (args.size() != 4) {
+        std::cerr << std::format("Usage: {} FILE_IN FILE_OUT BATCH_SIZE\n",
+                                 args.empty() ? "test-hipfile-batch" : args[0]);
         exit(1);
     }
 
-    fin_path = argv[1];
+    fin_path = args[1];
     if (stat(fin_path, &fstat)) {
-        fprintf(stderr, "Could not stat %s: %s\n", fin_path, strerror(errno));
+        std::cerr << std::format("Could not stat {}: {}\n", fin_path, strerror(errno));
         return 1;
     }
 
-    fout_path = argv[2];
+    fout_path = args[2];
 
-    input_batch_size = atoi(argv[3]);
-    if (input_batch_size <= 0 || input_batch_size > MAX_BATCH_IO_OPS) {
-        fprintf(stderr, "batch_size must be in the range [1,%d], not %d.\n", MAX_BATCH_IO_OPS,
-                input_batch_size);
+    const std::string_view       batch_size_text{args[3]};
+    const char                  *batch_size_end{std::to_address(batch_size_text.end())};
+    const std::from_chars_result parsed{
+        std::from_chars(batch_size_text.data(), batch_size_end, input_batch_size)};
+    if (parsed.ec != std::errc{} || parsed.ptr != batch_size_end || input_batch_size <= 0 ||
+        input_batch_size > MAX_BATCH_IO_OPS) {
+        std::cerr << std::format("batch_size must be in the range [1,{}], not {}.\n", MAX_BATCH_IO_OPS,
+                                 args[3]);
         return 1;
     }
     batch_size = static_cast<unsigned>(input_batch_size);
 
-    // Initialize Data Structs to make cleanup more reliable.
-    memset(dbufs, 0, MAX_BATCH_IO_OPS * sizeof(void *));
-    memset(fh, 0, MAX_BATCH_IO_OPS * sizeof(hipFileHandle_t));
-    memset(fd, 0, MAX_BATCH_IO_OPS * sizeof(hipFileDescr_t));
-    memset(batch_params, 0, MAX_BATCH_IO_OPS * sizeof(hipFileIOParams_t));
-    memset(batch_events, 0, MAX_BATCH_IO_OPS * sizeof(hipFileIOEvents_t));
     for (unsigned i = 0; i < batch_size; i++) {
         fd[i].handle.fd = -1;
     }
 
     // Allocate buffers for GPU IO
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_printf("hipMalloc %d\n", i);
+        debug_print(std::format("hipMalloc {}\n", i));
         hip_err = hipMalloc(&dbufs[i], MAX_BUFFER_SIZE);
         if (hip_err != hipSuccess) {
             fprintf(stderr, "Could not allocate buffer: %d.\n", hip_err);
@@ -107,7 +112,7 @@ main(int argc, char *argv[])
             rc = 1;
             goto free_dbufs;
         }
-        debug_printf("hipFileBufRegister %d\n", i);
+        debug_print(std::format("hipFileBufRegister {}\n", i));
         err = hipFileBufRegister(dbufs[i], MAX_BUFFER_SIZE, 0);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to register GPU buffer.\n");
@@ -118,7 +123,7 @@ main(int argc, char *argv[])
         }
     }
 
-    debug_printf("hipFileDriverOpen\n");
+    debug_print("hipFileDriverOpen\n");
     err = hipFileDriverOpen();
     if (err.err != hipFileSuccess) {
         fprintf(stderr, "Failed to open GPU IO Driver.\n");
@@ -130,16 +135,16 @@ main(int argc, char *argv[])
 
     // Setup Batch FD's.
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_printf("open %d\n", i);
+        debug_print(std::format("open {}\n", i));
         fd[i].handle.fd = open(fin_path, O_RDONLY | O_DIRECT);
         if (fd[i].handle.fd < 0) {
-            fprintf(stderr, "Could not open %s: %s\n", fin_path, strerror(errno));
+            std::cerr << std::format("Could not open {}: {}\n", fin_path, strerror(errno));
             rc = 1;
             goto close_files;
         }
         fd[i].type = hipFileHandleTypeOpaqueFD;
 
-        debug_printf("hipFileHandleRegister %d\n", i);
+        debug_print(std::format("hipFileHandleRegister {}\n", i));
         err = hipFileHandleRegister(&fh[i], &fd[i]);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to register fd[%u].\n", i);
@@ -161,7 +166,7 @@ main(int argc, char *argv[])
     }
 
     // Setup and Execute our Batch Read operation.
-    debug_printf("hipFileBatchIOSetup\n");
+    debug_print("hipFileBatchIOSetup\n");
     err = hipFileBatchIOSetUp(&batch_handle, batch_size);
     if (err.err != hipFileSuccess) {
         fprintf(stderr, "Failed to setup Read Batch IO.\n");
@@ -170,8 +175,8 @@ main(int argc, char *argv[])
         rc = 1;
         goto close_files;
     }
-    debug_printf("hipFileBatchIOSubmit\n");
-    err = hipFileBatchIOSubmit(batch_handle, batch_size, batch_params, batch_flags);
+    debug_print("hipFileBatchIOSubmit\n");
+    err = hipFileBatchIOSubmit(batch_handle, batch_size, batch_params.data(), batch_flags);
     if (err.err != hipFileSuccess) {
         fprintf(stderr, "Failed to submit Read Batch IO.\n");
         fprintf(stderr, "hipFileError: %d\n", err.err);
@@ -183,16 +188,17 @@ main(int argc, char *argv[])
     // Get Batch Events to confirm data read successfully.
     events_completed = 0;
     while (events_completed != batch_size) {
-        memset(batch_events, 0, MAX_BATCH_IO_OPS * sizeof(hipFileIOEvents_t));
+        batch_events.fill(hipFileIOEvents_t{});
         unsigned num_events_reported = batch_size;
-        err = hipFileBatchIOGetStatus(batch_handle, batch_size, &num_events_reported, batch_events, nullptr);
+        err = hipFileBatchIOGetStatus(batch_handle, batch_size, &num_events_reported, batch_events.data(),
+                                      nullptr);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to fetch Read Batch IO status.\n");
             fprintf(stderr, "hipFileError: %d\n", err.err);
             fprintf(stderr, "hipError: %d\n", err.hip_drv_err);
             goto finish_batch_io;
         }
-        debug_printf("Received %d Batch IO Events.\n", num_events_reported);
+        debug_print(std::format("Received {} Batch IO Events.\n", num_events_reported));
         events_completed += num_events_reported;
         for (unsigned i = 0; i < num_events_reported; i++) {
             // At this point the example copies the data into a Host buffer.
@@ -203,8 +209,8 @@ main(int argc, char *argv[])
             fprintf(stderr, "Status: %d -- Return Value: %zu\n", event.status, event.ret);
             fprintf(stderr, "Cookie: %p\n", event.cookie);
             bool match = (event.cookie == &batch_params[i]);
-            fprintf(stderr, "Cookie ?= hipFileIOParams: %p ?= %p : %s\n", event.cookie,
-                    reinterpret_cast<void *>(&batch_params[i]), match ? "true" : "false");
+            std::cerr << std::format("Cookie ?= hipFileIOParams: {} ?= {} : {}\n", event.cookie,
+                                     static_cast<void *>(&batch_params[i]), match);
         }
     }
 
@@ -216,22 +222,22 @@ main(int argc, char *argv[])
     // We are reusing our previous data structures. So we will free and
     // reinitialize for the write step.
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_printf("hipFileHandleDeregister %d\n", i);
+        debug_print(std::format("hipFileHandleDeregister {}\n", i));
         hipFileHandleDeregister(fh[i]);
 
-        debug_printf("close %d\n", i);
+        debug_print(std::format("close {}\n", i));
         close(fd[i].handle.fd);
 
-        debug_printf("open output file %d\n", i);
+        debug_print(std::format("open output file {}\n", i));
         fd[i].handle.fd = open(fout_path, O_RDWR | O_CREAT | O_DIRECT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
         if (fd[i].handle.fd < 0) {
-            fprintf(stderr, "Could not open %s: %s\n", fout_path, strerror(errno));
+            std::cerr << std::format("Could not open {}: {}\n", fout_path, strerror(errno));
             rc = 1;
             goto close_files;
         }
         fd[i].type = hipFileHandleTypeOpaqueFD;
 
-        debug_printf("hipFileHandleRegister %d\n", i);
+        debug_print(std::format("hipFileHandleRegister {}\n", i));
         err = hipFileHandleRegister(&fh[i], &fd[i]);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to register fd[%u].\n", i);
@@ -252,7 +258,7 @@ main(int argc, char *argv[])
     }
 
     // Setup and Execute our Batch Write operation.
-    debug_printf("hipFileBatchIOSetup\n");
+    debug_print("hipFileBatchIOSetup\n");
     err = hipFileBatchIOSetUp(&batch_handle, batch_size);
     if (err.err != hipFileSuccess) {
         fprintf(stderr, "Failed to setup Write Batch IO.\n");
@@ -261,8 +267,8 @@ main(int argc, char *argv[])
         rc = 1;
         goto close_files;
     }
-    debug_printf("hipFileBatchIOSubmit\n");
-    err = hipFileBatchIOSubmit(batch_handle, batch_size, batch_params, batch_flags);
+    debug_print("hipFileBatchIOSubmit\n");
+    err = hipFileBatchIOSubmit(batch_handle, batch_size, batch_params.data(), batch_flags);
     if (err.err != hipFileSuccess) {
         fprintf(stderr, "Failed to submit Write Batch IO.\n");
         fprintf(stderr, "hipFileError: %d\n", err.err);
@@ -274,16 +280,17 @@ main(int argc, char *argv[])
     // Get Batch Events to confirm data read successfully.
     events_completed = 0;
     while (events_completed != batch_size) {
-        memset(batch_events, 0, MAX_BATCH_IO_OPS * sizeof(hipFileIOEvents_t));
+        batch_events.fill(hipFileIOEvents_t{});
         unsigned num_events_reported = batch_size;
-        err = hipFileBatchIOGetStatus(batch_handle, batch_size, &num_events_reported, batch_events, nullptr);
+        err = hipFileBatchIOGetStatus(batch_handle, batch_size, &num_events_reported, batch_events.data(),
+                                      nullptr);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to fetch Write Batch IO status.\n");
             fprintf(stderr, "hipFileError: %d\n", err.err);
             fprintf(stderr, "hipError: %d\n", err.hip_drv_err);
             goto finish_batch_io;
         }
-        debug_printf("Received %d Batch IO Events.\n", num_events_reported);
+        debug_print(std::format("Received {} Batch IO Events.\n", num_events_reported));
         events_completed += num_events_reported;
         for (unsigned i = 0; i < num_events_reported; i++) {
             // At this point the example copies the data into a Host buffer.
@@ -297,14 +304,14 @@ main(int argc, char *argv[])
 
 finish_batch_io:
     // Only needs to be run if hipFileBatchIOSubmit was successful.
-    debug_printf("hipFileBatchIODestroy\n");
+    debug_print("hipFileBatchIODestroy\n");
     hipFileBatchIODestroy(batch_handle);
 
 close_files:
     for (unsigned i = 0; i < batch_size; i++) {
         if (fd[i].handle.fd >= 0) {
             if (fh[i] != nullptr) {
-                debug_printf("hipFileHandleDeregister %u\n", i);
+                debug_print(std::format("hipFileHandleDeregister {}\n", i));
                 hipFileHandleDeregister(fh[i]);
                 if (err.err != hipFileSuccess) {
                     fprintf(stderr, "Failed to deregister fd[%u].\n", i);
@@ -313,16 +320,16 @@ close_files:
                     rc = 1;
                 }
             }
-            debug_printf("close %d\n", i);
+            debug_print(std::format("close {}\n", i));
             int close_status = close(fd[i].handle.fd);
             if (close_status) {
-                fprintf(stderr, "Failed to close fd[%u]: %s\n", i, strerror(errno));
+                std::cerr << std::format("Failed to close fd[{}]: {}\n", i, strerror(errno));
                 rc = 1;
             }
         }
     }
 
-    debug_printf("hipFileDriverClose\n");
+    debug_print("hipFileDriverClose\n");
     err = hipFileDriverClose();
     if (err.err != hipFileSuccess) {
         fprintf(stderr, "Failed to close GPU IO Driver.\n");
@@ -333,7 +340,7 @@ close_files:
 
 free_dbufs:
     for (unsigned i = 0; i < batch_size; i++) {
-        debug_printf("hipFileBufDeregister %u\n", i);
+        debug_print(std::format("hipFileBufDeregister {}\n", i));
         err = hipFileBufDeregister(dbufs[i]);
         if (err.err != hipFileSuccess) {
             fprintf(stderr, "Failed to deregister GPU buffer %u.\n", i);
@@ -343,7 +350,7 @@ free_dbufs:
         }
 
         if (dbufs[i] != nullptr) {
-            debug_printf("hipFree %u\n", i);
+            debug_print(std::format("hipFree {}\n", i));
             hip_err = hipFree(dbufs[i]);
             if (hip_err != hipSuccess) {
                 fprintf(stderr, "Could not free device buffer %u\n", i);

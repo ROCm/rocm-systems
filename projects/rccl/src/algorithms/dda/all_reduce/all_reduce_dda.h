@@ -14,9 +14,12 @@
 
 namespace dda::common {
 
+// kBanked: stage in this call's staging bank, no trailing barrier; ipcbuffs then holds both banks' peer pointers.
 // kInPlace: sendbuff == recvbuff. The kernel then reads its input through recvbuff and never dereferences sendbuff, so
 // every access to the user buffer is based on recvbuff and __restrict__ on both pointers holds.
-template <typename T, int NRANKS, bool hasAcc, bool kInPlace = false>
+// kAligned: this rank's user buffers are 16 B aligned; else they are touched at their elements' alignment
+// (ddaUserLoadLine). Picked per rank at launch; both instances move the same lines and pair up in the barrier.
+template <typename T, int NRANKS, bool hasAcc, bool kInPlace = false, bool kBanked = false, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -24,6 +27,7 @@ __launch_bounds__(512)
                                       const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier,
                                       const T* __restrict__ acc) {
   bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
+  T* const* bufs = barrier.stagingBuffers<kBanked>(ipcbuffs);
   constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
   const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
 
@@ -32,20 +36,24 @@ __launch_bounds__(512)
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
   const T* const src = kInPlace ? recvbuff : sendbuff;
-  copyFromSrcToDest<T>(src, ipcbuffs[selfRank], idxStart, idxEnd, idxStride);
+  copyFromSrcToDest<T, kAligned>(src, bufs[selfRank], idxStart, idxEnd, idxStride);
 
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
+    barrierAborted);
 
   // pattern=2: full reduce into recvbuff (one-shot, not scatter)
-  reduceScatter<T, NRANKS, hasAcc>(ipcbuffs, recvbuff, acc, selfRank, NRANKS, idxStart, idxEnd, idxStride, 2);
+  reduceScatter<T, NRANKS, hasAcc, /*kBatchPeers=*/true, kAligned>(bufs, recvbuff, acc, selfRank, NRANKS, idxStart,
+                                                                   idxEnd, idxStride, 2);
 
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>(barrierAborted);
+  // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
+  barrier.syncAfterPeerReads<kBanked>(barrierAborted);
 }
 
 // kCopyInKernel: the kernel copies sendbuff into its scratch first.
 // Otherwise the host copied it before the launch and barrier 1 only acquires.
-// kInPlace as in ddaAllReduceFlatIpc. Without kCopyInKernel the kernel never reads sendbuff and needs no kInPlace form.
-template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false, bool kInPlace = false>
+// kInPlace and kAligned as in ddaAllReduceFlatIpc. Without kCopyInKernel the kernel never reads sendbuff and needs no
+// kInPlace form.
+template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel = false, bool kInPlace = false, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -69,7 +77,11 @@ __launch_bounds__(512)
 #pragma unroll NRANKS
       for (int s = 0; s < NRANKS; ++s) {
         const size_t slotIdx = idx + static_cast<size_t>(s) * countPerRank;
-        *reinterpret_cast<uint4*>(&ipcbuffs[selfRank][slotIdx]) = reinterpret_cast<const uint4*>(&src[slotIdx])[0];
+        if constexpr (kAligned) {
+          *reinterpret_cast<uint4*>(&ipcbuffs[selfRank][slotIdx]) = reinterpret_cast<const uint4*>(&src[slotIdx])[0];
+        } else {
+          *reinterpret_cast<uint4*>(&ipcbuffs[selfRank][slotIdx]) = ddaUserLoadLine<false>(&src[slotIdx]);
+        }
       }
     }
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
@@ -81,7 +93,8 @@ __launch_bounds__(512)
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
 
-  allGather<T, NRANKS>(ipcbuffs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride, true);
+  allGather<T, NRANKS, /*kBatchPeers=*/false, kAligned>(ipcbuffs, recvbuff, selfRank, NRANKS, idxStart, idxEnd,
+                                                        idxStride, true);
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>(barrierAborted);
 }

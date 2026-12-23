@@ -230,7 +230,6 @@ ncclResult_t ncclCeInit(struct ncclComm* comm) {
   size_t ceDevBaseSize = alignUp(comm->nRanks * sizeof(uint32_t), 16) * 2;
   size_t sigBufferSize = NUM_SLOTS * comm->nRanks * sizeof(uint32_t);
   static int64_t paramStaging = rcclParamCeArStagingBytes();
-  comm->ceColl.ceArMaxBytes     = rcclCeArNonRegCap(comm);
   comm->ceColl.ceArStagingBytes = ncclCeArStagingBytes(paramStaging);
 
   int i = 0;
@@ -957,7 +956,8 @@ ncclResult_t ncclCeLaunchBatchOps(struct ncclComm* comm, struct ncclCeBatchOpsPa
     // Force an even sync count so useCompletePtr returns to its pre-launch
     // state; an odd count leaves the toggle flipped and desyncs the next
     // ready/complete barrier on graph replay. (ported from NCCL)
-    if (params->intraBatchSync &&
+    // [RCCL] Capture only: on the legacy null stream an extra barrier pairs against peers on streams that skip it.
+    if (capturing && params->intraBatchSync &&
         ((params->numOps + comm->ceColl.intraBatchSyncFreq - 1) / comm->ceColl.intraBatchSyncFreq) % 2 == 0) {
       NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
     }
@@ -1512,6 +1512,11 @@ bool ncclHierCeAvailable(struct ncclComm* comm, ncclFunc_t coll, int /*ncclDevRe
   // Need registered windows for both send and recv buffers
   if (winRegType != ncclSymSendRegRecvReg) {
     TRACE(NCCL_TUNING, "Skipping hierarchical CE collective: window registration type %d not supported", winRegType);
+    return false;
+  }
+  // RCCL: the inter-node puts need RMA handles; every rank skips a window's RMA registration together.
+  if (ncclDevrGetRmaWin(sendWin, 0) == nullptr || ncclDevrGetRmaWin(recvWin, 0) == nullptr) {
+    TRACE(NCCL_TUNING, "Skipping hierarchical CE collective: a window has no RMA registration");
     return false;
   }
   return true;
@@ -4253,6 +4258,13 @@ ncclResult_t ncclLaunchCeColl(struct ncclComm* comm, struct ncclKernelPlan* plan
                     ret, fail);
       break;
     }
+  }
+  // The DDA-scratch path also syncs after its copy-back: no rank leaves the call, and so no peer's next call pushes
+  // into this rank's scratch, until every rank has copied its result out. Every rank syncs,
+  // including the non-root ranks of a Gather that copied nothing. A failed collective skips it, as a failure inside
+  // one skips that collective's own syncs.
+  if (args->useDda && ret == ncclSuccess) {
+    NCCLCHECKGOTO(ncclMemOpSync(comm, stream, args), ret, fail);
   }
 
 exit:

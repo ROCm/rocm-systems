@@ -29,10 +29,10 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
                                                               uint16_t raw) {
   uint32_t input = raw;
   unsigned omod = (mode >> 6) & 3;
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     input &= 0x7fff;
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     input ^= 0x8000;
   }
   uint32_t magnitude = input & 0x7fff;
@@ -44,7 +44,7 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
     // bounded. Integer narrowing avoids a second rounding through FP32 and
     // requires no host environment guard.
     if (magnitude > 0x7c00) {
-      value = input | ((!Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE)) ? 0x200 : 0);
+      value = input | ((!Rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) ? 0x200 : 0);
     } else if (magnitude == 0x7c00) {
       if constexpr (Op == Unary::Log) {
         value = input & 0x8000 ? 0xfe00 : input;
@@ -52,38 +52,38 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
         value = input & 0x8000 ? 0 : input;
       }
     } else {
-      if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && magnitude < 0x400) {
+      if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && magnitude < 0x400) {
         input &= 0x8000;
         magnitude = 0;
       }
       if constexpr (Op == Unary::Log) {
         if (!magnitude) {
-          value = flags & RJ_ARITH_FP16_OVFL ? 0xfbff : 0xfc00;
+          value = flags & RJ_INTERNAL_ARITH_FP16_OVFL ? 0xfbff : 0xfc00;
         } else if (input & 0x8000) {
           value = 0xfe00;
         } else {
           value = half_fma_narrow(rocjitsu::arith::bit_cast<uint64_t>(
                                       __builtin_log2(double(f16_to_float(uint16_t(input))))),
-                                  flags & RJ_ARITH_FP16_OVFL);
+                                  flags & RJ_INTERNAL_ARITH_FP16_OVFL);
         }
       } else {
         double x = double(f16_to_float(uint16_t(input)));
         value = half_fma_narrow(rocjitsu::arith::bit_cast<uint64_t>(
                                     __builtin_exp2(rocjitsu::arith::clamp(x, -32.0, 32.0))),
-                                flags & RJ_ARITH_FP16_OVFL);
+                                flags & RJ_INTERNAL_ARITH_FP16_OVFL);
       }
-      if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (value & 0x7fff) < 0x400) {
+      if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (value & 0x7fff) < 0x400) {
         value &= 0x8000;
       }
     }
   } else if constexpr (rocjitsu::arith::half_unary_rcp_rsq_sqrt<Op>) {
     // rocjitsu transcendental::map_f16: apply the half input policy, evaluate
     // the borrowed integer FP32 model, then narrow before output modifiers.
-    if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && magnitude < 0x400) {
+    if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && magnitude < 0x400) {
       input &= 0x8000;
     }
     uint32_t wide_input = rocjitsu::arith::as_bits(rocjitsu::arith::f16_to_float(uint16_t(input)));
-    bool quiet_snan = !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
+    bool quiet_snan = !Rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
     uint32_t wide_result;
     if constexpr (Op == rocjitsu::arith::Unary::Rcp) {
       wide_result = rocjitsu::arith::rcp_f32_bits(wide_input, quiet_snan);
@@ -93,13 +93,13 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
       wide_result = rocjitsu::arith::sqrt_f32_bits(wide_input, quiet_snan);
     }
     value = rocjitsu::arith::float_to_f16(rocjitsu::arith::as_float(wide_result),
-                                          flags & RJ_ARITH_FP16_OVFL);
-    if ((flags & RJ_ARITH_FP16_OVFL) && (wide_result & 0x7fffffff) == 0x7f800000 &&
+                                          flags & RJ_INTERNAL_ARITH_FP16_OVFL);
+    if ((flags & RJ_INTERNAL_ARITH_FP16_OVFL) && (wide_result & 0x7fffffff) == 0x7f800000 &&
         magnitude < 0x7c00) {
       value = (value & 0x8000) | 0x7bff;
     }
 
-    if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (value & 0x7fff) < 0x400) {
+    if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (value & 0x7fff) < 0x400) {
       value &= 0x8000;
     }
   } else if constexpr (Op == Unary::Fract) {
@@ -108,18 +108,18 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
     if (magnitude >= 0x7c00) {
       value = magnitude == 0x7c00 ? 0xfe00 : input | 0x200;
     } else {
-      if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && magnitude < 0x400) {
+      if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && magnitude < 0x400) {
         input &= 0x8000;
       }
       const double x = double(f16_to_float(uint16_t(input)));
       value = half_fma_narrow(rocjitsu::arith::bit_cast<uint64_t>(x - __builtin_floor(x)), false,
-                              unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24));
+                              unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24));
       // All integer inputs produce +0, and rounded fractions remain below one.
       value = value & 0x7fff;
       if (value > 0x3bff) {
         value = 0x3bff;
       }
-      if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && value < 0x400) {
+      if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && value < 0x400) {
         value = 0;
       }
     }
@@ -129,7 +129,7 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
       value = input | (magnitude > 0x7c00 ? 0x200 : 0);
     } else if (magnitude >= 0x400) {
       value = (input & 0x83ff) | 0x3800;
-    } else if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    } else if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       value = input & 0x8000;
     } else if (magnitude) {
       unsigned shift = rocjitsu::arith::countl_zero(magnitude) - 21;
@@ -144,10 +144,10 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
         : Op == rocjitsu::arith::Unary::Floor ? rocjitsu::arith::IntegralRound::Floor
                                               : rocjitsu::arith::IntegralRound::Nearest;
     value = rocjitsu::arith::round_integral_bits<rounding, true>(
-        input, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
+        input, flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
   }
   if constexpr (Rdna3) {
-    if (!(flags & RJ_ARITH_FP_IEEE_MODE) && (input & 0x7fff) > 0x7c00) {
+    if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) && (input & 0x7fff) > 0x7c00) {
       value = input;
     }
   }
@@ -167,15 +167,15 @@ template <Unary Op, bool Rdna3 = false, bool PreserveClampNan = false>
       value -= 0x400;
     } else if ((magnitude >> 10) + omod >= 31) {
       unsigned rounding =
-          unary_rounds_f32<Op> ? unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24) : 0;
+          unary_rounds_f32<Op> ? unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24) : 0;
       bool away = rounding == (value & 0x8000 ? 2U : 1U);
-      bool finite = (flags & RJ_ARITH_FP16_OVFL) || (rounding && !away);
+      bool finite = (flags & RJ_INTERNAL_ARITH_FP16_OVFL) || (rounding && !away);
       value = (value & 0x8000) | (finite ? 0x7bff : 0x7c00);
     } else {
       value += omod << 10;
     }
   }
-  if ((mode & RJ_ARITH_ALU_CLAMP) && (!PreserveClampNan || (value & 0x7fff) <= 0x7c00)) {
+  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && (!PreserveClampNan || (value & 0x7fff) <= 0x7c00)) {
     value = (value & 0x8000) || (value & 0x7fff) > 0x7c00 ? 0 : value > 0x3c00 ? 0x3c00 : value;
   }
   return uint16_t(value);

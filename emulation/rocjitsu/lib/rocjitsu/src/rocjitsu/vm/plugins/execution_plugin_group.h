@@ -12,7 +12,7 @@
 ///
 /// When a plugin is added via add(), the group constructs an internal fanout sink
 /// combining configured sinks + an optional per-plugin FileSink, and
-/// assigns it to the plugin. Loader-created groups defer file opening until
+/// assigns it to the plugin. Loader-created groups defer output to all sinks until
 /// onInit(), after the outgoing group has shut down and been destroyed.
 /// Every fanout in one group shares a sink mutex so
 /// asynchronous plugin writers cannot concurrently enter a configured sink.
@@ -98,18 +98,18 @@ public:
 
   ~ExecutionPluginGroup() = default;
 
-  /// Defer file creation until plugin admission is complete. Call before add().
-  void defer_file_sinks() { file_sinks_deferred_ = !sink_dir_.empty(); }
+  /// Defer simulation output until plugin admission is complete. Call before add().
+  void defer_sinks() { sinks_deferred_ = true; }
 
-  /// Open deferred files after outgoing group destruction, before initialization.
-  void activate_file_sinks() {
-    if (!file_sinks_deferred_) {
+  /// Attach configured sinks after outgoing group destruction, before initialization.
+  void activate_sinks() {
+    if (!sinks_deferred_) {
       return;
     }
-    file_sinks_deferred_ = false;
+    sinks_deferred_ = false;
     for (auto &entry : plugins_) {
       entry.sink = build_sink_bundle(entry.plugin->name() + ".log");
-      entry.plugin->sink_ = entry.sink.get();
+      entry.plugin->sink_ = entry.sink.get() ? entry.sink.get() : &StderrSink::instance();
     }
   }
 
@@ -117,6 +117,9 @@ public:
   bool add(OwnedPlugin p) {
     if (!p) {
       return false;
+    }
+    if (sinks_deferred_) {
+      p->sink_ = &discard_sink_;
     }
     for (const auto &existing : plugins_) {
       if (existing.plugin->name() == p->name()) {
@@ -126,6 +129,8 @@ public:
     p->slot_index_ = static_cast<uint32_t>(plugins_.size());
     const bool observes_before_execute_instruction = p->observes_before_execute_instruction();
     const bool observes_after_execute_instruction = p->observes_after_execute_instruction();
+    const uint64_t after_execute_instruction_flags =
+        observes_after_execute_instruction ? p->after_execute_instruction_flags() : 0;
     const bool observes_async_instruction_issued = p->observes_async_instruction_issued();
     const bool observes_memory_instruction_routing = p->observes_memory_instruction_routing();
     const bool observes_vgpr_reads = p->observes_vgpr_reads();
@@ -137,17 +142,32 @@ public:
     const bool observes_tensor_dma_memory_access = p->observes_tensor_dma_memory_access();
     const bool observes_tensor_dma_issue = p->observes_tensor_dma_issue();
     const bool observes_lds_barrier_arrival = p->observes_lds_barrier_arrival();
-    SinkBundle sink = build_sink_bundle(p->name() + ".log");
+    auto *hazards = dynamic_cast<AmdgpuRegisterHazardObserver *>(p.get());
+    auto *routed_issue = dynamic_cast<AmdgpuRoutedMemoryIssueObserver *>(p.get());
+    SinkBundle sink = sinks_deferred_ ? SinkBundle{} : build_sink_bundle(p->name() + ".log");
     if (auto *configured_sink = sink.get()) {
       p->sink_ = configured_sink;
     }
-    plugins_.push_back(PluginEntry{
-        std::move(sink), observes_before_execute_instruction, observes_after_execute_instruction,
-        observes_async_instruction_issued, observes_memory_instruction_routing, observes_vgpr_reads,
-        observes_vgpr_writes, observes_sgpr_reads, observes_scalar_register_writes,
-        observes_memory_routing, observes_tensor_dma_memory_access, observes_tensor_dma_issue,
-        observes_lds_direct_reads, observes_lds_barrier_arrival, p->requires_serial_hot_hooks(),
-        p->supports_async_instructions(), std::move(p)});
+    plugins_.push_back(PluginEntry{std::move(sink),
+                                   observes_before_execute_instruction,
+                                   observes_after_execute_instruction,
+                                   after_execute_instruction_flags,
+                                   observes_async_instruction_issued,
+                                   observes_memory_instruction_routing,
+                                   observes_vgpr_reads,
+                                   observes_vgpr_writes,
+                                   observes_sgpr_reads,
+                                   observes_scalar_register_writes,
+                                   observes_memory_routing,
+                                   observes_tensor_dma_memory_access,
+                                   observes_tensor_dma_issue,
+                                   observes_lds_direct_reads,
+                                   observes_lds_barrier_arrival,
+                                   p->requires_serial_hot_hooks(),
+                                   p->supports_async_instructions(),
+                                   hazards,
+                                   routed_issue,
+                                   std::move(p)});
     include_hook_policy(plugins_.back());
     return true;
   }
@@ -164,8 +184,9 @@ public:
   bool remove(ExecutionPlugin *plugin) {
     const std::vector<PluginEntry>::iterator found = std::ranges::find(
         plugins_, plugin, [](const PluginEntry &entry) { return entry.plugin.get(); });
-    if (found == plugins_.end())
+    if (found == plugins_.end()) {
       return false;
+    }
     // Destroy the removed plugin before its sink, including when erasing from
     // the middle would otherwise move-assign the sink ahead of the plugin.
     PluginEntry removed = std::move(*found);
@@ -173,13 +194,16 @@ public:
     serialize_hot_hooks_ = false;
     observes_before_execute_instruction_ = false;
     observes_after_execute_instruction_ = false;
+    after_execute_instruction_flags_ = 0;
     observes_async_instruction_issued_ = false;
     observes_memory_instruction_routing_ = false;
+    observes_register_hazards_ = false;
     observes_vgpr_reads_ = false;
     observes_vgpr_writes_ = false;
     observes_sgpr_reads_ = false;
     observes_scalar_register_writes_ = false;
     observes_memory_routing_ = false;
+    observes_routed_memory_issues_ = false;
     observes_tensor_dma_memory_access_ = false;
     observes_tensor_dma_issue_ = false;
     observes_lds_direct_reads_ = false;
@@ -204,6 +228,10 @@ public:
 
   bool observes_before_execute_instruction() const { return observes_before_execute_instruction_; }
   bool observes_after_execute_instruction() const { return observes_after_execute_instruction_; }
+  uint64_t after_execute_instruction_flags() const { return after_execute_instruction_flags_; }
+  static constexpr bool matches_after_execute_flags(uint64_t flags, uint64_t mask) {
+    return mask == ExecutionPlugin::kAllAfterExecuteInstructions || (flags & mask) != 0;
+  }
   bool observes_async_instruction_issued() const { return observes_async_instruction_issued_; }
   bool observes_memory_instruction_routing() const { return observes_memory_instruction_routing_; }
   bool observes_vgpr_reads() const { return observes_vgpr_reads_; }
@@ -213,6 +241,12 @@ public:
   /// @brief Whether any contained plugin consumes the routed-memory hook.
   /// @details False for an empty group, so the caller's guard covers both.
   bool observes_memory_routing() const { return observes_memory_routing_; }
+  bool observes_memory_routing(const amdgpu::Wavefront &wf) const {
+    return memory_routing_subscriptions(wf).traffic;
+  }
+  bool has_memory_routing_observers() const {
+    return observes_memory_routing_ || observes_routed_memory_issues_;
+  }
 
   /// @brief Whether any contained plugin consumes the tensor-DMA memory hook.
   /// @details False for an empty group, so the caller's guard covers both.
@@ -235,7 +269,7 @@ public:
   // completes before callbacks start, and onShutdown() starts after they stop.
   // callback_mutex_ orders simulation callbacks, not lifecycle teardown.
   void onInit() {
-    activate_file_sinks();
+    activate_sinks();
     dispatch_with_plugin_lock([&]() {
       for (auto &entry : plugins_) {
         entry.plugin->onInit();
@@ -289,10 +323,14 @@ public:
     if (!observes_after_execute_instruction_) {
       return;
     }
+    const bool requested = wf.take_plugin_after_execute();
+    const uint64_t flags = inst.flags();
     dispatch_wave_hot_hook(&wf, [&](bool cached) {
       for (size_t index = 0; index != plugins_.size(); ++index) {
         auto &entry = plugins_[index];
         if (entry.observes_after_execute_instruction &&
+            (requested ||
+             matches_after_execute_flags(flags, entry.after_execute_instruction_flags)) &&
             plugin_observes_hot_hooks(index, &wf, cached)) {
           entry.plugin->onAmdgpuAfterExecuteInstruction(pc, inst, wf);
         }
@@ -323,16 +361,26 @@ public:
     });
   }
 
-  /// Whether any memory-routing observer is subscribed to this wavefront.
-  bool observes_memory_routing(const amdgpu::Wavefront &wf) const {
+  struct MemoryRoutingSubscriptions {
+    bool issue = false;
+    bool traffic = false;
+  };
+
+  MemoryRoutingSubscriptions memory_routing_subscriptions(const amdgpu::Wavefront &wf) const {
+    MemoryRoutingSubscriptions subscriptions;
     const bool cached = has_hot_hook_subscription_cache(&wf);
     for (size_t index = 0; index != plugins_.size(); ++index) {
       const auto &entry = plugins_[index];
-      if (entry.observes_memory_routing && plugin_observes_hot_hooks(index, &wf, cached)) {
-        return true;
+      if (entry.observes_routed_memory() && plugin_observes_hot_hooks(index, &wf, cached)) {
+        subscriptions.issue |= entry.routed_issue != nullptr;
+        subscriptions.traffic |= entry.observes_memory_routing;
+        if (subscriptions.issue == observes_routed_memory_issues_ &&
+            subscriptions.traffic == observes_memory_routing_) {
+          break;
+        }
       }
     }
-    return false;
+    return subscriptions;
   }
 
   void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access) {
@@ -347,24 +395,29 @@ public:
 
   void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
                                   const Instruction &inst, amdgpu::Wavefront &wf) {
-    dispatch_wave_hot_hook(&wf, [&](bool cached) {
-      for (size_t index = 0; index != plugins_.size(); ++index) {
-        auto &entry = plugins_[index];
-        if (entry.observes_memory_routing && plugin_observes_hot_hooks(index, &wf, cached)) {
-          entry.plugin->onAmdgpuMemoryAccessRouted(access, inst, wf);
-        }
-      }
-    });
+    dispatch_routed_memory(nullptr, &access, inst, wf);
+  }
+
+  void onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &issue, const Instruction &inst,
+                                 amdgpu::Wavefront &wf) {
+    dispatch_routed_memory(&issue, nullptr, inst, wf);
+  }
+
+  /// Deliver both views of the issue in plugin registration order.
+  void notify_routed_memory(const amdgpu::RoutedMemoryIssue &issue,
+                            const amdgpu::MemoryAccessObservation &traffic, const Instruction &inst,
+                            amdgpu::Wavefront &wf) {
+    dispatch_routed_memory(&issue, &traffic, inst, wf);
   }
 
   void onAmdgpuMemoryAccessCancelled(const Instruction &inst, amdgpu::Wavefront &wf) {
-    if (!observes_memory_routing_) {
+    if (!has_memory_routing_observers()) {
       return;
     }
     dispatch_wave_hot_hook(&wf, [&](bool cached) {
       for (size_t index = 0; index != plugins_.size(); ++index) {
         auto &entry = plugins_[index];
-        if (entry.observes_memory_routing && plugin_observes_hot_hooks(index, &wf, cached)) {
+        if (entry.observes_routed_memory() && plugin_observes_hot_hooks(index, &wf, cached)) {
           if (auto *observer =
                   dynamic_cast<AmdgpuMemoryCancellationObserver *>(entry.plugin.get())) {
             observer->onAmdgpuMemoryAccessCancelled(inst, wf);
@@ -375,13 +428,13 @@ public:
   }
 
   void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) {
-    if (!observes_memory_routing_) {
+    if (!has_memory_routing_observers()) {
       return;
     }
     dispatch_wave_hot_hook(&wf, [&](bool cached) {
       for (size_t index = 0; index != plugins_.size(); ++index) {
         auto &entry = plugins_[index];
-        if (entry.observes_memory_routing && plugin_observes_hot_hooks(index, &wf, cached)) {
+        if (entry.observes_routed_memory() && plugin_observes_hot_hooks(index, &wf, cached)) {
           if (auto *observer = dynamic_cast<AmdgpuMixedFlatLdsObserver *>(entry.plugin.get())) {
             observer->onAmdgpuMixedFlatLdsAccess(inst, wf);
           }
@@ -390,7 +443,7 @@ public:
     });
   }
 
-  void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) {
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) {
     if (!observes_memory_routing_) {
       return;
     }
@@ -398,6 +451,23 @@ public:
       for (size_t index = 0; index != plugins_.size(); ++index) {
         auto &entry = plugins_[index];
         if (entry.observes_memory_routing && plugin_observes_hot_hooks(index, &wf, cached)) {
+          if (auto *observer =
+                  dynamic_cast<AmdgpuLdsDestinationWriteObserver *>(entry.plugin.get())) {
+            observer->onAmdgpuLdsDestinationWritten(inst, wf);
+          }
+        }
+      }
+    });
+  }
+
+  void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) {
+    if (!has_memory_routing_observers()) {
+      return;
+    }
+    dispatch_wave_hot_hook(&wf, [&](bool cached) {
+      for (size_t index = 0; index != plugins_.size(); ++index) {
+        auto &entry = plugins_[index];
+        if (entry.observes_routed_memory() && plugin_observes_hot_hooks(index, &wf, cached)) {
           if (auto *observer = dynamic_cast<AmdgpuImageFeedbackObserver *>(entry.plugin.get())) {
             observer->onAmdgpuImageFeedbackQualified(inst, wf);
           }
@@ -679,6 +749,43 @@ public:
     });
   }
 
+  bool observes_register_hazards() const { return observes_register_hazards_; }
+
+  bool observes_register_hazards_fast(const amdgpu::Wavefront &wf) const {
+    if (!observes_register_hazards_) {
+      return false;
+    }
+    if (has_hot_hook_subscription_cache(&wf)) {
+      return wf.hot_hook_observes_register_hazards_;
+    }
+    return observes_register_hazards(wf);
+  }
+
+  [[gnu::cold]] RJ_NOINLINE bool observes_register_hazards(const amdgpu::Wavefront &wf) const {
+    if (!observes_register_hazards_) {
+      return false;
+    }
+    const bool cached = has_hot_hook_subscription_cache(&wf);
+    for (size_t index = 0; index != plugins_.size(); ++index) {
+      if (plugins_[index].hazards && plugin_observes_hot_hooks(index, &wf, cached)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &finding,
+                              const amdgpu::Wavefront &wf) {
+    dispatch_wave_hot_hook(&wf, [&](bool cached) {
+      for (size_t index = 0; index != plugins_.size(); ++index) {
+        auto *observer = plugins_[index].hazards;
+        if (observer && plugin_observes_hot_hooks(index, &wf, cached)) {
+          observer->onAmdgpuRegisterHazard(finding, wf);
+        }
+      }
+    });
+  }
+
   void onAmdgpuTrapEntered(amdgpu::Wavefront &wf) {
     dispatch_with_plugin_lock([&]() {
       for (auto &entry : plugins_) {
@@ -709,14 +816,22 @@ public:
     });
   }
 
-  // Signal and wait fire for one wave at a time, as often as its barrier
-  // instructions execute, so like the per-instruction hooks they serialize
-  // only for plugins that require serial hot hooks. Unlike those hooks they
-  // are not filtered by a plugin's per-wave subscription.
+  // Signal, state read and wait fire for one wave at a time, as often as its
+  // barrier instructions execute, so like the per-instruction hooks they
+  // serialize only for plugins that require serial hot hooks. Unlike those
+  // hooks they are not filtered by a plugin's per-wave subscription.
   void onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf, const BarrierRound &round) {
     dispatch_with_optional_plugin_lock([&]() {
       for (auto &entry : plugins_) {
         entry.plugin->onAmdgpuBarrierSignaled(wf, round);
+      }
+    });
+  }
+
+  void onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf, const BarrierRound &round) {
+    dispatch_with_optional_plugin_lock([&]() {
+      for (auto &entry : plugins_) {
+        entry.plugin->onAmdgpuBarrierStateRead(wf, round);
       }
     });
   }
@@ -804,6 +919,26 @@ private:
            wf->hot_hook_subscriptions_.size() == plugins_.size();
   }
 
+  void dispatch_routed_memory(const amdgpu::RoutedMemoryIssue *issue,
+                              const amdgpu::MemoryAccessObservation *traffic,
+                              const Instruction &inst, amdgpu::Wavefront &wf) {
+    dispatch_wave_hot_hook(&wf, [&](bool cached) {
+      for (size_t index = 0; index != plugins_.size(); ++index) {
+        auto &entry = plugins_[index];
+        const bool notify_issue = issue && entry.routed_issue;
+        const bool notify_traffic = traffic && entry.observes_memory_routing;
+        if ((notify_issue || notify_traffic) && plugin_observes_hot_hooks(index, &wf, cached)) {
+          if (notify_issue) {
+            entry.routed_issue->onAmdgpuRoutedMemoryIssue(*issue, inst, wf);
+          }
+          if (notify_traffic) {
+            entry.plugin->onAmdgpuMemoryAccessRouted(*traffic, inst, wf);
+          }
+        }
+      }
+    });
+  }
+
   [[nodiscard]] bool plugin_observes_hot_hooks(size_t index, const amdgpu::Wavefront *wf,
                                                bool cached) const {
     if (cached) {
@@ -815,17 +950,21 @@ private:
   static void invalidate_hot_hook_subscription_cache(amdgpu::Wavefront &wf) {
     wf.hot_hook_subscriptions_valid_ = false;
     wf.hot_hook_observer_count_ = 0;
+    wf.hot_hook_observes_register_hazards_ = false;
   }
 
   void publish_hot_hook_subscription_cache(amdgpu::Wavefront &wf) const {
     wf.hot_hook_subscriptions_.resize(plugins_.size());
     uint32_t observers = 0;
+    bool hazard_observers = false;
     for (size_t index = 0; index != plugins_.size(); ++index) {
       const bool observes = plugins_[index].plugin->observes_hot_hooks_for_wavefront(&wf);
       wf.hot_hook_subscriptions_[index] = static_cast<uint8_t>(observes);
       observers += static_cast<uint32_t>(observes);
+      hazard_observers |= observes && plugins_[index].hazards != nullptr;
     }
     wf.hot_hook_observer_count_ = observers;
+    wf.hot_hook_observes_register_hazards_ = hazard_observers;
     wf.hot_hook_subscriptions_valid_ = true;
   }
 
@@ -868,11 +1007,14 @@ private:
   bool serialize_hot_hooks_ = false;
   bool observes_before_execute_instruction_ = false;
   bool observes_after_execute_instruction_ = false;
+  uint64_t after_execute_instruction_flags_ = 0;
   bool observes_async_instruction_issued_ = false;
   bool observes_memory_instruction_routing_ = false;
+  bool observes_register_hazards_ = false;
   bool observes_vgpr_reads_ = false;
   bool observes_vgpr_writes_ = false;
   bool observes_memory_routing_ = false;
+  bool observes_routed_memory_issues_ = false;
   bool observes_lds_direct_reads_ = false;
   bool observes_tensor_dma_memory_access_ = false;
   bool observes_tensor_dma_issue_ = false;
@@ -919,8 +1061,8 @@ private:
   /// Build a sink combining configured sinks + optional file sink.
   /// Returns an empty bundle if no sinks are configured.
   [[nodiscard]] SinkBundle build_sink_bundle(const std::string &file_name) {
-    bool has_file = !file_sinks_deferred_ && !sink_dir_.empty() && !file_name.empty();
-    if (configured_sinks_.empty() && !has_file && !file_sinks_deferred_) {
+    const bool has_file = !sink_dir_.empty() && !file_name.empty();
+    if (configured_sinks_.empty() && !has_file) {
       return {};
     }
 
@@ -952,13 +1094,17 @@ private:
   std::mutex sink_mutex_;
   std::vector<std::unique_ptr<PluginSink>> configured_sinks_;
   std::string sink_dir_;
-  bool file_sinks_deferred_ = false;
+  struct DiscardSink final : PluginSink {
+    void write(std::string_view) override {}
+  } discard_sink_;
+  bool sinks_deferred_ = false;
   /// Owns the sink assigned to one plugin. The plugin is declared last and is
   /// therefore destroyed before its sink bundle.
   struct PluginEntry {
     SinkBundle sink;
     bool observes_before_execute_instruction = true;
     bool observes_after_execute_instruction = true;
+    uint64_t after_execute_instruction_flags = ExecutionPlugin::kAllAfterExecuteInstructions;
     bool observes_async_instruction_issued = true;
     bool observes_memory_instruction_routing = true;
     bool observes_vgpr_reads = true;
@@ -972,13 +1118,19 @@ private:
     bool observes_lds_barrier_arrival = false;
     bool requires_serial_hot_hooks = false;
     bool supports_async_instructions = true;
+    AmdgpuRegisterHazardObserver *hazards;
+    AmdgpuRoutedMemoryIssueObserver *routed_issue;
     OwnedPlugin plugin;
+
+    bool observes_routed_memory() const { return observes_memory_routing || routed_issue; }
   };
 
   void include_hook_policy(const PluginEntry &entry) {
+    observes_register_hazards_ |= entry.hazards != nullptr;
     serialize_hot_hooks_ |= entry.requires_serial_hot_hooks;
     observes_before_execute_instruction_ |= entry.observes_before_execute_instruction;
     observes_after_execute_instruction_ |= entry.observes_after_execute_instruction;
+    after_execute_instruction_flags_ |= entry.after_execute_instruction_flags;
     observes_async_instruction_issued_ |= entry.observes_async_instruction_issued;
     observes_memory_instruction_routing_ |= entry.observes_memory_instruction_routing;
     observes_vgpr_reads_ |= entry.observes_vgpr_reads;
@@ -986,6 +1138,7 @@ private:
     observes_sgpr_reads_ |= entry.observes_sgpr_reads;
     observes_scalar_register_writes_ |= entry.observes_scalar_register_writes;
     observes_memory_routing_ |= entry.observes_memory_routing;
+    observes_routed_memory_issues_ |= entry.routed_issue != nullptr;
     observes_tensor_dma_memory_access_ |= entry.observes_tensor_dma_memory_access;
     observes_tensor_dma_issue_ |= entry.observes_tensor_dma_issue;
     observes_lds_direct_reads_ |= entry.observes_lds_direct_reads;

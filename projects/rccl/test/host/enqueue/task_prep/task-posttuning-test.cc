@@ -3968,20 +3968,8 @@ TEST_F(TaskPostTuningMicrotest, LegacyRecordAlgoNeedConnect_CallerNeedsConnect_K
   EXPECT_TRUE(connect.needConnect());
 }
 
-// enqueue.cc:759-760 connects PAT on demand with runtimeConn off; the rearch guard at :688 dropped that disjunct.
-TEST_F(TaskPostTuningMicrotest, LegacyRecordAlgoNeedConnect_PatWithoutARuntimeConnection_CurrentlyRecordsNothing) {
-  TaskPostTuning_AlgoConnect connect;
-  connect.comm()->runtimeConn = false;
-
-  ASSERT_EQ(ncclSuccess, connect.Run(NCCL_ALGO_PAT, kRegistrationNeedsConnect));
-
-  EXPECT_TRUE(TaskPostTuning_FlagsSetExactly(connect.requested(), {}));
-  EXPECT_TRUE(TaskPostTuning_FlagsSetExactly(connect.initialized(), {}));
-  EXPECT_FALSE(connect.needConnect());
-}
-
-// Restoring the enqueue.cc:759-760 disjunct at task_posttuning.cc:688 turns this red/green.
-TEST_F(TaskPostTuningMicrotest, DISABLED_LegacyRecordAlgoNeedConnect_PatWithoutARuntimeConnection_AsksToConnect) {
+// PAT connects on demand with runtimeConn off (NCCL_PAT_LAZY_INIT=1), as the legacy enqueue path does.
+TEST_F(TaskPostTuningMicrotest, LegacyRecordAlgoNeedConnect_PatWithoutARuntimeConnection_AsksToConnect) {
   TaskPostTuning_AlgoConnect connect;
   connect.comm()->runtimeConn = false;
 
@@ -3990,6 +3978,17 @@ TEST_F(TaskPostTuningMicrotest, DISABLED_LegacyRecordAlgoNeedConnect_PatWithoutA
   EXPECT_TRUE(TaskPostTuning_FlagsSetExactly(connect.requested(), {NCCL_ALGO_PAT}));
   EXPECT_TRUE(TaskPostTuning_FlagsSetExactly(connect.initialized(), {NCCL_ALGO_PAT}));
   EXPECT_TRUE(connect.needConnect());
+}
+
+TEST_F(TaskPostTuningMicrotest, LegacyRecordAlgoNeedConnect_PatAlreadyInitialized_RecordsNothing) {
+  TaskPostTuning_AlgoConnect connect;
+  connect.comm()->runtimeConn = false;
+  connect.comm()->initAlgoChannels[NCCL_ALGO_PAT] = true;
+
+  ASSERT_EQ(ncclSuccess, connect.Run(NCCL_ALGO_PAT, kRegistrationNeedsConnect));
+
+  EXPECT_TRUE(TaskPostTuning_FlagsSetExactly(connect.requested(), {}));
+  EXPECT_FALSE(connect.needConnect());
 }
 
 struct TaskPostTuning_PreconnectLog {
@@ -4003,7 +4002,9 @@ struct TaskPostTuning_PreconnectLog {
 class TaskPostTuning_LegacyDrive {
  public:
   explicit TaskPostTuning_LegacyDrive(ncclResult_t preconnectResult = ncclSuccess)
-    : preconnectHook_(g_ncclCollPreconnect, RecordPreconnect(preconnectResult)) {
+    : preconnectHook_(g_ncclCollPreconnect, RecordPreconnect(preconnectResult)),
+      // The preconnect swaps the capture mode; the fake's default fails it, so answer permissively here.
+      captureModeHook_(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode*) { return hipSuccess; }) {
     ncclIntruQueueConstruct(&queue_);
     ncclIntruQueueConstruct(&scene_.comm()->planner.collCleanupQueue);
     ncclIntruQueueConstruct(&scene_.comm()->planner.collTaskQueue);
@@ -4063,6 +4064,7 @@ class TaskPostTuning_LegacyDrive {
   TaskTuningInfoQueue queue_;
   TaskPostTuning_PreconnectLog preconnect_;
   ScopedHook<ncclResult_t(struct ncclComm*, bool*)> preconnectHook_;
+  ScopedHook<hipError_t(hipStreamCaptureMode*)> captureModeHook_;
 };
 
 // The registrars and the profiler answer permissively so a test only has to break the arm it is about.
@@ -4232,6 +4234,105 @@ TEST_F(TaskPostTuningMicrotest, LegacyTasks_PreconnectFails_PropagatesBeforeMate
   EXPECT_NE(nullptr, plain->raw);
 }
 
+TEST_F(TaskPostTuningMicrotest, LegacyTasks_PatWithoutARuntimeConnection_ConnectsPatOnFirstUse) {
+  TaskPostTuning_LegacyDrive drive;
+  TaskPostTuning_LegacyHooks hooks;
+  drive.comm()->runtimeConn = false;
+  drive.Add(NCCL_ALGO_PAT);
+
+  ASSERT_EQ(ncclSuccess, drive.Run());
+
+  EXPECT_EQ(1, drive.preconnect().calls);
+  EXPECT_TRUE(TaskPostTuning_FlagsSetExactly(drive.preconnect().requested, {NCCL_ALGO_PAT}));
+  EXPECT_TRUE(drive.comm()->initAlgoChannels[NCCL_ALGO_PAT]);
+}
+
+// The preconnect swaps to relaxed capture mode, as group.cc does, so a first PAT call inside a graph capture works.
+TEST_F(TaskPostTuningMicrotest, LegacyTasks_Preconnect_RunsUnderRelaxedCaptureModeAndRestoresTheCallersMode) {
+  TaskPostTuning_LegacyDrive drive;
+  TaskPostTuning_LegacyHooks hooks;
+  drive.Add(NCCL_ALGO_RING);
+  std::vector<hipStreamCaptureMode> requested;
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* m) {
+    requested.push_back(*m);
+    *m = hipStreamCaptureModeGlobal;
+    return hipSuccess;
+  });
+  int swapsAtPreconnect = -1;
+  ScopedHook preconnect(g_ncclCollPreconnect, [&](struct ncclComm*, bool*) {
+    swapsAtPreconnect = mode.calls.load();
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(ncclSuccess, drive.Run());
+
+  EXPECT_EQ(1, swapsAtPreconnect);
+  const std::vector<hipStreamCaptureMode> expected = {hipStreamCaptureModeRelaxed, hipStreamCaptureModeGlobal};
+  EXPECT_EQ(expected, requested);
+}
+
+TEST_F(TaskPostTuningMicrotest, LegacyTasks_PreconnectFails_StillRestoresTheCallersCaptureMode) {
+  TaskPostTuning_LegacyDrive drive(ncclSystemError);
+  TaskPostTuning_LegacyHooks hooks;
+  drive.Add(NCCL_ALGO_RING);
+  std::vector<hipStreamCaptureMode> requested;
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* m) {
+    requested.push_back(*m);
+    *m = hipStreamCaptureModeGlobal;
+    return hipSuccess;
+  });
+
+  EXPECT_EQ(ncclSystemError, drive.Run());
+
+  const std::vector<hipStreamCaptureMode> expected = {hipStreamCaptureModeRelaxed, hipStreamCaptureModeGlobal};
+  EXPECT_EQ(expected, requested);
+}
+
+// The restore result is ignored once the preconnect has failed, so the transport error is the one reported.
+TEST_F(TaskPostTuningMicrotest, LegacyTasks_PreconnectAndRestoreBothFail_ReturnsThePreconnectError) {
+  TaskPostTuning_LegacyDrive drive(ncclSystemError);
+  TaskPostTuning_LegacyHooks hooks;
+  drive.Add(NCCL_ALGO_RING);
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode* m) {
+    const bool restoring = (*m != hipStreamCaptureModeRelaxed);
+    *m = hipStreamCaptureModeGlobal;
+    return restoring ? hipErrorInvalidValue : hipSuccess;
+  });
+
+  EXPECT_EQ(ncclSystemError, drive.Run());
+
+  EXPECT_EQ(2, mode.calls.load());
+}
+
+TEST_F(TaskPostTuningMicrotest, LegacyTasks_RestoreFailsAfterASuccessfulPreconnect_ReportsTheRestoreFailure) {
+  TaskPostTuning_LegacyDrive drive;
+  TaskPostTuning_LegacyHooks hooks;
+  drive.Add(NCCL_ALGO_RING);
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode* m) {
+    const bool restoring = (*m != hipStreamCaptureModeRelaxed);
+    *m = hipStreamCaptureModeGlobal;
+    return restoring ? hipErrorInvalidValue : hipSuccess;
+  });
+
+  EXPECT_EQ(ncclUnhandledCudaError, drive.Run());
+
+  EXPECT_EQ(1, drive.preconnect().calls);
+}
+
+TEST_F(TaskPostTuningMicrotest, LegacyTasks_CallerAlreadyRelaxed_DoesNotSwapBack) {
+  TaskPostTuning_LegacyDrive drive;
+  TaskPostTuning_LegacyHooks hooks;
+  drive.Add(NCCL_ALGO_RING);
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode* m) {
+    *m = hipStreamCaptureModeRelaxed;
+    return hipSuccess;
+  });
+
+  ASSERT_EQ(ncclSuccess, drive.Run());
+
+  EXPECT_EQ(1, mode.calls.load());
+}
+
 TEST_F(TaskPostTuningMicrotest, LegacyTasks_NvlsRegistrationFails_PropagatesWithoutEnqueueingItsWork) {
   TaskPostTuning_LegacyDrive drive;
   TaskPostTuning_LegacyHooks hooks(kRegistrationNeedsConnect, ncclInvalidUsage);
@@ -4334,7 +4435,9 @@ class TaskPostTuning_AgvScene {
  public:
   explicit TaskPostTuning_AgvScene(ncclResult_t preconnectResult = ncclSuccess)
     : planPeers_(kRanks), scene_(kRanks, kAgvRank),
-      preconnectHook_(g_ncclCollPreconnect, RecordPreconnect(preconnectResult)) {
+      preconnectHook_(g_ncclCollPreconnect, RecordPreconnect(preconnectResult)),
+      // The preconnect swaps the capture mode; the fake's default fails it, so answer permissively here.
+      captureModeHook_(g_hipThreadExchangeStreamCaptureMode, [](hipStreamCaptureMode*) { return hipSuccess; }) {
     struct ncclComm* comm = scene_.comm();
     comm->planner.peers = planPeers_.data();
     comm->planner.bcast_info.minBcastPeer = INT_MAX;
@@ -4428,6 +4531,7 @@ class TaskPostTuning_AgvScene {
   struct ncclTaskTuningInfo* tInfo_;
   TaskPostTuning_PreconnectLog preconnect_;
   ScopedHook<ncclResult_t(struct ncclComm*, bool*)> preconnectHook_;
+  ScopedHook<hipError_t(hipStreamCaptureMode*)> captureModeHook_;
 };
 
 struct TaskPostTuning_AlgoInfoLog {
@@ -4515,6 +4619,27 @@ TEST_F(TaskPostTuningMicrotest, AllGatherVEnsureRingConnected_CalledAgainAfterMa
   ASSERT_EQ(ncclSuccess, postTuneAllGatherVEnsureRingConnected(agv.comm()));
 
   EXPECT_EQ(1, agv.preconnect().calls);
+}
+
+TEST_F(TaskPostTuningMicrotest, AllGatherVEnsureRingConnected_FreshRing_ConnectsUnderRelaxedCaptureMode) {
+  TaskPostTuning_AgvScene agv;
+  std::vector<hipStreamCaptureMode> requested;
+  ScopedHook mode(g_hipThreadExchangeStreamCaptureMode, [&](hipStreamCaptureMode* m) {
+    requested.push_back(*m);
+    *m = hipStreamCaptureModeGlobal;
+    return hipSuccess;
+  });
+  int swapsAtPreconnect = -1;
+  ScopedHook preconnect(g_ncclCollPreconnect, [&](struct ncclComm*, bool*) {
+    swapsAtPreconnect = mode.calls.load();
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(ncclSuccess, postTuneAllGatherVEnsureRingConnected(agv.comm()));
+
+  EXPECT_EQ(1, swapsAtPreconnect);
+  const std::vector<hipStreamCaptureMode> expected = {hipStreamCaptureModeRelaxed, hipStreamCaptureModeGlobal};
+  EXPECT_EQ(expected, requested);
 }
 
 TEST_F(TaskPostTuningMicrotest, AllGatherVEnsureRingConnected_PreconnectFails_PropagatesWithTheRingAlreadyMarked) {

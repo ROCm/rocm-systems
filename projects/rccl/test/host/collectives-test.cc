@@ -31,12 +31,14 @@
 #include "fakes/dev_runtime_fakes.h"
 #include "fakes/enqueue_fakes.h"
 #include "fakes/group_fakes.h"
+#include "fakes/hier_host_fakes.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/nccl_stubs.h"
 #include "fakes/profiler_fakes.h"
 #include "fakes/rccl_wrap_fakes.h"
 #include "fakes/recorder_fakes.h"
+#include "fakes/sched_stubs.h"
 #include "fakes/strongstream_stubs.h"
 #include "fakes/sym_kernels_fakes.h"
 
@@ -169,6 +171,7 @@ struct Fakes {
   ncclResult_t selectResult = ncclSuccess;
   ncclResult_t addonBeginResult = ncclSuccess;
   ncclResult_t addonEndSeen = ncclInternalError;
+  std::vector<bool> addonForceOrdering;  // rcclAddonLaunchState::forceDoneEventOrdering at each prologue
   std::vector<Addon> addons;
   ncclResult_t addonResult = ncclSuccess;
   std::vector<DdaEnabledCall> ddaEnabledCalls;
@@ -435,8 +438,9 @@ struct SharedHooks {
   ScopedHook<void(const ncclInfo&)> logCollInfo{
       g_rcclLogCollInfo, [](const ncclInfo& info) { fake.trace.push_back(std::string("log ") + info.opName); }};
   ScopedHook<ncclResult_t(ncclComm*, hipStream_t, rcclAddonLaunchState*)> addonBegin{
-      g_rcclAddonLaunchBegin, [](ncclComm*, hipStream_t, rcclAddonLaunchState*) {
+      g_rcclAddonLaunchBegin, [](ncclComm*, hipStream_t, rcclAddonLaunchState* state) {
         fake.trace.push_back("begin");
+        fake.addonForceOrdering.push_back(state->forceDoneEventOrdering);
         return fake.addonBeginResult;
       }};
   ScopedHook<ncclResult_t(ncclComm*, hipStream_t, const rcclAddonLaunchState&, ncclResult_t)> addonEnd{
@@ -631,6 +635,11 @@ struct SharedHooks {
   ADDON_OP_HOOK(reduceScatterDdaIpc, "ncclReduceScatterDdaIpc")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL, "ncclBroadcastDdaFabricLL")
   ADDON_ROOT_HOOK(broadcastDdaFabricLL128, "ncclBroadcastDdaFabricLL128")
+
+  // src/hier_host.cc
+  ADDON_OP_HOOK(hostHierAllReduce, "rcclHostHierAllReduce")
+  // src/algorithms/direct_a2a
+  ADDON_OP_HOOK(allReduceDirectA2a, "rcclDirectA2aAllReduce")
 };
 #undef ADDON_HOOK
 #undef ADDON_ROOT_HOOK
@@ -919,6 +928,29 @@ TEST_F(CollectivesMicrotest, MustUseEnqueuePath_NullCommCheckModeOrSuspend) {
   manager.released = 1;
   comm_->memManager = &manager;
   EXPECT_TRUE(rcclCollectiveMustUseEnqueuePath(comm_.get()));
+}
+
+TEST_F(CollectivesMicrotest, EnqueueWillPlan_RequiresCheckModeAndActiveComm) {
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(nullptr));
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  comm_->checkMode = ncclCheckModeDebugLocal;
+  EXPECT_TRUE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  comm_->revokedFlag = 1;
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  comm_->revokedFlag = 0;
+  ncclMemManager manager{};
+  manager.released = 1;
+  comm_->memManager = &manager;
+  EXPECT_FALSE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+  manager.released = 0;
+  EXPECT_TRUE(rcclCollectiveEnqueueWillPlan(comm_.get()));
+}
+
+TEST_F(CollectivesMicrotest, EnqueueRunsDecision_CeScratchIsCollectiveSpecific) {
+  EXPECT_TRUE(rcclEnqueueRunsDecision(ncclFuncAllGather, RCCL_CE_SCRATCH));
+  EXPECT_TRUE(rcclEnqueueRunsDecision(ncclFuncAlltoAll, RCCL_CE_SCRATCH));
+  EXPECT_FALSE(rcclEnqueueRunsDecision(ncclFuncAllReduce, RCCL_CE_SCRATCH));
+  EXPECT_FALSE(rcclEnqueueRunsDecision(ncclFuncReduceScatter, RCCL_CE_SCRATCH));
 }
 
 TEST_F(CollectivesMicrotest, EnqueueSetupNeedsSwitch_OnlyForAlgosThatRewriteTheInfo) {
@@ -1276,24 +1308,28 @@ TEST_F(CollectivesMicrotest, AllReduceWithBias_EnqueuesTheAccumulatorWithoutADec
   EXPECT_EQ(1u, fake.enqueued.size());
 }
 
-// gfx950 single-node comms use one chunk and one slice step; other arches only shrink the slices.
+// Ring/Simple steps per arch and rcclUseOneSlice: gfx950 single-node comms use one chunk and one slice
+// step; gfx942 and gfx1250 single-node comms only shrink the slices.
+struct RingSimpleStepsCase {
+  const char* arch;
+  int oneSlice;
+  int arChunk, arSlice, agChunk, agSlice, rsChunk, rsSlice;
+};
+const RingSimpleStepsCase kRingSimpleStepsCases[] = {
+    {"gfx942", 0, ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS, ALLGATHER_CHUNKSTEPS, ALLGATHER_SLICESTEPS,
+     REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS},
+    {"gfx942", 1, ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS_SINGLE_NODE, ALLGATHER_CHUNKSTEPS,
+     ALLGATHER_SLICESTEPS_SINGLE_NODE, REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS_SINGLE_NODE},
+    {"gfx950", 0, ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS, ALLGATHER_CHUNKSTEPS, ALLGATHER_SLICESTEPS,
+     REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS},
+    {"gfx950", 1, 1, 1, 1, 1, 1, 1},
+    {"gfx1250", 1, ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS_SINGLE_NODE, ALLGATHER_CHUNKSTEPS,
+     ALLGATHER_SLICESTEPS_SINGLE_NODE, REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS_SINGLE_NODE},
+};
+
 TEST_F(CollectivesMicrotest, SliceSteps_FollowArchAndOneSlice) {
-  struct Case {
-    const char* arch;
-    int oneSlice;
-    int arChunk, arSlice, agChunk, agSlice, rsChunk, rsSlice;
-  };
-  const std::vector<Case> cases = {
-      {"gfx942", 0, ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS, ALLGATHER_CHUNKSTEPS, ALLGATHER_SLICESTEPS,
-       REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS},
-      {"gfx942", 1, ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS_SINGLE_NODE, ALLGATHER_CHUNKSTEPS,
-       ALLGATHER_SLICESTEPS_SINGLE_NODE, REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS_SINGLE_NODE},
-      {"gfx950", 0, ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS, ALLGATHER_CHUNKSTEPS, ALLGATHER_SLICESTEPS,
-       REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS},
-      {"gfx950", 1, 1, 1, 1, 1, 1, 1},
-  };
   float acc[kCount] = {};
-  for (const Case& tc : cases) {
+  for (const RingSimpleStepsCase& tc : kRingSimpleStepsCases) {
     SCOPED_TRACE(std::string(tc.arch) + " oneSlice=" + std::to_string(tc.oneSlice));
     SetArch(tc.arch);
     comm_->rcclUseOneSlice = tc.oneSlice;
@@ -1315,6 +1351,60 @@ TEST_F(CollectivesMicrotest, SliceSteps_FollowArchAndOneSlice) {
     EXPECT_EQ(tc.rsChunk, Info(3).chunkSteps);
     EXPECT_EQ(tc.rsSlice, Info(3).sliceSteps);
   }
+}
+
+// The Config entry points enqueue the same Ring/Simple steps as the plain ones, which the
+// one-slice kernels need: gfx950 single-node runs one step per chunk, so the default 4/2 steps
+// put data at the wrong 512 KiB offset or fault.
+TEST_F(CollectivesMicrotest, ConfigEntryPoints_UseThePlainSliceSteps) {
+  ncclCollConfig_t config{};
+  config.maxCTAs = 8;
+  for (const RingSimpleStepsCase& tc : kRingSimpleStepsCases) {
+    SCOPED_TRACE(std::string(tc.arch) + " oneSlice=" + std::to_string(tc.oneSlice));
+    SetArch(tc.arch);
+    comm_->rcclUseOneSlice = tc.oneSlice;
+    fake.enqueued.clear();
+    ASSERT_EQ(ncclSuccess, ncclAllReduceConfig(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum, comm_.get(),
+                                               stream_, &config));
+    ASSERT_EQ(ncclSuccess,
+              ncclAllGatherConfig(send_.data(), recv_.data(), kCount, ncclFloat32, comm_.get(), stream_, &config));
+    ASSERT_EQ(ncclSuccess, ncclReduceScatterConfig(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum,
+                                                   comm_.get(), stream_, &config));
+    ASSERT_EQ(ncclSuccess, AllReduce());
+    ASSERT_EQ(ncclSuccess, AllGather());
+    ASSERT_EQ(ncclSuccess, ReduceScatter());
+    ASSERT_EQ(6u, fake.enqueued.size());
+    EXPECT_EQ(tc.arChunk, Info(0).chunkSteps);
+    EXPECT_EQ(tc.arSlice, Info(0).sliceSteps);
+    EXPECT_EQ(tc.agChunk, Info(1).chunkSteps);
+    EXPECT_EQ(tc.agSlice, Info(1).sliceSteps);
+    EXPECT_EQ(tc.rsChunk, Info(2).chunkSteps);
+    EXPECT_EQ(tc.rsSlice, Info(2).sliceSteps);
+    for (size_t i = 0; i < 3; ++i) {
+      EXPECT_EQ(Info(i + 3).coll, Info(i).coll);
+      EXPECT_EQ(Info(i + 3).chunkSteps, Info(i).chunkSteps);
+      EXPECT_EQ(Info(i + 3).sliceSteps, Info(i).sliceSteps);
+    }
+  }
+}
+
+// A null comm must still reach ncclEnqueueCheck, which reports it, instead of being dereferenced for the steps.
+TEST_F(CollectivesMicrotest, ConfigEntryPoints_NullCommKeepsTheDefaultSteps) {
+  ncclCollConfig_t config{};
+  fake.enqueueResults = {ncclInvalidArgument, ncclInvalidArgument, ncclInvalidArgument};
+  EXPECT_EQ(ncclInvalidArgument,
+            ncclAllReduceConfig(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum, nullptr, stream_, &config));
+  EXPECT_EQ(ncclInvalidArgument,
+            ncclAllGatherConfig(send_.data(), recv_.data(), kCount, ncclFloat32, nullptr, stream_, &config));
+  EXPECT_EQ(ncclInvalidArgument, ncclReduceScatterConfig(send_.data(), recv_.data(), kCount, ncclFloat32, ncclSum,
+                                                         nullptr, stream_, &config));
+  ASSERT_EQ(3u, fake.enqueued.size());
+  EXPECT_EQ(ALLREDUCE_CHUNKSTEPS, Info(0).chunkSteps);
+  EXPECT_EQ(ALLREDUCE_SLICESTEPS, Info(0).sliceSteps);
+  EXPECT_EQ(ALLGATHER_CHUNKSTEPS, Info(1).chunkSteps);
+  EXPECT_EQ(ALLGATHER_SLICESTEPS, Info(1).sliceSteps);
+  EXPECT_EQ(REDUCESCATTER_CHUNKSTEPS, Info(2).chunkSteps);
+  EXPECT_EQ(REDUCESCATTER_SLICESTEPS, Info(2).sliceSteps);
 }
 
 // AllGather dispatch
@@ -1643,6 +1733,17 @@ TEST_F(CollectivesHierarchicalMicrotest, AllGather_SingleSliceIntraComm) {
   EXPECT_EQ(ALLGATHER_SLICESTEPS, Info(0).sliceSteps);
 }
 
+TEST_F(CollectivesHierarchicalMicrotest, AllGather_Gfx950SingleSliceIntraCommUsesOneStep) {
+  Decide(RCCL_HIERARCHICAL_ALLGATHER);
+  SetArch("gfx950");
+  intra_->rcclUseOneSlice = 1;
+  EXPECT_EQ(ncclSuccess, AllGather());
+  EXPECT_EQ(1, Info(1).chunkSteps);
+  EXPECT_EQ(1, Info(1).sliceSteps);
+  EXPECT_EQ(ALLGATHER_CHUNKSTEPS, Info(0).chunkSteps);
+  EXPECT_EQ(ALLGATHER_SLICESTEPS, Info(0).sliceSteps);
+}
+
 TEST_F(CollectivesHierarchicalMicrotest, AllGather_InPlaceStagesTheOwnSliceFirst) {
   Decide(RCCL_HIERARCHICAL_ALLGATHER);
   const float* own = recv_.data() + comm_->rank * kCount;
@@ -1871,6 +1972,17 @@ TEST_F(CollectivesHierarchicalMicrotest, ReduceScatter_SingleSliceIntraComm) {
   EXPECT_EQ(REDUCESCATTER_SLICESTEPS, Info(1).sliceSteps);
 }
 
+TEST_F(CollectivesHierarchicalMicrotest, ReduceScatter_Gfx950SingleSliceIntraCommUsesOneStep) {
+  Decide(RCCL_HIERARCHICAL_REDUCESCATTER);
+  SetArch("gfx950");
+  intra_->rcclUseOneSlice = 1;
+  EXPECT_EQ(ncclSuccess, ReduceScatter());
+  EXPECT_EQ(1, Info(0).chunkSteps);
+  EXPECT_EQ(1, Info(0).sliceSteps);
+  EXPECT_EQ(REDUCESCATTER_CHUNKSTEPS, Info(1).chunkSteps);
+  EXPECT_EQ(REDUCESCATTER_SLICESTEPS, Info(1).sliceSteps);
+}
+
 TEST_F(CollectivesHierarchicalMicrotest, ReduceScatter_DirectInterStep) {
   Decide(RCCL_HIERARCHICAL_REDUCESCATTER);
   directComm_ = inter_.get();
@@ -2071,6 +2183,35 @@ TEST_F(CollectivesMicrotest, AllReduce_DdaArmsRunInsideAProfilerEvent) {
                   [&] { return AllReduce(); }, ncclProd, "AllReduce");
 }
 
+// DIRECT_A2A's sum kernel and copies follow its internal P2P launch, so the addon prologue and epilogue bracket it:
+// the epilogue records doneEvent after them. Its internal send/recv raise their own profiler events, so the arm opens
+// no group and raises none, like the hierarchical arms; it still logs and counts the parent call once.
+TEST_F(CollectivesMicrotest, AllReduce_DirectA2aLaunchesInsideTheAddonBracket) {
+  Decide(RCCL_DIRECT_A2A);
+  for (auto&& result : {ncclRemoteError, ncclSuccess}) {
+    SCOPED_TRACE(result);
+    fake.trace.clear();
+    fake.addons.clear();
+    comm_->opCount = 0u;
+    fake.addonResult = result;
+    EXPECT_EQ(result, AllReduce());
+    EXPECT_EQ((std::vector<std::string>{"record", "select", "log AllReduce", "begin", "rcclDirectA2aAllReduce", "end"}),
+              fake.trace);
+    EXPECT_EQ((result == ncclSuccess ? 1u : 0u), comm_->opCount);
+    EXPECT_EQ(result, fake.addonEndSeen);
+    ASSERT_EQ(1u, fake.addons.size());
+    EXPECT_EQ(send_.data(), fake.addons[0].sendbuff);
+    EXPECT_EQ(recv_.data(), fake.addons[0].recvbuff);
+    EXPECT_EQ(kCount, fake.addons[0].count);
+    EXPECT_EQ(ncclFloat32, fake.addons[0].datatype);
+    EXPECT_EQ(ncclProd, fake.addons[0].op);
+    EXPECT_EQ(comm_.get(), fake.addons[0].comm);
+    EXPECT_EQ(stream_, fake.addons[0].stream);
+    EXPECT_TRUE(fake.enqueued.empty());
+  }
+  fake.addonResult = ncclSuccess;
+}
+
 // The decision's DDA cap (a re-routed call's, else none) reaches the fabric AllReduce launcher of each arm.
 TEST_F(CollectivesMicrotest, AllReduce_FabricArmsPassTheDecisionsCap) {
   for (int algo : {RCCL_DDA_FABRIC_LL, RCCL_DDA_FABRIC_LL128, RCCL_DDA_FABRIC_VMM}) {
@@ -2087,9 +2228,14 @@ TEST_F(CollectivesMicrotest, AllReduce_FabricArmsPassTheDecisionsCap) {
   }
 }
 
+TEST_F(CollectivesMicrotest, AllReduce_HostHierLaunchesAsAddon) {
+  ExpectAddonArms({{RCCL_HOST_HIER_ALLREDUCE, "rcclHostHierAllReduce"}}, [&] { return AllReduce(); }, ncclProd,
+                  "AllReduce");
+}
+
 TEST_F(CollectivesMicrotest, AllReduce_CheckModeDivertsAddons) {
   comm_->checkMode = ncclCheckModeDebugLocal;
-  for (int algo : {RCCL_CE_2SHOT, RCCL_DDA_IPC}) {
+  for (int algo : {RCCL_CE_2SHOT, RCCL_DDA_IPC, RCCL_HOST_HIER_ALLREDUCE}) {
     Decide(algo);
     fake.enqueued.clear();
     EXPECT_EQ(ncclSuccess, AllReduce());
@@ -2200,6 +2346,9 @@ TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsLaunchAsAddons) {
                    {RCCL_DDA_FABRIC_VMM, "ncclReduceScatterDdaFabric"},
                    {RCCL_DDA_IPC, "ncclReduceScatterDdaIpc"}},
                   [&] { return ReduceScatter(); }, ncclMin, "ReduceScatter");
+  // Other addons keep following RCCL_ADDON_DONE_EVENT_ORDERING; only the fp8 widened ReduceScatter forces it.
+  EXPECT_FALSE(fake.addonForceOrdering.empty());
+  EXPECT_TRUE(std::none_of(fake.addonForceOrdering.begin(), fake.addonForceOrdering.end(), [](bool f) { return f; }));
 }
 
 TEST_F(CollectivesMicrotest, ReduceScatter_DdaArmsRunInsideAProfilerEvent) {
@@ -2269,6 +2418,525 @@ TEST_F(CollectivesMicrotest, ReduceScatter_EmptyDirectCallIsANoOp) {
   EXPECT_EQ(ncclSuccess, ReduceScatter(0));
   EXPECT_TRUE(fake.enqueued.empty());
   EXPECT_FALSE(comm_->enableDirectReduceScatter);
+}
+
+// fp8 ReduceScatter widened to float (AICOMRCCL-4020): inside one addon launch, widen each column chunk into the
+// communicator's persistent scratch, run a float ReduceScatter on it through the native enqueue, then narrow the
+// result back to fp8. The float collective is an enqueued float ReduceScatter whose decision only denies the
+// symmetric kernel, so a nested addon launch cannot reset the outer one.
+class CollectivesFp8WidenMicrotest : public CollectivesMicrotest {
+ protected:
+  struct Widen {
+    float* dst;
+    const void* src;
+    size_t rowStride, nRows, chunk;
+    ncclDataType_t type;
+  };
+  struct Narrow {
+    void* dst;
+    const float* src;
+    size_t n;
+    float divisor;
+    ncclDataType_t type;
+  };
+
+  void SetUp() override {
+    CollectivesMicrotest::SetUp();
+    comm_->fp8RsWidenMinRanks = 3;
+    comm_->fp8RsWidenScratchMax = size_t(256) << 20;
+    Decide(RCCL_FP8_WIDEN_REDUCESCATTER);
+  }
+
+  void TearDown() override {
+    ResetSchedStubs();
+    ResetCommFakes();
+    for (void* p : allocs_) std::free(p);
+    CollectivesMicrotest::TearDown();
+  }
+
+  ncclResult_t Fp8ReduceScatter(size_t count, ncclRedOp_t op = ncclAvg) {
+    return ncclReduceScatter_impl(fp8Send_.data(), fp8Recv_.data(), count, ncclFloat8e4m3, op, comm_.get(), stream_);
+  }
+
+  std::vector<std::pair<void*, size_t>> mallocs_;
+  std::vector<void*> allocs_;
+  std::vector<Widen> widens_;
+  std::vector<Narrow> narrows_;
+  hipError_t mallocResult_ = hipSuccess;
+  ncclResult_t widenResult_ = ncclSuccess;
+  std::vector<uint8_t> fp8Send_ = std::vector<uint8_t>(kCount * kNRanks);
+  std::vector<uint8_t> fp8Recv_ = std::vector<uint8_t>(kCount * kNRanks);
+
+  // rcclFp8RsWidenScratch (init.cc, tested in init-test; it returns the scratch allocated at init): records each
+  // request and hands back a fresh host buffer of that size, or fails while mallocResult_ is set.
+  std::vector<size_t> scratchRequests_;
+  ScopedHook<ncclResult_t(struct ncclComm*, size_t, float**)> scratch_{
+      g_rcclFp8RsWidenScratch, [this](struct ncclComm*, size_t bytes, float** out) -> ncclResult_t {
+        fake.trace.push_back("scratch");
+        scratchRequests_.push_back(bytes);
+        if (mallocResult_ != hipSuccess) return ncclUnhandledCudaError;
+        void* buf = std::malloc(bytes);
+        allocs_.push_back(buf);
+        mallocs_.push_back({buf, bytes});
+        *out = static_cast<float*>(buf);
+        return ncclSuccess;
+      }};
+  ScopedHook<ncclResult_t(float*, void const*, size_t, size_t, size_t, ncclDataType_t, hipStream_t)> widen_{
+      g_rcclLaunchFp8Widen, [this](float* dst, void const* src, size_t rowStride, size_t nRows, size_t chunk,
+                                   ncclDataType_t type, hipStream_t st) {
+        fake.trace.push_back("widen");
+        EXPECT_EQ(stream_, st);
+        widens_.push_back({dst, src, rowStride, nRows, chunk, type});
+        return widenResult_;
+      }};
+  ScopedHook<ncclResult_t(void*, float const*, size_t, float, ncclDataType_t, hipStream_t)> narrow_{
+      g_rcclLaunchFp8Narrow,
+      [this](void* dst, float const* src, size_t n, float divisor, ncclDataType_t type, hipStream_t st) {
+        fake.trace.push_back("narrow");
+        EXPECT_EQ(stream_, st);
+        narrows_.push_back({dst, src, n, divisor, type});
+        return ncclSuccess;
+      }};
+};
+
+TEST_F(CollectivesFp8WidenMicrotest, WidensReducesInFloatAndNarrowsInsideOneAddonLaunch) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount));
+  // One bracket around the whole sequence: its prologue orders the widen after the previous collective, and its
+  // epilogue records doneEvent after the narrow.
+  EXPECT_EQ((std::vector<std::string>{"record", "select", "log ReduceScatter", "begin", "scratch", "widen",
+                                      "enqueue ReduceScatter", "narrow", "end"}),
+            fake.trace);
+  // The scratch is shared by every call on the communicator, so the bracket orders through doneEvent even with
+  // RCCL_ADDON_DONE_EVENT_ORDERING=0.
+  EXPECT_EQ(std::vector<bool>{true}, fake.addonForceOrdering);
+  // The bracket counts the fp8 call. In production each float chunk's ncclEnqueueCheck counts too; the fake
+  // enqueue here does not.
+  EXPECT_EQ(1u, comm_->opCount);
+  // The call asks for exactly one chunk of float send and receive data.
+  EXPECT_EQ(std::vector<size_t>{kCount * (kNRanks + 1) * sizeof(float)}, scratchRequests_);
+  ASSERT_EQ(1u, mallocs_.size());
+  float* scratch = static_cast<float*>(mallocs_[0].first);
+  ASSERT_EQ(1u, widens_.size());
+  EXPECT_EQ(scratch, widens_[0].dst);
+  EXPECT_EQ(fp8Send_.data(), widens_[0].src);
+  EXPECT_EQ(kCount, widens_[0].rowStride);
+  EXPECT_EQ((size_t)kNRanks, widens_[0].nRows);
+  EXPECT_EQ(kCount, widens_[0].chunk);
+  EXPECT_EQ(ncclFloat8e4m3, widens_[0].type);
+  ASSERT_EQ(1u, fake.enqueued.size());
+  const ncclInfo& rs = Info(0);
+  EXPECT_EQ(ncclFloat32, rs.datatype);
+  // Avg runs as a float Sum; the narrow divides by nRanks once, like the two-level path.
+  EXPECT_EQ(ncclSum, rs.op);
+  EXPECT_EQ(kCount, rs.count);
+  EXPECT_EQ(scratch, rs.sendbuff);
+  EXPECT_EQ(scratch + kCount * kNRanks, rs.recvbuff);
+  EXPECT_EQ(stream_, rs.stream);
+  // The float collective is not re-selected into another addon: its decision denies the symmetric kernel.
+  EXPECT_TRUE(rs.decisionValid);
+  EXPECT_EQ(NCCL_ALGO_RING, rs.decision.algo);
+  ASSERT_EQ(1u, narrows_.size());
+  EXPECT_EQ(fp8Recv_.data(), narrows_[0].dst);
+  EXPECT_EQ(scratch + kCount * kNRanks, narrows_[0].src);
+  EXPECT_EQ(kCount, narrows_[0].n);
+  EXPECT_EQ(float(kNRanks), narrows_[0].divisor);
+  EXPECT_EQ(ncclFloat8e4m3, narrows_[0].type);
+  EXPECT_EQ(ncclSuccess, fake.addonEndSeen);
+}
+
+// A message larger than the agreed scratch runs in column chunks: chunk k covers elements [o, o+c) of every rank's
+// slice. The scratch never exceeds comm->fp8RsWidenScratchMax.
+TEST_F(CollectivesFp8WidenMicrotest, LargeMessageRunsInColumnChunks) {
+  comm_->fp8RsWidenScratchMax = size_t(1) << 20;
+  const size_t chunk = (size_t(1) << 20) / (sizeof(float) * (kNRanks + 1));
+  const size_t count = 2 * chunk + 5;
+  fp8Send_.assign(count * kNRanks, 0);
+  fp8Recv_.assign(count * kNRanks, 0);
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(count, ncclSum));
+  EXPECT_EQ(std::vector<size_t>{chunk * (kNRanks + 1) * sizeof(float)}, scratchRequests_);
+  EXPECT_LE(scratchRequests_[0], comm_->fp8RsWidenScratchMax);
+  const std::vector<size_t> offsets{0, chunk, 2 * chunk};
+  const std::vector<size_t> sizes{chunk, chunk, 5};
+  ASSERT_EQ(3u, widens_.size());
+  ASSERT_EQ(3u, narrows_.size());
+  ASSERT_EQ(3u, fake.enqueued.size());
+  for (size_t k = 0; k < 3; k++) {
+    SCOPED_TRACE(k);
+    EXPECT_EQ(fp8Send_.data() + offsets[k], widens_[k].src);
+    EXPECT_EQ(count, widens_[k].rowStride);
+    EXPECT_EQ(sizes[k], widens_[k].chunk);
+    EXPECT_EQ(sizes[k], Info(k).count);
+    EXPECT_EQ(ncclSum, Info(k).op);
+    EXPECT_EQ(fp8Recv_.data() + offsets[k], narrows_[k].dst);
+    EXPECT_EQ(sizes[k], narrows_[k].n);
+    EXPECT_EQ(1.0f, narrows_[k].divisor);
+  }
+  // One launch bracket around every chunk.
+  EXPECT_EQ(1, std::count(fake.trace.begin(), fake.trace.end(), std::string("begin")));
+  EXPECT_EQ(1, std::count(fake.trace.begin(), fake.trace.end(), std::string("end")));
+}
+
+// rcclFp8RsWidenScratch failing (no scratch, or a call larger than the agreed size) ends the launch before any work.
+TEST_F(CollectivesFp8WidenMicrotest, ScratchFailureIsReportedAndEndsTheLaunch) {
+  mallocResult_ = hipErrorOutOfMemory;
+  EXPECT_EQ(ncclUnhandledCudaError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(widens_.empty());
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_EQ(ncclUnhandledCudaError, fake.addonEndSeen);
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, StepFailureStopsTheRest) {
+  widenResult_ = ncclInternalError;
+  EXPECT_EQ(ncclInternalError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_TRUE(narrows_.empty());
+  EXPECT_EQ(ncclInternalError, fake.addonEndSeen);
+
+  widenResult_ = ncclSuccess;
+  fake.enqueueResults = {ncclRemoteError};
+  EXPECT_EQ(ncclRemoteError, Fp8ReduceScatter(kCount));
+  EXPECT_TRUE(narrows_.empty());
+  EXPECT_EQ(ncclRemoteError, fake.addonEndSeen);
+}
+
+TEST_F(CollectivesFp8WidenMicrotest, EmptyCallIsANoOp) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(0));
+  EXPECT_TRUE(mallocs_.empty());
+  EXPECT_TRUE(widens_.empty());
+  EXPECT_TRUE(fake.enqueued.empty());
+}
+
+// Two-level fp8 ReduceScatter (rcclFp8TwoLevelReduceScatter), taken when every node has the same number of ranks:
+// a grouped fp8 exchange inside the node, a float sum of the node's slices, a grouped exchange of float node partials
+// between nodes, then a float sum, a divide for avg and a narrow. Chunk i's intra-node exchange shares a group with chunk i-1's
+// inter-node exchange. The layout here is 2 nodes of 2 ranks with a non-compact rank order, so every rank lookup must
+// go through nodeRanks: node 0 = ranks {0, 2}, node 1 = ranks {1, 3}. This rank (kRank = 1) is node 1, local rank 0.
+class CollectivesFp8TwoLevelMicrotest : public CollectivesFp8WidenMicrotest {
+ protected:
+  static constexpr int kNodes = 2;
+  static constexpr int kLocal = 2;
+  struct SumSlices {
+    float* dst;
+    const void* src;
+    size_t nSlices, n;
+    ncclDataType_t type;
+  };
+  struct SumNarrow {
+    void* dst;
+    const float* src;
+    const float* selfSrc;
+    size_t self, nSlices, n;
+    float divisor;
+    ncclDataType_t type;
+  };
+
+  void SetUp() override {
+    CollectivesFp8WidenMicrotest::SetUp();
+    SetLayout({{0, 2}, {1, 3}}, /*node=*/1, /*localRank=*/0);
+  }
+
+  // nodes[n][l] is the rank of node n's local rank l.
+  void SetLayout(std::vector<std::vector<int>> nodes, int node, int localRank) {
+    layout_ = std::move(nodes);
+    nodeRanks_.assign(layout_.size(), {});
+    for (size_t n = 0; n < layout_.size(); n++) {
+      nodeRanks_[n].localRanks = (int)layout_[n].size();
+      nodeRanks_[n].localRankToRank = layout_[n].data();
+    }
+    comm_->nNodes = (int)layout_.size();
+    comm_->node = node;
+    comm_->localRank = localRank;
+    comm_->localRanks = (int)layout_[node].size();
+    comm_->minLocalRanks = comm_->maxLocalRanks = comm_->localRanks;
+    comm_->nodeRanks = nodeRanks_.data();
+    comm_->fp8RsWidenTwoLevel = true;  // init's decision (rcclFp8RsWidenTwoLevelAllowed, tested in wrap-test.cc)
+  }
+
+  // Trace with the p2p enqueues shortened to S<peer>/R<peer>.
+  std::vector<std::string> Steps() const {
+    std::vector<std::string> out;
+    size_t e = 0;
+    for (const std::string& t : fake.trace) {
+      if (t == "enqueue Send" || t == "enqueue Recv") {
+        const ncclInfo& info = fake.enqueued.at(e++).info;
+        out.push_back((t == "enqueue Send" ? "S" : "R") + std::to_string(info.root));
+      } else if (t.rfind("enqueue ", 0) == 0) {
+        e++;
+        out.push_back(t);
+      } else if (t == "sumSlices" || t == "sumNarrow" || t == "memcpy" || t == "scratch" || t == "widen" ||
+                 t.rfind("group", 0) == 0) {
+        out.push_back(t);
+      }
+    }
+    return out;
+  }
+
+  // Groups as the real ones behave: start raises ncclGroupDepth, so ncclGroupErrCheck records a failed enqueue in
+  // ncclGroupError; the outermost end returns (and clears) it, a nested end returns success and keeps it. The trace
+  // shows "{" and "}" (or "}!" when the outermost group carried an error), so a test can see which sends and receives
+  // share a group.
+  ScopedHook<ncclResult_t()> groupStart_{g_ncclGroupStartInternal, [] {
+    fake.trace.push_back("group{");
+    ncclGroupDepth++;
+    return ncclSuccess;
+  }};
+  ScopedHook<ncclResult_t(ncclSimInfo_t*)> groupEnd_{g_ncclGroupEndInternal, [](ncclSimInfo_t*) {
+    if (--ncclGroupDepth > 0) {
+      fake.trace.push_back("group}");
+      return ncclSuccess;
+    }
+    const ncclResult_t res = ncclGroupError;
+    ncclGroupError = ncclSuccess;
+    fake.trace.push_back(res == ncclSuccess ? "group}" : "group}!");
+    return res;
+  }};
+  std::vector<std::vector<int>> layout_;
+  std::vector<ncclNodeRanks> nodeRanks_;
+  std::vector<SumSlices> sumSlices_;
+  std::vector<SumNarrow> sumNarrows_;
+  ncclResult_t sumSlicesResult_ = ncclSuccess;
+  ScopedHook<ncclResult_t(float*, void const*, size_t, size_t, ncclDataType_t, hipStream_t)> sumSlicesHook_{
+      g_rcclLaunchFp8SumSlices,
+      [this](float* dst, void const* src, size_t nSlices, size_t n, ncclDataType_t type, hipStream_t st) {
+        fake.trace.push_back("sumSlices");
+        EXPECT_EQ(stream_, st);
+        sumSlices_.push_back({dst, src, nSlices, n, type});
+        return sumSlicesResult_;
+      }};
+  ScopedHook<ncclResult_t(void*, float const*, float const*, size_t, size_t, size_t, float, ncclDataType_t,
+                          hipStream_t)>
+      sumNarrowHook_{g_rcclLaunchFp8SumNarrow,
+                     [this](void* dst, float const* src, float const* selfSrc, size_t self, size_t nSlices, size_t n,
+                            float divisor, ncclDataType_t type, hipStream_t st) {
+                       fake.trace.push_back("sumNarrow");
+                       EXPECT_EQ(stream_, st);
+                       sumNarrows_.push_back({dst, src, selfSrc, self, nSlices, n, divisor, type});
+                       return ncclSuccess;
+                     }};
+};
+
+TEST_F(CollectivesFp8TwoLevelMicrotest, ExchangesFp8InsideTheNodeAndFloatPartialsBetweenNodes) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount, ncclSum));
+  // One addon launch around everything, ordered through doneEvent like the flat path.
+  EXPECT_EQ(1, std::count(fake.trace.begin(), fake.trace.end(), std::string("begin")));
+  EXPECT_EQ(std::vector<bool>{true}, fake.addonForceOrdering);
+  EXPECT_EQ(ncclSuccess, fake.addonEndSeen);
+  // Own share copied, fp8 exchange with the other local rank (3), node sum, float exchange with the rank of the other
+  // node that has this local index (0), final sum and narrow.
+  EXPECT_EQ((std::vector<std::string>{"scratch", "memcpy", "memcpy", "group{", "S3", "R3", "S3", "R3", "group}",
+                                      "sumSlices", "group{", "S0", "R0", "group}", "sumNarrow"}),
+            Steps());
+  // fp8 slices [L][N][c] + float partial [N][c] + float received partials [N][c], in one chunk.
+  const size_t c = kCount;
+  EXPECT_EQ(std::vector<size_t>{c * (kLocal * kNodes + 2 * kNodes * sizeof(float))}, scratchRequests_);
+  float* partial = static_cast<float*>(mallocs_.at(0).first);
+  float* peerPartial = partial + kNodes * c;
+  uint8_t* slices = reinterpret_cast<uint8_t*>(partial + 2 * kNodes * c);
+  // Own share: slices[myLocal = 0][n] = this rank's data for rank (n, 0), i.e. ranks 0 and 1.
+  ASSERT_EQ(2u, g_hipMemcpyAsyncArgs.size());
+  EXPECT_EQ(slices + 0 * c, g_hipMemcpyAsyncArgs[0].dst);
+  EXPECT_EQ(fp8Send_.data() + 0 * c, g_hipMemcpyAsyncArgs[0].src);
+  EXPECT_EQ(slices + 1 * c, g_hipMemcpyAsyncArgs[1].dst);
+  EXPECT_EQ(fp8Send_.data() + 1 * c, g_hipMemcpyAsyncArgs[1].src);
+  EXPECT_EQ(c, g_hipMemcpyAsyncArgs[1].bytes);
+  // To local rank 1 (rank 3): this rank's data for ranks (0, 1) = 2 and (1, 1) = 3; from it, slices[1][0] and [1][1].
+  ASSERT_EQ(6u, fake.enqueued.size());
+  const std::vector<std::pair<ncclFunc_t, void*>> intra = {{ncclFuncSend, fp8Send_.data() + 2 * c},
+                                                           {ncclFuncRecv, slices + (1 * kNodes + 0) * c},
+                                                           {ncclFuncSend, fp8Send_.data() + 3 * c},
+                                                           {ncclFuncRecv, slices + (1 * kNodes + 1) * c}};
+  for (size_t i = 0; i < intra.size(); i++) {
+    SCOPED_TRACE(i);
+    EXPECT_EQ(intra[i].first, Info(i).coll);
+    EXPECT_EQ(intra[i].second, Info(i).recvbuff);
+    EXPECT_EQ(nullptr, Info(i).sendbuff);
+    EXPECT_EQ(c, Info(i).count);
+    EXPECT_EQ(ncclUint8, Info(i).datatype);
+    EXPECT_EQ(comm_.get(), Info(i).comm);
+    EXPECT_EQ(stream_, Info(i).stream);
+  }
+  ASSERT_EQ(1u, sumSlices_.size());
+  EXPECT_EQ(partial, sumSlices_[0].dst);
+  EXPECT_EQ(slices, sumSlices_[0].src);
+  EXPECT_EQ((size_t)kLocal, sumSlices_[0].nSlices);
+  EXPECT_EQ(kNodes * c, sumSlices_[0].n);
+  EXPECT_EQ(ncclFloat8e4m3, sumSlices_[0].type);
+  // partial[0], node 1's sum for rank (0, 0) = 0, goes to rank 0; rank 0's partial for this rank lands in
+  // peerPartial[0].
+  EXPECT_EQ(ncclFuncSend, Info(4).coll);
+  EXPECT_EQ(partial + 0 * c, Info(4).recvbuff);
+  EXPECT_EQ(ncclFuncRecv, Info(5).coll);
+  EXPECT_EQ(peerPartial + 0 * c, Info(5).recvbuff);
+  for (size_t i = 4; i < 6; i++) {
+    EXPECT_EQ(c, Info(i).count);
+    EXPECT_EQ(ncclFloat32, Info(i).datatype);
+  }
+  ASSERT_EQ(1u, sumNarrows_.size());
+  EXPECT_EQ(fp8Recv_.data(), sumNarrows_[0].dst);
+  EXPECT_EQ(peerPartial, sumNarrows_[0].src);
+  EXPECT_EQ(partial + 1 * c, sumNarrows_[0].selfSrc);
+  EXPECT_EQ(1u, sumNarrows_[0].self);
+  EXPECT_EQ((size_t)kNodes, sumNarrows_[0].nSlices);
+  EXPECT_EQ(c, sumNarrows_[0].n);
+  EXPECT_EQ(1.0f, sumNarrows_[0].divisor);
+  EXPECT_EQ(ncclFloat8e4m3, sumNarrows_[0].type);
+  // Not the flat path.
+  EXPECT_TRUE(widens_.empty());
+  EXPECT_TRUE(narrows_.empty());
+}
+
+// Avg divides by nRanks once at the end (a correctly rounded divide, not a multiply by a rounded 1/nRanks).
+TEST_F(CollectivesFp8TwoLevelMicrotest, AvgDividesByNRanksOnce) {
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount, ncclAvg));
+  ASSERT_EQ(1u, sumNarrows_.size());
+  EXPECT_EQ(float(kNRanks), sumNarrows_[0].divisor);
+  // Every exchange is a plain copy of data; the op only reaches the final divide.
+  for (const auto& e : fake.enqueued) EXPECT_EQ(ncclSum, e.info.op);
+}
+
+// Chunk i's intra-node exchange runs in the same group as chunk i-1's inter-node exchange, so the two links overlap.
+// The single buffers stay safe by stream order: chunk i-1's final sum reads partial before chunk i's node sum
+// overwrites it.
+TEST_F(CollectivesFp8TwoLevelMicrotest, ChunksArePipelinedAcrossTheTwoExchanges) {
+  const size_t perElem = kLocal * kNodes + 2 * kNodes * sizeof(float);
+  comm_->fp8RsWidenScratchMax = 8 * perElem;
+  const size_t count = 19;  // chunks of 8, 8, 3
+  fp8Send_.assign(count * kNRanks, 0);
+  fp8Recv_.assign(count * kNRanks, 0);
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(count, ncclSum));
+  EXPECT_EQ((std::vector<std::string>{"scratch",
+                                      // chunk 0: own copies, fp8 exchange, node sum
+                                      "memcpy", "memcpy", "group{", "S3", "R3", "S3", "R3", "group}", "sumSlices",
+                                      // chunk 1's own copies, then one group: chunk 1 fp8 + chunk 0 float
+                                      "memcpy", "memcpy", "group{", "S3", "R3", "S3", "R3", "S0", "R0", "group}",
+                                      // chunk 0 final sum before chunk 1's node sum overwrites partial
+                                      "sumNarrow", "sumSlices",
+                                      // chunk 2 (3 elements) + chunk 1 float
+                                      "memcpy", "memcpy", "group{", "S3", "R3", "S3", "R3", "S0", "R0", "group}",
+                                      "sumNarrow", "sumSlices",
+                                      // chunk 2 float, final sum
+                                      "group{", "S0", "R0", "group}", "sumNarrow"}),
+            Steps());
+  const std::vector<size_t> offsets{0, 8, 16};
+  const std::vector<size_t> sizes{8, 8, 3};
+  ASSERT_EQ(3u, sumSlices_.size());
+  ASSERT_EQ(3u, sumNarrows_.size());
+  for (size_t k = 0; k < 3; k++) {
+    SCOPED_TRACE(k);
+    EXPECT_EQ(kNodes * sizes[k], sumSlices_[k].n);
+    EXPECT_EQ(fp8Recv_.data() + offsets[k], sumNarrows_[k].dst);
+    EXPECT_EQ(sizes[k], sumNarrows_[k].n);
+  }
+  // The fp8 sends of chunk k start at column offsets[k] of the destination rank's slice, and the float sends of
+  // chunk k-1 carry that chunk's size.
+  std::vector<const ncclInfo*> fp8Sends, floatSends;
+  for (const auto& e : fake.enqueued) {
+    if (e.info.coll != ncclFuncSend) continue;
+    (e.info.datatype == ncclUint8 ? fp8Sends : floatSends).push_back(&e.info);
+  }
+  ASSERT_EQ(6u, fp8Sends.size());
+  ASSERT_EQ(3u, floatSends.size());
+  for (size_t k = 0; k < 3; k++) {
+    SCOPED_TRACE(k);
+    EXPECT_EQ(fp8Send_.data() + 2 * count + offsets[k], fp8Sends[2 * k]->recvbuff);
+    EXPECT_EQ(fp8Send_.data() + 3 * count + offsets[k], fp8Sends[2 * k + 1]->recvbuff);
+    EXPECT_EQ(sizes[k], fp8Sends[2 * k]->count);
+    EXPECT_EQ(sizes[k], floatSends[k]->count);
+  }
+  EXPECT_EQ(1, std::count(fake.trace.begin(), fake.trace.end(), std::string("begin")));
+}
+
+// One node: no inter-node exchange, and the final sum has the one node partial.
+TEST_F(CollectivesFp8TwoLevelMicrotest, SingleNodeSkipsTheInterNodeExchange) {
+  SetLayout({{0, 1, 2, 3}}, /*node=*/0, /*localRank=*/1);
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_EQ((std::vector<std::string>{"scratch", "memcpy", "group{", "S0", "R0", "S2", "R2", "S3", "R3", "group}",
+                                      "sumSlices", "sumNarrow"}),
+            Steps());
+  ASSERT_EQ(1u, sumNarrows_.size());
+  EXPECT_EQ(0u, sumNarrows_[0].self);
+  EXPECT_EQ(1u, sumNarrows_[0].nSlices);
+}
+
+// One rank per node: no intra-node exchange, only the own copies and the float exchange.
+TEST_F(CollectivesFp8TwoLevelMicrotest, OneRankPerNodeSkipsTheIntraNodeExchange) {
+  SetLayout({{2}, {1}, {0}, {3}}, /*node=*/1, /*localRank=*/0);
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_EQ((std::vector<std::string>{"scratch", "memcpy", "memcpy", "memcpy", "memcpy", "sumSlices", "group{", "S2",
+                                      "R2", "S0", "R0", "S3", "R3", "group}", "sumNarrow"}),
+            Steps());
+  ASSERT_EQ(1u, sumSlices_.size());
+  EXPECT_EQ(1u, sumSlices_[0].nSlices);
+}
+
+// Where init ruled the two-level path out (uneven nodes, or a process with several ranks), the call takes the flat
+// path; so does a comm without node tables.
+TEST_F(CollectivesFp8TwoLevelMicrotest, TwoLevelRuledOutAtInitTakesTheFlatPath) {
+  comm_->fp8RsWidenTwoLevel = false;
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_EQ(1u, widens_.size());
+  EXPECT_TRUE(sumSlices_.empty());
+
+  widens_.clear();
+  comm_->fp8RsWidenTwoLevel = true;
+  comm_->nodeRanks = nullptr;
+  EXPECT_EQ(ncclSuccess, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_EQ(1u, widens_.size());
+  EXPECT_TRUE(sumSlices_.empty());
+}
+
+TEST_F(CollectivesFp8TwoLevelMicrotest, ExchangeFailureStopsTheRest) {
+  // The second fp8 send fails: no more enqueues, the group still closes and carries the error, nothing after it runs,
+  // and the error ends the launch.
+  fake.enqueueResults = {ncclSuccess, ncclSuccess, ncclRemoteError};
+  EXPECT_EQ(ncclRemoteError, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_EQ(3u, fake.enqueued.size());
+  EXPECT_EQ((std::vector<std::string>{"scratch", "memcpy", "memcpy", "group{", "S3", "R3", "S3", "group}!"}), Steps());
+  EXPECT_EQ(0, ncclGroupDepth);
+  EXPECT_TRUE(sumSlices_.empty());
+  EXPECT_TRUE(sumNarrows_.empty());
+  EXPECT_EQ(ncclRemoteError, fake.addonEndSeen);
+
+  // The node sum fails: no float exchange.
+  fake.enqueued.clear();
+  sumSlicesResult_ = ncclInternalError;
+  EXPECT_EQ(ncclInternalError, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_EQ(4u, fake.enqueued.size());
+  EXPECT_TRUE(sumNarrows_.empty());
+  EXPECT_EQ(ncclInternalError, fake.addonEndSeen);
+}
+
+TEST_F(CollectivesFp8TwoLevelMicrotest, ScratchAndCopyFailuresEndTheLaunchBeforeAnyExchange) {
+  mallocResult_ = hipErrorOutOfMemory;
+  EXPECT_EQ(ncclUnhandledCudaError, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_EQ(ncclUnhandledCudaError, fake.addonEndSeen);
+
+  mallocResult_ = hipSuccess;
+  fake.memcpyResults = {hipErrorInvalidValue};
+  EXPECT_EQ(ncclUnhandledCudaError, Fp8ReduceScatter(kCount, ncclSum));
+  EXPECT_TRUE(fake.enqueued.empty());
+  EXPECT_EQ(ncclUnhandledCudaError, fake.addonEndSeen);
+}
+
+// In place (recvbuff = sendbuff + rank * count): each chunk's result lands at its column of this rank's slice, after
+// every read of those columns.
+TEST_F(CollectivesFp8TwoLevelMicrotest, InPlaceWritesEachChunkToThisRanksSlice) {
+  const size_t perElem = kLocal * kNodes + 2 * kNodes * sizeof(float);
+  comm_->fp8RsWidenScratchMax = 8 * perElem;
+  const size_t count = 16;
+  fp8Send_.assign(count * kNRanks, 0);
+  uint8_t* own = fp8Send_.data() + kRank * count;
+  EXPECT_EQ(ncclSuccess, ncclReduceScatter_impl(fp8Send_.data(), own, count, ncclFloat8e4m3, ncclSum, comm_.get(),
+                                                stream_));
+  ASSERT_EQ(2u, sumNarrows_.size());
+  EXPECT_EQ(own, sumNarrows_[0].dst);
+  EXPECT_EQ(own + 8, sumNarrows_[1].dst);
+  // This rank's own columns are read by the own-share copy of the same chunk (rank (1, 0) = this rank), which runs
+  // before that chunk's final narrow.
+  ASSERT_EQ(4u, g_hipMemcpyAsyncArgs.size());
+  EXPECT_EQ(own, g_hipMemcpyAsyncArgs[1].src);
+  EXPECT_EQ(own + 8, g_hipMemcpyAsyncArgs[3].src);
 }
 
 // AlltoAllv: per-peer Send/Recv, or a size-metadata exchange that feeds the CE planners.

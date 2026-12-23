@@ -10,8 +10,9 @@ if [ "${RJ_CHECK_DAEMON_PROCESS_GROUP:-}" = 1 ]; then
         printf 'RJ_CLI_DAEMON_PROCESS_GROUP=missing-daemon\n'
         exit 11
     fi
-    daemon_pgid="$(ps -o pgid= -p "$ROCJITSU_DAEMON_PID" | tr -d ' ')"
-    rocgdb_pgid="$(ps -o pgid= -p "$$" | tr -d ' ')"
+    # ps exports a data symbol named personality that collides with TSan at startup.
+    daemon_pgid="$(LD_PRELOAD= ps -o pgid= -p "$ROCJITSU_DAEMON_PID" | tr -d ' ')"
+    rocgdb_pgid="$(LD_PRELOAD= ps -o pgid= -p "$$" | tr -d ' ')"
     printf 'RJ_CLI_DAEMON_PGID=%s\n' "$daemon_pgid"
     printf 'RJ_CLI_ROCGDB_PGID=%s\n' "$rocgdb_pgid"
     if [ -z "$daemon_pgid" ] || [ -z "$rocgdb_pgid" ]; then

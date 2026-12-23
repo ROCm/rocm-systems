@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import test_api_contract as contract
@@ -117,6 +118,20 @@ class EnumTests(unittest.TestCase):
                 contract.check_constants(
                     header=HEADER, source=text, native_type="amdsmi_test_t", go_type="TestCode"
                 )
+
+    def test_accepts_listed_literal_only_with_header_value(self) -> None:
+        header = "typedef enum { AMDSMI_TEST_OLD, AMDSMI_TEST_NEW = 7 } amdsmi_test_t;"
+        source = (
+            "const (\n AMDSMI_TEST_OLD TestCode = C.AMDSMI_TEST_OLD\n"
+            " AMDSMI_TEST_NEW TestCode = 7\n)"
+        )
+        arguments = {"header": header, "native_type": "amdsmi_test_t", "go_type": "TestCode"}
+        with self.assertRaisesRegex(ValueError, "constant binding"):
+            contract.check_constants(source=source, **arguments)
+        with mock.patch.object(contract, "VALUE_BOUND_CONSTANTS", {"AMDSMI_TEST_NEW"}):
+            contract.check_constants(source=source, **arguments)
+            with self.assertRaisesRegex(ValueError, "constant binding"):
+                contract.check_constants(source=source.replace("= 7", "= 8"), **arguments)
 
 
 class ModuleTests(unittest.TestCase):

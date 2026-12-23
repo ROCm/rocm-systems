@@ -25,6 +25,13 @@ extern "C" {
 /// @details Represents a fully configured virtual machine including topology,
 /// memory, loaded programs, and pending dispatches. All configuration is driven
 /// by the JSON config passed to rj_vm_create or rj_vm_create_from_string.
+///
+/// On Linux, a native embedding host can leave descriptors 0 through 2
+/// vacant. VM operations that acquire files temporarily occupy vacancies
+/// with non-writable guards. Serialize closes and redirects into vacant
+/// slots with these operations. When the descriptor table is full, also
+/// serialize redirects into occupied slots with VM operations that copy
+/// the file table.
 typedef struct rj_vm_t rj_vm_t;
 
 /// @brief Platform-specific handle type (fd on Linux, HANDLE on Windows).
@@ -200,7 +207,9 @@ RJ_API_EXPORT rj_status_t rj_vm_create_from_string_for_node(const char *json, co
 /// first rj_vm_step or rj_vm_run call and must not overlap either call; that
 /// ordering keeps plugin initialization and replacement outside the
 /// simulation-callback interval. Admission failures preserve the installed group
-/// and its active state. Exceptions during shutdown, replacement, or initialization
+/// and its active state. Register-hazard observers require ordinary wait checking
+/// enabled and XCNT checking disabled on every CU.
+/// Exceptions during shutdown, replacement, or initialization
 /// are translated to errors without a state-preservation guarantee. To reconfigure
 /// a single-instance plugin such as Perfsim, first pass an empty string to remove
 /// the user plugins, then load the new config. This removes the old user plugins

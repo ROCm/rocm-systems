@@ -190,7 +190,7 @@ Boolean fields, there is no global conversion of unavailable data into zero,
 
 | Type | Fields and Go types | Units / limitations |
 | --- | --- | --- |
-| `CardFormFactor` | `int32` | C-bound `AMDSMI_CARD_FORM_FACTOR_*` |
+| `CardFormFactor` | `int32` | `AMDSMI_CARD_FORM_FACTOR_*`; `EAM` is numeric so released 27.2 and 27.3 headers still compile |
 | `LinkType` | `int32` | C-bound `AMDSMI_LINK_TYPE_*` |
 | `LinkStatus` | `int32` | C-bound `AMDSMI_LINK_STATUS_*` |
 | `PcieInfo` | `Static PcieStatic`; `Metric PcieMetric` | Native static and metric groups |

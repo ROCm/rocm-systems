@@ -35,6 +35,7 @@
 #include "lib/rocprofiler-sdk/hsa/hsa.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
 #include "lib/rocprofiler-sdk/kfd/signal_less_gate.hpp"
+#include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
 
 #include <rocprofiler-sdk/callback_tracing.h>
 #include <rocprofiler-sdk/fwd.h>
@@ -184,22 +185,11 @@ get_attach_table()
     return table;
 }
 
-struct kernel_descriptor_t
-{
-    uint8_t  reserved0[16];
-    int64_t  kernel_code_entry_byte_offset = 0;
-    uint8_t  reserved1[20];
-    uint32_t compute_pgm_rsrc3      = 0;
-    uint32_t compute_pgm_rsrc1      = 0;
-    uint32_t compute_pgm_rsrc2      = 0;
-    uint16_t kernel_code_properties = 0;
-    uint8_t  reserved2[6];
-};
-
 // AMD Compute Program Resource Register Three.
 enum amd_compute_gfx9_pgm_rsrc_three_t
 {
-    AMD_HSA_BITS_CREATE_ENUM_ENTRIES(AMD_COMPUTE_PGM_RSRC_THREE_ACCUM_OFFSET, 0, 5),
+    // ACCUM_OFFSET is COMPUTE_PGM_RSRC3[5:0] on gfx90a/gfx94x/gfx95x: 6 bits, values 0-63
+    AMD_HSA_BITS_CREATE_ENUM_ENTRIES(AMD_COMPUTE_PGM_RSRC_THREE_ACCUM_OFFSET, 0, 6),
     AMD_HSA_BITS_CREATE_ENUM_ENTRIES(AMD_COMPUTE_PGM_RSRC_THREE_TG_SPLIT, 16, 1)
 };
 
@@ -235,6 +225,7 @@ enum amd_kernel_code_property_t
     AMD_HSA_BITS_CREATE_ENUM_ENTRIES(AMD_KERNEL_CODE_PROPERTY_USES_DYNAMIC_STACK, 11, 1),
     AMD_HSA_BITS_CREATE_ENUM_ENTRIES(AMD_KERNEL_CODE_PROPERTY_RESERVED1, 12, 4),
 };
+}  // namespace
 
 uint32_t
 arch_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code)
@@ -278,6 +269,8 @@ accum_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code)
     return 0;
 }
 
+namespace
+{
 uint32_t
 sgpr_count(std::string_view name, kernel_descriptor_t kernel_code)
 {
@@ -1188,7 +1181,16 @@ executable_destroy_internal(hsa_executable_t executable)
         return;
     }
 
+    // Notify early, but do not hold the lifetime lock over unload callbacks: they may open ranges.
+    ::rocprofiler::range_replay::note_code_object_unload();
+
     auto _unloaded = shutdown(executable);
+
+    // Wait for captures/restores before retiring this executable. Republish after callbacks, which
+    // may have opened new ranges. Once metadata is removed, new snapshots cannot discover its
+    // globals, so the lifetime lock need not span the underlying runtime destroy or its callbacks.
+    auto lifetime_lock = std::unique_lock{executable_lifetime_mutex()};
+    ::rocprofiler::range_replay::note_code_object_unload();
 
     if(get_kernel_object_map())
     {
@@ -1545,6 +1547,8 @@ finalize()
             shutdown(itr);
     });
 
+    auto lifetime_lock = std::unique_lock{executable_lifetime_mutex()};
+    ::rocprofiler::range_replay::note_code_object_unload();
     CHECK_NOTNULL(get_code_objects())->wlock([](code_object_array_t& data) { data.clear(); });
 
     is_shutdown.store(true, std::memory_order_release);
@@ -1564,6 +1568,13 @@ iterate_loaded_code_objects(code_object_iterator_t&& func)
                 }
             },
             std::move(func));
+}
+
+std::shared_mutex&
+executable_lifetime_mutex()
+{
+    static auto mutex = std::shared_mutex{};
+    return mutex;
 }
 
 void

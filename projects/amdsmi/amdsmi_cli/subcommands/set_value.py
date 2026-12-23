@@ -1009,9 +1009,17 @@ class SetValueCommands:
             return
 
         results = []
+        available_str = None  # Lazily fetched writable-profile list, shared across failures.
         for profile_entry in writable_profiles:
             profile_name = profile_entry["name"]
-            fields = profile_entry["fields"]
+            # A hand-edited file may carry a renamed field's display name;
+            # resolve to the raw name first, mirroring the argv path.
+            fields = [
+                {**f, "name": AMDSMIHelpers.resolve_ampp_field_key(f["name"])}
+                if isinstance(f, dict) and isinstance(f.get("name"), str)
+                else f
+                for f in profile_entry["fields"]
+            ]
             # amdsmi_activate/configure_ampp_profile() encodes the name to
             # UTF-8, which raises for a lone surrogate; reject it here so one
             # bad entry can't abort the restore part-way through.
@@ -1023,14 +1031,33 @@ class SetValueCommands:
                 continue
             try:
                 amdsmi_interface.amdsmi_configure_ampp_profile(args.gpu, profile_name, fields)
-                field_str = ", ".join(f"{f['name']}={f['value']}" for f in fields)
+                field_str = ", ".join(
+                    f"{AMDSMIHelpers.ampp_display_name(f['name'])}={f['value']}" for f in fields
+                )
                 results.append(f"{profile_name}: Successfully configured ({field_str})")
             except amdsmi_exception.AmdSmiLibraryException as e:
                 if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                     raise PermissionError("Command requires elevation") from e
-                results.append(
+                error_msg = (
                     f"{profile_name}: [{e.get_error_info(detailed=False)}] Unable to configure"
                 )
+                if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
+                    # The saved name no longer resolves (renamed, now a
+                    # duplicate, or now unsafe) -- list the current writable
+                    # profiles so the user can pick a valid one instead.
+                    if available_str is None:
+                        try:
+                            _, ampp_profiles = amdsmi_interface.amdsmi_get_ampp_profiles(args.gpu)
+                            available_str = ", ".join(
+                                p["name"] for p in ampp_profiles if p["is_writable"]
+                            )
+                        except amdsmi_exception.AmdSmiLibraryException as get_error:
+                            available_str = "Unable to fetch available AMPP profiles"
+                            logging.debug(
+                                f"Failed to fetch available AMPP profiles: {get_error.get_error_info()}"
+                            )
+                    error_msg += f" (Writable AMPP Profiles: [{available_str}])"
+                results.append(error_msg)
                 self.helpers.error_collector.record_library_error(e.get_error_code())
 
         self.logger.store_output(args.gpu, "ampp_configure", results)
@@ -1085,12 +1112,29 @@ class SetValueCommands:
                 if error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED:
                     # NOT_SUPPORTED covers both "unsupported on this
                     # device/platform" and a driver-enforced parameter
-                    # dependency (e.g. ramp-down requires PS already enabled);
-                    # the CLI does not special-case which one failed.
+                    # dependency; host_control_enabled is common enough to
+                    # call out by name when it's the culprit -- and the
+                    # follow-up read succeeding proves Power Stabilization
+                    # IS supported here, so that clause no longer applies.
+                    reason = (
+                        "not supported on this device or platform, a dependent setting may be unmet"
+                    )
+                    try:
+                        if not amdsmi_interface.amdsmi_get_power_stabilization_info(args.gpu)[
+                            "host_control_enabled"
+                        ]:
+                            reason = (
+                                "a dependent setting may be unmet; host control is "
+                                "currently disabled"
+                            )
+                    except amdsmi_exception.AmdSmiException as info_error:
+                        logging.debug(
+                            f"Failed to read back power_stabilization_info after a "
+                            f"NOT_SUPPORTED set failure: {info_error}"
+                        )
                     out = (
                         f"[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set {field_name} to "
-                        f"{value}: not supported on this device or platform, a "
-                        "dependent setting may be unmet"
+                        f"{value}: {reason}"
                     )
                 elif error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
                     out = (
@@ -2474,7 +2518,9 @@ class SetValueCommands:
             fields = args.ampp_configure.fields
             try:
                 amdsmi_interface.amdsmi_configure_ampp_profile(args.gpu, profile_name, fields)
-                field_str = ", ".join(f"{f['name']}={f['value']}" for f in fields)
+                field_str = ", ".join(
+                    f"{AMDSMIHelpers.ampp_display_name(f['name'])}={f['value']}" for f in fields
+                )
                 self.logger.store_output(
                     args.gpu,
                     "ampp_configure",

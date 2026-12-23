@@ -269,6 +269,16 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_TopologyArchStorageIsBounded) {
   EXPECT_TRUE(IsArchMatch(scene.bp.c()->archName, "gfx950"));
 }
 
+TEST_F(EnqueueMicrotest, Planner_PlanLaunchesItsLargestWorkgroup) {
+  for (int small : {0, 1}) {
+    WarpSpeedScheduleScene scene({false, false}, {NCCL_ALGO_RING, NCCL_ALGO_RING}, /*maxWorkBatches=*/2,
+                                 /*historicalMultistream=*/true);
+    scene.tasks[small].nWarps = 3;
+    EXPECT_EQ(2, scene.ScheduleAndFinish());
+    EXPECT_EQ(4 * 64, scene.bp.p()->threadPerBlock) << "3-wave collective at " << small;
+  }
+}
+
 #ifdef ENABLE_WARP_SPEED
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_FourEligibleEmitThreeTaskWarpSpeedPlan) {
   WarpSpeedScheduleScene scene({true, true, true, true},
@@ -573,6 +583,27 @@ TEST_F(EnqueueMicrotest, WarpSpeedPlanner_LaunchGridUsesStoredPlanMode) {
   EXPECT_EQ(2, ncclPlanLaunchChannels(comm.get(), plan.get(), /*nChannels=*/8));
 }
 #endif
+
+TEST_F(EnqueueMicrotest, LaunchPrepare_CollNeverFits_ReturnsErrorInsteadOfSpinning) {
+  WarpSpeedScheduleScene scene({false}, {NCCL_ALGO_RING}, /*maxWorkBatches=*/1);
+  scene.bp.c()->workArgsBytes = sizeof(struct ncclDevKernelArgs);  // no room for a work batch
+  ncclResult_t rc = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] { rc = ncclLaunchPrepare(scene.bp.c()); });
+  EXPECT_EQ(ncclInvalidUsage, rc);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "does not fit an empty kernel plan")) << log;
+  EXPECT_EQ(1, scene.RemainingTaskCount());
+}
+
+TEST_F(EnqueueMicrotest, LaunchPrepare_CollNetNeverFits_ReturnsErrorInsteadOfSpinning) {
+  WarpSpeedScheduleScene scene({false}, {NCCL_ALGO_COLLNET_DIRECT}, /*maxWorkBatches=*/1);
+  scene.tasks[0].isCollnet = 1;
+  scene.bp.c()->workArgsBytes = sizeof(struct ncclDevKernelArgs);  // no room for a work batch
+  ncclResult_t rc = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] { rc = ncclLaunchPrepare(scene.bp.c()); });
+  EXPECT_EQ(ncclInvalidUsage, rc);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "does not fit an empty kernel plan")) << log;
+  EXPECT_EQ(1, scene.RemainingTaskCount());
+}
 
 TEST_F(EnqueueMicrotest, WarpSpeedPlanner_MacroOffCoalescesOrdinary58Tasks) {
 #ifdef ENABLE_WARP_SPEED

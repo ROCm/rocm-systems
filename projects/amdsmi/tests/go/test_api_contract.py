@@ -19,6 +19,9 @@ DIRECT_BINDINGS = re.compile(
     r"(?:^|[;\n])\s*(AMDSMI_[A-Z0-9_]+)\s+(\w+)\s*=\s*"
     r"C\.(AMDSMI_[A-Z0-9_]+)[ \t]*(?=[;\n]|$)"
 )
+VALUE_BINDINGS = re.compile(
+    r"(?:^|[;\n])\s*(AMDSMI_[A-Z0-9_]+)\s+(\w+)\s*=\s*(\d+)[ \t]*(?=[;\n]|$)"
+)
 C_IMPORT = re.compile(r'\s*import\s+"C"')
 GO_CALLS = re.compile(r"\bC\s*\.\s*(amdsmi_[A-Za-z0-9_]+)\s*\(")
 C_CALLS = re.compile(r"\b(amdsmi_[A-Za-z0-9_]+)\s*\(")
@@ -38,6 +41,43 @@ REQUIRED_ENUMS = {
     "amdsmi_card_form_factor_t": "CardFormFactor",
     "amdsmi_link_type_t": "LinkType",
     "amdsmi_link_status_t": "LinkStatus",
+}
+# Absent from released headers the module must compile against, so Go spells out their values.
+VALUE_BOUND_CONSTANTS = {
+    "AMDSMI_CARD_FORM_FACTOR_EAM",
+    "AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX",
+    "AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1",
+    "AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2",
+    "AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3",
+    "AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_54V_FUSE",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_FPGA",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_1",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_2",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_3",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_POL",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_B",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_D",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X0",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X1",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_B",
+    "AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_D",
 }
 ALLOWED_NATIVE_CALLS = {
     "amdsmi_init",
@@ -91,6 +131,30 @@ def enum_members(header: str, type_name: str) -> list:
     raise ValueError("native enum not found: " + type_name)
 
 
+def enum_values(header: str, type_name: str) -> dict:
+    """Values of the members set by a literal, an earlier member, or their position."""
+    for body, name in ENUM_BLOCKS.findall(COMMENTS.sub(" ", header)):
+        if name != type_name:
+            continue
+        values, current = {}, -1
+        for item in body.split(","):
+            item = " ".join(
+                line for line in item.split("\n") if not line.lstrip().startswith("#")
+            ).strip()
+            if not item:
+                continue
+            key, _, text = (part.strip() for part in item.partition("="))
+            if not text:
+                current = None if current is None else current + 1
+            elif text in values:
+                current = values[text]
+            else:
+                current = int(text) if text.isdigit() else None
+            values[key] = current
+        return values
+    raise ValueError("native enum not found: " + type_name)
+
+
 def check_constants(*, header: str, source: str, native_type: str, go_type: str) -> None:
     members = enum_members(header, native_type)
     if not members:
@@ -98,6 +162,10 @@ def check_constants(*, header: str, source: str, native_type: str, go_type: str)
     bindings = set()
     for block, single in CONST_DECLARATIONS.findall(source_code(source)):
         bindings.update(DIRECT_BINDINGS.findall(block or single))
+        for name, bound_type, value in VALUE_BINDINGS.findall(block or single):
+            if name in VALUE_BOUND_CONSTANTS:
+                if enum_values(header, native_type).get(name) == int(value):
+                    bindings.add((name, bound_type, name))
     for name in members:
         if (name, go_type, name) not in bindings:
             raise ValueError("missing direct constant binding: " + name + " (" + go_type + ")")
