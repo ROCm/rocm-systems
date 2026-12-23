@@ -323,6 +323,7 @@ TEST_F(FaultMutationCli, NamedBarrierIdListsPreviewsAndEmitsOnlyTheSelectedRun) 
     EXPECT_EQ(stdout_.find("ordinal="), std::string::npos);
     expect_rejected(
         args({"--kind", "BarrierIdScope", "--named", "--exact", "24", "--barrier-id", "2"}));
+    EXPECT_NE(stderr_.find("code=InvalidParameters offset=24 "), std::string::npos) << stderr_;
     expect_rejected(
         args({"--kind", "BarrierIdScope", "--named", "--exact", "28", "--barrier-id", "1"}));
     expect_rejected(
@@ -335,7 +336,7 @@ TEST_F(FaultMutationCli, NamedBarrierIdListsPreviewsAndEmitsOnlyTheSelectedRun) 
     EXPECT_NE(stdout_.find("dry_run=true planned=1 members=5 named=true physical_edits=4 "
                            "edits=20,24,28,32 leave=36"),
               std::string::npos);
-    EXPECT_NE(stderr_.find("both source and destination IDs"), std::string::npos);
+    EXPECT_NE(stderr_.find("both source and destination IDs exceed"), std::string::npos);
     EXPECT_FALSE(std::filesystem::exists(output_));
     ASSERT_EQ(
         invoke(args({"--kind", "BarrierIdScope", "--named", "--exact", "28", "--barrier-id", "2"})),
@@ -349,6 +350,43 @@ TEST_F(FaultMutationCli, NamedBarrierIdListsPreviewsAndEmitsOnlyTheSelectedRun) 
     EXPECT_EQ(read(input_), image);
     ASSERT_TRUE(std::filesystem::remove(output_));
   }
+}
+
+TEST_F(FaultMutationCli, NamedBarrierIdWarnsBeyondTheDescriptorAllocation) {
+  const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+      test::kDropRows[4],
+      {0xbe805181u, 0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u, 0xbfb00000u},
+      /*siblings=*/false, /*first_named_barrier_blocks=*/1);
+  write(input_, image);
+  for (const char *id : {"4", "5", "16"}) {
+    SCOPED_TRACE(id);
+    ASSERT_EQ(
+        invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind", "BarrierIdScope",
+                "--named", "--exact", "8", "--barrier-id", id, "--dry-run"}),
+        0)
+        << stderr_;
+    EXPECT_FALSE(std::filesystem::exists(output_));
+    EXPECT_NE(stderr_.find("multi-wave workgroups"), std::string::npos);
+    EXPECT_NE(stderr_.find("participant count in M0"), std::string::npos);
+    if (std::string_view(id) == "4") {
+      EXPECT_EQ(stderr_.find("descriptor allocation"), std::string::npos);
+    } else {
+      EXPECT_NE(stderr_.find("destination ID exceeds the descriptor allocation"),
+                std::string::npos);
+      EXPECT_NE(stderr_.find("skips the wait"), std::string::npos);
+    }
+    const std::string preview_warnings = stderr_;
+    ASSERT_EQ(
+        invoke(args({"--kind", "BarrierIdScope", "--named", "--exact", "8", "--barrier-id", id})),
+        0)
+        << stderr_;
+    EXPECT_EQ(stderr_, preview_warnings);
+    EXPECT_NE(stdout_.find("logical_mutations=1 members=5 named=true physical_edits=4"),
+              std::string::npos);
+    EXPECT_FALSE(read(output_).empty());
+    ASSERT_TRUE(std::filesystem::remove(output_));
+  }
+  EXPECT_EQ(read(input_), image);
 }
 
 TEST_F(FaultMutationCli, NamedDropSelectsOnlyTheCompletingSignalOffset) {
@@ -893,6 +931,7 @@ TEST_F(FaultMutationCli, Gfx1251SharedBankDisagreementCannotPublishAMutant) {
 
 TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
   EXPECT_EQ(invoke({"--help"}), 0);
+  EXPECT_NE(stdout_.find("NAMED_BAR_CNT"), std::string::npos);
   EXPECT_NE(stdout_.find("wait immediate to match the joined ID"), std::string::npos);
   EXPECT_NE(stdout_.find("finish init before the first required signal"), std::string::npos);
   EXPECT_NE(stdout_.find("--companion-exact"), std::string::npos);

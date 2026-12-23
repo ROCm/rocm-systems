@@ -163,6 +163,47 @@ TEST(BarrierIdScope, NamedRetargetsEveryJoinAndPreservesLeaveAndSibling) {
   }
 }
 
+TEST(BarrierIdScope, NamedAllocationWarningsFollowTheSelectedKernel) {
+  const std::vector<uint32_t> words = {0xbe805190u, 0xbe805290u, 0xbe804e90u,
+                                       0xbf940010u, 0xbf950000u, kEnd};
+  // Only the first kernel requests named barriers. Both kernels use ID 16.
+  for (const uint32_t blocks : {1u, 4u, 5u}) {
+    SCOPED_TRACE(blocks);
+    const std::vector<uint8_t> image =
+        test::make_barrier_elf_for_target(test::kDropRows[5], words, /*siblings=*/true, blocks);
+    const FaultMutationContext context(image);
+    FaultMutationError error;
+    const FailureOr<BarrierIdPlan> first =
+        plan_barrier_id_scope(context, "test_kernel0", 8, 4, error, kNamed);
+    ASSERT_TRUE(first.succeeded()) << error.message;
+    const std::vector<std::string_view> warnings = first.value().warnings();
+    ASSERT_FALSE(warnings.empty());
+    if (blocks == 1) {
+      EXPECT_NE(warnings.front().find("source ID exceeds"), std::string_view::npos);
+    } else if (blocks == 4) {
+      ASSERT_EQ(warnings.size(), 1u);
+      EXPECT_NE(warnings.front().find("multi-wave workgroups"), std::string_view::npos);
+    } else {
+      EXPECT_NE(warnings.front().find("NAMED_BAR_CNT is outside"), std::string_view::npos);
+    }
+    const FailureOr<BarrierIdResult> result = apply_barrier_id_scope(context, first.value(), error);
+    ASSERT_TRUE(result.succeeded()) << error.message;
+    EXPECT_EQ(result.value().plan.warnings(), warnings);
+    const FaultMutationContext mutant(result.value().image);
+    ASSERT_TRUE(mutant.source().is_valid());
+    ASSERT_EQ(mutant.source().text_sections().size(), 1u);
+    EXPECT_TRUE(test::descriptors_preserved(context, mutant));
+
+    const FailureOr<BarrierIdPlan> second =
+        plan_barrier_id_scope(context, "test_kernel1", 256 + 8, 4, error, kNamed);
+    ASSERT_TRUE(second.succeeded()) << error.message;
+    const std::vector<std::string_view> sibling_warnings = second.value().warnings();
+    ASSERT_FALSE(sibling_warnings.empty());
+    EXPECT_NE(sibling_warnings.front().find("both source and destination IDs exceed"),
+              std::string_view::npos);
+  }
+}
+
 TEST(BarrierIdScope, NamedRequiresExactSignalAndDistinctImmediateId) {
   const std::vector<uint32_t> words = {0xbe805190u, 0xbe805290u, 0xbe804e90u,
                                        0xbf940010u, 0xbf950000u, kEnd};
@@ -180,7 +221,8 @@ TEST(BarrierIdScope, NamedRequiresExactSignalAndDistinctImmediateId) {
   }
   for (const uint64_t offset : {0u, 4u, 9u, 12u, 16u}) {
     EXPECT_TRUE(plan_barrier_id_scope(context, "test_kernel", offset, 1, error, kNamed).failed());
-    EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+    EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+    EXPECT_EQ(error.offset, offset);
   }
   const FaultMutationContext literal(test::make_barrier_elf_for_target(
       test::kDropRows[4], {0xbe8051ffu, 1, 0xbe8052ffu, 1, 0xbe805281u, 0xbe804effu, 1, 0xbf940001u,

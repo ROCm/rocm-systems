@@ -49,7 +49,8 @@ inline std::vector<uint32_t> make_barrier_words(const DropTargetRow &row) {
 
 inline std::vector<uint8_t> make_barrier_elf_for_target(const DropTargetRow &row,
                                                         std::vector<uint32_t> words,
-                                                        bool siblings = false) {
+                                                        bool siblings = false,
+                                                        uint32_t first_named_barrier_blocks = 0) {
   constexpr uint32_t kSecondEntryByteOffset = 256;
   const IsaTargetBinding *binding = default_isa_target_registry().find_target(row.target);
   if (!binding) {
@@ -83,6 +84,10 @@ inline std::vector<uint8_t> make_barrier_elf_for_target(const DropTargetRow &row
     }
     if (siblings && kernel.kernel_name == "test_kernel1") {
       descriptor.kernel_code_entry_byte_offset += kSecondEntryByteOffset;
+    } else if (first_named_barrier_blocks != 0) {
+      RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3,
+                         amdhsa::COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT,
+                         first_named_barrier_blocks);
     }
     std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
   }

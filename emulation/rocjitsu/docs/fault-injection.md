@@ -540,13 +540,27 @@ changes ID 1 to 16 in five instructions as one mutation. The fixed-zero
 leave remains unchanged. Ordinals are rejected. The new workgroup ID must
 be different and in 1–16.
 
+The fifth edit changes `s_barrier_wait 1` to `s_barrier_wait 16` to keep
+the immediates matched as the profile requires. On CDNA5, any nonnegative
+wait immediate refers to the barrier the wave last joined. The wait still
+needs its own trampoline. If its return branch is out of range, emission
+fails for the entire mutation.
+
+Preview and emission warn if the source ID, destination ID or both exceed
+the selected kernel's descriptor allocation. Each unit of `NAMED_BAR_CNT`
+requests four named barriers. With `NAMED_BAR_CNT=1`, IDs 1–4 fit, so
+changing 1 to 4 gives no allocation warning. Changing 1 to 16 is also
+allowed, but CDNA5 ignores init, join and signal for an unallocated ID.
+A wave with no prior join then skips the wait. Values of `NAMED_BAR_CNT`
+outside 0–4 produce a warning that the allocation is unknown.
+
 Pass `BarrierIdProfile::Named` as the last argument to
 `discover_barrier_id_scope` and `plan_barrier_id_scope`. Inspect
 `named_lifecycles()` on the inventory and `lifecycle()` on the plan for
 the ordered proof. The plan's `edits()` lists every source and guest word,
-while `replacement_words()` covers just the completing pair. Preview and
-emission warn that descriptor allocation of both IDs, multi-wave dispatch
-and the participant count in M0 remain unchecked.
+while `replacement_words()` covers just the completing pair. The plan's
+`warnings()` also reports that multi-wave dispatch and the participant
+count in M0 remain unchecked.
 
 The `--address-vgpr` argument is the encoded 8-bit selector, not a physical VGPR
 number. Listing reports `address_bank`; for gfx1250/gfx1251, allocation is checked for

@@ -5,6 +5,7 @@
 
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/code/kernel_descriptor_abi.h"
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -17,6 +18,8 @@
 namespace rocjitsu {
 namespace {
 
+constexpr int32_t kMaxNamedBarrierId = 16;
+
 // Both split families encode negative inline constants as 192 + magnitude.
 // Wait instead carries a signed immediate. Rebuild the complete canonical
 // source as well as the guest so ignored SDST bits cannot hide aliases.
@@ -27,7 +30,7 @@ std::optional<std::array<uint32_t, 2>> encode_pair(IsaFamily family, int32_t id,
   }
   const bool cluster_capable = family == IsaFamily::Cdna5;
   const bool named = profile == BarrierIdProfile::Named;
-  if (named ? (!cluster_capable || id < 1 || id > 16)
+  if (named ? (!cluster_capable || id < 1 || id > kMaxNamedBarrierId)
             : (id > -1 || id < (cluster_capable ? -4 : -2))) {
     return std::nullopt;
   }
@@ -36,6 +39,8 @@ std::optional<std::array<uint32_t, 2>> encode_pair(IsaFamily family, int32_t id,
   const uint16_t wait_op = cluster_capable ? cdna5::kSBarrierWaitSopp : rdna4::kSBarrierWaitSopp;
   const FailureOr<uint32_t> signal =
       build_sop1_encoding(family, signal_op, 0, static_cast<uint16_t>(named ? 128 + id : 192 - id));
+  // A nonnegative CDNA5 wait uses the wave's last join. Rewriting its immediate
+  // keeps the named profile's matching operands even though the join selects the barrier.
   const FailureOr<uint32_t> wait = build_sopp_encoding(family, wait_op, static_cast<uint16_t>(id));
   if (signal.failed() || wait.failed()) {
     return std::nullopt;
@@ -53,9 +58,27 @@ bool matches_word(const StaticBarrierMember &member, uint32_t word) {
 std::vector<std::string_view> BarrierIdPlan::warnings() const {
   std::vector<std::string_view> messages;
   if (lifecycle()) {
+    // GFX125 NAMED_BAR_CNT requests groups of four IDs starting at 1.
+    const int32_t limit = static_cast<int32_t>(named_barrier_blocks_ * 4);
+    const bool source_exceeds = barrier().barrier_id > limit;
+    const bool destination_exceeds = destination_.id > limit;
+    if (limit > kMaxNamedBarrierId) {
+      messages.push_back("NAMED_BAR_CNT is outside 0..4. The descriptor allocation is unknown.");
+    } else if (source_exceeds || destination_exceeds) {
+      if (source_exceeds && destination_exceeds) {
+        messages.push_back("For this kernel, both source and destination IDs exceed the descriptor "
+                           "allocation (NAMED_BAR_CNT).");
+      } else {
+        messages.push_back(
+            source_exceeds
+                ? "The source ID exceeds the descriptor allocation (NAMED_BAR_CNT)."
+                : "The destination ID exceeds the descriptor allocation (NAMED_BAR_CNT).");
+      }
+      messages.push_back("CDNA5 ignores init, join and signal for unallocated IDs. A wave with "
+                         "no prior join skips the wait.");
+    }
     messages.push_back(
-        "Named retarget does not verify descriptor allocation of both source and destination IDs, "
-        "multi-wave workgroups or a valid participant count in M0.");
+        "Named retarget does not verify multi-wave workgroups or a valid participant count in M0.");
   }
   if (trap_only()) {
     messages.push_back(kTrapBarrierWarning);
@@ -151,6 +174,13 @@ plan_barrier_id_scope(const FaultMutationContext &context, std::string_view entr
   }
   BarrierIdPlan plan;
   if (selection.value().lifecycle()) {
+    const FailureOr<const FaultSourceFacts *> facts = context.source_facts(entry, error);
+    if (facts.failed()) {
+      return Result::failure();
+    }
+    plan.named_barrier_blocks_ =
+        RJ_AMDHSA_BITS_GET(facts.value()->descriptor.descriptor.compute_pgm_rsrc3,
+                           amdhsa::COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT);
     const NamedBarrierLifecycle &run = *selection.value().lifecycle();
     const uint16_t selector = static_cast<uint16_t>(128 + id);
     const FailureOr<uint32_t> init =

@@ -41,7 +41,8 @@ public:
   std::span<const BarrierIdEdit> edits() const { return edits_; }
   /// @brief Completing signal and wait words for either profile.
   const std::array<uint32_t, 2> &replacement_words() const { return words_; }
-  /// @brief Runtime warnings for preview and emission. Views refer to static strings.
+  /// @brief Descriptor and runtime warnings for preview and emission. Views refer to static
+  /// strings.
   std::vector<std::string_view> warnings() const;
   bool trap_only() const { return destination_.id == -2 || destination_.id == -4; }
 
@@ -50,6 +51,7 @@ private:
   std::vector<BarrierIdEdit> edits_;
   std::array<uint32_t, 2> words_ = {};
   StaticBarrierBuiltin destination_ = {};
+  uint32_t named_barrier_blocks_ = 0;
   friend FailureOr<BarrierIdPlan> plan_barrier_id_scope(const FaultMutationContext &,
                                                         std::string_view, std::optional<uint64_t>,
                                                         std::optional<int32_t>,
