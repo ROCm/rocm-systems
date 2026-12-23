@@ -607,8 +607,8 @@ Each completed round takes a copy for the waves whose waits it arms. These
 releases survive later rounds and an `s_barrier_init` that preserves the
 threshold. An INIT or SIGNAL that assigns a threshold discards them, even
 if the value is unchanged. An unread notification retains its own copy.
-At an already zero threshold a further LEAVE can complete a round on its
-own, so only that departure contributes to the new notification.
+In the emulator, a further LEAVE at threshold zero can complete a round on
+its own. Only that departure contributes to the new notification.
 
 If D can also signal, A and D can release C before B writes. The detector
 reports that conflict when A and D complete C's round. It can stay quiet
