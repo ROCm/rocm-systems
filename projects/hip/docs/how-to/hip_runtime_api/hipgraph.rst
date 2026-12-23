@@ -227,11 +227,9 @@ owned by the graph are released when recapture begins.
 
 The callback runs on the thread of the captured operation, before that
 operation returns, and its parameter pointers are valid only during the call.
-HIP calls on the recapturing stream from the callback are not supported.
-:cpp:func:`hipStreamEndCapture` and :cpp:func:`hipStreamDestroy` called from the
-callback return ``hipErrorIllegalState`` and the recapture continues. A graph
-edit that fails in the callback leaves its error as the thread's last error,
-and the captured operation still succeeds.
+The callback must not call any HIP API, even on another stream. It must also
+not wait for work that requires a HIP API call to complete, because the
+runtime holds the capture lock until the callback returns.
 
 Explicit graph creation
 ================================================================================

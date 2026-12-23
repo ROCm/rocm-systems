@@ -126,8 +126,7 @@ static hipError_t ihipValidateDependencies(hip::Graph* graph,
 }
 
 static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc,
-                                 hip::GraphNode* candidate, hip::GraphNode** matched,
-                                 std::unique_lock<std::recursive_mutex> lock);
+                                 hip::GraphNode* candidate, hip::GraphNode** matched);
 
 inline hipError_t ihipGraphAddNode(hip::GraphNode*& graphNode, hip::Graph* graph,
                                    hip::GraphNode* const* pDependencies, size_t numDependencies,
@@ -178,16 +177,9 @@ hipError_t ihipAddCapturedNode(hip::Stream* s, hip::GraphNode** node, int devId,
                                bool exemptFromUnjoinedCheck) {
   hip::Stream* origin = s->GetCaptureOwner();
   if (origin != nullptr && origin->GetGraphRecapture() != nullptr) {
-    std::unique_lock<std::recursive_mutex> lock = origin->LockCaptureState();
+    // Serialize the entire match, including the callback, with other matches and teardown.
+    auto lock = origin->LockCaptureState();
     hip::GraphRecapture* rc = origin->GetGraphRecapture();
-    // The callback drops the lock while it runs. Another thread's capture waits for it to return.
-    while (rc != nullptr && rc->CallbackRunning() &&
-           rc->callbackThread != std::this_thread::get_id()) {
-      lock.unlock();
-      std::this_thread::yield();
-      lock.lock();
-      rc = origin->GetGraphRecapture();
-    }
 
     // EndCapture clears the recapture state under the same lock. A candidate that loses that
     // race was never inserted.
@@ -204,7 +196,7 @@ hipError_t ihipAddCapturedNode(hip::Stream* s, hip::GraphNode** node, int devId,
       (*node)->SetDeviceId(devId);
     }
 
-    return RecaptureMatch(s, *rc, *node, node, std::move(lock));
+    return RecaptureMatch(s, *rc, *node, node);
   }
 
   hipError_t status =
@@ -1581,8 +1573,7 @@ hipError_t hipStreamEndCapture_common(hipStream_t stream, hip::Graph** pGraph) {
   if (!s->IsOriginStream()) {
     return hipErrorStreamCaptureUnmatched;
   }
-  // The recapture state stays in use until the callback returns. Ending the capture from the
-  // callback fails and the capture continues.
+  // Do not free the active matcher's state on recursive entry.
   if (s->InRecaptureCallback()) {
     return hipErrorIllegalState;
   }
@@ -4484,10 +4475,8 @@ static void RecaptureRecordMatch(hip::Stream* capturing, hip::GraphRecapture& rc
 }
 
 static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc,
-                                 hip::GraphNode* candidate, hip::GraphNode** matched,
-                                 std::unique_lock<std::recursive_mutex> lock) {
-  // Capture from the callback's thread fails this operation only. The outer match continues.
-  if (rc.CallbackRunning() || rc.terminated || rc.next == rc.originals.size()) {
+                                 hip::GraphNode* candidate, hip::GraphNode** matched) {
+  if (rc.inCallback || rc.terminated || rc.next == rc.originals.size()) {
     return FailRecaptureCandidate(candidate, matched);
   }
 
@@ -4514,16 +4503,11 @@ static hipError_t RecaptureMatch(hip::Stream* capturing, hip::GraphRecapture& rc
     hipGraphNodeParams recaptureParams{};
     (void)ihipGraphNodeGetParams(original, &originalParams);
     (void)ihipGraphNodeGetParams(candidate, &recaptureParams);
-    hipGraphRecaptureCallback_t callback = rc.callback.callbackFunc;
-    void* userData = rc.callback.userData;
-    rc.callbackThread = std::this_thread::get_id();
-
-    // Drop the lock because cb can call apis that need it again
-    lock.unlock();
-    callbackResult = callback(userData, reinterpret_cast<hipGraphNode_t>(original), &originalParams,
-                              &recaptureParams, status);
-    lock.lock();
-    rc.callbackThread = std::thread::id();
+    rc.inCallback = true;
+    callbackResult =
+        rc.callback.callbackFunc(rc.callback.userData, reinterpret_cast<hipGraphNode_t>(original),
+                                 &originalParams, &recaptureParams, status);
+    rc.inCallback = false;
   }
 
   if (status == hipGraphRecaptureError || callbackResult != hipSuccess) {

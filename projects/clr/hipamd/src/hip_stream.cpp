@@ -163,7 +163,7 @@ bool Stream::InRecaptureCallback() {
   }
   std::scoped_lock lock(owner->lock_);
   const hip::GraphRecapture* rc = owner->graphRecapture_.get();
-  return rc != nullptr && rc->callbackThread == std::this_thread::get_id();
+  return rc != nullptr && rc->inCallback;
 }
 
 // ================================================================================================
@@ -176,20 +176,11 @@ hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
 
   // Recapture teardown runs under lock_ so a captured operation cannot match against nodes
   // that are about to be destroyed. The graph destructor runs after the unlock: user-object
-  // callbacks must be able to take this lock. A recapture callback drops lock_ while it runs;
-  // wait that out first so the callback still has live node handles. hipStreamEndCapture and
-  // hipStreamDestroy reject a call from the callback itself.
+  // callbacks must be able to take this lock.
   if (originStream_ && graphRecapture_ != nullptr) {
     std::unique_ptr<hip::Graph> destroyAfterUnlock;
     hip::Graph* graph = nullptr;
     std::unique_lock<std::recursive_mutex> lock(lock_);
-    while (graphRecapture_ != nullptr && graphRecapture_->CallbackRunning()) {
-      lock.unlock();
-      std::this_thread::yield();
-      lock.lock();
-    }
-    // next is advanced before the matcher drops this lock, so a callback that just accepted
-    // the last node is complete here.
     if (graphRecapture_ != nullptr && graphRecapture_->next != graphRecapture_->originals.size()) {
       SetCaptureStatus(hipStreamCaptureStatusInvalidated);
     }
