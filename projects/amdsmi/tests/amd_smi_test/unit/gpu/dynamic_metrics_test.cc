@@ -110,11 +110,12 @@ using AttrId = amd::smi::details::AMDGpuMetricAttributeId_t;
 
 using AttrType = amd::smi::details::AMDGpuMetricAttributeType_t;
 
+using TypedAttr = std::tuple<AttrId, AttrType, std::vector<uint64_t>>;
+
 // Serializes a dynamic gpu_metrics (v1.9) or xcp_metrics (v1.1) table, laid out
-// as the driver emits it: header, attribute count, then encoded id + values, all
-// of one type.
-auto BuildDynamicBlob(const std::vector<std::pair<AttrId, std::vector<uint64_t>>>& attrs,
-                      AttrType type = AttrType::TYPE_UINT64, uint8_t content_revision = 9)
+// as the driver emits it: header, attribute count, then each attribute's encoded
+// id and its values, each as wide as the attribute's type.
+auto BuildMixedTypeDynamicBlob(const std::vector<TypedAttr>& attrs, uint8_t content_revision = 9)
     -> std::vector<std::byte> {
   std::vector<std::byte> blob;
   auto put = [&blob](const auto& v) {
@@ -123,22 +124,44 @@ auto BuildDynamicBlob(const std::vector<std::pair<AttrId, std::vector<uint64_t>>
   };
   put(amd::smi::details::AMDGpuDynamicMetricsHeader_v1_t{0, 1, content_revision});
   put(static_cast<uint32_t>(attrs.size()));
-  for (const auto& [id, values] : attrs) {
+  for (const auto& [id, type, values] : attrs) {
     put(amd::smi::details::amdgpu_metrics_encode_attr(0, static_cast<uint64_t>(type),
                                                       static_cast<uint64_t>(id), values.size()));
     for (const auto v : values) {
-      if (type == AttrType::TYPE_UINT8) {
-        put(static_cast<uint8_t>(v));
-      } else if (type == AttrType::TYPE_UINT32) {
-        put(static_cast<uint32_t>(v));
-      } else {
-        put(v);
+      switch (type) {
+        case AttrType::TYPE_UINT8:
+        case AttrType::TYPE_INT8:
+          put(static_cast<uint8_t>(v));
+          break;
+        case AttrType::TYPE_UINT16:
+        case AttrType::TYPE_INT16:
+          put(static_cast<uint16_t>(v));
+          break;
+        case AttrType::TYPE_UINT32:
+        case AttrType::TYPE_INT32:
+          put(static_cast<uint32_t>(v));
+          break;
+        case AttrType::TYPE_UINT64:
+        case AttrType::TYPE_INT64:
+          put(v);
+          break;
       }
     }
   }
   const auto size = static_cast<uint16_t>(blob.size());
   std::memcpy(blob.data(), &size, sizeof(size));
   return blob;
+}
+
+// The same, with every attribute of one type.
+auto BuildDynamicBlob(const std::vector<std::pair<AttrId, std::vector<uint64_t>>>& attrs,
+                      AttrType type = AttrType::TYPE_UINT64, uint8_t content_revision = 9)
+    -> std::vector<std::byte> {
+  std::vector<TypedAttr> typed;
+  for (const auto& [id, values] : attrs) {
+    typed.emplace_back(id, type, values);
+  }
+  return BuildMixedTypeDynamicBlob(typed, content_revision);
 }
 
 auto ToPublicMetrics(const std::vector<std::byte>& blob) -> amd::smi::AMGpuMetricsPublicLatest_t {
@@ -282,6 +305,54 @@ TEST(GpuUnit, DynamicMetricsXgmiSingleInstanceNarrowerUnsetStaysUnset) {
   const auto out = ToPublicMetrics(
       BuildDynamicBlob({{AttrId::XGMI_READ_DATA_ACC, {UINT32_MAX}}}, AttrType::TYPE_UINT32));
   EXPECT_EQ(out.xgmi_read_data_acc[0], UINT64_MAX);
+}
+
+// A row with one SOCCLK per MID fills the per-MID field whatever width the driver declares.
+TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfAnotherWidthFillsTheMidField) {
+  const auto out = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600}}}, AttrType::TYPE_UINT32));
+  EXPECT_EQ(out.current_socclks_mid[0], 500u);
+  EXPECT_EQ(out.current_socclks_mid[1], 600u);
+  EXPECT_EQ(out.current_socclks[0], UINT16_MAX);
+}
+
+// The same at the field's own width, uint16. A row of another length fills the other field.
+TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfTheFieldWidthFillsTheMidField) {
+  const auto mid = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(mid.current_socclks_mid[0], 500u);
+  EXPECT_EQ(mid.current_socclks_mid[1], 600u);
+  EXPECT_EQ(mid.current_socclks[0], UINT16_MAX);
+  const auto three = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600, 700}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(three.current_socclks[2], 700u);
+  EXPECT_EQ(three.current_socclks_mid[0], UINT16_MAX);
+}
+
+// A one-value row parses as a scalar: it is the SOCCLK, not the first MID's.
+TEST(GpuUnit, DynamicMetricsSingleSocclkFillsTheSocclkField) {
+  const auto out =
+      ToPublicMetrics(BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(out.current_socclk, 500u);
+  EXPECT_EQ(out.current_socclks_mid[0], UINT16_MAX);
+}
+
+// Signed rows stay not reported, with several values or one. The unsigned row after each still
+// arrives, so the signed row was read at its own width.
+TEST(GpuUnit, DynamicMetricsSignedRowsStayUnset) {
+  const auto several = ToPublicMetrics(BuildMixedTypeDynamicBlob({
+      {AttrId::XGMI_READ_DATA_ACC, AttrType::TYPE_INT32, {5, 6}},
+      {AttrId::XGMI_WRITE_DATA_ACC, AttrType::TYPE_UINT32, {7, 8}},
+  }));
+  EXPECT_EQ(several.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(several.xgmi_read_data_acc[1], UINT64_MAX);
+  EXPECT_EQ(several.xgmi_write_data_acc[1], 8u);
+  const auto one = ToPublicMetrics(BuildMixedTypeDynamicBlob({
+      {AttrId::XGMI_READ_DATA_ACC, AttrType::TYPE_INT32, {5}},
+      {AttrId::XGMI_WRITE_DATA_ACC, AttrType::TYPE_UINT32, {7}},
+  }));
+  EXPECT_EQ(one.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(one.xgmi_write_data_acc[0], 7u);
 }
 
 // A value wider than the public field must not be truncated into a
@@ -963,6 +1034,28 @@ TEST(GpuUnit, PartitionMetricsWiderBusyRowsKeepValuesThatDoNotFitUnset) {
   EXPECT_EQ(xcp.jpeg_busy[2], UINT16_MAX);
   EXPECT_EQ(xcp.vcn_busy[0], 9u);
   EXPECT_EQ(xcp.vcn_busy[1], UINT16_MAX - 1);
+}
+
+// A row longer than the field stops at the field's end, so a fifth VCN value cannot spill into
+// gfx_busy_acc, the field after vcn_busy.
+TEST(GpuUnit, PartitionMetricsBusyRowLongerThanTheFieldStopsAtTheField) {
+  PRINT_VERBOSITY();
+
+  const auto blob =
+      BuildDynamicBlob({{AttrId::VCN_BUSY, {1, 2, 3, 4, 5}}}, AttrType::TYPE_UINT8, 1);
+  FakeMetricsDevice fake_device("partition_u8_long_vcn");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
+  fake_device.WritePartitionMetrics(std::vector<uint8_t>(bytes, bytes + blob.size()));
+
+  const ScopedRocmSmiDevice library_device(fake_device.path());
+  rsmi_gpu_metrics_t metrics{};
+  ASSERT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
+            rsmi_status_t::RSMI_STATUS_SUCCESS);
+
+  const auto& xcp = metrics.xcp_stats[0];
+  ASSERT_EQ(std::size(xcp.vcn_busy), 4u);
+  EXPECT_EQ(xcp.vcn_busy[3], 4u);
+  EXPECT_EQ(xcp.gfx_busy_acc[0], UINT64_MAX);
 }
 
 // The PLX reading comes out of gpu_metrics, so drive it from a device whose
