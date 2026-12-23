@@ -38,30 +38,35 @@ class CoverageRule:
     tests/rccl_change_sets_test.py needs covered and look-alike examples for
     every rule. It checks `workflow`'s trigger, not whether branch protection
     requires it.
+
+    `therock` marks a rule whose checks run in TheRock Multi-Arch CI. That
+    workflow runs on every PR, and TheRock picks what to build and test from the
+    diff, so the tests check instead that .github/skip-ci-config.toml does not
+    skip TheRock for the rule's paths.
     """
 
     name: str
     workflow: str
     branches: tuple[str, ...]
     patterns: tuple[str, ...]
+    therock: bool = False
 
 
 COVERAGE_RULES = (
-    # Builds and runs test/host standalone. TheRock Multi-Arch CI compiles the
-    # in-tree BUILD_TESTS=ON build of test/host only when a PR also changes other
-    # paths: .github/skip-ci-config.toml skips TheRock CI for these patterns.
+    # TheRock builds test/host in RCCL's BUILD_TESTS=ON build and runs the
+    # packaged host binaries in its rccl-host job, on a CPU runner.
     CoverageRule(
         name="host-only unit tests",
-        workflow=".github/workflows/rccl-host-unit-tests.yml",
+        workflow=".github/workflows/therock-multi-arch-ci.yml",
         branches=("develop",),
         patterns=(
             "projects/rccl/test/host/*",
-            # CTest categories of the micro host binaries. Only the in-tree build of
-            # test/host reads them, and a parse error there is a CMake warning. The
-            # GPU suites' test_categories*.yaml do not match.
-            "projects/rccl/test/test_categories_micro.yaml",
-            "projects/rccl/test/test_categories_micro_*.yaml",
+            # CTest categories of rccl-UnitTestsHostAll. Only the in-tree build of
+            # test/host reads them. The GPU suites' test_categories*.yaml do not
+            # match.
+            "projects/rccl/test/test_categories_host_all.yaml",
         ),
+        therock=True,
     ),
     # Runs the test_runner unit tests (tests/). Its configs are run by external
     # CI, e.g. math-ci precheckin runs ci-precheckin.json.

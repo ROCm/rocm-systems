@@ -82,10 +82,10 @@ class CocoPathsTest(unittest.TestCase):
                 self.assertEqual(detect.coco_paths([path], "develop"), [])
 
     def test_host_test_registration_paths_are_excluded_on_develop(self):
-        # Adding a micro binary also touches its CTest categories and the test runner.
+        # Adding a micro binary can also touch the front door's CTest categories
+        # and the test runner.
         for path in [
-            "projects/rccl/test/test_categories_micro.yaml",
-            "projects/rccl/test/test_categories_micro_net.yaml",
+            "projects/rccl/test/test_categories_host_all.yaml",
             "projects/rccl/tools/scripts/test_runner/configs/ci-precheckin.json",
             "projects/rccl/tools/scripts/test_runner/lib/test_executor.py",
         ]:
@@ -102,7 +102,7 @@ class CocoPathsTest(unittest.TestCase):
                 self.assertEqual(detect.coco_paths([path], "develop"), [path])
 
     def test_host_only_test_paths_match_off_develop(self):
-        # rccl-host-unit-tests.yml does not run there, so coco is the only check.
+        # The host-only rule covers develop only, so coco is the check there.
         path = "projects/rccl/test/host/net-test.cc"
         for branch in ["", "main", "rccl-develop", "rocprofiler-compute-develop"]:
             with self.subTest(branch=branch):
@@ -196,7 +196,7 @@ class MainTest(unittest.TestCase):
         changed = [
             "projects/rccl/test/host/net-test.cc",
             "projects/rccl/test/host/CMakeLists.txt",
-            "projects/rccl/test/test_categories_micro_net.yaml",
+            "projects/rccl/test/test_categories_host_all.yaml",
             "projects/rccl/tools/scripts/test_runner/configs/ci-precheckin.json",
             "projects/rccl/tools/scripts/test_runner/lib/test_executor.py",
         ]

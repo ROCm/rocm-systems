@@ -1,29 +1,21 @@
 name: RCCL host unit tests
 
-# Builds and runs RCCL's CPU-only host unit-test binary (rccl-HostUnitTests, added
-# in PR #9320) on every PR to develop touching projects/rccl/**. No GPU or network
-# hardware is required: the binary is compiled with `hipcc --offload-host-only` and
-# links no HIP/ROCm runtime. The workflow's own path is in the trigger so it
-# self-runs on the PR that introduces it. JIRA ID: AICOMRCCL-1711
+# CPU-only checks of RCCL's source tree, on every PR to develop touching
+# projects/rccl/**: the CI-script regression tests, and the `guards` phase of
+# projects/rccl/test/host/run_host_tests.sh (Python and compile-only checks of
+# the sources, the test_runner unit tests among them). They read the checkout,
+# so they cannot run from TheRock's packages. The workflow's own path is in the
+# trigger so it self-runs on the PR that changes it. JIRA ID: AICOMRCCL-1711
 #
-# rccl-coco-pr.yml skips host-only test and test_runner PRs to develop because
-# this workflow covers them. Keep its COVERAGE_RULES entries in
+# The host unit-test binaries (rccl-UnitTestsHostAll and the micro binaries it
+# runs) are not built here. TheRock Multi-Arch CI builds them with RCCL and runs
+# them from the package in its rccl-host job. JIRA ID: AICOMRCCL-3481
+#
+# rccl-coco-pr.yml skips test_runner PRs to develop because this workflow covers
+# them. Keep the "test runner" entry of COVERAGE_RULES in
 # .github/scripts/rccl_change_sets.py in sync (its tests enforce it).
-#
-# TODO(AICOMRCCL-1711): fold this into TheRock's packaged CI once the host-test
-# gate stabilizes
 
 on:
-  # Pushes to develop seed the ccache that PR runs restore (caches are only
-  # readable from the same branch or the base branch).
-  push:
-    branches:
-      - develop
-    paths:
-      - 'projects/rccl/**'
-      - '.github/workflows/rccl-host-unit-tests.yml'
-      # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
-      - '.github/workflows/therock-rccl-test-pytorch-distributed.yml'
   pull_request:
     branches:
       - develop
@@ -63,8 +55,8 @@ jobs:
             projects/rccl/test/test_plan_rccl_ci.py \
             projects/rccl/ci/scripts/tests
 
-  rccl-host-unit-tests:
-    name: Host unit tests (CPU-only)
+  rccl-host-guards:
+    name: Host guards (CPU-only)
     runs-on: ubuntu-24.04
     container:
       image: rocm/dev-ubuntu-22.04:7.2
@@ -73,34 +65,14 @@ jobs:
       # Pin a valid arch so RCCL's configure never probes for a GPU (none on CI).
       # hipify compiles no device code, so any gfx9xx works identically.
       GPU_TARGETS: gfx942
-      # ccache is installed by `run_host_tests.sh deps` and picked up by the
-      # host-test CMake (HOST_TEST_CCACHE). CCACHE_DIR/CCACHE_BASEDIR are set in
-      # the "Configure ccache paths" step: github.workspace is the *host* path,
-      # which differs from the in-container path (/__w/...).
-      CCACHE_COMPILERCHECK: '/opt/rocm/bin/hipcc --version'
-      CCACHE_COMPRESS: '1'
-      CCACHE_MAXSIZE: 2G
     steps:
       - name: Checkout rccl
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # rocm-systems is a large monorepo; only fetch what the host tests need.
+          # rocm-systems is a large monorepo; only fetch what the guards need.
           sparse-checkout: projects/rccl
 
-      - name: Configure ccache paths
-        run: |
-          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
-          echo "CCACHE_DIR=$GITHUB_WORKSPACE/.ccache" >> "$GITHUB_ENV"
-
-      - name: Restore ccache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: ccache-rccl-host-tests-${{ github.sha }}
-          restore-keys: |
-            ccache-rccl-host-tests-
-
-      - name: Install build deps
+      - name: Install deps
         # The ROCm dev image ships hipcc/hipify but not cmake or a host toolchain.
         # Dependency list lives in run_host_tests.sh (single source of truth).
         run: bash projects/rccl/test/host/run_host_tests.sh deps
@@ -108,37 +80,13 @@ jobs:
       - name: Put ROCm on PATH
         run: echo "/opt/rocm/bin" >> "$GITHUB_PATH"
 
-      - name: Run test-runner unit tests
-        working-directory: projects/rccl/tools/scripts/test_runner
-        run: python3 -m unittest discover -s tests -t .
-
-      # Every pipeline command lives in run_host_tests.sh (single source of truth,
-      # runnable identically in CI and locally). Each phase is its own step so a
-      # failure is clearly attributable to configure vs build vs run.
+      # Every command lives in run_host_tests.sh, runnable the same way locally.
+      # Some guards read the configured RCCL tree and its hipified sources.
       - name: RCCL configure
         run: bash projects/rccl/test/host/run_host_tests.sh rccl-configure
 
       - name: Stage hipified sources
         run: bash projects/rccl/test/host/run_host_tests.sh hipify
 
-      - name: Configure host tests
-        run: bash projects/rccl/test/host/run_host_tests.sh configure
-
-      - name: Build host tests
-        run: |
-          ccache --version | head -1
-          ccache --zero-stats
-          bash projects/rccl/test/host/run_host_tests.sh build
-          ccache --show-stats
-
-      - name: Run host tests
-        run: bash projects/rccl/test/host/run_host_tests.sh run
-
-      - name: Upload results
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: host-unit-test-results
-          path: |
-            projects/rccl/test/host/host_tests.log
-            projects/rccl/test/host/host_tests.xml
+      - name: Run guards
+        run: bash projects/rccl/test/host/run_host_tests.sh guards
