@@ -438,6 +438,7 @@ class AllocationScriptTest(TempWork):
         self.assertEqual(self.cancelled, [])
         self.assertEqual(codes, {tm.BASELINE: "0", tm.CANDIDATE: "0"})
         self.assertNotIn("KV transfer failed", out)
+        self.assertNotIn("Killed", out)
 
     def test_kv_transfer_watched_for_sglang_only(self):
         _, script = self.run_allocation(WORKLOAD, {})

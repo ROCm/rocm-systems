@@ -2522,7 +2522,8 @@ def run_ab_in_one_allocation(
                             str(kv_failed)]) + " &",
                 "watch_pid=$!",
                 *run_phase,
-                'kill -KILL "$watch_pid" 2>/dev/null',
+                # Waited for, or bash reports the watcher as "Killed" in the log.
+                '{ kill -KILL "$watch_pid"; wait "$watch_pid"; } 2>/dev/null',
                 "fi",
             ]
         else:
