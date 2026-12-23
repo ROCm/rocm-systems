@@ -319,7 +319,11 @@ post_processor::make_configs(const data::mapped_cache_files_t& cache_files,
 
         std::vector<std::shared_ptr<agent>> _agents;
         auto const _metadata = std::make_shared<metadata_registry>();
-        _metadata->load_from_file(files.metadata, _agents);
+        if(!_metadata->load_from_file(files.metadata, _agents))
+        {
+            LOG_ERROR("Skipping pid {}: cannot load metadata {}", pid, files.metadata);
+            continue;
+        }
 
         auto const _agent_manager = std::make_shared<agent_manager>(_agents);
 

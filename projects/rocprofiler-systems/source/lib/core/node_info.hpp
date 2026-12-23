@@ -32,6 +32,8 @@ public:
     std::string   version;
     std::string   machine;
     std::string   domain_name;
+    std::string   boot_id;        // /proc/sys/kernel/random/boot_id
+    std::string   pid_namespace;  // /proc/self/ns/pid link target
 };
 
 const node_info&

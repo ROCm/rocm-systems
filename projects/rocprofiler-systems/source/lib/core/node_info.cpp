@@ -4,10 +4,12 @@
 #include "node_info.hpp"
 #include <cstdint>
 
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
 #include <sys/utsname.h>
+#include <system_error>
 
 #include "logger/debug.hpp"
 
@@ -16,6 +18,21 @@ namespace rocprofsys
 
 node_info::node_info()
 {
+    if(auto boot_id_file = std::ifstream{ "/proc/sys/kernel/random/boot_id" };
+       !(boot_id_file >> boot_id))
+    {
+        LOG_WARNING("Error: Unable to read the boot ID from "
+                    "/proc/sys/kernel/random/boot_id!");
+    }
+
+    std::error_code error;
+    pid_namespace = std::filesystem::read_symlink("/proc/self/ns/pid", error).string();
+    if(error)
+    {
+        LOG_WARNING("Error: Unable to read the PID namespace from /proc/self/ns/pid: {}",
+                    error.message());
+    }
+
     struct utsname sys_info;
     if(uname(&sys_info) != 0)
     {
