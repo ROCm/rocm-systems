@@ -7,6 +7,7 @@
 #include "common/static_object.hpp"
 #include "core/state.hpp"
 #include "logger/debug.hpp"
+#include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/types.hpp"
 
 #include <fmt/format.h>
@@ -19,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace rocprofsys::services::threads
@@ -81,7 +83,7 @@ thread_registry::add_thread(pid_type tid, thread_kind kind)
     {
         return;
     }
-    for(auto* subscriber : subscribers_snapshot())
+    for(const auto& subscriber : live_subscribers())
     {
         subscriber->register_thread(tid);
     }
@@ -98,7 +100,7 @@ thread_registry::remove_thread(pid_type tid)
     }
     if(is_application)
     {
-        for(auto* subscriber : subscribers_snapshot())
+        for(const auto& subscriber : live_subscribers())
         {
             subscriber->unregister_thread(tid);
         }
@@ -151,19 +153,39 @@ thread_registry::is_internal(pid_type tid) const
 }
 
 void
-thread_registry::subscribe(thread_subscriber_interface& subscriber)
+thread_registry::subscribe(std::weak_ptr<thread_subscriber_interface> subscriber)
 {
-    const auto            internal = state::thread::scoped(state::thread::Internal);
-    const std::lock_guard lock{ m_mutex };
-    m_subscribers.push_back(&subscriber);
+    const std::shared_ptr<thread_subscriber_interface> live{ subscriber };
+    std::vector<pid_type>                              existing;
+    {
+        const auto            internal = state::thread::scoped(state::thread::Internal);
+        const std::lock_guard lock{ m_mutex };
+        m_subscribers.push_back(std::move(subscriber));
+        existing.assign(m_application.begin(), m_application.end());
+    }
+    std::ranges::sort(existing);
+    for(const auto tid : existing)
+    {
+        live->register_thread(tid);
+    }
 }
 
-std::vector<thread_subscriber_interface*>
-thread_registry::subscribers_snapshot() const
+std::vector<std::shared_ptr<thread_subscriber_interface>>
+thread_registry::live_subscribers()
 {
+    std::vector<std::shared_ptr<thread_subscriber_interface>> live;
     const auto            internal = state::thread::scoped(state::thread::Internal);
     const std::lock_guard lock{ m_mutex };
-    return m_subscribers;
+    for(const auto& subscriber : m_subscribers)
+    {
+        if(auto alive = subscriber.lock())
+        {
+            live.push_back(std::move(alive));
+        }
+    }
+    std::erase_if(m_subscribers,
+                  [](const auto& subscriber) { return subscriber.expired(); });
+    return live;
 }
 
 void
@@ -174,6 +196,7 @@ thread_registry::reset_after_fork(pid_type forking_tid) noexcept
     std::construct_at(&m_mutex);
     std::construct_at(&m_internal);
     std::construct_at(&m_application);
+    std::construct_at(&m_subscribers);
 
     if(!g_current_kind.has_value())
     {

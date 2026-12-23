@@ -11,6 +11,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 
@@ -50,14 +51,14 @@ private:
 
 TEST(scoped_thread_registration, registers_for_scope_and_publishes_application)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
     const auto tid = posix::current_tid();
     {
         const InSequence order;
-        EXPECT_CALL(subscriber, register_thread(tid));
-        EXPECT_CALL(subscriber, unregister_thread(tid));
+        EXPECT_CALL(*subscriber, register_thread(tid));
+        EXPECT_CALL(*subscriber, unregister_thread(tid));
     }
     {
         const scoped_thread_registration scope{ registry, thread_kind::application };
@@ -69,12 +70,12 @@ TEST(scoped_thread_registration, registers_for_scope_and_publishes_application)
 
 TEST(scoped_thread_registration, unregisters_on_exception_unwinding)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
     const auto tid = posix::current_tid();
-    EXPECT_CALL(subscriber, register_thread(tid));
-    EXPECT_CALL(subscriber, unregister_thread(tid));
+    EXPECT_CALL(*subscriber, register_thread(tid));
+    EXPECT_CALL(*subscriber, unregister_thread(tid));
     EXPECT_THROW(
         {
             const scoped_thread_registration scope(registry, thread_kind::application);
@@ -86,8 +87,8 @@ TEST(scoped_thread_registration, unregisters_on_exception_unwinding)
 
 TEST(scoped_thread_registration, internal_kind_is_listed_and_not_published)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
     const auto tid = posix::current_tid();
     {
@@ -108,15 +109,15 @@ TEST(scoped_thread_registration, second_scope_for_same_thread_throws_and_keeps_f
 
 TEST(scoped_thread_registration, registers_and_removes_after_finalization)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
     const auto                    tid = posix::current_tid();
     const finalized_process_state finalized;
     {
         const InSequence order;
-        EXPECT_CALL(subscriber, register_thread(tid));
-        EXPECT_CALL(subscriber, unregister_thread(tid));
+        EXPECT_CALL(*subscriber, register_thread(tid));
+        EXPECT_CALL(*subscriber, unregister_thread(tid));
     }
     {
         const scoped_thread_registration scope{ registry, thread_kind::application };
@@ -128,12 +129,12 @@ TEST(scoped_thread_registration, registers_and_removes_after_finalization)
 TEST(scoped_thread_registration,
      tid_can_register_again_after_scope_ends_during_finalization)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
     const auto tid = posix::current_tid();
-    EXPECT_CALL(subscriber, register_thread(tid)).Times(2);
-    EXPECT_CALL(subscriber, unregister_thread(tid)).Times(2);
+    EXPECT_CALL(*subscriber, register_thread(tid)).Times(2);
+    EXPECT_CALL(*subscriber, unregister_thread(tid)).Times(2);
     auto scope = std::optional<scoped_thread_registration>{};
     scope.emplace(registry, thread_kind::application);
     {

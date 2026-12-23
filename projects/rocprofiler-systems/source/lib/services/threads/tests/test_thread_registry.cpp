@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 
@@ -79,13 +80,13 @@ TEST(thread_registry, remove_of_unknown_tid_throws)
 
 TEST(thread_registry, recycled_tid_changes_kind_and_publishes_only_application)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
     {
         const InSequence order;
-        EXPECT_CALL(subscriber, register_thread(k_tid_g));
-        EXPECT_CALL(subscriber, unregister_thread(k_tid_g));
+        EXPECT_CALL(*subscriber, register_thread(k_tid_g));
+        EXPECT_CALL(*subscriber, unregister_thread(k_tid_g));
     }
     registry.add_thread(k_tid_g, thread_kind::application);
     registry.remove_thread(k_tid_g);
@@ -98,8 +99,8 @@ TEST(thread_registry, recycled_tid_changes_kind_and_publishes_only_application)
 
 TEST(thread_registry, internal_threads_never_reach_the_subscriber)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
     registry.add_thread(k_tid_a, thread_kind::internal);
     registry.remove_thread(k_tid_a);
@@ -108,13 +109,13 @@ TEST(thread_registry, internal_threads_never_reach_the_subscriber)
 TEST(thread_registry,
      subscriber_sees_tid_listed_on_register_and_unlisted_after_unregister)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
-    EXPECT_CALL(subscriber, register_thread(k_tid_a)).WillOnce([&] {
+    EXPECT_CALL(*subscriber, register_thread(k_tid_a)).WillOnce([&] {
         EXPECT_TRUE(registry.contains(k_tid_a));
     });
-    EXPECT_CALL(subscriber, unregister_thread(k_tid_a)).WillOnce([&] {
+    EXPECT_CALL(*subscriber, unregister_thread(k_tid_a)).WillOnce([&] {
         EXPECT_TRUE(registry.contains(k_tid_a));
     });
     registry.add_thread(k_tid_a, thread_kind::application);
@@ -124,10 +125,10 @@ TEST(thread_registry,
 
 TEST(thread_registry, register_main_thread_from_helper_thread_lists_process_id_once)
 {
-    thread_registry                    registry;
-    StrictMock<mock_thread_subscriber> subscriber;
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
     registry.subscribe(subscriber);
-    EXPECT_CALL(subscriber, register_thread(posix::current_pid()));
+    EXPECT_CALL(*subscriber, register_thread(posix::current_pid()));
 
     pid_type    helper_tid{};
     std::thread helper{ [&registry, &helper_tid] {
@@ -140,6 +141,70 @@ TEST(thread_registry, register_main_thread_from_helper_thread_lists_process_id_o
     EXPECT_TRUE(registry.contains(posix::current_pid()));
     EXPECT_FALSE(registry.is_internal(posix::current_pid()));
     EXPECT_FALSE(registry.contains(helper_tid));
+}
+
+TEST(thread_registry, subscribe_tells_the_subscriber_about_listed_application_threads)
+{
+    thread_registry registry;
+    registry.add_thread(k_tid_b, thread_kind::application);
+    registry.add_thread(k_tid_a, thread_kind::application);
+    registry.add_thread(k_tid_c, thread_kind::internal);
+
+    const auto subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
+    {
+        const InSequence order;
+        EXPECT_CALL(*subscriber, register_thread(k_tid_a));
+        EXPECT_CALL(*subscriber, register_thread(k_tid_b));
+    }
+    registry.subscribe(subscriber);
+
+    EXPECT_CALL(*subscriber, unregister_thread(k_tid_a));
+    registry.remove_thread(k_tid_a);
+    EXPECT_CALL(*subscriber, unregister_thread(k_tid_b));
+    registry.remove_thread(k_tid_b);
+    registry.remove_thread(k_tid_c);
+}
+
+TEST(thread_registry, expired_subscriber_is_dropped_and_the_others_are_still_called)
+{
+    thread_registry registry;
+    auto            expired  = std::make_shared<StrictMock<mock_thread_subscriber>>();
+    const auto      existing = std::make_shared<StrictMock<mock_thread_subscriber>>();
+    registry.subscribe(expired);
+    registry.subscribe(existing);
+    EXPECT_CALL(*expired, register_thread(k_tid_a));
+    EXPECT_CALL(*existing, register_thread(k_tid_a));
+    registry.add_thread(k_tid_a, thread_kind::application);
+
+    expired.reset();
+
+    EXPECT_CALL(*existing, unregister_thread(k_tid_a));
+    registry.remove_thread(k_tid_a);
+}
+
+TEST(thread_registry, subscribe_of_an_expired_subscriber_throws)
+{
+    thread_registry registry;
+    EXPECT_THROW(registry.subscribe({}), std::bad_weak_ptr);
+}
+
+TEST(thread_registry, subscriber_stays_alive_during_a_call_that_drops_its_last_owner)
+{
+    thread_registry registry;
+    auto            owner = std::make_shared<StrictMock<mock_thread_subscriber>>();
+    const std::weak_ptr<mock_thread_subscriber> observer{ owner };
+    registry.subscribe(owner);
+    bool was_alive_during_call = false;
+    EXPECT_CALL(*owner, register_thread(k_tid_a)).WillOnce([&] {
+        owner.reset();
+        was_alive_during_call = !observer.expired();
+    });
+
+    registry.add_thread(k_tid_a, thread_kind::application);
+
+    EXPECT_TRUE(was_alive_during_call);
+    EXPECT_TRUE(observer.expired()) << "the registry keeps no ownership after the call";
+    registry.remove_thread(k_tid_a);
 }
 
 TEST(thread_registry, dump_lists_both_sets)
@@ -164,6 +229,22 @@ TEST(thread_registry, reset_after_fork_keeps_only_forking_thread_with_its_kind)
     EXPECT_TRUE(registry.is_internal(self));
     EXPECT_FALSE(registry.contains(k_tid_a));
     EXPECT_FALSE(registry.contains(k_tid_b));
+    registry.remove_thread(self);
+}
+
+TEST(thread_registry, reset_after_fork_drops_the_subscribers)
+{
+    thread_registry registry;
+    const auto      subscriber = std::make_shared<StrictMock<mock_thread_subscriber>>();
+    registry.subscribe(subscriber);
+    const auto self = posix::current_tid();
+    EXPECT_CALL(*subscriber, register_thread(self));
+    registry.add_thread(self, thread_kind::application);
+
+    registry.reset_after_fork(self);
+
+    registry.add_thread(k_tid_a, thread_kind::application);
+    registry.remove_thread(k_tid_a);
     registry.remove_thread(self);
 }
 
