@@ -36,6 +36,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
+  hardware counter was requested (for example `-C perf::INSTRUCTIONS`). PAPI
+  `perf_event_uncore` events are no longer enumerated at initialization.
 - Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
   script's result. The script's exit status, including the value passed to `sys.exit()`,
   is now propagated to the caller. An uncaught exception exits with code 1 and a
@@ -84,6 +87,15 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   that exits with regions still open now hands them to the region registry, so the finalization
   flush still writes them. Before, the `main` region was missing from runtime-instrumented traces
   of a `main` that ends with a tail call.
+- Fixed `rocprof-sys-causal` failing a HIP application's first kernel launch with
+  `invalid device function`, or aborting a CPU application, when the binary, source and
+  function scopes leave no code eligible for experiments (for example `-m func -S <file>`
+  where the file only defines `main`). The run now stops before the application starts,
+  with an error that names the scopes.
+- Fixed a negative `ROCPROFSYS_TRACE_DELAY`, `ROCPROFSYS_TRACE_DURATION` or
+  `ROCPROFSYS_SAMPLING_DELAY` aborting the profiled application with `SIGABRT`.
+  `rocprof-sys-run` and `rocprof-sys-sample` now print an `Invalid value` error and exit
+  with code 1 before the application starts.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3.0
 

@@ -13,12 +13,17 @@ Run with:  python3 -m unittest discover -s projects/amdsmi/tests/amdsmi_build
 
 from __future__ import annotations
 
+import ast
+import contextlib
 import importlib.util
+import io
+import os
 import re
 import sys
 import tempfile
 import textwrap
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -26,9 +31,7 @@ from unittest import mock
 
 def _load_module():
     here = Path(__file__).resolve().parent
-    spec = importlib.util.spec_from_file_location(
-        "run_amdsmi_build", here / "run_amdsmi_build.py"
-    )
+    spec = importlib.util.spec_from_file_location("run_amdsmi_build", here / "run_amdsmi_build.py")
     mod = importlib.util.module_from_spec(spec)
     # Register before exec: @dataclass resolves its module via sys.modules on
     # Python 3.12+, so a module loaded outside sys.modules fails to import.
@@ -233,7 +236,9 @@ class SummarizeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             results = Path(td)
             (results / "test_nic_vpd_suite.log").write_text("20 tests run, 0 failed\n")
-            (results / "test_nic_stats_suite.log").write_text("175 tests run, 1 failed\nExit code: 1\n")
+            (results / "test_nic_stats_suite.log").write_text(
+                "175 tests run, 1 failed\nExit code: 1\n"
+            )
             summary = results / "summary.md"
             n = rab.summarize_results(results, "TestOS", summary)
             text = summary.read_text()
@@ -475,6 +480,403 @@ class SummarizeTests(unittest.TestCase):
         self.assertNotIn("detail d", text)
 
 
+class VerifyModeTests(unittest.TestCase):
+    PROJECT_DIR = Path(__file__).resolve().parents[2]
+
+    def _parse(self, *extra):
+        argv = [
+            "run_amdsmi_build.py",
+            "--project-dir",
+            str(self.PROJECT_DIR),
+            "--package-manager",
+            "apt",
+            "--package-format",
+            "deb",
+            "--no-autodetect",
+            *extra,
+        ]
+        with mock.patch.object(sys, "argv", argv):
+            return rab.parse_args()
+
+    def test_mode_defaults_to_auto(self):
+        self.assertEqual(self._parse().verify_mode, "auto")
+
+    def test_mode_can_be_chosen(self):
+        self.assertEqual(self._parse("--verify-mode", "full").verify_mode, "full")
+        self.assertEqual(self._parse("--verify-mode", "no-gpu").verify_mode, "no-gpu")
+
+    def test_the_old_skip_verify_flag_is_gone(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+            self._parse("--skip-verify")
+        self.assertEqual(ctx.exception.code, 2)
+
+    def _install(
+        self,
+        mode,
+        ldd_output="libc.so.6 => /lib/libc.so.6\n",
+        lib_dir="lib",
+        lib_name="libamd_smi.so",
+        shebang="#!/usr/bin/env python3",
+        exit_codes=None,
+        which=None,
+        package_manager="apt",
+    ):
+        """Run install_package with the commands recorded, not run, and with the
+        /opt/rocm and /usr paths pointed at a temp tree that holds a fake amd-smi and
+        a library (lib_name in lib_dir; None for no library), so the symlink step runs
+        for real inside the temp tree. Returns the recorded commands, the rooted amd-smi
+        path and whether it was linked. self.mode is the mode install_package returned."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+
+            def rooted(path):
+                return root / "fs" / str(path).lstrip("/")
+
+            rocm_binary = rooted("/opt/rocm/bin/amd-smi")
+            rocm_binary.parent.mkdir(parents=True)
+            rocm_binary.write_text(shebang + "\n")
+            if lib_name:
+                lib = rooted(f"/opt/rocm/{lib_dir}/{lib_name}")
+                lib.parent.mkdir(parents=True)
+                lib.write_text("")
+            interpreter = shebang[2:].split()[0]
+            if interpreter.startswith("/") and not interpreter.endswith("/env"):
+                rooted(interpreter).parent.mkdir(parents=True, exist_ok=True)
+                rooted(interpreter).write_text("")
+            package_file = (
+                "amd-smi-lib_1.0_amd64.deb" if package_manager == "apt" else "amd-smi-lib-1.0.rpm"
+            )
+            cfg = SimpleNamespace(
+                package_manager=package_manager,
+                refresh_apt=False,
+                retries=1,
+                log_dir=root / "logs",
+                verify_mode=mode,
+            )
+            commands = []
+
+            def fake_run(cmd, name, **_kwargs):
+                commands.append([str(part) for part in cmd])
+                log = root / f"{len(commands)}.log"
+                log.write_text(ldd_output if cmd[0] == "ldd" else "")
+                if name in (exit_codes or {}):
+                    raise rab.CommandError(name, list(cmd), exit_codes[name], log)
+                return log
+
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(rab, "run_command", fake_run))
+                stack.enter_context(mock.patch.object(rab, "Path", rooted))
+                if which is not None:
+                    stack.enter_context(mock.patch.object(rab.shutil, "which", which))
+                self.mode = rab.install_package(cfg, root / package_file)
+            symlink = rooted("/usr/local/bin/amd-smi")
+            linked = symlink.is_symlink() and symlink.resolve() == rocm_binary.resolve()
+        return commands, str(rocm_binary), linked
+
+    @staticmethod
+    def _needs_driver(commands, rocm_binary):
+        """The commands that need the amdgpu driver: amd-smi version, and the Python
+        check that calls amdsmi_init."""
+        return [
+            cmd
+            for cmd in commands
+            if cmd == [rocm_binary, "version"] or any("amdsmi_init" in part for part in cmd)
+        ]
+
+    def test_full_mode_runs_the_driver_checks(self):
+        commands, rocm_binary, _ = self._install("full")
+        needs_driver = self._needs_driver(commands, rocm_binary)
+        self.assertIn([rocm_binary, "version"], needs_driver)
+        self.assertEqual(len(needs_driver), 2)
+
+    def test_no_gpu_mode_checks_without_the_driver(self):
+        commands, rocm_binary, _ = self._install("no-gpu")
+        self.assertEqual(self._needs_driver(commands, rocm_binary), [])
+        self.assertTrue(any(cmd[0] == "ldd" for cmd in commands))
+        self.assertIn([rocm_binary, "--help"], commands)
+        self.assertTrue(any(cmd[1:2] == ["-c"] and "import amdsmi" in cmd[-1] for cmd in commands))
+
+    def test_full_mode_also_runs_the_checks_that_need_no_driver(self):
+        commands, rocm_binary, _ = self._install("full")
+        self.assertTrue(any(cmd[0] == "ldd" for cmd in commands))
+        self.assertIn([rocm_binary, "--help"], commands)
+        self.assertTrue(
+            any(cmd[1:2] == ["-c"] and "amdsmi_init" not in cmd[-1] for cmd in commands)
+        )
+
+    def test_no_gpu_mode_accepts_the_drivers_not_loaded_exit_of_help(self):
+        # Without the driver, amd-smi exits 206 at import, before --help is parsed.
+        commands, rocm_binary, _ = self._install("no-gpu", exit_codes={"verify-cli-help": 206})
+        self.assertIn([rocm_binary, "--help"], commands)
+        # The checks after it still run.
+        self.assertTrue(any(cmd[1:2] == ["-c"] and "import amdsmi" in cmd[-1] for cmd in commands))
+
+    def test_no_gpu_mode_still_fails_on_any_other_help_exit_code(self):
+        for code in (1, 193, 205):
+            with self.subTest(code=code), self.assertRaises(rab.CommandError) as ctx:
+                self._install("no-gpu", exit_codes={"verify-cli-help": code})
+            self.assertEqual(ctx.exception.name, "verify-cli-help")
+            self.assertEqual(ctx.exception.code, code)
+
+    def test_full_mode_does_not_accept_the_drivers_not_loaded_exit(self):
+        with self.assertRaises(rab.CommandError) as ctx:
+            self._install("full", exit_codes={"verify-cli-help": 206})
+        self.assertEqual(ctx.exception.name, "verify-cli-help")
+
+    def test_no_gpu_mode_does_not_forgive_a_failing_import(self):
+        with self.assertRaises(rab.CommandError) as ctx:
+            self._install("no-gpu", exit_codes={"verify-import": 206})
+        self.assertEqual(ctx.exception.name, "verify-import")
+
+    def test_a_failing_ldd_fails_the_check(self):
+        # ldd exits 1 for a file that is not a dynamic executable.
+        with self.assertRaises(rab.CommandError) as ctx:
+            self._install("no-gpu", exit_codes={"verify-lib-deps": 1})
+        self.assertEqual(ctx.exception.name, "verify-lib-deps")
+
+    def test_the_rpm_installers_verify_the_lib64_library_too(self):
+        for manager, command in (("dnf", "dnf"), ("zypper", "zypper")):
+            with self.subTest(manager=manager):
+                commands, rocm_binary, linked = self._install(
+                    "no-gpu", lib_dir="lib64", package_manager=manager
+                )
+                self.assertTrue(any(cmd[0] == command and "install" in cmd for cmd in commands))
+                self.assertTrue(any(cmd[0] == "ldd" and "/lib64/" in cmd[1] for cmd in commands))
+                self.assertIn([rocm_binary, "--help"], commands)
+                self.assertTrue(linked)
+
+    def test_the_env_shebang_is_resolved_through_which(self):
+        def which(name):
+            return "/opt/fakepy/bin/python3" if name == "python3" else None
+
+        commands, _, _ = self._install("no-gpu", shebang="#!/usr/bin/env python3", which=which)
+        imports = [cmd for cmd in commands if cmd[1:2] == ["-c"]]
+        self.assertEqual(imports[0][0], "/opt/fakepy/bin/python3")
+
+    def test_no_gpu_mode_fails_on_a_missing_library_dependency(self):
+        with self.assertRaises(rab.CommandError) as ctx:
+            self._install("no-gpu", ldd_output="libgone.so.1 => not found\n")
+        self.assertEqual(ctx.exception.name, "verify-lib-deps")
+
+    def test_the_library_is_found_under_lib64_on_rpm_distros(self):
+        commands, _, _ = self._install("no-gpu", lib_dir="lib64")
+        ldd = [cmd for cmd in commands if cmd[0] == "ldd"]
+        self.assertEqual(len(ldd), 1)
+        self.assertTrue(ldd[0][1].endswith("/opt/rocm/lib64/libamd_smi.so"))
+
+    def test_a_versioned_only_library_is_checked(self):
+        commands, _, _ = self._install("no-gpu", lib_name="libamd_smi.so.26.0.0")
+        ldd = [cmd for cmd in commands if cmd[0] == "ldd"]
+        self.assertEqual(len(ldd), 1)
+        self.assertTrue(ldd[0][1].endswith("/opt/rocm/lib/libamd_smi.so.26.0.0"))
+
+    def test_a_missing_library_fails_and_names_both_directories(self):
+        messages = []
+
+        def record(name, cmd, message, log_dir):
+            messages.append(message)
+            raise rab.CommandError(name, cmd, 1, log_dir / "x.log")
+
+        with mock.patch.object(rab, "_fail_stage", record), self.assertRaises(
+            rab.CommandError
+        ) as ctx:
+            self._install("no-gpu", lib_name=None)
+        self.assertEqual(ctx.exception.name, "verify-lib-deps")
+        self.assertRegex(messages[0], r"/opt/rocm/lib or .*/opt/rocm/lib64")
+
+    def test_the_import_check_uses_the_interpreter_the_cli_names(self):
+        commands, _, _ = self._install("no-gpu", shebang="#!/usr/local/bin/mypython")
+        imports = [cmd for cmd in commands if cmd[1:2] == ["-c"]]
+        self.assertEqual(len(imports), 1)
+        self.assertTrue(imports[0][0].endswith("/usr/local/bin/mypython"))
+
+    def test_the_mode_that_ran_is_returned(self):
+        self._install("full")
+        self.assertEqual(self.mode, "full")
+        self._install("no-gpu")
+        self.assertEqual(self.mode, "no-gpu")
+
+    def test_auto_mode_follows_the_hardware(self):
+        for has_gpu, expected in ((True, "full"), (False, "no-gpu")):
+            with self.subTest(has_gpu=has_gpu):
+                with mock.patch.object(rab, "host_has_amd_gpu", return_value=has_gpu):
+                    self.assertEqual(rab.resolve_verify_mode("auto"), expected)
+        self.assertEqual(rab.resolve_verify_mode("full"), "full")
+        self.assertEqual(rab.resolve_verify_mode("no-gpu"), "no-gpu")
+
+    def test_auto_mode_picks_the_checks_from_the_hardware(self):
+        for has_gpu, driver_checks in ((True, 2), (False, 0)):
+            with self.subTest(has_gpu=has_gpu), mock.patch.object(
+                rab, "host_has_amd_gpu", return_value=has_gpu
+            ):
+                commands, rocm_binary, _ = self._install("auto")
+                self.assertEqual(len(self._needs_driver(commands, rocm_binary)), driver_checks)
+
+    def test_amd_smi_is_linked_in_every_mode(self):
+        for mode in ("full", "no-gpu"):
+            with self.subTest(mode=mode):
+                _, _, linked = self._install(mode)
+                self.assertTrue(linked)
+
+
+class HostHasAmdGpuTests(unittest.TestCase):
+    """host_has_amd_gpu over a fake /sys/bus/pci/devices."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.devices = self.root / "devices"
+        self.devices.mkdir()
+
+    def _add(self, bdf, vendor, pci_class, driver="", relative=False):
+        dev = self.devices / bdf
+        dev.mkdir()
+        (dev / "vendor").write_text(vendor + "\n")
+        (dev / "class").write_text(pci_class + "\n")
+        if driver and relative:
+            # As in sysfs: a relative link that dangles here, since there is no drivers tree.
+            (dev / "driver").symlink_to("../../../bus/pci/drivers/" + driver)
+        elif driver:
+            (dev / "driver").symlink_to(self.root / "drivers" / driver)
+
+    def test_a_display_class_gpu_counts(self):
+        self._add("0000:03:00.0", "0x1002", "0x030000")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_processing_accelerator_counts(self):
+        self._add("0001:01:00.0", "0x1002", "0x120000")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_gpu_with_the_amdgpu_driver_counts(self):
+        self._add("0000:05:00.0", "0x1002", "0x120000", "amdgpu")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_passed_through_gpu_does_not_count(self):
+        self._add("0000:06:00.0", "0x1002", "0x120000", "vfio-pci")
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+
+    def test_other_amd_and_non_amd_devices_do_not_count(self):
+        self._add("0000:03:00.1", "0x1002", "0x040300")  # the GPU's audio function
+        self._add("0000:00:18.0", "0x1022", "0x060000")  # a CPU host bridge
+        self._add("0000:04:00.0", "0x10de", "0x030000")  # another vendor's display
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+
+    def test_display_other_class_and_uppercase_hex_count(self):
+        self._add("0000:07:00.0", "0x1002", "0x038000")  # display controller, other subclass
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+        other = self.root / "upper"
+        other.mkdir()
+        dev = other / "0000:08:00.0"
+        dev.mkdir()
+        (dev / "vendor").write_text("0x1002\n")
+        (dev / "class").write_text("0X0300AB\n")
+        self.assertTrue(rab.host_has_amd_gpu(other))
+
+    def test_a_scan_goes_on_past_a_gpu_another_driver_owns(self):
+        # The first AMD GPU is passed through and the second is usable: the host has a usable GPU.
+        self._add("0000:03:00.0", "0x1002", "0x120000", "vfio-pci")
+        self._add("0000:04:00.0", "0x1002", "0x120000", "amdgpu")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_scan_goes_on_past_a_device_it_cannot_read(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read any file")
+        self._add("0000:03:00.0", "0x1002", "0x120000")
+        (self.devices / "0000:03:00.0" / "vendor").chmod(0)
+        self._add("0000:04:00.0", "0x1002", "0x120000")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_driver_links_are_read_the_same_when_they_are_relative(self):
+        self._add("0000:03:00.0", "0x1002", "0x120000", "vfio-pci", relative=True)
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+        self._add("0000:04:00.0", "0x1002", "0x120000", "amdgpu", relative=True)
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_vendor_file_with_trailing_space_and_a_capital_prefix_counts(self):
+        self._add("0000:03:00.0", "0X1002 ", "0X030000")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_gpu_bound_to_radeon_does_not_count(self):
+        self._add("0000:0a:00.0", "0x1002", "0x030000", "radeon")
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+
+    def test_a_device_that_vanishes_mid_scan_is_skipped(self):
+        (self.devices / "0000:00:01.0").mkdir()  # no vendor or class file: OSError
+        self._add("0000:03:00.0", "0x1002", "0x030000")
+        self.assertTrue(rab.host_has_amd_gpu(self.devices))
+
+    def test_the_rule_matches_the_cli(self):
+        """The CLI cannot be imported before the package is verified, so read its table."""
+        source = (VerifyModeTests.PROJECT_DIR / "amdsmi_cli" / "amdsmi_helpers.py").read_text()
+        table = None
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", "") == "DRIVER_DEVICES" for t in node.targets
+            ):
+                table = ast.literal_eval(node.value)
+        self.assertIsNotNone(table)
+        _, vendor, base_classes = table["amdgpu"]
+        self.assertEqual(vendor, rab.AMD_VENDOR_ID)
+        self.assertEqual(tuple(base_classes), rab.GPU_PCI_BASE_CLASSES)
+
+    def test_unreadable_entries_and_missing_sysfs_are_skipped(self):
+        self._add("0000:09:00.0", "garbage", "0x120000")
+        self.assertFalse(rab.host_has_amd_gpu(self.devices))
+        self.assertFalse(rab.host_has_amd_gpu(self.root / "absent"))
+
+
+class RunCommandTests(unittest.TestCase):
+    def test_a_missing_binary_is_a_command_error_with_a_log(self):
+        with tempfile.TemporaryDirectory() as td:
+            with redirect_stdout(io.StringIO()), self.assertRaises(rab.CommandError) as ctx:
+                rab.run_command(["no-such-binary-xyz"], name="missing", log_dir=Path(td))
+            self.assertEqual(ctx.exception.code, 127)
+            self.assertIn("no-such-binary-xyz", ctx.exception.log_path.read_text())
+
+    def test_a_command_that_cannot_be_executed_is_a_command_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "not-executable"
+            script.write_text("#!/bin/sh\n")
+            script.chmod(0o644)  # no execute bit: Popen raises PermissionError
+            with redirect_stdout(io.StringIO()), self.assertRaises(rab.CommandError) as ctx:
+                rab.run_command([str(script)], name="denied", log_dir=Path(td))
+            self.assertEqual(ctx.exception.code, rab.COMMAND_NOT_STARTED_EXIT)
+            self.assertIn("could not run", ctx.exception.log_path.read_text())
+
+    def test_a_failed_check_adds_to_the_command_log_instead_of_replacing_it(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(
+            rab, "_timestamp", return_value="T"
+        ):
+            log_dir = Path(td)
+            with redirect_stdout(io.StringIO()):
+                rab.run_command(["echo", "resolved libs"], name="verify-lib-deps", log_dir=log_dir)
+            with self.assertRaises(rab.CommandError) as ctx:
+                rab._fail_stage("verify-lib-deps", ["ldd"], "missing dependencies:\nx", log_dir)
+            text = ctx.exception.log_path.read_text()
+            self.assertIn("resolved libs", text)
+            self.assertIn("missing dependencies:", text)
+
+    def test_a_failed_check_writes_to_the_log_it_is_given_across_seconds(self):
+        with tempfile.TemporaryDirectory() as td:
+            log_dir = Path(td)
+            with mock.patch.object(rab, "_timestamp", return_value="T1"), redirect_stdout(
+                io.StringIO()
+            ):
+                log_path = rab.run_command(
+                    ["echo", "resolved libs"], name="verify-lib-deps", log_dir=log_dir
+                )
+            with mock.patch.object(rab, "_timestamp", return_value="T2"):
+                with self.assertRaises(rab.CommandError) as ctx:
+                    rab._fail_stage(
+                        "verify-lib-deps", ["ldd"], "missing dependencies:\nx", log_dir, log_path
+                    )
+            self.assertEqual(ctx.exception.log_path, log_path)
+            self.assertIn("resolved libs", log_path.read_text())
+            self.assertIn("missing dependencies:", log_path.read_text())
+            self.assertEqual(len(list(log_dir.glob("*.log"))), 1)
+
+
 class BuildWheelTests(unittest.TestCase):
     def _build_commands(self, version_info, setuptools_major=84):
         tmpdir = tempfile.TemporaryDirectory()
@@ -497,6 +899,7 @@ class BuildWheelTests(unittest.TestCase):
             qa_rpaths=False,
             skip_build=False,
             skip_install=False,
+            verify_mode="auto",
             upgrade_from=None,
             python_interpreters=None,
         )
@@ -530,6 +933,83 @@ class BuildWheelTests(unittest.TestCase):
         commands = self._build_commands((3, 8, 10))
         self.assertNotIn("python-wheel", commands)
         self.assertIn("make-package", commands)
+
+
+class MainResultFileTests(unittest.TestCase):
+    def _run_main(self, verify_mode="no-gpu"):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        tmp = Path(tmpdir.name)
+        cfg = rab.RunnerConfig(
+            project_dir=tmp / "amdsmi",
+            build_dir=tmp / "build",
+            package_manager="apt",
+            package_format="deb",
+            log_dir=tmp / "logs",
+            test_results_dir=tmp / "results",
+            retries=1,
+            build_type="Release",
+            jobs=1,
+            os_label="Test",
+            refresh_apt=False,
+            skip_setuptools_upgrade=True,
+            install_more_itertools=False,
+            qa_rpaths=False,
+            skip_build=True,
+            skip_install=False,
+            verify_mode="auto",
+            upgrade_from=None,
+            python_interpreters=None,
+        )
+        artifact = tmp / "build" / "amd-smi-lib.deb"
+        patches = [
+            mock.patch.object(rab, "parse_args", return_value=cfg),
+            mock.patch.object(rab, "repair_cmake"),
+            mock.patch.object(rab, "clean_stale_artifacts"),
+            mock.patch.object(rab, "install_build_prereqs"),
+            mock.patch.object(rab, "install_netlink_deps"),
+            mock.patch.object(rab, "locate_package", return_value=artifact),
+            mock.patch.object(rab, "verify_cpack_paths"),
+            mock.patch.object(rab, "verify_python_versions"),
+            mock.patch.object(rab, "install_package", return_value=verify_mode),
+            mock.patch.object(rab, "verify_wheel_site_packages"),
+            mock.patch.object(rab, "verify_soname_distinct"),
+            mock.patch.object(rab, "verify_dual_copy"),
+            mock.patch.object(rab.sys, "argv", ["run_amdsmi_build.py"]),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with redirect_stdout(io.StringIO()):
+            rab.main()
+        return tmp / "results", artifact
+
+    def test_install_result_names_the_verification_mode_that_ran(self):
+        results, artifact = self._run_main("no-gpu")
+        self.assertEqual(
+            (results / "install_result.txt").read_text(),
+            f"INSTALL PASSED\nPackage: {artifact}\nVerification: no-gpu\n",
+        )
+
+    def test_install_result_follows_the_mode_install_package_returns(self):
+        results, _ = self._run_main("full")
+        self.assertIn("Verification: full", (results / "install_result.txt").read_text())
+
+    def test_every_passing_stage_writes_its_result_file(self):
+        results, _ = self._run_main()
+        written = {p.name for p in results.glob("*_result.txt")}
+        self.assertEqual(
+            written,
+            {
+                "build_result.txt",
+                "cpack_path_result.txt",
+                "python_versions_result.txt",
+                "install_result.txt",
+                "verify_wheel_result.txt",
+                "pkg_conflict_result.txt",
+                "dual_copy_result.txt",
+            },
+        )
 
 
 class UpgradeSetuptoolsTests(unittest.TestCase):
