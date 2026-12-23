@@ -67,14 +67,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
-- **Changing the GPU compute partition mode no longer fails once RDC's profiling watches have ended**.
-  - It still fails while a profiling field is watched, and after `rdci diag` until `rdcd` stops. When no other profiling field is watched, every new watch's first profiling values take about 0.7 seconds on MI300A GPUs, as only the first watch after `rdcd` started did before.
-
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
 
 - **A GPU reset policy resets a GPU once per violation**.
   - A policy with the GPU reset action (`rdci policy -A 1`) reset the GPU at every policy check, twice a second, while its condition was met, which could leave the GPUs wedged. RDC now resets the GPU again only after the condition clears or the policy is set again, and resets an XGMI hive once. The callback reports the reset once, and RDC waits 5 seconds after a reset before it checks the next GPU of any group, so GPUs that need a reset at the same time are reset 5 seconds apart.
+
+- **Changing the GPU compute partition mode no longer fails once RDC's profiling watches have ended**.
+  - It still fails while a profiling field is watched, and after `rdci diag` until `rdcd` stops. When no other profiling field is watched, every new watch's first profiling values take about 0.7 seconds on MI300A GPUs, as only the first watch after `rdcd` started did before.
 
 - **Deleting policies and destroying GPU groups frees their policy data**.
   - `rdcd` and processes that embed RDC kept memory for each GPU group whose policies were deleted or that was destroyed. `rdc_policy_get()` now returns `RDC_ST_NOT_FOUND` for such a group.
