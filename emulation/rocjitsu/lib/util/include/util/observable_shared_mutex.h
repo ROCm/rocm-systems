@@ -46,8 +46,9 @@ public:
     /// no blocked writer counted.
     ExclusiveGuard(ObservableSharedMutex &owner, std::chrono::milliseconds timeout) {
       owner.blocked_writers_.fetch_add(1, std::memory_order_release);
-      if (owner.mutex_.lock_writer_for(timeout))
+      if (owner.mutex_.lock_writer_for(timeout)) {
         lock_ = std::unique_lock(owner.mutex_, std::adopt_lock);
+      }
       owner.blocked_writers_.fetch_sub(1, std::memory_order_release);
     }
 

@@ -474,23 +474,31 @@ std::mutex              external_pause_resume_callbacks_mutex;
 std::vector<callback_t> external_pause_callbacks;
 std::vector<callback_t> external_resume_callbacks;
 
+// The callbacks are invoked on a copy, without the mutex held, because a callback
+// may call rocprofsys_external_register_pause_callbacks(), which locks the same
+// mutex. A callback registered that way runs from the next pause/resume on.
+[[nodiscard]] std::vector<callback_t>
+copy_external_callbacks(const std::vector<callback_t>& callbacks)
+{
+    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
+    return callbacks;
+}
+
 void
 invoke_external_pause_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_pause_callbacks)
+    for(auto* callback : copy_external_callbacks(external_pause_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 
 void
 invoke_external_resume_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_resume_callbacks)
+    for(auto* callback : copy_external_callbacks(external_resume_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 
@@ -1076,7 +1084,9 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
                 LOG_DEBUG("Skipping rocprofsys_pop_trace: no program name was provided");
                 return;
             }
-            auto _name = _argv0_c ? std::string{ _argv0_c } : config::get_exe_name();
+            // rocprofsys_postinit pushes the region with the file name only
+            auto _name = path::filename(_argv0_c ? std::string{ _argv0_c }
+                                                 : config::get_exe_name());
             // if main hasn't been popped yet, pop it
             LOG_DEBUG("Running rocprofsys_pop_trace({})...", _name);
             rocprofsys_pop_trace_hidden(_name.c_str());
@@ -1439,14 +1449,6 @@ finalize_session(rocprofiler_sdk::client_registration registration)
     {
         LOG_DEBUG("Post-processing the sampling backtraces...");
         sampling::post_process();
-    }
-
-    if(get_use_causal())
-    {
-        LOG_DEBUG("Registering causal output files...");
-        auto _base = config::get_causal_output_filename();
-        output::registry::instance().register_file(fmt::format("{}.json", _base), pid);
-        output::registry::instance().register_file(fmt::format("{}.txt", _base), pid);
     }
 
     if(get_use_process_sampling())

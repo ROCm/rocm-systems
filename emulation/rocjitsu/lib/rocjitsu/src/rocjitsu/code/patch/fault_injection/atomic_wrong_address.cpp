@@ -253,23 +253,28 @@ uint32_t atomic_alignment(amdgpu::Operation operation) {
 }
 
 bool admitted_modern_atomic_form(std::string_view form, std::optional<int32_t> byte_offset) {
-  if (!byte_offset)
+  if (!byte_offset) {
     return false;
-  if (flat_like_atomic(form))
+  }
+  if (flat_like_atomic(form)) {
     return true;
-  if (!form.starts_with("buffer_atomic"))
+  }
+  if (!form.starts_with("buffer_atomic")) {
     return false;
+  }
   // Both modern families require nonnegative VBUFFER immediates despite the signed raw field.
   return *byte_offset >= 0;
 }
 
 bool ds_atomic32(std::string_view form) {
-  if (!form.starts_with("ds_") || !fault_mutation_detail::atomic_mnemonic(form))
+  if (!form.starts_with("ds_") || !fault_mutation_detail::atomic_mnemonic(form)) {
     return false;
+  }
   // Preserve the prototype's width admission, including its stride64 exchange exclusion.
   for (std::string_view wider : {"128", "96", "64", "x4", "x3", "x2"}) {
-    if (form.find(wider) != std::string_view::npos)
+    if (form.find(wider) != std::string_view::npos) {
       return false;
+    }
   }
   return form.find("32") != std::string_view::npos || form.find("dword") != std::string_view::npos;
 }
@@ -280,20 +285,24 @@ std::optional<int32_t> read_atomic_offset(rj_code_target_id_t target, std::strin
     const std::optional<uint32_t> offset = amdgpu::read_ds_offset0_field(target, words);
     return offset ? std::optional<int32_t>{static_cast<int32_t>(*offset)} : std::nullopt;
   }
-  if (words.size() == 2)
+  if (words.size() == 2) {
     return fault_mutation_detail::read_legacy_atomic_byte_offset(target, form, words);
+  }
   return amdgpu::read_vmem_signed24_offset(target, words);
 }
 
 bool admitted_atomic_form(rj_code_target_id_t target, std::string_view form, uint32_t size,
                           std::optional<int32_t> offset) {
-  if (!offset)
+  if (!offset) {
     return false;
-  if (size == 8 && ds_atomic32(form))
+  }
+  if (size == 8 && ds_atomic32(form)) {
     return true;
+  }
   if (size == 8 && fault_mutation_detail::legacy_atomic_target(target) &&
-      (flat_like_atomic(form) || form.starts_with("buffer_atomic")))
+      (flat_like_atomic(form) || form.starts_with("buffer_atomic"))) {
     return true;
+  }
   return size == 12 && modern_atomic_target(target) && admitted_modern_atomic_form(form, offset);
 }
 
@@ -302,25 +311,29 @@ std::optional<std::vector<uint32_t>> replace_atomic_offset(rj_code_target_id_t t
                                                            std::span<const uint32_t> words,
                                                            int64_t offset) {
   if (words.size() == 2 && ds_atomic32(form)) {
-    if (offset < 0 || offset > 255 || offset % 4 != 0)
+    if (offset < 0 || offset > 255 || offset % 4 != 0) {
       return std::nullopt;
+    }
     const std::optional<std::array<uint32_t, 2>> replacement =
         amdgpu::replace_ds_offset0_field(target, words, static_cast<uint32_t>(offset));
-    if (!replacement)
+    if (!replacement) {
       return std::nullopt;
+    }
     return std::vector<uint32_t>(replacement->begin(), replacement->end());
   }
   if (words.size() == 2) {
     const std::optional<std::array<uint32_t, 2>> replacement =
         fault_mutation_detail::replace_legacy_atomic_byte_offset(target, form, words, offset);
-    if (!replacement)
+    if (!replacement) {
       return std::nullopt;
+    }
     return std::vector<uint32_t>(replacement->begin(), replacement->end());
   }
   const std::optional<std::array<uint32_t, 3>> replacement =
       amdgpu::replace_vmem_signed24_offset(target, words, offset);
-  if (!replacement)
+  if (!replacement) {
     return std::nullopt;
+  }
   return std::vector<uint32_t>(replacement->begin(), replacement->end());
 }
 
@@ -330,8 +343,9 @@ std::vector<AtomicCapability> atomic_wrong_address_capabilities() {
   const IsaTargetRegistry &registry = default_isa_target_registry();
   std::vector<AtomicCapability> capabilities;
   for (rj_code_target_id_t target : fault_mutation_detail::kAtomicTargets) {
-    if (!registry.find_target(target) || !Decoder::create(registry, target))
+    if (!registry.find_target(target) || !Decoder::create(registry, target)) {
       continue;
+    }
     const bool cdna5 =
         target == ROCJITSU_CODE_TARGET_GFX1250 || target == ROCJITSU_CODE_TARGET_GFX1251;
     const bool rdna = target == ROCJITSU_CODE_TARGET_GFX1100 ||
@@ -339,11 +353,13 @@ std::vector<AtomicCapability> atomic_wrong_address_capabilities() {
                       target == ROCJITSU_CODE_TARGET_GFX1201;
     for (std::string_view form : {"flat_atomic", "global_atomic", "buffer_atomic", "ds_atomic"}) {
       if (!modern_atomic_target(target) && !fault_mutation_detail::legacy_atomic_target(target) &&
-          form != "ds_atomic")
+          form != "ds_atomic") {
         continue;
+      }
       capabilities.push_back({.target = target, .wave_size = cdna5 ? 32u : 64u, .form = form});
-      if (rdna)
+      if (rdna) {
         capabilities.push_back({.target = target, .wave_size = 32u, .form = form});
+      }
     }
   }
   return capabilities;
@@ -357,8 +373,9 @@ FailureOr<AtomicInventory> discover_atomic_wrong_address(const FaultMutationCont
                                                          std::string_view entry,
                                                          FaultMutationError &error) {
   FailureOr<AtomicSourceRecord> found = AtomicSourceRecord::discover(context, entry, error);
-  if (found.failed())
+  if (found.failed()) {
     return Result::failure();
+  }
   auto record = std::make_shared<AtomicRecord>();
   record->physical = std::move(found).value();
   const rj_code_target_id_t target = context.source().target_id();
@@ -391,12 +408,14 @@ FailureOr<AtomicSelection> select_atomic_wrong_address(const AtomicInventory &in
   }
   const FailureOr<size_t> index = select_atomic_source(
       inventory.record_ ? &inventory.record_->physical : nullptr, exact, selector.ordinal, error);
-  if (index.failed())
+  if (index.failed()) {
     return Result::failure();
+  }
   const AtomicSite &site = inventory.record_->sites[index.value()];
-  if (selector.exact && site != selector.exact->site_)
+  if (selector.exact && site != selector.exact->site_) {
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "exact atomic selection does not match source and owner");
+  }
   AtomicSelection selection;
   selection.record_ = inventory.record_;
   selection.site_ = site;
@@ -412,52 +431,62 @@ FailureOr<AtomicResult> apply_atomic_wrong_address(const FaultMutationContext &c
       {.record = selection.record_ ? &selection.record_->physical : nullptr,
        .offset = selection.site_.offset},
       error);
-  if (index.failed())
+  if (index.failed()) {
     return Result::failure();
+  }
   const AtomicSourceSite &site = selection.record_->physical.sites[index.value()];
-  if (selection.record_->sites[index.value()] != selection.site_)
+  if (selection.record_->sites[index.value()] != selection.site_) {
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "selection belongs to another or expired atomic source");
+  }
   const uint64_t offset = selection.site_.offset;
   if (!byte_delta || *byte_delta == 0 || *byte_delta % sizeof(uint32_t) != 0 ||
-      *byte_delta > 0x7fffffu)
+      *byte_delta > 0x7fffffu) {
     return reject_fault_mutation(
         error, FaultMutationErrorCode::InvalidParameters,
         "atomic byte delta must be positive, four-byte aligned, and at most 0x7fffff", offset);
+  }
   const uint32_t size = selection.site_.instruction_size;
   if (!selection.site_.address_supported ||
       !admitted_atomic_form(context.source().target_id(), selection.site_.form, size,
-                            selection.site_.byte_offset))
+                            selection.site_.byte_offset)) {
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
                                  "selected atomic form has no address recipe", offset);
-  if (check_atomic_source(context, selection.record_->physical, site, error).failed())
+  }
+  if (check_atomic_source(context, selection.record_->physical, site, error).failed()) {
     return Result::failure();
+  }
   const std::optional<int32_t> original_offset =
       read_atomic_offset(context.source().target_id(), site.form, site.words);
-  if (!original_offset || original_offset != selection.site_.byte_offset)
+  if (!original_offset || original_offset != selection.site_.byte_offset) {
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "stale atomic form or offset", offset);
+  }
   const uint32_t alignment =
       ds_atomic32(selection.site_.form) ? 4u : atomic_alignment(site.operation);
-  if (alignment == 0)
+  if (alignment == 0) {
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
                                  "selected atomic operation has no alignment recipe", offset);
-  if (*byte_delta % alignment != 0)
+  }
+  if (*byte_delta % alignment != 0) {
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "atomic byte delta must preserve the selected operation's " +
                                      std::to_string(alignment) + "-byte natural alignment",
                                  offset);
+  }
   const int64_t replacement_offset = static_cast<int64_t>(*original_offset) + *byte_delta;
   const std::optional<std::vector<uint32_t>> replacement = replace_atomic_offset(
       context.source().target_id(), site.form, site.words, replacement_offset);
-  if (!replacement)
+  if (!replacement) {
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "atomic delta exceeds the form's offset range or alignment",
                                  offset);
+  }
   FailureOr<std::vector<uint8_t>> image =
       emit_atomic_replacement(context, site, *replacement, error);
-  if (image.failed())
+  if (image.failed()) {
     return Result::failure();
+  }
   return AtomicResult{.selection = selection, .image = std::move(image).value()};
 }
 

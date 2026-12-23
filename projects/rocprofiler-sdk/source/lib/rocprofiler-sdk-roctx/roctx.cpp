@@ -34,6 +34,8 @@
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <csetjmp>
+#include <cstddef>
 
 #define ROCP_REG_VERSION                                                                           \
     ROCPROFILER_REGISTER_COMPUTE_VERSION_3(                                                        \
@@ -135,11 +137,74 @@ roctxNameHipStream(const char* /*name*/, const struct ihipStream_t* /*stream*/)
 
 struct roctx_api_table
 {
-    roctxCoreApiTable_t    core    = common::init_public_api_struct(roctxCoreApiTable_t{});
-    roctxControlApiTable_t control = common::init_public_api_struct(roctxControlApiTable_t{});
-    roctxNameApiTable_t    name    = common::init_public_api_struct(roctxNameApiTable_t{});
+    roctxCoreApiTable_t        core    = common::init_public_api_struct(roctxCoreApiTable_t{});
+    roctxControlApiTable_t     control = common::init_public_api_struct(roctxControlApiTable_t{});
+    roctxNameApiTable_t        name    = common::init_public_api_struct(roctxNameApiTable_t{});
+    roctxRangeReplayApiTable_t range_replay =
+        common::init_public_api_struct(roctxRangeReplayApiTable_t{});
 };
 
+static_assert(offsetof(roctxRangeReplayApiTable_t, roctxRangePushAReplayable_fn) == 8,
+              "roctx_stub.S expects roctxRangePushAReplayable_fn at offset 8");
+
+const roctx_api_table*
+get_table();
+
+int
+roctxRangePushAReplayable_default(const char* message, void** jmpbuf)
+{
+    if(jmpbuf != nullptr) *jmpbuf = nullptr;
+    return get_table()->core.roctxRangePushA_fn(message);
+}
+
+int
+roctxRangePopReplayable_default(void** jmpbuf, int* pass)
+{
+    if(jmpbuf != nullptr) *jmpbuf = nullptr;
+    if(pass != nullptr) *pass = 0;
+    return get_table()->core.roctxRangePop_fn();
+}
+
+void
+roctxTrackHostMemory_default(void* /*ptr*/, size_t /*size*/)
+{}
+
+int
+roctx_range_replay_push_init(const char* message, void** jmpbuf)
+{
+    return get_table()->range_replay.roctxRangePushAReplayable_fn(message, jmpbuf);
+}
+
+int
+roctx_range_replay_pop_init(void** jmpbuf, int* pass)
+{
+    return get_table()->range_replay.roctxRangePopReplayable_fn(jmpbuf, pass);
+}
+
+void
+roctx_range_replay_track_host_memory_init(void* ptr, size_t size)
+{
+    get_table()->range_replay.roctxTrackHostMemory_fn(ptr, size);
+}
+
+roctxRangeReplayApiTable_t roctx_range_replay_init_table = {
+    sizeof(roctxRangeReplayApiTable_t),
+    &roctx_range_replay_push_init,
+    &roctx_range_replay_pop_init,
+    &roctx_range_replay_track_host_memory_init};
+}  // namespace
+
+// Read directly by roctxRangePushAReplayable in roctx_stub.S; hidden so it is non-preemptible and
+// works under RTLD_LOCAL. Starts pointing at roctx_range_replay_init_table so that calling
+// roctxRangePushA as the very first roctx call in the process lazily runs get_table_impl().
+// Use an extern "C" block (not `extern` on an initialized definition) so GCC -Werror accepts it.
+extern "C" {
+ROCTX_HIDDEN_API roctxRangeReplayApiTable_t* roctx_range_replay_table_ptr =
+    &roctx_range_replay_init_table;
+}
+
+namespace
+{
 auto*&
 get_table_impl()
 {
@@ -165,8 +230,15 @@ get_table_impl()
                                     &::rocprofiler::roctx::roctxNameHipDevice,
                                     &::rocprofiler::roctx::roctxNameHipStream};
 
-    auto table_array = std::array<void*, 3>{&tbl->core, &tbl->control, &tbl->name};
-    auto lib_id      = rocprofiler_register_library_indentifier_t{};
+    tbl->range_replay =
+        roctxRangeReplayApiTable_t{sizeof(roctxRangeReplayApiTable_t),
+                                   &::rocprofiler::roctx::roctxRangePushAReplayable_default,
+                                   &::rocprofiler::roctx::roctxRangePopReplayable_default,
+                                   &::rocprofiler::roctx::roctxTrackHostMemory_default};
+
+    auto table_array =
+        std::array<void*, 4>{&tbl->core, &tbl->control, &tbl->name, &tbl->range_replay};
+    auto lib_id = rocprofiler_register_library_indentifier_t{};
     auto rocp_reg_status =
         rocprofiler_register_library_api_table("roctx",
                                                &ROCPROFILER_REGISTER_IMPORT_FUNC(roctx),
@@ -183,10 +255,13 @@ get_table_impl()
         << "] rocprofiler-register failed with error code " << rocp_reg_status << ": "
         << rocprofiler_register_error_string(rocp_reg_status);
 
+    // Publish the registered table only after rocprofiler-register finishes updating it in-place.
+    __atomic_store_n(&roctx_range_replay_table_ptr, &tbl->range_replay, __ATOMIC_RELEASE);
+
     return tbl;
 }
 
-const auto*
+const roctx_api_table*
 get_table()
 {
     static auto*& tbl = get_table_impl();
@@ -207,13 +282,28 @@ roctxMarkA(const char* message)
 int
 roctxRangePushA(const char* message)
 {
-    return ::rocprofiler::roctx::get_table()->core.roctxRangePushA_fn(message);
+    return ::rocprofiler::roctx::get_table()->range_replay.roctxRangePushAReplayable_fn(message,
+                                                                                        nullptr);
 }
 
 int
 roctxRangePop()
 {
-    return ::rocprofiler::roctx::get_table()->core.roctxRangePop_fn();
+    void*     jmpbuf = nullptr;
+    int       pass   = 0;
+    const int level =
+        ::rocprofiler::roctx::get_table()->range_replay.roctxRangePopReplayable_fn(&jmpbuf, &pass);
+    if(pass > 0 && jmpbuf != nullptr)
+        siglongjmp(  // NOLINT(cert-err52-cpp)
+            *static_cast<sigjmp_buf*>(jmpbuf),
+            pass);
+    return level;
+}
+
+void
+roctxTrackHostMemory(void* ptr, size_t size)
+{
+    ::rocprofiler::roctx::get_table()->range_replay.roctxTrackHostMemory_fn(ptr, size);
 }
 
 roctx_range_id_t

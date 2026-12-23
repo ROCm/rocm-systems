@@ -37,8 +37,6 @@ inline rocprofiler_configure_attach_func_t
 resolve_attach_for_configure(rocprofiler_configure_func_t        configure,
                              rocprofiler_configure_attach_func_t candidate)
 {
-    if(!candidate) return nullptr;
-
     auto owner = Dl_info{};
     if(!configure || dladdr(reinterpret_cast<const void*>(configure), &owner) == 0 ||
        owner.dli_fbase == nullptr || owner.dli_fname == nullptr)
@@ -49,7 +47,7 @@ resolve_attach_for_configure(rocprofiler_configure_func_t        configure,
         return symbol && dladdr(symbol, &info) != 0 && info.dli_fbase == owner.dli_fbase;
     };
 
-    if(belongs_to_owner(reinterpret_cast<const void*>(candidate))) return candidate;
+    if(candidate && belongs_to_owner(reinterpret_cast<const void*>(candidate))) return candidate;
 
     auto* handle = dlopen(owner.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
     if(!handle) return nullptr;

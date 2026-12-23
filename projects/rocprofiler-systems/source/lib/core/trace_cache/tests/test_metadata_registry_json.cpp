@@ -9,6 +9,7 @@
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
 #include <rocprofiler-sdk/callback_tracing.h>
+#include <rocprofiler-sdk/version.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -282,20 +283,32 @@ make_schemas()
                .columns        = { make_column("rx", 1, false) } } };
 }
 
+// The SDK renamed rocp_agent to agent_id in ROCm 6.4.
+template <typename CodeObject>
+[[nodiscard]] auto&
+agent_of(CodeObject& value)
+{
+#if(ROCPROFILER_VERSION >= 600)
+    return value.agent_id;
+#else
+    return value.rocp_agent;
+#endif
+}
+
 [[nodiscard]] code_object_t
 make_code_object()
 {
     code_object_t code_object{};
-    code_object.size            = sizeof(code_object_t);
-    code_object.code_object_id  = k_code_object;
-    code_object.agent_id.handle = k_agent_handle;
-    code_object.uri             = "file:///tmp/a.out#offset=0&size=8";
-    code_object.load_base       = k_load_base;
-    code_object.load_size       = k_load_size;
-    code_object.load_delta      = k_load_delta;
-    code_object.storage_type    = ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY;
-    code_object.memory_base     = k_memory_base;
-    code_object.memory_size     = k_memory_size;
+    code_object.size             = sizeof(code_object_t);
+    code_object.code_object_id   = k_code_object;
+    agent_of(code_object).handle = k_agent_handle;
+    code_object.uri              = "file:///tmp/a.out#offset=0&size=8";
+    code_object.load_base        = k_load_base;
+    code_object.load_size        = k_load_size;
+    code_object.load_delta       = k_load_delta;
+    code_object.storage_type     = ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY;
+    code_object.memory_base      = k_memory_base;
+    code_object.memory_size      = k_memory_size;
     return code_object;
 }
 
@@ -303,19 +316,21 @@ make_code_object()
 make_kernel_symbol()
 {
     kernel_symbol_t symbol{};
-    symbol.size                          = sizeof(kernel_symbol_t);
-    symbol.kernel_id                     = k_kernel_id;
-    symbol.code_object_id                = k_code_object;
-    symbol.kernel_name                   = "kernel_a";
-    symbol.kernel_object                 = k_kernel_obj;
-    symbol.kernarg_segment_size          = k_kernarg_size;
-    symbol.kernarg_segment_alignment     = k_kernarg_algn;
-    symbol.group_segment_size            = k_group_size;
-    symbol.private_segment_size          = k_private_size;
-    symbol.sgpr_count                    = k_sgprs;
-    symbol.arch_vgpr_count               = k_arch_vgprs;
-    symbol.accum_vgpr_count              = k_accum_vgprs;
+    symbol.size                      = sizeof(kernel_symbol_t);
+    symbol.kernel_id                 = k_kernel_id;
+    symbol.code_object_id            = k_code_object;
+    symbol.kernel_name               = "kernel_a";
+    symbol.kernel_object             = k_kernel_obj;
+    symbol.kernarg_segment_size      = k_kernarg_size;
+    symbol.kernarg_segment_alignment = k_kernarg_algn;
+    symbol.group_segment_size        = k_group_size;
+    symbol.private_segment_size      = k_private_size;
+    symbol.sgpr_count                = k_sgprs;
+    symbol.arch_vgpr_count           = k_arch_vgprs;
+    symbol.accum_vgpr_count          = k_accum_vgprs;
+#if(ROCPROFILER_VERSION >= 600)
     symbol.kernel_code_entry_byte_offset = k_entry_offset;
+#endif
 #if(ROCPROFILER_VERSION >= 700)
     symbol.kernel_address.value = k_kernel_addr;
 #endif
@@ -378,8 +393,8 @@ fields(const thread& value)
 mirrored_fields(const code_object_t& value)
 {
     return std::tuple{
-        value.code_object_id, value.agent_id.handle, std::string_view{ value.uri },
-        value.load_base,      value.load_size,       value.load_delta,
+        value.code_object_id, agent_of(value).handle, std::string_view{ value.uri },
+        value.load_base,      value.load_size,        value.load_delta,
         value.storage_type
     };
 }
@@ -593,7 +608,9 @@ TEST_F(metadata_registry_json_test_interface,
     const auto symbols = loaded.get_kernel_symbol_list();
     ASSERT_EQ(symbols.size(), 1U);
     EXPECT_EQ(symbols[0].size, sizeof(kernel_symbol_t));
+#if(ROCPROFILER_VERSION >= 600)
     EXPECT_EQ(symbols[0].kernel_code_entry_byte_offset, k_entry_offset);
+#endif
 #if(ROCPROFILER_VERSION >= 700)
     EXPECT_EQ(symbols[0].kernel_address.value, k_kernel_addr);
 #endif
