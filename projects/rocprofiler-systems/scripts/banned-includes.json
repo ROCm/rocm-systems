@@ -5,7 +5,7 @@
     },
     {
         "header": "timemory/components/timing/backends.hpp",
-        "hint": "use clocks::timeline for trace timestamps or clocks::thread_cpu for thread CPU time, both in \"common/clocks.hpp\", or call clock_gettime directly"
+        "hint": "use clocks::timeline for trace timestamps or clocks::read(CLOCK_THREAD_CPUTIME_ID) for thread CPU time, both in \"common/clocks.hpp\", or call clock_gettime directly"
     },
     {
         "header": "timemory/defines.h",

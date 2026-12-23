@@ -3,12 +3,14 @@
 
 #include "core/perfetto/emitter.hpp"
 
+#include "common/clocks.hpp"
 #include "core/node_info.hpp"
 
 #include <cstdint>
 #include <string>
 #include <unordered_set>
 
+#include <perfetto.h>
 #include <unistd.h>
 
 namespace rocprofsys::core::perfetto
@@ -73,6 +75,42 @@ emit_system_info_packet(const node_info& info)
         utsname->set_release(info.release);
         utsname->set_version(info.version);
         utsname->set_machine(info.machine);
+    });
+}
+
+void
+fill_clock_snapshot_packet(::perfetto::protos::pbzero::TracePacket& packet,
+                           std::uint64_t boottime_ns, std::uint64_t realtime_ns)
+{
+    constexpr auto k_boottime_id =
+        static_cast<std::uint32_t>(::perfetto::protos::pbzero::BUILTIN_CLOCK_BOOTTIME);
+    static_assert(clocks::timeline::k_timeline_clock_id == CLOCK_BOOTTIME,
+                  "Perfetto labels timeline timestamps as BUILTIN_CLOCK_BOOTTIME");
+    constexpr auto k_realtime_id =
+        static_cast<std::uint32_t>(::perfetto::protos::pbzero::BUILTIN_CLOCK_REALTIME);
+
+    packet.set_timestamp(boottime_ns);
+    // Without timestamp_clock_id, the sequence's incremental clock would read
+    // boottime_ns as a delta instead of an absolute timestamp.
+    packet.set_timestamp_clock_id(k_boottime_id);
+
+    auto* snapshot = packet.set_clock_snapshot();
+
+    auto* boottime_clock = snapshot->add_clocks();
+    boottime_clock->set_clock_id(k_boottime_id);
+    boottime_clock->set_timestamp(boottime_ns);
+
+    auto* realtime_clock = snapshot->add_clocks();
+    realtime_clock->set_clock_id(k_realtime_id);
+    realtime_clock->set_timestamp(realtime_ns);
+}
+
+void
+emit_clock_snapshot_packet(std::uint64_t boottime_ns, std::uint64_t realtime_ns)
+{
+    ::perfetto::TrackEvent::Trace([&](::perfetto::TrackEvent::TraceContext ctx) {
+        auto packet = ctx.NewTracePacket();
+        fill_clock_snapshot_packet(*packet, boottime_ns, realtime_ns);
     });
 }
 }  // namespace rocprofsys::core::perfetto

@@ -8,6 +8,7 @@
 #include "packet_framing.hpp"
 #include "sinks/trace_sink.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -18,6 +19,7 @@ namespace rocprofsys::core
 template <perfetto_backend Backend>
 basic_cached_perfetto_engine<Backend>::basic_cached_perfetto_engine(engine_config cfg)
 : m_cfg{ std::move(cfg) }
+, m_serialized_machine_id{ serialize_machine_id(m_cfg.machine_id) }
 {}
 
 template <perfetto_backend Backend>
@@ -239,11 +241,16 @@ basic_cached_perfetto_engine<Backend>::collect_packet_bytes(int pid, const void*
             return;
         }
 
+        // Every packet carries the node's machine ID, so Perfetto keeps the traces of
+        // different nodes on separate machines when it merges them.
         auto& bytes = it->second;
         bytes.push_back(static_cast<char>(TRACE_PACKETS_TAG));
-        append_varint(bytes, static_cast<std::uint64_t>(size));
+        append_varint(bytes,
+                      static_cast<std::uint64_t>(size + m_serialized_machine_id.size()));
         bytes.insert(bytes.end(), static_cast<const char*>(data),
                      static_cast<const char*>(data) + size);
+        bytes.insert(bytes.end(), m_serialized_machine_id.begin(),
+                     m_serialized_machine_id.end());
     } catch(...)
     {
         m_dropped_packet_count.fetch_add(1, std::memory_order_relaxed);

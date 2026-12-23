@@ -137,18 +137,10 @@ get_control_session()
 }
 
 void
-set_metadata_process_start_timestamp(std::uint64_t timestamp)
-{
-    auto process_info  = trace_cache::get_metadata_registry().get_process_info();
-    process_info.start = timestamp;
-    trace_cache::get_metadata_registry().set_process(process_info);
-}
-
-void
 set_metadata_process_end_timestamp(std::uint64_t timestamp)
 {
     auto process_info = trace_cache::get_metadata_registry().get_process_info();
-    process_info.end  = timestamp;
+    process_info.end_timeline_ns = timestamp;
     trace_cache::get_metadata_registry().set_process(process_info);
 }
 
@@ -437,8 +429,10 @@ rocprofsys_preinit_cache()
           .command     = _command,
           .environment = dump_environment(capture_process_environment()),
           .extdata     = _extdata_stream.str(),
-          .start       = 0,
-          .end         = 0 });
+          // Perfetto aligns traces from different nodes with BOOTTIME-to-wall-clock pair.
+          .start_timeline_ns = clocks::timeline::now_ns(),
+          .start_realtime_ns =
+              static_cast<std::uint64_t>(clocks::read(CLOCK_REALTIME).count()) });
 }
 
 void
@@ -1080,8 +1074,6 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
             rocprofsys_finalize_hidden();
         }
     });
-
-    set_metadata_process_start_timestamp(clocks::timeline::now_ns());
 
     if(get_debug_env() || get_verbose_env() > 2)
     {

@@ -41,11 +41,11 @@ public:
     static void seed_process(metadata_registry& metadata)
     {
         info::process proc{};
-        proc.pid     = static_cast<pid_t>(k_pid);
-        proc.ppid    = static_cast<pid_t>(k_ppid);
-        proc.command = "test_binary";
-        proc.start   = k_process_start;
-        proc.end     = k_process_end;
+        proc.pid               = static_cast<pid_t>(k_pid);
+        proc.ppid              = static_cast<pid_t>(k_ppid);
+        proc.command           = "test_binary";
+        proc.start_timeline_ns = k_process_start;
+        proc.end_timeline_ns   = k_process_end;
         metadata.set_process(proc);
 
         info::thread thread{};

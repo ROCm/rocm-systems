@@ -101,6 +101,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `ROCPROFSYS_SAMPLING_DELAY` aborting the profiled application with `SIGABRT`.
   `rocprof-sys-run` and `rocprof-sys-sample` now print an `Invalid value` error and exit
   with code 1 before the application starts.
+- Fixed Perfetto traces from different nodes not lining up when they are loaded together.
+  Perfetto now shows each node as a separate machine and aligns the traces by wall-clock
+  time.
+- Fixed the process start time being 0 in the rocpd output.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3.0
 
