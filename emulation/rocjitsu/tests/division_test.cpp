@@ -37,6 +37,14 @@ template <typename Float> struct DivisionOperands {
     }
   }
 
+  template <typename Word> static auto operand(Word *const *pair) {
+    if constexpr (sizeof(Float) == 4) {
+      return pair[0];
+    } else {
+      return pair;
+    }
+  }
+
   Float result() const {
     if constexpr (sizeof(Float) == 4) {
       return std::bit_cast<float>(words[3][0][0]);
@@ -71,8 +79,9 @@ DivisionScaleResult<Float> div_scale(Float a, Float b, Float c, uint32_t roundin
       return rj_internal_arith_v_div_scale_f64_w32_gfx942;
     }
   }();
-  EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.d, &condition, operands.a,
-                operands.b, operands.c),
+  EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.operand(operands.d), &condition,
+                operands.operand(operands.a), operands.operand(operands.b),
+                operands.operand(operands.c)),
             RJ_INTERNAL_ARITH_SUCCESS);
   return {operands.result(), (condition & 1) != 0};
 }
@@ -89,8 +98,9 @@ Float div_fmas(Float a, Float b, Float c, bool scale, uint32_t rounding, uint32_
     }
   }();
   uint32_t status = 0;
-  EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.d, operands.a, operands.b,
-                operands.c, scale ? 1 : 0, &status),
+  EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.operand(operands.d),
+                operands.operand(operands.a), operands.operand(operands.b),
+                operands.operand(operands.c), scale ? 1 : 0, &status),
             RJ_INTERNAL_ARITH_SUCCESS);
   return operands.result();
 }
@@ -107,8 +117,9 @@ Float div_fixup(Float a, Float b, Float c, uint32_t rounding, uint32_t denorm) {
     }
   }();
   uint32_t status = 0;
-  EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.d, operands.a, operands.b,
-                operands.c, &status),
+  EXPECT_EQ(api(division_flags(rounding, denorm), 1, 0, operands.operand(operands.d),
+                operands.operand(operands.a), operands.operand(operands.b),
+                operands.operand(operands.c), &status),
             RJ_INTERNAL_ARITH_SUCCESS);
   return operands.result();
 }
