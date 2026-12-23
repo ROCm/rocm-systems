@@ -121,7 +121,7 @@ TEST(FpPackedSelection, PreservesDenormalResults) {
         }
         ASSERT_EQ(sample.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
                                   RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                              0xffffffffU, 0, r.v + 2, r.v, r.v + 1, nullptr),
+                              0xffffffffU, 0, r.v[2], r.v[0], r.v[1], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(r.v[2][lane], 0x80010001U);
@@ -143,7 +143,7 @@ TEST(FpPackedSelection, FirstNaN) {
         r.v[0][0] = 0x7c04fe01U;
         r.v[1][0] = 0xfe017c04U;
         ASSERT_EQ(
-            call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1, 0, r.v + 2, r.v, r.v + 1, nullptr),
+            call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1, 0, r.v[2], r.v[0], r.v[1], nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][0], 0x7e04fe01U);
       }
@@ -177,9 +177,10 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
   using namespace rocjitsu::arith::test;
   for (uint64_t semantics : semantics_modes()) {
     uint32_t status = 0x80000000U;
-    const int expected = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                             ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                             : RJ_INTERNAL_ARITH_SUCCESS;
+    const int expected =
+        !Gfx950 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+            ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+            : RJ_INTERNAL_ARITH_SUCCESS;
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, &status), expected);
     EXPECT_EQ(status, 0x80000000U);
   }
@@ -209,11 +210,11 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
         r.v[0][Lanes - 1] = 0xfc013c00;
         r.v[1][Lanes - 1] = r.v[2][Lanes - 1] = 0x40004000;
         const uint64_t flags = cpu | semantics;
-        ASSERT_EQ(call(flags, active, RJ_INTERNAL_ARITH_PK_HI_A_LOW, r.v + 3, r.v, r.v + 1, r.v + 2,
+        ASSERT_EQ(call(flags, active, RJ_INTERNAL_ARITH_PK_HI_A_LOW, r.v[3], r.v[0], r.v[1], r.v[2],
                        nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         const uint32_t saved = r.v[3][Lanes - 1];
-        EXPECT_EQ(call(flags, active, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+        EXPECT_EQ(call(flags, active, 0, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         EXPECT_EQ(r.v[3][Lanes - 1], saved);
         continue;
@@ -228,8 +229,8 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
             Registers<4, Lanes> r = input;
             using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
             constexpr Mask exec_mask = Mask(0x5a5a5a5aa5a5a5a5ULL);
-            ASSERT_EQ(call(cpu | state | semantics, exec_mask, mode, r.v + alias, r.v, r.v + 1,
-                           r.v + 2, nullptr),
+            ASSERT_EQ(call(cpu | state | semantics, exec_mask, mode, r.v[alias], r.v[0], r.v[1],
+                           r.v[2], nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (int lane = 0; lane < Lanes; ++lane) {
               uint32_t expected = 0;
@@ -282,10 +283,11 @@ template <int Lanes, typename Call> void check_strict_nan_gate(Call call) {
       Registers<3, Lanes> r{};
       r.v[0][0] = 0x7e007e00; // Inactive.
       r.v[0][Lanes - 1] = mode ? 0x7e003c00 : 0x3c003c00;
-      ASSERT_EQ(call(flags, exec, mode, r.v + 2, r.v, r.v + 1, &status), RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(flags, exec, mode, r.v[2], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
       r.v[2][Lanes - 1] = 0xdeadbeef;
       r.v[0][Lanes - 1] = 0x3c007e00;
-      EXPECT_EQ(call(flags, exec, mode, r.v + 2, r.v, r.v + 1, &status),
+      EXPECT_EQ(call(flags, exec, mode, r.v[2], r.v[0], r.v[1], &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(r.v[2][Lanes - 1], 0xdeadbeefu);
     }
@@ -320,6 +322,55 @@ TEST(FpPkTernarySelection, Wave64Gfx950) {
   check_packed_ternary<64, true>(rj_internal_arith_v_pk_maximum3_f16_w64_gfx950, true, true);
 }
 
+TEST(FpPkTernarySelection, Gfx950TrapstsCauses) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    for (bool maximum : {false, true}) {
+      auto fn32 = maximum ? rj_internal_arith_v_pk_maximum3_f16_w32_gfx950
+                          : rj_internal_arith_v_pk_minimum3_f16_w32_gfx950;
+      auto fn64 = maximum ? rj_internal_arith_v_pk_maximum3_f16_w64_gfx950
+                          : rj_internal_arith_v_pk_minimum3_f16_w64_gfx950;
+      Registers<4, 64> r;
+      // MI350X capture: low half (0x0001, 0x0000, 0x7c00) raises stage-1 INPUT_DENORM (0x02)
+      // despite infinite C; high half (0x7e01, 0x7c00, 0xfc00) has qNaN and raises nothing.
+      r.v[0][0] = 0x7e010001U;
+      r.v[1][0] = 0x7c000000U;
+      r.v[2][0] = 0xfc007c00U;
+      uint32_t status = 0x40U;
+      ASSERT_EQ(fn32(flags, 1U, 0, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x42U);
+
+      // Aliased destination d == a with sNaN in high half and subnormal in low half.
+      r.v[0][63] = 0x7c050001U;
+      r.v[1][63] = 0x3c003c00U;
+      r.v[2][63] = 0x40004000U;
+      status = 0x40U;
+      ASSERT_EQ(fn64(flags, 1ULL << 63, 0, r.v[0], r.v[0], r.v[1], r.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x43U);
+
+      // DX10_CLAMP and PK_CLAMP both suppress TRAPSTS, while active EXEC requires non-null status.
+      r.v[0][0] = 0x7c050001U;
+      r.v[1][0] = 0x3c003c00U;
+      r.v[2][0] = 0x40004000U;
+      status = 0x40U;
+      ASSERT_EQ(fn32(flags & ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1U, 0, r.v[3], r.v[0], r.v[1],
+                     r.v[2], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x40U);
+      ASSERT_EQ(
+          fn32(flags, 1U, RJ_INTERNAL_ARITH_PK_CLAMP, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x40U);
+      EXPECT_EQ(fn32(flags, 1U, 0, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    }
+  }
+}
+
 // Preserve the inherited NaN-selection captures while exercising the public APIs.
 TEST(FpPackedHalf, CapturedNanSelection) {
   struct Case {
@@ -333,8 +384,8 @@ TEST(FpPackedHalf, CapturedNanSelection) {
       {0x7fc1, 0xfc02, {0x7fc1, 0x7fc1, 0x7fc1}, {0x7fc1, 0xfe02, 0x7fc1}},
       {0x3c00, 0x7c01, {0x7c01, 0x7e01, 0x7e01}, {0x3c00, 0x7e01, 0x3c00}},
   };
-  using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                       const uint32_t *const *, uint32_t *);
+  using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                       uint32_t *);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool gfx12 : {false, true}) {
       const std::array<Call, 4> calls = {
@@ -356,7 +407,7 @@ TEST(FpPackedHalf, CapturedNanSelection) {
             uint32_t *destination = output, status = 0;
             for (bool clamp : {false, true}) {
               ASSERT_EQ(calls[operation](flags, 1U, clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0,
-                                         &destination, &lhs, &rhs, &status),
+                                         destination, lhs, rhs, &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               const uint16_t result = clamp ? (expected > 0x7c00U ? 0 : 0x3c00U) : expected;
               EXPECT_EQ(output[0], uint32_t(result) * 0x10001U)
@@ -388,7 +439,7 @@ void check_rdna_packed_causes(Call call, bool legacy, bool nan_propagating) {
     uint32_t status = 0x40;
     // Only the last lane participates. Its high half has a signaling NaN
     // and its low half a finite pair containing a preserved subnormal.
-    ASSERT_EQ(call(flags, last, 0, &pd, &pa, &pb, &status), RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(call(flags, last, 0, pd, pa, pb, &status), RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x43u);
     EXPECT_EQ(output[0], 0u);
     // Route solely B's high normal and A's low subnormal to both results.
@@ -396,19 +447,19 @@ void check_rdna_packed_causes(Call call, bool legacy, bool nan_propagating) {
         RJ_INTERNAL_ARITH_PK_HI_A_LOW | RJ_INTERNAL_ARITH_PK_LO_B_HIGH;
     status = 0x40;
     pd = a;
-    ASSERT_EQ(call(flags, last, choose_low_a_high_b, &pd, &pa, &pb, &status),
+    ASSERT_EQ(call(flags, last, choose_low_a_high_b, pd, pa, pb, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x42u);
     EXPECT_EQ(a[0], 0x7c357c35u);
     EXPECT_EQ(uint16_t(a[lanes - 1]), uint16_t(a[lanes - 1] >> 16));
     a[lanes - 1] = 0x7c350001;
     status = 0x40;
-    ASSERT_EQ(call(flags, last, RJ_INTERNAL_ARITH_PK_CLAMP, &pd, &pa, &pb, &status),
+    ASSERT_EQ(call(flags, last, RJ_INTERNAL_ARITH_PK_CLAMP, pd, pa, pb, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x40u);
     a[lanes - 1] = 0x7c350001;
     if (legacy) {
-      ASSERT_EQ(call(flags & ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, last, 0, &pd, &pa, &pb, &status),
+      ASSERT_EQ(call(flags & ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, last, 0, pd, pa, pb, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x40u);
     }
@@ -416,17 +467,17 @@ void check_rdna_packed_causes(Call call, bool legacy, bool nan_propagating) {
               RJ_INTERNAL_ARITH_SUCCESS);
     const bool explicit_reporting =
         policy == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-    EXPECT_EQ(call(flags, last, RJ_INTERNAL_ARITH_PK_CLAMP, &pd, &pa, &pb, nullptr),
+    EXPECT_EQ(call(flags, last, RJ_INTERNAL_ARITH_PK_CLAMP, pd, pa, pb, nullptr),
               explicit_reporting ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS
                                  : RJ_INTERNAL_ARITH_SUCCESS);
     a[lanes - 1] = 0x7c350001;
-    EXPECT_EQ(call(flags, last, RJ_INTERNAL_ARITH_DPP8, &pd, &pa, &pb, &status),
+    EXPECT_EQ(call(flags, last, RJ_INTERNAL_ARITH_DPP8, pd, pa, pb, &status),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(a[lanes - 1], 0x7c350001u);
     EXPECT_EQ(status, 0x40u);
     // NaN priority differs between gfx12 numeric/propagating selections.
     if (!legacy) {
-      ASSERT_EQ(call(flags, last, 0, &pd, &pa, &pb, &status), RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(flags, last, 0, pd, pa, pb, &status), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(uint16_t(a[lanes - 1] >> 16), nan_propagating ? 0x7e35u : 0x4000u);
     }
   }

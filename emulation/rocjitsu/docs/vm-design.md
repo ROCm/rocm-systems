@@ -150,10 +150,10 @@ atomics use the backing's indivisible operations. Translated stores also use
 a cache line. UC peer BAR traffic stays on the system/fabric path and does not
 fill this translated-local cache.
 
-The instruction cache is clean-only, so translated instruction fetch can use it
-safely: its tag includes the full address-space handle generation and
-translation epoch. Root replacement or slot reuse consequently misses without
-allowing stale code from the prior namespace to alias.
+Each CU caches up to 8 KiB of instruction bytes. An instruction fetch can
+fill adjacent lines when one live local execute grant covers them. Translated
+lines are clean and tagged with the full address-space handle generation and
+translation epoch. Root replacement or slot reuse causes a miss.
 
 Translated-local lines are clean fills. Their backing identity and epoch checks
 prevent reuse after a mapping or coherence change; they do not turn a
@@ -167,13 +167,16 @@ each engine partition thread also owns one, including the calling thread
 in a single-partition VM. Only a borrowed pointer is thread-local, so an
 embedding host can unload the library while the calling thread is alive.
 
-A worker lends its bounded cache to one quantum at a time and clears it
-before switching ISA family or concrete target. The most recent wave entry
-PC and VMID on each CU predict locality. When different kernels alternate,
-the worker keeps one warm and the other CUs use their own caches. Debugger
-quanta leave worker cache residency unchanged. Clocked issue, direct steps,
-nested quanta while the cache is borrowed and replacement decoders use the
-CU-local cache.
+A worker retains up to 32 decode windows of up to 2,048 instructions each.
+ISA family, concrete target, wave entry PC and VMID select the window. The
+first kernel gets a window immediately. A new kernel uses the CU-local cache
+until the worker sees it twice in succession. When all windows are occupied,
+the worker reassigns the least recently used one. It clears that window if
+the family or target changes because encoding legality depends on both.
+
+The worker lends one window to one quantum at a time. Debugger quanta leave
+worker cache residency unchanged. Clocked issue, direct steps, nested quanta
+while a window is borrowed and replacement decoders use the CU-local cache.
 
 Every lookup checks the complete freshly fetched word window and VMID. A decode
 can outlive the issuing CU and its decoder. It holds no wave or CU references
@@ -613,6 +616,17 @@ encoding bits (sc0/sc1/nt), controls caching behavior:
 refetching from L2, matching real SC0/GLC hardware behavior. This
 ensures that stores from other CUs (which write through L1 to L2)
 are visible to polling loops.
+
+An in-place KFD SVM registration can refer to host memory with no GPU
+allocation. Another process can refill a shared buffer through a different
+address. For the registered GPU, accesses to those host bytes bypass the
+simulated data caches, including non-temporal loads. This also applies to
+host bytes reclaimed after freeing a USERPTR allocation. When `ACCESS`
+restores caching, the affected bytes get a fresh admission generation on
+that GPU. A load then refetches host data even if the GPU never touched the
+buffer during `ACCESS_IN_PLACE`. Ordinary host bytes that remain cacheable
+keep their generations. Existing GPU allocations keep their own cache
+policy. The registration grants no access to a denied range on another GPU.
 
 **Atomic operations** (`flat_atomic_*`) bypass L1 entirely and perform
 read-modify-write at L2. The old value is returned to vdst when

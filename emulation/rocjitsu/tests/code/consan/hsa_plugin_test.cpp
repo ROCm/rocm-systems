@@ -89,10 +89,11 @@ protected:
       profile.push_back(kDigits[value & 15]);
     }
     ASSERT_EQ(::setenv("RJ_CONSAN_SELECTION_PROFILE", profile.c_str(), 1), 0);
-    if (application_profile())
+    if (application_profile()) {
       ASSERT_EQ(::setenv("RJ_CONSAN_APPLICATION_PROFILE", "1", 1), 0);
-    else
+    } else {
       ASSERT_EQ(::unsetenv("RJ_CONSAN_APPLICATION_PROFILE"), 0);
+    }
     const char *native_images = std::getenv("RJ_CONSAN_NATIVE_IMAGES");
     environment_["RJ_CONSAN_NATIVE_IMAGES"] =
         native_images ? std::optional<std::string>(native_images) : std::nullopt;
@@ -165,18 +166,21 @@ protected:
     table_.amd_ext_ = &amd_;
     core_.hsa_init_fn = [] {
       ++current_->initialization_calls_;
-      if (current_->initialization_status_ != HSA_STATUS_SUCCESS)
+      if (current_->initialization_status_ != HSA_STATUS_SUCCESS) {
         return current_->initialization_status_;
+      }
       ++current_->hsa_references_;
       return HSA_STATUS_SUCCESS;
     };
     original_initialization_ = core_.hsa_init_fn;
     core_.hsa_shut_down_fn = [] {
       ++current_->shutdown_calls_;
-      if (current_->shutdown_status_ != HSA_STATUS_SUCCESS)
+      if (current_->shutdown_status_ != HSA_STATUS_SUCCESS) {
         return current_->shutdown_status_;
-      if (current_->hsa_references_ == 0)
+      }
+      if (current_->hsa_references_ == 0) {
         return HSA_STATUS_ERROR_NOT_INITIALIZED;
+      }
       if (current_->resume_shutdown_.valid()) {
         current_->shutdown_entered_.set_value();
         current_->resume_shutdown_.wait();
@@ -188,8 +192,9 @@ protected:
         current_->unload_();
         current_->installed_ = false;
         if (current_->close_during_shutdown_) {
-          if (::dlclose(current_->library_) != 0)
+          if (::dlclose(current_->library_) != 0) {
             return HSA_STATUS_ERROR;
+          }
           current_->library_ = nullptr;
         }
         return destroy({7});
@@ -307,10 +312,12 @@ protected:
     amd_.hsa_amd_queue_create_fn = [](hsa_agent_t, hsa_amd_queue_create_desc_t *descs,
                                       uint32_t count) {
       ++current_->native_queue_calls_;
-      if (descs == nullptr || count == 0)
+      if (descs == nullptr || count == 0) {
         return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-      for (uint32_t index = 0; index < count; ++index)
+      }
+      for (uint32_t index = 0; index < count; ++index) {
         descs[index].queue = &current_->plain_queue_;
+      }
       return HSA_STATUS_SUCCESS;
     };
     amd_.hsa_amd_queue_intercept_create_fn = [](hsa_agent_t, uint32_t, hsa_queue_type32_t,
@@ -329,8 +336,9 @@ protected:
             current_->queue_registration_entered_.set_value();
             current_->resume_queue_registration_.wait();
           }
-          if (current_->queue_register_status_ != HSA_STATUS_SUCCESS)
+          if (current_->queue_register_status_ != HSA_STATUS_SUCCESS) {
             return current_->queue_register_status_;
+          }
           current_->handler_ = handler;
           current_->handler_context_ = context;
           return HSA_STATUS_SUCCESS;
@@ -719,8 +727,9 @@ protected:
       return;
     }
     inspect_selected(state.published_, entry);
-    if (state.auto_complete_)
+    if (state.auto_complete_) {
       store_signal(state.published_.completion_signal, 0);
+    }
   }
 
   static void inspect_selected(const hsa_kernel_dispatch_packet_t &packet,
@@ -917,8 +926,9 @@ protected:
         state.application_reports_.push_back(std::span(state.report_, state.report_bytes_));
       }
     }
-    if (state.auto_complete_ && packet.completion_signal.handle != 0)
+    if (state.auto_complete_ && packet.completion_signal.handle != 0) {
       store_signal(packet.completion_signal, 0);
+    }
   }
   void submit_application(const hsa_amd_ext_kernel_dispatch_packet_t &packet) {
     ASSERT_NE(handler_, nullptr);
@@ -929,15 +939,17 @@ protected:
     hsa_kernel_dispatch_packet_t packet = {};
     std::memcpy(&packet, packets, sizeof(packet));
     const uint16_t type = packet.header & 0xff;
-    if (type == HSA_PACKET_TYPE_BARRIER_AND || type == HSA_PACKET_TYPE_BARRIER_OR)
+    if (type == HSA_PACKET_TYPE_BARRIER_AND || type == HSA_PACKET_TYPE_BARRIER_OR) {
       completing_barrier_writer(packets, count);
-    else
+    } else {
       application_writer(packets, count);
+    }
   }
   hsa_status_t create_application_queue(bool native, hsa_queue_t **queue) {
-    if (!native)
+    if (!native) {
       return core_.hsa_queue_create_fn({1}, 128, HSA_QUEUE_TYPE_SINGLE, nullptr, nullptr, 0, 0,
                                        queue);
+    }
     hsa_amd_queue_create_desc_t desc = native_descriptor();
     const hsa_status_t status = amd_.hsa_amd_queue_create_fn({1}, &desc, 1);
     *queue = desc.queue;
@@ -954,8 +966,9 @@ protected:
       const hsa_status_t status = create_application_queue(native, &created);
       EXPECT_EQ(status, HSA_STATUS_SUCCESS) << index;
       EXPECT_EQ(created, &queues[index]);
-      if (status != HSA_STATUS_SUCCESS || created != &queues[index])
+      if (status != HSA_STATUS_SUCCESS || created != &queues[index]) {
         break;
+      }
       ++created_count;
     }
     if (created_count == queues.size() - 1) {
@@ -968,8 +981,9 @@ protected:
       const hsa_status_t retried = create_application_queue(native, &created);
       EXPECT_EQ(retried, HSA_STATUS_SUCCESS);
       EXPECT_EQ(created, &queues.back());
-      if (retried == HSA_STATUS_SUCCESS && created == &queues.back())
+      if (retried == HSA_STATUS_SUCCESS && created == &queues.back()) {
         ++created_count;
+      }
       EXPECT_TRUE(bind());
       if (!HasFailure()) {
         submit_application(extended_packet());
@@ -978,8 +992,9 @@ protected:
         EXPECT_EQ(statistics_().native_completed, 1u);
       }
     }
-    for (size_t index = 0; index < created_count; ++index)
+    for (size_t index = 0; index < created_count; ++index) {
       EXPECT_EQ(core_.hsa_queue_destroy_fn(&queues[index]), HSA_STATUS_SUCCESS);
+    }
     if (created_count == queues.size()) {
       EXPECT_EQ(finish_(), 0);
     }
@@ -988,20 +1003,23 @@ protected:
     const std::chrono::steady_clock::time_point deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (statistics_().native_completed < count) {
-      if (std::chrono::steady_clock::now() >= deadline)
+      if (std::chrono::steady_clock::now() >= deadline) {
         return false;
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return true;
   }
   static void late_application_teardown() {
     ConSanApplicationHsaPlugin &state = *static_cast<ConSanApplicationHsaPlugin *>(current_);
-    if (state.core_.hsa_executable_destroy_fn({7}) != HSA_STATUS_SUCCESS)
+    if (state.core_.hsa_executable_destroy_fn({7}) != HSA_STATUS_SUCCESS) {
       std::_Exit(82);
+    }
     state.unload_();
     constexpr char message[] = "consan late teardown completed\n";
-    if (::write(STDERR_FILENO, message, sizeof(message) - 1) != sizeof(message) - 1)
+    if (::write(STDERR_FILENO, message, sizeof(message) - 1) != sizeof(message) - 1) {
       std::_Exit(86);
+    }
     std::_Exit(0);
   }
   std::vector<std::array<uint8_t, 64>> application_packets_;
@@ -1053,8 +1071,9 @@ protected:
     file.close();
     ASSERT_TRUE(file);
     for (const char *name : {"RJ_CONSAN_ARTIFACT_DIR", "RJ_CONSAN_CAPTURE_PATH",
-                             "RJ_CONSAN_SELECTION_PROFILE", "RJ_CONSAN_NATIVE_IMAGES"})
+                             "RJ_CONSAN_SELECTION_PROFILE", "RJ_CONSAN_NATIVE_IMAGES"}) {
       ASSERT_EQ(::unsetenv(name), 0);
+    }
     ASSERT_EQ(::setenv("RJ_CONSAN_APPLICATION_CATALOG", catalog_path_.c_str(), 1), 0);
     initialize_api();
     ASSERT_TRUE(load_(&table_, 0, 0, nullptr));
@@ -1079,15 +1098,17 @@ protected:
     const FakeSymbol *symbol = nullptr;
     for (const auto &[handle, candidate] : state.symbols_) {
       (void)handle;
-      if (candidate.kernel_object == packet.kernel_object)
+      if (candidate.kernel_object == packet.kernel_object) {
         symbol = &candidate;
+      }
     }
     ASSERT_NE(symbol, nullptr);
     ASSERT_TRUE(symbol->entry.selected.has_value());
     inspect_selected(packet, symbol->entry);
     state.published_completions_.push_back(packet.completion_signal);
-    if (state.auto_complete_)
+    if (state.auto_complete_) {
       store_signal(packet.completion_signal, 0);
+    }
   }
 
   void submit_image(uint64_t executable) {
@@ -1317,10 +1338,11 @@ TEST_F(ConSanCatalogHsaPlugin, CatalogedPreparedWrapperCannotEnterNativeInventor
 TEST_F(ConSanCatalogHsaPlugin, ConcurrentIndependentImageLoadsWaitForTheActiveTransaction) {
   configure_catalog();
   std::array<hsa_code_object_reader_t, 2> readers = {};
-  for (size_t image = 0; image < readers.size(); ++image)
+  for (size_t image = 0; image < readers.size(); ++image) {
     ASSERT_EQ(core_.hsa_code_object_reader_create_from_memory_fn(
                   originals_[image].data(), originals_[image].size(), &readers[image]),
               HSA_STATUS_SUCCESS);
+  }
   std::promise<void> resume;
   resume_load_ = resume.get_future().share();
   std::future<void> entered = load_entered_.get_future();
@@ -1344,10 +1366,11 @@ TEST_F(ConSanCatalogHsaPlugin, ConcurrentIndependentImageLoadsWaitForTheActiveTr
 TEST_F(ConSanCatalogHsaPlugin, FinishWaitsForActiveAndQueuedImageLoadCallers) {
   configure_catalog();
   std::array<hsa_code_object_reader_t, 2> readers = {};
-  for (size_t image = 0; image < readers.size(); ++image)
+  for (size_t image = 0; image < readers.size(); ++image) {
     ASSERT_EQ(core_.hsa_code_object_reader_create_from_memory_fn(
                   originals_[image].data(), originals_[image].size(), &readers[image]),
               HSA_STATUS_SUCCESS);
+  }
   std::promise<void> resume;
   resume_load_ = resume.get_future().share();
   std::future<void> entered = load_entered_.get_future();
@@ -1432,8 +1455,9 @@ protected:
     const std::chrono::steady_clock::time_point deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (statistics_().copied < count) {
-      if (std::chrono::steady_clock::now() >= deadline)
+      if (std::chrono::steady_clock::now() >= deadline) {
         return false;
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     return true;
@@ -1454,13 +1478,16 @@ TEST_F(ConSanTraceHsaPlugin, RejectedDispatchNotifiesFollowingBarrierWaiters) {
                 HSA_STATUS_SUCCESS);
       barrier.dep_signal[0] = signal_;
     }
-    if (batch)
+    if (batch) {
       handler_(barriers.data(), barriers.size(), 0, handler_context_, application_writer);
-    else
-      for (const hsa_barrier_and_packet_t &barrier : barriers)
+    } else {
+      for (const hsa_barrier_and_packet_t &barrier : barriers) {
         handler_(&barrier, 1, 0, handler_context_, application_writer);
-    for (const hsa_barrier_and_packet_t &barrier : barriers)
+      }
+    }
+    for (const hsa_barrier_and_packet_t &barrier : barriers) {
       EXPECT_EQ(load_signal(barrier.completion_signal), -1);
+    }
   }
   EXPECT_EQ(load_signal(signal_), 1);
   EXPECT_TRUE(application_packets_.empty());
@@ -1638,13 +1665,15 @@ TEST_F(ConSanTraceHsaPlugin, MoreThanSixteenPendingDispatchesRetainIndependentSt
   ASSERT_TRUE(bind());
   ASSERT_TRUE(create_queue_and_signal());
   auto_complete_ = false;
-  for (unsigned index = 0; index < 17; ++index)
+  for (unsigned index = 0; index < 17; ++index) {
     submit_application(trace_packet());
+  }
   ASSERT_EQ(application_completions_.size(), 17u);
   EXPECT_EQ(statistics_().submitted, 17u);
   EXPECT_EQ(statistics_().copied, 0u);
-  for (const hsa_signal_t proxy : application_completions_)
+  for (const hsa_signal_t proxy : application_completions_) {
     store_signal(proxy, 0);
+  }
   EXPECT_EQ(drain_(), 0);
   EXPECT_EQ(finish_(), 0);
   const FailureOr<Capture> captured = decode_capture(read_capture());
@@ -1763,8 +1792,9 @@ TEST_F(ConSanApplicationHsaPlugin, LdsPendingDispatchesKeepIndependentReportsAnd
   store_signal(application_completions_[1], 0);
   const std::chrono::steady_clock::time_point deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (statistics_().copied == 0 && std::chrono::steady_clock::now() < deadline)
+  while (statistics_().copied == 0 && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::yield();
+  }
   EXPECT_EQ(statistics_().copied, 1u);
   EXPECT_EQ(statistics_().written, 0u);
   store_signal(application_completions_[0], 0);
@@ -1938,8 +1968,9 @@ TEST_F(ConSanApplicationHsaPlugin, ExtendedNativePacketsKeepBytesAndUseIndepende
   EXPECT_TRUE(published_barriers_.empty());
   EXPECT_NE(application_completions_[0].handle, signal_.handle);
   EXPECT_NE(application_completions_[0].handle, application_completions_[1].handle);
-  for (const hsa_signal_t proxy : application_completions_)
+  for (const hsa_signal_t proxy : application_completions_) {
     store_signal(proxy, 0);
+  }
   ASSERT_EQ(drain_(), 0);
   EXPECT_EQ(statistics_().native_completed, 2u);
   EXPECT_EQ(statistics_().submitted, 0u);
@@ -1965,13 +1996,16 @@ TEST_F(ConSanApplicationHsaPlugin, RejectedNativeAdmissionNotifiesFollowingBarri
                 HSA_STATUS_SUCCESS);
       barrier.dep_signal[0] = signal_;
     }
-    if (batch)
+    if (batch) {
       handler_(barriers.data(), barriers.size(), 0, handler_context_, application_writer);
-    else
-      for (const hsa_barrier_and_packet_t &barrier : barriers)
+    } else {
+      for (const hsa_barrier_and_packet_t &barrier : barriers) {
         handler_(&barrier, 1, 0, handler_context_, application_writer);
-    for (const hsa_barrier_and_packet_t &barrier : barriers)
+      }
+    }
+    for (const hsa_barrier_and_packet_t &barrier : barriers) {
       EXPECT_EQ(load_signal(barrier.completion_signal), -1);
+    }
   }
   EXPECT_EQ(load_signal(signal_), 1);
   EXPECT_TRUE(application_packets_.empty());
@@ -2337,23 +2371,27 @@ TEST_F(ConSanApplicationHsaPlugin, RuntimeOutlivesEarlierRegisteredApplicationEx
         (void)finish_();
         unload_();
         installed_ = false;
-        if (::dlclose(library_) != 0)
+        if (::dlclose(library_) != 0) {
           std::_Exit(81);
+        }
         library_ = nullptr;
         // HIP registers its teardown before loading the HSA tool. Its late
         // executable destruction must still have a live hook owner at exit.
-        if (std::atexit(late_application_teardown) != 0)
+        if (std::atexit(late_application_teardown) != 0) {
           std::_Exit(83);
+        }
         library_ = ::dlopen(CONSAN_PLUGIN_FIXTURE, RTLD_NOW | RTLD_LOCAL);
-        if (library_ == nullptr)
+        if (library_ == nullptr) {
           std::_Exit(84);
+        }
         load_ = reinterpret_cast<bool (*)(HsaApiTable *, uint64_t, uint64_t, const char *const *)>(
             ::dlsym(library_, "OnLoad"));
         unload_ = reinterpret_cast<void (*)()>(::dlsym(library_, "OnUnload"));
         finish_ = reinterpret_cast<rj_consan_finish_fn>(::dlsym(library_, "rj_consan_finish"));
         initialize_api();
-        if (!load_ || !unload_ || !finish_ || !load_(&table_, 0, 0, nullptr))
+        if (!load_ || !unload_ || !finish_ || !load_(&table_, 0, 0, nullptr)) {
           std::_Exit(85);
+        }
         (void)finish_();
         std::exit(0);
       },
@@ -2365,8 +2403,9 @@ TEST_F(ConSanApplicationHsaPlugin, ShutdownRetainsItsRuntimeAndCodeThroughRocrTo
       {
         (void)finish_();
         unload_during_shutdown_ = close_during_shutdown_ = true;
-        if (core_.hsa_shut_down_fn() != HSA_STATUS_SUCCESS)
+        if (core_.hsa_shut_down_fn() != HSA_STATUS_SUCCESS) {
           std::_Exit(87);
+        }
         std::_Exit(0);
       },
       ::testing::ExitedWithCode(0), "");
@@ -2575,10 +2614,11 @@ TEST_P(ConSanKernargAlignmentHsaPlugin, AcceptsArgumentsMeetingReportedAlignment
   const hsa_kernel_dispatch_packet_t packet = alignment_packet(arguments_.data());
   handler_(&packet, 1, 0, handler_context_, packet_writer);
   ASSERT_EQ(published_packets_, 1u);
-  if (GetParam())
+  if (GetParam()) {
     EXPECT_NE(published_.completion_signal.handle, signal_.handle);
-  else
+  } else {
     EXPECT_EQ(std::memcmp(&published_, &packet, sizeof(packet)), 0);
+  }
   ASSERT_EQ(drain_(), 0);
   EXPECT_EQ(load_signal(signal_), 0);
   ASSERT_EQ(finish_(), 0);

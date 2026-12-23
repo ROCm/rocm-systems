@@ -234,6 +234,15 @@ public:
                                          original_request_mutex_, grant);
   }
 
+  [[nodiscard]] bool try_fetch_mapped(PhysicalMemoryAccess &physical, const VmLocalGrantView &grant,
+                                      uint64_t address, std::span<std::byte> bytes) const override {
+    // In this binding a mapped GPU page is fetchable. Validate the entire
+    // extent and keep its page-table lease through the guarded backing copy.
+    return &physical == static_cast<const PhysicalMemoryAccess *>(this) &&
+           address_space_->try_copy_contiguous(address, bytes.data(), bytes.size(), vmid_,
+                                               /*into_memory=*/false, &grant);
+  }
+
   [[nodiscard]] bool try_read_uncached_ram(PhysicalMemoryAccess &physical, uint64_t address,
                                            std::span<std::byte> bytes) const override {
     return &physical == static_cast<const PhysicalMemoryAccess *>(this) &&

@@ -347,10 +347,11 @@ Result CheckedTextEdits::validate_source_edits(std::span<const CheckedTextEdit> 
           build_s_endpgm(rocjitsu::IsaFamily::Cdna5).value()};
       if (architecture_ != rocjitsu::IsaFamily::Cdna5 || edit.expected.size() != 8 ||
           !instruction || instruction->size != 4 || !end || end->size != 4 || end->clause_member ||
-          end->clause || std::memcmp(edit.expected.data(), expected.data(), 8) != 0)
+          end->clause || std::memcmp(edit.expected.data(), expected.data(), 8) != 0) {
         return reject(error, TextEditErrorCode::InvalidInstruction,
                       "edit does not cover a canonical CDNA5 terminal deallocation bundle",
                       edit.offset);
+      }
     } else if (edit.kind != CheckedTextEditKind::Instruction || !instruction ||
                instruction->size != edit.expected.size()) {
       return reject(error, TextEditErrorCode::InvalidInstruction,

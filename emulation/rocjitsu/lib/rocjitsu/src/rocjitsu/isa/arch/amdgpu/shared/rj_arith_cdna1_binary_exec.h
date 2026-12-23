@@ -36,10 +36,9 @@ inline void execute_cdna1_binary32(Inst &inst, Wavefront &wave, FloatBinary32Fun
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   uint32_t results[64]{}, causes = 0;
   uint32_t *d = results;
-  const int error =
-      wave.wf_size() == 32
-          ? wave32(flags, uint32_t(exec_mask), modifiers, &d, &a.data, &b.data, &causes)
-          : wave64(flags, exec_mask, modifiers, &d, &a.data, &b.data, &causes);
+  const int error = wave.wf_size() == 32
+                        ? wave32(flags, uint32_t(exec_mask), modifiers, d, a.data, b.data, &causes)
+                        : wave64(flags, exec_mask, modifiers, d, a.data, b.data, &causes);
   if (error != RJ_INTERNAL_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;

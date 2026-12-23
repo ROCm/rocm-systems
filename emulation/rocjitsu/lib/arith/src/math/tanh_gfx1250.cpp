@@ -27,8 +27,7 @@ uint32_t tanh_bits(uint32_t bits) {
 
 // Apply TANH then destination-format OMOD/CLAMP, preserving aliases and inactive lanes.
 template <bool Half>
-int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-        const uint32_t *const *a) {
+int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a) {
   constexpr uint64_t controls =
       RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
       RJ_INTERNAL_ARITH_ALU_CLAMP |
@@ -47,13 +46,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    tanh_loose_x86_64_v4<Half>(exec_mask, uint32_t(mode), d[0], a[0]);
+    tanh_loose_x86_64_v4<Half>(exec_mask, uint32_t(mode), d, a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    tanh_loose_x86_64_v3<Half>(exec_mask, uint32_t(mode), d[0], a[0]);
+    tanh_loose_x86_64_v3<Half>(exec_mask, uint32_t(mode), d, a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -63,7 +62,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     if (!(exec_mask & (1U << lane))) {
       continue;
     }
-    uint32_t bits = a[0][lane];
+    uint32_t bits = a[lane];
     if constexpr (Half) {
       bits =
           as_bits(f16_to_float(uint16_t(bits >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0))));
@@ -93,9 +92,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     if (exec_mask & (1U << lane)) {
       if constexpr (Half) {
         const int shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
-        d[0][lane] = (d[0][lane] & ~(0xffffU << shift)) | (result[lane] << shift);
+        d[lane] = (d[lane] & ~(0xffffU << shift)) | (result[lane] << shift);
       } else {
-        d[0][lane] = result[lane];
+        d[lane] = result[lane];
       }
     }
   }
@@ -105,16 +104,14 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 
 // Evaluate FP32 TANH with the inherited libm model and no FP-status reporting.
 int rj_internal_arith_v_tanh_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<false>(flags, exec_mask, instruction_flags, d, a);
 }
 
 // Evaluate FP16 TANH, narrowing before output modifiers and preserving the unselected half.
 int rj_internal_arith_v_tanh_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a,
-                                             uint32_t * /*excp_flag_user*/) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, uint32_t * /*excp_flag_user*/) {
   return run<true>(flags, exec_mask, instruction_flags, d, a);
 }

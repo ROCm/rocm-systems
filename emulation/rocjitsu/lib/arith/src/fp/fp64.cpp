@@ -1893,22 +1893,44 @@ namespace {
 template <typename Call, typename Mask>
 int gfx950_trans_f64(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
                      uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool active_omod = (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-                           (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+  if (rocjitsu::arith::reports_fp_status(flags) && exec_mask && !trapsts) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  const uint64_t omod = instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
+  const uint64_t round = flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK;
+  const bool active_omod = omod && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                            !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
-  if (active_omod) {
-    if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      if (int error = call(flags, 0, instruction_flags, nullptr, nullptr, nullptr)) {
-        return error;
-      }
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  const bool captured_omod = omod != RJ_INTERNAL_ARITH_ALU_OMOD_4;
+  const bool captured_active_omod =
+      captured_omod && (!round || (round == RJ_INTERNAL_ARITH_FP_ROUND_ZERO &&
+                                   (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)));
+  const bool uncaptured_active = active_omod && !captured_active_omod;
+  const bool uncaptured_status =
+      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !captured_omod;
+  if (uncaptured_active || uncaptured_status) {
+    const uint64_t check_flags =
+        (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    if (int error = call(check_flags, 0, instruction_flags, nullptr, nullptr, nullptr)) {
+      return error;
     }
-    if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-      flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
+    if (uncaptured_active) {
+      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      }
+      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+        flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
+      }
+    } else {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
   }
-  return call(flags, exec_mask, instruction_flags, d, a, trapsts);
+  return call(flags, exec_mask, instruction_flags, d, a,
+              rocjitsu::arith::reports_fp_status(flags) ? trapsts : nullptr);
 }
 } // namespace
 
@@ -1916,42 +1938,42 @@ int gfx950_trans_f64(Call call, uint64_t flags, Mask exec_mask, uint64_t instruc
 int rj_internal_arith_v_rcp_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rcp, FpArch::PreGfx12, false, uint32_t>,
+  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rcp, FpArch::PreGfx12, true, uint32_t>,
                           flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_rcp_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rcp, FpArch::PreGfx12, false, uint64_t>,
+  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rcp, FpArch::PreGfx12, true, uint64_t>,
                           flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_rsq_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rsq, FpArch::PreGfx12, false, uint32_t>,
+  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rsq, FpArch::PreGfx12, true, uint32_t>,
                           flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_rsq_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rsq, FpArch::PreGfx12, false, uint64_t>,
+  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Rsq, FpArch::PreGfx12, true, uint64_t>,
                           flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_sqrt_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Sqrt, FpArch::PreGfx12, false, uint32_t>,
+  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Sqrt, FpArch::PreGfx12, true, uint32_t>,
                           flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 int rj_internal_arith_v_sqrt_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, uint32_t *trapsts) {
-  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Sqrt, FpArch::PreGfx12, false, uint64_t>,
+  return gfx950_trans_f64(trans_f64<rocjitsu::arith::Fp64::Sqrt, FpArch::PreGfx12, true, uint64_t>,
                           flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 

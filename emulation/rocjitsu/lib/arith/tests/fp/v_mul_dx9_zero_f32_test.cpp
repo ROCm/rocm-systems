@@ -76,7 +76,7 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
     uint32_t fp_status = 0x80000000U;
 
     int result =
-        call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2, &fp_status);
+        call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2], &fp_status);
     r.expect_preserved(input, 0, 0);
     EXPECT_EQ(fp_status, 0x80000000U);
     EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, &fp_status),
@@ -105,8 +105,8 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, &fp_status);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], &fp_status);
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             const bool reporting =
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
@@ -157,10 +157,9 @@ template <typename Call> void check_zero_lanes(Call call) {
           x[7] = 0x7f800000U;
         }
         const uint32_t *ap[] = {x}, *bp[] = {y};
-        uint32_t *dp[] = {d};
         uint32_t fp_status = 0;
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U,
-                       instruction_flags, dp, ap, bp, &fp_status),
+                       instruction_flags, d, ap[0], bp[0], &fp_status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (lane % 4 == 3) {
@@ -200,10 +199,9 @@ template <typename Call> void check_subnormal_lane(Call call) {
       SCOPED_TRACE(::testing::Message() << cpu << '/' << flush);
       uint32_t d[32];
       const uint32_t *ap[] = {a}, *bp[] = {b};
-      uint32_t *dp[] = {d};
       uint32_t fp_status = 0;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, 0, dp, ap, bp,
-                     &fp_status),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, 0, d, ap[0],
+                     bp[0], &fp_status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         uint32_t expected =
@@ -275,7 +273,7 @@ TEST(RdnaDx9Multiply, ZeroProductRetainsSelectedOperandCauses) {
       const uint32_t *a = lhs, *b = input;
       uint32_t *d = input;
       uint32_t status = 0x40;
-      ASSERT_EQ(op(flags, 1ULL << 63, 0, &d, &a, &b, &status), RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(op(flags, 1ULL << 63, 0, d, a, b, &status), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(input[63], 0u);
       EXPECT_EQ(status, state);
     }
@@ -301,7 +299,7 @@ template <int Lanes, typename Call> void check_dx9_storage(Call operation, bool 
       output[Lanes - 1] = 0xdeadbeef;
       ASSERT_EQ(operation(flags, Mask{0}, 0, nullptr, nullptr, nullptr, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
-      const int null_error = operation(flags, last, 0, &d, &a, &b, nullptr);
+      const int null_error = operation(flags, last, 0, d, a, b, nullptr);
       const bool required =
           semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       EXPECT_EQ(null_error,
@@ -309,7 +307,7 @@ template <int Lanes, typename Call> void check_dx9_storage(Call operation, bool 
       EXPECT_EQ(output[Lanes - 1], required ? 0xdeadbeefu : 0u);
       uint32_t sticky = 0x42;
       for (int repeat = 0; repeat < 2; ++repeat) {
-        ASSERT_EQ(operation(flags, last, 0, &d, &a, &b, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(operation(flags, last, 0, d, a, b, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(sticky, required ? 0x43u : 0x42u);
         EXPECT_EQ(output[Lanes - 1], 0u);
         EXPECT_EQ(output[0], 0xfeed1234u);

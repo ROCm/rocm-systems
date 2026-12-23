@@ -24,6 +24,14 @@ public:
       owner.invalidate_backing_keys();
     }
 
+    UpdateGuard(HostMappingLock &owner, std::chrono::milliseconds timeout)
+        : guard_(owner.mutex_, timeout) {
+      if (guard_.owns_lock()) {
+        owner.invalidate_backing_keys();
+      }
+    }
+
+    bool owns_lock() const { return guard_.owns_lock(); }
     void unlock() { guard_.unlock(); }
 
   private:

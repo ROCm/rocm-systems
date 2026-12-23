@@ -138,12 +138,14 @@ TEST(Gfx1100DsAddressControls, FormatSetterDoesNotQualifyAnAddressOperand) {
     EXPECT_EQ(after.value()->disassemble(), before.value()->disassemble());
     ASSERT_EQ(after.value()->num_src_operands(), before.value()->num_src_operands());
     ASSERT_EQ(after.value()->num_dst_operands(), before.value()->num_dst_operands());
-    for (int index = 0; index < before.value()->num_src_operands(); ++index)
+    for (int index = 0; index < before.value()->num_src_operands(); ++index) {
       ASSERT_NO_FATAL_FAILURE(test_support::expect_same_ds_operand(
           before.value()->src_operand(index), after.value()->src_operand(index)));
-    for (int index = 0; index < before.value()->num_dst_operands(); ++index)
+    }
+    for (int index = 0; index < before.value()->num_dst_operands(); ++index) {
       ASSERT_NO_FATAL_FAILURE(test_support::expect_same_ds_operand(
           before.value()->dst_operand(index), after.value()->dst_operand(index)));
+    }
   }
 }
 

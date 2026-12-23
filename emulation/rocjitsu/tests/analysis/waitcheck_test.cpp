@@ -8603,6 +8603,63 @@ TEST(WaitcheckTest, Wave32PathStateLimitKeepsMissingWait) {
   })) << diagnostic_summary(report);
 }
 
+TEST(WaitcheckTest, Gfx942ChecksConsumerInsideNeutralRun) {
+  const std::vector<uint32_t> program{
+      0xbf880001, 0xbf800000,             // EXEC guard: use lane-aware replay.
+      0xbf068106, 0xbf850002,             // Skip the load if s6 == 1.
+      0xe05c1000, 0x80040402,             // buffer_load_dwordx4 v[4:7]
+      0xbf800000, 0x7e080280, 0xbf800000, // v_mov_b32 v4, 0 inside a neutral run
+      0xbf068106, 0xbf850001, 0xbf8c0f70, // Drain whenever the load issued.
+      0xbf800000, 0x7e0a0280, 0xbf810000, // v_mov_b32 v5, 0 is safe.
+  };
+  const auto image = waitcheck_test::make_gfx942_code_object(program);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+  EXPECT_EQ(report.diagnostics.front().section_offset, 7u * sizeof(uint32_t));
+}
+
+TEST(WaitcheckTest, Gfx950ChecksSharedCalleeConsumerInsideNeutralRun) {
+  constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna4;
+  for (bool waited : {false, true}) {
+    SCOPED_TRACE(waited);
+    std::vector<uint32_t> program{
+        0xbf880001u,
+        0xbf800000u,                                         // s_cbranch_execz +1; s_nop 0
+        build_s_call_b64(30, waited ? 5 : 4, kArch).value(), // First call: no pending load.
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7]
+    };
+    if (waited) {
+      append_gfx950_s_waitcnt_vmcnt_0(program);
+    }
+    program.push_back(build_s_call_b64(30, 1, kArch).value()); // Second call.
+    program.push_back(build_s_endpgm(kArch).value());
+    const uint64_t overwrite_offset = (program.size() + 1) * sizeof(uint32_t);
+    program.insert(program.end(), {
+                                      0xbf800000u, // s_nop 0
+                                      0x7e080280u, // v_mov_b32 v4, 0
+                                      0xbf800000u, // s_nop 0
+                                      build_s_setpc_b64(30, kArch).value(),
+                                  });
+    const std::vector<uint8_t> image =
+        waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const WaitcheckReport report = analyze_waitcnts(object, kArch);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (waited) {
+      EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+    } else {
+      ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+      EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+      EXPECT_EQ(report.diagnostics.front().access, WaitcheckAccessKind::Def);
+      EXPECT_EQ(report.diagnostics.front().section_offset, overwrite_offset);
+    }
+  }
+}
+
 TEST(WaitcheckTest, UnrelatedScalarExecAndKeepsGuardedWaitProof) {
   std::vector<uint32_t> program{0xbe872a64}; // s_movrels_b32 s7,s100; dynamic scalar read
   for (uint32_t reg = 4; reg < 90; ++reg) {

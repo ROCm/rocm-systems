@@ -13,18 +13,16 @@
 namespace rocjitsu::arith {
 
 // Numeric cores shared by the qualified Radeon entries and frozen CDNA5 bindings.
-using HalfBinaryNumeric32 = int(uint64_t flags, uint32_t exec, uint64_t mode, uint32_t *const *d,
-                                const uint32_t *const *a, const uint32_t *const *b,
-                                uint32_t *status);
+using HalfBinaryNumeric32 = int(uint64_t flags, uint32_t exec, uint64_t mode, uint32_t *d,
+                                const uint32_t *a, const uint32_t *b, uint32_t *status);
 HalfBinaryNumeric32 gfx12_add_f16_w32_numeric;
 HalfBinaryNumeric32 gfx12_sub_f16_w32_numeric;
 HalfBinaryNumeric32 gfx12_subrev_f16_w32_numeric;
 HalfBinaryNumeric32 gfx12_mul_f16_w32_numeric;
 HalfBinaryNumeric32 gfx12_pk_add_f16_w32_numeric;
 HalfBinaryNumeric32 gfx12_pk_mul_f16_w32_numeric;
-using HalfBinaryNumeric64 = int(uint64_t flags, uint64_t exec, uint64_t mode, uint32_t *const *d,
-                                const uint32_t *const *a, const uint32_t *const *b,
-                                uint32_t *status);
+using HalfBinaryNumeric64 = int(uint64_t flags, uint64_t exec, uint64_t mode, uint32_t *d,
+                                const uint32_t *a, const uint32_t *b, uint32_t *status);
 HalfBinaryNumeric64 gfx12_add_f16_w64_numeric;
 HalfBinaryNumeric64 gfx12_sub_f16_w64_numeric;
 HalfBinaryNumeric64 gfx12_subrev_f16_w64_numeric;
@@ -39,13 +37,13 @@ void selection_f16_x86_64_v4(Binary op, bool packed, uint64_t flags, uint32_t ex
 
 // Return whether any active selected FP16 operand half is NaN without reading inactive lanes.
 bool packed_f16_has_nan_x86_64_v4(uint64_t exec_mask, int lanes, uint32_t mode,
-                                  const uint32_t *const *const *inputs, int count);
+                                  const uint32_t *const *inputs, int count);
 #endif
 
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
 // Return whether any active selected FP16 operand half is NaN without reading inactive lanes.
 bool packed_f16_has_nan_x86_64_v3(uint64_t exec_mask, int lanes, uint32_t mode,
-                                  const uint32_t *const *const *inputs, int count);
+                                  const uint32_t *const *inputs, int count);
 #endif
 
 // Evaluate FP16 binary arithmetic. Preserve destination lanes outside exec_mask.

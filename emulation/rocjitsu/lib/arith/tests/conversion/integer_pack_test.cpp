@@ -124,8 +124,7 @@ TEST(ConversionPackB32F16, DppRoutesOnlyAAndPreservesInactiveLanes) {
         auto *out = a.data();
         const auto *x = a.data(), *y = b.data();
         uint32_t state = 0x10;
-        ASSERT_EQ(call(flags | policy, exec, route, &out, &x, &y, &state),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags | policy, exec, route, out, x, y, &state), RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(a, expected);
         EXPECT_EQ(state, 0x11u);
       }
@@ -285,7 +284,7 @@ template <int Lanes, typename Call> void check_cdna_pack_trapsts(Call call) {
                                      (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
               uint32_t status = 0x40U;
               const Mask exec = Mask(1) << target_lane;
-              ASSERT_EQ(call(flags, exec, tc.mode, &dst, regs.v, regs.v + 1, &status),
+              ASSERT_EQ(call(flags, exec, tc.mode, dst, regs.v[0], regs.v[1], &status),
                         RJ_INTERNAL_ARITH_SUCCESS);
               uint32_t want = ieee ? tc.expected_ieee1 : tc.expected_ieee0;
               if (flush_in) {
@@ -315,7 +314,7 @@ template <int Lanes, typename Call> void check_cdna_pack_trapsts(Call call) {
     const Mask mask = Mask(1) | (Mask(1) << (Lanes - 1));
     ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                        RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                   mask, 0, multi.v + 2, multi.v, multi.v + 1, &status),
+                   mask, 0, multi.v[2], multi.v[0], multi.v[1], &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status,
               RJ_INTERNAL_ARITH_EXCEPTION_INVALID | RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM);
@@ -369,10 +368,10 @@ TEST(ConversionPackB32F16W64Gfx1250, Arithmetic) {
 // MODE 0xf0 gfx1100/gfx1201 captures of v_pack_b32_f16 v2, v0.l, v1.l [clamp] with halves
 // 0xb800 and 0x0001: CLAMP writes 0x00010000 with no cause; without it 0x0001b800 + INPUT_DENORM.
 TEST(ConversionPackB32F16, ClampClampsHalvesAndSuppressesStatus) {
-  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                      const uint32_t *const *, uint32_t *);
-  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                      const uint32_t *const *, uint32_t *);
+  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                      uint32_t *);
+  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                      uint32_t *);
   const W32 w32[] = {rj_internal_arith_v_pack_b32_f16_w32,
                      rj_internal_arith_v_pack_b32_f16_w32_gfx12};
   const W64 w64[] = {rj_internal_arith_v_pack_b32_f16_w64,
@@ -392,9 +391,9 @@ TEST(ConversionPackB32F16, ClampClampsHalvesAndSuppressesStatus) {
           r.v[1][0] = r.v[1][63] = 0xbeef0000U | 0x0001U;
           r.v[2][0] = r.v[2][63] = 0x12345678U;
           uint32_t status32 = 0x40, status64 = 0x40;
-          ASSERT_EQ(w32[gfx12](flags, 1U, mode, r.v + 2, r.v, r.v + 1, &status32),
+          ASSERT_EQ(w32[gfx12](flags, 1U, mode, r.v[2], r.v[0], r.v[1], &status32),
                     RJ_INTERNAL_ARITH_SUCCESS);
-          ASSERT_EQ(w64[gfx12](flags, 1ULL << 63, mode, r.v + 2, r.v, r.v + 1, &status64),
+          ASSERT_EQ(w64[gfx12](flags, 1ULL << 63, mode, r.v[2], r.v[0], r.v[1], &status64),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[2][0], clamp ? 0x00010000U : 0x0001b800U);
           EXPECT_EQ(r.v[2][63], clamp ? 0x00010000U : 0x0001b800U);
@@ -410,10 +409,10 @@ TEST(ConversionPackB32F16, ClampClampsHalvesAndSuppressesStatus) {
 // v1.l clamp with halves 0x3e00 and sNaN 0x7c01, both with no exception: gfx1100 keeps the sNaN
 // unless DX10_CLAMP is set (0x7c013c00 vs 0x00003c00); gfx1201 always clamps it to zero.
 TEST(ConversionPackB32F16, ClampSignalingNanFollowsDx10Clamp) {
-  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                      const uint32_t *const *, uint32_t *);
-  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                      const uint32_t *const *, uint32_t *);
+  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                      uint32_t *);
+  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *,
+                      uint32_t *);
   const W32 w32[] = {rj_internal_arith_v_pack_b32_f16_w32,
                      rj_internal_arith_v_pack_b32_f16_w32_gfx12};
   const W64 w64[] = {rj_internal_arith_v_pack_b32_f16_w64,
@@ -436,10 +435,10 @@ TEST(ConversionPackB32F16, ClampSignalingNanFollowsDx10Clamp) {
           r.v[2][0] = r.v[2][63] = 0x12345678U;
           uint32_t status32 = 0x40, status64 = 0x40;
           ASSERT_EQ(
-              w32[gfx12](flags, 1U, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 2, r.v, r.v + 1, &status32),
+              w32[gfx12](flags, 1U, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[2], r.v[0], r.v[1], &status32),
               RJ_INTERNAL_ARITH_SUCCESS);
-          ASSERT_EQ(w64[gfx12](flags, 1ULL << 63, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v + 2, r.v,
-                               r.v + 1, &status64),
+          ASSERT_EQ(w64[gfx12](flags, 1ULL << 63, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[2], r.v[0],
+                               r.v[1], &status64),
                     RJ_INTERNAL_ARITH_SUCCESS);
           const uint32_t expected = gfx12 || dx10_clamp ? 0x00003c00U : 0x7c013c00U;
           EXPECT_EQ(r.v[2][0], expected);
@@ -496,7 +495,7 @@ TEST(ConversionPackB32F16Gfx12, StatusRules) {
       r.v[1][0] = sample.b;
       uint32_t status = 0x80U;
       ASSERT_EQ(rj_internal_arith_v_pack_b32_f16_w32_gfx12(cpu | semantics | sample.fp_flags, 1U, 0,
-                                                           r.v + 2, r.v, r.v + 1, &status),
+                                                           r.v[2], r.v[0], r.v[1], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U | sample.causes);
     }
@@ -517,8 +516,8 @@ TEST(ConversionPackB32F16, PreGfx12Dx10GateAndLaneSpecialPriority) {
           r.v[1][63] = 1;
           uint32_t status = 0x80;
           const auto flags = cpu | policy | (dx_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
-          ASSERT_EQ(call(flags, uint64_t{3} << 62, RJ_INTERNAL_ARITH_ALU_HIGH_A, r.v, r.v, r.v + 1,
-                         &status),
+          ASSERT_EQ(call(flags, uint64_t{3} << 62, RJ_INTERNAL_ARITH_ALU_HIGH_A, r.v[0], r.v[0],
+                         r.v[1], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(r.v[0][62], 0x7e010001u);
           EXPECT_EQ(r.v[0][63], 0x00017c01u);

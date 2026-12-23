@@ -1141,7 +1141,9 @@ TEST(Gfx1250ExecutionTest, LdsWritebackRejectsMalformedFirstLaneWithoutCompletio
     };
     TestMemoryInstruction instruction(make_state());
     uint32_t callbacks = 0;
-    EXPECT_EQ(pipeline.complete_access(instruction, *wf, [&] { return [&] { ++callbacks; }; }),
+    const auto take_completion = [&] { return [&] { ++callbacks; }; };
+    EXPECT_EQ(pipeline.complete_access(instruction, *wf,
+                                       amdgpu::MemoryAccessCompletionFactory{take_completion}),
               amdgpu::MemoryAccessCompletion::Failed);
     EXPECT_EQ(callbacks, 0u);
     EXPECT_STREQ(wf->instruction_execution_error_detail(), test.diagnostic);

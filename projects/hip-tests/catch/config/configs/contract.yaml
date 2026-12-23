@@ -2000,7 +2000,7 @@ contract:
     tags: [kernel_object_attributes, P0]
   Contract_KernelObjectAttributes_HipKernelSetAttributeForDevice_NonCurrentDevice_PreservesCurrentAndReadsBack:
     <<: *level_0
-    tags: [kernel_object_attributes, P0]
+    tags: [kernel_object_attributes, P0, multigpu]
   Contract_KernelObjectAttributes_HipKernelSetAttributeForDevice_NvidiaPre128Unsupported_IsSkipped:
     <<: *level_0
     tags: [kernel_object_attributes, P0]
