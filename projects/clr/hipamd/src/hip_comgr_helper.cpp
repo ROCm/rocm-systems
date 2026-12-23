@@ -5,6 +5,7 @@
  */
 
 #include "hip_comgr_helper.hpp"
+#include <algorithm>
 #include <atomic>
 #if defined(_WIN32)
 #include <process.h>
@@ -62,6 +63,32 @@ bool addCodeObjData(comgr_helper::ComgrDataSetUniqueHandle& input, std::string_v
   }
 
   return true;
+}
+
+// Returns true when the build log holds a compiler "error:" diagnostic.
+//
+// Some driver-level errors (an invalid target ID, an option the AMDGPU target rejects, an input
+// that makes the driver emit several outputs) are reported as diagnostics while comgr still
+// returns AMD_COMGR_STATUS_SUCCESS and a relocatable, so the status alone would report a build
+// that dropped the caller's options as a success. The proper fix belongs in comgr, which should
+// fail the action when the driver's diagnostics engine saw an error; until then the log is the
+// only signal hipRTC has.
+//
+// Only line-leading "error:" is matched, so that a warning or a note quoting the word in source
+// text does not count. A diagnostic is either bare ("error: ...") or prefixed by an origin
+// ("clang: error: ...", "t.hip:1:1: error: ...").
+static bool buildLogHasError(const std::string& buildLog) {
+  for (size_t lineBegin = 0; lineBegin < buildLog.size();) {
+    const size_t lineEnd = std::min(buildLog.find('\n', lineBegin), buildLog.size());
+    const std::string_view line(buildLog.data() + lineBegin, lineEnd - lineBegin);
+
+    // "error:" must be the whole message, or follow the ": " that ends the origin prefix.
+    if (line.compare(0, 6, "error:") == 0 || line.find(": error:") != std::string_view::npos) {
+      return true;
+    }
+    lineBegin = lineEnd + 1;
+  }
+  return false;
 }
 
 bool extractBuildLog(comgr_helper::ComgrDataSetUniqueHandle& dataSet, std::string& buildLog) {
@@ -177,6 +204,12 @@ bool compileToExecutable(const comgr_helper::ComgrDataSetUniqueHandle& compileIn
     return false;
   }
 
+  // comgr can report success for a compile whose driver diagnostics contain errors.
+  if (buildLogHasError(buildLog)) {
+    LogError("Error in hiprtc: the compiler reported errors; see the build log");
+    return false;
+  }
+
   comgr_helper::ComgrActionInfoUniqueHandle linkAction;
 
   if (!createAction(linkAction, linkOptions, isa, lang)) {
@@ -190,6 +223,11 @@ bool compileToExecutable(const comgr_helper::ComgrDataSetUniqueHandle& compileIn
   }
 
   if (!extractBuildLog(output, buildLog)) {
+    return false;
+  }
+
+  if (buildLogHasError(buildLog)) {
+    LogError("Error in hiprtc: the linker reported errors; see the build log");
     return false;
   }
 
@@ -229,6 +267,12 @@ bool compileToIR(const comgr_helper::ComgrDataSetUniqueHandle& compileInputs,
   }
 
   if (!extractBuildLog(output, buildLog)) {
+    return false;
+  }
+
+  // comgr can report success for a compile whose driver diagnostics contain errors.
+  if (buildLogHasError(buildLog)) {
+    LogError("Error in hiprtc: the compiler reported errors; see the build log");
     return false;
   }
 
