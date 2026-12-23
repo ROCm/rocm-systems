@@ -40,10 +40,12 @@ enum class ExecutionMode { Controlled, Application };
 }
 
 [[nodiscard]] constexpr std::optional<ExecutionMode> capture_execution_mode(uint32_t conditions) {
-  if (conditions == kControlledExecutionConditions)
+  if (conditions == kControlledExecutionConditions) {
     return ExecutionMode::Controlled;
-  if (conditions == kApplicationExecutionConditions)
+  }
+  if (conditions == kApplicationExecutionConditions) {
     return ExecutionMode::Application;
+  }
   return std::nullopt;
 }
 

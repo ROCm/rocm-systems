@@ -4607,6 +4607,12 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 284
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 316
     - name: SQC_TC_DATA_WRITE_REQ
       description: Number of data write requests to the TC (No-Masking, nondeterministic)
       properties: []
@@ -4644,6 +4650,12 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 283
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 315
     - name: SQC_TC_REQ
       description: Total number of TC requests that were issued by instruction and constant caches. 
         (No-Masking, nondeterministic)
@@ -8049,6 +8061,72 @@ rocprofiler-sdk:
             - gfx1200
             - gfx1201
           expression: reduce(SQ_INSTS_VEC32_VALU_WMMA,sum)
+    - name: SP_VALU_FLOPS_FP16
+      description: Number of FP16 VALU operations, excluding transcendental operations. FMA counts 
+        as 2.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1250
+            - gfx1251
+          block: SP
+          event: 940
+    - name: SP_VALU_FLOPS_FP16_TRANS
+      description: Number of FP16 transcendental VALU operations.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1250
+            - gfx1251
+          block: SP
+          event: 941
+    - name: SP_VALU_FLOPS_FP32
+      description: Number of FP32 VALU operations, excluding transcendental operations. FMA counts 
+        as 2.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1250
+            - gfx1251
+          block: SP
+          event: 942
+    - name: SP_VALU_FLOPS_FP32_TRANS
+      description: Number of FP32 transcendental VALU operations.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1250
+            - gfx1251
+          block: SP
+          event: 943
+    - name: SP_VALU_FLOPS_FP64
+      description: Number of FP64 VALU operations, excluding transcendental operations. FMA counts 
+        as 2.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1250
+            - gfx1251
+          block: SP
+          event: 944
+    - name: SP_VALU_FLOPS_FP64_TRANS
+      description: Number of FP64 transcendental VALU operations.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1250
+            - gfx1251
+          block: SP
+          event: 945
+    - name: SP_VALU_IOPS
+      description: Number of integer VALU operations.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1250
+            - gfx1251
+          block: SP
+          event: 946
     - name: SQ_VALU_WMMA_FLOP_FP32
       description: SGEMM flop, only report 1 per issue cycle, it stands for 128 Ops per SIMD32. 
         {emulated, windowed, deterministic}
@@ -8059,6 +8137,15 @@ rocprofiler-sdk:
             - gfx1251
           block: SQ
           event: 288
+    - name: SQ_VALU_WMMA_FLOP_FP64
+      description: DGEMM flop, only report 1 per issue cycle, it stands for 64 Ops per SIMD32. 
+        {emulated, windowed, deterministic}
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1251
+          block: SQ
+          event: 289
     - name: SQ_VALU_WMMA_FLOP_FP16
       description: HPGEMM flop, only report 1 per issue cycle, it stands for 2048 Ops per SIMD32, 
         sparse will report 2 per issue cycle.. {emulated, windowed, deterministic}
@@ -14123,6 +14210,10 @@ rocprofiler-sdk:
             - gfx950
           expression: 
             (SQ_INSTS_VALU_FMA_F16*2+SQ_INSTS_VALU_ADD_F16+SQ_INSTS_VALU_MUL_F16+SQ_INSTS_VALU_TRANS_F16)*64+((SQ_INSTS_VALU_MFMA_MOPS_F16+SQ_INSTS_VALU_MFMA_MOPS_BF16)*512)
+        - architectures:
+            - gfx1250
+            - gfx1251
+          expression: SP_VALU_FLOPS_FP16+(SQ_VALU_WMMA_FLOP_FP16+SQ_VALU_WMMA_FLOP_BF16)*2048
     - name: TOTAL_32_OPS
       description: The number of 32 bits OPS executed
       properties: []
@@ -14135,6 +14226,10 @@ rocprofiler-sdk:
             - gfx950
           expression: 
             (SQ_INSTS_VALU_FMA_F32*2+SQ_INSTS_VALU_INT32+SQ_INSTS_VALU_ADD_F32+SQ_INSTS_VALU_MUL_F32+SQ_INSTS_VALU_TRANS_F32)*64+(SQ_INSTS_VALU_MFMA_MOPS_F32*512)
+        - architectures:
+            - gfx1250
+            - gfx1251
+          expression: SP_VALU_FLOPS_FP32+SQ_VALU_WMMA_FLOP_FP32*128
     - name: TOTAL_64_OPS
       description: The number of 64 bits OPS executed
       properties: []
@@ -14147,6 +14242,12 @@ rocprofiler-sdk:
             - gfx950
           expression: 
             (SQ_INSTS_VALU_FMA_F64*2+SQ_INSTS_VALU_INT64+SQ_INSTS_VALU_ADD_F64+SQ_INSTS_VALU_MUL_F64)*64+(SQ_INSTS_VALU_MFMA_MOPS_F64*512)
+        - architectures:
+            - gfx1250
+          expression: SP_VALU_FLOPS_FP64
+        - architectures:
+            - gfx1251
+          expression: SP_VALU_FLOPS_FP64+SQ_VALU_WMMA_FLOP_FP64*64
     - name: RDC_OPS_16_PER_SIMDCYCLE
       description: The number of 16 bits OPS executed per simd-cycle
       properties: []
@@ -17455,6 +17556,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+            - gfx12
+            - gfx1200
+            - gfx1201
           expression: reduce(SQC_TC_DATA_READ_REQ,sum)
     - name: SQC_TC_INST_REQ_sum
       description: >-
@@ -17468,6 +17572,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+            - gfx12
+            - gfx1200
+            - gfx1201
           expression: reduce(SQC_TC_INST_REQ,sum)
     - name: SQ_BUSY_CYCLES_avr
       description: SQ_BUSY_CYCLES averaged over SQ (shader engine) instances. The Shader Processor 
@@ -18081,6 +18188,22 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 42
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 33
+    - name: SQ_WAIT_BARRIER_sum
+      description: >-
+        Sum across all SQ instances: Number of clock cycles spent waiting for a barrier. In units of cycles.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          expression: reduce(SQ_WAIT_BARRIER,sum)
     - name: SQ_WAIT_CNT_ANY
       description: Number of clock cycles spent waiting for any counter. In units of cycles.
       properties: []
@@ -18094,6 +18217,23 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 36
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 28
+    - name: SQ_WAIT_CNT_ANY_sum
+      description: >-
+        Sum across all SQ instances: Number of clock cycles spent waiting for any counter.
+        In units of cycles.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          expression: reduce(SQ_WAIT_CNT_ANY,sum)
     - name: SQ_WAIT_IFETCH
       description: Number of clock cycles spent waiting for instructions to arrive.
       properties: []
@@ -18107,6 +18247,22 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 41
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 32
+    - name: SQ_WAIT_IFETCH_sum
+      description: >-
+        Sum across all SQ instances: Number of clock cycles spent waiting for instructions to arrive.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          expression: reduce(SQ_WAIT_IFETCH,sum)
     - name: SQ_WAIT_INST_LDS_sum
       description: >-
         Sum across all SQ instances: Number of clock cycles spent waiting for LDS (indexed) instruction

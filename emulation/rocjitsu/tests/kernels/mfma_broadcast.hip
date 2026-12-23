@@ -38,20 +38,23 @@ __global__ void capture(float *out) {
     if constexpr (M == 4) {
       const auto result =
           __builtin_amdgcn_mfma_f32_4x4x1f32(left, right, Float4{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 4; ++reg)
+      for (int reg = 0; reg < 4; ++reg) {
         out[lane * 4 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 16) {
       const auto result =
           __builtin_amdgcn_mfma_f32_16x16x1f32(left, right, Float16{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 16; ++reg)
+      for (int reg = 0; reg < 16; ++reg) {
         out[lane * 16 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 32) {
       const auto result =
           __builtin_amdgcn_mfma_f32_32x32x1f32(left, right, Float32{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 32; ++reg)
+      for (int reg = 0; reg < 32; ++reg) {
         out[lane * 32 + reg] = float(result[reg]);
+      }
     }
   }
   if constexpr (F == Format::F16) {
@@ -60,20 +63,23 @@ __global__ void capture(float *out) {
     if constexpr (M == 4) {
       const auto result =
           __builtin_amdgcn_mfma_f32_4x4x4f16(left, right, Float4{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 4; ++reg)
+      for (int reg = 0; reg < 4; ++reg) {
         out[lane * 4 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 16) {
       const auto result =
           __builtin_amdgcn_mfma_f32_16x16x4f16(left, right, Float16{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 16; ++reg)
+      for (int reg = 0; reg < 16; ++reg) {
         out[lane * 16 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 32) {
       const auto result =
           __builtin_amdgcn_mfma_f32_32x32x4f16(left, right, Float32{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 32; ++reg)
+      for (int reg = 0; reg < 32; ++reg) {
         out[lane * 32 + reg] = float(result[reg]);
+      }
     }
   }
   if constexpr (F == Format::BF16) {
@@ -82,40 +88,46 @@ __global__ void capture(float *out) {
     if constexpr (M == 4) {
       const auto result =
           __builtin_amdgcn_mfma_f32_4x4x4bf16_1k(left, right, Float4{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 4; ++reg)
+      for (int reg = 0; reg < 4; ++reg) {
         out[lane * 4 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 16) {
       const auto result =
           __builtin_amdgcn_mfma_f32_16x16x4bf16_1k(left, right, Float16{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 16; ++reg)
+      for (int reg = 0; reg < 16; ++reg) {
         out[lane * 16 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 32) {
       const auto result =
           __builtin_amdgcn_mfma_f32_32x32x4bf16_1k(left, right, Float32{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 32; ++reg)
+      for (int reg = 0; reg < 32; ++reg) {
         out[lane * 32 + reg] = float(result[reg]);
+      }
     }
   }
   if constexpr (F == Format::I8) {
     const int left = int(a) * 0x01010101, right = int(b) * 0x01010101;
     if constexpr (M == 4) {
       const auto result = __builtin_amdgcn_mfma_i32_4x4x4i8(left, right, Int4{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 4; ++reg)
+      for (int reg = 0; reg < 4; ++reg) {
         out[lane * 4 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 16) {
       const auto result =
           __builtin_amdgcn_mfma_i32_16x16x4i8(left, right, Int16{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 16; ++reg)
+      for (int reg = 0; reg < 16; ++reg) {
         out[lane * 16 + reg] = float(result[reg]);
+      }
     }
     if constexpr (M == 32) {
       const auto result =
           __builtin_amdgcn_mfma_i32_32x32x4i8(left, right, Int32{}, Cbsz, Abid, Blgp);
-      for (int reg = 0; reg < 32; ++reg)
+      for (int reg = 0; reg < 32; ++reg) {
         out[lane * 32 + reg] = float(result[reg]);
+      }
     }
   }
 }
@@ -168,21 +180,24 @@ template <Format F, int M, int Cbsz, int Abid, int Blgp, bool TagA> void run(flo
 
 template <Format F, int M, int Cbsz, int Abid = 0> void broadcast_cases(float *device) {
   run<F, M, Cbsz, Abid, 0, true>(device);
-  if constexpr (Abid + 1 < (1 << Cbsz))
+  if constexpr (Abid + 1 < (1 << Cbsz)) {
     broadcast_cases<F, M, Cbsz, Abid + 1>(device);
+  }
 }
 
 template <Format F, int M, int Blgp = 0> void permutation_cases(float *device) {
   run<F, M, 0, 0, Blgp, false>(device);
-  if constexpr (Blgp < 7)
+  if constexpr (Blgp < 7) {
     permutation_cases<F, M, Blgp + 1>(device);
+  }
 }
 
 template <Format F, int M> void shape(float *device) {
   broadcast_cases<F, M, 0>(device);
   broadcast_cases<F, M, 1>(device);
-  if constexpr (M <= 16)
+  if constexpr (M <= 16) {
     broadcast_cases<F, M, 2>(device);
+  }
   if constexpr (M == 4) {
     broadcast_cases<F, M, 3>(device);
     broadcast_cases<F, M, 4>(device);
@@ -199,16 +214,18 @@ template <Format F> void shapes(float *device) {
 int main() {
   int count = 0;
   check(hipGetDeviceCount(&count), "device count");
-  if (count != 1)
+  if (count != 1) {
     return 1;
+  }
   hipDeviceProp_t properties{};
   check(hipGetDeviceProperties(&properties, 0), "device properties");
   std::fprintf(stderr, "device=%s arch=%s warpSize=%d\n", properties.name, properties.gcnArchName,
                properties.warpSize);
   if ((std::strncmp(properties.gcnArchName, "gfx942", 6) &&
        std::strncmp(properties.gcnArchName, "gfx950", 6)) ||
-      properties.warpSize != 64)
+      properties.warpSize != 64) {
     return 1;
+  }
   float *device = nullptr;
   check(hipMalloc(&device, 64 * 32 * sizeof(float)), "allocate");
   shapes<Format::F32>(device);

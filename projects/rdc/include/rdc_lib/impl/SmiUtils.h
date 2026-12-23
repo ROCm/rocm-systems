@@ -105,6 +105,11 @@ using GpuHandleTable = std::vector<GpuHandleEntry>;
 // listed in another place takes that place.
 std::shared_ptr<const GpuHandleTable> get_flat_gpu_table();
 
+// Whether slot gpu_index of table has another slot on its socket. AMD SMI lists the partitions of
+// a split GPU on one socket, so each of those slots names one partition of its GPU. False for an
+// index past the table.
+bool shares_socket_with_another_slot(const GpuHandleTable& table, uint32_t gpu_index);
+
 // Drops the table; the next use builds a new one. SmiSession resets it whenever AMD SMI is
 // initialized or shut down, since handles change then. Prefer a daemon restart after a
 // partition-mode change.

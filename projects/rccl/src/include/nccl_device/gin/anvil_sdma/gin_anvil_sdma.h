@@ -689,17 +689,10 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
                                       cuda::thread_scope required, cuda::thread_scope given,
                                       uint32_t optFlags = ncclGinOptFlagsDefault) {
     using nccl::gin::anvil::detail::anvilCtxValid;
-    using nccl::gin::anvil::detail::effectiveChannel;
-    using nccl::gin::anvil::detail::fenceBeforeStrongFusedSignal;
-    using nccl::gin::anvil::detail::remoteSdmaFusedSignalAddr;
-    using nccl::gin::anvil::detail::useSdmaFusedSignal;
-    using nccl::gin::anvil::detail::markSdmaDirty;
     using nccl::gin::anvil::detail::maybeFenceBeforeSignal;
-    using nccl::gin::anvil::detail::queueHandle;
     using nccl::gin::anvil::detail::resolveRemotePeerVa;
     using nccl::gin::anvil::detail::signalPeer;
     using nccl::gin::anvil::ipcPutScalar;
-    using nccl::utility::loadConst;
     bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
     bool strongSignal = hasSignal && signal.isStrong;
 
@@ -709,7 +702,6 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     if (!anvilCtxValid(rsCtx)) return;
     const int blockId = blockIdx.x + blockIdx.y * gridDim.x;
     ncclGinAnvilSdmaMemHandle* dstMh = (ncclGinAnvilSdmaMemHandle*)dstWin;
-    T tmp = srcVal;
 
     // HIP thread_scope (hip_compat.h): system is the MAX value, so a caller that
     // only guaranteed a weaker scope has given < required -> add a system fence.
@@ -717,44 +709,16 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       NCCL_GIN_THREADFENCE_SYSTEM();
     }
 
-    size_t threshold = loadConst(&rsCtx->sdmaThreshold);
-    const size_t bytes = sizeof(T);
-    bool useIpcPut = bytes <= threshold;
-    ::sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
-    if (!useIpcPut) {
-      handle = queueHandle(rsCtx, peer, blockId);
-      if (handle == nullptr) useIpcPut = true;
-    }
-    bool issuedSdmaThisCall = false;
-    bool sdmaFusedSignal = false;
-
-    if (useIpcPut) {
-      void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
-      if (dstAddr != nullptr) {
-        ipcPutScalar(dstAddr, &srcVal, bytes);
-      }
-    } else if (handle != nullptr) {
-      void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
-      if (dstAddr != nullptr) {
-        uint64_t* remoteSig = nullptr;
-        if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, /*hasCounter=*/false, signalOp)) {
-          remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
-          if (remoteSig != nullptr) sdmaFusedSignal = true;
-        }
-        if (sdmaFusedSignal && strongSignal) fenceBeforeStrongFusedSignal(rsCtx, peer);
-        issuedSdmaThisCall = true;
-        __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-        if (sdmaFusedSignal) {
-          ::sdma_anvil::putSignal(*handle, dstAddr, (void*)&tmp, bytes, remoteSig);
-        } else {
-          ::sdma_anvil::put(*handle, dstAddr, (void*)&tmp, bytes);
-        }
-        markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
-      }
+    // srcVal is in this thread's private memory, which the SDMA engine cannot read, so the value
+    // is always stored directly, whatever sdmaThreshold says.
+    void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
+    if (dstAddr != nullptr) {
+      ipcPutScalar(dstAddr, &srcVal, sizeof(T));
     }
 
-    if (hasSignal && !sdmaFusedSignal) {
-      maybeFenceBeforeSignal(rsCtx, peer, blockId, &handle, issuedSdmaThisCall, /*hasSignal=*/true,
+    if (hasSignal) {
+      ::sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
+      maybeFenceBeforeSignal(rsCtx, peer, blockId, &handle, /*issuedSdmaThisCall=*/false, /*hasSignal=*/true,
                              /*hasCounter=*/false, strongSignal);
       if (signalOp == ncclGinSignalInc) signalOpArg = 1;
       signalPeer(rsCtx, peer, signal, signalOpArg);

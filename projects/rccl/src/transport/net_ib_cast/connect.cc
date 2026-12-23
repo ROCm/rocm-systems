@@ -554,8 +554,11 @@ static ncclResult_t ncclIbCreateQpIonic(struct ncclIbQpCreateAttr* createQpAttrs
     // for multi-receive scenarios, the inline payload will be a
     // multiple of 32B ncclIbSendFifoCtsInline elements and hence
     // effectively inline handling will be disabled. So limit the
-    // max_inline_data to single request size.
-    qpInitAttr.cap.max_inline_data = IbCastAinicCtsInlineData ? sizeof(struct ncclIbSendFifoCtsInline) : 0;
+    // max_inline_data to single request size. Without CTS Inline Data (e.g. under NIC Fusion)
+    // IB Use Inline posts the full ncclIbSendFifo entry inline, so the QP must accept it.
+    qpInitAttr.cap.max_inline_data = IbCastAinicCtsInlineData ? sizeof(struct ncclIbSendFifoCtsInline) :
+                                     IbCastUseInline          ? sizeof(struct ncclIbSendFifo) :
+                                                                0;
   }
   qpInitAttr.sq_sig_all |= (1 << 16);
   if (createQpAttrs->isDataQp) {
