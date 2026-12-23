@@ -123,8 +123,10 @@ for every wave on its CU, so it counts once for each wave on that CU.
 
 Every percent is a share of the time of all samples in the workload, including
 the samples of kernels that ``-k`` filters out. So the percents of a kernel are
-the sums of the percents of its instructions, and the ``hotspot_percent`` values
-of all kernels add up to 100.
+the sums of the percents of its instructions. The ``hotspot_percent`` values of
+all kernels can add up to less than 100, because some samples may not belong to
+any listed kernel. For example, the ROCm runtime can run its own kernels to copy
+or fill memory (blit kernels).
 
 ``hole_percent`` plus ``active_percent`` is at most ``hotspot_percent``. The rest
 is time when the waves waited while another wave kept the execution pipeline
