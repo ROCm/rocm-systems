@@ -9579,13 +9579,14 @@ class CodeGenerator:
         L.append(
             f'    d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, {stride});'
         )
-        # Hardware drops a lane whose LDS address is out of range before it
-        # fetches the global address, so the lane neither reads memory nor
-        # reports a violation. CDNA5 ISA 3.3.3 only says that the LDS write is
-        # dropped. See ROCm/rocm-systems#18948.
-        L.append('    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {')
+        # Hardware doesn't read global memory for a lane whose LDS address is out
+        # of range, so an unmapped global address is harmless. An address outside
+        # the global segments still faults, so keep that lane in the request.
+        # CDNA5 ISA 3.3.3 only says that the LDS write is dropped. See
+        # ROCm/rocm-systems#18948.
+        L.append('    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress &&')
+        L.append('        in_global_segment(d->per_lane_addr[lane])) {')
         L.append('      d->lane_mask &= ~(uint64_t{1} << lane);')
-        L.append('      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);')
         L.append('    }')
         L.append('  }')
         L.append('  set_data(std::move(d));')

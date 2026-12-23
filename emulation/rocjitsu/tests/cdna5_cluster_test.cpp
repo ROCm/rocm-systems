@@ -614,7 +614,7 @@ TEST(Gfx1250ExecutionTest, DecodedAsyncLdsLoadsHonorEveryAccessWidthAtAllocation
 
 // A lane whose LDS address is out of range does not fetch its global address,
 // so code can mask lanes off without a branch by setting only their LDS
-// address out of range, leaving an invalid global address
+// address out of range, leaving an unmapped global address
 // (ROCm/rocm-systems#18948). Lanes 0 and 2 load; lane 1 is dropped from the
 // request.
 TEST(Gfx1250ExecutionTest, AsyncLdsLoadsSkipTheGlobalReadForAnOutOfRangeLdsAddress) {
