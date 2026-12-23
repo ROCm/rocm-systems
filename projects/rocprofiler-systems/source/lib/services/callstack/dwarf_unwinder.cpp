@@ -230,12 +230,16 @@ private:
             std::free(frame);
             return true;
         };
-        Dwarf_Addr bias = 0;
-        if(covers(dwfl_module_eh_cfi(module, &bias), bias))
+        // libdwfl sets `bias`, so it is read only after the call has returned: as two
+        // arguments of one call, the compiler may read it first.
+        Dwarf_Addr       bias   = 0;
+        Dwarf_CFI* const eh_cfi = dwfl_module_eh_cfi(module, &bias);
+        if(covers(eh_cfi, bias))
         {
             return true;
         }
-        return covers(dwfl_module_dwarf_cfi(module, &bias), bias);
+        Dwarf_CFI* const debug_cfi = dwfl_module_dwarf_cfi(module, &bias);
+        return covers(debug_cfi, bias);
     }
 
     /** True when the bytes before `return_addr` end a call instruction. */
