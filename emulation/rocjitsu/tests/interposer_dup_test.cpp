@@ -1117,6 +1117,14 @@ void check_final_close_reports_deferred_writeback_failure(bool use_drm, bool use
   grant.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
   ASSERT_EQ(ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &grant), 0) << std::strerror(errno);
   ASSERT_GT(alias_count(), 0);
+  int fd = drm >= 0 ? drm : kfd;
+  if (reuse) {
+    // Keep the stream slot above ordinary background opens during teardown.
+    const int stream_fd = fcntl(fd, F_DUPFD_CLOEXEC, 64);
+    ASSERT_GE(stream_fd, 64);
+    ASSERT_EQ(close(fd), 0);
+    fd = stream_fd;
+  }
   const int refs_before = ref_count();
   ASSERT_GT(refs_before, 0);
   void *snapshot = use_snapshot ? hold_snapshot() : nullptr;
@@ -1146,34 +1154,35 @@ void check_final_close_reports_deferred_writeback_failure(bool use_drm, bool use
     closer.join();
     ASSERT_TRUE(observed_wait) << "final close did not wait for the in-flight snapshot";
   } else {
-    const int fd = drm >= 0 ? drm : kfd;
     if (stream) {
       auto *file = fdopen(fd, "r");
       ASSERT_NE(file, nullptr);
-      bool reused = false;
+      bool called = false;
       if (reuse) {
         using Hook = void (*)(void (*)(int, void *), void *);
         auto hook = reinterpret_cast<Hook>(dlsym(RTLD_DEFAULT, "rj_interposer_test_next_fd"));
         ASSERT_NE(hook, nullptr);
         hook(
             +[](int slot, void *arg) {
-              // Linux has detached the file before the interposer can
-              // reconcile its route. Close the replacement first.
+              *static_cast<bool *>(arg) = true;
+              // Reuse the slot detached by libc without replacing a file
+              // that another thread acquired in the meantime.
               const int next = open("/dev/null", O_RDONLY | O_CLOEXEC);
               ASSERT_GE(next, 0);
+              const int replacement = next == slot ? next : fcntl(next, F_DUPFD_CLOEXEC, slot);
               if (next != slot) {
-                ASSERT_EQ(dup2(next, slot), slot);
                 EXPECT_EQ(close(next), 0);
               }
-              EXPECT_EQ(close(slot), 0);
-              *static_cast<bool *>(arg) = true;
+              ASSERT_GE(replacement, 0);
+              EXPECT_EQ(replacement, slot);
+              EXPECT_EQ(close(replacement), 0);
             },
-            &reused);
+            &called);
       }
       close_result = fclose(file);
       if (reuse) {
         const int saved = errno;
-        EXPECT_TRUE(reused);
+        EXPECT_TRUE(called);
         errno = saved;
       }
     } else {
