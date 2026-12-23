@@ -56,6 +56,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
@@ -1660,8 +1661,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
   for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     cu.write_vgpr(register_base + 2, lane, kVectorOffset);
     cu.write_vgpr(register_base + 8, lane, 0x10203040u + lane);
-    for (uint32_t word = 0; word < kLaneBytes / 4; ++word)
+    for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       memory.write32(backing_address(lane, word), kCanary);
+    }
   }
 
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
@@ -1682,10 +1684,12 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
     const uint32_t payload = 0x10203040u + lane;
     for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       uint32_t expected = kCanary;
-      if (word == kByteOffset / 4)
+      if (word == kByteOffset / 4) {
         expected = (payload << 8) | 0xa5u;
-      if (word == kByteOffset / 4 + 1)
+      }
+      if (word == kByteOffset / 4 + 1) {
         expected = (kCanary & 0xffffff00u) | (payload >> 24);
+      }
       EXPECT_EQ(memory.read32(backing_address(lane, word)), expected) << lane << ':' << word;
     }
     // Seed an independent byte image so a shared load/store error cannot round trip.
@@ -1697,8 +1701,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
                                                              .sve = 1,
                                                              .vaddr = 2,
                                                              .ioffset = kImmediate})));
-  for (uint32_t lane = 0; lane < kLaneCount; ++lane)
+  for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     EXPECT_EQ(cu.read_vgpr(register_base + 16, lane), 0xfacebc80u + lane) << lane;
+  }
   wave->set_exec(0x5);
   constexpr uint32_t kAlignedOffset = 16;
   for (uint32_t count : {2u, 4u}) {
@@ -9288,10 +9293,11 @@ TEST(Gfx1250CvtFp8Test, E5M3ClampSelectsUnsignedFp8Format) {
       cu->write_vgpr(vb, 0, (0x12345678U & ~(0xffu << shift)) | (byte << shift));
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
       const auto got = std::bit_cast<float>(cu->read_vgpr(vb + 1, 0));
-      if (byte == 255)
+      if (byte == 255) {
         EXPECT_TRUE(std::isnan(got));
-      else
+      } else {
         EXPECT_EQ(got, util::fp8_e5m3_to_f32(static_cast<uint8_t>(byte)));
+      }
     }
   }
   constexpr uint32_t pack_codes[] = {0x00, 0x01, 0x07, 0x08, 0x40, 0x78, 0x80, 0xc0, 0xfe};
@@ -11471,7 +11477,7 @@ TEST(HwregHelperTest, Gfx1250WgpIdRequiresRepresentableShaderArrayWidth) {
 
   cu->set_shader_engine_location(1, 13);
   EXPECT_EQ(cu->shader_engine_id(), 1u);
-  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_slots_per_cu());
+  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_ids_per_cu());
   EXPECT_EQ(cu->cus_per_shader_array(), 0u);
   uint32_t value = 0xFFFFFFFFu;
   EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value), amdgpu::HwregAccessResult::Unsupported);
@@ -11686,6 +11692,70 @@ TEST(HwregTest, Gfx10GetregReadsSplitIbStsCounters) {
         EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base + 3), (expected >> offset) & mask);
       }
     }
+    wf->halt();
+  }
+}
+
+TEST(HwregTest, IbStsWritesRequireTheTrapHandlerAndLeaveTheCountersAlone) {
+  using Result = amdgpu::HwregAccessResult;
+  // The gfx9 and RDNA1 (gfx10.1) trap handlers restore FIRST_REPLAY and RCNT
+  // (and REPLAY_W64H on RDNA1) with a full-register S_SETREG on exit. No other
+  // family's handler writes IB_STS.
+  for (const auto &[arch, trap_handler_writable] : {
+           std::pair{rocjitsu::IsaFamily::Cdna1, true},
+           std::pair{rocjitsu::IsaFamily::Cdna2, true},
+           std::pair{rocjitsu::IsaFamily::Cdna3, true},
+           std::pair{rocjitsu::IsaFamily::Cdna4, true},
+           std::pair{rocjitsu::IsaFamily::Rdna1, true},
+           std::pair{rocjitsu::IsaFamily::Rdna2, false},
+           std::pair{rocjitsu::IsaFamily::Rdna3, false},
+           std::pair{rocjitsu::IsaFamily::Cdna5, false},
+       }) {
+    SCOPED_TRACE(static_cast<int>(arch));
+    amdgpu::GpuMemory memory("ib_sts_write_memory");
+    amdgpu::L2Cache l2("ib_sts_write_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
+    auto cu = amdgpu::ComputeUnitCore::create("ib_sts_write_cu", cfg, &memory, &l2);
+    ASSERT_NE(cu, nullptr);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
+    ASSERT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(7)), "IB_STS");
+
+    // Seed each reported counter with a nonzero, in-range value, including the
+    // split high bits: gfx9 has a 4-bit LGKM_CNT and no store counter.
+    const bool gfx9 = arch_is_cdna_4_or_lower(arch);
+    auto &counters = wf->wait_counters();
+    counters.vmcnt = 0x3a;
+    counters.expcnt = 5;
+    counters.lgkmcnt = gfx9 ? 0xb : 0x35;
+    counters.vscnt = gfx9 ? 0 : 0x29;
+    counters.dscnt = 0x15;
+    uint32_t before = 0;
+    ASSERT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(7), before), Result::Success);
+    ASSERT_NE(before, 0u);
+
+    // User code is refused on the families whose trap handler owns IB_STS.
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(7), UINT32_MAX),
+              trap_handler_writable ? Result::Privileged : Result::ReadOnly);
+
+    // The handler's write is accepted whatever the value (ROCr restores with the
+    // counter bits clear), but only the replay fields are writable, and rocjitsu
+    // has no instruction replay to restore.
+    wf->set_in_trap_handler(true);
+    for (const uint32_t value : {0u, UINT32_MAX}) {
+      SCOPED_TRACE(value);
+      EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(7), value),
+                trap_handler_writable ? Result::Success : Result::ReadOnly);
+      uint32_t after = 0;
+      ASSERT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(7), after), Result::Success);
+      EXPECT_EQ(after, before);
+    }
+    wf->set_in_trap_handler(false);
     wf->halt();
   }
 }

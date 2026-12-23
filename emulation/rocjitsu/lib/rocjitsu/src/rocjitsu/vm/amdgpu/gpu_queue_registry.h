@@ -51,6 +51,19 @@ enum class QueueSubmissionStatus : uint8_t {
   Faulted,
 };
 
+/// @brief Map a bound queue's submission result to the frontend's retry policy.
+[[nodiscard]] constexpr DoorbellDisposition doorbell_disposition(QueueSubmissionStatus status) {
+  switch (status) {
+  case QueueSubmissionStatus::Accepted:
+    return DoorbellDisposition::Complete;
+  case QueueSubmissionStatus::Retry:
+    return DoorbellDisposition::Retry;
+  case QueueSubmissionStatus::Faulted:
+    return DoorbellDisposition::Faulted;
+  }
+  return DoorbellDisposition::Faulted;
+}
+
 /// @brief Result of reconfiguring one bound queue.
 enum class QueueReconfigureStatus : uint8_t {
   Applied,
@@ -61,7 +74,7 @@ enum class QueueReconfigureStatus : uint8_t {
 };
 
 /// Result of changing the compute units eligible for a queue.
-enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale };
+enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale, Invalid };
 
 /// @brief Policy used when removing a registered queue.
 enum class QueueCloseMode : uint8_t {
@@ -147,6 +160,19 @@ struct QueueRingLayout {
   uint64_t consumer_pointer_address = 0;
   uint64_t producer_pointer_address = 0;
 };
+
+/// @brief Convert an HQD or MES ring size to the byte count used at registration.
+[[nodiscard]] constexpr std::optional<QueueRingLayout>
+queue_ring_layout_from_dwords(uint64_t base, uint64_t dwords, uint64_t read_pointer,
+                              uint64_t write_pointer) {
+  if (dwords == 0 || dwords > UINT32_MAX / sizeof(uint32_t)) {
+    return std::nullopt;
+  }
+  return QueueRingLayout{.base_address = base,
+                         .size_bytes = static_cast<uint32_t>(dwords * sizeof(uint32_t)),
+                         .consumer_pointer_address = read_pointer,
+                         .producer_pointer_address = write_pointer};
+}
 
 /// @brief Doorbell mapping used by host-polled and explicitly notified queues.
 struct QueueDoorbellBinding {

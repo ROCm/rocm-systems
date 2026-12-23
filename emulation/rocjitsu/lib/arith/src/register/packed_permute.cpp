@@ -71,45 +71,45 @@ int permute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
 // Select packed elements and preserve inactive destination lanes.
 int rj_internal_arith_v_perm_pk16_b4_u4_w32(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return permute<4, 32>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return permute<4, 32>(flags, exec_mask, instruction_flags, d, &a, &b, c);
 }
 
 // Select packed elements and preserve inactive destination lanes.
 int rj_internal_arith_v_perm_pk16_b4_u4_w64(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *b,
                                             const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return permute<4, 64>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return permute<4, 64>(flags, exec_mask, instruction_flags, d, &a, &b, c);
 }
 
 // Select packed elements and preserve inactive destination lanes.
 int rj_internal_arith_v_perm_pk16_b6_u4_w32(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *const *b,
                                             const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return permute<6, 32>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return permute<6, 32>(flags, exec_mask, instruction_flags, d, &a, b, c);
 }
 
 // Select packed elements and preserve inactive destination lanes.
 int rj_internal_arith_v_perm_pk16_b6_u4_w64(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            const uint32_t *a, const uint32_t *const *b,
                                             const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return permute<6, 64>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return permute<6, 64>(flags, exec_mask, instruction_flags, d, &a, b, c);
 }
 
 // Select packed elements and preserve inactive destination lanes.

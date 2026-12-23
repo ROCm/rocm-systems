@@ -144,7 +144,30 @@ TEST(Gfx1150Dual, ArithmeticAndPairReads) {
   }
 }
 
-// The gfx1100 proxy for gfx1150 flushes the tiny product before rounding.
+// Paired DOT2ACC_F32_F16 and DOT2ACC_F32_BF16 measured on gfx1151.
+TEST(Gfx1150Dual, Dot2CancellationAndTinyNegativeAccumulator) {
+  ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
+  Machine m;
+  ASSERT_NO_FATAL_FAILURE(m.initialize(ArithmeticSemantics::BitExactStrictWithFpStatus, 32));
+  m.wave->set_exec(1u << 31);
+  m.wave->set_trapsts(0x42);
+  for (uint32_t mode : {0x200u, 0x2fau}) {
+    m.wave->set_mode_raw(mode);
+    // X has opposite FP16 products and a -0 addend. Y adds a negative FP32 subnormal.
+    m.put(2, 31, 0xfbff7bff);
+    m.put(1, 31, 0x7bff7bff);
+    m.put(4, 31, 0x80000000);
+    m.put(0, 31, 0x0cca8580);
+    m.put(3, 31, 0x2f01c580);
+    m.put(5, 31, 0x80050000);
+    ASSERT_NO_FATAL_FAILURE(m.execute(pair(12, 13, 4)));
+    EXPECT_EQ(m.get(4, 31), 0x42800000u); // One alignment unit survives cancellation.
+    EXPECT_EQ(m.get(5, 31), 0x0b800001u);
+    EXPECT_EQ(m.wave->trapsts(), 0x42u);
+  }
+}
+
+// On gfx1151 the tiny DX9 product flushes under all four rounding modes.
 // Each active signaling NaN contributes INVALID, with IEEE either enabled or disabled.
 TEST(Gfx1150Dual, Dx9RoundingAndActiveLaneCauses) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());

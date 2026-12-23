@@ -209,20 +209,7 @@ ThreadTracerAgent::initialize_resources()
 
 ThreadTracerAgent::~ThreadTracerAgent()
 {
-    if(active_traces.load() > 0)
-        if(auto flag = worker_flag) flag->store(WORKER_FLAG_DESTRUCTOR);
     codeobj_reg.reset();
-    signal_ptr_t completion;
-
-    if(active_traces.load() > 0)
-    {
-        completion = stop_thread_trace();
-        if(completion)
-        {
-            signal_wait(*completion);
-            iterate_data();
-        }
-    }
     // Packet/marker destructors share the pool. Close the engines while all
     // command, signal and trace allocations are still owned.
     if(queue && queue->kfd_copy_queue) queue->kfd_copy_queue->close();
@@ -728,6 +715,8 @@ DeviceThreadTracer::resource_init()
 void
 DeviceThreadTracer::resource_deinit()
 {
+    stop_context();
+
     ROCP_TRACE << "Clearing agents";
     std::unique_lock<std::mutex> lk(agent_mut);
     agents.clear();

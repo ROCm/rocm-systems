@@ -303,6 +303,253 @@ def test_job_stats_read_the_metrics_of_each_gpu_once(tools, tmp_path):  # noqa: 
     assert reads == {"rdc_job_start_stats": once, "rdc_job_get_stats": once}, reads
 
 
+# A job of GPU 0 through embedded RDC in the mode argv[4] names (0 automatic, 1 manual). The
+# fake sends GPU 0's process start and end (pid 1000) once argv[3] exists, which the child
+# creates after the job starts. Then, by argv[5]: "update" calls rdc_field_update_all(h, 1) and
+# reads the job before it stops; "async" calls rdc_field_update_all(h, 0) and reads the job until
+# it lists a process with a stop time (at most argv[6] seconds); "stop" stops the job right away;
+# "held" stops it once a read holds the events (the RDC_FAKE_EVENT_HOLD file exists, at most
+# argv[6] seconds), and
+# prints how long the stop took instead if that was 0.5 s or more. It prints each process of the
+# job: [pid, start time set, stop time set].
+_PROCESS_EVENTS = r"""
+import ctypes, json, os, sys, time
+sys.path.insert(0, sys.argv[1])
+from rdc_bootstrap import rdc_job_info_t
+lib = ctypes.CDLL(sys.argv[2])
+mode, step, wait_s = int(sys.argv[4]), sys.argv[5], float(sys.argv[6])
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+handle, group = ctypes.c_void_p(), ctypes.c_uint32()
+job = ctypes.create_string_buffer(b"job_processes", 64)
+info = rdc_job_info_t()
+def processes():
+    call("rdc_job_get_stats", handle, job, ctypes.byref(info))
+    return [[p.pid, p.start_time != 0, p.stop_time != 0]
+            for p in info.processes[: info.num_processes]]
+call("rdc_init", ctypes.c_uint64(0))
+call("rdc_start_embedded", mode, ctypes.byref(handle))
+call("rdc_group_gpu_create", handle, 1, b"job_processes", ctypes.byref(group))  # RDC_GROUP_EMPTY
+call("rdc_group_gpu_add", handle, group, 0)
+call("rdc_job_start_stats", handle, group, job, ctypes.c_uint64(1000000))
+open(sys.argv[3], "w").close()
+if step == "update":
+    call("rdc_field_update_all", handle, 1)
+    print(json.dumps(processes()))
+elif step == "async":
+    call("rdc_field_update_all", handle, 0)
+    deadline = time.monotonic() + wait_s
+    while processes() != [[1000, True, True]] and time.monotonic() < deadline:
+        time.sleep(0.05)
+    print(json.dumps(processes()))
+elif step == "held":
+    deadline = time.monotonic() + wait_s
+    while not os.path.exists(os.environ["RDC_FAKE_EVENT_HOLD"]) and time.monotonic() < deadline:
+        time.sleep(0.01)
+start = time.monotonic()
+call("rdc_job_stop_stats", handle, job)
+took = time.monotonic() - start
+if step == "stop":
+    print(json.dumps(processes()))
+elif step == "held":
+    print(json.dumps(processes() if took < 0.5 else {"stop took s": round(took, 3)}))
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+"""
+
+
+def _embedded_child(fake_tools, tmp_path, script, args, **fake_env):
+    """Runs script in a child with the fake amd-smi and RDC_FAKE_ARM=<tmp_path>/arm; argv[1] is
+    the Python binding's directory, argv[2] librdc_bootstrap.so, argv[3] the arm file, then args.
+    Returns the JSON of the child's last line of output."""
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    if bootstrap is None:
+        _not_installed("librdc_bootstrap.so")
+    binding = os.path.join(PREFIX, "libexec", "rdc", "python_binding")
+    if not os.path.isfile(os.path.join(binding, "rdc_bootstrap.py")):
+        _not_installed("python_binding/rdc_bootstrap.py")
+    arm = tmp_path / "arm"
+    env = dict(
+        os.environ,
+        LD_PRELOAD=fake_tools[2],
+        RDC_FAKE_GPUS=str(NUM_GPUS),
+        RDC_FAKE_EVENT_MASKS="1",
+        RDC_FAKE_ARM=str(arm),
+        **fake_env,
+    )
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", script, binding, bootstrap, str(arm), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("embedded child hung (killed)")
+    assert r.returncode == 0, f"embedded child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize(
+    "mode, step",
+    [(1, "update"), (1, "async"), (1, "stop"), (0, "stop"), (0, "held")],
+    ids=["manual-update", "manual-async-update", "manual-stop", "auto-stop", "auto-held-read"],
+)
+def test_job_stats_list_a_process_that_ends_before_the_job_stops(tools, tmp_path, mode, step):  # noqa: F811 (fixture)
+    # Process starts and ends come as events, which RDC does not read with the fields. Each
+    # update applies those that arrived, in the background too, and so does a job's stop, so
+    # a process that ended just before has its stop time. In automatic mode the notification
+    # thread also reads them, but rests a second between reads. As amd-smi, the fake keeps the
+    # events that a read took until that read's wait ends (RDC_FAKE_EVENT_HOLD), here up to
+    # 2 seconds: "auto-held-read" fails if the notification thread's reads wait, since a stop
+    # meanwhile then waits for the read that holds the events. The unit test
+    # WatchTable.AReadComesAfterTheEventsThatAnotherReadTook shows that such a stop gets them.
+    held = {}
+    if step == "held":
+        held = dict(RDC_FAKE_EVENT_HOLD=str(tmp_path / "held"), RDC_FAKE_EVENT_WAIT_MS="2000")
+    processes = _embedded_child(
+        tools,
+        tmp_path,
+        _PROCESS_EVENTS,
+        [str(mode), step, str(10 * FACTOR)],
+        RDC_FAKE_EVENTS="12@0,13@0",  # AMDSMI_EVT_NOTIF_PROCESS_START, _END of GPU 0
+        **held,
+    )
+    assert processes == [[1000, True, True]]
+
+
+# A watch of GPU 0's VM fault events (RDC_EVNT_NOTIF_VMFAULT) through embedded RDC in manual
+# mode. The fake sends a VM fault of GPU 0 once argv[3] exists, which the child creates after
+# the watch starts; it calls rdc_field_update_all(h, 1) and prints the status of the field's
+# latest value and its text.
+_EVENT_WATCH = r"""
+import ctypes, json, sys
+sys.path.insert(0, sys.argv[1])
+from rdc_bootstrap import rdc_field_value
+lib = ctypes.CDLL(sys.argv[2])
+U32, U64 = ctypes.c_uint32, ctypes.c_uint64
+lib.rdc_field_watch.argtypes = [ctypes.c_void_p, U32, U32, U64, ctypes.c_double, U32]
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+handle, group, fields = ctypes.c_void_p(), U32(), U32()
+call("rdc_init", U64(0))
+call("rdc_start_embedded", 1, ctypes.byref(handle))  # RDC_OPERATION_MODE_MANUAL
+call("rdc_group_gpu_create", handle, 1, b"vm_faults", ctypes.byref(group))  # RDC_GROUP_EMPTY
+call("rdc_group_gpu_add", handle, group, 0)
+call("rdc_group_field_create", handle, 1, (U32 * 1)(2000), b"vm_faults", ctypes.byref(fields))
+call("rdc_field_watch", handle, group, fields, U64(1000000), 60.0, 10)
+open(sys.argv[3], "w").close()
+call("rdc_field_update_all", handle, 1)
+value = rdc_field_value()
+st = lib.rdc_field_get_latest_value(handle, 0, 2000, ctypes.byref(value))
+print(json.dumps([st, value.value.str.decode() if st == 0 else None]))
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+"""
+
+
+def test_manual_mode_update_delivers_event_fields_to_a_watch(tools, tmp_path):  # noqa: F811 (fixture)
+    # Event fields are not read with the other fields: their samples come with the events,
+    # which an update in manual mode applies.
+    latest = _embedded_child(
+        tools,
+        tmp_path,
+        _EVENT_WATCH,
+        [],
+        RDC_FAKE_EVENTS="1@0",  # AMDSMI_EVT_NOTIF_VMFAULT of GPU 0
+    )
+    assert latest == [0, "fake event 1"]
+
+
+@pytest.mark.parametrize(
+    "faults, reads", [(3, 2), (1100, 16)], ids=["a-few-events", "more-than-16-times-64-events"]
+)
+def test_an_update_reads_waiting_events_until_none_wait_at_most_16_times(  # noqa: F811 (fixture)
+    tools, tmp_path, faults, reads
+):
+    # An update reads the events until a read finds none waiting: one read takes a few events
+    # and the next finds none. GPUs that send events without pause cannot hold an update: it
+    # reads at most 16 times 64 events, and leaves the rest for the next update.
+    calls = tmp_path / "calls"
+    latest = _embedded_child(
+        tools,
+        tmp_path,
+        _EVENT_WATCH,
+        [],
+        RDC_FAKE_EVENTS=",".join(["1@0"] * faults),  # VM faults of GPU 0
+        RDC_FAKE_LOG=str(calls),
+    )
+    assert latest == [0, "fake event 1"]
+    made = [
+        c
+        for c in calls.read_text().splitlines()
+        if c.startswith("amdsmi_get_gpu_event_notification ")
+    ]
+    assert len(made) == reads
+
+
+# 256 jobs of GPU 0 through embedded RDC in manual mode, job0 to job255, on one group: once a
+# client unwatches a group's job fields, another job can start on the group. Once argv[3] exists,
+# the fake sends GPU 0's process start and end (pid 1000) and fails event mask writes. One more
+# job, of GPU 1, stops job0 to make room, then fails on GPU 1's event mask, so job0 stays,
+# stopped. It prints the status of that start and job0's processes: [pid, start time set, stop
+# time set].
+_JOB_STOPPED_FOR_ROOM = r"""
+import ctypes, json, sys
+sys.path.insert(0, sys.argv[1])
+from rdc_bootstrap import rdc_job_info_t
+lib = ctypes.CDLL(sys.argv[2])
+U32, U64 = ctypes.c_uint32, ctypes.c_uint64
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+def job(name):
+    return ctypes.create_string_buffer(name.encode(), 64)
+handle = ctypes.c_void_p()
+def group(name, gpu):
+    gid = U32()
+    call("rdc_group_gpu_create", handle, 1, name, ctypes.byref(gid))  # RDC_GROUP_EMPTY
+    call("rdc_group_gpu_add", handle, gid, gpu)
+    return gid
+call("rdc_init", U64(0))
+call("rdc_start_embedded", 1, ctypes.byref(handle))  # RDC_OPERATION_MODE_MANUAL
+jobs = group(b"jobs", 0)
+for i in range(256):
+    call("rdc_job_start_stats", handle, jobs, job(f"job{i}"), U64(1000000))
+    if i < 255:
+        call("rdc_field_unwatch", handle, jobs, 0)  # JOB_FIELD_ID
+open(sys.argv[3], "w").close()
+started = lib.rdc_job_start_stats(handle, group(b"new", 1), job("new"), U64(1000000))
+info = rdc_job_info_t()
+call("rdc_job_get_stats", handle, job("job0"), ctypes.byref(info))
+print(json.dumps([started, [[p.pid, p.start_time != 0, p.stop_time != 0]
+                            for p in info.processes[: info.num_processes]]]))
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+"""
+
+
+def test_a_job_stopped_to_make_room_lists_a_process_that_ended_before(tools, tmp_path):  # noqa: F811 (fixture)
+    # A start at the 256-job limit stops a job whose group runs a later job. As a stop, it first
+    # applies the events that arrived, so that job has the end of a process that ended before.
+    started, processes = _embedded_child(
+        tools,
+        tmp_path,
+        _JOB_STOPPED_FOR_ROOM,
+        [],
+        RDC_FAKE_EVENTS="12@0,13@0",  # AMDSMI_EVT_NOTIF_PROCESS_START, _END of GPU 0
+        RDC_FAKE_FAIL="amdsmi_set_gpu_event_notification_mask",
+    )
+    assert started != 0, "the start did not fail on GPU 1's event mask"
+    assert processes == [[1000, True, True]]
+
+
 def test_job_stats_for_sixteen_gpus_past_the_per_job_array(make_rdcd):
     # gpus[] holds RDC_MAX_NUM_GPUS_PER_JOB (16) entries, and GPU IDs are not slot numbers.
     # These GPUs have 472 to 592 GiB of memory: 1% of that does not fit in 32 bits.

@@ -58,6 +58,8 @@ public:
   int (*dup3)(int, int, int) = nullptr;
   int (*fcntl)(int, int, ...) = nullptr;
   FILE *(*fopen)(const char *, const char *) = nullptr;
+  int (*fclose)(FILE *) = nullptr;
+  int (*pclose)(FILE *) = nullptr;
   FILE *(*freopen)(const char *, const char *, FILE *) = nullptr;
   DIR *(*opendir)(const char *) = nullptr;
   struct dirent *(*readdir)(DIR *) = nullptr;
@@ -91,6 +93,7 @@ public:
   decltype(&::getsockname) getsockname = nullptr;
   decltype(&::sendmsg) sendmsg = nullptr;
   decltype(&::recvmsg) recvmsg = nullptr;
+  decltype(&::recvmmsg) recvmmsg = nullptr;
   decltype(&::shmget) shmget = nullptr;
   decltype(&::shmat) shmat = nullptr;
   decltype(&::shmdt) shmdt = nullptr;
@@ -171,7 +174,8 @@ inline void host_close_fd(int fd) {
 int proc_stat_is_exited(int stat_fd);
 
 /// @brief Create a private, close-on-exec scratch descriptor with no sealing requirements.
-int create_scratch_fd(const char *name);
+/// Set discarded if a file was opened and closed before returning failure.
+int create_scratch_fd(const char *name, bool *discarded = nullptr);
 
 /// @brief Compatibility entry points for operations absent from older libc releases.
 /// @details Prefer the resolved libc wrapper. If unavailable, use the syscall

@@ -69,8 +69,10 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           PROJECT_SLUG: ${{ steps.rtd.outputs.project_slug }}
         run: |
-          # Generate slug like 'user-me-my_test_branch' from 'user/me/my_test_branch'
+          # Generate slug like 'user-me-my_test_branch' from 'user/Me/My_Test_Branch'
+          # Read the Docs lowercases version slugs, so the slug must be lowercase too
           version_slug="${HEAD_REF//\//-}"
+          version_slug="${version_slug,,}"
 
           response=$(curl \
             --connect-timeout 180 \

@@ -117,8 +117,9 @@ void Wavefront::update_state_counts(WfState previous) {
     assert(cu_.waiting_wfs_ != 0 && "waiting wave count underflow");
     --cu_.waiting_wfs_;
   }
-  if (was_active != !is_halted()) {
-    update_activity_counts(was_active, was_active && !debug_paused());
+  const bool was_runnable = was_active && previous != WfState::PRE_LAUNCH && !debug_paused();
+  if (was_active != !is_halted() || was_runnable != runnable()) {
+    update_activity_counts(was_active, was_runnable);
   }
 }
 
@@ -127,7 +128,7 @@ void Wavefront::update_activity_counts(bool was_active, bool was_runnable) {
     return;
   }
   const bool active = !is_halted();
-  const bool runnable = active && !debug_paused();
+  const bool runnable = this->runnable();
   if (active != was_active) {
     if (active) {
       cu_.active_slot_limit_ = std::max(cu_.active_slot_limit_, wf_id_ + 1);
@@ -222,7 +223,7 @@ void Wavefront::set_in_trap_handler(bool value) {
   if (in_trap_handler_ == value) {
     return;
   }
-  const bool was_runnable = !is_halted() && !debug_paused();
+  const bool was_runnable = runnable();
   if (!value && trap_resume_exec_edited_) {
     set_exec(trap_saved_exec_);
   }
@@ -230,7 +231,7 @@ void Wavefront::set_in_trap_handler(bool value) {
   in_trap_handler_ = value;
   status_raw_ = value ? status_raw_ | kStatusPrivMask
                       : (status_raw_ & ~kStatusPrivMask) | (trap_saved_status_ & kStatusPrivMask);
-  if (was_runnable != (!is_halted() && !debug_paused())) {
+  if (was_runnable != runnable()) {
     update_activity_counts(!is_halted(), was_runnable);
   }
 }
@@ -294,7 +295,18 @@ void Wavefront::observe_lds_direct_read(uint32_t address, uint32_t bytes, uint32
 
 bool Wavefront::has_gpu_memory() const { return cu_.memory() != nullptr; }
 
-uint64_t Wavefront::shader_cycles() const { return cu_.cycle_count(); }
+void Wavefront::delay_nop_issue(uint32_t extra_cycles) {
+  nop_ready_cycle_ = cu_.cycle_count() + extra_cycles + 1;
+}
+
+uint64_t Wavefront::shader_cycles() const { return cu_.shader_cycles(); }
+
+uint64_t Wavefront::shader_cycles_or_global_time() const {
+  if (cu_.has_issue_clock()) {
+    return shader_cycles();
+  }
+  return cu().simulation_tick();
+}
 
 uint64_t Wavefront::realtime_clock() const {
   return gpu_clock_from_ns(realtime_timestamp(), gpu_clock_mhz(cu_.arch()));

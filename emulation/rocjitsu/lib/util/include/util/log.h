@@ -9,13 +9,13 @@
 #include <cctype>
 #include <concepts>
 #include <cstdlib>
-#include <format>
 #include <iostream>
 #include <mutex>
 #include <ostream>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace util {
 
@@ -255,7 +255,7 @@ public:
         return;
       }
       std::ostringstream buf;
-      buf << std::format("[rj log {}] ", group_name(GroupId));
+      buf << "[rj log " << group_name(GroupId) << "] ";
       (buf << ... << args);
       buf << '\n';
       emit(buf.str());
@@ -278,7 +278,7 @@ public:
         return;
       }
       std::ostringstream out;
-      out << std::format("[rj log {}] ", group_name(GroupId));
+      out << "[rj log " << group_name(GroupId) << "] ";
       out << buf.str() << '\n';
       emit(out.str());
     }

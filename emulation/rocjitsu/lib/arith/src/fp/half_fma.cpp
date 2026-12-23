@@ -21,21 +21,20 @@ namespace {
 // changing outputs.
 template <rocjitsu::arith::FmaOperands Operands = rocjitsu::arith::FmaOperands::Registers,
           bool Rdna3 = false>
-int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-        uint32_t *excp_flag_user, uint16_t literal = 0) {
+int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *d,
+        const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *excp_flag_user,
+        uint16_t literal = 0) {
   bool report = rocjitsu::arith::reports_fp_status(flags);
   if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (instruction_flags >> 32) {
     if constexpr (Operands == rocjitsu::arith::FmaOperands::Registers) {
-      return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
-                                          [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                            return run<Operands, Rdna3>(
-                                                flags, exec_mask, uint32_t(instruction_flags), d,
-                                                source, b, c, excp_flag_user, literal);
-                                          });
+      return rocjitsu::arith::execute_dpp(
+          flags, exec_mask, instruction_flags, a, [&](uint32_t exec_mask, const uint32_t *source) {
+            return run<Operands, Rdna3>(flags, exec_mask, uint32_t(instruction_flags), d, source, b,
+                                        c, excp_flag_user, literal);
+          });
     } else {
       return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
@@ -67,7 +66,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
     const auto execute = [&](uint32_t mode, const uint32_t *x, const uint32_t *y,
                              const uint32_t *z) {
       if (rocjitsu::arith::is_exact(flags) || (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK)) {
-        rocjitsu::arith::half_fma_exact_x86_64_v4(flags, exec_mask, mode, d[0], x, y, z,
+        rocjitsu::arith::half_fma_exact_x86_64_v4(flags, exec_mask, mode, d, x, y, z,
                                                   excp_flag_user, Rdna3);
       } else {
         const auto output = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? rocjitsu::arith::MixedFma::High
@@ -76,11 +75,11 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
                                                    mode | RJ_INTERNAL_ARITH_MIX_F16_A |
                                                        RJ_INTERNAL_ARITH_MIX_F16_B |
                                                        RJ_INTERNAL_ARITH_MIX_F16_C,
-                                                   d[0], x, y, z);
+                                                   d, x, y, z);
       }
     };
     if constexpr (Operands == rocjitsu::arith::FmaOperands::Registers) {
-      execute(uint32_t(instruction_flags), a[0], b[0], c[0]);
+      execute(uint32_t(instruction_flags), a, b, c);
       return RJ_INTERNAL_ARITH_SUCCESS;
     } else {
       // Present the literal as an ordinary SIMD operand; FMAMK moves the original B selector to
@@ -95,7 +94,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
         modifiers = (modifiers & ~RJ_INTERNAL_ARITH_ALU_HIGH_B) |
                     ((modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_B) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0);
       }
-      execute(modifiers, a[0], multiply ? broadcast : b[0], multiply ? b[0] : broadcast);
+      execute(modifiers, a, multiply ? broadcast : b, multiply ? b : broadcast);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
@@ -105,8 +104,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
       (!report || (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP)) &&
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     if constexpr (Operands == rocjitsu::arith::FmaOperands::Registers) {
-      rocjitsu::arith::half_fma_exact_x86_64_v3(flags, exec_mask, uint32_t(instruction_flags), d[0],
-                                                a[0], b[0], c[0], Rdna3);
+      rocjitsu::arith::half_fma_exact_x86_64_v3(flags, exec_mask, uint32_t(instruction_flags), d, a,
+                                                b, c, Rdna3);
       return RJ_INTERNAL_ARITH_SUCCESS;
     } else {
       uint32_t broadcast[32];
@@ -119,9 +118,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
         modifiers = (modifiers & ~RJ_INTERNAL_ARITH_ALU_HIGH_B) |
                     ((modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_B) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0);
       }
-      rocjitsu::arith::half_fma_exact_x86_64_v3(flags, exec_mask, modifiers, d[0], a[0],
-                                                multiply ? broadcast : b[0],
-                                                multiply ? b[0] : broadcast, Rdna3);
+      rocjitsu::arith::half_fma_exact_x86_64_v3(flags, exec_mask, modifiers, d, a,
+                                                multiply ? broadcast : b, multiply ? b : broadcast,
+                                                Rdna3);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
   }
@@ -131,8 +130,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
   if (!exact && !(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) &&
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::half_fma_x86_64_v3<Operands>(
-        flags, exec_mask, instruction_flags, d[0], a[0], b[0],
-        Operands == rocjitsu::arith::FmaOperands::Registers ? c[0] : nullptr, literal);
+        flags, exec_mask, instruction_flags, d, a, b,
+        Operands == rocjitsu::arith::FmaOperands::Registers ? c : nullptr, literal);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -143,14 +142,14 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
   uint32_t exceptions = 0;
   uint16_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
-    uint16_t x = uint16_t(a[0][lane] >> a_shift), y = uint16_t(b[0][lane] >> b_shift), z;
+    uint16_t x = uint16_t(a[lane] >> a_shift), y = uint16_t(b[lane] >> b_shift), z;
     if constexpr (Operands == rocjitsu::arith::FmaOperands::MultiplyLiteral) {
       z = y;
       y = literal;
     } else if constexpr (Operands == rocjitsu::arith::FmaOperands::AddLiteral) {
       z = literal;
     } else {
-      z = uint16_t(c[0][lane] >> c_shift);
+      z = uint16_t(c[lane] >> c_shift);
     }
     result[lane] = rocjitsu::arith::half_fma_value<Rdna3>(
         x, y, z, instruction_flags, flags,
@@ -158,7 +157,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = (d[0][lane] & ~(0xffffU << d_shift)) | (uint32_t(result[lane]) << d_shift);
+      d[lane] = (d[lane] & ~(0xffffU << d_shift)) | (uint32_t(result[lane]) << d_shift);
     }
   }
   if (report) {
@@ -171,9 +170,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
 // outputs.
 template <rocjitsu::arith::FmaOperands Operands = rocjitsu::arith::FmaOperands::Registers,
           bool Rdna3 = false>
-int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-               uint32_t *excp_flag_user, uint16_t literal = 0) {
+int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *d,
+               const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *excp_flag_user,
+               uint16_t literal = 0) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = run<Operands, Rdna3>(flags, 0, instruction_flags, nullptr, nullptr, nullptr,
                                        nullptr, excp_flag_user, literal)) {
@@ -190,13 +189,13 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags =
         rocjitsu::arith::dpp_half_wave_instruction_flags(instruction_flags, half);
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *x = a[0] + half * 32, *y = b[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *x = a + half * 32, *y = b + half * 32;
     const uint32_t *z =
-        Operands == rocjitsu::arith::FmaOperands::Registers ? c[0] + half * 32 : nullptr;
+        Operands == rocjitsu::arith::FmaOperands::Registers ? c + half * 32 : nullptr;
     if (int error =
             run<Operands, Rdna3>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                                 &dest, &x, &y, &z, report ? &exceptions : nullptr, literal)) {
+                                 dest, x, y, z, report ? &exceptions : nullptr, literal)) {
       return error;
     }
   }
@@ -209,9 +208,8 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
 
 // Literal forms encode two selected registers and an immediate FP16 constant.
 template <bool Multiply, auto Fma, typename Mask>
-int literal_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
-                const uint32_t *const *a, const uint32_t *const *b, uint16_t literal,
-                uint32_t *status) {
+int literal_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *d, const uint32_t *a,
+                const uint32_t *b, uint16_t literal, uint32_t *status) {
   constexpr uint64_t known =
       RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_D;
   if (modifiers & ~known) {
@@ -227,7 +225,7 @@ int literal_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *
     word = literal;
   }
   const uint32_t *constant = words;
-  return Fma(flags, exec, modifiers, d, a, Multiply ? &constant : b, Multiply ? b : &constant,
+  return Fma(flags, exec, modifiers, d, a, Multiply ? constant : b, Multiply ? b : constant,
              status);
 }
 
@@ -237,16 +235,16 @@ int literal_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rocjitsu::arith::gfx12_fma_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *excp_flag_user) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *excp_flag_user) {
   return run(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
 int rj_internal_arith_v_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                          uint32_t *excp_flag_user) {
   return rj_internal_arith_v_fma_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b, c,
                                                  excp_flag_user);
 }
@@ -255,8 +253,8 @@ int rj_internal_arith_v_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
   if (uint32_t(instruction_flags) &
       (RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_C)) {
@@ -274,9 +272,9 @@ int rj_internal_arith_v_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fmamk_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint16_t literal,
-                                            const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint16_t literal, const uint32_t *b,
+                                            uint32_t *excp_flag_user) {
   return literal_fma<true, rj_internal_arith_v_fma_f16_w32_gfx1201>(
       flags, exec_mask, instruction_flags, d, a, b, literal, excp_flag_user);
 }
@@ -285,9 +283,9 @@ int rj_internal_arith_v_fmamk_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fmaak_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
-                                            uint16_t literal, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b, uint16_t literal,
+                                            uint32_t *excp_flag_user) {
   return literal_fma<false, rj_internal_arith_v_fma_f16_w32_gfx1201>(
       flags, exec_mask, instruction_flags, d, a, b, literal, excp_flag_user);
 }
@@ -296,16 +294,16 @@ int rj_internal_arith_v_fmaak_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rocjitsu::arith::gfx12_fma_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *excp_flag_user) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *excp_flag_user) {
   return run_wave64(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
 int rj_internal_arith_v_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          const uint32_t *const *c, uint32_t *excp_flag_user) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                          uint32_t *excp_flag_user) {
   return rj_internal_arith_v_fma_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b, c,
                                                  excp_flag_user);
 }
@@ -314,8 +312,8 @@ int rj_internal_arith_v_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
   if (uint32_t(instruction_flags) &
       (RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_NEG_C)) {
@@ -333,9 +331,9 @@ int rj_internal_arith_v_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fmamk_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, uint16_t literal,
-                                            const uint32_t *const *b, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, uint16_t literal, const uint32_t *b,
+                                            uint32_t *excp_flag_user) {
   return literal_fma<true, rj_internal_arith_v_fma_f16_w64_gfx1201>(
       flags, exec_mask, instruction_flags, d, a, b, literal, excp_flag_user);
 }
@@ -344,9 +342,9 @@ int rj_internal_arith_v_fmamk_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_fmaak_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
-                                            uint16_t literal, uint32_t *excp_flag_user) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b, uint16_t literal,
+                                            uint32_t *excp_flag_user) {
   return literal_fma<false, rj_internal_arith_v_fma_f16_w64_gfx1201>(
       flags, exec_mask, instruction_flags, d, a, b, literal, excp_flag_user);
 }
@@ -354,9 +352,8 @@ int rj_internal_arith_v_fmaak_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Compute fused A*B+C for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c, uint32_t *trapsts) {
   return run<rocjitsu::arith::FmaOperands::Registers, true>(flags, exec_mask, instruction_flags, d,
                                                             a, b, c, trapsts);
 }
@@ -364,9 +361,8 @@ int rj_internal_arith_v_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Compute fused A*B+C for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fma_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c,
-                                    uint32_t *trapsts) {
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c, uint32_t *trapsts) {
   return run_wave64<rocjitsu::arith::FmaOperands::Registers, true>(
       flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
@@ -374,15 +370,14 @@ int rj_internal_arith_v_fma_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Accumulate fused A*B into D for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fmac_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
+                                     uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                     uint32_t *trapsts) {
   if (instruction_flags >> 32) {
-    return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
-                                        [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                          return rj_internal_arith_v_fmac_f16_w32(
-                                              flags, exec_mask, uint32_t(instruction_flags), d,
-                                              source, b, trapsts);
-                                        });
+    return rocjitsu::arith::execute_dpp(
+        flags, exec_mask, instruction_flags, a, [&](uint32_t exec_mask, const uint32_t *source) {
+          return rj_internal_arith_v_fmac_f16_w32(flags, exec_mask, uint32_t(instruction_flags), d,
+                                                  source, b, trapsts);
+        });
   }
   const uint32_t known =
       RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_ABS_A |
@@ -405,8 +400,8 @@ int rj_internal_arith_v_fmac_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_
 // Accumulate fused A*B into D for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fmac_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *trapsts) {
+                                     uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                     uint32_t *trapsts) {
   if ((instruction_flags >> 32) && !rocjitsu::arith::valid_dpp(instruction_flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -431,9 +426,8 @@ int rj_internal_arith_v_fmac_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // Compute fused A*literal+B for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fmamk_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint16_t literal,
-                                      const uint32_t *const *b, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint16_t literal, const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -444,9 +438,8 @@ int rj_internal_arith_v_fmamk_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Compute fused A*literal+B for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fmamk_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, uint16_t literal,
-                                      const uint32_t *const *b, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      uint16_t literal, const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -457,9 +450,8 @@ int rj_internal_arith_v_fmamk_f16_w64(uint64_t flags, uint64_t exec_mask,
 // Compute fused A*B+literal for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fmaak_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint16_t literal, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      const uint32_t *b, uint16_t literal, uint32_t *trapsts) {
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -470,9 +462,8 @@ int rj_internal_arith_v_fmaak_f16_w32(uint64_t flags, uint32_t exec_mask,
 // Compute fused A*B+literal for selected lanes.
 // Return errors before changing outputs; required FP-status reporting is unsupported.
 int rj_internal_arith_v_fmaak_f16_w64(uint64_t flags, uint64_t exec_mask,
-                                      uint64_t instruction_flags, uint32_t *const *d,
-                                      const uint32_t *const *a, const uint32_t *const *b,
-                                      uint16_t literal, uint32_t *trapsts) {
+                                      uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                      const uint32_t *b, uint16_t literal, uint32_t *trapsts) {
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
