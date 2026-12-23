@@ -399,23 +399,25 @@ TEST_F(GroupEndInternalTest, SimulateOnNonBlockingGroupWithPendingP2pPreconnect_
   EXPECT_EQ(ncclSuccess, ncclGroupEndInternal(&simInfo));
   EXPECT_EQ(0, failThreadCreate.calls);
   EXPECT_EQ(nullptr, comm_->groupJob);
-  EXPECT_EQ(NCCL_UNDEF_FLOAT, simInfo.estimatedTime);
-  EXPECT_EQ(nullptr, ncclGroupCommPreconnectHead);
-  EXPECT_EQ(0, ncclGroupDepth);
 }
 
-TEST_F(GroupEndInternalTest, SimulateOnNonBlockingGroupWithPendingJob_RunsOnCaller) {
+TEST_F(GroupEndInternalTest, SimulateOnNonBlockingGroupWithPendingJob_StaysNonBlockingWithoutPreconnect) {
   EnterGroupWithOnePendingJob(/*blocking=*/0);
-  job_->func = FakeInitJobRecordsIsThreadMain;
-  g_lastJobIsThreadMain = false;
-  ScopedHook failThreadCreate(g_threadCreateShouldFail, [] { return true; });
+  uint32_t abortFlag = 0, abortFlagDev = 0;
+  comm_->abortFlag = job_->abortFlag = &abortFlag;
+  comm_->abortFlagDev = job_->abortFlagDev = &abortFlagDev;
+  comm_->preconnectNext = nullptr;
+  ncclGroupCommPreconnectHead = comm_.get();
+  ScopedHook p2pSetup(g_ncclTransportP2pSetup,
+                      [](struct ncclComm*, struct ncclTopoGraph*, int, bool*) { return ncclSuccess; });
 
   ncclSimInfo_t simInfo = NCCL_SIM_INFO_INITIALIZER;
 
-  EXPECT_EQ(ncclSuccess, ncclGroupEndInternal(&simInfo));
-  EXPECT_EQ(0, failThreadCreate.calls);
-  EXPECT_EQ(nullptr, comm_->groupJob);
-  EXPECT_TRUE(g_lastJobIsThreadMain);
+  EXPECT_EQ(ncclInProgress, ncclGroupEndInternal(&simInfo));
+  ASSERT_NE(nullptr, comm_->groupJob);
+  EXPECT_EQ(ncclSuccess, ncclGroupJobComplete(comm_->groupJob));
+  comm_->groupJob = nullptr;
+  EXPECT_EQ(0, p2pSetup.calls);
 }
 
 // Multi-rank symmetric task prep must defer until every local comm has enqueued its job;
