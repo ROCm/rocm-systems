@@ -33,6 +33,7 @@
 #include <fstream>
 #include <regex>  // NOLINT
 #include <string>
+#include <vector>
 #include "hip_module_launch_kernel_common.hh"  // NOLINT
 #include "hip/hip_ext.h"
 
@@ -824,6 +825,91 @@ HIP_TEST_CASE(Unit_hipExtModuleLaunchKernel_AnyOrder) {
   HIP_CHECK(hipModuleUnload(module));
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK(hipHostFree(res));
+}
+/**
+ * Test Description
+ * ------------------------
+ *    - Launch a kernel with a global size that is not a multiple of the work-group size (1D, 2D
+ * and 3D, with a partial last work-group in x, y or z). The kernel has no bounds check. Verify
+ * that every work-item of the grid ran exactly once and that nothing past the grid was written.
+ * A partial last work-group must not run in full: the extended dispatch packet counts whole
+ * work-groups only, so it can not be used for such a grid.
+ * Test source
+ * ------------------------
+ *    - catch\unit\module\hipExtModuleLaunchKernel.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipExtModuleLaunchKernel_NonUniformGrid) {
+  struct Shape {
+    uint32_t grid[3];
+    uint32_t local[3];
+  };
+  const Shape shape = GENERATE(Shape{{2500, 1, 1}, {1024, 1, 1}}, Shape{{1000, 1, 1}, {256, 1, 1}},
+                               Shape{{100, 70, 1}, {32, 16, 1}}, Shape{{64, 33, 10}, {16, 4, 4}});
+  constexpr int kMarker = 0x1234;
+  constexpr int kSentinel = 0x5a5a5a5a;
+
+  hipModule_t module;
+  hipFunction_t function;
+  HIP_CHECK(hipModuleLoad(&module, "nonUniformGridKernel.code"));
+  HIP_CHECK(hipModuleGetFunction(&function, module, "mark_ker"));
+
+  // The buffer is larger than the grid by one work-group in every dimension: the guard
+  // region holds the sentinel, the grid is addressed with the padded strides
+  const uint32_t stride_x = shape.grid[0] + shape.local[0];
+  const uint32_t stride_y = shape.grid[1] + shape.local[1];
+  const size_t count = static_cast<size_t>(stride_x) * stride_y * (shape.grid[2] + shape.local[2]);
+  std::vector<int> host(count, kSentinel);
+  int* out = nullptr;
+  unsigned* executed = nullptr;
+  HIP_CHECK(hipMalloc(&out, count * sizeof(int)));
+  HIP_CHECK(hipMalloc(&executed, sizeof(unsigned)));
+  HIP_CHECK(hipMemcpy(out, host.data(), count * sizeof(int), hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(executed, 0, sizeof(unsigned)));
+
+  struct {
+    int* out;
+    unsigned* executed;
+    unsigned stride_x;
+    unsigned stride_y;
+    unsigned local_x;
+    unsigned local_y;
+    unsigned local_z;
+  } args{out, executed, stride_x, stride_y, shape.local[0], shape.local[1], shape.local[2]};
+  size_t size = sizeof(args);
+  void* config[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, &args, HIP_LAUNCH_PARAM_BUFFER_SIZE, &size,
+                    HIP_LAUNCH_PARAM_END};
+  HIP_CHECK(hipExtModuleLaunchKernel(function, shape.grid[0], shape.grid[1], shape.grid[2],
+                                     shape.local[0], shape.local[1], shape.local[2], 0, nullptr,
+                                     nullptr, reinterpret_cast<void**>(&config), nullptr, nullptr,
+                                     0));
+  // Wait before any check, so a failed REQUIRE doesn't free buffers the kernel still uses
+  HIP_CHECK(hipDeviceSynchronize());
+  unsigned executed_host = 0;
+  HIP_CHECK(hipMemcpy(host.data(), out, count * sizeof(int), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(&executed_host, executed, sizeof(unsigned), hipMemcpyDeviceToHost));
+  HIP_CHECK(hipFree(out));
+  HIP_CHECK(hipFree(executed));
+  HIP_CHECK(hipModuleUnload(module));
+
+  REQUIRE(executed_host == static_cast<size_t>(shape.grid[0]) * shape.grid[1] * shape.grid[2]);
+  size_t inside_bad = 0, guard_bad = 0;
+  for (uint32_t z = 0; z < shape.grid[2] + shape.local[2]; z++) {
+    for (uint32_t y = 0; y < stride_y; y++) {
+      for (uint32_t x = 0; x < stride_x; x++) {
+        const bool inside = x < shape.grid[0] && y < shape.grid[1] && z < shape.grid[2];
+        const int value = host[(static_cast<size_t>(z) * stride_y + y) * stride_x + x];
+        if (value != (inside ? kMarker : kSentinel)) {
+          (inside ? inside_bad : guard_bad)++;
+        }
+      }
+    }
+  }
+  // Grid elements not written, or guard elements written by the extra work-items
+  REQUIRE(inside_bad == 0);
+  REQUIRE(guard_bad == 0);
 }
 /**
  * End doxygen group KernelTest.
