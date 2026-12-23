@@ -103,6 +103,7 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
         });
     detector->retireEvent(event);
     waveMemoryEvents.pop_back();
+    waveMemoryEventWaits.pop_back();
   }
   std::erase_if(barrierPendingEvents, [&](EventId event) {
     if (event.value < firstRoutedEvent) {
@@ -158,6 +159,7 @@ EventId WaveRaceState::registerEventWithIntervals(
     adjustPendingTokens(obligation, obligation.counter_increment());
   }
   waveMemoryEvents.push_back(eventId);
+  waveMemoryEventWaits.push_back(detector->events().pendingWaitMask(eventId));
   return eventId;
 }
 
@@ -314,10 +316,13 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
 
   int satisfied = 0;
   size_t write = 0;
+  assert(waveMemoryEventWaits.size() == waveMemoryEvents.size());
+  const uint16_t waitBit = EventRegistry::waitMaskBit(waitCounter);
   for (size_t read = 0; read < waveMemoryEvents.size(); ++read) {
     const EventId eventId = waveMemoryEvents[read];
+    uint16_t waits = waveMemoryEventWaits[read];
     bool eventComplete = false;
-    if (matches(eventId) && satisfied < count) {
+    if (satisfied < count && (waits & waitBit) != 0 && matches(eventId)) {
       const auto &events = detector->events();
       const bool ldsWasComplete = events.ldsAccessComplete(eventId);
       satisfied += events.pendingCounterIncrement(eventId, waitCounter);
@@ -347,12 +352,18 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
           queueForBarrier(eventId);
         }
       }
+      if (!eventComplete) {
+        waits = events.pendingWaitMask(eventId);
+      }
     }
     if (!eventComplete) {
-      waveMemoryEvents[write++] = eventId;
+      waveMemoryEvents[write] = eventId;
+      waveMemoryEventWaits[write] = waits;
+      ++write;
     }
   }
   waveMemoryEvents.resize(write);
+  waveMemoryEventWaits.resize(write);
 }
 
 void WaveRaceState::applyCounterConstraint(amdgpu::WaitCounterType type, int maximumRemaining,

@@ -303,6 +303,11 @@ private:
   void adjustPendingTokens(amdgpu::MemoryCounterObligation obligation, int delta);
 
   std::vector<EventId> waveMemoryEvents;
+  /// EventRegistry::pendingWaitMask() of each waveMemoryEvents entry, as of
+  /// its registration or its last wait. Obligations only become satisfied, so
+  /// a stale mask has extra bits; a clear bit proves the event is not pending
+  /// on that wait counter.
+  std::vector<uint16_t> waveMemoryEventWaits;
   std::vector<EventId> barrierPendingEvents;
   /// Conservative bounds avoid scanning another group's history when its
   /// LDS tile is disjoint. Reset when starting a new, previously empty history.
