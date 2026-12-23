@@ -346,3 +346,41 @@ class TestCliSetRestore(unittest.TestCase):
         self.sweep.util.RunCmdSync.reset_mock()
         self.assertTrue(self.sweep.doCleanups())
         self._assert_commands(expected)
+
+
+class TestCliClkLevelCount(unittest.TestCase):
+    """The --clk-level sweep names only levels the driver accepts."""
+
+    def _count(self, *tables: tuple, explicit_gpu: bool = True) -> int:
+        sweep = test_set.TestSet(methodName="test_command")
+        sweep.clk_freq = [
+            {
+                "SCLK": {
+                    "num_supported": len(mhz),
+                    "current": current,
+                    "frequency": [value * 1000000 for value in mhz],
+                    "has_deep_sleep": has_deep_sleep,
+                }
+            }
+            for mhz, current, has_deep_sleep in tables
+        ]
+        return sweep._clk_level_count("SCLK", 0, explicit_gpu)
+
+    def test_level_count_per_table_shape(self) -> None:
+        cases = {
+            "two-level clock at its minimum": (([500, 2200], 0, False), 2),
+            "two-level clock between its limits": (([500, 468, 2200], 1, False), 2),
+            "two-level clock in deep sleep": (([94, 500, 2200], 0, True), 2),
+            "three levels, lowest is current": (([400, 1100, 2900], 0, False), 3),
+            "three levels, highest is current": (([400, 1100, 2900], 2, False), 3),
+            "three levels, none is current": (([400, 1100, 2900], 0xFFFFFFFF, False), 3),
+            "four levels, second is current": (([300, 600, 900, 1200], 1, False), 4),
+        }
+        for name, (table, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self._count(table), expected)
+
+    def test_command_for_all_gpus_uses_smallest_table(self) -> None:
+        tables = (([400, 1100, 2900], 2, False), ([500, 468, 2200], 1, False))
+        self.assertEqual(self._count(*tables), 3)
+        self.assertEqual(self._count(*tables, explicit_gpu=False), 2)
