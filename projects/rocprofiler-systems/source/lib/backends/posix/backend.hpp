@@ -26,6 +26,8 @@ struct backend
     static pid_type fork() { return ::fork(); }
     /// Kernel thread id of the calling thread
     static pid_type current_tid() { return static_cast<pid_type>(::syscall(SYS_gettid)); }
+    /// Process id; also the thread id of the main thread
+    static pid_type current_pid() { return ::getpid(); }
     static int      close(int descriptor) { return ::close(descriptor); }
     /// Make descriptor this process's stdout. Returns <0 on error.
     static int redirect_stdout(int descriptor)

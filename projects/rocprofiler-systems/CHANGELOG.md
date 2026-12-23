@@ -34,6 +34,11 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
   hardware counter was requested (for example `-C perf::INSTRUCTIONS`). PAPI
   `perf_event_uncore` events are no longer enumerated at initialization.
+- Fixed the profiled application aborting with `thread N added as application is already
+  registered` after `rocprof-sys-attach` detached and attached again and a thread ID was
+  reused.
+- Fixed the main thread not being registered on attach, and profiler threads being
+  treated as application threads after a re-attach and during finalization.
 - Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
   script's result. The script's exit status, including the value passed to `sys.exit()`,
   is now propagated to the caller. An uncaught exception exits with code 1 and a

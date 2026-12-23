@@ -39,6 +39,13 @@ public:
      */
     void remove_thread(pid_type tid);
 
+    /**
+     * @brief Lists the main thread of the process as application unless already listed.
+     *
+     * May be called from any thread; subscribers are then told on that thread.
+     */
+    void register_main_thread();
+
     /// True when @p tid is in either list.
     [[nodiscard("the membership result must be used")]] bool contains(pid_type tid) const;
 

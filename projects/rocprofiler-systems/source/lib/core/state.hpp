@@ -3,13 +3,16 @@
 
 #pragma once
 
+#include "common/defines.h"
 #include "common/static_object.hpp"
 #include "logger/debug.hpp"
 #include "utility.hpp"
 
 #include <fmt/format.h>
 
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <string_view>
@@ -286,28 +289,31 @@ private:
         return current_state;
     }
 
+    static constexpr std::size_t k_history_capacity = 32;
+
     struct alignas(64) padded_history_t
     {
-        std::vector<State> entries;
+        std::vector<State> entries =
+            utility::get_reserved_vector<State>(k_history_capacity);
     };
 
     static std::vector<State>& history()
     {
         auto thread_index = utility::get_thread_index();
 
-        static auto state_history_array =
-            utility::get_filled_array<ROCPROFSYS_MAX_THREADS>([]() {
-                return padded_history_t{ utility::get_reserved_vector<State>(32) };
-            });
+        // Constructed in place: passing the array as an argument puts it on the stack.
+        static auto*& s_history =
+            common::static_object<std::array<padded_history_t, ROCPROFSYS_MAX_THREADS>>::
+                construct(common::do_not_destroy{});
 
         if(thread_index >= ROCPROFSYS_MAX_THREADS)
         {
             static thread_local auto local_vector =
-                utility::get_reserved_vector<State>(32);
+                utility::get_reserved_vector<State>(k_history_capacity);
             return local_vector;
         }
 
-        return state_history_array.at(thread_index).entries;
+        return s_history->at(thread_index).entries;
     }
 };
 }  // namespace rocprofsys::state

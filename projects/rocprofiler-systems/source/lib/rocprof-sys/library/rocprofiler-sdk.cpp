@@ -1258,6 +1258,11 @@ tool_attach_init([[maybe_unused]] rocprofiler_client_detach_t detach_func,
                  rocprofiler_context_id_t* context_ids, std::uint64_t context_ids_length,
                  [[maybe_unused]] void* tool_attach_data)
 {
+    // Threads created here are profiler threads. Not scoped: push is a no-op once
+    // Completed.
+    auto const prior_thread_state =
+        ::rocprofsys::state::thread::set(::rocprofsys::state::thread::Internal);
+
     static std::atomic<int> attach_count{ 0 };
     auto                    current_count = attach_count.fetch_add(1);
 
@@ -1294,6 +1299,8 @@ tool_attach_init([[maybe_unused]] rocprofiler_client_detach_t detach_func,
     }
 
     ::rocprofsys::rocprofiler_sdk::start();
+
+    ::rocprofsys::state::thread::set(prior_thread_state);
 
     return 0;
 }

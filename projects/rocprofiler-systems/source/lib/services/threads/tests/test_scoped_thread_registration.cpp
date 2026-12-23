@@ -106,7 +106,7 @@ TEST(scoped_thread_registration, second_scope_for_same_thread_throws_and_keeps_f
     EXPECT_TRUE(registry.is_internal(posix::current_tid()));
 }
 
-TEST(scoped_thread_registration, is_inert_after_finalization)
+TEST(scoped_thread_registration, registers_and_removes_after_finalization)
 {
     thread_registry                    registry;
     StrictMock<mock_thread_subscriber> subscriber;
@@ -114,24 +114,52 @@ TEST(scoped_thread_registration, is_inert_after_finalization)
     const auto                    tid = posix::current_tid();
     const finalized_process_state finalized;
     {
+        const InSequence order;
+        EXPECT_CALL(subscriber, register_thread(tid));
+        EXPECT_CALL(subscriber, unregister_thread(tid));
+    }
+    {
         const scoped_thread_registration scope{ registry, thread_kind::application };
-        EXPECT_FALSE(registry.contains(tid));
+        EXPECT_TRUE(registry.contains(tid));
     }
     EXPECT_FALSE(registry.contains(tid));
 }
 
-TEST(scoped_thread_registration, scope_created_before_finalization_does_not_remove_after)
+TEST(scoped_thread_registration,
+     tid_can_register_again_after_scope_ends_during_finalization)
 {
     thread_registry                    registry;
     StrictMock<mock_thread_subscriber> subscriber;
     registry.subscribe(subscriber);
     const auto tid = posix::current_tid();
-    EXPECT_CALL(subscriber, register_thread(tid));
+    EXPECT_CALL(subscriber, register_thread(tid)).Times(2);
+    EXPECT_CALL(subscriber, unregister_thread(tid)).Times(2);
     auto scope = std::optional<scoped_thread_registration>{};
     scope.emplace(registry, thread_kind::application);
     {
         const finalized_process_state finalized;
         scope.reset();
     }
-    EXPECT_TRUE(registry.contains(tid));
+    EXPECT_FALSE(registry.contains(tid));
+    EXPECT_NO_THROW(scope.emplace(registry, thread_kind::application));
+}
+
+TEST(scoped_thread_registration, forked_child_leaves_the_scope_without_removing)
+{
+    thread_registry registry;
+    auto            scope = std::optional<scoped_thread_registration>{};
+    scope.emplace(registry, thread_kind::application);
+
+    const auto child = posix::fork();
+    ASSERT_GE(child, 0);
+    if(child == 0)
+    {
+        registry.reset_after_fork(posix::current_tid());
+        scope.reset();
+        posix::exit_immediately(registry.contains(posix::current_tid()) ? 0 : 1);
+    }
+
+    int status = 0;
+    ASSERT_EQ(posix::wait_for_exit(child, &status), child);
+    EXPECT_TRUE(posix::exited_successfully(status));
 }

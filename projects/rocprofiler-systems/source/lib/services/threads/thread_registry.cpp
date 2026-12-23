@@ -6,6 +6,7 @@
 #include "backends/posix/backend.hpp"
 #include "common/static_object.hpp"
 #include "core/state.hpp"
+#include "logger/debug.hpp"
 #include "services/threads/types.hpp"
 
 #include <fmt/format.h>
@@ -117,6 +118,20 @@ thread_registry::remove_thread(pid_type tid)
     {
         g_current_kind.reset();
     }
+}
+
+void
+thread_registry::register_main_thread()
+{
+    // Not created by pthread_create, so the gotcha never registers it; init may run on a
+    // helper thread (attach).
+    auto const tid = backends::posix::backend::current_pid();
+    if(contains(tid))
+    {
+        return;
+    }
+    add_thread(tid, thread_kind::application);
+    LOG_DEBUG("Thread {} registered as application (main thread)", tid);
 }
 
 bool

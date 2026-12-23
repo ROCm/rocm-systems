@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/env_vars.hpp"
+#include "common/static_object.hpp"
 #include "common/string_utility.hpp"
 
 #include <spdlog/sinks/basic_file_sink.h>
@@ -203,8 +204,10 @@ private:
 
     static shared_state& state()
     {
-        static shared_state _state;
-        return _state;
+        // Never destroyed: threads can log during and after exit.
+        static auto*& s_state =
+            common::static_object<shared_state>::construct(common::do_not_destroy{});
+        return *s_state;
     }
 
     // Serializes _st sink access through an atomic spinlock.  Unlike a

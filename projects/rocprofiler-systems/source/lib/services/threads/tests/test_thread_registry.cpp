@@ -122,6 +122,26 @@ TEST(thread_registry,
     EXPECT_FALSE(registry.contains(k_tid_a));
 }
 
+TEST(thread_registry, register_main_thread_from_helper_thread_lists_process_id_once)
+{
+    thread_registry                    registry;
+    StrictMock<mock_thread_subscriber> subscriber;
+    registry.subscribe(subscriber);
+    EXPECT_CALL(subscriber, register_thread(posix::current_pid()));
+
+    pid_type    helper_tid{};
+    std::thread helper{ [&registry, &helper_tid] {
+        helper_tid = posix::current_tid();
+        registry.register_main_thread();
+        registry.register_main_thread();
+    } };
+    helper.join();
+
+    EXPECT_TRUE(registry.contains(posix::current_pid()));
+    EXPECT_FALSE(registry.is_internal(posix::current_pid()));
+    EXPECT_FALSE(registry.contains(helper_tid));
+}
+
 TEST(thread_registry, dump_lists_both_sets)
 {
     thread_registry registry;
