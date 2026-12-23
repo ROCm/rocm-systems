@@ -2261,9 +2261,7 @@ void GraphExecSegmented::GetKernelArgSizeForGraph(std::unordered_map<int, size_t
 // Enable or disable a graph node's packets in the batch
 // Simply updates the enabled state and count of disabled nodes
 void GraphExecSegmented::PacketBatch::setEnabled(size_t rangeIndex, bool enabled) {
-  if (rangeIndex >= nodeRanges.size()) {
-    return;
-  }
+  assert(rangeIndex < nodeRanges.size() && "range index was not resolved by FindPacketBatch");
   NodeRange& range = nodeRanges[rangeIndex];
   // Early return if state hasn't changed
   if (range.enabled == enabled) {
@@ -2438,9 +2436,7 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
 
   // Clear previous batches
   segmentBatches_.clear();
-  for (Node node : vertices_) {
-    node->packet_batch_index_ = -1;
-  }
+  ResetPacketLocations();
 
   // Process nodes from segments
   for (const auto& segment : segments_) {
@@ -2551,8 +2547,7 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
         const auto batchIndex = static_cast<int32_t>(currentSegBatch.packet_batches.size());
         currentSegBatch.packet_batches.push_back(std::move(newBatch));
         for (size_t j = i; j < batchEnd; ++j) {
-          segment.nodes[j]->packet_batch_index_ = batchIndex;
-          segment.nodes[j]->packet_range_index_ = static_cast<uint32_t>(j - i);
+          segment.nodes[j]->packet_location_ = {batchIndex, static_cast<uint32_t>(j - i)};
         }
         i = batchEnd;
       } else {
@@ -2704,17 +2699,44 @@ hipError_t GraphExecSegmented::CaptureAQLPackets() {
 }
 
 // ================================================================================================
-GraphExecSegmented::PacketBatch* GraphExecSegmented::FindPacketBatch(const GraphNode* node) {
-  if (node->parentGraph_ != this || node->packet_batch_index_ < 0) {
+void GraphExecSegmented::ResetPacketLocations() {
+  for (Node node : vertices_) {
+    node->packet_location_ = {};
+  }
+}
+
+// ================================================================================================
+GraphExecSegmented::SegmentBatch* GraphExecSegmented::FindSegmentBatch(const GraphNode* node) {
+  // segment_id_ counts the segments of the node's own graph, so it is only looked up for a node
+  // of this graph.
+  if (node->parentGraph_ != this) {
     return nullptr;
   }
+
   auto segBatchIt = segmentBatches_.find(node->segment_id_);
-  if (segBatchIt == segmentBatches_.end()) {
+  return segBatchIt != segmentBatches_.end() ? &segBatchIt->second : nullptr;
+}
+
+// ================================================================================================
+GraphExecSegmented::PacketBatch* GraphExecSegmented::FindPacketBatch(const GraphNode* node) {
+  const GraphNode::PacketLocation& location = node->packet_location_;
+  if (location.batch_index < 0) {
     return nullptr;
   }
-  auto& batches = segBatchIt->second.packet_batches;
-  const auto batchIndex = static_cast<size_t>(node->packet_batch_index_);
-  return batchIndex < batches.size() ? &batches[batchIndex] : nullptr;
+
+  SegmentBatch* segmentBatch = FindSegmentBatch(node);
+  if (segmentBatch == nullptr) {
+    return nullptr;
+  }
+
+  auto& batches = segmentBatch->packet_batches;
+  const auto batchIndex = static_cast<size_t>(location.batch_index);
+  if (batchIndex >= batches.size()) {
+    return nullptr;
+  }
+
+  PacketBatch& batch = batches[batchIndex];
+  return location.range_index < batch.nodeRanges.size() ? &batch : nullptr;
 }
 
 // ================================================================================================
@@ -2730,32 +2752,29 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
     return CaptureAndFormPacketsForGraph(reuseKernargSlots_);
   };
   // Todo: Add batching support for multi-device linear graph
-  PacketBatch* batch = FindPacketBatch(node);
-  if (batch == nullptr) {
-    // Node not captured into any packet batch. Rebuild if the update moved a leading
-    // uncaptured copy across the blit/SDMA threshold.
-    // segment_id_ indexes the segments of the node's own graph.
-    if (node->parentGraph_ != this || node->segment_id_ < 0 ||
-        static_cast<size_t>(node->segment_id_) >= segments_.size()) {
-      return hipSuccess;
-    }
-    auto segBatchIt = segmentBatches_.find(node->segment_id_);
-    if (segBatchIt == segmentBatches_.end()) {
+  // Only uncaptured nodes need the SDMA fallback. FindPacketBatch also returns nullptr
+  // when a captured node's location fails validation.
+  if (node->packet_location_.batch_index < 0) {
+    // Rebuild if the update moved a leading uncaptured copy across the blit/SDMA threshold.
+    const SegmentBatch* segmentBatch = FindSegmentBatch(node);
+    if (segmentBatch == nullptr) {
       return hipSuccess;
     }
     const auto& segment = segments_[node->segment_id_];
     if (!segment.nodes.empty() && segment.nodes[0] == node && !node->GraphCaptureEnabled() &&
-        IsUncapturedSdmaMemcpy(segBatchIt->second.node_capture_status, segment.nodes, 0) !=
+        IsUncapturedSdmaMemcpy(segmentBatch->node_capture_status, segment.nodes, 0) !=
             segment.leads_with_uncaptured_sdma) {
       return rebuildPackets();
     }
     return hipSuccess;
   }
-  PacketBatch& packetBatch = *batch;
-  const size_t rangeIdx = node->packet_range_index_;
-  if (rangeIdx >= packetBatch.nodeRanges.size()) {
+
+  PacketBatch* batch = FindPacketBatch(node);
+  if (batch == nullptr) {
     return hipSuccess;
   }
+  PacketBatch& packetBatch = *batch;
+  const size_t rangeIdx = node->packet_location_.range_index;
   if (!node->GraphCaptureEnabled()) {
     return rebuildPackets();
   }
@@ -3056,7 +3075,7 @@ hipError_t GraphExecSegmented::UpdatePacketBatchesForNodeEnableDisable(hip::Grap
     return hipSuccess;  // Node not captured into any packet batch
   }
   PacketBatch& packetBatch = *batch;
-  packetBatch.setEnabled(node->packet_range_index_, isEnabled);
+  packetBatch.setEnabled(node->packet_location_.range_index, isEnabled);
   if (packetBatch.disabledNodeCount > 0) {
     // Eagerly rebuild filtered lists and re-resolve patch_list flat_packet
     // pointers so the launch path doesn't need to scan all segment batches.

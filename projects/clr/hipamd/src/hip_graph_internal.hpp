@@ -605,11 +605,16 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   int32_t stream_id_ = -1;  //! Stream ID on which this node will be executed
   int hw_queue_id_ = -1; //! Hardware queue ID on which this node will be executed
   int32_t segment_id_ = -1;  //! Segment ID on which this node will be executed
-  //! Where an instantiated graph keeps this node's packets: the index of its packet batch in the
-  //! segment's SegmentBatch::packet_batches, or -1 when the node is not in a packet batch, and
-  //! the node's index in that batch's nodeRanges.
-  int32_t packet_batch_index_ = -1;
-  uint32_t packet_range_index_ = 0;
+  //! Where an instantiated graph keeps this node's packets within the node's segment.
+  //! GraphExecSegmented::CaptureAndFormPacketsForGraph sets it and FindPacketBatch resolves it.
+  struct PacketLocation {
+    //! Index of the node's packet batch in the segment's SegmentBatch::packet_batches, or -1
+    //! when the node is not in a packet batch
+    int32_t batch_index = -1;
+    //! Index of the node in that batch's nodeRanges
+    uint32_t range_index = 0;
+  };
+  PacketLocation packet_location_;
   int32_t launch_id_ = -1;  //! Launch ID of this node in the entire graph execution sequence
   Graph* parentGraph_;
   static std::unordered_set<GraphNode*> nodeSet_;
@@ -1421,7 +1426,7 @@ class GraphExecSegmented : public GraphExecBase {
       bool enabled;         // Node enabled state (checked during dispatch)
       bool captured;        // Whether this node was AQL-captured (false = individual execution)
     };
-    std::vector<NodeRange> nodeRanges;  // Indexed by GraphNode::packet_range_index_
+    std::vector<NodeRange> nodeRanges;  // Indexed by GraphNode::PacketLocation::range_index
     int disabledNodeCount = 0;  // Count of currently disabled nodes
     bool updatePending = false;
     // Standalone barrier reserved (at BuildSyncPlan) for the last batch of a
@@ -1455,7 +1460,8 @@ class GraphExecSegmented : public GraphExecBase {
     // which has no slot. A packet that is not in the batch is a broken patch, and the search
     // asserts.
     size_t findAndCachePacketSlot(OwnedPatch& owned, const uint8_t* packet);
-    // O(1) enable/disable of the node at |rangeIndex| in nodeRanges - just update state
+    // O(1) enable/disable of the node at |rangeIndex| in nodeRanges - just update state.
+    // |rangeIndex| comes from a node that FindPacketBatch resolved to this batch.
     void setEnabled(size_t rangeIndex, bool enabled);
     // Rebuild cached filtered lists if cache is stale.
     // Updates flat_packet pointers in patch_list to point into filteredFlatPacketData.
@@ -1506,9 +1512,15 @@ class GraphExecSegmented : public GraphExecBase {
   //! Batches of accumulated packets and kernel names for batch dispatch optimization
   //! Map from segment ID to SegmentBatch for O(1) lookup
   std::unordered_map<int, SegmentBatch> segmentBatches_;
-  //! Packet batch holding |node|, a node of this graph, or nullptr when the node is not in a
-  //! packet batch. Valid until the next CaptureAndFormPacketsForGraph.
+  //! Batches of |node|'s segment, or nullptr when the node is not a node of this graph or its
+  //! segment has no batches. Valid until the next CaptureAndFormPacketsForGraph.
+  SegmentBatch* FindSegmentBatch(const GraphNode* node);
+  //! Packet batch holding |node|, or nullptr when the node is not in a packet batch of this
+  //! graph. The node's range_index is its entry in the returned batch's nodeRanges. Valid until
+  //! the next CaptureAndFormPacketsForGraph.
   PacketBatch* FindPacketBatch(const GraphNode* node);
+  //! Marks every node of this graph as being in no packet batch
+  void ResetPacketLocations();
   bool batchAQLPacketUpdates_ = false;
   bool reuseKernargSlots_ = false;
   std::vector<PacketBatch*> updatedPacketBatches_;
