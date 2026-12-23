@@ -526,6 +526,14 @@ TEST(rocrtstFunc, Memory_Pointer_Info_UserData) {
     RunCustomTestEpilog(&mt);
 }
 
+TEST(rocrtstFunc, Memory_Lock_Overlap_Unlock) {
+    MemoryTest mt;
+
+    if (!RunCustomTestProlog(&mt)) return;
+    mt.LockOverlapUnlockTest();
+    RunCustomTestEpilog(&mt);
+}
+
 TEST(rocrtstFunc, MemoryCopyEngine_Basic) {
     MemoryCopyEngineTest ce;
     if (!RunCustomTestProlog(&ce)) return;

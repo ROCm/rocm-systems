@@ -712,4 +712,43 @@ void MemoryTest::PointerInfoUserDataTest(void) {
             HSA_STATUS_ERROR_INVALID_ARGUMENT);
 }
 
+static hsa_amd_pointer_type_t PointerType(void* ptr) {
+  hsa_amd_pointer_info_t info = {};
+  info.size = sizeof(info);
+  EXPECT_SUCCESS(hsa_amd_pointer_info(ptr, &info, nullptr, nullptr, nullptr));
+  return info.type;
+}
+
+// Mirrors two CLR staging pins of different sizes at the same host pointer. As
+// on the SVM path, unlock by host pointer counts the locks down and releases
+// them together with the last one.
+void MemoryTest::LockOverlapUnlockTest(void) {
+  PrintMemorySubtestHeader("Overlapping locks of the same host pointer");
+
+  const size_t page = sysconf(_SC_PAGESIZE);
+  void* host = aligned_alloc(page, 2 * page);
+  ASSERT_NE(host, nullptr);
+  MAKE_SCOPE_GUARD([&]() { free(host); });
+
+  hsa_agent_t gpu = *gpu_device1();
+  void* big = nullptr;
+  void* small = nullptr;
+  ASSERT_SUCCESS(hsa_amd_memory_lock_to_pool(host, 2 * page, &gpu, 1, cpu_pool(), 0, &big));
+  ASSERT_SUCCESS(hsa_amd_memory_lock_to_pool(host, page, &gpu, 1, cpu_pool(), 0, &small));
+  const bool userptr = (big != host);
+  if (userptr) EXPECT_NE(big, small);
+
+  ASSERT_SUCCESS(hsa_amd_memory_unlock(host));
+  if (userptr) {
+    EXPECT_EQ(PointerType(small), HSA_EXT_POINTER_TYPE_LOCKED);
+    EXPECT_EQ(PointerType(big), HSA_EXT_POINTER_TYPE_LOCKED);
+    EXPECT_EQ(PointerType(host), HSA_EXT_POINTER_TYPE_LOCKED);
+  }
+
+  ASSERT_SUCCESS(hsa_amd_memory_unlock(host));
+  EXPECT_EQ(PointerType(host), HSA_EXT_POINTER_TYPE_UNKNOWN);
+  EXPECT_EQ(PointerType(big), HSA_EXT_POINTER_TYPE_UNKNOWN);
+  EXPECT_EQ(PointerType(small), HSA_EXT_POINTER_TYPE_UNKNOWN);
+}
+
 #undef RET_IF_HSA_ERR
