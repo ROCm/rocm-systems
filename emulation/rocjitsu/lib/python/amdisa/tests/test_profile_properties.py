@@ -1714,7 +1714,7 @@ def test_unsplit_operand_retains_write_errors_and_checks_delegates(
         (Cdna4Profile(), False),
         (Cdna5Profile(), False),
         (Rdna1Profile(), False),
-        (Rdna2Profile(), True),
+        (Rdna2Profile(), False),
         (Rdna3Profile(), False),
         (Rdna3_5Profile(), False),
         (Rdna4Profile(), False),

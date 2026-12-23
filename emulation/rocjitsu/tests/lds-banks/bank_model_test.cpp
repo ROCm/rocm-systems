@@ -18,8 +18,9 @@ class Issue {
 public:
   Issue(std::string_view mnemonic, bool is_load, uint32_t wave, uint32_t bytes,
         const AddressFn &address) {
-    for (uint32_t lane = 0; lane < wave; ++lane)
+    for (uint32_t lane = 0; lane < wave; ++lane) {
       addresses.push_back(address(lane));
+    }
     ds.mnemonic = mnemonic;
     ds.is_load = is_load;
     ds.wave_size = wave;
@@ -30,8 +31,9 @@ public:
 
   void set_secondary(const AddressFn &address) {
     secondary.clear();
-    for (uint32_t lane = 0; lane < ds.wave_size; ++lane)
+    for (uint32_t lane = 0; lane < ds.wave_size; ++lane) {
       secondary.push_back(address(lane));
+    }
     ds.secondary_addresses = secondary;
     ds.secondary_lane_mask = ds.lane_mask;
   }
@@ -65,10 +67,12 @@ IssueCost atomic1250(std::string_view mnemonic, AtomicKind kind, uint32_t bytes,
 ///        other lane accesses one shared address in other banks.
 AddressFn pair(uint32_t first, uint32_t second, uint32_t dwords_apart, uint64_t offset = 0) {
   return [=](uint32_t lane) -> uint64_t {
-    if (lane == first)
+    if (lane == first) {
       return offset;
-    if (lane == second)
+    }
+    if (lane == second) {
       return offset + 4 * dwords_apart;
+    }
     return offset + 4 * 528;
   };
 }
@@ -198,12 +202,14 @@ TEST(LdsBankModel, Gfx950SameDwordDifferentBytes) {
 
 TEST(LdsBankModel, Gfx950ReadB128Phases) {
   const uint32_t phase_of_lane0[] = {1, 2, 3, 12, 13, 14, 15, 20, 21, 22, 23, 24, 25, 26, 27};
-  for (uint32_t lane : phase_of_lane0)
+  for (uint32_t lane : phase_of_lane0) {
     EXPECT_EQ(cost950("ds_read_b128", true, 16, pair(0, lane, 64)).extra_cycles(), 1u)
         << "lane " << lane;
-  for (uint32_t lane : {4u, 8u, 16u, 28u, 32u, 44u})
+  }
+  for (uint32_t lane : {4u, 8u, 16u, 28u, 32u, 44u}) {
     EXPECT_EQ(cost950("ds_read_b128", true, 16, pair(0, lane, 64)).extra_cycles(), 0u)
         << "lane " << lane;
+  }
   // The period is 64 dwords: 32 apart is a different bank.
   EXPECT_EQ(cost950("ds_read_b128", true, 16, pair(0, 12, 32)).extra_cycles(), 0u);
 }

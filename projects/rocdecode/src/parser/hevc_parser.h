@@ -128,6 +128,7 @@ protected:
 
     HevcNalUnitHeader   slice_nal_unit_header_;
     HevcPicInfo         curr_pic_info_;
+    uint32_t pic_data_start_offset_; // offset of the current picture's first slice in the packet
 
     int first_pic_after_eos_nal_unit_; // to flag the first picture after EOS
     int no_rasl_output_flag_; // NoRaslOutputFlag
@@ -376,6 +377,11 @@ protected:
      * \return <tt>ParserResult</tt>
      */
     ParserResult ParsePictureData(const uint8_t* p_stream, uint32_t pic_data_size);
+
+    /*! \brief Function to decode and output the coded picture accumulated so far.
+     * \return <tt>ParserResult</tt>
+     */
+    ParserResult DecodeCurrentPicture();
 
     void PrintVps(HevcVideoParamSet *vps_ptr);
     void PrintSps(HevcSeqParamSet *sps_ptr);

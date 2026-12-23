@@ -102,7 +102,6 @@ test_categories:
       - test-torch-trace-collector
       - test-torch-trace-collector-before-install
     therock_ci_exclude:
-      - test_profile_live_attach_detach
       - test_metric_validation
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -116,7 +115,6 @@ test_categories:
       - test_validate_metric_library
       - test_validate_workload_versions
     rocprofiler_compute_ci_exclude:
-      - test_profile_live_attach_detach
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report
@@ -258,7 +256,6 @@ test_categories:
       - test_profile_live_attach_detach
       - test_metric_validation
     therock_ci_exclude:
-      - test_profile_live_attach_detach
       - test_metric_validation
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -272,7 +269,6 @@ test_categories:
       - test_validate_metric_library
       - test_validate_workload_versions
     rocprofiler_compute_ci_exclude:
-      - test_profile_live_attach_detach
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report
@@ -422,7 +418,6 @@ test_categories:
       - test_profile_live_attach_detach
       - test_metric_validation
     therock_ci_exclude:
-      - test_profile_live_attach_detach
       - test_metric_validation
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -436,7 +431,6 @@ test_categories:
       - test_validate_metric_library
       - test_validate_workload_versions
     rocprofiler_compute_ci_exclude:
-      - test_profile_live_attach_detach
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report
@@ -586,7 +580,6 @@ test_categories:
       - test_profile_live_attach_detach
       - test_metric_validation
     therock_ci_exclude:
-      - test_profile_live_attach_detach
       - test_metric_validation
       - test_counter_grouping_inspector
       - test_format_yaml
@@ -600,7 +593,6 @@ test_categories:
       - test_validate_metric_library
       - test_validate_workload_versions
     rocprofiler_compute_ci_exclude:
-      - test_profile_live_attach_detach
       - test_counter_grouping_inspector
       - test_format_yaml
       - test_generate_metric_health_report

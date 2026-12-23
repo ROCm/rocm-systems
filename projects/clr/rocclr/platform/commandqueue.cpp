@@ -159,6 +159,13 @@ void HostQueue::finishCommand(Command* command) {
 }
 
 void HostQueue::finish(bool cpu_wait) {
+  Command* command = SubmitFinish(cpu_wait);
+  if (command != nullptr) {
+    WaitFinish(command, cpu_wait);
+  }
+}
+
+Command* HostQueue::SubmitFinish(bool& cpu_wait, bool defer_cpu_wait) {
   Command* command = nullptr;
   size_t minBatchSize = 0;
 
@@ -168,12 +175,12 @@ void HostQueue::finish(bool cpu_wait) {
     command = getLastQueuedCommand(true);
     if (command == nullptr) {
       ClPrint(LOG_DEBUG, LOG_CMD, "No command awaiting completion on host");
-      return;
+      return nullptr;
     }
 
     if (!AMD_DIRECT_DISPATCH && !Os::isThreadAlive(thread_)) {
       command->release();
-      return;
+      return nullptr;
     }
 
     // Force blocking wait if requested. That allows to avoid a build up of unreleased CPU commands
@@ -210,20 +217,36 @@ void HostQueue::finish(bool cpu_wait) {
     }
     command = new Marker(*this, false, nullWaitList, nullptr, markerCpuWait);
     if (command == NULL) {
-      return;
+      return nullptr;
+    }
+    // Only with direct dispatch does enqueue() wait for a CPU-wait marker. Without it the queue's
+    // worker thread completes the marker's batch (VirtualGPU::flush()), so WaitFinish() must not
+    // complete it again: nothing to defer
+    if (markerCpuWait && defer_cpu_wait && AMD_DIRECT_DISPATCH) {
+      command->DeferCpuWait();
     }
     command->enqueue();
   }
+  return command;
+}
 
-  // Check HW status of the ROCclr event. Note: not all ROCclr modes support HW status. A marker
-  // with CPU wait has already completed its batch, itself included, when enqueue returns.
+void HostQueue::WaitFinish(Command* command, bool cpu_wait) {
+  // 1. A deferred CPU-wait marker (see SubmitFinish()) was only submitted by enqueue(). The caller
+  //    that claims it waits for the GPU and completes the marker's batch here, as enqueue() does
+  //    for a marker that isn't deferred. Another thread syncing this queue can get the same marker
+  //    as its last command, so the claim lets only one of them do it.
+  if (command->ClaimDeferredCpuWait()) {
+    vdev()->CompleteCpuWait(*command);
+  }
+  // 2. Unless the command is already complete, wait for it: on its HW event if it has one (not
+  //    all ROCclr modes support HW events), otherwise for its completion status. cpu_wait always
+  //    waits for the status. A caller that didn't claim a deferred marker can leave here on the
+  //    HW event while the claimer is still completing the batch.
   static constexpr bool kWaitCompletion = true;
   if (cpu_wait || ((command->status() != CL_COMPLETE) &&
                    !device().IsHwEventReady(command->event(), kWaitCompletion, GetSyncPolicy()))) {
     ClPrint(LOG_DETAIL_DEBUG, LOG_CMD,
-            "No HW event or batch size is less than %zu, "
-            "await command completion",
-            minBatchSize);
+            "cpu_wait %d or HW event not ready, await command completion", cpu_wait);
     command->awaitCompletion();
   }
   if (IS_HIP) {
@@ -317,10 +340,8 @@ void HostQueue::loop(device::VirtualDevice* virtualDevice) {
     // Submit to the device queue.
     command->submit(*virtualDevice);
 
-    // A host wait on a batch copy must complete even when the next queued
-    // command depends on the caller. Flush before submitting that command.
-    if (0 == command->type() || (command->type() == ROCCLR_COMMAND_BATCH_COPY_BUFFER &&
-                                 command->profilingInfo().signal_required_)) {
+    // if this is a user invisible marker with a waiting event, then flush
+    if (0 == command->type()) {
       virtualDevice->flush(head);
       tail = head = NULL;
     }

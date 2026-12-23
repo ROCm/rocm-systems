@@ -6,6 +6,7 @@
 #include "graphics/interp_gfx10.h"
 #include "common/alu.h"
 #include "common/float_encoding.h"
+#include "common/sdwa_dispatch.h"
 #include "common/validation.h"
 #include "fp/fma_exceptions.h"
 #include "fp/mixed_fma.h"
@@ -115,8 +116,9 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   constexpr uint64_t fp = kFmaGuestFpFlags | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                           RJ_INTERNAL_ARITH_FP_INPUT_DENORMALS_F16_MASK;
   constexpr uint64_t known =
-      RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C | RJ_INTERNAL_ARITH_ALU_ABS_B |
-      RJ_INTERNAL_ARITH_ALU_ABS_C | RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
+      RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_B |
+      RJ_INTERNAL_ARITH_ALU_NEG_C | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_ABS_C |
+      RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
       (half ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) | (half_out ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0);
   if (int error = validate(flags, mode & ~known, fp)) {
     return error;
@@ -124,11 +126,6 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   if ((flags & RJ_INTERNAL_ARITH_FP_INPUT_DENORMALS_F16_MASK) ==
       RJ_INTERNAL_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
-  }
-  // Only P1LV and P2_F16 have an explicit source-2 arithmetic operand.
-  // Other stages accept but ignore its otherwise unused modifier fields.
-  if constexpr (Op != Stage::P1LV && Op != Stage::P2Half) {
-    mode &= ~(RJ_INTERNAL_ARITH_ALU_NEG_C | RJ_INTERNAL_ARITH_ALU_ABS_C);
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
@@ -145,23 +142,31 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
       }
     }
   }
+  const bool scale_half =
+      half_out && (effective_output_modifiers(flags, mode) & RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
   const uint32_t mixed_mode =
-      (uint32_t(mode) & ~(RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_HIGH_D)) |
+      (uint32_t(mode) & ~(RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_HIGH_D |
+                          (scale_half ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u))) |
       (half ? RJ_INTERNAL_ARITH_MIX_F16_A : 0) | (half_c ? RJ_INTERNAL_ARITH_MIX_F16_C : 0) |
       (half_c && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? RJ_INTERNAL_ARITH_ALU_HIGH_C : 0);
   // Qualified P2_F16 shares mixed FMA's exact NaN priority (A > B > C) and
   // FP16 output denormal flush threshold verified on gfx1010 and gfx1030.
   if constexpr (half_out && Qualified) {
     if (!loose) {
+      int error;
       if constexpr (Lanes == 32) {
         auto call = (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? rj_internal_arith_v_fma_mixhi_f16_w32
                                                           : rj_internal_arith_v_fma_mixlo_f16_w32;
-        return call(flags, exec_mask, mixed_mode, d, a, b, c, nullptr);
+        error = call(flags, exec_mask, mixed_mode, d, a, b, c, nullptr);
       } else {
         auto call = (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? rj_internal_arith_v_fma_mixhi_f16_w64
                                                           : rj_internal_arith_v_fma_mixlo_f16_w64;
-        return call(flags, exec_mask, mixed_mode, d, a, b, c, nullptr);
+        error = call(flags, exec_mask, mixed_mode, d, a, b, c, nullptr);
       }
+      if (!error && scale_half) {
+        scale_sdwa_wave(flags, exec_mask, Lanes, uint32_t(mode), d, SdwaOutput::F16);
+      }
+      return error;
     }
   }
   alignas(64) uint32_t result[Lanes]{};
@@ -292,9 +297,11 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
       computed &= loose || (coefficient < 0x7c00 && (b[lane] & 0x7fffffff) < 0x7f800000 &&
                             (c[lane] & 0x7fffffff) < 0x7f800000);
     }
-    const uint32_t x = !computed && half ? half_input(a[lane], mode & RJ_INTERNAL_ARITH_ALU_HIGH_A)
-                       : !computed       ? a[lane]
-                                         : 0;
+    const uint32_t x =
+        !computed
+            ? alu_input_bits(
+                  half ? half_input(a[lane], mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) : a[lane], mode)
+            : 0;
     uint32_t value = x;
     if constexpr (Op != Stage::Mov) {
       const uint32_t y = !computed ? alu_input_bits(b[lane], mode >> 1) : 0;
@@ -309,7 +316,7 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
       } else if constexpr (half_out) {
         const auto input = [&](uint32_t bits) { return as_float(alu_input_bits(bits, 0, flags)); };
         value = graphics_rounding::fma_f32_to_f16_nearest_environment(
-            as_float(x), input(y), input(z), rounding, mode & RJ_INTERNAL_ARITH_ALU_CLAMP,
+            as_float(x), input(y), input(z), rounding, mixed_mode & RJ_INTERNAL_ARITH_ALU_CLAMP,
             flags & RJ_INTERNAL_ARITH_FP16_OVFL, !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF));
       } else if constexpr (Unfused) {
         if (!loose) {
@@ -347,6 +354,9 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
       }
     }
     result[lane] = value;
+  }
+  if (scale_half) {
+    scale_sdwa_wave(flags, exec_mask, Lanes, uint32_t(mode), result, SdwaOutput::F16);
   }
   for (int lane = 0; lane < Lanes; ++lane) {
     if ((exec_mask >> lane) & 1) {

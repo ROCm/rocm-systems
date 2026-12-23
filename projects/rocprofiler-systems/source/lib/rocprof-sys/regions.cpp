@@ -181,7 +181,7 @@ invoke_category_region_stop(rocprofsys_category_t _category, const char* name,
         using category_type = category_type_id_t<Idx>;
 
         // skip if category is disabled
-        if(!trait::runtime_enabled<category_type>::get())
+        if(tracing::category_pop_disabled<category_type>())
         {
             return;
         }

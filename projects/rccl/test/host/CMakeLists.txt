@@ -779,6 +779,9 @@ function(rccl_standalone_setup)
   set(ACCL_PROFILER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/profiler/accl")
   set(RCCL_SRC_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 
+  # --- inspector profiler plugin directory ---
+  set(INSPECTOR_PLUGIN_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../plugins/profiler/inspector")
+
   # --- Wrapper library for production .cc files that need link stubs ---
   add_library(rccl-source-wrappers STATIC
     mem_manager_src_wrapper.cc
@@ -798,14 +801,22 @@ function(rccl_standalone_setup)
   if(NOT TARGET hip::host)
     find_package(hip QUIET)
   endif()
-  foreach(_hip_tgt hip::host hip::device)
-    if(TARGET ${_hip_tgt})
-      target_include_directories(rccl-source-wrappers PRIVATE
-        $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_INCLUDE_DIRECTORIES>)
-      target_compile_definitions(rccl-source-wrappers PRIVATE
-        $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_COMPILE_DEFINITIONS>)
-    endif()
-  endforeach()
+  # Adds the HIP include dirs to <target>, and with WITH_DEFINITIONS also the
+  # HIP compile definitions.
+  function(rccl_host_use_hip_headers target)
+    cmake_parse_arguments(ARG "WITH_DEFINITIONS" "" "" ${ARGN})
+    foreach(_hip_tgt hip::host hip::device)
+      if(TARGET ${_hip_tgt})
+        target_include_directories(${target} PRIVATE
+          $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_INCLUDE_DIRECTORIES>)
+        if(ARG_WITH_DEFINITIONS)
+          target_compile_definitions(${target} PRIVATE
+            $<TARGET_PROPERTY:${_hip_tgt},INTERFACE_COMPILE_DEFINITIONS>)
+        endif()
+      endif()
+    endforeach()
+  endfunction()
+  rccl_host_use_hip_headers(rccl-source-wrappers WITH_DEFINITIONS)
   # wrapper_link_stubs.cpp defines int-returning HIP stubs, so it must not see
   # the hip_runtime.h that the force-included poison_hip_atomics.h pulls in.
   set_source_files_properties(wrapper_link_stubs.cpp PROPERTIES
@@ -835,6 +846,34 @@ function(rccl_standalone_setup)
     fmt::fmt-header-only
   )
 
+  # --- Inspector plugin under test ---------------------------------------
+  # The inspector vendors its own nccl/ headers (nccl/profiler.h, nccl/common.h)
+  # which collide with RCCL's profiler.h/os.h. Scoping includes per-source is not
+  # enough: the target-level RCCL_INCLUDE_DIRS still win, and inspector.cc's
+  # #include "profiler.h" resolves to the hipified RCCL header. So the plugin
+  # gets its own library whose include path is deliberately only the plugin's own
+  # directories -- it needs nothing from RCCL's include tree.
+  add_library(rccl-inspector-under-test STATIC
+    inspector_wrapper.cc
+    # The inspector's JSON writer is linked for real so the output-file creation
+    # path InspectorPluginTests.cpp exercises is production code end to end.
+    ${INSPECTOR_PLUGIN_DIR}/json.cc
+  )
+  target_include_directories(rccl-inspector-under-test PRIVATE
+    ${INSPECTOR_PLUGIN_DIR}
+    ${INSPECTOR_PLUGIN_DIR}/nccl
+  )
+  # HIP headers only -- rccl-HostUnitTests links no HIP runtime. The few hip*
+  # symbols reached are stubbed in wrapper_link_stubs.cpp (rccl-source-wrappers)
+  # and the plugin's own externals in inspector_wrapper.cc.
+  rccl_host_use_hip_headers(rccl-inspector-under-test)
+  target_compile_definitions(rccl-inspector-under-test PRIVATE
+    __HIP_PLATFORM_AMD__
+    NCCL_OS_LINUX
+  )
+  set_target_properties(rccl-inspector-under-test PROPERTIES
+    POSITION_INDEPENDENT_CODE ON)
+
   # --- Main test executable ---
   add_test_executable(rccl-HostUnitTests
     main.cpp
@@ -853,6 +892,7 @@ function(rccl_standalone_setup)
     ${RCCL_TEST_DIR}/BootstrapBidirTests.cpp
     ${RCCL_TEST_DIR}/AltRsmiTests.cpp
     ${RCCL_TEST_DIR}/AcclProfilerTests.cpp
+    InspectorPluginTests.cpp
     ${RCCL_TEST_DIR}/common/GpuCountProbe.cpp
     ${RCCL_TEST_DIR}/common/ProcessIsolatedTestRunner.cpp
     ${RCCL_HIPIFY_DIR}/src/misc/kernel_config.cc
@@ -867,6 +907,9 @@ function(rccl_standalone_setup)
   set_source_files_properties(${RCCL_TEST_DIR}/AcclProfilerTests.cpp PROPERTIES
     COMPILE_FLAGS "-I${RCCL_SRC_ROOT}/src/include/plugin -I${RCCL_SRC_ROOT}/src/include"
   )
+  # InspectorPluginTests.cpp needs no include flags of its own: it reaches the
+  # units under test through inspector_wrapper.cc's C forwarders and deliberately
+  # includes none of the plugin's headers (see rccl-inspector-under-test above).
 
   target_compile_definitions(rccl-HostUnitTests PRIVATE
     __HIP_PLATFORM_AMD__
@@ -898,6 +941,7 @@ function(rccl_standalone_setup)
     -Wl,--whole-archive
     rccl-source-wrappers
     -Wl,--no-whole-archive
+    rccl-inspector-under-test
   )
 
   # --- Per-mode variables consumed by the shared micro-binary block ---------
@@ -1298,6 +1342,8 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroCpuset cpuset-test.cc
   OBJECT_PREFIX rccl-root-obj)
 
 include("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/host_tests.cmake")
+
+include("${CMAKE_CURRENT_LIST_DIR}/algorithms/direct_a2a/host_tests.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/rma/host_tests.cmake")
 

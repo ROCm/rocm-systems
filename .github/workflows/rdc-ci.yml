@@ -862,7 +862,7 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ env.GRPC_ROOT }}
-        key: grpc-${{ env.GRPC_VERSION }}-static-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
+        key: grpc-${{ env.GRPC_VERSION }}-static-hidden-no-libz-so-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
 
     - name: Build and install gRPC
       if: ${{ steps.grpc-cache.outputs.cache-hit != 'true' }}
@@ -879,12 +879,23 @@ jobs:
           third_party/protobuf \
           third_party/re2 \
           third_party/zlib
-        # Static and position-independent, as TheRock links it into RDC.
+        # Static and position-independent, as TheRock links it into RDC, with
+        # the hidden visibility presets of TheRock's gRPC build
+        # (third-party/grpc/pre_hook_therock-grpc.cmake). The presets hide the
+        # symbols of the bundled zlib's shared library. Skip its examples
+        # (they link it) and zlib's own install (RDC's configure puts
+        # ${GRPC_ROOT}/lib on LD_LIBRARY_PATH, so clang would load that libz).
+        # gRPC still installs the static zlib it links.
         cmake -S /tmp/grpc -B /tmp/grpc/build \
           -DgRPC_INSTALL=ON \
           -DgRPC_BUILD_TESTS=OFF \
           -DBUILD_SHARED_LIBS=OFF \
           -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+          -DCMAKE_C_VISIBILITY_PRESET=hidden \
+          -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
+          -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON \
+          -DZLIB_BUILD_EXAMPLES=OFF \
+          -DSKIP_INSTALL_LIBRARIES=ON \
           -DABSL_PROPAGATE_CXX_STD=ON \
           -DCMAKE_INSTALL_PREFIX="${GRPC_ROOT}" \
           -DCMAKE_INSTALL_LIBDIR=lib \
@@ -897,7 +908,7 @@ jobs:
       uses: actions/cache/save@v4
       with:
         path: ${{ env.GRPC_ROOT }}
-        key: grpc-${{ env.GRPC_VERSION }}-static-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
+        key: grpc-${{ env.GRPC_VERSION }}-static-hidden-no-libz-so-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
 
     - name: Restore .ccache
       id: ccache
@@ -965,6 +976,18 @@ jobs:
             echo "${f} needs a gRPC, protobuf or Abseil library"; exit 1
           fi
         done
+        # librdc_client.so keeps its copy of gRPC to itself: it exports the
+        # entry point librdc_bootstrap looks up, and otherwise only the
+        # __start_/__stop_ bounds the linker makes for its sections.
+        # (ROCm's llvm directory has llvm-readelf but no llvm-nm.)
+        exported="$("${readelf}" --dyn-syms --wide \
+          "${CLANG_PREFIX}/lib/librdc_client.so" \
+          | awk '$1 ~ /^[0-9]+:$/ && $7 != "UND" { sub(/@.*/, "", $8); print $8 }')"
+        grep -qx make_handler <<< "${exported}" \
+          || { echo "librdc_client.so does not export make_handler"; exit 1; }
+        if grep -vxE 'make_handler|__(start|stop)_[A-Za-z0-9_]+' <<< "${exported}"; then
+          echo "librdc_client.so exports the symbols above"; exit 1
+        fi
         # The installed fake-GPU suite carries its stress plumbing.
         for f in conftest.py fake_gpu_stress.py; do
           test -f "${CLANG_PREFIX}/share/rdc/rdctst_tests/fake_gpu/${f}" \

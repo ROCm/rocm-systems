@@ -58,6 +58,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * For stochastic PC sampling, `active_thread_percent` is now a weighted average, where the weight of a sample is its wave occupancy. It shows what an average wave sees, so its values change.
 
+* When ML API trace analysis stops because the profiling runs of a workload differ, the error now says how to fix it.
+
 ### Removed
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.
