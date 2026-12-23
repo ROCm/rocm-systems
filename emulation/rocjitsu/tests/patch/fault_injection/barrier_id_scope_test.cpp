@@ -203,6 +203,8 @@ TEST(BarrierIdScope, RequiresExactLiveSourceAndDifferentKnownDestination) {
   }
   for (const uint64_t offset : {1u, 4u, 8u, 256u}) {
     EXPECT_TRUE(plan_barrier_id_scope(context, "test_kernel0", offset, -2, error).failed());
+    EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+    EXPECT_EQ(error.offset, offset);
   }
   BarrierIdPlan stale;
   EXPECT_TRUE(apply_barrier_id_scope(context, stale, error).failed());

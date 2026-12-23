@@ -1023,7 +1023,9 @@ int run(int argc, char **argv) {
     const FailureOr<BarrierIdPlan> selected =
         plan_barrier_id_scope(context, kernel, exact, destination, error);
     if (selected.failed()) {
-      return reject(error, "selection");
+      // Planning also runs discovery, whose failures can precede the offset lookup.
+      return reject(error, "selection",
+                    error.code == FaultMutationErrorCode::InvalidParameters ? exact : std::nullopt);
     }
     const IsaTargetBinding *target =
         default_isa_target_registry().find_target(context.source().target_id());

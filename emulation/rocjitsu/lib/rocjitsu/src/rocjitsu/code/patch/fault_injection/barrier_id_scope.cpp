@@ -110,7 +110,7 @@ FailureOr<BarrierIdPlan> plan_barrier_id_scope(const FaultMutationContext &conte
         return candidate.members.front().offset;
       });
   if (pair == pairs.end()) {
-    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+    return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "no complete pair at this signal offset", *exact);
   }
   const int32_t id = *destination;

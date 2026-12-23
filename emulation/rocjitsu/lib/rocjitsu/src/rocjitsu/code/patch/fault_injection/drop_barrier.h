@@ -27,10 +27,10 @@ inline constexpr std::string_view kStandaloneWaitAssumption =
     "In rocJitsu, standalone RDNA4 s_barrier_wait 0 returns immediately because no wave joins "
     "a named barrier. Dropping it removes no workgroup synchronization.";
 inline constexpr std::string_view kClusterBarrierAssumption =
-    "Cluster barrier -3 assumes a clustered dispatch with multiple workgroups per cluster; "
-    "it is inert otherwise. A valid pristine barrier requires exactly one signal per workgroup "
-    "after workgroup synchronization, with every wave waiting. Static qualification does not "
-    "verify workgroup size or this protocol.";
+    "Cluster barrier -3 assumes a clustered dispatch with multiple workgroups per cluster, "
+    "and it is inert otherwise. The image using -3 (original or mutant) requires exactly one "
+    "signal per workgroup after workgroup synchronization, with every wave waiting. Static "
+    "qualification does not verify workgroup size or this protocol.";
 
 enum class DropProfile { Logical, Physical, Named };
 enum class PhysicalDropForm { StandaloneWait, Signal, Wait };

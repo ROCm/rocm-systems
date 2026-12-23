@@ -246,6 +246,21 @@ TEST_F(FaultMutationCli, BarrierIdScopeRequiresSignedDestinationAndExactSignal) 
   EXPECT_EQ(read(input_), image);
 }
 
+TEST_F(FaultMutationCli, BarrierIdScopeDistinguishesMissingSignalsFromMissingKernels) {
+  write(input_, test::make_barrier_elf_for_target(
+                    test::kDropRows[2], {test::kMov, test::kSignal, test::kWait, 0xbfb00000u}));
+  for (const char *offset : {"0", "8"}) {
+    expect_rejected(args({"--kind", "BarrierIdScope", "--exact", offset, "--barrier-id", "-2"}));
+    EXPECT_NE(stderr_.find(std::format("code=InvalidParameters offset={} ", offset)),
+              std::string::npos)
+        << stderr_;
+  }
+  expect_rejected({"--input", input_.string(), "--kernel", "missing", "--kind", "BarrierIdScope",
+                   "--exact", "0", "--barrier-id", "-2", "--dry-run"});
+  EXPECT_NE(stderr_.find("code=BadIdentity"), std::string::npos) << stderr_;
+  EXPECT_EQ(stderr_.find("offset="), std::string::npos) << stderr_;
+}
+
 TEST_F(FaultMutationCli, BarrierIdScopeReportsClusterAssumptionsAndRejectsLateFailure) {
   write(input_, test::make_barrier_elf_for_target(test::kDropRows[4],
                                                   {test::kSignal, test::kWait, 0xbfb00000u}));
@@ -255,7 +270,17 @@ TEST_F(FaultMutationCli, BarrierIdScopeReportsClusterAssumptionsAndRejectsLateFa
       << stderr_;
   EXPECT_NE(stdout_.find("target_scope=cluster"), std::string::npos);
   EXPECT_NE(stderr_.find("clustered dispatch"), std::string::npos);
+  EXPECT_NE(stderr_.find("image using -3 (original or mutant) requires exactly one signal per "
+                         "workgroup"),
+            std::string::npos)
+      << stderr_;
   EXPECT_EQ(stderr_.find("Trap-only"), std::string::npos);
+  const std::string preview_warnings = stderr_;
+  ASSERT_EQ(invoke(args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id", "-3"})), 0)
+      << stderr_;
+  EXPECT_EQ(stderr_, preview_warnings);
+  ASSERT_TRUE(std::filesystem::remove(output_));
+
   write(input_, test::make_out_of_range_second_member_elf());
   expect_rejected(args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id", "-4"}));
   EXPECT_NE(stderr_.find("Trap-only"), std::string::npos);

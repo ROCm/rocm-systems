@@ -264,10 +264,13 @@ ordinal. See the [RDNA4 ISA, section 5.6 and Table 24](https://docs.amd.com/api/
 and [CDNA5 ISA, section 5.6 and Table 21](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf).
 CDNA5 ID -3 is admitted as a static cluster barrier, but its operations are
 inert for nonclustered dispatches and single-workgroup clusters.
-A Drop experiment also assumes a valid pristine protocol: exactly one cluster
-signal per workgroup, issued by one wave after workgroup synchronization, with
-every wave waiting for the cluster barrier. Cluster membership alone does not
-establish that protocol. See [CDNA5 ISA, section 5.6.6, page 51](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=60).
+In the image using ID -3, exactly one wave per workgroup must signal after
+workgroup synchronization and every wave must wait for the cluster barrier.
+For Drop this applies to the original image. For `BarrierIdScope`, it applies
+to the original image when -3 is the source and to the mutant when -3 is the
+destination. Retargeting -1 to -3 preserves which waves signal, so a multi-wave
+workgroup can issue too many signals even on a clustered dispatch.
+See [CDNA5 ISA, section 5.6.6, page 51](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/amd-instinct-cdna5-instruction-set-architecture.pdf#page=60).
 Selecting -3 records these preconditions in `DropBarrierResult`; offline
 qualification verifies neither workgroup size nor this protocol.
 
