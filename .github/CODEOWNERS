@@ -16,6 +16,8 @@
 /.github/workflows/profiler-hub-*.yml                                 @ROCm/rocm-profiler-hub
 /.github/workflows/rdc-*.yml                                          @ROCm/rdc-reviewers
 /.github/workflows/rocjitsu-*.yml                                     @ROCm/rocjitsu-core-team
+/.github/scripts/*rocjitsu*                                           @ROCm/rocjitsu-core-team
+/.github/scripts/tests/*rocjitsu*                                     @ROCm/rocjitsu-core-team
 /.github/workflows/rocprof-trace-decoder-*.yml                        @ROCm/rocm-devtools-team
 /.github/workflows/rocprofiler-compute-*.yml                          @ROCm/rocprof-compute-reviewer
 /.github/workflows/rocprofiler-sdk-*.yml                              @ROCm/rocm-devtools-team @ROCm/rocprofiler-owners
