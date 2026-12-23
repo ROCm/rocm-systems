@@ -287,27 +287,31 @@ ncclResult_t MPITestCore::createTestCommunicator()
     }
 
     // No rank may leave setup while its peers are entering the next MPI collective.
-    auto agreeResult = [](ncclResult_t local) {
-        int error = local == ncclInProgress ? ncclSuccess : local;
-        MPI_Allreduce(MPI_IN_PLACE, &error, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        return static_cast<ncclResult_t>(error);
+    auto agreeResult = [world_rank, world_size](ncclResult_t local) {
+        // MPI_MINLOC selects the first failing rank and carries its error code along.
+        // Successful ranks sort last, independent of the numeric values of ncclResult_t.
+        const bool ok = local == ncclSuccess || local == ncclInProgress;
+        int failure[2] = {ok ? world_size : world_rank, static_cast<int>(local)};
+        MPI_Allreduce(MPI_IN_PLACE, failure, 1, MPI_2INT, MPI_MINLOC, MPI_COMM_WORLD);
+        return failure[0] == world_size ? ncclSuccess : static_cast<ncclResult_t>(failure[1]);
     };
 
     ncclResult_t result = world_rank == 0 ? ncclGetUniqueId(&nccl_id_) : ncclSuccess;
     RCCL_TEST_CHECK(agreeResult(result));
     MPI_Bcast(&nccl_id_, sizeof(ncclUniqueId), MPI_BYTE, 0, MPI_COMM_WORLD);
 
-    result = ncclGroupStart();
-    auto group_guard = makeScopeGuard([result]() {
-        if(result == ncclSuccess) (void)ncclGroupEnd();
-    });
-    RCCL_TEST_CHECK(agreeResult(result));
+    ncclResult_t endResult = ncclSuccess;
+    {
+        const ncclResult_t startResult = ncclGroupStart();
+        auto group_guard = makeScopeGuard([startResult, &endResult]() {
+            if(startResult == ncclSuccess) endResult = ncclGroupEnd();
+        });
+        RCCL_TEST_CHECK(agreeResult(startResult));
 
-    ncclConfig_t* config = communicatorConfig();
-    result = config ? ncclCommInitRankConfig(&test_comm_, world_size, nccl_id_, world_rank, config)
-                    : ncclCommInitRank(&test_comm_, world_size, nccl_id_, world_rank);
-    group_guard.dismiss();
-    const ncclResult_t endResult = ncclGroupEnd();
+        ncclConfig_t* config = communicatorConfig();
+        result = config ? ncclCommInitRankConfig(&test_comm_, world_size, nccl_id_, world_rank, config)
+                        : ncclCommInitRank(&test_comm_, world_size, nccl_id_, world_rank);
+    }
     if(result == ncclSuccess || result == ncclInProgress) result = endResult;
 
     // Keep cleanup armed on successful ranks until every rank has a communicator and stream.
