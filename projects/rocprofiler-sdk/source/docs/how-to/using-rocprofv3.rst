@@ -356,6 +356,10 @@ files in every format, with the same columns and argument text:
   on nodes with up to 64 CPUs. ``rocprofv3`` stops with an error only when neither has room.
 - Every process of the application's tree that loads HIP is traced, each with its own output
   files, as without ``--collector``.
+- When the application is interrupted (Ctrl-C) or killed, the calls recorded up to then are
+  written. Calls that had not returned are left out, as without ``--collector``, and a warning
+  names them. A process whose trace buffers found no room runs untraced, and a warning gives its
+  pid.
 - Calls that complete outside ``rocprofv3``'s interception today are included: calls made
   before ``rocprofv3`` wraps the HIP tables, and the HIP teardown at exit (for example
   ``__hipUnregisterFatBinary``).

@@ -193,6 +193,10 @@ struct read_state
     std::map<uint32_t, std::vector<rocprofiler_buffer_tracing_hip_api_ext_record_t>> records   = {};
     rocprofiler_collector_t                                                          collector = {};
     std::string schema_dir                                                                     = {};
+    // calls that had not returned when tracing stopped, by API: not written (see below)
+    std::map<std::pair<rocprofiler_buffer_tracing_kind_t, rocprofiler_tracing_operation_t>,
+             uint64_t>
+        no_end = {};
 };
 
 void
@@ -202,6 +206,14 @@ collect_records(const rocprofiler_buffer_tracing_hip_api_ext_record_t* record,
 {
     auto* state = static_cast<read_state*>(user_data);
     if(!state->domains.wants(record->kind)) return;
+    // A call with no end (the application was killed or interrupted inside it, or its exit
+    // event was lost) has no duration; written as one, it would read as a zero-length call.
+    // As in-process, which records completed calls only, it is left out, and counted.
+    if((info->flags & ROCPROFILER_COLLECTOR_CALL_FLAG_NO_END) != 0)
+    {
+        ++state->no_end[{record->kind, record->operation}];
+        return;
+    }
     state->pids.emplace(info->pid);
     state->records[info->pid].push_back(*record);
     auto [itr, inserted] = state->bounds.try_emplace(
@@ -211,6 +223,41 @@ collect_records(const rocprofiler_buffer_tracing_hip_api_ext_record_t* record,
         itr->second.first  = std::min(itr->second.first, record->start_timestamp);
         itr->second.second = std::max(itr->second.second, record->end_timestamp);
     }
+}
+
+// The calls left out because they had not returned, with the APIs that have the most.
+void
+warn_calls_with_no_end(const read_state& state, const tool::metadata& metadata)
+{
+    if(state.no_end.empty()) return;
+    auto total = uint64_t{0};
+    auto apis  = std::vector<std::pair<uint64_t, std::string>>{};
+    for(const auto& [key, count] : state.no_end)
+    {
+        total += count;
+        apis.emplace_back(count, std::string{metadata.get_operation_name(key.first, key.second)});
+    }
+    std::sort(apis.begin(), apis.end(), [](const auto& lhs, const auto& rhs) {
+        return (lhs.first != rhs.first) ? (lhs.first > rhs.first) : (lhs.second < rhs.second);
+    });
+    constexpr auto shown = size_t{5};
+    auto           names = std::string{};
+    for(size_t i = 0; i < apis.size() && i < shown; ++i)
+        names +=
+            ((i == 0) ? "" : ", ") + apis[i].second + " (" + std::to_string(apis[i].first) + ")";
+    if(apis.size() > shown) names += ", ...";
+    auto one = (total == 1);
+    std::fprintf(stderr,
+                 "%swarning: %lu %s not returned when tracing stopped (the application was "
+                 "interrupted or killed inside %s, or the trace lost %s exit); %s not in the "
+                 "output: %s\n",
+                 log_prefix,
+                 static_cast<unsigned long>(total),
+                 one ? "call had" : "calls had",
+                 one ? "it" : "them",
+                 one ? "its" : "their",
+                 one ? "it is" : "they are",
+                 names.c_str());
 }
 
 bool
@@ -511,7 +558,7 @@ main(int argc, char** argv)
     times.mark("read trace (decode, join, records)");
     if(have_records)
     {
-        if(state.pids.empty())
+        if(state.pids.empty() && state.no_end.empty())
             std::fprintf(stderr,
                          "%swarning: no HIP API calls were recorded. The HIP runtime needs its "
                          "trace probes (built with HIP_ENABLE_ROCM_TRACE=ON), and the "
@@ -519,6 +566,7 @@ main(int argc, char** argv)
                          log_prefix);
 
         auto metadata = tool::metadata{tool::metadata::inprocess{}};
+        warn_calls_with_no_end(state, metadata);
         for(auto traced : state.pids)
         {
             // The command line of the launched application; another process of the tree is
