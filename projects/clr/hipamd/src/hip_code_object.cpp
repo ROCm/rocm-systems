@@ -322,8 +322,10 @@ StatCO::~StatCO() {
   vars_.clear();
 }
 
-hipError_t StatCO::DigestFatBinaryLocked(const void* data, FatBinarySlot& programs) {
-  if (programs.load(std::memory_order_relaxed) != nullptr) {
+hipError_t StatCO::DigestFatBinary(const void* data, FatBinaryInfo*& programs) {
+  std::scoped_lock lock(sclock_);
+
+  if (programs != nullptr) {
     return hipSuccess;
   }
 
@@ -362,15 +364,15 @@ hipError_t StatCO::DigestFatBinaryLocked(const void* data, FatBinarySlot& progra
     IHIP_RETURN_ONFAIL(fat_binary->ExtractFatBinaryUsingCOMGR(g_devices));
   }
 
-  programs.store(fat_binary.release(), std::memory_order_release);
+  programs = fat_binary.release();
   return hipSuccess;
 }
 
-FatBinarySlot* StatCO::AddFatBinary(const void* data) {
+FatBinaryInfo** StatCO::AddFatBinary(const void* data) {
   std::scoped_lock lock(sclock_);
   auto [it, inserted] = modules_.try_emplace(data, nullptr);
   auto& slot = it->second;
-  if (owner_.IsInitialized() && DigestFatBinaryLocked(data, slot) != hipSuccess) {
+  if (owner_.IsInitialized() && DigestFatBinary(data, slot) != hipSuccess) {
     // The compiler gets no cookie to unregister on failure. Preserve an existing deferred slot.
     if (inserted) {
       modules_.erase(it);
@@ -381,7 +383,20 @@ FatBinarySlot* StatCO::AddFatBinary(const void* data) {
   return &slot;
 }
 
-hipError_t StatCO::RemoveFatBinary(FatBinarySlot* module) {
+hipError_t StatCO::GetFatBinary(FatBinaryInfo** module, FatBinaryInfo*& fat_binary) {
+  if (module == nullptr) {
+    return hipErrorInvalidDeviceFunction;
+  }
+
+  std::scoped_lock lock(sclock_);
+  if (*module == nullptr) {
+    IHIP_RETURN_ONFAIL(DigestFatBinary(module_to_hostModule_[module], *module));
+  }
+  fat_binary = *module;
+  return hipSuccess;
+}
+
+hipError_t StatCO::RemoveFatBinary(FatBinaryInfo** module) {
   std::scoped_lock lock(sclock_);
 
   auto hostVarsIter = module_to_hostVars_.find(module);
@@ -434,7 +449,7 @@ hipError_t StatCO::RemoveFatBinary(FatBinarySlot* module) {
     auto hostModule = hostModuleIter->second;
     auto moduleIter = modules_.find(hostModule);
     if (moduleIter != modules_.end()) {
-      delete moduleIter->second.load(std::memory_order_relaxed);
+      delete moduleIter->second;
       modules_.erase(moduleIter);
     } else {
       LogPrintfError("RemoveFatBinary: Unable to find module 0x%x via hostModule 0x%x", module,
@@ -495,7 +510,7 @@ void StatCO::RemoveAllFatBinaries() {
 
   // Delete all fat binary info objects and clear the modules container
   for (auto const& [_, fb_info] : modules_) {
-    delete fb_info.load(std::memory_order_relaxed);
+    delete fb_info;
   }
   modules_.clear();
 }
@@ -531,20 +546,7 @@ hipError_t StatCO::GetFunc(hipFunction_t* hfunc, const void* hostFunction, int d
     return hipErrorInvalidSymbol;
   }
 
-  // Lazy load
-  auto* module = it->second->ModuleInfo();
-  if (module == nullptr) {
-    return hipErrorInvalidDeviceFunction;
-  }
-
-  auto* fat_binary = module->load(std::memory_order_acquire);
-  if (fat_binary == nullptr) {
-    std::scoped_lock lock(sclock_);
-    IHIP_RETURN_ONFAIL(DigestFatBinaryLocked(module_to_hostModule_[module], *module));
-    fat_binary = module->load(std::memory_order_relaxed);
-  }
-
-  return it->second->GetStatFunc(hfunc, deviceId, *fat_binary);
+  return it->second->GetStatFunc(hfunc, deviceId);
 }
 
 hipError_t StatCO::GetFuncAttr(hipFuncAttributes* func_attr, const void* hostFunction,
@@ -556,15 +558,7 @@ hipError_t StatCO::GetFuncAttr(hipFuncAttributes* func_attr, const void* hostFun
     return hipErrorInvalidSymbol;
   }
 
-  // Lazy load
-  auto* module = it->second->ModuleInfo();
-  if (module == nullptr) {
-    return hipErrorInvalidDeviceFunction;
-  }
-
-  IHIP_RETURN_ONFAIL(DigestFatBinaryLocked(module_to_hostModule_[module], *module));
-  return it->second->GetStatFuncAttr(func_attr, deviceId,
-                                    *module->load(std::memory_order_relaxed));
+  return it->second->GetStatFuncAttr(func_attr, deviceId);
 }
 
 hipError_t StatCO::RegisterGlobalVar(const void* hostVar, Var* var) {
@@ -601,9 +595,9 @@ hipError_t StatCO::GetGlobalVar(const void* hostVar, int deviceId, hipDeviceptr_
   }
 
   // Lazy load
-  auto* module = it->second->ModuleInfo();
-  if (module->load(std::memory_order_relaxed) == nullptr) {
-    IHIP_RETURN_ONFAIL(DigestFatBinaryLocked(module_to_hostModule_[module], *module));
+  FatBinaryInfo** module = it->second->ModuleInfo();
+  if (*(module) == nullptr) {
+    IHIP_RETURN_ONFAIL(DigestFatBinary(module_to_hostModule_[module], *module));
   }
 
   amd::Memory* mem = nullptr;
@@ -697,9 +691,9 @@ hipError_t StatCO::InitManagedVarDevicePtr(int deviceId) {
       }
 
       // Lazy load
-      auto* module = var->ModuleInfo();
-      if (module->load(std::memory_order_relaxed) == nullptr) {
-        IHIP_RETURN_ONFAIL(DigestFatBinaryLocked(module_to_hostModule_[module], *module));
+      FatBinaryInfo** module = var->ModuleInfo();
+      if (*(module) == nullptr) {
+        IHIP_RETURN_ONFAIL(DigestFatBinary(module_to_hostModule_[module], *module));
       }
 
       amd::Memory* mem = nullptr;

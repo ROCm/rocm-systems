@@ -12,7 +12,6 @@
 #include "hip_internal.hpp"
 #include "platform/program.hpp"
 
-#include <atomic>
 #include <optional>
 #include <vector>
 
@@ -88,9 +87,6 @@ class FatBinaryInfo {
 
   std::unordered_set<const void*> code_obj_allocations_;  //!< Track allocations for code objects
 };
-
-// Compiler registration cookies identify these slots, which can be read before taking sclock_.
-using FatBinarySlot = std::atomic<FatBinaryInfo*>;
 
 };  // namespace hip
 

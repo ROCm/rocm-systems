@@ -8163,7 +8163,6 @@ static void capture___hipRegisterFunction(void** modules, const void* hostFuncti
   g_real_compiler_table.__hipRegisterFunction_fn(modules, hostFunction, deviceFunction, deviceName, threadLimit, tid, bid, blockDim, gridDim, wSize);
   {
     hrr_args___hipRegisterFunction a{};
-    a.modules = reinterpret_cast<uint64_t>(modules);
     a.hostFunction = reinterpret_cast<uint64_t>(hostFunction);
     a.deviceFunction = reinterpret_cast<uint64_t>(deviceFunction);
     a.deviceName = reinterpret_cast<uint64_t>(deviceName);
@@ -8173,6 +8172,7 @@ static void capture___hipRegisterFunction(void** modules, const void* hostFuncti
     a.blockDim = reinterpret_cast<uint64_t>(blockDim);
     a.gridDim = reinterpret_cast<uint64_t>(gridDim);
     a.wSize = reinterpret_cast<uint64_t>(wSize);
+    if (modules) a.modules = reinterpret_cast<uint64_t>(*modules);
     hrr_cap::writer::write_event_raw(HRR_API_HIPREGISTERFUNCTION, &a.hdr, sizeof(a));
   }
 }
@@ -8197,12 +8197,12 @@ static void capture___hipRegisterSurface(void** modules, void* var, char* hostVa
   g_real_compiler_table.__hipRegisterSurface_fn(modules, var, hostVar, deviceVar, type, ext);
   {
     hrr_args___hipRegisterSurface a{};
-    a.modules = reinterpret_cast<uint64_t>(modules);
     a.var = reinterpret_cast<uint64_t>(var);
     a.hostVar = reinterpret_cast<uint64_t>(hostVar);
     a.deviceVar = reinterpret_cast<uint64_t>(deviceVar);
     a.type = static_cast<decltype(a.type)>(type);
     a.ext = static_cast<decltype(a.ext)>(ext);
+    if (modules) a.modules = reinterpret_cast<uint64_t>(*modules);
     hrr_cap::writer::write_event_raw(HRR_API_HIPREGISTERSURFACE, &a.hdr, sizeof(a));
   }
 }
@@ -8212,13 +8212,13 @@ static void capture___hipRegisterTexture(void** modules, void* var, char* hostVa
   g_real_compiler_table.__hipRegisterTexture_fn(modules, var, hostVar, deviceVar, type, norm, ext);
   {
     hrr_args___hipRegisterTexture a{};
-    a.modules = reinterpret_cast<uint64_t>(modules);
     a.var = reinterpret_cast<uint64_t>(var);
     a.hostVar = reinterpret_cast<uint64_t>(hostVar);
     a.deviceVar = reinterpret_cast<uint64_t>(deviceVar);
     a.type = static_cast<decltype(a.type)>(type);
     a.norm = static_cast<decltype(a.norm)>(norm);
     a.ext = static_cast<decltype(a.ext)>(ext);
+    if (modules) a.modules = reinterpret_cast<uint64_t>(*modules);
     hrr_cap::writer::write_event_raw(HRR_API_HIPREGISTERTEXTURE, &a.hdr, sizeof(a));
   }
 }
@@ -8228,7 +8228,6 @@ static void capture___hipRegisterVar(void** modules, void* var, char* hostVar, c
   g_real_compiler_table.__hipRegisterVar_fn(modules, var, hostVar, deviceVar, ext, size, constant, global);
   {
     hrr_args___hipRegisterVar a{};
-    a.modules = reinterpret_cast<uint64_t>(modules);
     a.var = reinterpret_cast<uint64_t>(var);
     a.hostVar = reinterpret_cast<uint64_t>(hostVar);
     a.deviceVar = reinterpret_cast<uint64_t>(deviceVar);
@@ -8236,6 +8235,7 @@ static void capture___hipRegisterVar(void** modules, void* var, char* hostVar, c
     a.size = static_cast<decltype(a.size)>(size);
     a.constant = static_cast<decltype(a.constant)>(constant);
     a.global = static_cast<decltype(a.global)>(global);
+    if (modules) a.modules = reinterpret_cast<uint64_t>(*modules);
     if (deviceVar) {
       size_t _n = std::strlen(deviceVar);
       if (_n > 255u) {

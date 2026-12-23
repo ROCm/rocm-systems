@@ -223,7 +223,7 @@ void __hipRegisterFunction(void** modules, const void* hostFunction, char* devic
   if (modules == nullptr) {
     return;
   }
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
 
   static const bool enable_deferred_loading = []() {
     const char* var = getenv("HIP_ENABLE_DEFERRED_LOADING");
@@ -264,7 +264,7 @@ void __hipRegisterVar(void** modules,       // The device modules containing cod
   if (modules == nullptr) {
     return;
   }
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Variable,
                                    size, fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
@@ -281,7 +281,7 @@ void __hipRegisterSurface(
   if (modules == nullptr) {
     return;
   }
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Surface,
                                    sizeof(surfaceReference), fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
@@ -310,7 +310,7 @@ void __hipRegisterManagedVar(
   }();
 
   hip::Var* var_ptr = new hip::Var(std::string(name), hip::Var::DeviceVarKind::DVK_Managed, pointer,
-                                   size, align, reinterpret_cast<hip::FatBinarySlot*>(hipModule));
+                                   size, align, reinterpret_cast<hip::FatBinaryInfo**>(hipModule));
 
   if (enable_deferred_loading) {
     *pointer = amd::Os::reserveMemory(0, size, align, amd::Os::MEM_PROT_RW);
@@ -348,7 +348,7 @@ void __hipRegisterTexture(
   if (modules == nullptr) {
     return;
   }
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   hip::Var* var_ptr = new hip::Var(std::string(hostVar), hip::Var::DeviceVarKind::DVK_Texture,
                                    sizeof(textureReference), fat_binary_modules);
   hipError_t err = PlatformState::Instance().StatCO().RegisterGlobalVar(var, var_ptr);
@@ -360,7 +360,7 @@ void __hipUnregisterFatBinary(void** modules) {
   if (modules == nullptr) {
     return;
   }
-  auto* fat_binary_modules = reinterpret_cast<hip::FatBinarySlot*>(modules);
+  auto* fat_binary_modules = reinterpret_cast<hip::FatBinaryInfo**>(modules);
   static std::once_flag unregister_device_sync;
   // If SKIP ABORT is set and GPU is in error, dont need to sync streams.
   if (!HIP_SKIP_ABORT_ON_GPU_ERROR || !amd::Device::IsGPUInError()) {

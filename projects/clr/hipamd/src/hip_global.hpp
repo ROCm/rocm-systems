@@ -36,14 +36,14 @@ inline hipDeviceptr_t memDevPtr(const amd::Memory* m) {
 // Abstract Structures
 class Function {
  public:
-  Function(const std::string& name, FatBinarySlot* modules = nullptr);
+  Function(const std::string& name, FatBinaryInfo** modules = nullptr);
   ~Function();
 
   hipError_t GetDynFunc(hipFunction_t* hfunc, hipModule_t hmod, int deviceId);
-  hipError_t GetStatFunc(hipFunction_t* hfunc, int deviceId, FatBinaryInfo& fat_binary);
-  hipError_t GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId, FatBinaryInfo& fat_binary);
+  hipError_t GetStatFunc(hipFunction_t* hfunc, int deviceId);
+  hipError_t GetStatFuncAttr(hipFuncAttributes* func_attr, int deviceId);
   void ResizeDFunc(size_t size);
-  FatBinarySlot* ModuleInfo() { return modules_; }
+  FatBinaryInfo** ModuleInfo() { return modules_; }
   const std::string& GetName() const { return name_; }
 
  private:
@@ -52,7 +52,7 @@ class Function {
 
   std::vector<std::atomic<amd::Kernel*>> dFunc_;  //!< Per-device kernels for lock-free lookup
   std::string name_;                              //!< Symbol name for kernel lookup in the program
-  FatBinarySlot* modules_;                        //!< Owning fat binary; nullptr for dynamic COs
+  FatBinaryInfo** modules_;                       //!< Owning fat binary; nullptr for dynamic COs
 };
 
 class Var {
@@ -60,10 +60,11 @@ class Var {
   // Types of variable
   enum DeviceVarKind { DVK_Variable = 0, DVK_Surface, DVK_Texture, DVK_Managed };
 
-  Var(const std::string& name, DeviceVarKind dVarKind, size_t size, FatBinarySlot* modules = nullptr);
+  Var(const std::string& name, DeviceVarKind dVarKind, size_t size,
+      FatBinaryInfo** modules = nullptr);
 
   Var(const std::string& name, DeviceVarKind dVarKind, void* pointer, size_t size, unsigned align,
-      FatBinarySlot* modules = nullptr);
+      FatBinaryInfo** modules = nullptr);
 
   ~Var();
 
@@ -75,7 +76,7 @@ class Var {
 
   void ResizeDVar(size_t size) { dMem_.resize(size); }
 
-  FatBinarySlot* ModuleInfo() { return modules_; }
+  FatBinaryInfo** ModuleInfo() { return modules_; }
   DeviceVarKind GetVarKind() const { return dVarKind_; }
   size_t GetSize() const { return size_; }
   size_t GetAlignment() const { return align_; }
@@ -102,7 +103,7 @@ class Var {
   std::string name_;                //!< Symbol name for code-object lookup (not a unique key)
   DeviceVarKind dVarKind_;          //!< Classification: regular, surface, texture, or managed
   size_t size_;                     //!< Size of the variable in bytes
-  FatBinarySlot* modules_;          //!< Owning fat binary; nullptr for dynamic COs
+  FatBinaryInfo** modules_;         //!< Owning fat binary; nullptr for dynamic COs
   void* managedVarPtr_;             //!< Managed storage, or its host shadow ptr (DVK_Managed)
   size_t align_;                    //!< Alignment of the managed allocation in bytes
   bool managedVarMapped_;           //! Set once ihipMallocManaged has run for this variable.
