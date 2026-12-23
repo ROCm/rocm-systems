@@ -417,37 +417,11 @@ signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
     thread_state& thread = entry->second;
     try
     {
-        // Allocate the per-thread ring OFF the signal path, then publish it before
-        // arming the timer so the first tick already has a ring to fill.
-        thread.ring =
-            std::make_unique<snapshot_ring>(k_ring_capacity, k_slot_stack_bytes);
-        const auto ticket = g_ring_table.publish(*thread.ring, stack_end);
-        if(!ticket.has_value())
+        publish_ring(thread, stack_end);
+        if(!create_timer(tid, thread))
         {
-            throw std::runtime_error("signal_capture: ring table full");
-        }
-        thread.ticket = *ticket;
-
-        sigevent sev{};
-        sev.sigev_notify          = SIGEV_THREAD_ID;
-        sev.sigev_signo           = capture_signal();
-        sev._sigev_un._tid        = tid;  // deliver to this specific kernel tid
-        sev.sigev_value.sival_ptr = ring_table::to_signal_value(thread.ticket);
-
-        if(::timer_create(CLOCK_MONOTONIC, &sev, &thread.timer) != 0)
-        {
-            const int err = errno;
-            retire_ring(thread.ticket, std::move(thread.ring));
-            // The thread ended before its timer was armed -- silent. The kernel rejects
-            // a SIGEV_THREAD_ID target that vanished with EINVAL; an EINVAL for a live
-            // thread (bad signal) still throws.
-            if(err == ESRCH || (err == EINVAL && thread_has_exited(tid)))
-            {
-                m_timers.erase(entry);
-                return;
-            }
-            throw std::system_error(err, std::generic_category(),
-                                    "signal_capture: timer_create");
+            m_timers.erase(entry);
+            return;
         }
     } catch(...)
     {
@@ -459,6 +433,45 @@ signal_capture::attach_tid(pid_t tid, std::uint64_t stack_end)
     {
         arm_timer(thread.timer);
     }
+}
+
+void
+signal_capture::publish_ring(thread_state& thread, std::uint64_t stack_end)
+{
+    // Allocate the per-thread ring OFF the signal path, then publish it before
+    // arming the timer so the first tick already has a ring to fill.
+    thread.ring = std::make_unique<snapshot_ring>(k_ring_capacity, k_slot_stack_bytes);
+    const auto ticket = g_ring_table.publish(*thread.ring, stack_end);
+    if(!ticket.has_value())
+    {
+        throw std::runtime_error("signal_capture: ring table full");
+    }
+    thread.ticket = *ticket;
+}
+
+bool
+signal_capture::create_timer(pid_t tid, thread_state& thread)
+{
+    sigevent sev{};
+    sev.sigev_notify          = SIGEV_THREAD_ID;
+    sev.sigev_signo           = capture_signal();
+    sev._sigev_un._tid        = tid;  // deliver to this specific kernel tid
+    sev.sigev_value.sival_ptr = ring_table::to_signal_value(thread.ticket);
+
+    if(::timer_create(CLOCK_MONOTONIC, &sev, &thread.timer) == 0)
+    {
+        return true;
+    }
+    const int err = errno;
+    retire_ring(thread.ticket, std::move(thread.ring));
+    // The thread ended before its timer was armed -- silent. The kernel rejects
+    // a SIGEV_THREAD_ID target that vanished with EINVAL; an EINVAL for a live
+    // thread (bad signal) still throws.
+    if(err == ESRCH || (err == EINVAL && thread_has_exited(tid)))
+    {
+        return false;
+    }
+    throw std::system_error(err, std::generic_category(), "signal_capture: timer_create");
 }
 
 void
@@ -537,30 +550,42 @@ signal_capture::drain_into(streaming_pipeline& pipeline)
     std::uint64_t modules_known_at = 0;
     for(auto& [tid, thread] : m_timers)
     {
-        snapshot_ring& ring = *thread.ring;
-        if(thread.window == nullptr)
-        {
-            thread.window = std::make_unique<snapshot_window>();
-        }
-        for(const snapshot* snap = ring.pop(); snap != nullptr; snap = ring.pop())
-        {
-            if(snap->ts_ns > modules_known_at)
-            {
-                // The reader unwinds this snapshot with the modules it has read so far.
-                modules_known_at = pipeline.poll_modules();
-            }
-            pipeline.on_snapshot(tid, *thread.window, *snap);
-            ring.consume();
-        }
+        drain_ring(tid, thread, pipeline, modules_known_at);
+        forward_lost(thread, pipeline);
+    }
+}
 
-        // Surface ring overflow as lost. Only the delta since the last drain is
-        // forwarded.
-        const std::uint64_t total_lost = ring.lost();
-        if(total_lost > thread.forwarded_lost)
+void
+signal_capture::drain_ring(pid_t tid, thread_state& thread, streaming_pipeline& pipeline,
+                           std::uint64_t& modules_known_at)
+{
+    snapshot_ring& ring = *thread.ring;
+    if(thread.window == nullptr)
+    {
+        thread.window = std::make_unique<snapshot_window>();
+    }
+    for(const snapshot* snap = ring.pop(); snap != nullptr; snap = ring.pop())
+    {
+        if(snap->ts_ns > modules_known_at)
         {
-            pipeline.on_lost(total_lost - thread.forwarded_lost);
-            thread.forwarded_lost = total_lost;
+            // The reader unwinds this snapshot with the modules it has read so far.
+            modules_known_at = pipeline.poll_modules();
         }
+        pipeline.on_snapshot(tid, *thread.window, *snap);
+        ring.consume();
+    }
+}
+
+void
+signal_capture::forward_lost(thread_state& thread, streaming_pipeline& pipeline) noexcept
+{
+    // Surface ring overflow as lost. Only the delta since the last drain is
+    // forwarded.
+    const std::uint64_t total_lost = thread.ring->lost();
+    if(total_lost > thread.forwarded_lost)
+    {
+        pipeline.on_lost(total_lost - thread.forwarded_lost);
+        thread.forwarded_lost = total_lost;
     }
 }
 

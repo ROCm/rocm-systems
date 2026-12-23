@@ -187,6 +187,22 @@ private:
     bool                                    m_armed   = true;
     std::unordered_map<pid_t, thread_state> m_timers;
 
+    // Part of attach_tid(): allocates the thread's ring and publishes it in the ring
+    // table. Throws with nothing published.
+    static void publish_ring(thread_state& thread, std::uint64_t stack_end);
+
+    // Part of attach_tid(): creates the timer that signals @p tid. When that fails it
+    // retires the ring, and returns false for a thread that has ended, else throws.
+    [[nodiscard]] bool create_timer(pid_t tid, thread_state& thread);
+
+    // Part of drain_into(): writes the snapshots of one ring. @p modules_known_at is the
+    // time up to which the stream's module list is complete.
+    static void drain_ring(pid_t tid, thread_state& thread, streaming_pipeline& pipeline,
+                           std::uint64_t& modules_known_at);
+
+    // Part of drain_into(): passes on the samples that the ring lost since the last call.
+    static void forward_lost(thread_state& thread, streaming_pipeline& pipeline) noexcept;
+
     /** A detached thread's ring, kept until no handler can still be writing to it. */
     struct retired_ring
     {
