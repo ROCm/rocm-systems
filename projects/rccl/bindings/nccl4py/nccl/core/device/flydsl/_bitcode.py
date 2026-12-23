@@ -354,21 +354,33 @@ def _slim_cache_dir() -> Path:
         xdg = os.environ.get("XDG_CACHE_HOME")
         d = (Path(xdg) if xdg else Path.home() / ".cache") / "nccl4py" / "flydsl"
         return _checked_cache_dir(d)
-    except (RcclBitcodeError, RuntimeError) as e:  # RuntimeError: no home directory
+    except RuntimeError as e:  # RcclBitcodeError, or Path.home() finding no home directory
         return _per_process_dir(e)
 
 
-def _per_process_dir(why: Exception) -> Path:
-    """A private directory for this process's slims, removed at exit; warns once.
+def _remove_if_creator(d: Path, pid: int) -> None:
+    """Remove ``d``, but only in the process that created it.
 
-    Its slims are as correct as the shared directory's, but FlyDSL's JIT
-    cache hashes the link path, so kernels that link RCCL recompile in every
-    process.
+    A forked child inherits the exit handler and must not delete the
+    directory its parent is still using.
     """
+    if os.getpid() == pid:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def _per_process_dir(why: Exception) -> Path:
+    """A private directory for this process's slims, removed at exit; warns once."""
     global _fallback_dir
     if _fallback_dir is None or not _fallback_dir.is_dir():
-        _fallback_dir = Path(tempfile.mkdtemp(prefix="nccl4py_flydsl_"))
-        atexit.register(shutil.rmtree, _fallback_dir, True)
+        d = Path(tempfile.mkdtemp(prefix="nccl4py_flydsl_"))
+        atexit.register(_remove_if_creator, d, os.getpid())
+        try:
+            # $TMPDIR may be a directory other users can write.
+            d = _checked_cache_dir(d)
+        except RcclBitcodeError as e:
+            _remove_if_creator(d, os.getpid())
+            raise RcclBitcodeError(f"{why}\nThe per-process fallback is unusable too: {e}") from e
+        _fallback_dir = d
         warnings.warn(
             f"{why}\nUsing {_fallback_dir} for this process instead. FlyDSL's "
             "JIT cache keys on the link path, so kernels that link RCCL "
