@@ -352,8 +352,9 @@ Retained direct branches also reject when growth moves their source and
 destination differently, including later allocated sections and loaded tails.
 They also reject when either end lies where growth cannot place it: the old end
 of `.text`, the range above it before the first moved section or LOAD, or past
-the last LOAD. A fallthrough off the
-end of `.text` is such an edge.
+the last LOAD. A fallthrough off the end of `.text` is not such an edge: it
+ends at the `s_endpgm` guard DBI places there (see
+[replacement validation](dbi-design.md#instruction-replacement)).
 Full-text source facts include unreachable references, so discovery may succeed
 while apply rejects the complete Drop batch.
 

@@ -9,6 +9,7 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/code/patch/kernel_text_layout.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include <gtest/gtest.h>
@@ -727,17 +728,107 @@ TEST(TextGrowthPlan, ReplaceTextRefusesLoadsPastRocrsAllocation) {
   EXPECT_FALSE(patcher.replace_text(std::vector<uint8_t>(kTextSize + kGrowth, 0)));
 }
 
-// Replacement batches ask the plan whether each retained edge's ends move together. A fallthrough
-// off the end of .text targets the old end, which appended code takes over.
-TEST(TextGrowthPlan, ReplacementRefusesAFallthroughOffTheEndOfText) {
+// Valid execution never falls through the end of .text, so a replacement batch accepts a .text
+// whose last instruction can. DBI ends the original code with an s_endpgm, and a wave that falls
+// off it stops there instead of running the trampoline after it. The anchor's branch skips the
+// guard.
+TEST(TextGrowthPlan, ReplacementEndsAFallthroughOffTheEndOfTextAtTheGuard) {
   constexpr IsaFamily kArch = IsaFamily::Rdna4;
   const util::FailureOr<uint32_t> nop0 = build_s_nop(0, kArch);
   const util::FailureOr<uint32_t> nop1 = build_s_nop(1, kArch);
   const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
-  ASSERT_TRUE(nop0.succeeded() && nop1.succeeded() && end.succeeded());
+  const util::FailureOr<uint32_t> to_cave = build_s_branch(3, kArch);
+  ASSERT_TRUE(nop0.succeeded() && nop1.succeeded() && end.succeeded() && to_cave.succeeded());
   // Nothing is loaded at the old end of .text: the next LOAD starts a page later.
   const std::vector<uint8_t> image =
       test::make_gfx1200_kernel_elf({nop0.value(), end.value(), nop0.value()}, 0);
+  const AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  constexpr uint64_t kOldEnd = 12;
+  Instrumentor instrumentor(source, kArch);
+  instrumentor.add_point({.anchor_offset = 0,
+                          .kind = InstrumentationKind::ReplaceWithInst,
+                          .probe_symbol = {},
+                          .probe_args = {},
+                          .replacement = InstructionReplacement{
+                              .expected_bytes = instruction_bytes({nop0.value()}),
+                              .replacement_bytes = instruction_bytes({nop1.value()})}});
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  ASSERT_EQ(result.sites.size(), 1u);
+  EXPECT_EQ(result.sites.front().instrumentation_offset, kOldEnd + test::kTextEndGuardBytes);
+  const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
+  ASSERT_TRUE(candidate.is_valid());
+  const std::vector<uint32_t> text = test::section_words(candidate, ".text");
+  ASSERT_GT(text.size(), kOldEnd / sizeof(uint32_t) + 1);
+  // 0 + 4 + 3 * 4: the branch lands one word past the guard.
+  EXPECT_EQ(text[0], to_cave.value());
+  EXPECT_EQ(text[kOldEnd / sizeof(uint32_t)], end.value());
+  EXPECT_EQ(text[kOldEnd / sizeof(uint32_t) + 1], nop1.value());
+}
+
+// Compilers end .text with code-end padding that falls through: s_nop on gfx9 and s_code_end on
+// GFX10 and later. A replacement batch on such a kernel succeeds and the padding ends at the guard.
+TEST(TextGrowthPlan, ReplacementAcceptsCompilerCodeEndPadding) {
+  struct PaddingCase {
+    IsaFamily arch;
+    uint32_t pad_word;
+  };
+  constexpr uint32_t kSNop0 = 0xbf800000u;
+  constexpr uint32_t kSCodeEnd = 0xbf9f0000u;
+  for (const PaddingCase &test_case :
+       {PaddingCase{.arch = IsaFamily::Cdna4, .pad_word = kSNop0},
+        PaddingCase{.arch = IsaFamily::Rdna4, .pad_word = kSCodeEnd}}) {
+    SCOPED_TRACE(static_cast<int>(test_case.arch));
+    const util::FailureOr<uint32_t> nop0 = build_s_nop(0, test_case.arch);
+    const util::FailureOr<uint32_t> nop1 = build_s_nop(1, test_case.arch);
+    const util::FailureOr<uint32_t> end = build_s_endpgm(test_case.arch);
+    ASSERT_TRUE(nop0.succeeded() && nop1.succeeded() && end.succeeded());
+    // The kernel, then the padding the AMDGPU AsmPrinter emits after the last function.
+    std::vector<uint8_t> code = instruction_bytes({nop0.value(), end.value()});
+    ASSERT_TRUE(append_code_end_padding(code, test_case.arch).succeeded());
+    std::vector<uint32_t> words(code.size() / sizeof(uint32_t));
+    std::memcpy(words.data(), code.data(), code.size());
+    ASSERT_GT(words.size(), 2u);
+    ASSERT_EQ(words.back(), test_case.pad_word);
+    const std::vector<uint8_t> image = test_case.arch == IsaFamily::Cdna4
+                                           ? test::make_gfx950_kernel_elf(words, 0)
+                                           : test::make_gfx1200_kernel_elf(words, 0);
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    Instrumentor instrumentor(source, test_case.arch);
+    instrumentor.add_point({.anchor_offset = 0,
+                            .kind = InstrumentationKind::ReplaceWithInst,
+                            .probe_symbol = {},
+                            .probe_args = {},
+                            .replacement = InstructionReplacement{
+                                .expected_bytes = instruction_bytes({nop0.value()}),
+                                .replacement_bytes = instruction_bytes({nop1.value()})}});
+    const InstrumentedCodeObject result = instrumentor.patch();
+    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+    ASSERT_EQ(result.sites.size(), 1u);
+    EXPECT_EQ(result.sites.front().instrumentation_offset, code.size() + test::kTextEndGuardBytes);
+    const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
+    ASSERT_TRUE(candidate.is_valid());
+    const std::vector<uint32_t> text = test::section_words(candidate, ".text");
+    ASSERT_GT(text.size(), words.size());
+    EXPECT_EQ(text[words.size() - 1], test_case.pad_word);
+    EXPECT_EQ(text[words.size()], end.value());
+  }
+}
+
+// A direct branch to the old end of .text names that address explicitly; growth places the guard
+// there, not what the branch reached, so the batch is still refused.
+TEST(TextGrowthPlan, ReplacementRefusesADirectBranchToTheOldTextEnd) {
+  constexpr IsaFamily kArch = IsaFamily::Rdna4;
+  const util::FailureOr<uint32_t> nop0 = build_s_nop(0, kArch);
+  const util::FailureOr<uint32_t> nop1 = build_s_nop(1, kArch);
+  const util::FailureOr<uint32_t> to_end = build_s_branch(1, kArch);
+  const util::FailureOr<uint32_t> end = build_s_endpgm(kArch);
+  ASSERT_TRUE(nop0.succeeded() && nop1.succeeded() && to_end.succeeded() && end.succeeded());
+  // The branch at 4 reaches 4 + 4 + 1 * 4 = 12, the old end of .text.
+  const std::vector<uint8_t> image =
+      test::make_gfx1200_kernel_elf({nop0.value(), to_end.value(), end.value()}, 0);
   const AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
   Instrumentor instrumentor(source, kArch);
@@ -752,9 +843,9 @@ TEST(TextGrowthPlan, ReplacementRefusesAFallthroughOffTheEndOfText) {
   ASSERT_TRUE(result.edit_error.has_value())
       << (result.errors.empty() ? std::string("patched") : result.errors.front());
   EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-  EXPECT_NE(result.edit_error->message.find("fallthrough"), std::string::npos)
+  EXPECT_NE(result.edit_error->message.find("retained direct branch"), std::string::npos)
       << result.edit_error->message;
-  EXPECT_EQ(result.edit_error->offset, 8u);
+  EXPECT_EQ(result.edit_error->offset, 4u);
   EXPECT_TRUE(result.elf_bytes.empty());
 }
 

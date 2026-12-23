@@ -22,7 +22,7 @@
 ///   (preflight: per-site plan + built bytes, accumulated locally)
 ///         |  KernelEntry callbacks: retarget only the entry-stub branch
 ///         |  checked transaction into the private original-text buffer
-///         |  append probe bodies, entry stub and trampolines to .text
+///         |  append the end guard, probe bodies, entry stub and trampolines to .text
 ///         |  replace_text() + finalize ELF/resource updates
 ///         v
 ///   InstrumentedCodeObject      -- patch(): patched ELF + diagnostics
@@ -380,7 +380,8 @@ validate_anchor(const Instruction &anchor, uint64_t anchor_offset,
 /// Observation plans emit an inline nop before replaying the original.
 /// Replacement plans omit the original and emit their supplied body (or empty
 /// deletion) after any probe envelope. Probe-call plans share the base fields.
-/// The caller chooses @p trampoline_offset (typically `patcher.text_size()`).
+/// The caller chooses @p trampoline_offset (at or past the cave start, one word past
+/// `patcher.text_size()`).
 /// @returns std::nullopt for an unsupported architecture; writes the reason to
 /// @p error_out when supplied.
 [[nodiscard]] std::optional<TrampolinePlan>

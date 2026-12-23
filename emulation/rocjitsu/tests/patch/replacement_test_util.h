@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "../dbi_test_util.h"
 #include "../rewritable_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
@@ -198,10 +199,16 @@ expected_replacement_image(const AmdGpuCodeObject &source,
   const auto *data = reinterpret_cast<const uint8_t *>(text.data());
   std::vector<uint8_t> expected_text(data, data + text.size());
   const util::FailureOr<uint32_t> maybe_nop = build_s_nop(0, arch);
-  if (maybe_nop.failed()) {
+  const util::FailureOr<uint32_t> maybe_endpgm = build_s_endpgm(arch);
+  if (maybe_nop.failed() || maybe_endpgm.failed()) {
     return std::nullopt;
   }
   const uint32_t nop = maybe_nop.value();
+  // The caves follow the s_endpgm that ends the original code.
+  const uint32_t guard = maybe_endpgm.value();
+  static_assert(sizeof(guard) == kTextEndGuardBytes);
+  const auto *guard_bytes = reinterpret_cast<const uint8_t *>(&guard);
+  expected_text.insert(expected_text.end(), guard_bytes, guard_bytes + sizeof(guard));
   std::unique_ptr<Decoder> decoder =
       source.target_id() == ROCJITSU_CODE_TARGET_INVALID
           ? Decoder::create(arch)

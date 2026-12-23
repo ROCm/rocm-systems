@@ -73,7 +73,6 @@ struct SourceTextFacts {
   struct ControlFlowEdge {
     SourceLocation source;
     uint64_t destination;
-    bool fallthrough = false;
   };
   InstructionBoundaries boundaries;
   TextEditReferences references;
@@ -1272,6 +1271,29 @@ bool plan_acc_spills(const RegisterSet &spill_set, uint32_t acc_count, SpillMana
 }
 
 namespace {
+
+// DBI appends its code after an s_endpgm at the old end of .text. Valid execution never falls
+// through the end of .text, and DBI does not preserve a program that does: a wave that falls off
+// the original code ends at the guard instead of running instrumentation. Branches into the
+// appended code target offsets past the guard; a trampoline that returns past the last original
+// instruction lands on it.
+constexpr uint64_t kTextEndGuardBytes = sizeof(uint32_t);
+
+// The first byte of the appended code.
+[[nodiscard]] uint64_t first_cave_offset(const CodeObjectPatcher &patcher) {
+  return patcher.text_size() + kTextEndGuardBytes;
+}
+
+[[nodiscard]] util::Result append_text_end_guard(std::vector<uint8_t> &text,
+                                                 rocjitsu::IsaFamily arch) {
+  const util::FailureOr<uint32_t> endpgm = build_s_endpgm(arch);
+  if (endpgm.failed()) {
+    return util::Result::failure();
+  }
+  const uint32_t word = endpgm.value();
+  append_words(text, std::span(&word, 1));
+  return util::Result::success();
+}
 
 // Fill the layout/identity fields shared by every trampoline plan
 TrampolinePlan make_base_plan(const ResolvedInstrumentationSite &site, rocjitsu::IsaFamily arch,
@@ -2506,18 +2528,6 @@ bool Instrumentor::ensure_source_facts(TextEditError &error) {
     if (references.size() != reference_count) {
       facts->flow_edges.push_back({.source = source, .destination = references.back()});
     }
-    const bool unconditional_branch =
-        (instruction.flags() & BRANCH) != 0 && (instruction.flags() & COND_BRANCH) == 0;
-    const bool can_fall_through = !is_program_path_terminator(instruction) &&
-                                  !unconditional_branch &&
-                                  ((instruction.flags() & INDIRECT_BRANCH) == 0 ||
-                                   indirect_branch_falls_through(instruction));
-    const uint64_t size = instruction.size();
-    if (can_fall_through && size <= section.size() &&
-        instruction.src_loc() == section.size() - size) {
-      facts->flow_edges.push_back(
-          {.source = source, .destination = section.vaddr() + section.size(), .fallthrough = true});
-    }
     if (instruction.mnemonic() == "s_getpc_b64" || instruction.mnemonic() == "s_get_pc_i64") {
       facts->pc_reads.push_back(source);
     }
@@ -2639,7 +2649,7 @@ bool Instrumentor::ensure_source_facts(TextEditError &error) {
       }
       return false;
     }
-    if (!edge.fallthrough && !edge.source.text_offset) {
+    if (!edge.source.text_offset) {
       facts->references.branch_addresses.push_back(edge.destination);
     }
   }
@@ -2903,6 +2913,12 @@ bool Instrumentor::prepare_mutation_analysis(
   CodeObjectPatcher patcher(*rewritable_);
   const size_t original_size = patcher.text_bytes().size();
   std::vector<uint8_t> text(patcher.text_bytes().begin(), patcher.text_bytes().end());
+  if (append_text_end_guard(text, arch_).failed()) {
+    error = {.code = TextEditErrorCode::UnsupportedTarget,
+             .offset = 0,
+             .message = "cannot encode the .text end guard"};
+    return false;
+  }
   std::vector<CheckedTextEdit> edits;
   for (const ResolvedInstrumentationSite &site : replacements) {
     const TrampolinePlan plan = make_base_plan(site, arch_, text.size());
@@ -3214,9 +3230,7 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
           continue;
         }
         out.errors.emplace_back(
-            edge.fallthrough
-                ? "replacement growth cannot preserve a retained fallthrough edge"
-                : "replacement growth cannot preserve a retained direct branch displacement");
+            "replacement growth cannot preserve a retained direct branch displacement");
         if (!edge.source.text_offset) {
           out.errors.back() += " (source VA " + std::to_string(edge.source.address) + ")";
         }
@@ -3873,7 +3887,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
 
   // Refused above unless obj_ is rewritable.
   CodeObjectPatcher patcher(*rewritable_);
-  uint64_t cursor = patcher.text_size();
+  uint64_t cursor = first_cave_offset(patcher);
   std::vector<EntryPatchPlan> plans(requests.size());
   for (size_t index = 0; index < requests.size(); ++index) {
     const EntryInstrumentationOptions &request = requests[index];
@@ -3998,6 +4012,10 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       result.edit_error = std::move(edit_error);
       return result;
     }
+  }
+  if (append_text_end_guard(new_text, arch_).failed()) {
+    result.errors.emplace_back("cannot encode the .text end guard");
+    return result;
   }
   for (const EntryPatchPlan &plan : plans) {
     for (const ProbeCallable &probe : plan.resolved.probes) {
@@ -4274,11 +4292,10 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   }
 
   // Construct the patcher and preflight builder output before mutating it.
-  // Each trampoline is appended directly after the original .text bytes as a
-  // local code cave (as in the current DBT design). resolve_points() refused unless obj_ is
-  // rewritable.
+  // Each trampoline is appended after the original .text bytes and the guard that ends them, as a
+  // local code cave. resolve_points() refused unless obj_ is rewritable.
   CodeObjectPatcher patcher(*rewritable_);
-  const uint64_t cave_start = planning_cave_offset_.value_or(patcher.text_size());
+  const uint64_t cave_start = planning_cave_offset_.value_or(first_cave_offset(patcher));
   const std::vector<KernelDescriptorInfo> &kernels = resolved.kernels;
 
   // Reuse the bank proof from resolution when present, and otherwise build
@@ -4331,14 +4348,14 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     }
   }
 
-  // Lay out the appended region as [probe bodies][s_nop padding][entry stub]
+  // Lay out the appended region as [guard][probe bodies][s_nop padding][entry stub]
   // [trampolines], the padding and stub only when the kernel has an entry
   // prologue. Each distinct probe body is copied once, ahead of the trampolines
   // that call into it, so a trampoline's target address is known before it is
   // emitted and sites sharing a probe share its single body.
   const auto &sites = resolved.sites;
   // Allocate offsets for each probe body, starting at the local cave (the first
-  // byte after the original .text). The site loop below continues advancing this
+  // byte after the guard). The site loop below continues advancing this
   // same cursor so trampolines follow the probe bodies.
   uint64_t cave_cursor = cave_start;
   for (ProbeCallable &probe : resolved.probes) {
@@ -4961,10 +4978,14 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       return result;
     }
   }
-  // Append in the laid-out order: probe bodies first (one per distinct probe),
+  // Append in the laid-out order: the guard, probe bodies (one per distinct probe),
   // then the padding and the entry stub, then the per-site trampolines.
   auto record_append_error = [&](std::string_view message) { result.errors.emplace_back(message); };
   const util::DiagnosticEmitter append_error(record_append_error);
+  if (append_text_end_guard(new_text, arch_).failed()) {
+    result.errors.emplace_back("cannot encode the .text end guard");
+    return result;
+  }
   for (const ProbeCallable &probe : resolved.probes) {
     append_words(new_text, probe.body_words);
   }

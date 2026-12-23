@@ -6,6 +6,7 @@
 #include "../amdgpu_elf_test_support.h"
 #include "../amdhsa_metadata_test_util.h"
 #include "../dbi_test_util.h"
+#include "../instrumentor_test_access.h"
 #include "loaded_prefix_test_util.h"
 #include "replacement_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -571,6 +572,34 @@ TEST(InstrumentorReplacement, DoesNotApplyObservationalBranchStackGate) {
                            {{.offset = 0,
                              .expected = instruction_bytes({nop}),
                              .replacement = instruction_bytes({changed})}});
+}
+
+// A batch with a replacement and a probe is analyzed in a private layout that must match the
+// emitted one: the original .text, the s_endpgm guard, then the trampolines. Without the guard the
+// last s_nop would fall through into the first trampoline there, a path the output does not have.
+TEST(InstrumentorReplacement, AnalysisLayoutEndsTheOriginalCodeWithTheGuard) {
+  const std::vector<uint8_t> image = test::make_gfx950_kernel_elf(
+      {test::kMovS8Zero, kNop0Word, kNop0Word}, 0, test::kCallableProbeGranulatedSgprCount);
+  const std::vector<uint8_t> probe_image = test::make_gfx950_probe_elf("probe", {kSetpc30Word});
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const AmdGpuCodeObject probe(probe_image.data(), probe_image.size());
+  constexpr uint64_t kOldEnd = 12;
+  Instrumentor instrumentor(source, kArch);
+  instrumentor.add_point(replacement_point(0, {test::kMovS8Zero}, {kNop1Word}));
+  instrumentor.add_point(
+      {.anchor_offset = 4, .probe_obj = &probe, .probe_symbol = "probe", .probe_args = {}});
+  const InstrumentedCodeObject result = instrumentor.patch();
+  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+  const AmdGpuCodeObject *analysis = InstrumentorTestAccess::analysis_object(instrumentor);
+  ASSERT_NE(analysis, nullptr);
+  const std::vector<uint32_t> words = test::section_words(*analysis, ".text");
+  ASSERT_GT(words.size(), kOldEnd / sizeof(uint32_t) + 1);
+  EXPECT_EQ(words[kOldEnd / sizeof(uint32_t)], kEndpgmWord);
+  // 0 + 4 + 3 * 4: the replacement's branch lands one word past the guard.
+  const util::FailureOr<uint32_t> to_cave = build_s_branch(3, kArch);
+  ASSERT_TRUE(to_cave.succeeded());
+  EXPECT_EQ(words[0], to_cave.value());
+  EXPECT_EQ(words[kOldEnd / sizeof(uint32_t) + 1], kNop1Word);
 }
 
 TEST(InstrumentorReplacement, DoesNotRequireProbeRegisterOrScratchResources) {

@@ -172,16 +172,31 @@ whose actual target stays fixed while unrelated metadata moves. Removing every
 source getpc in the batch remains permitted. The check uses immutable source
 facts across queries and forks; this movement guard does not require liveness.
 
-Retained direct branches and the fallthrough off the end of `.text` are checked
-against storage moved by growth, including allocated sections and unsectioned
-loaded tails. A batch that changes the distance between a retained edge's source
-and destination is rejected before publishing ELF bytes or sites. Edges whose
+Retained direct branches are checked against storage moved by growth,
+including allocated sections and unsectioned loaded tails. A batch that changes
+the distance between a retained edge's source and destination is rejected
+before publishing ELF bytes or sites. Edges whose
 source and target both stay fixed or move together remain supported. Only edges
 removed from `.text` by the batch are excluded. `.text` is the only executable
 section and no loader write lands in it (see
 [ELF layout assumptions](#elf-layout-assumptions)), so these checks decode
 `.text` alone. They reuse the boundary index's checked destination arithmetic
 and shared source-facts lifetime across queries and forks.
+
+DBI assumes valid execution never falls through the end of `.text`, and does
+not preserve a program that does. It places one `s_endpgm` at the old end of
+`.text`, ahead of everything it appends (probe bodies, the entry stub and the
+trampolines), so a wave that falls off the original code, through the
+compiler's code-end padding or out of a trampoline that returns to the old end,
+ends there instead of running instrumentation. Branches into the appended code
+target offsets past the guard. A replacement batch therefore
+accepts the implicit fallthrough off the old end. A retained direct branch to
+the old end is still refused, and `RewritableCodeObject::verify()` still
+refuses a relocation value or a kernel descriptor entry there. The guard takes
+one word ahead of the appended code, so the largest `.text` whose trampolines
+and entry stub stay within `s_branch` range shrinks by one word. The entry
+stub keeps its entry's residue modulo 256, so that word moves it by 0 or 256
+bytes.
 
 A replacement point can carry the normal callable-probe fields; its probe runs
 before the replacement body. One separate callable `BeforeInst` at the same offset
@@ -469,9 +484,9 @@ The intermediate site/plan types are expected to thicken as the framework grows 
 
 Owns ELF-level mutations. All operations apply checked branch splices to private original text. The common path applies
 its validated original-text anchor edits to a local text buffer, then
-assembles the new `.text` (the already-edited original text,
-then the probe bodies, the `s_nop`-padded entry-prologue stub if there is one,
-every trampoline appended after the original bytes with `append_words()` /
+assembles the new `.text` (the already-edited original text, the `s_endpgm`
+that ends it, then the probe bodies, the `s_nop`-padded entry-prologue stub if
+there is one, every trampoline appended after them with `append_words()` /
 `append_nop_padding()`, and the code-end padding from `append_code_end_padding()`),
 and applies it with a single `replace_text()`. A patch
 carrying an entry prologue first calls `redirect_kernel_entry()` to point the
@@ -493,7 +508,8 @@ published.
 The patcher accepts any well-formed mutation request; layout decisions stay in
 the orchestrator. Trampolines live inside `.text` as a local code cave (the same
 layout DBT uses) rather than a separate section, so cave offsets are plain
-`.text`-relative bytes in `[text_size, text_size + cave_bytes)`.
+`.text`-relative bytes in `[text_size + 4, text_size + 4 + cave_bytes)`, after
+the `s_endpgm` guard at `text_size`.
 
 #### ELF layout assumptions
 
@@ -886,8 +902,8 @@ For a code object with one queued `BeforeInst` at `anchor_offset` and no callabl
 
 1. **Lazy block decode:** On the first stage that needs the CFG, check source-target admission and select the concrete-target decoder, or the caller architecture's decoder when no concrete target binding exists. `BasicBlock::build` populates `blocks_`, and decoded instructions populate the full-text `InstructionBoundaries` index. An unsupported architecture or recognized source mismatch surfaces as a fatal error here. The final checked batch uses this same selection.
 2. **Validate:** `validate_points()` walks `points_`; for each, `find_instruction_at_offset()` locates the decoded `Instruction`, then `validate_anchor()` runs milestone-scoped + structural checks and produces a `ResolvedInstrumentationSite` capturing the original bytes.
-3. **Plan + build (preflight):** For each site, `make_trampoline_plan(site, arch, trampoline_offset)` produces a canonical inline-nop plan (`before_items = {{ s_nop 0 }}`, `emit_original = true`); `validate_inline_nop_plan()` rechecks shape; `TrampolineBuilder::build(plan)` lowers it to `TrampolineBytes`. The trampoline cursor begins at `patcher.text_size()` (the first byte of the local cave) and advances by each built trampoline's size. Nothing is written to the patcher yet.
-4. **Assemble + replace:** Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append probe bodies, the entry stub, and trampolines in their planned order, then the code-end padding. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single `patcher.replace_text()` grows `.text` in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.
+3. **Plan + build (preflight):** For each site, `make_trampoline_plan(site, arch, trampoline_offset)` produces a canonical inline-nop plan (`before_items = {{ s_nop 0 }}`, `emit_original = true`); `validate_inline_nop_plan()` rechecks shape; `TrampolineBuilder::build(plan)` lowers it to `TrampolineBytes`. The trampoline cursor begins one word past `patcher.text_size()`, after the `.text` end guard (the first byte of the local cave), and advances by each built trampoline's size. Nothing is written to the patcher yet.
+4. **Assemble + replace:** Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append the `.text` end guard (`s_endpgm`), probe bodies, the entry stub, and trampolines in their planned order, then the code-end padding. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single `patcher.replace_text()` grows `.text` in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.
 5. **Emit:** `patcher.emit()` returns the patched ELF.
 
 The trampolines live inside `.text`, immediately after the original kernel bytes (like what DBT currently does). Keeping a single executable `.text` section avoids loaders that only treat `.text` as executable, and keeps cave offsets expressible as `.text`-relative bytes. Because the original bytes do not move, no branch offsets in the original code are relocated — only the in-place `s_branch` at each anchor is rewritten. One site lays out as:
@@ -899,7 +915,9 @@ The trampolines live inside `.text`, immediately after the original kernel bytes
   @ anchor_offset:
     s_branch <trampoline>       <-- forward branch into the local cave
   ...
-  [local cave, after the original bytes]
+  @ text_size:
+    s_endpgm                    <-- guard: a wave falling off the original code ends here
+  [local cave, after the guard]
   @ trampoline_offset:
     s_nop 0                     <-- inline-nop body (the probe-call variant is described below)
     <relocated original word(s)> <-- 4, 8 or 12 bytes, same encoding as the anchor
@@ -915,7 +933,7 @@ Branch offsets are computed in SOPP `simm16` units; the trampoline must lie with
 
 ## Instrumentation Flow (probe-call)
 
-A probe-call point sets `probe_obj` + `probe_symbol`. Resolution copies the probe's self-contained body (`rj_nop_probe`: `s_waitcnt` then `s_setpc_b64 s[30:31]`) once into the cave; sites sharing a `(probe_obj, probe_symbol)` reuse that one copy. The cave is laid out as `[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]` after the original kernel bytes; the padding and stub are present only when the kernel has an entry prologue. The forward `s_branch` at the anchor targets the trampoline (not the body); the trampoline *calls* the body via `s_swappc_b64`.
+A probe-call point sets `probe_obj` + `probe_symbol`. Resolution copies the probe's self-contained body (`rj_nop_probe`: `s_waitcnt` then `s_setpc_b64 s[30:31]`) once into the cave; sites sharing a `(probe_obj, probe_symbol)` reuse that one copy. The cave is laid out as `[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]` after the original kernel bytes and the `.text` end guard; the padding and stub are present only when the kernel has an entry prologue. The forward `s_branch` at the anchor targets the trampoline (not the body); the trampoline *calls* the body via `s_swappc_b64`.
 
 The relocated original precedes the call envelope for `AfterInst` and follows
 it for `BeforeInst`:

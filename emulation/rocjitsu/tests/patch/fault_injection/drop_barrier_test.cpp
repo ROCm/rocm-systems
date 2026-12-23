@@ -370,13 +370,16 @@ TEST_P(FaultDropBarrierFamily, CompleteLogicalBarrierPreservesTargetWaveAndOther
   ASSERT_EQ(direct.patches.size(), selection.barrier().members.size());
   EXPECT_EQ(direct.elf_bytes, result.value().image);
   ASSERT_EQ(direct.sites.size(), selection.barrier().members.size());
+  // The caves are consecutive 8-byte [s_nop 0][s_branch back] pairs past the old .text.
+  const uint64_t first_cave = direct.sites.front().instrumentation_offset;
+  EXPECT_GT(first_cave, inventory.value().section().size);
   for (size_t index = 0; index < direct.sites.size(); ++index) {
     const StaticBarrierMember &member = selection.barrier().members[index];
     const InstrumentedSite &site = direct.sites[index];
     EXPECT_EQ(site.kind, InstrumentationKind::ReplaceWithInst);
     EXPECT_EQ(site.original_offset, member.offset);
     EXPECT_EQ(site.original_size, member.bytes.size());
-    const uint64_t cave = inventory.value().section().size + index * 8;
+    const uint64_t cave = first_cave + index * 8;
     EXPECT_EQ(site.guest_offset, cave);
     EXPECT_EQ(site.guest_size, sizeof(nop));
     EXPECT_EQ(site.instrumentation_offset, cave);
@@ -623,8 +626,13 @@ TEST_P(FaultDropBarrierRdna3, GoldenEncodingsAndExactDeltaPreserveDescriptor) {
   EXPECT_EQ(result.value().logical_mutation_count, 1u);
   ASSERT_EQ(result.value().selection.barrier().members.size(), 1u);
   EXPECT_EQ(result.value().selection.barrier().members.front().offset, 16u);
-  const size_t replacement_offset =
-      inventory.value().section().file_offset + inventory.value().section().size;
+  // The dropped member branches to its cave, which starts with RDNA3's s_nop 0.
+  const size_t anchor_offset = inventory.value().section().file_offset + 16;
+  ASSERT_GE(result.value().image.size(), anchor_offset + 4);
+  uint32_t branch = 0;
+  std::memcpy(&branch, result.value().image.data() + anchor_offset, sizeof(branch));
+  const size_t replacement_offset = static_cast<size_t>(static_cast<int64_t>(anchor_offset) + 4 +
+                                                        static_cast<int16_t>(branch & 0xffffu) * 4);
   ASSERT_GE(result.value().image.size(), replacement_offset + 4);
   EXPECT_EQ((std::vector<uint8_t>(result.value().image.begin() + replacement_offset,
                                   result.value().image.begin() + replacement_offset + 4)),

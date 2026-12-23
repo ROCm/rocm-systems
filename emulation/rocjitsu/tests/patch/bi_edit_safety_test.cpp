@@ -693,7 +693,7 @@ void expect_unmoved_load_growth_policy(const UnmovedLoadRange &range) {
     std::vector<uint8_t> loaded(0x10000, 0);
     ASSERT_NO_FATAL_FAILURE(replay_load_segments(result.elf_bytes, loaded));
     const uint64_t cave_offset = result.sites.front().instrumentation_offset;
-    ASSERT_EQ(cave_offset, original_text.size());
+    ASSERT_EQ(cave_offset, original_text.size() + test::kTextEndGuardBytes);
     ASSERT_NO_FATAL_FAILURE(expect_anchor_branch_to_cave(emitted_text, cave_offset));
     ASSERT_LE(cave_offset, emitted_text.size());
     ASSERT_LE(sizeof(uint32_t), emitted_text.size() - cave_offset);

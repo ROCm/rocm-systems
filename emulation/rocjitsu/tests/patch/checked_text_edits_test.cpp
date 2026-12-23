@@ -477,7 +477,7 @@ TEST(CheckedTextEdits, ThreeNonadjacentCompleteExtentsPreserveOtherTextAndDescri
   EXPECT_EQ(kernels.size(), 1u);
   ASSERT_LE(text.size(), emitted_text.size());
   ASSERT_EQ(result.value().sites.size(), requests.size());
-  uint64_t cave_offset = text.size();
+  uint64_t cave_offset = text.size() + test::kTextEndGuardBytes;
   for (size_t index = 0; index < requests.size(); ++index) {
     const InstrumentedSite &site = result.value().sites[index];
     EXPECT_EQ(site.kind, InstrumentationKind::ReplaceWithInst);
@@ -560,7 +560,8 @@ TEST(CheckedTextEdits, TrampolinePayloadLengthIsIndependentOfCompleteSourceExten
             result, original.offset, static_cast<uint32_t>(original.expected.size()), body,
             test_case.arch, false));
         EXPECT_FALSE(result.edit_error);
-        EXPECT_EQ(result.sites.front().guest_offset, source.text_sections().front()->size());
+        EXPECT_EQ(result.sites.front().guest_offset,
+                  source.text_sections().front()->size() + test::kTextEndGuardBytes);
         EXPECT_TRUE(matches_checked_output(source, std::span(&edit, 1), result.elf_bytes));
         EXPECT_TRUE(test::source_image_matches(source, test_case.image));
       }
@@ -597,7 +598,8 @@ TEST(CheckedTextEdits, TerminalReplacementHasNoReturnBranchOrOriginalReplay) {
     ASSERT_TRUE(candidate.is_valid());
     EXPECT_EQ(
         test::code_end_offset(test::section_words(candidate, ".text"), source_architecture(source)),
-        source.text_sections().front()->size() + edit.replacement.size());
+        source.text_sections().front()->size() + test::kTextEndGuardBytes +
+            edit.replacement.size());
     EXPECT_EQ(result.sites.front().guest_size, edit.replacement.size());
   }
   EXPECT_TRUE(test::source_image_matches(source, image));
