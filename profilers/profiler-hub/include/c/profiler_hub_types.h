@@ -326,8 +326,8 @@ extern "C"
         ph_optional_uint64_t instance_id;
         ph_optional_uint64_t is_constant;
         ph_optional_uint64_t is_derived;
-        uint64_t             id;  /**< rocpd_info_pmc.id. Not a list index. */
-        uint64_t             pid; /**< rocpd_info_process.id. Not the OS pid. 0 if none. */
+        uint64_t             id; /**< rocpd_info_pmc.id. Not a list index. */
+        uint64_t pid;            /**< rocpd_info_process.id. Not the OS pid. 0 if none. */
     } ph_pmc_info_t;
 
     /** @brief A list of PMC descriptions; same lifetime rule as ph_track_list_t. */
