@@ -2054,6 +2054,16 @@
       },
       "tests": [
         {
+          "name": "UBR_AllReduce_StreamFailureOnOneRankCleansUpAllRanks",
+          "description": "Check that a stream failure on rank 1 releases the communicator and stream on both ranks",
+          "test_filter": "UBR_AllReduce.StreamFailureOnOneRankCleansUpAllRanks"
+        },
+        {
+          "name": "GraphCapture_AllToAll_RegistrationLogSubsystems",
+          "description": "Check registration logging with included and excluded debug subsystems",
+          "test_filter": "GraphCapture_AllToAll.RegistrationLogSubsystems"
+        },
+        {
           "name": "CommMPITests_TrafficClass",
           "description": "CommMPITests traffic class (ncclCommInitRankConfig)",
           "test_filter": "TrafficClassMPITest.*"
