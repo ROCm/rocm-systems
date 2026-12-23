@@ -204,8 +204,9 @@ std::vector<FaultMutationCapability> fault_mutation_capabilities() {
 
 // A single block iterator cannot cross a branch target or another block boundary.
 // CDNA5 SOP1 init/join/signal use SSRC0[7:0] = 128 + ID and zero SDST[22:16].
-// Check the whole word to exclude aliases. SOPP wait carries the ID directly in
-// SIMM16, while leave has fixed-zero SIMM16 and refers to the last join.
+// Check the whole word to exclude aliases. On CDNA5, any nonnegative wait SIMM16
+// refers to the last joined barrier, as does leave with its fixed-zero SIMM16.
+// The named Drop profile additionally requires the wait immediate to match the joined ID.
 FaultMutationError qualify_named_lifecycles(const FaultSourceFacts &facts,
                                             std::vector<NamedBarrierLifecycle> &lifecycles) {
   std::vector<NamedBarrierLifecycle> runs;
@@ -565,6 +566,10 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
     result.assumptions.emplace_back(
         "Named Drop does not verify that the kernel descriptor allocates the selected ID, "
         "that dispatch uses multi-wave workgroups, or that M0 holds a valid participant count.");
+    result.assumptions.emplace_back(
+        "Named Drop does not verify that all participating waves finish init before the first "
+        "required signal. Each s_barrier_init resets the shared signal count, so the original "
+        "kernel can hang even if all waves reach the wait.");
   }
   if (site && site->peer_offset) {
     result.assumptions.emplace_back(kDestructiveDropWarning);

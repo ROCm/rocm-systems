@@ -221,6 +221,21 @@ TEST_F(FaultMutationCli, NamedDropSelectsOnlyTheCompletingSignalOffset) {
   EXPECT_NE(stderr_.find("named Drop requires a CDNA5 user kernel"), std::string::npos);
 }
 
+TEST_F(FaultMutationCli, NamedDropRequiresTheWaitImmediateToMatchTheJoinedId) {
+  std::vector<uint32_t> words = {0xbe805182u, 0xbe805282u, 0xbe804e82u,
+                                 0xbf940002u, 0xbf950000u, 0xbfb00000u};
+  const std::vector<std::string> list = {"--input",     input_.string(), "--kernel",
+                                         "test_kernel", "--named",       "--list"};
+  write(input_, test::make_barrier_elf_for_target(test::kDropRows[4], words));
+  ASSERT_EQ(invoke(list), 0) << stderr_;
+  EXPECT_NE(stdout_.find("form=named-pair id=2"), std::string::npos);
+
+  words[3] = 0xbf940001u; // wait 1 still waits on the joined barrier 2 on CDNA5.
+  write(input_, test::make_barrier_elf_for_target(test::kDropRows[4], words));
+  expect_rejected(list);
+  EXPECT_NE(stderr_.find("IncompleteSelection"), std::string::npos);
+}
+
 TEST_F(FaultMutationCli, NamedDropPreservesTheUnselectedRunOnBothCdna5Targets) {
   const std::array<test::ExpectedReplacement, 2> edits = {
       {{.offset = 8, .expected = {0x81, 0x4e, 0x80, 0xbe}, .replacement = {0, 0, 0x80, 0xbf}},
@@ -243,6 +258,8 @@ TEST_F(FaultMutationCli, NamedDropPreservesTheUnselectedRunOnBothCdna5Targets) {
     EXPECT_NE(stderr_.find("descriptor allocates the selected ID"), std::string::npos);
     EXPECT_NE(stderr_.find("multi-wave workgroups"), std::string::npos);
     EXPECT_NE(stderr_.find("M0 holds a valid participant count"), std::string::npos);
+    EXPECT_NE(stderr_.find("finish init before the first required signal"), std::string::npos);
+    EXPECT_NE(stderr_.find("original kernel can hang"), std::string::npos);
     EXPECT_EQ(read(output_), *expected);
     EXPECT_EQ(read(input_), image);
     ASSERT_TRUE(std::filesystem::remove(output_));
@@ -725,6 +742,8 @@ TEST_F(FaultMutationCli, Gfx1251SharedBankDisagreementCannotPublishAMutant) {
 
 TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
   EXPECT_EQ(invoke({"--help"}), 0);
+  EXPECT_NE(stdout_.find("wait immediate to match the joined ID"), std::string::npos);
+  EXPECT_NE(stdout_.find("finish init before the first required signal"), std::string::npos);
   EXPECT_NE(stdout_.find("--companion-exact"), std::string::npos);
   EXPECT_NE(stdout_.find("Exact takes precedence"), std::string::npos);
   EXPECT_NE(stdout_.find("LdsWrongAddress admits gfx1100/gfx1200/gfx1201 wave32/wave64 scalar"),

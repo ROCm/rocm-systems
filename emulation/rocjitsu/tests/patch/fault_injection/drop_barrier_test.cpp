@@ -267,6 +267,12 @@ TEST(FaultDropBarrier, NamedDropRetainsProofAndChangesOnlyCompletingPair) {
            message.find("multi-wave workgroups") != std::string::npos &&
            message.find("M0 holds a valid participant count") != std::string::npos;
   }));
+  EXPECT_TRUE(std::ranges::any_of(result.value().assumptions, [](const std::string &message) {
+    return message.find("all participating waves finish init before the first required signal") !=
+               std::string::npos &&
+           message.find("resets the shared signal count") != std::string::npos &&
+           message.find("original kernel can hang") != std::string::npos;
+  }));
   const NamedBarrierLifecycle &proof = *result.value().selection.lifecycle();
   EXPECT_EQ(proof.init.offset, 24u);
   ASSERT_EQ(proof.joins.size(), 2u);

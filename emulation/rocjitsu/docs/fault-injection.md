@@ -142,15 +142,28 @@ For a named Drop, pass `DropProfile::Named` to `discover_drop_barriers` and
 inspect `named_lifecycles()`. CDNA5 wave32 user kernels must contain only
 canonical named barriers. Each run consists of an immediate init (ID 1–16),
 one or more joins, signal, wait and fixed-zero leave. All instructions must
-be contiguous in one block outside clauses. All ID operands must match.
-The last join identifies the barrier for leave. The default logical profile
-rejects named runs. The named profile excludes dynamic IDs (including IDs
-read from M0), mixed barrier forms and `__amd_rocclr_` helpers.
+be contiguous in one block outside clauses. Init, every join and signal
+must use the same ID. The default logical profile rejects named runs.
+The named profile excludes dynamic IDs (including IDs read from M0), mixed
+barrier forms and `__amd_rocclr_` helpers.
+
+On CDNA5, any nonnegative `s_barrier_wait` immediate waits on the barrier
+the wave last joined. Leave refers to that same barrier. The `--named`
+profile also requires the wait immediate to match the joined ID. For
+example, after init, join and signal for ID 2, `--named --list` accepts
+`s_barrier_wait 2` and rejects the entire kernel for `s_barrier_wait 1`.
 
 Even with an immediate ID, `s_barrier_init` reads the participant count
 from M0 bits 22–16. Offline qualification does not check that this count
 is valid, that the kernel descriptor allocates the selected ID, or that
 the dispatch uses multi-wave workgroups.
+
+**The original kernel can hang even if all waves reach the wait.** Each
+`s_barrier_init` resets the shared signal count. All participating waves
+must finish init before the first required signal. The contiguous run
+leaves no room for a workgroup barrier between init and signal. Offline
+qualification cannot verify this ordering. Check it in the original kernel
+before comparing runs.
 
 Use `select_drop_barrier` with a named ordinal or exact named handle.
 The selection retains the full proof in `lifecycle()`. Only the signal and
