@@ -39,13 +39,6 @@ function(rj_set_test_library_path)
     if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
         return()
     endif()
-    get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-    if(_multi_config)
-        message(
-            FATAL_ERROR
-            "Testing on Linux needs a single-configuration generator: the CTest library path names one output directory per library."
-        )
-    endif()
     _rj_collect_library_targets(_targets "${PROJECT_SOURCE_DIR}")
     if(NOT _targets)
         return()
@@ -65,17 +58,32 @@ function(rj_set_test_library_path)
     endforeach()
 
     set(_path "$<JOIN:$<REMOVE_DUPLICATES:${_dirs}>,:>")
-    set(_script "${PROJECT_BINARY_DIR}/rj_test_library_path.cmake")
-    file(
-        GENERATE OUTPUT "${_script}"
-        CONTENT
-            "if(\"\$ENV{LD_LIBRARY_PATH}\" STREQUAL \"\")
+    set(_content
+        "if(\"\$ENV{LD_LIBRARY_PATH}\" STREQUAL \"\")
     set(ENV{LD_LIBRARY_PATH} \"${_path}\")
 else()
     set(ENV{LD_LIBRARY_PATH} \"${_path}:\$ENV{LD_LIBRARY_PATH}\")
 endif()
 "
     )
+    set(_script "${PROJECT_BINARY_DIR}/rj_test_library_path.cmake")
+    get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(_multi_config)
+        # Each configuration has its own output directories, so write one
+        # script per configuration and let ctest -C select it, as
+        # GoogleTest's PRE_TEST discovery does.
+        set(_script_prefix "${PROJECT_BINARY_DIR}/rj_test_library_path-")
+        file(
+            GENERATE OUTPUT "${_script_prefix}$<CONFIG>.cmake"
+            CONTENT "${_content}"
+        )
+        file(
+            WRITE "${_script}"
+            "include(\"${_script_prefix}\${CTEST_CONFIGURATION_TYPE}.cmake\")\n"
+        )
+    else()
+        file(GENERATE OUTPUT "${_script}" CONTENT "${_content}")
+    endif()
     set_property(
         DIRECTORY "${PROJECT_SOURCE_DIR}"
         APPEND
