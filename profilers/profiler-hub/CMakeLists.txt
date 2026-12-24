@@ -217,6 +217,10 @@ target_include_directories(
     profiler-hub-objects
     PRIVATE ${SQL_SCHEMA_BINARY_DIR}
 )
+target_include_directories(
+    profiler-hub-writer-objects
+    PRIVATE ${SQL_SCHEMA_BINARY_DIR}
+)
 
 # ------------------------------------------------------------ #
 # SQLite3
@@ -275,8 +279,18 @@ endif()
 # Shared and Static Libraries
 # ------------------------------------------------------------ #
 
-add_library(profiler-hub SHARED $<TARGET_OBJECTS:profiler-hub-objects>)
-add_library(profiler-hub-static STATIC $<TARGET_OBJECTS:profiler-hub-objects>)
+add_library(
+    profiler-hub
+    SHARED
+    $<TARGET_OBJECTS:profiler-hub-objects>
+    $<TARGET_OBJECTS:profiler-hub-writer-objects>
+)
+add_library(
+    profiler-hub-static
+    STATIC
+    $<TARGET_OBJECTS:profiler-hub-objects>
+    $<TARGET_OBJECTS:profiler-hub-writer-objects>
+)
 if(WIN32)
     set_target_properties(profiler-hub PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     # On MSVC, profiler-hub.lib is the DLL import library; keep the static

@@ -122,6 +122,7 @@ target_link_libraries(profiler-hub-objects PRIVATE Threads::Threads)
 
 add_subdirectory(queries)
 add_subdirectory(data_storage)
+add_subdirectory(writer)
 
 # Link queries library to profiler-hub-objects (for compile-time includes)
 target_link_libraries(profiler-hub-objects PRIVATE profiler-hub_queries)
