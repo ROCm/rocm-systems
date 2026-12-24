@@ -91,11 +91,16 @@ HIP_TEST_CASE(Unit_hipExtStreamCreateWithCUMask_SparseMaskExecution) {
   if (HT_LINUX) {
     HIP_SKIP_TEST("Disabled pending investigation of out-of-mask execution on gfx1250");
   }
-  // Use a middle bit on 32-WGP devices. Wider masks straddle the word boundary.
-  const auto count = unit_count(32);
+  const auto count = unit_count(4);
   auto mask = range_mask(count, 0, 1);
-  HipTest::CuMask::set_bit(mask, 31);
-  HipTest::CuMask::set_bit(mask, count == 32 ? 15 : 32);
+  if (count > 32) {
+    // Exercise both sides of the word boundary.
+    HipTest::CuMask::set_bit(mask, 31);
+    HipTest::CuMask::set_bit(mask, 32);
+  } else {
+    HipTest::CuMask::set_bit(mask, (count - 1) / 2);
+    HipTest::CuMask::set_bit(mask, count - 1);
+  }
   check_mask(mask);
 }
 
