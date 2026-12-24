@@ -103,9 +103,7 @@ set(ROCM_LLVM_BIN "${ROCM_PATH}/llvm/bin")
 # RCCL's cmake_minimum_required is 3.16, which predates
 # `find_program(... REQUIRED)`, so check each one explicitly.
 find_program(CLANG_EXECUTABLE    NAMES amdclang++ clang++ HINTS ${ROCM_LLVM_BIN})
-# opt, llvm-dis and llvm-as read and write ROCm clang's IR, which another LLVM's
-# tools reject ("expected type"). Look in ROCm alone first: with HINTS alone, a
-# tool missing from ROCm comes from PATH, e.g. a distribution LLVM's.
+# ROCm clang's IR needs ROCm's own opt/llvm-dis/llvm-as; search ROCm alone first so PATH is only a fallback.
 find_program(OPT_EXECUTABLE      NAMES opt      PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
 find_program(LLVM_DIS_EXECUTABLE NAMES llvm-dis PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
 find_program(LLVM_AS_EXECUTABLE  NAMES llvm-as  PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
