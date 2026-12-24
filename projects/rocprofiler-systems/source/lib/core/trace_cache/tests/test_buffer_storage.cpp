@@ -15,9 +15,13 @@
 #include <chrono>
 #include <cstring>
 #include <future>
+#include <ios>
 #include <memory>
+#include <ostream>
+#include <semaphore>
 #include <sstream>
 #include <stdexcept>
+#include <streambuf>
 #include <string>
 #include <thread>
 #include <vector>
@@ -572,7 +576,8 @@ namespace
 constexpr size_t k_two_fit_payload_size = rocprofsys::trace_cache::k_buffer_size / 20 * 7;
 constexpr size_t k_two_fit_count        = 2;
 
-constexpr auto k_store_wait = std::chrono::milliseconds{ 200 };
+constexpr auto k_store_wait      = std::chrono::milliseconds{ 200 };
+constexpr auto k_slow_disk_write = std::chrono::milliseconds{ 1500 };
 }  // namespace
 
 TEST_F(buffer_storage_test, largest_record_is_stored_and_one_byte_more_is_skipped)
@@ -665,4 +670,111 @@ TEST_F(buffer_storage_test, writer_blocked_on_full_buffer_gets_flush_below_thres
     storage.shutdown();
 
     EXPECT_EQ(count_records(g_mock_worker->m_output_string_stream.str()), record_count);
+}
+
+namespace
+{
+// A slow disk: the first write blocks until release() and reads the bytes only then.
+class blocking_streambuf : public std::streambuf
+{
+public:
+    void wait_until_write_started() { m_write_started.acquire(); }
+    void release() { m_write_released.release(); }
+
+    [[nodiscard]] const std::string& written() const { return m_written; }
+
+protected:
+    std::streamsize xsputn(const char* data, std::streamsize count) override
+    {
+        if(!m_is_blocking_done)
+        {
+            m_write_started.release();
+            m_write_released.acquire();
+            m_is_blocking_done = true;
+        }
+        m_written.append(data, static_cast<size_t>(count));
+        return count;
+    }
+
+private:
+    std::binary_semaphore m_write_started{ 0 };
+    std::binary_semaphore m_write_released{ 0 };
+    bool                  m_is_blocking_done = false;
+    std::string           m_written;
+};
+}  // namespace
+
+TEST_F(buffer_storage_test, store_into_free_space_completes_while_flush_is_writing)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    const test_sample_1 flushed_sample(1, "being flushed");
+    const test_sample_1 concurrent_sample(2, "stored during the flush");
+    storage.store(flushed_sample);
+
+    blocking_streambuf slow_disk;
+    std::ostream       slow_stream{ &slow_disk };
+    std::thread flusher([&]() { g_mock_worker->m_worker_function(slow_stream, true); });
+    slow_disk.wait_until_write_started();
+
+    auto concurrent_store =
+        std::async(std::launch::async, [&]() { storage.store(concurrent_sample); });
+    const auto store_status = concurrent_store.wait_for(k_store_wait);
+
+    slow_disk.release();
+    flusher.join();
+    concurrent_store.get();
+    EXPECT_EQ(store_status, std::future_status::ready);
+
+    g_mock_worker->execute_flush(true);
+    storage.shutdown();
+
+    expect_stream_holds(g_mock_worker->m_output_string_stream.str(), concurrent_sample);
+}
+
+TEST_F(buffer_storage_test, store_waits_for_slow_flush_and_keeps_every_record)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    const test_sample_3 flushed_sample(
+        std::vector<std::uint8_t>(k_two_fit_payload_size, 0xAB));
+    const test_sample_3 waiting_sample(
+        std::vector<std::uint8_t>(k_two_fit_payload_size, 0xCD));
+    for(size_t i = 0; i < k_two_fit_count; ++i)
+    {
+        storage.store(flushed_sample);
+    }
+
+    blocking_streambuf slow_disk;
+    std::ostream       slow_stream{ &slow_disk };
+    std::thread flusher([&]() { g_mock_worker->m_worker_function(slow_stream, true); });
+    slow_disk.wait_until_write_started();
+
+    // Fits only into the space that is being written.
+    auto waiting_store =
+        std::async(std::launch::async, [&]() { storage.store(waiting_sample); });
+    const auto store_status = waiting_store.wait_for(k_slow_disk_write);
+
+    slow_disk.release();
+    flusher.join();
+    waiting_store.get();
+    EXPECT_EQ(store_status, std::future_status::timeout);
+
+    expect_stream_holds(slow_disk.written(), flushed_sample, flushed_sample);
+
+    g_mock_worker->execute_flush(true);
+    storage.shutdown();
+    EXPECT_EQ(count_records(g_mock_worker->m_output_string_stream.str()), 1);
 }

@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -166,11 +167,8 @@ public:
         }
 
         // Hold the mutex for the entire reserve-and-write operation so that
-        // the flush worker thread never reads a buffer region whose write is
-        // still in flight.  Writers were already serialised through m_mutex
-        // for position management; extending the critical section to cover the
-        // actual memcpy closes the window that TSan (correctly) flags.
-        //
+        // the flush worker thread never claims a buffer region whose write is
+        // still in flight.
         std::unique_lock lock{ m_mutex };
 
         auto* buf = wait_for_memory_space(lock, record_size);
@@ -184,50 +182,69 @@ public:
     }
 
 private:
+    struct byte_range
+    {
+        size_t begin;
+        size_t end;
+    };
+
+    // Called only by the flush worker. The write needs no lock: writers never pass
+    // m_tail, which moves only after it.
     void flush(ofs_t& ofs, bool force)
     {
-        // Hold m_mutex for the full read so store() cannot write into the
-        // region we are draining to the file.
         auto const thread_state_guard =
             ThreadStatePolicy::scoped(ThreadStatePolicy::Internal);
-        std::lock_guard const guard{ m_mutex };
 
-        size_t const _head = m_head;
-        size_t const _tail = m_tail;
-
-        bool const is_flush_requested = std::exchange(m_flush_requested, false);
-
-        if(_head == _tail)
+        auto const range = claim_flush_range(force);
+        if(!range.has_value())
         {
             return;
         }
 
-        auto const used_space =
-            _head > _tail ? (_head - _tail) : (k_buffer_size - _tail + _head);
-        if(!force && !is_flush_requested && used_space < k_flush_threshold)
+        if(range->end > range->begin)
         {
-            return;
-        }
-        m_tail = m_head;
-        m_space_available.notify_all();
-
-        if(_head > _tail)
-        {
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + _tail),
-                      _head - _tail);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + range->begin),
+                      range->end - range->begin);
         }
         else
         {
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + _tail),
-                      k_buffer_size - _tail);
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data()), _head);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + range->begin),
+                      k_buffer_size - range->begin);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data()), range->end);
         }
+
+        {
+            std::lock_guard const guard{ m_mutex };
+            m_tail = range->end;
+        }
+        m_space_available.notify_all();
+
         if(ofs.fail())
         {
             throw std::runtime_error(
                 std::string("Error flushing buffered storage to file for pid: ") +
                 std::to_string(m_worker_synchronization->origin_pid) + "\n");
         }
+    }
+
+    [[nodiscard]] std::optional<byte_range> claim_flush_range(bool force)
+    {
+        std::lock_guard const guard{ m_mutex };
+
+        bool const is_flush_requested = std::exchange(m_flush_requested, false);
+
+        if(m_head == m_tail)
+        {
+            return std::nullopt;
+        }
+
+        auto const used_space =
+            m_head > m_tail ? (m_head - m_tail) : (k_buffer_size - m_tail + m_head);
+        if(!force && !is_flush_requested && used_space < k_flush_threshold)
+        {
+            return std::nullopt;
+        }
+        return byte_range{ .begin = m_tail, .end = m_head };
     }
 
     void fragment_memory()
