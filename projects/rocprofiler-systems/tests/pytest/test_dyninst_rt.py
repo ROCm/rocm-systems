@@ -48,15 +48,30 @@ def rt_regex(file_name: str) -> str:
     return rf"DYNINST_API_RT: \S*/rocprofiler-systems/{re.escape(file_name)}\s"
 
 
+def is_numeric_versioned_rt(path: Path) -> bool:
+    """Returns True if path is a regular file named libdyninstAPI_RT.so.<numeric>."""
+    prefix = f"{RT_LIB}.so."
+    if not path.is_file() or not path.name.startswith(prefix):
+        return False
+    suffix = path.name[len(prefix) :]
+    parts = suffix.split(".")
+    return bool(parts) and all(part.isdigit() for part in parts)
+
+
 def find_runtime_library(rocprof_config) -> Path:
     """Returns the runtime library from the build/install under test."""
     lib_dir = rocprof_config.rocprofsys_lib_dir
-    for candidate in (
-        lib_dir / f"{RT_LIB}.so",
-        lib_dir / "rocprofiler-systems" / f"{RT_LIB}.so",
-    ):
+    search_dirs = (lib_dir, lib_dir / "rocprofiler-systems")
+    for directory in search_dirs:
+        candidate = directory / f"{RT_LIB}.so"
         if candidate.exists():
             return candidate.resolve()
+    for directory in search_dirs:
+        if not directory.is_dir():
+            continue
+        versioned = sorted(p for p in directory.iterdir() if is_numeric_versioned_rt(p))
+        if versioned:
+            return versioned[-1].resolve()
     pytest.skip("Dyninst runtime library not found")
 
 
@@ -179,6 +194,22 @@ class TestDyninstRtLookup(RocprofsysTest):
         result = self.run_instrument(rocprof_config, prefix, fail_on_not_found=True)
         self.assert_regex(
             result, pass_regex=[rt_regex(expected)], fail_regex=[r"FatalError"]
+        )
+
+    def test_prefers_soname_over_full_version(self, rocprof_config, prefix):
+        # When both the SONAME symlink (.so.13.0) and the full-version file (.so.13.0.0)
+        # exist without plain .so, prefer the shorter SONAME link so -o DT_NEEDED matches.
+        dyninst_dir = prefix / "lib" / "rocprofiler-systems"
+        full_ver = dyninst_dir / f"{RT_LIB}.so.13.0.0"
+        soname = dyninst_dir / f"{RT_LIB}.so.13.0"
+        full_ver.symlink_to(find_runtime_library(rocprof_config))
+        soname.symlink_to(full_ver.name)
+
+        result = self.run_instrument(rocprof_config, prefix, fail_on_not_found=True)
+        self.assert_regex(
+            result,
+            pass_regex=[rt_regex(f"{RT_LIB}.so.13.0")],
+            fail_regex=[r"FatalError"],
         )
 
     @pytest.mark.parametrize("as_folder", [False, True], ids=["file", "folder"])
@@ -318,9 +349,26 @@ class TestDyninstRtInstall(RocprofsysTest):
             fail_on_not_found=True,
         )
 
-        # The test's LD_LIBRARY_PATH has <prefix>/lib but not lib/rocprofiler-systems,
-        # so the rewritten binary only loads libdyninstAPI_RT through the RUNPATH that
-        # rocprof-sys-instrument adds to it.
+        # The test's LD_LIBRARY_PATH has <prefix>/lib but not lib/rocprofiler-systems.
+        # Because rocprof-sys-instrument resolves the .so symlink to the SONAME file,
+        # ld.so resolves libdyninstAPI_RT from the absolute DT_NEEDED path alone.
+        # Run the rewritten binary directly first: rocprof-sys-dl intentionally exits 1
+        # asking for rocprof-sys-run, which proves ld.so loaded libdyninstAPI_RT without
+        # needing rocprof-sys-run to touch LD_LIBRARY_PATH (a loader failure exits 127).
+        direct = self.run_test(
+            "baseline",
+            target=str(rewritten),
+            command=[str(rewritten)],
+            env=env,
+            fail_on_pass=True,
+        )
+        self.assert_regex(
+            direct,
+            pass_regex=[r"rocprof-sys-run"],
+            fail_regex=[r"cannot open shared object file"],
+            use_abort_fail_regex=False,
+        )
+
         return self.run_test(
             "baseline",
             target="rocprof-sys-run",
@@ -331,17 +379,28 @@ class TestDyninstRtInstall(RocprofsysTest):
             **kwargs,
         )
 
-    def test_layout(self, installed_prefix):
+    def test_layout(self, rocprof_config, installed_prefix):
         lib_dir = installed_prefix / "lib"
         real_dir = lib_dir / "rocprofiler-systems"
 
-        real = sorted(real_dir.glob(f"{RT_LIB}.so.*.*.*"))
-        if not real or not real[0].is_file() or real[0].is_symlink():
-            pytest.fail(f"no real {RT_LIB} file in {real_dir}")
+        if rocprof_config.is_installed:
+            # Installed trees include pip wheels, which may keep only the SONAME file
+            # (e.g. libdyninstAPI_RT.so.13.0) without the unversioned .so symlink.
+            versioned = (
+                sorted(p for p in real_dir.iterdir() if is_numeric_versioned_rt(p))
+                if real_dir.is_dir()
+                else []
+            )
+            if not versioned:
+                pytest.fail(f"no versioned {RT_LIB} file in {real_dir}")
+        else:
+            real = sorted(real_dir.glob(f"{RT_LIB}.so.*.*.*"))
+            if not real or not real[0].is_file() or real[0].is_symlink():
+                pytest.fail(f"no real {RT_LIB} file in {real_dir}")
 
-        link = real_dir / f"{RT_LIB}.so"
-        if not link.is_symlink():
-            pytest.fail(f"{link} is not a symbolic link")
+            link = real_dir / f"{RT_LIB}.so"
+            if not link.is_symlink():
+                pytest.fail(f"{link} is not a symbolic link")
 
         # Like the other third-party libraries, it is only in lib/rocprofiler-systems,
         # which is also the only place the pip wheel keeps.

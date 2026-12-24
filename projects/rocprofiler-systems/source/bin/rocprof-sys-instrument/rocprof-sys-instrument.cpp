@@ -208,7 +208,7 @@ strvec_t bin_search_paths =
     rocprofsys::delimit(rocprofsys::get_env<std::string>("PATH"), ":");
 
 const auto libdir            = path::get_internal_libdir();
-strvec_t   _dyn_api_rt_paths = { libdir, libdir + "/rocprofsys" };
+strvec_t   _dyn_api_rt_paths = { libdir, libdir + "/rocprofiler-systems" };
 // only the paths passed with --dyninst-rt (without the defaults above)
 strvec_t g_dyn_api_rt_user_paths = {};
 
@@ -3151,7 +3151,7 @@ get_absolute_filepath(std::string _name, const strvec_t& _search_paths)
         if(!path::is_regular_file(absolute(_name)))
         {
             auto const _search_paths_v =
-                fmt::format("{}", fmt::join(bin_search_paths, ", "));
+                fmt::format("{}", fmt::join(_search_paths, ", "));
             verbprintf(
                 0, "Warning! File path to '%s' could not be determined... search: %s\n",
                 _name.c_str(), _search_paths_v.c_str());
@@ -3255,6 +3255,8 @@ parse_numeric_version(std::string_view suffix)
 }
 
 // Highest numeric version among the regular files named "<prefix><version>" in dir.
+// When two names point to the same underlying file (e.g. .so.13.0 -> .so.13.0.0),
+// prefer the shorter version so the basename matches the SONAME.
 std::string
 find_best_versioned_in_dir(const std::string& dir, const std::string& prefix)
 {
@@ -3278,7 +3280,28 @@ find_best_versioned_in_dir(const std::string& dir, const std::string& prefix)
 
         auto const parsed_version =
             parse_numeric_version(std::string_view{ file_name }.substr(prefix.size()));
-        if(parsed_version && (best_path.empty() || best_version < *parsed_version))
+        if(!parsed_version)
+        {
+            continue;
+        }
+
+        auto is_better = best_path.empty();
+        if(!is_better)
+        {
+            auto eq_err = std::error_code{};
+            if(fs::equivalent(entry.path(), best_path, eq_err) && !eq_err)
+            {
+                is_better = parsed_version->size() != best_version.size()
+                                ? parsed_version->size() < best_version.size()
+                                : best_version < *parsed_version;
+            }
+            else
+            {
+                is_better = best_version < *parsed_version;
+            }
+        }
+
+        if(is_better)
         {
             best_version = *parsed_version;
             best_path    = entry.path().string();
