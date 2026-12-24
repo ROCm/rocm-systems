@@ -212,8 +212,11 @@ NCCL_DEVICE_INLINE uint64_t rcclGinArmedPost(ncclGin_BackendMask<beMask> const& 
   const uint64_t seq = __scoped_atomic_load_n(&ch->postSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + 1;
   if (seq > depth && !doneUpTo(ch, seq - depth)) return 0;
 
-  auto pkt = ::sdma_anvil::CreateCopyWaitSignalPacketMI4(src, dst, (long long)bytes, sig, 1, /*enableWait=*/true,
-                                                         loadConst(&ch->trigger), seq, ~0ull);
+  // System scope for the wait, the copy and the signal (the builder's choice): the engine isn't an
+  // L1/L2 client, and the trigger word is in host memory.
+  auto pkt = ::sdma_anvil::CreateCopyWaitSignalPacketMI4</*WAIT=*/true, /*SIGNAL=*/true>(
+      src, dst, (long long)bytes, sig, 1, loadConst(&ch->trigger), seq, ~0ull);
+  static_assert(sizeof(pkt) == 76, "NCCL_GIN_ANVIL_ARMED_DEPTH_MAX assumes a 76-byte packet");
   uint64_t offset = 0;
   const uint64_t base = q->ReserveQueueSpace(sizeof(pkt), offset);
   uint64_t wptr = base;
