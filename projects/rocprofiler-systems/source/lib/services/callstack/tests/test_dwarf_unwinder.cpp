@@ -58,6 +58,56 @@ k_callstack_test_ret_with_cfi:
     .popsection
 )");
 
+// Call instructions that are never run, and ones that only look like a call. Each
+// label is behind the instruction: where its return address would point. The nops keep
+// the bytes of one from belonging to the next.
+asm(R"(
+    .macro callstack_test_site name, instruction:vararg
+    .skip 8, 0x90
+    \instruction
+    .globl k_callstack_test_\name
+    .hidden k_callstack_test_\name
+k_callstack_test_\name:
+    .endm
+
+    .pushsection .text
+    callstack_test_site call_register, call *%rax
+    callstack_test_site call_extended_register, call *%r8
+    callstack_test_site call_memory, call *(%rax)
+    callstack_test_site call_memory_disp8, call *8(%rbx)
+    callstack_test_site call_memory_sib, call *(%rsp)
+    callstack_test_site call_memory_sib_disp8, call *8(%rsp)
+    callstack_test_site call_memory_rip, call *0x100(%rip)
+    callstack_test_site call_memory_disp32, call *0x100(%rbx)
+    callstack_test_site call_memory_sib_disp32, call *0x100(%rsp)
+    callstack_test_site call_memory_sib_no_base, call *0x100(,%rax,8)
+    callstack_test_site jump_memory, jmp *8(%rbx)
+    callstack_test_site push_memory, pushq 8(%rbx)
+    // call *disp8(%rbx) without its displacement.
+    callstack_test_site call_cut_short, .byte 0xff, 0x53
+    // call *(%rax), and one byte behind it.
+    callstack_test_site call_with_a_byte_more, .byte 0xff, 0x10, 0x00
+    // call *(%rsp), and four bytes behind it: only a SIB without base has a disp32.
+    callstack_test_site call_sib_with_a_disp32, .byte 0xff, 0x14, 0x24, 0, 0, 0, 0
+    .popsection
+    .purgem callstack_test_site
+)");
+
+extern "C" const char k_callstack_test_call_register[];
+extern "C" const char k_callstack_test_call_extended_register[];
+extern "C" const char k_callstack_test_call_memory[];
+extern "C" const char k_callstack_test_call_memory_disp8[];
+extern "C" const char k_callstack_test_call_memory_sib[];
+extern "C" const char k_callstack_test_call_memory_sib_disp8[];
+extern "C" const char k_callstack_test_call_memory_rip[];
+extern "C" const char k_callstack_test_call_memory_disp32[];
+extern "C" const char k_callstack_test_call_memory_sib_disp32[];
+extern "C" const char k_callstack_test_call_memory_sib_no_base[];
+extern "C" const char k_callstack_test_jump_memory[];
+extern "C" const char k_callstack_test_push_memory[];
+extern "C" const char k_callstack_test_call_cut_short[];
+extern "C" const char k_callstack_test_call_with_a_byte_more[];
+extern "C" const char k_callstack_test_call_sib_with_a_disp32[];
 extern "C" const char k_callstack_test_leaf_without_cfi[];
 extern "C" const char k_callstack_test_ret_with_cfi[];
 
@@ -177,6 +227,16 @@ protected:
         return { frames.begin(), frames.begin() + static_cast<std::ptrdiff_t>(count) };
     }
 
+    /// Frames of a sample at the entry of the leaf without CFI, with
+    /// @p return_address on top of its stack.
+    std::vector<std::uint64_t> unwind_leaf(std::uint64_t return_address)
+    {
+        const auto leaf    = address_of(k_callstack_test_leaf_without_cfi);
+        auto       entered = entered_from(m_chain.stack, leaf);
+        std::memcpy(entered.stack.data(), &return_address, sizeof(return_address));
+        return unwind(entered.view());
+    }
+
     module_map     m_modules;
     dwarf_unwinder m_unwinder{ m_modules };
     std::uint64_t  m_loaded_ns = 0;
@@ -252,6 +312,57 @@ TEST_F(dwarf_unwinder_test_interface,
     ASSERT_GE(frames.size(), 2U);
     EXPECT_EQ(frames[0], leaf);
     EXPECT_NE(frames[1], no_return_address - 1);
+}
+
+TEST_F(dwarf_unwinder_test_interface,
+       leaf_without_cfi_keeps_a_caller_that_calls_indirectly)
+{
+    const auto       leaf = address_of(k_callstack_test_leaf_without_cfi);
+    const std::array k_sites{
+        k_callstack_test_call_register,
+        k_callstack_test_call_extended_register,
+        k_callstack_test_call_memory,
+        k_callstack_test_call_memory_disp8,
+        k_callstack_test_call_memory_sib,
+        k_callstack_test_call_memory_sib_disp8,
+        k_callstack_test_call_memory_rip,
+        k_callstack_test_call_memory_disp32,
+        k_callstack_test_call_memory_sib_disp32,
+        k_callstack_test_call_memory_sib_no_base,
+    };
+
+    for(std::size_t i = 0; i < k_sites.size(); ++i)
+    {
+        SCOPED_TRACE(i);
+        const auto        return_address = address_of(k_sites[i]);
+        const std::vector expected{ leaf, return_address - 1 };
+
+        EXPECT_EQ(first(unwind_leaf(return_address), expected.size()), expected);
+    }
+}
+
+TEST_F(dwarf_unwinder_test_interface,
+       leaf_without_cfi_ignores_bytes_that_only_look_like_a_call)
+{
+    const std::array k_sites{
+        k_callstack_test_jump_memory,
+        k_callstack_test_push_memory,
+        k_callstack_test_call_cut_short,
+        k_callstack_test_call_with_a_byte_more,
+        k_callstack_test_call_sib_with_a_disp32,
+    };
+
+    for(std::size_t i = 0; i < k_sites.size(); ++i)
+    {
+        SCOPED_TRACE(i);
+        const auto return_address = address_of(k_sites[i]);
+
+        const auto frames = unwind_leaf(return_address);
+
+        ASSERT_GE(frames.size(), 1U);
+        EXPECT_EQ(frames.front(), address_of(k_callstack_test_leaf_without_cfi));
+        EXPECT_TRUE(frames.size() == 1 || frames[1] != return_address - 1);
+    }
 }
 
 TEST_F(dwarf_unwinder_test_interface, no_module_at_the_time_gives_no_frames)

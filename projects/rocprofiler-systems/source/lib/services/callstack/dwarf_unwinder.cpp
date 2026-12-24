@@ -227,27 +227,79 @@ private:
         return covers(debug_cfi, bias);
     }
 
+    /**
+     * @brief Length of the `FF /2` instruction, a call through a register or through
+     *        memory, that starts with these ModRM and SIB bytes.
+     *
+     * @return Length from the FF opcode on, or 0 when ModRM is not that of a call.
+     */
+    static std::size_t indirect_call_bytes(std::uint8_t modrm, std::uint8_t sib) noexcept
+    {
+        constexpr std::uint8_t k_reg_mask = 0x38;
+        constexpr std::uint8_t k_reg_call = 2U << 3U;
+        constexpr std::uint8_t k_rm_mask  = 0x07;
+        constexpr std::uint8_t k_rm_sib   = 4;
+        constexpr std::uint8_t k_rm_disp  = 5;
+        constexpr unsigned     k_mod_shift{ 6 };
+        constexpr std::size_t  k_disp32_bytes = 4;
+
+        if((modrm & k_reg_mask) != k_reg_call)
+        {
+            return 0;
+        }
+        const unsigned     mod      = modrm >> k_mod_shift;
+        const std::uint8_t rm_field = modrm & k_rm_mask;
+        // The opcode and ModRM, then SIB and the displacement.
+        std::size_t length = 2;
+        if(mod != 3 && rm_field == k_rm_sib)
+        {
+            ++length;
+        }
+        if(mod == 1)
+        {
+            length += 1;
+        }
+        // Mod 0 has a disp32 for RIP-relative operands and for a SIB without base.
+        else if(mod == 2 ||
+                (mod == 0 && (rm_field == k_rm_disp ||
+                              (rm_field == k_rm_sib && (sib & k_rm_mask) == k_rm_disp))))
+        {
+            length += k_disp32_bytes;
+        }
+        return length;
+    }
+
     /** True when the bytes before `return_addr` end a call instruction. */
     bool follows_call(std::uint64_t return_addr) const noexcept
     {
-        constexpr std::uint8_t k_call_rel32     = 0xE8;
-        constexpr std::uint8_t k_group5         = 0xFF;
-        constexpr std::uint8_t k_modrm_rip_rel  = 0x15;
-        constexpr std::uint8_t k_modrm_reg_mask = 0xF8;
-        constexpr std::uint8_t k_modrm_call_reg = 0xD0;
-        // The longest of the call forms below.
-        constexpr std::size_t k_call_window_bytes = 6;
+        constexpr std::uint8_t k_call_rel32 = 0xE8;
+        constexpr std::uint8_t k_group5     = 0xFF;
+        constexpr std::size_t  k_rel32_bytes{ 5 };
+        // The longest of the call forms: FF, ModRM, SIB and disp32.
+        constexpr std::size_t k_call_window_bytes = 7;
 
         std::array<std::uint8_t, k_call_window_bytes> code{};
         if(!read_code(return_addr - code.size(), code))
         {
             return false;
         }
-        const bool rel32   = code[1] == k_call_rel32;
-        const bool rip_rel = code[0] == k_group5 && code[1] == k_modrm_rip_rel;
-        const bool reg_call =
-            code[4] == k_group5 && (code[5] & k_modrm_reg_mask) == k_modrm_call_reg;
-        return rel32 || rip_rel || reg_call;
+        if(code[code.size() - k_rel32_bytes] == k_call_rel32)
+        {
+            return true;
+        }
+        // Prefixes precede the FF opcode, so they are of no concern here.
+        for(std::size_t length = 2; length <= code.size(); ++length)
+        {
+            const std::size_t start = code.size() - length;
+            // A 2-byte call has no SIB byte, and its value is then not used.
+            const std::uint8_t sib = length > 2 ? code[start + 2] : 0;
+            if(code[start] == k_group5 &&
+               indirect_call_bytes(code[start + 1], sib) == length)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** True for ret, ret imm16 and their rep/bnd-prefixed forms. */
