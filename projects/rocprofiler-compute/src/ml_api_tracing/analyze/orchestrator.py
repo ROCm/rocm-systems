@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import pandas as pd
 
 from ml_api_tracing.analyze.call_tree import (
+    UNATTRIBUTED_FOREST_KEY,
     attach_unattributed_dispatches,
     attach_unlocated_trees_by_launcher_thread,
     nest_marker_intervals,
@@ -60,12 +61,24 @@ class _MlApiTraceDiagnostics:
         self.path = Path.cwd().resolve() / ML_API_TRACE_DIAGNOSTICS_NAME
         self._blocks: List[str] = []
         self._next_id = 0
+        self._pending_groups: List[List[MlApiTraceError]] = []
 
     def clear(self) -> None:
         self.path.unlink(missing_ok=True)
 
     def _write(self) -> None:
         self.path.write_text("\n\n".join(self._blocks) + "\n", encoding="utf-8")
+
+    def defer_group(self, group: List[MlApiTraceError]) -> None:
+        """Hold a warning group until flush_warnings."""
+        self._pending_groups.append(group)
+
+    def flush_warnings(self) -> None:
+        """Write deferred warning groups in first-seen order."""
+        pending = self._pending_groups
+        self._pending_groups = []
+        for group in pending:
+            self.report_group(group)
 
     def report(self, error: MlApiTraceError) -> None:
         self.report_group([error])
@@ -121,7 +134,7 @@ def _build_ml_api_call_trees(
     joined_passes = [
         join_marker_counter_pass(pair.marker_df, pair.counter_df) for pair in pairs
     ]
-    unmatched_rows = _warn_unmatched_kernels(joined_passes, diagnostics)
+    unmatched_rows = _unmatched_kernel_rows_from_passes(joined_passes)
     workload.ml_api_trace_df = apply_parsed_function_columns(
         collapse_matching_markers_across_passes([
             group_marker_pass(joined) for joined in joined_passes
@@ -137,21 +150,30 @@ def _build_ml_api_call_trees(
             rollup_node_stats(node)
     _warn_about(forest, record_missing_source_location_errors, diagnostics)
     attach_unattributed_dispatches(forest, unmatched_rows)
+    if UNATTRIBUTED_FOREST_KEY in forest:
+        node = forest[UNATTRIBUTED_FOREST_KEY][0]
+        unmatched_ns = node.total_duration_ns
+        total_ns = 0.0
+        for roots in forest.values():
+            for root in roots:
+                total_ns += root.total_duration_ns
+        percent = 100.0 * unmatched_ns / total_ns if total_ns > 0 else 0.0
+        names = list(dict.fromkeys(str(name) for name in unmatched_rows["Kernel_Name"]))
+        diagnostics.defer_group([
+            UnaccountedKernelError(len(unmatched_rows), names, unmatched_ns, percent)
+        ])
+    diagnostics.flush_warnings()
 
 
-def _warn_unmatched_kernels(
+def _unmatched_kernel_rows_from_passes(
     joined_passes: List[pd.DataFrame],
-    diagnostics: _MlApiTraceDiagnostics,
 ) -> pd.DataFrame:
-    """Warn about dispatches with no operator marker."""
+    """Concatenate unmatched join-row dispatches from every pass."""
     unmatched = [unmatched_kernel_rows(joined) for joined in joined_passes]
     unmatched = [rows for rows in unmatched if not rows.empty]
     if not unmatched:
         return pd.DataFrame()
-    rows = pd.concat(unmatched, ignore_index=True)
-    names = list(dict.fromkeys(str(name) for name in rows["Kernel_Name"]))
-    diagnostics.report(UnaccountedKernelError(len(rows), names))
-    return rows
+    return pd.concat(unmatched, ignore_index=True)
 
 
 def _group_ml_api_issues_by_type(
@@ -174,11 +196,11 @@ def _warn_about(
     collect_issues: Callable[[CallTreeForest, List[MlApiTraceError]], None],
     diagnostics: _MlApiTraceDiagnostics,
 ) -> None:
-    """Run a call_tree step that collects coverage issues, then warn about them."""
+    """Run a call_tree step that collects coverage issues for flush_warnings."""
     issues: List[MlApiTraceError] = []
     collect_issues(forest, issues)
     for group in _group_ml_api_issues_by_type(issues):
-        diagnostics.report_group(group)
+        diagnostics.defer_group(group)
 
 
 def validate_operator_trace_options(
