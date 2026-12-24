@@ -24,6 +24,7 @@
 #include <streambuf>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -576,8 +577,7 @@ namespace
 constexpr size_t k_two_fit_payload_size = rocprofsys::trace_cache::k_buffer_size / 20 * 7;
 constexpr size_t k_two_fit_count        = 2;
 
-constexpr auto k_store_wait      = std::chrono::milliseconds{ 200 };
-constexpr auto k_slow_disk_write = std::chrono::milliseconds{ 1500 };
+constexpr auto k_store_wait = std::chrono::milliseconds{ 200 };
 }  // namespace
 
 TEST_F(buffer_storage_test, largest_record_is_stored_and_one_byte_more_is_skipped)
@@ -765,7 +765,7 @@ TEST_F(buffer_storage_test, store_waits_for_slow_flush_and_keeps_every_record)
     // Fits only into the space that is being written.
     auto waiting_store =
         std::async(std::launch::async, [&]() { storage.store(waiting_sample); });
-    const auto store_status = waiting_store.wait_for(k_slow_disk_write);
+    const auto store_status = waiting_store.wait_for(k_store_wait);
 
     slow_disk.release();
     flusher.join();
@@ -777,4 +777,101 @@ TEST_F(buffer_storage_test, store_waits_for_slow_flush_and_keeps_every_record)
     g_mock_worker->execute_flush(true);
     storage.shutdown();
     EXPECT_EQ(count_records(g_mock_worker->m_output_string_stream.str()), 1);
+}
+
+namespace
+{
+struct copy_gate
+{
+    std::binary_semaphore started{ 0 };
+    std::binary_semaphore released{ 0 };
+};
+
+// A record whose copy into the buffer blocks until the gate is released.
+struct blocking_sample : test_sample_4
+{
+    blocking_sample() = default;
+    blocking_sample(std::uint32_t value, copy_gate* blocked_by)
+    : test_sample_4({ value })
+    , gate(blocked_by)
+    {}
+
+    copy_gate* gate = nullptr;
+
+    template <typename Archive>
+    void serialize(Archive& archive)
+    {
+        if constexpr(std::is_same_v<Archive,
+                                    rocprofsys::trace_cache::binary_write_archive>)
+        {
+            if(gate != nullptr)
+            {
+                gate->started.release();
+                gate->released.acquire();
+            }
+        }
+        test_sample_4::serialize(archive);
+    }
+};
+}  // namespace
+
+TEST_F(buffer_storage_test, flush_waits_for_record_copy_in_flight)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    copy_gate             gate;
+    const blocking_sample sample{ 42, &gate };
+    std::thread           writer([&]() { storage.store(sample); });
+    gate.started.acquire();
+
+    auto flush =
+        std::async(std::launch::async, [&]() { g_mock_worker->execute_flush(true); });
+    const auto flush_status = flush.wait_for(k_store_wait);
+
+    gate.released.release();
+    writer.join();
+    flush.get();
+    EXPECT_EQ(flush_status, std::future_status::timeout);
+
+    storage.shutdown();
+
+    expect_stream_holds(g_mock_worker->m_output_string_stream.str(), sample);
+}
+
+TEST_F(buffer_storage_test, store_completes_while_another_record_copy_is_in_flight)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    copy_gate             gate;
+    const blocking_sample slow_sample{ 7, &gate };
+    const test_sample_1   fast_sample(8, "stored meanwhile");
+    std::thread           writer([&]() { storage.store(slow_sample); });
+    gate.started.acquire();
+
+    auto fast_store =
+        std::async(std::launch::async, [&]() { storage.store(fast_sample); });
+    const auto store_status = fast_store.wait_for(k_store_wait);
+
+    gate.released.release();
+    writer.join();
+    fast_store.get();
+    EXPECT_EQ(store_status, std::future_status::ready);
+
+    g_mock_worker->execute_flush(true);
+    storage.shutdown();
+
+    expect_stream_holds(g_mock_worker->m_output_string_stream.str(), slow_sample,
+                        fast_sample);
 }

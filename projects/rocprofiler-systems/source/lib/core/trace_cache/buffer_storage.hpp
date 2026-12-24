@@ -22,7 +22,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -166,13 +165,16 @@ public:
             return;
         }
 
-        // Hold the mutex for the entire reserve-and-write operation so that
-        // the flush worker thread never claims a buffer region whose write is
-        // still in flight.
-        std::unique_lock lock{ m_mutex };
-
-        auto* buf = wait_for_memory_space(lock, record_size);
+        // Only the reservation is locked. The two counters let flush() wait for
+        // copies in flight.
+        std::uint8_t* buf = nullptr;
+        {
+            std::unique_lock lock{ m_mutex };
+            buf = wait_for_memory_space(lock, record_size);
+            ++m_copies_started;
+        }
         write_record(buf, header, value);
+        m_copies_finished.fetch_add(1, std::memory_order_release);
     }
 
     [[nodiscard]] __attribute__((always_inline)) bool is_running() const
@@ -182,41 +184,53 @@ public:
     }
 
 private:
-    struct byte_range
-    {
-        size_t begin;
-        size_t end;
-    };
-
     // Called only by the flush worker. The write needs no lock: writers never pass
     // m_tail, which moves only after it.
     void flush(ofs_t& ofs, bool force)
     {
         auto const thread_state_guard =
             ThreadStatePolicy::scoped(ThreadStatePolicy::Internal);
+        std::unique_lock lock{ m_mutex };
 
-        auto const range = claim_flush_range(force);
-        if(!range.has_value())
+        size_t const _head = m_head;
+        size_t const _tail = m_tail;
+
+        bool const is_flush_requested = std::exchange(m_flush_requested, false);
+
+        if(_head == _tail)
         {
             return;
         }
 
-        if(range->end > range->begin)
+        auto const used_space =
+            _head > _tail ? (_head - _tail) : (k_buffer_size - _tail + _head);
+        if(!force && !is_flush_requested && used_space < k_flush_threshold)
         {
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + range->begin),
-                      range->end - range->begin);
+            return;
+        }
+
+        // m_mutex keeps new copies from starting, so only those in flight are awaited.
+        while(m_copies_finished.load(std::memory_order_acquire) != m_copies_started)
+        {
+            std::this_thread::yield();
+        }
+        lock.unlock();
+
+        if(_head > _tail)
+        {
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + _tail),
+                      _head - _tail);
         }
         else
         {
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + range->begin),
-                      k_buffer_size - range->begin);
-            ofs.write(reinterpret_cast<const char*>(m_buffer->data()), range->end);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data() + _tail),
+                      k_buffer_size - _tail);
+            ofs.write(reinterpret_cast<const char*>(m_buffer->data()), _head);
         }
 
-        {
-            std::lock_guard const guard{ m_mutex };
-            m_tail = range->end;
-        }
+        lock.lock();
+        m_tail = _head;
+        lock.unlock();
         m_space_available.notify_all();
 
         if(ofs.fail())
@@ -225,26 +239,6 @@ private:
                 std::string("Error flushing buffered storage to file for pid: ") +
                 std::to_string(m_worker_synchronization->origin_pid) + "\n");
         }
-    }
-
-    [[nodiscard]] std::optional<byte_range> claim_flush_range(bool force)
-    {
-        std::lock_guard const guard{ m_mutex };
-
-        bool const is_flush_requested = std::exchange(m_flush_requested, false);
-
-        if(m_head == m_tail)
-        {
-            return std::nullopt;
-        }
-
-        auto const used_space =
-            m_head > m_tail ? (m_head - m_tail) : (k_buffer_size - m_tail + m_head);
-        if(!force && !is_flush_requested && used_space < k_flush_threshold)
-        {
-            return std::nullopt;
-        }
-        return byte_range{ .begin = m_tail, .end = m_head };
     }
 
     void fragment_memory()
@@ -326,6 +320,8 @@ private:
     std::mutex                      m_mutex;
     std::condition_variable         m_space_available;
     bool                            m_flush_requested{ false };
+    size_t                          m_copies_started{ 0 };
+    std::atomic<size_t>             m_copies_finished{ 0 };
     size_t                          m_head{ 0 };
     size_t                          m_tail{ 0 };
     std::unique_ptr<buffer_array_t> m_buffer{ std::make_unique<buffer_array_t>() };
