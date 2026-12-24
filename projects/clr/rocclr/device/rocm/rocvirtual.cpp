@@ -7057,9 +7057,18 @@ void VirtualGPU::flush(amd::Command* list, bool wait) {
 
 // ================================================================================================
 void VirtualGPU::addPinnedMem(amd::Memory* mem) {
-  // Optimize pinning path for Linux only(KFD has special tracking for pinned memory) or OpenCL,
-  // since OpenCL always waits for completion on CPU
-  if ((command_ != nullptr) && (IS_LINUX || !amd::IS_HIP)) {
+  // Optimize pinning path for Linux only: KFD has special tracking for pinned memory, so the
+  // command can own the release.
+  //
+  // This used to take the deferred path for OpenCL on every OS as well, on the grounds that
+  // "OpenCL always waits for completion on CPU". That does not hold for the image staging path on
+  // Windows: the command releases its pinned memory from releaseResources() with no GPU fence, so
+  // the staging buffer was unlocked while the blit kernel still had it mapped.
+  // The aperture VA was then handed straight back out for a different host
+  // range, and the in-flight kernel read through a mapping that now pointed elsewhere
+  // (HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION). Windows HIP already took the fenced path below;
+  // Windows OpenCL now does too, and Linux is unchanged.
+  if ((command_ != nullptr) && IS_LINUX) {
     command_->AddPinnedMemory(mem);
   } else {
     //! @note: ROCr backend doesn't have per resource busy tracking, hence runtime has to wait

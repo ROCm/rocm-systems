@@ -244,6 +244,7 @@ public:
   inline bool IsSharedFromSameProcess() const { return desc_.flags.is_imported_from_same_process > 0; }
   inline uint32_t IncMappingCount() { return ++mapping_count_; }
   inline uint32_t DecMappingCount() { return (mapping_count_ == 0) ? 0 : --mapping_count_; }
+  inline uint32_t MappingCount() const { return mapping_count_; }
   inline bool IsPhysicalCreated() const { return is_phymem_created; }
 
   WinAllocationHandle GetAllocationHandle(size_t index) const { return alloc_handles_ptr_[index]; }
