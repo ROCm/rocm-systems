@@ -152,7 +152,8 @@ class AllocationTest(TempWork):
         with mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}), \
                 mock.patch.object(tm.time, "monotonic", lambda: clock[0]), \
                 mock.patch.object(tm.subprocess, "Popen", popen), \
-                mock.patch.object(tm.time, "sleep"), \
+                mock.patch.object(tm.time, "sleep",
+                                  lambda s: clock.__setitem__(0, clock[0] + s)), \
                 mock.patch.object(tm.os, "killpg"), \
                 mock.patch.object(tm.subprocess, "run", side_effect=run) as self.subprocess_run:
             self.result = tm.run_ab_in_one_allocation(
@@ -179,6 +180,11 @@ class AllocationTest(TempWork):
     def test_spur_salloc_asked_again_once_a_later_cancel_succeeds(self):
         popen = self.run_with_waits(CRUSOE, [(301, False), (6000, True)], scancel=[1, 0])
         self.assertEqual(popen.call_count, 2)
+
+    def test_spur_salloc_counts_the_time_cancelling_took(self):
+        # Gave up 10 s before the last useful start, then one 10 s cancel retry.
+        popen = self.run_with_waits(CRUSOE, [(5390, False), (1, True)], scancel=[1, 0])
+        self.assertEqual(popen.call_count, 1)
 
     def test_spur_salloc_not_asked_again_when_refused(self):
         self.assertEqual(self.run_with_waits(CRUSOE, [(2, False)]).call_count, 1)

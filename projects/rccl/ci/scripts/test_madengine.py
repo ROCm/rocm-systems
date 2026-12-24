@@ -1005,7 +1005,7 @@ def cancel_steps(job_id: str) -> bool:
 
 
 def watch_kv_transfer(run_dir: Path, failed: Path, interval: float) -> None:
-    """Stop the phase in *run_dir* once a KV transfer fails, and create *failed*.
+    """Stop the phase in *run_dir* once a KV transfer fails, and name it in *failed*.
 
     A decode/prefill pair whose nixl connection fails to load never transfers a
     KV cache again: each request routed to it waits out its timeout, and the
@@ -1023,7 +1023,7 @@ def watch_kv_transfer(run_dir: Path, failed: Path, interval: float) -> None:
             continue
         print(f"::error::KV transfer failed ({KV_FAILURE.decode()} in {name}): "
               "stopping the phase", flush=True)
-        failed.touch()
+        failed.write_text(run_dir.name)
         while not cancel_steps(job_id):
             time.sleep(interval)
         return
@@ -2699,7 +2699,8 @@ def run_ab_in_one_allocation(
                 log.error("Could not cancel %s: it may still be granted nodes. "
                           "Not asking again", job_name)
                 break
-            if now >= last_start:
+            # Read again: cancelling may have taken minutes.
+            if time.monotonic() >= last_start:
                 log.error("No nodes in time for both phases; not asking again")
                 break
             log.warning("salloc gave up waiting for nodes; asking again "
@@ -2725,6 +2726,13 @@ def run_ab_in_one_allocation(
             exit_codes[phase] = 124
         else:
             log.info("Phase %s exit code: %d", phase, exit_codes[phase])
+
+    # madengine can exit 0 for a phase the watcher stopped.
+    if workload_config.get("family") == "sglang-disagg" and kv_failed.exists():
+        stopped = kv_failed.read_text()
+        if exit_codes.get(stopped) == 0:
+            log.error("Phase %s was stopped on a failed KV transfer", stopped)
+            exit_codes[stopped] = 1
 
     job_id, granted_nodes = "", ""
     try:

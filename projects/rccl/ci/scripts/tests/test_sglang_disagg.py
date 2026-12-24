@@ -415,9 +415,32 @@ class AllocationScriptTest(TempWork):
         out, codes = self.run_script("nixlBackendError: NIXL_ERR_BACKEND")
         self.assertEqual(self.cancelled, ["77.3"])  # the step, never the allocation
         self.assertEqual(codes, {tm.BASELINE: "3"})
+        self.assertEqual((self.work / "ab" / "kv_transfer_failed").read_text(), tm.BASELINE)
         self.assertIn("::error::KV transfer failed (NIXL_ERR_BACKEND in decode_NODE3.log)", out)
         self.assertIn("skipped: KV transfer failed", out)
         self.assertIn("===== cleanup", out)
+
+    def test_a_stopped_phase_fails_even_if_madengine_exited_zero(self):
+        phases = [(p, self.work / "ab" / p) for p in (tm.BASELINE, tm.CANDIDATE)]
+        for _, run_dir in phases:
+            run_dir.mkdir(parents=True)
+        marker = self.work / "ab" / "kv_transfer_failed"
+
+        def allocation(timeout=None):
+            for _, run_dir in phases:
+                (run_dir / "exit_code").write_text("0\n")
+            marker.write_text(tm.CANDIDATE)
+            return 0
+
+        with mock.patch.object(tm.subprocess, "Popen") as popen, \
+                mock.patch.object(tm.os, "killpg"), \
+                mock.patch.object(tm.subprocess, "run"), \
+                mock.patch.dict(os.environ, {"MADENGINE_SLURM_EXCLUDE": ""}):
+            popen.return_value.wait.side_effect = allocation
+            result = tm.run_ab_in_one_allocation(
+                phases, self.work, 4, WORKLOAD, tm.WORKLOAD_CONFIGS[WORKLOAD],
+                RUBY, timeout_minutes=1)
+        self.assertEqual(result["exit_codes"], {tm.BASELINE: 0, tm.CANDIDATE: 1})
 
     def test_a_failed_cancel_is_tried_again(self):
         def done(stdout=""):
@@ -439,7 +462,7 @@ class AllocationScriptTest(TempWork):
         self.assertEqual(run.call_count, len(answers))
         self.assertEqual(run.call_args.args[0], ["scancel", "77.3"])
         self.assertEqual(sleep.call_count, 5)  # the first look, then one per failure
-        self.assertTrue(failed.exists())
+        self.assertEqual(failed.read_text(), self.work.name)
 
     def test_a_log_this_run_did_not_write_stops_nothing(self):
         job_dir = self.work / "slurm_output" / "run_logs" / "77"
