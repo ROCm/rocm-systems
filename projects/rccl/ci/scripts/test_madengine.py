@@ -425,10 +425,8 @@ WORKLOAD_CONFIGS = {
 CLUSTER_CONFIGS = {
     "ruby": {
         "gpu_target": "gfx950",
-        # vip_prio preempts QOS normal, which this ran at: CoCo's own jobs,
-        # submitted at vip_prio by the same user, took the nodes mid-run. meta64
-        # denies that QOS; interactive has the same nodes and takes it. Only
-        # the vip account may ask for it.
+        # At QOS normal, vip_prio jobs took the nodes mid-run. meta64 denies
+        # vip_prio; interactive has the same nodes and allows it to account vip.
         "slurm_partition": "interactive",
         "slurm_qos": "vip_prio",
         "slurm_account": "vip",
@@ -1007,13 +1005,9 @@ def cancel_steps(job_id: str) -> bool:
 def watch_kv_transfer(run_dir: Path, failed: Path, interval: float) -> None:
     """Stop the phase in *run_dir* once a KV transfer fails, and name it in *failed*.
 
-    A decode/prefill pair whose nixl connection fails to load never transfers a
-    KV cache again: each request routed to it waits out its timeout, and the
-    sweep runs into the allocation's limit with the servers still up. The
-    passing phases checked do not log the error. Cancelling the step, not
-    madengine, lets the launcher see srun fail and return as it does for any
-    failed step, and is tried again until it works. run_phases.sh starts this in
-    the background and kills it when the phase ends.
+    A failed nixl connection leaves requests waiting out their timeouts until
+    the allocation's limit. Cancels the step, not madengine, so the launcher
+    returns as for any failed step; retried until it works.
     """
     job_id = os.environ["SLURM_JOB_ID"]
     while True:
@@ -1778,9 +1772,8 @@ def drop_docker_run_options(opts: str, denied: list[str]) -> str:
     return opts
 
 
-# SPUR's salloc withdraws a request still pending after 300 s, and has no option
-# to wait longer (crates/spur-cli/src/salloc.rs). A little under it, to tell that
-# from a request refused outright.
+# SPUR's salloc gives up after a fixed 300 s (crates/spur-cli/src/salloc.rs).
+# A little under it, to tell that from a request refused outright.
 SPUR_SALLOC_WAIT_SECONDS = 290
 CANCEL_ATTEMPTS = 3
 CANCEL_RETRY_SECONDS = 10

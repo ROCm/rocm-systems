@@ -373,10 +373,10 @@ class AllocationScriptTest(TempWork):
     def run_script(self, server_log_line: str) -> tuple[str, dict[str, str]]:
         """Run the generated script on stub commands: (output, phase exit codes).
 
-        The stub madengine writes *server_log_line* to a decode log, then runs
-        until its step is cancelled, as a sweep with a dead KV pair does, or
-        ends by itself when the line is no KV failure.
+        The stub madengine logs *server_log_line*, then runs until its step is
+        cancelled or, when the line is no KV failure, ends by itself.
         """
+        tenths = 200 if tm.KV_FAILURE.decode() in server_log_line else 40
         phases = [(p, self.work / "ab" / p) for p in (tm.BASELINE, tm.CANDIDATE)]
         for _, run_dir in phases:
             (run_dir / "slurm_output" / "run_logs").mkdir(parents=True)
@@ -397,7 +397,7 @@ class AllocationScriptTest(TempWork):
             "madengine": (
                 "d=slurm_output/run_logs/$SLURM_JOB_ID; mkdir -p $d\n"
                 f"echo '{server_log_line}' > $d/decode_NODE3.log\n"
-                f"for i in $(seq 40); do [ -e {cancelled} ] && exit 3; sleep 0.1; done"),
+                f"for i in $(seq {tenths}); do [ -e {cancelled} ] && exit 3; sleep 0.1; done"),
         }.items():
             (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
             (stubs / name).chmod(0o755)
@@ -477,6 +477,13 @@ class AllocationScriptTest(TempWork):
         self.assertEqual(tm.kv_transfer_failure(self.work, "77"), log_file.name)
         with mock.patch.object(tm, "server_log_owners", return_value={os.getuid() + 1}):
             self.assertIsNone(tm.kv_transfer_failure(self.work, "77"))
+
+    def test_a_prefill_log_can_report_the_failure(self):
+        job_dir = self.work / "slurm_output" / "run_logs" / "77"
+        job_dir.mkdir(parents=True)
+        (job_dir / "decode_NODE1.log").write_text("Decode batch\n")
+        (job_dir / "prefill_NODE0.log").write_text("NIXL_ERR_BACKEND\n")
+        self.assertEqual(tm.kv_transfer_failure(self.work, "77"), "prefill_NODE0.log")
 
     def test_healthy_phases_both_run_to_the_end(self):
         out, codes = self.run_script("Decode batch, #running-req: 1")
