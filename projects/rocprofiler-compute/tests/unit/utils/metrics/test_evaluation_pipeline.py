@@ -493,8 +493,31 @@ class TestEvaluationPipeline:
         assert "ammolite__num_gl1c" not in result
         assert "ammolite__num_xcd" not in result
 
-    def test_create_sys_vars_includes_num_gl1c_when_present(self):
-        """num_gl1c is mapped when the RDNA sysinfo column is present."""
-        sys_info = pd.Series({**self.sys_info_fields, "num_gl1c": 8})
+    @pytest.mark.parametrize(
+        "rdna_field, value",
+        [("num_gl1c", 8), ("mem_data_rate", 3)],
+    )
+    def test_create_sys_vars_includes_rdna_field_when_present(self, rdna_field, value):
+        """An RDNA field is mapped when its sysinfo column is present."""
+        sys_info = pd.Series({**self.sys_info_fields, rdna_field: value})
         result = create_sys_vars(sys_info)
-        assert result["ammolite__num_gl1c"] == 8
+        assert result[f"ammolite__{rdna_field}"] == value
+
+    @pytest.mark.parametrize(
+        "gpu_arch, expected_warnings",
+        [("gfx90a", ["pipes_per_gpu"]), ("gfx1151", [])],
+        ids=["cdna", "rdna"],
+    )
+    def test_create_sys_vars_requires_pipes_per_gpu_on_cdna(
+        self, gpu_arch, expected_warnings
+    ):
+        """A missing pipes_per_gpu warns on CDNA, whose metrics use it."""
+        sys_info = pd.Series({**self.sys_info_fields, "gpu_arch": gpu_arch})
+        with patch(
+            "utils.metrics.evaluation_pipeline.console_warning"
+        ) as console_warning_mock:
+            create_sys_vars(sys_info.drop("pipes_per_gpu"))
+        assert [
+            warning_call.args[0].split()[0]
+            for warning_call in console_warning_mock.call_args_list
+        ] == expected_warnings

@@ -203,8 +203,8 @@ Memory chart - GCEA to System Memory:
     rst: ''
     unit: Percent
   DRAM Read Bandwidth:
-    plain: The number of bytes per second read from system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system memory. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
-    rst: The number of bytes per second read from system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system memory. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
+    plain: The number of bytes per second read from system memory. The APU uses DDR5/LPDDR5 system memory. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
+    rst: The number of bytes per second read from system memory. The APU uses DDR5/LPDDR5 system memory. High read bandwidth indicates memory-intensive read patterns. This is a key metric for identifying memory-bound workloads.
     unit: GB/s
   DRAM Write Bandwidth:
     plain: The number of bytes per second written to system memory. High write bandwidth indicates write-intensive workloads. Combined with read bandwidth, this shows total memory traffic between the GPU and system memory.
@@ -241,8 +241,8 @@ Roofline Performance Rates:
     rst: 'Floating-point operations per second on the VALU. Peak is based on FP32 FMA single-issue (128 FLOPs/CU/cycle). VOPD dual-issue doubles throughput: FP32 to 256, FP16 packed to 512 FLOPs/CU/cycle. Uses aggregate instruction counter.'
     unit: GFLOP/s
   VALU FLOPs (F64):
-    plain: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA3 (GFX11).
-    rst: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA3 (GFX11).
+    plain: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum).
+    rst: 64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter (SQ_INSTS_VALU_DP_sum).
     unit: GFLOP/s
   GL2 Cache Bandwidth:
     plain: The number of bytes per second transferred between the GL1 and GL2 caches. This represents GL1 miss traffic that must be serviced by GL2. High bandwidth relative to peak may indicate GL1 cache pressure or poor data locality at the GL1 level.
@@ -480,8 +480,8 @@ LDS Instruction Mix:
     rst: Number of LDS parameter load instructions. These load shader input parameters that have been staged in LDS for efficient access by the wavefront.
     unit: Count
   WAVE32 LDS Parameter Load Instructions:
-    plain: Number of LDS parameter loads executed in wave32 mode. RDNA 3.5 supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
-    rst: Number of LDS parameter loads executed in wave32 mode. RDNA 3.5 supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
+    plain: Number of LDS parameter loads executed in wave32 mode. The GPU supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
+    rst: Number of LDS parameter loads executed in wave32 mode. The GPU supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
     unit: Count
 Wait State Analysis:
   Wait for Any:
@@ -665,8 +665,8 @@ GL2 Cache Bandwidth:
     unit: GB/s
 DRAM Read Interface:
   DRAM Read Requests:
-    plain: Number of read requests sent to system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system memory. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
-    rst: Number of read requests sent to system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system memory. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
+    plain: Number of read requests sent to system memory. The APU uses DDR5/LPDDR5 system memory. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
+    rst: Number of read requests sent to system memory. The APU uses DDR5/LPDDR5 system memory. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
     unit: Count
   DRAM Read Chained Requests:
     plain: Number of sequential read request chains to system memory. Chained requests combine multiple sequential accesses for better memory efficiency. High chain counts indicate good memory access patterns.

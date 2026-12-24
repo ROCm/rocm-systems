@@ -226,22 +226,10 @@ def gpu_soc():
     return gpu_arch, mi_gpu_specs.get_gpu_series(gpu_arch)
 
 
-def skip_unsupported_pc_sampling_soc(soc, is_stochastic=False):
-    """Skip PC-sampling tests on SoCs that do not support the selected mode."""
-    unsupported_socs = {"MI100", "RDNA3.5", "RDNA4"}
-    if is_stochastic:
-        unsupported_socs.add("MI200")
-
-    if soc in unsupported_socs:
-        pytest.skip(f"PC sampling is not supported on {soc}")
-
-
-def require_pc_sampling_gpu(soc, is_stochastic=False):
-    """Skip the test unless a GPU that supports the selected PC sampling mode is
-    present."""
+def require_pc_sampling_gpu(soc):
+    """Skip the test unless a supported GPU is present."""
     if not soc:
         pytest.skip("GPU not supported")
-    skip_unsupported_pc_sampling_soc(soc, is_stochastic=is_stochastic)
 
 
 def is_pc_sampling_not_supported(output):

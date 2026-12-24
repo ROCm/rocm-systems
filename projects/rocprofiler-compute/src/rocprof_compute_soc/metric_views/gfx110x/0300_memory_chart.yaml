@@ -75,7 +75,7 @@ tables:
   - metric: gl2.hit_rate
   - metric: gl2.fabric_rd_bw
   - metric: gl2.fabric_wr_bw
-- title: Graphics Core Efficiency Arbiter (GCEA) to VRAM
+- title: Graphics Core Efficiency Arbiter (GCEA) to Device Memory
   header:
     metric: Metric
     value: Value

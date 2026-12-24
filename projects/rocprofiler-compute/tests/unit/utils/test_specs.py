@@ -5,6 +5,7 @@
 
 import argparse
 import sys
+from dataclasses import dataclass, field
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
@@ -159,6 +160,22 @@ def test_kw_only_rejects_positional_arguments():
 
 
 @pytest.mark.misc
+def test_show_in_table_and_save_to_sysinfo_select_fields_separately():
+    """show_in_table selects the printed fields, save_to_sysinfo the saved ones."""
+
+    @dataclass(repr=False)
+    class MadeUpSpecs(MachineSpecs):
+        saved_only: str = field(default="a", metadata={"show_in_table": False})
+        shown_only: str = field(default="b", metadata={"save_to_sysinfo": False})
+
+    made_up = {"saved_only", "shown_only"}
+    spec = MadeUpSpecs()
+
+    assert made_up & set(spec.get_class_members()) == {"saved_only"}
+    assert {name for name in made_up if name in repr(spec)} == {"shown_only"}
+
+
+@pytest.mark.misc
 @pytest.mark.parametrize(
     "series, expected_cls",
     [
@@ -209,7 +226,6 @@ def test_rdna35_finalize_soc_fields(
     ), patch.object(specs, "totall2_banks", return_value="32"):
         spec.finalize_soc_fields(gpu_info)
 
-    assert not hasattr(spec, "num_xcd")
     assert spec.num_gl1c == expected_gl1c
     assert spec.num_memory_channels == expected_channels
     assert spec.perf_level == "AUTO"
@@ -286,29 +302,21 @@ def test_reconstruct_specs_from_sysinfo_warns_on_another_version(monkeypatch):
     ]
 
 
-def test_resolve_l2_banks_from_yaml():
-    assert specs.resolve_l2_banks("gfx1100", "navi31_1") == "24"
-    assert specs.resolve_l2_banks("gfx1101", "navi32_3") == "16"
-
-
 @pytest.mark.misc
-def test_resolve_l2_banks_missing_yaml_returns_none():
-    assert specs.resolve_l2_banks("gfx_unknown", "no_such_model") is None
-
-
-@pytest.mark.misc
-def test_finalize_soc_fields_sets_navi3_l2_banks_from_yaml():
-    """finalize fills l2_banks from mi_gpu_spec.yaml."""
+def test_finalize_soc_fields_sets_l2_banks_and_mem_data_rate(monkeypatch):
+    """finalize fills l2_banks and mem_data_rate from the GPU arch values."""
+    monkeypatch.setitem(specs.mi_gpu_specs._l2_banks_dict, "gfx1100", 6)
+    monkeypatch.setitem(specs.mi_gpu_specs._mem_data_rate_dict, "gfx1100", 3)
     spec = MachineSpecsRDNA(
         gpu_arch="gfx1100",
-        gpu_model="navi31_1",
-        se_per_gpu=6,
+        gpu_model="made_up_model",
+        se_per_gpu=2,
         sa_per_se=2,
     )
     gpu_info = {
-        "num_compute_units": 96,
+        "num_compute_units": 4,
         "gpu_cache_info": {},
-        "vram_bit_width": 384,
+        "vram_bit_width": 64,
         "perf_level": "AUTO",
     }
     with patch.object(specs, "set_cache_sizes", return_value={}), patch.object(
@@ -316,8 +324,9 @@ def test_finalize_soc_fields_sets_navi3_l2_banks_from_yaml():
     ):
         spec.finalize_soc_fields(gpu_info)
 
-    assert spec.l2_banks == "24"
-    assert spec.total_l2_chan == "24"
+    assert spec.l2_banks == "6"
+    assert spec.total_l2_chan == "6"
+    assert spec.mem_data_rate == "3"
 
 
 @pytest.mark.misc

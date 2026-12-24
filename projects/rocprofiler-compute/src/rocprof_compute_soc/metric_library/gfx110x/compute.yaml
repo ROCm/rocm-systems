@@ -136,12 +136,12 @@ compute.valu_flops_f64:
   description: >-
     64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle
     (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter
-    (SQ_INSTS_VALU_DP_sum). FP64 is 1/32 rate of FP32 on RDNA3 (GFX11).
+    (SQ_INSTS_VALU_DP_sum).
   peak: $max_sclk * $cu_per_gpu * 4 / 1000
 compute.wave32_lds_parameter_load_insts:
   name: WAVE32 LDS Parameter Load Instructions
   formula: AVG(SQ_INSTS_WAVE32_LDS_PARAM_LOAD_sum)
   unit: Count
   description: >-
-    Number of LDS parameter loads executed in wave32 mode. RDNA3 supports both wave32
+    Number of LDS parameter loads executed in wave32 mode. The GPU supports both wave32
     and wave64 execution modes, with wave32 providing lower latency for some operations.

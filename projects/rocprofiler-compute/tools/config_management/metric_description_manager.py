@@ -127,9 +127,8 @@ GFX115X_SECTIONS: Dict[str, str] = {
 }
 GFX110X_SECTIONS: Dict[str, str] = {
     **GFX115X_SECTIONS,
-    # Discrete gfx110x dGPUs expose VRAM on the GCEA path. gfx1103 Ryzen APUs
-    # share this section map for docs, but use the gfx115x system-memory chart.
-    "3.9": "Memory chart - GCEA to VRAM",
+    # Discrete gfx110x GPUs use device memory, not the gfx115x system memory.
+    "3.9": "Memory chart - GCEA to Device Memory",
 }
 
 GFX120X_SECTIONS: Dict[str, str] = {
