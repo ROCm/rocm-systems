@@ -54,8 +54,8 @@ public:
     virtual void begin()  = 0;
     virtual void commit() = 0;
 
-    /** Runs while an exception is on its way, so a failure is only logged. */
-    virtual void rollback() noexcept = 0;
+    /** Reports whether the transaction was rolled back during exception unwinding. */
+    [[nodiscard]] virtual bool rollback() noexcept = 0;
 
     /** Copies the trace to its file. */
     virtual void flush() = 0;

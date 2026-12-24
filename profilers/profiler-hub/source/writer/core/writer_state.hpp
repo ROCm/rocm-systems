@@ -20,7 +20,7 @@ class writer_state_t
 public:
     explicit writer_state_t(std::unique_ptr<storage_t> storage);
 
-    /** Throws std::runtime_error when the trace is already flushed. */
+    /** Throws std::runtime_error after flush or a failed rollback. */
     void check_writable() const;
 
     [[nodiscard]] transaction_t begin_insert();
@@ -40,11 +40,21 @@ public:
     }
 
 private:
+    friend class transaction_t;
+    void rollback_insert() noexcept;
+
+    enum class status
+    {
+        writable,
+        flushed,
+        rollback_failed
+    };
+
     std::unique_ptr<storage_t> m_storage;
     registry_t                 m_registry;
     string_cache_t             m_strings;
     id_allocator_t             m_ids;
-    bool                       m_flushed = false;
+    status                     m_status = status::writable;
 };
 
 }  // namespace profiler_hub::writer

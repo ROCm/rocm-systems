@@ -48,10 +48,10 @@ public:
     void insert(const memory_copy_row_t& row) override;
     void insert(const memory_alloc_row_t& row) override;
 
-    void begin() override;
-    void commit() override;
-    void rollback() noexcept override;
-    void flush() override;
+    void               begin() override;
+    void               commit() override;
+    [[nodiscard]] bool rollback() noexcept override;
+    void               flush() override;
 
 protected:
     /**

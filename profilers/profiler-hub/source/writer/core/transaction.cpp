@@ -3,29 +3,29 @@
 
 #include "writer/core/transaction.hpp"
 
+#include "writer/core/writer_state.hpp"
+
 namespace profiler_hub::writer
 {
 
-transaction_t::transaction_t(storage_t& storage, string_cache_t& strings)
-: m_storage{ storage }
-, m_strings{ strings }
+transaction_t::transaction_t(writer_state_t& state)
+: m_state{ state }
 {
-    m_storage.begin();
-    m_strings.begin();
+    m_state.storage().begin();
+    m_state.strings().begin();
 }
 
 transaction_t::~transaction_t()
 {
     if(m_committed) return;
-    m_storage.rollback();
-    m_strings.rollback();
+    m_state.rollback_insert();
 }
 
 void
 transaction_t::commit()
 {
-    m_storage.commit();
-    m_strings.commit();
+    m_state.storage().commit();
+    m_state.strings().commit();
     m_committed = true;
 }
 

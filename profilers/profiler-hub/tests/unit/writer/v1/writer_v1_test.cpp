@@ -697,6 +697,16 @@ TEST_F(writer_v1_test, pmcs_of_different_agents_are_different)
                                  .symbol     = "pmc",
                                  .node_id    = node_id,
                                  .process_id = pid };
+
+    const types::pmc_info_unique_id_t on_gpu{ "pmc", gpu_0 };
+    EXPECT_NE(pmc.unique_id, on_gpu);
+    EXPECT_NE(on_gpu, pmc.unique_id);
+    EXPECT_EQ(pmc.unique_id, (types::pmc_info_unique_id_t{ "pmc", std::nullopt }));
+    EXPECT_EQ(on_gpu, (types::pmc_info_unique_id_t{ "pmc", gpu_0 }));
+    EXPECT_NE(on_gpu, (types::pmc_info_unique_id_t{ "other", gpu_0 }));
+    EXPECT_NE(
+        on_gpu,
+        (types::pmc_info_unique_id_t{ "pmc", types::agent_unique_id_t{ "GPU", 1 } }));
     m_writer->register_pmc_info(pmc);
     m_writer->register_pmc_info(pmc);
 }
@@ -845,7 +855,7 @@ TEST_F(writer_v1_test, call_stack_and_line_info_are_stored_as_json)
                              "\"function\":\"main\",\"line_number\":7}}]}"),
                         text("{\"entries\":[{\"source_code\":{\"extdata\":\"{}\","
                              "\"source_code_lines\":"
-                             "[\"int x;\"]}}]}"),
+                             "[\"int x;\",\"\"]}}]}"),
                         no_json)));
     m_writer->insert_region_data(region, make_environment());
 }
@@ -890,7 +900,8 @@ TEST_F(writer_v1_test, failed_begin_throws_and_writes_nothing)
                  std::runtime_error);
 }
 
-TEST_F(writer_v1_test, failed_rollback_keeps_the_original_exception)
+TEST_F(writer_v1_test,
+       failed_rollback_preserves_the_original_exception_and_ends_the_writer)
 {
     register_everything();
     const InSequence sequence;
@@ -906,6 +917,11 @@ TEST_F(writer_v1_test, failed_rollback_keeps_the_original_exception)
     {
         EXPECT_STREQ(error.what(), "original");
     }
+
+    EXPECT_THROW(m_writer->register_string(track_name), std::runtime_error);
+    EXPECT_THROW(m_writer->insert_region_data(make_region(), make_environment()),
+                 std::runtime_error);
+    EXPECT_THROW(m_writer->flush_in_memory_data_to_disk(), std::runtime_error);
 }
 
 TEST_F(writer_v1_test, bad_region_is_rejected_before_the_transaction)
@@ -1104,10 +1120,11 @@ TEST_F(writer_v1_test, sample_track_without_thread_is_rejected)
     EXPECT_THROW(m_writer->insert_memory_copy_data(copy, environment),
                  std::invalid_argument);
 
-    // Without an event there is no sample, so the track name is not looked at.
     copy.event = std::nullopt;
-    EXPECT_CALL(m_db, run_row(_, _)).Times(AnyNumber());
-    EXPECT_NO_THROW(m_writer->insert_memory_copy_data(copy, environment));
+    EXPECT_THROW(m_writer->insert_memory_copy_data(copy, environment),
+                 std::invalid_argument);
+    EXPECT_THROW(m_writer->insert_memory_alloc_data(make_alloc(), environment),
+                 std::invalid_argument);
 }
 
 TEST_F(writer_v1_test, memory_alloc_binds_every_column)
@@ -1312,14 +1329,14 @@ TEST_F(writer_v1_test, insert_failing_at_any_row_is_rolled_back_and_can_be_repea
     m_writer->insert_region_data(region, environment);
 }
 
-TEST_F(writer_v1_test, line_info_json_has_every_field_and_skips_empty_ones)
+TEST_F(writer_v1_test, line_info_json_preserves_source_line_positions)
 {
     register_everything();
 
     types::source_code_info_t source;
     source.filename                   = "a.cpp";
-    source.starting_line_number       = 5;
-    source.source_code_lines          = { "int x;" };
+    source.starting_line_number       = 100;
+    source.source_code_lines          = { "a", "", "b" };
     source.assembly_instruction_lines = { "s_nop 0", "s_endpgm" };
     source.extdata                    = "{\"k\":1}";
     types::program_counter_info_t location;
@@ -1344,8 +1361,8 @@ TEST_F(writer_v1_test, line_info_json_has_every_field_and_skips_empty_ones)
         R"("address_low":2,"extdata":"{}"},)"
         R"("program_counter":{"extdata":"{}","function":"main"},)"
         R"("source_code":{"assembly_instruction_lines":["s_nop 0","s_endpgm"],)"
-        R"("extdata":"{\"k\":1}","filename":"a.cpp","source_code_lines":["int x;"],)"
-        R"("starting_line_number":5}},{"source_code":{"extdata":"{}"}}]})";
+        R"("extdata":"{\"k\":1}","filename":"a.cpp","source_code_lines":["a","","b"],)"
+        R"("starting_line_number":100}},{"source_code":{"extdata":"{}","source_code_lines":[""]}}]})";
     EXPECT_CALL(m_db, run_row(stmt("BEGIN"), IsEmpty()));
     EXPECT_CALL(m_db, run_row(stmt("COMMIT"), IsEmpty()));
     EXPECT_CALL(m_db, run_row(stmt("rocpd_string"), _));

@@ -36,6 +36,14 @@ to_value(std::string_view value) noexcept
     return value;
 }
 
+[[nodiscard]] inline value_t
+to_value(const std::optional<std::string_view>& value) noexcept
+{
+    if(!value) return {};
+    // SQLite treats a null data pointer as SQL NULL even for a zero-length string.
+    return value->empty() ? std::string_view{ "" } : *value;
+}
+
 template <typename T>
 [[nodiscard]] value_t
 to_value(const std::optional<T>& value) noexcept

@@ -205,15 +205,7 @@ struct pmc_info_unique_id_t
     pmc_description_name_t           name;
     std::optional<agent_unique_id_t> agent_id;
 
-    bool operator==(const pmc_info_unique_id_t& other) const noexcept
-    {
-        const bool are_names_same = name == other.name;
-        if(agent_id.has_value() && other.agent_id.has_value())
-        {
-            return are_names_same && (*agent_id == *other.agent_id);
-        }
-        return are_names_same;
-    }
+    bool operator==(const pmc_info_unique_id_t&) const noexcept = default;
 };
 
 /**

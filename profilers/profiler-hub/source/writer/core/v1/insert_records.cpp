@@ -72,11 +72,12 @@ find_sample_track(const registry_t&          registry,
                   const trace_environment_t& environment,
                   bool                       has_event)
 {
-    if(!environment.track_name.has_value() || !has_event) return std::nullopt;
+    if(!environment.track_name.has_value()) return std::nullopt;
     if(!environment.thread_id.has_value())
     {
         throw std::invalid_argument("A track_name requires a thread_id");
     }
+    if(!has_event) return std::nullopt;
 
     const track_key_t key{ .name       = std::string{ *environment.track_name },
                            .node_id    = environment.node_id.value(),

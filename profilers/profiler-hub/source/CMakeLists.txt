@@ -117,7 +117,6 @@ target_include_directories(
     PRIVATE ${CMAKE_CURRENT_LIST_DIR}/common
 )
 
-find_package(Threads REQUIRED)
 target_link_libraries(profiler-hub-objects PRIVATE Threads::Threads)
 
 add_subdirectory(queries)
