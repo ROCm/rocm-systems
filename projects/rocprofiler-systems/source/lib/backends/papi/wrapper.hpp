@@ -50,8 +50,6 @@ struct wrapper
     {
         return PAPI_thread_init(id_fn);
     }
-    static int register_thread() noexcept { return PAPI_register_thread(); }
-    static int unregister_thread() noexcept { return PAPI_unregister_thread(); }
 
     static int num_components() noexcept { return PAPI_num_components(); }
     static const component_info_t* get_component_info(int component) noexcept

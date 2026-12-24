@@ -43,8 +43,6 @@ concept papi_wrapper_policy =
         { T::is_initialized() } -> std::same_as<int>;
         { T::library_init(value) } -> std::same_as<int>;
         { T::thread_init(id_fn) } -> std::same_as<int>;
-        { T::register_thread() } -> std::same_as<int>;
-        { T::unregister_thread() } -> std::same_as<int>;
         { T::num_components() } -> std::same_as<int>;
         {
             T::get_component_info(value)

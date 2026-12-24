@@ -35,7 +35,6 @@ TEST(papi_backend, countable_preset_uses_its_short_description_as_title)
     EXPECT_EQ(events.at(0), (event_info{ .name        = "PAPI_TOT_INS",
                                          .title       = "Instr completed",
                                          .description = "Instructions completed",
-                                         .kind        = event_kind::preset,
                                          .scope       = event_scope::thread }));
 }
 
@@ -56,7 +55,6 @@ TEST(papi_backend, countable_native_without_short_description_uses_name_as_title
     EXPECT_EQ(events.at(0), (event_info{ .name        = "perf::CYCLES",
                                          .title       = "perf::CYCLES",
                                          .description = "PERF_COUNT_HW_CPU_CYCLES",
-                                         .kind        = event_kind::native,
                                          .scope       = event_scope::thread }));
 }
 
@@ -70,8 +68,6 @@ TEST(papi_backend, countable_events_lists_presets_before_natives)
 
     ASSERT_EQ(names_of(events),
               (std::vector<std::string>{ "PAPI_TOT_INS", "perf::CYCLES" }));
-    EXPECT_EQ(events.at(0).kind, event_kind::preset);
-    EXPECT_EQ(events.at(1).kind, event_kind::native);
     EXPECT_EQ(events.at(1).description, "perf::CYCLES description");
 }
 
@@ -209,7 +205,6 @@ TEST(papi_backend, appio_is_excluded)
     ASSERT_EQ(unavailable.size(), 1U);
     EXPECT_EQ(unavailable.at(0).name, "appio");
     EXPECT_NE(unavailable.at(0).reason.find("thread-local"), std::string::npos);
-    EXPECT_EQ(unavailable.at(0).code, 0);
 }
 
 TEST(papi_backend, component_without_native_events_is_not_process_scope)
@@ -251,7 +246,7 @@ TEST(papi_backend, unknown_process_component_is_reported_unavailable)
               (std::vector<std::string>{ "perf::CYCLES" }));
     EXPECT_EQ(backend.unavailable_components(),
               (std::vector<component_status>{
-                  { .name = "rapl", .reason = "unknown value semantics", .code = 0 } }));
+                  { .name = "rapl", .reason = "unknown value semantics" } }));
 }
 
 TEST(papi_backend, io_reports_absolute_value_kind_net_counter_coretemp_gauge)
@@ -302,7 +297,7 @@ TEST(papi_backend, paranoid_0_1_2_perf_event_enabled)
     }
 }
 
-TEST(papi_backend, paranoid_3_and_4_perf_event_disabled_with_reason_and_code)
+TEST(papi_backend, paranoid_3_and_4_perf_event_disabled_with_reason)
 {
     for(const int level : { 3, 4 })
     {
@@ -322,12 +317,11 @@ TEST(papi_backend, paranoid_3_and_4_perf_event_disabled_with_reason_and_code)
                       { .name   = "perf_event",
                         .reason = "Insufficient permissions for CPU counters "
                                   "(perf_event_paranoid=" +
-                                  std::to_string(level) + ")",
-                        .code = k_buffer_exceeded } }));
+                                  std::to_string(level) + ")" } }));
     }
 }
 
-TEST(papi_backend, unavailable_components_carry_reason_code_and_paranoid)
+TEST(papi_backend, unavailable_components_carry_reason_and_paranoid)
 {
     const fake_papi papi;
     papi.state.paranoid   = 2;
@@ -339,10 +333,8 @@ TEST(papi_backend, unavailable_components_carry_reason_code_and_paranoid)
 
     EXPECT_EQ(backend.unavailable_components(),
               (std::vector<component_status>{
-                  { .name   = "perf_event",
-                    .reason = "no perf (perf_event_paranoid=2)",
-                    .code   = k_buffer_exceeded },
-                  { .name = "coretemp", .reason = "no sensors", .code = -3 } }))
+                  { .name = "perf_event", .reason = "no perf (perf_event_paranoid=2)" },
+                  { .name = "coretemp", .reason = "no sensors" } }))
         << "paranoid only explains perf_event; a second perf_event is not repeated";
 
     papi.state.paranoid.reset();

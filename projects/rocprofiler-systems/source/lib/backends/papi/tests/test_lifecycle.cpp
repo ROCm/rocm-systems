@@ -94,17 +94,6 @@ TEST(papi_backend, thread_init_failure_throws)
     EXPECT_THROW(static_cast<void>(papi.make_backend()), std::runtime_error);
 }
 
-TEST(papi_backend, calling_thread_is_registered_and_unregistered_on_request)
-{
-    const auto papi    = papi_with_components();
-    const auto backend = papi.make_backend();
-
-    backend.register_calling_thread();
-    EXPECT_EQ(papi.state.register_thread_calls, 1);
-    backend.unregister_calling_thread();
-    EXPECT_EQ(papi.state.unregister_thread_calls, 1);
-}
-
 TEST(papi_backend, read_failure_returns_false_without_throwing)
 {
     const auto papi        = papi_with_components();

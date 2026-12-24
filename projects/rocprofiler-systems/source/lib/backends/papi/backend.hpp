@@ -32,8 +32,10 @@ namespace rocprofsys::backends::papi
  *
  * Create one per process and share it: the constructor is the process's only PAPI
  * initialization, and the destructor shuts PAPI down if the constructor initialized it
- * (every event set must be destroyed by then). Holds no mutable state of its own besides
- * whether it owns the library, so it may be used from any thread.
+ * (every event set must be destroyed by then). Not thread-safe: PAPI looks event sets up
+ * without a lock in a table that creating a set can reallocate, so the caller must
+ * serialize all calls, on every thread. PAPI registers a thread on its first event set
+ * by itself.
  *
  * @tparam Wrapper raw PAPI policy (@c wrapper, or a fake in tests).
  * @tparam Posix gives the thread id PAPI keys its per-thread state by.
@@ -132,9 +134,8 @@ public:
             }
             if(auto reason = unavailable_reason(*info))
             {
-                unavailable.push_back({ .name   = info->name,
-                                        .reason = std::move(*reason),
-                                        .code   = info->disabled });
+                unavailable.push_back(
+                    { .name = info->name, .reason = std::move(*reason) });
             }
         }
         return unavailable;
@@ -205,31 +206,9 @@ public:
         return plans;
     }
 
-    // Registers the calling thread with PAPI, which it needs to create event sets. Pair
-    // with unregister_calling_thread, from the same thread, after its sets are released.
-    // Throws std::runtime_error if PAPI refuses.
-    void register_calling_thread() const
-    {
-        check(Wrapper::register_thread(), "PAPI_register_thread");
-    }
-
-    // Unregisters the calling thread from PAPI. Any event set it created that is still in
-    // use cannot be read afterwards (reads crash), so release them first. Failures are
-    // logged.
-    void unregister_calling_thread() const noexcept
-    {
-        const int status = Wrapper::unregister_thread();
-        if(status != Wrapper::k_ok)
-        {
-            LOG_ERROR("PAPI_unregister_thread failed: {}", Wrapper::strerror(status));
-        }
-    }
-
     // Starts counting names, process-wide events of one component that passed
-    // validate_set, and returns the event set. PAPI ties the set to the calling thread:
-    // any thread can read it with read(), until the calling thread unregisters from PAPI,
-    // so that thread must be registered (register_calling_thread) and must not
-    // unregister while the set is in use. PAPI's net component refreshes its counts at
+    // validate_set, and returns the event set, which any thread can read with read().
+    // PAPI's net component refreshes its counts at
     // most once per PAPI_NET_REFRESH_LATENCY microseconds (one second unless that
     // variable is set before PAPI is initialized). Throws std::runtime_error, leaving
     // nothing allocated.
@@ -243,8 +222,8 @@ public:
     void release_process_set(int event_set) const noexcept { release(event_set); }
 
     // Counts of a set of start_process_set, as PAPI reports them (see the value_kind of
-    // each event). Async-signal-safe: no allocation, no lock, no exception; false if
-    // PAPI_read fails.
+    // each event). Not async-signal-safe: the net, io and coretemp components open files
+    // while reading. No exception; false if PAPI_read fails.
     [[nodiscard]] bool read(int event_set, counter_values& values) const noexcept
     {
         return Wrapper::read(event_set, values.data()) == Wrapper::k_ok;
@@ -253,7 +232,7 @@ public:
     // Starts counting names of the thread tid, from any thread, and returns the event
     // set; counts start at zero. Follows the PAPI_attach order: create the set, tie it to
     // the component of the first event, multiplex it if mode says so, PAPI_attach, add
-    // the events, start. The calling thread is not registered with PAPI. Returns nothing
+    // the events, start. Returns nothing
     // if the thread is gone (PAPI_attach says PAPI_ESYS), with nothing allocated. Throws
     // std::runtime_error on any other failure, also leaving nothing allocated.
     [[nodiscard]] std::optional<int> start_attached_set(
@@ -282,7 +261,7 @@ public:
 
     // Counts of an attached set since start_attached_set, as a PAPI status: PAPI_OK also
     // for a thread that has exited (the kernel keeps its final counts); anything else
-    // means values were not read. Never unregisters or detaches.
+    // means values were not read. Never detaches.
     [[nodiscard]] int read_attached_set(int             event_set,
                                         counter_values& values) const noexcept
     {
@@ -361,10 +340,9 @@ private:
         return static_cast<unsigned long>(Posix::current_tid());
     }
 
-    static event_kind kind_of(int code) noexcept
+    static bool is_preset(int code) noexcept
     {
-        return (code & Wrapper::k_preset_mask) != 0 ? event_kind::preset
-                                                    : event_kind::native;
+        return (code & Wrapper::k_preset_mask) != 0;
     }
 
     static void check(int status, const char* call)
@@ -507,7 +485,7 @@ private:
     // component.
     [[nodiscard]] std::optional<placement> placement_of(int code) const
     {
-        if(kind_of(code) == event_kind::preset)
+        if(is_preset(code))
         {
             return k_thread_counter;  // presets are CPU counters
         }
@@ -843,7 +821,6 @@ private:
             return { .name        = name,
                      .title       = name,
                      .description = {},
-                     .kind        = kind_of(code),
                      .scope       = how.scope,
                      .value       = how.value };
         }
@@ -851,7 +828,6 @@ private:
         return { .name        = name,
                  .title       = short_description.empty() ? name : short_description,
                  .description = info.long_descr,
-                 .kind        = kind_of(code),
                  .scope       = how.scope,
                  .value       = how.value };
     }

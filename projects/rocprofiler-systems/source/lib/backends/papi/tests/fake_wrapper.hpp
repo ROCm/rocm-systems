@@ -89,9 +89,6 @@ struct fake_papi_state
 
     // Violations of PAPI's rules that crash or corrupt the real library, recorded
     // instead of crashing; a test asserts they are all empty/false.
-    // A set was read or stopped after the thread that created it unregistered from PAPI
-    // (PAPI_read uses its creator's context).
-    int owner_unregistered_then_read = 0;
     // A set was destroyed or left alive across PAPI_shutdown.
     int shutdown_with_live_sets = 0;
     // The event-set table (PAPI grows it with realloc) grew while another call ran: a
@@ -106,12 +103,8 @@ struct fake_papi_state
     int library_init_calls         = 0;
     int thread_init_calls          = 0;
     unsigned long (*id_function)() = nullptr;  // handed to thread_init
-    int register_thread_calls      = 0;
-    int unregister_thread_calls    = 0;
 
     std::map<int, std::vector<std::string>> event_sets;  // live sets and their events
-    std::map<int, std::thread::id>          creators;    // thread that created each set
-    std::set<int>                           orphaned;  // sets whose creator unregistered
     std::size_t                             table_capacity = 0;  // grows by doubling
     std::map<int, int>                      assigned;     // component of each live set
     std::set<int>                           multiplexed;  // live sets, no counter limit
@@ -236,26 +229,6 @@ struct fake_wrapper
         get_state().threads_initialized = get_state().thread_init_result == k_ok;
         return get_state().thread_init_result;
     }
-    static int register_thread() noexcept
-    {
-        const auto call = log("register_thread");
-        ++get_state().register_thread_calls;
-        return k_ok;
-    }
-    static int unregister_thread() noexcept
-    {
-        const auto call = log("unregister_thread");
-        ++get_state().unregister_thread_calls;
-        for(const auto& [event_set, creator] : get_state().creators)
-        {
-            if(creator == std::this_thread::get_id())
-            {
-                get_state().orphaned.insert(event_set);
-            }
-        }
-        return k_ok;
-    }
-
     static int num_components() noexcept
     {
         const auto call = log("num_components");
@@ -365,7 +338,6 @@ struct fake_wrapper
         const auto call                    = log("create_eventset");
         *event_set                         = get_state().next_event_set++;
         get_state().event_sets[*event_set] = {};
-        get_state().creators[*event_set]   = std::this_thread::get_id();
         ++get_state().event_sets_created;
         grow_table();
         get_state().max_live_event_sets =
@@ -435,8 +407,6 @@ struct fake_wrapper
     {
         const auto call = log("destroy_eventset");
         get_state().event_sets.erase(*event_set);
-        get_state().creators.erase(*event_set);
-        get_state().orphaned.erase(*event_set);
         ++get_state().event_sets_destroyed;
         get_state().assigned.erase(*event_set);
         get_state().multiplexed.erase(*event_set);
@@ -453,7 +423,6 @@ struct fake_wrapper
     static int read(int event_set, long long* values) noexcept
     {
         const auto call = log("read");
-        note_use(event_set);
         if(is_exited_target(event_set))
         {
             fill_final_values(event_set, values);
@@ -469,7 +438,6 @@ struct fake_wrapper
     static int stop(int event_set, long long* values) noexcept
     {
         const auto call = log("stop");
-        note_use(event_set);
         if(get_state().running.erase(event_set) == 0)
         {
             return k_not_running;
@@ -565,15 +533,6 @@ private:
         if(get_state().calls_in_progress.load() > 1)
         {
             ++get_state().table_grown_during_call;
-        }
-    }
-
-    // A read or stop of a set whose creator has unregistered crashes the real PAPI.
-    static void note_use(int event_set)
-    {
-        if(get_state().orphaned.contains(event_set))
-        {
-            ++get_state().owner_unregistered_then_read;
         }
     }
 

@@ -23,7 +23,7 @@ namespace
 using namespace rocprofsys::backends::papi;
 using namespace rocprofsys::backends::papi::testing;
 
-TEST(papi_backend, process_set_is_plain_and_starts_without_registering_the_thread)
+TEST(papi_backend, process_set_is_plain_and_running)
 {
     const auto papi    = papi_with_components();
     const auto backend = papi.make_backend();
@@ -31,14 +31,13 @@ TEST(papi_backend, process_set_is_plain_and_starts_without_registering_the_threa
     const int event_set = backend.start_process_set({ "net:::lo:rx:byte" });
 
     EXPECT_TRUE(papi.state.multiplexed.empty());
-    EXPECT_EQ(papi.state.register_thread_calls, 0);
     EXPECT_EQ(papi.state.running, (std::set<int>{ event_set }));
     counter_values values = {};
     ASSERT_TRUE(backend.read(event_set, values));
     EXPECT_EQ(values.at(0), fake_wrapper::value_of(0));
 }
 
-TEST(papi_backend, release_process_set_releases_the_set_without_unregistering)
+TEST(papi_backend, release_process_set_releases_the_set)
 {
     const auto papi      = papi_with_components();
     const auto backend   = papi.make_backend();
@@ -46,7 +45,6 @@ TEST(papi_backend, release_process_set_releases_the_set_without_unregistering)
 
     backend.release_process_set(event_set);
 
-    EXPECT_EQ(papi.state.unregister_thread_calls, 0);
     EXPECT_TRUE(papi.state.running.empty());
     EXPECT_TRUE(papi.state.event_sets.empty());
 }
@@ -97,7 +95,6 @@ TEST(papi_backend, attached_set_calls_are_in_adr_015_order)
         << "attach comes after the component is assigned and before any event is added";
     EXPECT_EQ(papi.state.attached.at(*event_set),
               static_cast<unsigned long>(k_target_tid));
-    EXPECT_EQ(papi.state.register_thread_calls, 0);
 }
 
 TEST(papi_backend, component_index_of_first_event_is_used_not_zero)
@@ -205,7 +202,7 @@ TEST(papi_backend, read_of_a_live_attached_set_returns_the_status_and_counts)
     EXPECT_EQ(backend.read_attached_set(*event_set, values), k_system_error);
 }
 
-TEST(papi_backend, release_makes_no_unregister_or_detach_call)
+TEST(papi_backend, release_attached_set_destroys_the_set)
 {
     const auto papi      = papi_for_attach();
     const auto backend   = papi.make_backend();
@@ -218,12 +215,6 @@ TEST(papi_backend, release_makes_no_unregister_or_detach_call)
     backend.release_attached_set(*event_set);
 
     EXPECT_TRUE(papi.state.event_sets.empty());
-    EXPECT_EQ(papi.state.unregister_thread_calls, 0);
-    const auto is_forbidden = [](const std::string& call) {
-        return call.find("unregister") != std::string::npos ||
-               call.find("detach") != std::string::npos;
-    };
-    EXPECT_TRUE(std::ranges::none_of(papi.state.calls, is_forbidden));
 }
 
 TEST(papi_backend, multiplex_set_orders_assign_multiplex_attach)
