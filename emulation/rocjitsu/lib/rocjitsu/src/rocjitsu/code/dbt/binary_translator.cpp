@@ -532,8 +532,9 @@ void append_diagnostics(std::vector<TranslationDiagnostic> &dst,
 /// @brief First condition that stops this object from being translated, if any.
 ///
 /// @details Every result leaves the object unchanged, but not every result is a failure: an
-/// object with no executable text and a matching target is a successful no-op, so the caller
-/// must preserve the returned severity rather than assuming an error.
+/// object with no code (@p has_code false; RewritableCodeObject::verify() reports
+/// ElfAssumption::ContainsCode) and a matching target is a successful no-op, so the caller must
+/// preserve the returned severity rather than assuming an error.
 ///
 /// Check order is observable, because only the first match is reported. Existing checks must not
 /// be permuted, and a new one should be appended unless it is deliberately more specific than a
@@ -547,7 +548,7 @@ void append_diagnostics(std::vector<TranslationDiagnostic> &dst,
 /// The decoder check stays with the caller because it gates constructing the decoder that the
 /// rest of translation needs.
 [[nodiscard]] std::optional<TranslationDiagnostic>
-translation_refusal(const CodeObjectPatcher &patcher, rocjitsu::IsaFamily guest_arch,
+translation_refusal(const CodeObjectPatcher &patcher, bool has_code, rocjitsu::IsaFamily guest_arch,
                     rocjitsu::IsaFamily host_arch, uint32_t target_mach,
                     const BinaryTranslatorOptions &options, rj_code_target_id_t guest_target) {
   const auto error = [](DiagnosticKind kind, std::string message) {
@@ -603,7 +604,7 @@ translation_refusal(const CodeObjectPatcher &patcher, rocjitsu::IsaFamily guest_
     return error(DiagnosticKind::Legalization, "cross-target CDNA5 translation is unsupported");
   }
 
-  if (patcher.text_bytes().empty()) {
+  if (!has_code) {
     const std::span<const uint8_t> image = patcher.image_bytes();
     if (image.size() < sizeof(Elf64_Ehdr)) {
       return error(DiagnosticKind::ResourceLimit, "code object is too small to contain an ELF "
@@ -613,15 +614,17 @@ translation_refusal(const CodeObjectPatcher &patcher, rocjitsu::IsaFamily guest_
     std::memcpy(&header, image.data(), sizeof(header));
     source_mach = header.e_flags & EF_AMDGPU_MACH;
     if (guest_arch == host_arch && source_mach == (target_mach & EF_AMDGPU_MACH)) {
-      return TranslationDiagnostic{
-          .severity = DiagnosticSeverity::Warning,
-          .kind = DiagnosticKind::DataOnly,
-          .guest_offset = std::nullopt,
-          .output_offset = std::nullopt,
-          .mnemonic = {},
-          .message = "code object has no executable sections, segments, or callable symbols; "
-                     "leaving unchanged",
-          .required_work = {}};
+      return TranslationDiagnostic{.severity = DiagnosticSeverity::Warning,
+                                   .kind = DiagnosticKind::DataOnly,
+                                   .guest_offset = std::nullopt,
+                                   .output_offset = std::nullopt,
+                                   .mnemonic = {},
+                                   // The out-of-tree DBT corpus harness matches this text
+                                   // literally. The condition it reports: Code object contains
+                                   // no code to rewrite; leaving unchanged.
+                                   .message = "code object has no executable sections, segments, "
+                                              "or callable symbols; leaving unchanged",
+                                   .required_work = {}};
     }
     return error(DiagnosticKind::ResourceLimit,
                  "code object does not expose a non-empty .text section for translation");
@@ -2537,35 +2540,27 @@ TranslatedCodeObject BinaryTranslator::translate_impl(const AmdGpuCodeObject &ob
     }
   }
 
-  if (!has_supported_executable_section_layout(obj)) {
+  // Translation rearranges and grows .text, which relies on every ElfAssumption: among them one
+  // allocated executable section named .text, and relocation sections ROCr can dispatch with no
+  // R_AMDGPU_NONE in a dynamic one. Check them before examining any record. An object with no
+  // code (ElfAssumption::ContainsCode) has nothing to translate: translation_refusal() passes a
+  // same-target one through with a DataOnly warning and refuses any other, and a patcher not built
+  // from a verified object does not rewrite .text.
+  ElfAssumption broken_assumption = ElfAssumption::OneExecutableText;
+  const FailureOr<RewritableCodeObject> rewritable =
+      RewritableCodeObject::verify(obj, broken_assumption);
+  if (rewritable.failed() && broken_assumption != ElfAssumption::ContainsCode) {
     append_error(result.diagnostics, DiagnosticKind::Legalization,
-                 "translation requires exactly one allocated executable section named .text");
+                 "code object is not rewritable: " +
+                     std::string(elf_assumption_message(broken_assumption)));
     return leave_unchanged();
   }
-
-  CodeObjectPatcher patcher(obj);
-
-  // Reject relocation-section metadata ROCr cannot materialize before examining
-  // individual records. ROCr then processes target-less SHT_RELA sections as
-  // dynamic relocations and rejects R_AMDGPU_NONE there; reject that form by
-  // record identity before place, symbol, executable-entry, or data-only handling.
-  if (patcher.has_malformed_rocr_relocation_section()) {
-    append_error(result.diagnostics, DiagnosticKind::Legalization,
-                 "code object has malformed ROCr relocation-section metadata; a nonzero "
-                 "SHT_NULL or out-of-range sh_info cannot identify a relocation target");
-    return leave_unchanged();
-  }
-
-  if (patcher.has_rocr_rejected_none_relocation()) {
-    append_error(result.diagnostics, DiagnosticKind::Legalization,
-                 "code object has R_AMDGPU_NONE outside a valid explicit-target relocation "
-                 "section; ROCr rejects this dynamic relocation form");
-    return leave_unchanged();
-  }
+  CodeObjectPatcher patcher =
+      rewritable.succeeded() ? CodeObjectPatcher(rewritable.value()) : CodeObjectPatcher(obj);
 
   auto text = patcher.text_bytes();
-  if (auto refusal = translation_refusal(patcher, guest_arch_, host_arch_, target_mach_, options_,
-                                         effective_guest_target)) {
+  if (auto refusal = translation_refusal(patcher, rewritable.succeeded(), guest_arch_, host_arch_,
+                                         target_mach_, options_, effective_guest_target)) {
     result.diagnostics.push_back(std::move(*refusal));
     return leave_unchanged();
   }

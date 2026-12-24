@@ -152,10 +152,9 @@ admission still enforces the missing-reference metadata guards below.
 
 Source admission validates expected bytes, bounds/overflow, physical overlap,
 one complete source extent, clause membership, and collected incoming references.
-References include direct branches throughout pristine allocated executable
-sections in linked objects, symbol starts/ends, supported raw relocation
-destinations and descriptor entries. ET_REL symbols
-remain section-relative. Interior references reject the batch; boundary references
+References include direct branches in `.text`, symbol starts/ends, supported raw
+relocation destinations and descriptor entries. Interior references reject the
+batch; boundary references
 remain permitted. Known `s_cbranch_cdbg*`, `s_subvector_loop_begin`, and
 `s_subvector_loop_end` forms without destination metadata reject source admission;
 the same forms cannot be emitted as replacement payloads without relocation
@@ -173,25 +172,31 @@ whose actual target stays fixed while unrelated metadata moves. Removing every
 source getpc in the batch remains permitted. The check uses immutable source
 facts across queries and forks; this movement guard does not require liveness.
 
-Retained direct branches and section-tail fallthrough edges in every allocated
-executable section of a linked object are checked against storage moved by growth,
-including allocated sections and unsectioned loaded tails.
-A batch that changes the distance between a retained edge's source and destination
-is rejected before publishing ELF bytes or sites. Edges whose source and target
-both stay fixed or move together remain supported. Only edges removed from
-`.text` by the batch are excluded. Foreign sections are decoded separately without
-adding their offsets to the public `.text` index; incomplete or undecodable streams
-and supported dynamic loader writes into executable bytes reject admission.
-Foreign branch destinations also participate in interior-reference checks, and
-foreign getpc instructions retain the conservative restriction above.
-Descriptor entries in other allocated executable sections are also retained
-references. Growth that moves such a kernel entry rejects even when the descriptor
-moves too: the writer's descriptor adjustment preserves the old absolute entry.
-Fixed entries retain the existing descriptor-only movement handling.
-ET_REL sections retain their separate section-relative coordinate spaces and the
-existing text-local reference proof.
-These checks reuse the boundary index's checked destination arithmetic and shared
-source-facts lifetime across queries and forks.
+Retained direct branches are checked against storage moved by growth,
+including allocated sections and unsectioned loaded tails. A batch that changes
+the distance between a retained edge's source and destination is rejected
+before publishing ELF bytes or sites. Edges whose
+source and target both stay fixed or move together remain supported. Only edges
+removed from `.text` by the batch are excluded. `.text` is the only executable
+section and no loader write lands in it (see
+[ELF layout assumptions](#elf-layout-assumptions)), so these checks decode
+`.text` alone. They reuse the boundary index's checked destination arithmetic
+and shared source-facts lifetime across queries and forks.
+
+DBI assumes valid execution never falls through the end of `.text`, and does
+not preserve a program that does. It places one `s_endpgm` at the old end of
+`.text`, ahead of everything it appends (probe bodies, the entry stub and the
+trampolines), so a wave that falls off the original code, through the
+compiler's code-end padding or out of a trampoline that returns to the old end,
+ends there instead of running instrumentation. Branches into the appended code
+target offsets past the guard. A replacement batch therefore
+accepts the implicit fallthrough off the old end. A retained direct branch to
+the old end is still refused, and `RewritableCodeObject::verify()` still
+refuses a relocation value or a kernel descriptor entry there. The guard takes
+one word ahead of the appended code, so the largest `.text` whose trampolines
+and entry stub stay within `s_branch` range shrinks by one word. The entry
+stub keeps its entry's residue modulo 256, so that word moves it by 0 or 256
+bytes.
 
 A replacement point can carry the normal callable-probe fields; its probe runs
 before the replacement body. One separate callable `BeforeInst` at the same offset
@@ -479,9 +484,9 @@ The intermediate site/plan types are expected to thicken as the framework grows 
 
 Owns ELF-level mutations. All operations apply checked branch splices to private original text. The common path applies
 its validated original-text anchor edits to a local text buffer, then
-assembles the new `.text` (the already-edited original text,
-then the probe bodies, the `s_nop`-padded entry-prologue stub if there is one,
-every trampoline appended after the original bytes with `append_words()` /
+assembles the new `.text` (the already-edited original text, the `s_endpgm`
+that ends it, then the probe bodies, the `s_nop`-padded entry-prologue stub if
+there is one, every trampoline appended after them with `append_words()` /
 `append_nop_padding()`, and the code-end padding from `append_code_end_padding()`),
 and applies it with a single `replace_text()`. A patch
 carrying an entry prologue first calls `redirect_kernel_entry()` to point the
@@ -503,9 +508,112 @@ published.
 The patcher accepts any well-formed mutation request; layout decisions stay in
 the orchestrator. Trampolines live inside `.text` as a local code cave (the same
 layout DBT uses) rather than a separate section, so cave offsets are plain
-`.text`-relative bytes in `[text_size, text_size + cave_bytes)`.
+`.text`-relative bytes in `[text_size + 4, text_size + 4 + cave_bytes)`, after
+the `s_endpgm` guard at `text_size`.
+
+#### ELF layout assumptions
+
+Rewriting `.text` relies on a fixed set of layout assumptions.
+`RewritableCodeObject::verify()` checks them once, on the original object.
+Every tool that rewrites `.text` (DBI `patch()` and `patch_entries()`, checked
+edits, fault injection, ConSan and DBT) refuses an object that breaks one before
+any analysis, and `CodeObjectPatcher` plans or replaces `.text` only when it was
+built from a verified object. `ElfAssumption` in `code_object_patcher.h` names
+each assumption and the code that relies on it:
+
+- **Contains code.** An allocated executable section holds bytes, or a
+  symbol defines a kernel descriptor ROCr loads: a non-local `STT_OBJECT`
+  named `<kernel>.kd`, or any defined `STT_AMDGPU_HSA_KERNEL` symbol, whatever
+  its name or binding. ROCr starts a kernel wherever a descriptor's entry
+  points, whatever the section flags, so an object with a descriptor and no
+  executable bytes in `.text` is refused, not passed through. An
+  object with neither, such as a module of device globals, has nothing to
+  rewrite; `verify()` checks nothing else, and each tool decides what to do:
+  DBT passes a same-target one through unchanged with a `data-only` warning,
+  and DBI, checked edits, fault injection and ConSan refuse it with a
+  `NothingToRewrite` error.
+- **One executable `.text`.** Exactly one section is named `.text`, it holds
+  bytes, exactly one allocated section is executable, and they are the same
+  section. Growth moves
+  every other allocated section above `.text` as data, so a branch into a second
+  executable section would not follow it. DBT translates, and checked edits
+  decode, `.text` only.
+- **Well-formed tables.** Header, relocation and symbol tables lie in the image.
+  The passes named below read these tables directly.
+- **Relocations ROCr accepts.** Each `SHT_RELA` section either has `sh_info`
+  zero or names a valid target section, and no target-less `SHT_RELA` record is
+  `R_AMDGPU_NONE`; ROCr refuses to load an object that breaks either. `SHT_REL`
+  sections are not checked; ROCr does not apply them. The search for relocations
+  into `.text` that checked edits use skips a section it cannot sort by target.
+- **Loader writes in data.** Every record of a target-less `RELA` section writes
+  all of its bytes inside one allocated, non-executable section. The passes that
+  remap code pointers and collect edit references find these records through
+  sections.
+- **No pointer at the old `.text` end.** No `R_AMDGPU_RELATIVE64` addend, and no
+  symbol value plus addend of a loader relocation, is the old `.text` end or
+  lies between it and the first byte that moves. The growth plan cannot tell
+  whether a pointer at the old end names the end of `.text` or the storage after
+  it, and grown `.text` takes over the addresses in between.
+- **Moved LOADs follow `.text`.** Every nonempty LOAD at or above the old
+  `.text` end stores its bytes after `.text` in the file, so growth moves it.
+- **No absolute symbols.** No target-less record of an `R_AMDGPU_ABS*` type,
+  whose value ROCr computes from its symbol, names an `SHN_ABS` symbol. Growth
+  moves a symbol only with its section, and an absolute symbol has none, so ROCr
+  would still compute its old address.
+- **Scannable kernel descriptors.** Every object (`STT_OBJECT`) ROCr loads as a
+  kernel descriptor (named `*.kd`, any size, any binding but local) is a global
+  or weak 64-byte descriptor named `<kernel>.kd`, wholly inside the file bytes
+  of the section it names (not a zero-fill section), outside `.text` by file
+  offset and address, whose entry lies in `.text`. The descriptor scan does not
+  read a descriptor that breaks this, and a rewrite of `.text` would overwrite
+  one stored there. Holding this does not mean every tool reads the kernel:
+  DBT's descriptor translator currently reads global descriptors only, and a
+  `.kd` of type `STT_AMDGPU_HSA_KERNEL`, which ROCr also loads, is not checked.
+- **Repairable descriptors.** Every `*.kd` symbol in moved storage is a 64-byte
+  global object, so the patcher recognizes the descriptor and repairs its entry
+  offset.
+- **Linked shared object.** The code object is `ET_DYN`, which the AMDHSA ABI
+  requires for loading (LLVM `AMDGPUUsage`, `e_type`). In a relocatable object
+  the linker still writes descriptor entries and PC-relative literals from
+  relocation records the rewrite does not update.
+
+These assumptions narrow what rocjitsu rewrites. Some hand-built layouts that
+earlier versions accepted are refused, such as a second executable section below
+`.text`, a loader write no section covers, a LOAD above `.text` whose bytes
+come first in the file, or a relocatable (`ET_REL`) object.
+
+The checks do not detect every `R_AMDGPU_ABS*` record whose symbol and S + A lie
+on different sides of the moved storage. ROCr then computes the symbol's value,
+moved or not, plus the old addend, which does not follow the target.
 
 #### Text growth safety
+
+Before any byte moves, `CodeObjectPatcher::plan_text_growth()` decides what
+growth moves, and `replace_text()` executes that plan. Allocated sections and
+LOADs that start at or above the old `.text` end move by one padded delta.
+Addresses outside `.text` (RELATIVE64 addends, translated PC-relative targets,
+relocation write addresses) move by range, not by owning section:
+
+- below the old `.text` end, an address stays;
+- at the old end, above it and below the first moved byte, or past the end of
+  the last LOAD, it is refused;
+- otherwise it moves by the delta.
+
+A write address names one byte, so the first byte of moved storage moves even
+when it is also the old `.text` end, and the end of the last LOAD is refused.
+A pointer may be one past an end, so the end of the last LOAD is accepted and
+the old `.text` end is refused.
+
+For `ET_DYN` images, relocation write addresses are addresses only in
+target-less relocation sections and in sections that target loaded storage;
+offsets into non-allocated metadata are section-relative and stay. Wherever a
+write address is an address, a RELATIVE64 addend at or above the old `.text` end
+follows the same rule. An `R_AMDGPU_NONE` record outside a target-less
+`RELA` section is never applied, so its write address moves when the plan can
+move it and otherwise stays; it never refuses growth. When the caller supplies a
+code offset map, RELATIVE64 addends into `.text` and symbols defined in `.text`
+are remapped through it. Those passes find records through sections, which
+reaches every loader write because each lies in a data section.
 
 The checked anchor batch validates edits against the original image. Appending
 code can create new relocation-write or mapping overlaps, so `replace_text()`
@@ -515,10 +623,11 @@ also validates the loader-visible effects of text growth:
   including a range ending at the insertion point, must map that point to the
   end of the original `.text`. Extending a mapping at another virtual address
   would expose the inserted bytes there as well.
-- After remapping relocation destinations in moved sections, supported ROCr
-  dynamic writes must clear the complete final `.text` range. A write left at
-  the original text end can overwrite a trampoline; a destination that moves
-  clear with its allocated section remains eligible.
+- After the plan moves relocation write addresses, supported ROCr dynamic
+  writes must clear the complete final `.text` range. A write address below
+  the original text end stays and must not reach into the appended code; a
+  write address the plan refuses, such as one between the old text end and the
+  first moved byte, rejects the patch before any byte moves.
 - After segment layout, images with `PT_LOAD` segments require matching file
   backing for the complete appended range. Every overlap with a LOAD memory
   range must also load the same file bytes as `.text`. Missing backing,
@@ -531,11 +640,12 @@ also validates the loader-visible effects of text growth:
   allocation calculated from the first LOAD's base and the last LOAD's end.
   This includes alignment padding outside `.text`, not just appended instructions.
 
-The final mapping check includes segments that neither grow nor move. For
-example, a data segment stored before `.text` in the file can map at the original
-text end. The source ranges are disjoint, but the appended trampoline then
-occupies the data segment's address. A loader copy from that segment would
-overwrite the trampoline even though the original anchor passed admission.
+The final mapping check also covers segments that neither grow nor move. A
+LOAD at or above the old `.text` end whose bytes come before `.text` in the file
+would stay in place while appended code and moved storage take over its
+addresses; for example, a loader copy from such a segment at the old text end
+would overwrite the appended trampoline. Admission refuses that layout (moved
+LOADs follow `.text`), so it never reaches the final check.
 
 The final overlap check permits touching memory ranges, empty memory mappings,
 and overlaps with matching file backing. Segments moved clear of the appended
@@ -560,9 +670,9 @@ standalone full-section decode when no existing index is available, using the
 same decoder-selection policy as observation. For symbol-bounded RDNA4 alignment,
 it instead reuses the original CFG so fallthrough and returning calls into a gap
 retain the shared rejection rules. Descriptor entries and known branch destinations
-into those gaps also reject admission. Gap classification belongs only to the
-original `.text`; foreign sections keep their independent decoding. A fork shares
-only the resulting immutable structural facts. Each Instrumentor creates its own
+into those gaps also reject admission. Gap classification belongs to `.text`,
+the only executable section. A fork shares only the resulting immutable
+structural facts. Each Instrumentor creates its own
 decoder. Source admission checks complete 4/8/12-byte extents and incoming references;
 final branch splices preserve those
 extents while effective guest bodies can have different lengths. The transaction borrows those inputs for a synchronous call
@@ -605,16 +715,16 @@ moved storage, and the final loader layout. Descriptor ownership and whole-kerne
 mapping qualification remain consumer responsibilities.
 
 The reference checks cover decoded direct-branch destinations, text-symbol
-start/end offsets, raw symbol-less RELATIVE64 destinations under the existing
-allocation policy, and the kernel entries already collected by observation
+start/end offsets, raw RELATIVE64 addend destinations whatever symbol the record
+names (ROCr writes load bias plus addend) under the existing allocation policy,
+and the kernel entries already collected by observation
 resolution. A destination strictly inside an edited instruction is rejected,
 including a direct reference from unreachable code. Exact start/end boundaries
 remain permitted by this check. Direct branches are resolved with checked
 arithmetic in source virtual-address coordinates before comparison with text
-offsets. A valid backward branch into an earlier unchanged executable section
-is not an address underflow; genuinely unrepresentable addresses are rejected.
-ET_REL symbol values are section-relative;
-linked-image symbol values are normalized by the text address. Relocation
+offsets. A valid backward branch to an address below `.text` is not an address
+underflow; genuinely unrepresentable addresses are rejected. Symbol values are
+normalized by the text address. Relocation
 admission and symbol remapping inspect complete records before a partial tail;
 unrelated and nonallocated references retain the existing patcher policy.
 
@@ -792,8 +902,8 @@ For a code object with one queued `BeforeInst` at `anchor_offset` and no callabl
 
 1. **Lazy block decode:** On the first stage that needs the CFG, check source-target admission and select the concrete-target decoder, or the caller architecture's decoder when no concrete target binding exists. `BasicBlock::build` populates `blocks_`, and decoded instructions populate the full-text `InstructionBoundaries` index. An unsupported architecture or recognized source mismatch surfaces as a fatal error here. The final checked batch uses this same selection.
 2. **Validate:** `validate_points()` walks `points_`; for each, `find_instruction_at_offset()` locates the decoded `Instruction`, then `validate_anchor()` runs milestone-scoped + structural checks and produces a `ResolvedInstrumentationSite` capturing the original bytes.
-3. **Plan + build (preflight):** For each site, `make_trampoline_plan(site, arch, trampoline_offset)` produces a canonical inline-nop plan (`before_items = {{ s_nop 0 }}`, `emit_original = true`); `validate_inline_nop_plan()` rechecks shape; `TrampolineBuilder::build(plan)` lowers it to `TrampolineBytes`. The trampoline cursor begins at `patcher.text_size()` (the first byte of the local cave) and advances by each built trampoline's size. Nothing is written to the patcher yet.
-4. **Assemble + replace:** Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append probe bodies, the entry stub, and trampolines in their planned order, then the code-end padding. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single `patcher.replace_text()` grows `.text` in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.
+3. **Plan + build (preflight):** For each site, `make_trampoline_plan(site, arch, trampoline_offset)` produces a canonical inline-nop plan (`before_items = {{ s_nop 0 }}`, `emit_original = true`); `validate_inline_nop_plan()` rechecks shape; `TrampolineBuilder::build(plan)` lowers it to `TrampolineBytes`. The trampoline cursor begins one word past `patcher.text_size()`, after the `.text` end guard (the first byte of the local cave), and advances by each built trampoline's size. Nothing is written to the patcher yet.
+4. **Assemble + replace:** Once every site preflighted, collect the original-text anchor edits and apply them as one local checked transaction to the private text buffer, borrowing the source, selected decoder, full-text index, patcher, and collected kernel entries. Append the `.text` end guard (`s_endpgm`), probe bodies, the entry stub, and trampolines in their planned order, then the code-end padding. A KernelEntry callback changes the appended stub branch and does not produce an original-text anchor edit. A single `patcher.replace_text()` grows `.text` in place and fixes up the surrounding ELF (section/segment sizes, moved symbols, descriptor entries); Instrumentor retains responsibility for resource metadata.
 5. **Emit:** `patcher.emit()` returns the patched ELF.
 
 The trampolines live inside `.text`, immediately after the original kernel bytes (like what DBT currently does). Keeping a single executable `.text` section avoids loaders that only treat `.text` as executable, and keeps cave offsets expressible as `.text`-relative bytes. Because the original bytes do not move, no branch offsets in the original code are relocated — only the in-place `s_branch` at each anchor is rewritten. One site lays out as:
@@ -805,7 +915,9 @@ The trampolines live inside `.text`, immediately after the original kernel bytes
   @ anchor_offset:
     s_branch <trampoline>       <-- forward branch into the local cave
   ...
-  [local cave, after the original bytes]
+  @ text_size:
+    s_endpgm                    <-- guard: a wave falling off the original code ends here
+  [local cave, after the guard]
   @ trampoline_offset:
     s_nop 0                     <-- inline-nop body (the probe-call variant is described below)
     <relocated original word(s)> <-- 4, 8 or 12 bytes, same encoding as the anchor
@@ -821,7 +933,7 @@ Branch offsets are computed in SOPP `simm16` units; the trampoline must lie with
 
 ## Instrumentation Flow (probe-call)
 
-A probe-call point sets `probe_obj` + `probe_symbol`. Resolution copies the probe's self-contained body (`rj_nop_probe`: `s_waitcnt` then `s_setpc_b64 s[30:31]`) once into the cave; sites sharing a `(probe_obj, probe_symbol)` reuse that one copy. The cave is laid out as `[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]` after the original kernel bytes; the padding and stub are present only when the kernel has an entry prologue. The forward `s_branch` at the anchor targets the trampoline (not the body); the trampoline *calls* the body via `s_swappc_b64`.
+A probe-call point sets `probe_obj` + `probe_symbol`. Resolution copies the probe's self-contained body (`rj_nop_probe`: `s_waitcnt` then `s_setpc_b64 s[30:31]`) once into the cave; sites sharing a `(probe_obj, probe_symbol)` reuse that one copy. The cave is laid out as `[probe bodies][s_nop padding][entry stub][trampolines][code-end padding]` after the original kernel bytes and the `.text` end guard; the padding and stub are present only when the kernel has an entry prologue. The forward `s_branch` at the anchor targets the trampoline (not the body); the trampoline *calls* the body via `s_swappc_b64`.
 
 The relocated original precedes the call envelope for `AfterInst` and follows
 it for `BeforeInst`:
