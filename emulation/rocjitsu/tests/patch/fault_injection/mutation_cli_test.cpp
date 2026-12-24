@@ -12,6 +12,7 @@
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_weaken_order.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
+#include "rocjitsu/code/patch/fault_injection/barrier_id_scope.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 #include "rocjitsu/code/patch/fault_injection/lds_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/ordinary_weaken_order.h"
@@ -199,6 +200,92 @@ protected:
 
 class FaultMutationCliFamily : public FaultMutationCli,
                                public ::testing::WithParamInterface<test::DropTargetRow> {};
+
+TEST_F(FaultMutationCli, BarrierIdScopeRequiresSignedDestinationAndExactSignal) {
+  const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+      test::kDropRows[2], {test::kSignal, test::kWait, 0xbfb00000u});
+  write(input_, image);
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                    "BarrierIdScope", "--list"}),
+            0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("exact=0 target=gfx1201"), std::string::npos);
+  EXPECT_NE(stdout_.find("id=-1 scope=workgroup members=0:4,4:4"), std::string::npos);
+  EXPECT_EQ(stdout_.find("ordinal="), std::string::npos);
+  expect_rejected(args({"--kind", "BarrierIdScope", "--barrier-id", "-2"}));
+  expect_rejected(args({"--kind", "BarrierIdScope", "--exact", "0"}));
+  expect_rejected(args({"--kind", "BarrierIdScope", "--exact", "4", "--barrier-id", "-2"}));
+  expect_rejected(args({"--kind", "BarrierIdScope", "--ordinal", "0", "--barrier-id", "-2"}));
+  expect_rejected(
+      args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id", "-2", "--named"}));
+  expect_rejected(args({"--barrier-id", "-2"}));
+  for (const char *bad : {"-1", "0", "-3", "-4", "17", "-2147483649", "-2x", "0xfffe"}) {
+    expect_rejected(args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id", bad}));
+  }
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                    "BarrierIdScope", "--exact", "0", "--barrier-id", "-2", "--dry-run"}),
+            0)
+      << stderr_;
+  EXPECT_NE(
+      stdout_.find(
+          "target_id=-2 target_scope=workgroup dry_run=true planned=1 members=2 output_bytes=0"),
+      std::string::npos);
+  EXPECT_NE(stderr_.find("Trap-only"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(output_));
+  ASSERT_EQ(invoke(args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id=-2"})), 0)
+      << stderr_;
+  EXPECT_NE(stderr_.find("Trap-only"), std::string::npos);
+  EXPECT_NE(stdout_.find("logical_mutations=1 members=2"), std::string::npos);
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<BarrierIdPlan> plan = plan_barrier_id_scope(context, "test_kernel", 0, -2, error);
+  ASSERT_TRUE(plan.succeeded());
+  const FailureOr<BarrierIdResult> result = apply_barrier_id_scope(context, plan.value(), error);
+  ASSERT_TRUE(result.succeeded());
+  EXPECT_EQ(read(output_), result.value().image);
+  EXPECT_EQ(read(input_), image);
+}
+
+TEST_F(FaultMutationCli, BarrierIdScopeDistinguishesMissingSignalsFromMissingKernels) {
+  write(input_, test::make_barrier_elf_for_target(
+                    test::kDropRows[2], {test::kMov, test::kSignal, test::kWait, 0xbfb00000u}));
+  for (const char *offset : {"0", "8"}) {
+    expect_rejected(args({"--kind", "BarrierIdScope", "--exact", offset, "--barrier-id", "-2"}));
+    EXPECT_NE(stderr_.find(std::format("code=InvalidParameters offset={} ", offset)),
+              std::string::npos)
+        << stderr_;
+  }
+  expect_rejected({"--input", input_.string(), "--kernel", "missing", "--kind", "BarrierIdScope",
+                   "--exact", "0", "--barrier-id", "-2", "--dry-run"});
+  EXPECT_NE(stderr_.find("code=BadIdentity"), std::string::npos) << stderr_;
+  EXPECT_EQ(stderr_.find("offset="), std::string::npos) << stderr_;
+}
+
+TEST_F(FaultMutationCli, BarrierIdScopeReportsClusterAssumptionsAndRejectsLateFailure) {
+  write(input_, test::make_barrier_elf_for_target(test::kDropRows[4],
+                                                  {test::kSignal, test::kWait, 0xbfb00000u}));
+  ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                    "BarrierIdScope", "--exact", "0", "--barrier-id", "-3", "--dry-run"}),
+            0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("target_scope=cluster"), std::string::npos);
+  EXPECT_NE(stderr_.find("clustered dispatch"), std::string::npos);
+  EXPECT_NE(stderr_.find("image using -3 (original or mutant) requires exactly one signal per "
+                         "workgroup"),
+            std::string::npos)
+      << stderr_;
+  EXPECT_EQ(stderr_.find("Trap-only"), std::string::npos);
+  const std::string preview_warnings = stderr_;
+  ASSERT_EQ(invoke(args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id", "-3"})), 0)
+      << stderr_;
+  EXPECT_EQ(stderr_, preview_warnings);
+  ASSERT_TRUE(std::filesystem::remove(output_));
+
+  write(input_, test::make_out_of_range_second_member_elf());
+  expect_rejected(args({"--kind", "BarrierIdScope", "--exact", "0", "--barrier-id", "-4"}));
+  EXPECT_NE(stderr_.find("Trap-only"), std::string::npos);
+  EXPECT_NE(stderr_.find("ValidationFailure"), std::string::npos);
+}
 
 TEST_F(FaultMutationCli, NamedDropSelectsOnlyTheCompletingSignalOffset) {
   write(input_, test::make_barrier_elf_for_target(test::kDropRows[4],
@@ -762,9 +849,15 @@ TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
             std::string::npos);
   EXPECT_NE(capabilities.find("physical=standalone-wait-0,destructive-pair-member"),
             std::string::npos);
+  EXPECT_NE(capabilities.find("kind=BarrierIdScope target=gfx1201 wave=64 form=split-pair "
+                              "exact=signal destinations=-2"),
+            std::string::npos);
+  EXPECT_NE(capabilities.find("kind=BarrierIdScope target=gfx1251 wave=32 form=split-pair "
+                              "exact=signal destinations=-1,-2,-3,-4"),
+            std::string::npos);
   EXPECT_NE(capabilities.find("ordered exact group of two"), std::string::npos);
   EXPECT_EQ(std::count(capabilities.begin(), capabilities.end(), '\n'),
-            309 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
+            315 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
                                               atomic_weaken_order_capabilities().size() +
                                               ordinary_wrong_address_capabilities().size() +
                                               ordinary_weaken_order_capabilities().size()));
@@ -945,8 +1038,8 @@ TEST_F(FaultMutationCli, GeneratedHelpListsRegisteredFlagsAndValuePlaceholders) 
   const std::string help = stdout_;
   for (const std::string_view entry :
        {"--input FILE\n", "--output NEW-FILE\n", "--kernel ENTRY\n", "--kind KIND\n",
-        "--target GFX-NAME\n", "--exact TEXT-OFFSET\n", "--ordinal N\n", "--list\n",
-        "--capabilities\n", "--help\n"}) {
+        "--barrier-id ID\n", "--target GFX-NAME\n", "--exact TEXT-OFFSET\n", "--ordinal N\n",
+        "--list\n", "--capabilities\n", "--help\n"}) {
     SCOPED_TRACE(entry);
     EXPECT_NE(help.find(entry), std::string::npos) << help;
   }

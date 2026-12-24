@@ -2963,6 +2963,7 @@ rj_add_gtest_tests(rocjitsu_text_edit_tests)
 add_executable(
     rocjitsu_fault_injection_tests
     patch/fault_injection/drop_barrier_test.cpp
+    patch/fault_injection/barrier_id_scope_test.cpp
     patch/fault_injection/b96_lds_test.cpp
     patch/fault_injection/scalar_two_lds_test.cpp
     patch/fault_injection/lds_wrong_address_test.cpp

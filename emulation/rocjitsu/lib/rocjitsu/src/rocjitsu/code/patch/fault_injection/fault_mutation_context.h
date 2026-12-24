@@ -28,7 +28,8 @@ enum class FaultMutationKind {
   DropBarrier,
   LdsWrongAddress,
   AtomicWrongAddress,
-  OrdinaryWrongAddress
+  OrdinaryWrongAddress,
+  BarrierIdScope
 };
 enum class FaultMutationErrorCode {
   None,
