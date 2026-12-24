@@ -42,6 +42,7 @@ public:
      *             counted in turns and every count is an estimate; process events are
      *             never multiplexed.
      * @throws std::invalid_argument if the events cannot be counted together here.
+     * @throws std::runtime_error if the counter library fails.
      * @throws std::logic_error once a thread was registered or the process-wide counters
      *         were read, or after abandon().
      */
@@ -63,11 +64,17 @@ public:
     /**
      * @brief Reads every counted thread. Not async-signal-safe.
      *
-     * A row's status comes from the counter library's read result: row_status::ok, or
-     * row_status::read_failed for a thread whose counters could not be read.
+     * A registered thread has a row from the first read after its registration, and its
+     * counts start when that read attaches its counters. A counted thread that was
+     * unregistered gets one last row in the next read; one that was registered and
+     * unregistered between two reads gets none.
      *
-     * @return One row per thread in registration order, with its totals since it was
-     *         registered in thread_events() order; empty when no thread is registered.
+     * A row is row_status::ok, row_status::read_failed for a thread whose counters could
+     * not be read, or row_status::not_counted for a thread without counters.
+     *
+     * @return The last rows of unregistered threads, then one row per registered thread
+     *         in registration order, so of two threads with one tid the older comes
+     *         first. Totals are in thread_events() order.
      * @throws std::logic_error after abandon().
      */
     [[nodiscard]] virtual std::vector<thread_row> read_threads() = 0;
