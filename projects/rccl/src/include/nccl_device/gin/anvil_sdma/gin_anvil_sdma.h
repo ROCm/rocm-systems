@@ -8,12 +8,15 @@
 #define _NCCL_DEVICE_GIN_ANVIL_SDMA_H_
 
 #include "../gin_device_common.h"
+#include "../../coop.h"
 #include "../../hip_compat.h"
 #include "gin_anvil_sdma_device_host_common.h"
 #include "gin_anvil_sdma_put_policy.h"
 #include "gin_anvil_ipc_copy.h"
 #include "sdma/anvil_device.hpp"
 #include "sdma/sdma_opcodes.h"
+
+#include <type_traits>
 
 namespace nccl {
 namespace gin {
@@ -569,6 +572,68 @@ NCCL_DEVICE_INLINE ncclResult_t waitRequest(ncclGinCtx ctx, ncclGinRequest_t& re
   return ret;
 }
 
+// Lanes that copy a coop put: ranks [0, n). Never more than WARP_SIZE, so they are rank 0's wave
+// for every ncclCoop type, and rank 0's fence before the signal waits for their stores.
+template <typename Coop>
+NCCL_DEVICE_INLINE int putCoopLanes(Coop coop) {
+  return coop.size() < WARP_SIZE ? coop.size() : WARP_SIZE;
+}
+
+// Put copies with ipcPut at or below the SDMA threshold, or with no queue to the peer (looked up into *handle).
+NCCL_DEVICE_INLINE bool putUsesIpc(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, int blockId, size_t bytes,
+                                   ::sdma_anvil::SdmaQueueDeviceHandle** handle) {
+  if (bytes <= loadConst(&rsCtx->sdmaThreshold)) return true;
+  *handle = queueHandle(rsCtx, peer, blockId);
+  return *handle == nullptr;
+}
+
+// Put's SDMA copy. Returns whether the signal rode it; *issuedSdma is whether it went whole on the peer's queue.
+NCCL_DEVICE_INLINE bool putSdma(ncclGinAnvilSdmaGPUContext* rsCtx, ::sdma_anvil::SdmaQueueDeviceHandle* handle,
+                                int peer, int blockId, char* dstAddr, char* srcAddr, size_t bytes,
+                                const ncclGinSignalDescriptor& signal, ncclGinSignalOp_t signalOp, bool hasCounter,
+                                bool* issuedSdma) {
+  const bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
+  const bool strongSignal = hasSignal && signal.isStrong;
+  uint64_t* remoteSig = nullptr;
+  bool sdmaFusedSignal = false;
+  if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, hasCounter, signalOp)) {
+    remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
+    if (remoteSig != nullptr) sdmaFusedSignal = true;
+  }
+  if (sdmaFusedSignal && strongSignal) fenceBeforeStrongFusedSignal(rsCtx, peer);
+  __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
+  // A fused signal rides the last copy of one queue, so a fused put stays whole.
+  const int splitParts = sdmaFusedSignal ? 1 : splitSegmentsFor(rsCtx, bytes);
+  if (splitParts > 1) {
+    // A strong signal drains every queue to the peer below (quietPeerQueues), these pieces'
+    // included, so only a weak signal or a counter needs them drained here.
+    splitPut(rsCtx, peer, dstAddr, srcAddr, bytes, splitParts, (hasSignal || hasCounter) && !strongSignal);
+  } else {
+    *issuedSdma = true;
+    // numChannels is forced to 1, so the peer's queue is in order and the explicit
+    // SignalInc below (when the copy is not fused) also follows the whole put. The lead shortens
+    // a longer put's first segment so one sender's queues cross segment boundaries at different
+    // times; split pieces are staggered by splitPut instead.
+    const size_t lead = gin_sdma::ginPutLeadBytes(bytes, gin_sdma::kGinPutSegBytes, peer, loadConst(&rsCtx->rank),
+                                                  loadConst(&rsCtx->nRanks));
+    putSegmented(handle, dstAddr, srcAddr, bytes, sdmaFusedSignal ? remoteSig : nullptr, lead);
+    markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
+  }
+  return sdmaFusedSignal;
+}
+
+// Put's signal and counter, when the signal did not ride the SDMA copy.
+NCCL_DEVICE_INLINE void putSignalAndCount(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, int blockId,
+                                          ::sdma_anvil::SdmaQueueDeviceHandle** handle, bool issuedSdmaThisCall,
+                                          const ncclGinSignalDescriptor& signal, ncclGinSignalOp_t signalOp,
+                                          uint64_t signalOpArg, bool hasCounter, ncclGinCounter_t counterId) {
+  const bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
+  maybeFenceBeforeSignal(rsCtx, peer, blockId, handle, issuedSdmaThisCall, hasSignal, hasCounter,
+                         hasSignal && signal.isStrong);
+  if (hasSignal) signalPeer(rsCtx, peer, signal, signalOp == ncclGinSignalInc ? 1 : signalOpArg);
+  if (hasCounter) atomicAdd((unsigned long long*)&loadConst(&rsCtx->counters)[counterId], 1ULL);
+}
+
 }  // namespace detail
 }  // namespace anvil
 }  // namespace gin
@@ -584,22 +649,13 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
                                       ncclGinDescriptorSmem* descriptor, cuda::thread_scope required,
                                       cuda::thread_scope given, uint32_t optFlags = ncclGinOptFlagsDefault) {
     using nccl::gin::anvil::detail::anvilCtxValid;
-    using nccl::gin::anvil::detail::effectiveChannel;
-    using nccl::gin::anvil::detail::fenceBeforeStrongFusedSignal;
-    using nccl::gin::anvil::detail::remoteSdmaFusedSignalAddr;
-    using nccl::gin::anvil::detail::useSdmaFusedSignal;
-    using nccl::gin::anvil::detail::markSdmaDirty;
-    using nccl::gin::anvil::detail::maybeFenceBeforeSignal;
-    using nccl::gin::anvil::detail::putSegmented;
-    using nccl::gin::anvil::detail::queueHandle;
+    using nccl::gin::anvil::detail::putSdma;
+    using nccl::gin::anvil::detail::putSignalAndCount;
+    using nccl::gin::anvil::detail::putUsesIpc;
     using nccl::gin::anvil::detail::resolveRemotePeerVa;
-    using nccl::gin::anvil::detail::signalPeer;
-    using nccl::gin::anvil::detail::splitPut;
-    using nccl::gin::anvil::detail::splitSegmentsFor;
     using nccl::gin::anvil::ipcPut;
     using nccl::utility::loadConst;
     bool hasSignal = signal.type != NCCL_GIN_SIGNAL_TYPE_NONE;
-    bool strongSignal = hasSignal && signal.isStrong;
 
     if (coop.thread_rank() != 0) return;
 
@@ -613,13 +669,8 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       NCCL_GIN_THREADFENCE_SYSTEM();
     }
 
-    size_t threshold = loadConst(&rsCtx->sdmaThreshold);
-    bool useIpcPut = hasWins && bytes <= threshold;
     ::sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
-    if (hasWins && !useIpcPut) {
-      handle = queueHandle(rsCtx, peer, blockId);
-      if (handle == nullptr) useIpcPut = true;
-    }
+    const bool useIpcPut = hasWins && putUsesIpc(rsCtx, peer, blockId, bytes, &handle);
     bool issuedSdmaThisCall = false;
     bool sdmaFusedSignal = false;
 
@@ -636,47 +687,87 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       } else if (handle != nullptr) {
         void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
         if (dstAddr != nullptr && srcAddr != nullptr) {
-          uint64_t* remoteSig = nullptr;
-          if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, hasCounter, signalOp)) {
-            remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
-            if (remoteSig != nullptr) sdmaFusedSignal = true;
-          }
-          if (sdmaFusedSignal && strongSignal) fenceBeforeStrongFusedSignal(rsCtx, peer);
-          __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-          // A fused signal rides the last copy of one queue, so a fused put stays whole.
-          const int splitParts = sdmaFusedSignal ? 1 : splitSegmentsFor(rsCtx, bytes);
-          if (splitParts > 1) {
-            // A strong signal drains every queue to the peer below (quietPeerQueues), these pieces'
-            // included, so only a weak signal or a counter needs them drained here.
-            splitPut(rsCtx, peer, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes, splitParts,
-                     (hasSignal || hasCounter) && !strongSignal);
-          } else {
-            issuedSdmaThisCall = true;
-            // numChannels is forced to 1, so the peer's queue is in order and the explicit
-            // SignalInc below (when the copy is not fused) also follows the whole put. The lead shortens
-            // a longer put's first segment so one sender's queues cross segment boundaries at different
-            // times; split pieces are staggered by splitPut instead.
-            const size_t lead = gin_sdma::ginPutLeadBytes(bytes, gin_sdma::kGinPutSegBytes, peer,
-                                                          loadConst(&rsCtx->rank), loadConst(&rsCtx->nRanks));
-            putSegmented(handle, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes,
-                         sdmaFusedSignal ? remoteSig : nullptr, lead);
-            markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
-          }
+          sdmaFusedSignal = putSdma(rsCtx, handle, peer, blockId, static_cast<char*>(dstAddr),
+                                    static_cast<char*>(srcAddr), bytes, signal, signalOp, hasCounter,
+                                    &issuedSdmaThisCall);
         }
       }
     }
 
     if ((hasSignal || hasCounter) && !sdmaFusedSignal) {
-      maybeFenceBeforeSignal(rsCtx, peer, blockId, &handle, issuedSdmaThisCall, hasSignal, hasCounter, strongSignal);
-
-      if (hasSignal) {
-        if (signalOp == ncclGinSignalInc) signalOpArg = 1;
-        signalPeer(rsCtx, peer, signal, signalOpArg);
-      }
-      if (hasCounter) {
-        atomicAdd((unsigned long long*)&loadConst(&rsCtx->counters)[counterId], 1ULL);
-      }
+      putSignalAndCount(rsCtx, peer, blockId, &handle, issuedSdmaThisCall, signal, signalOp, signalOpArg, hasCounter,
+                        counterId);
     }
+  }
+};
+
+// Put of more than 128 B from a coop other than ncclCoopThread: its ipcPut copy split over the lanes of coop
+// rank 0's wave, or its SDMA copy from rank 0, which is not declined to Put since Put would load the context
+// again. Either way rank 0 then signals as Put does.
+template <>
+struct ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
+  static constexpr size_t kPutCoopMinBytes = 128;
+
+  template <typename Coop>
+  NCCL_DEVICE_INLINE static bool call(ncclGinCtx ctx, Coop coop, int peer, ncclGinWindow_t dstWin, size_t dstOff,
+                                      ncclGinWindow_t srcWin, size_t srcOff, size_t bytes,
+                                      ncclGinSignalDescriptor signal, ncclGinSignalOp_t signalOp, uint64_t signalOpArg,
+                                      bool hasCounter, ncclGinCounter_t counterId, cuda::thread_scope required,
+                                      cuda::thread_scope given) {
+    using nccl::gin::anvil::detail::anvilCtxValid;
+    using nccl::gin::anvil::detail::putSdma;
+    using nccl::gin::anvil::detail::putSignalAndCount;
+    using nccl::gin::anvil::detail::putUsesIpc;
+    using nccl::gin::anvil::detail::resolveRemotePeerVa;
+    using nccl::utility::loadConst;
+    if (std::is_same<Coop, ncclCoopThread>::value) return false;
+    // Up to 128 B one thread already loads it all before its first store. Tested before any load.
+    if (bytes <= kPutCoopMinBytes) return false;
+    ncclGinAnvilSdmaGPUContext* rsCtx = nccl::gin::anvil::detail::anvilGpuCtx(ctx);
+    if (!anvilCtxValid(rsCtx)) return true;  // As Put: nothing.
+    const int blockId = blockIdx.x + blockIdx.y * gridDim.x;
+    ::sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
+    const bool useIpcPut = putUsesIpc(rsCtx, peer, blockId, bytes, &handle);
+    ncclGinAnvilSdmaMemHandle* dstMh = (ncclGinAnvilSdmaMemHandle*)dstWin;
+    ncclGinAnvilSdmaMemHandle* srcMh = (ncclGinAnvilSdmaMemHandle*)srcWin;
+    void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
+    void* srcAddr = reinterpret_cast<void*>(loadConst(&srcMh->baseAddr) + srcOff);
+    const bool hasData = dstAddr != nullptr && srcAddr != nullptr;  // else, as Put, only the signal and counter
+    // As Put: a caller that gave a weaker scope than required gets a system fence.
+    const bool fence = (required == cuda::thread_scope_system) && (given < required);
+    const int rank = coop.thread_rank();
+
+    if (!useIpcPut || !hasData) {
+      if (rank == 0) {
+        if (fence) NCCL_GIN_THREADFENCE_SYSTEM();
+        bool issuedSdma = false;
+        bool fused = false;
+        if (hasData) {
+          fused = putSdma(rsCtx, handle, peer, blockId, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr),
+                          bytes, signal, signalOp, hasCounter, &issuedSdma);
+        }
+        if ((signal.type != NCCL_GIN_SIGNAL_TYPE_NONE || hasCounter) && !fused) {
+          putSignalAndCount(rsCtx, peer, blockId, &handle, issuedSdma, signal, signalOp, signalOpArg, hasCounter,
+                            counterId);
+        }
+      }
+      return true;
+    }
+
+    // Here, not before: coop.size() of an ncclCoopCta reads the dispatch packet.
+    const int nLanes = nccl::gin::anvil::detail::putCoopLanes(coop);
+    if (rank < nLanes) {
+      if (fence) NCCL_GIN_THREADFENCE_SYSTEM();
+      nccl::gin::anvil::ipcPutLanes(dstAddr, srcAddr, bytes, rank, nLanes);
+    }
+    if (signal.type == NCCL_GIN_SIGNAL_TYPE_NONE && !hasCounter) return true;
+    // Orders the lanes' stores before rank 0's fence in the memory model.
+    coop.sync();
+    if (rank == 0) {
+      putSignalAndCount(rsCtx, peer, blockId, &handle, /*issuedSdmaThisCall=*/false, signal, signalOp, signalOpArg,
+                        hasCounter, counterId);
+    }
+    return true;
   }
 };
 

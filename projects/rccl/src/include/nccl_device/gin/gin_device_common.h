@@ -178,6 +178,19 @@ struct ncclGinApi_Put {
                                       cuda::thread_scope given, uint32_t optFlags = ncclGinOptFlagsDefault);
 };
 
+// [RCCL] The put from every coop thread: true on every thread if the backend made it, else rank 0 calls Put.
+template <ncclNetDeviceType backend>
+struct ncclGinApi_PutCoop {
+  template <typename Coop>
+  NCCL_DEVICE_INLINE static bool call(ncclGinCtx, Coop, int peer, ncclGinWindow_t dstWin, size_t dstOff,
+                                      ncclGinWindow_t srcWin, size_t srcOff, size_t bytes,
+                                      ncclGinSignalDescriptor signal, ncclGinSignalOp_t signalOp, uint64_t signalOpArg,
+                                      bool hasCounter, ncclGinCounter_t counterId, cuda::thread_scope required,
+                                      cuda::thread_scope given) {
+    return false;
+  }
+};
+
 template <ncclNetDeviceType backend>
 struct ncclGinApi_PutValue {
   template <typename Coop, typename T>

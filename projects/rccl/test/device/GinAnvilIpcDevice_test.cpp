@@ -19,6 +19,7 @@
 #endif
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace RcclUnitTesting
@@ -60,34 +61,76 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
   }
 }
 
-// Guard bytes around dst must stay untouched.
-TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
-  constexpr int kGuard = 32;
-  constexpr int kMax = 1024 + 37;
-  constexpr int kBuf = kGuard + 16 + kMax + kGuard;
-  std::vector<uint8_t> pattern(kBuf);
-  for (int i = 0; i < kBuf; ++i) pattern[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 131 + (i >> 8) * 7 + 1);
+__global__ void kernelIpcPutLanes(uint8_t* dst, const uint8_t* src, int nbytes, int nLanes) {
+  if (static_cast<int>(threadIdx.x) < nLanes) {
+    nccl::gin::anvil::ipcPutLanes(dst, src, static_cast<size_t>(nbytes), static_cast<int>(threadIdx.x), nLanes);
+  }
+}
 
-  DeviceBuffer<uint8_t> d_src(kBuf);
-  DeviceBuffer<uint8_t> d_dst(kBuf);
+namespace {
+
+constexpr int kIpcGuard = 32;
+constexpr int kIpcMax = 1024 + 37;
+constexpr int kIpcBuf = kIpcGuard + 16 + kIpcMax + kIpcGuard;
+
+std::vector<uint8_t> ipcPattern() {
+  std::vector<uint8_t> pattern(kIpcBuf);
+  for (int i = 0; i < kIpcBuf; ++i) pattern[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 131 + (i >> 8) * 7 + 1);
+  return pattern;
+}
+
+// The n bytes at dstOff are the source's at srcOff; every other byte, the guards included, is still the fill.
+void expectIpcCopy(const std::vector<uint8_t>& got, const std::vector<uint8_t>& pattern, int n, int srcOff, int dstOff,
+                   int lanes) {
+  int bad = 0;
+  for (int i = 0; i < kIpcBuf && bad < 4; ++i) {
+    const int j = i - kIpcGuard - dstOff;
+    const uint8_t expect = (j >= 0 && j < n) ? pattern[static_cast<size_t>(kIpcGuard + srcOff + j)] : kIpcDstFill;
+    if (got[static_cast<size_t>(i)] != expect) {
+      ++bad;
+      ADD_FAILURE() << "n=" << n << " srcOff=" << srcOff << " dstOff=" << dstOff << " lanes=" << lanes << " byte " << j;
+    }
+  }
+}
+
+const std::vector<int> kIpcSizes = {1,   8,   15,  16,  17,  24,  31,  40,  61,  64,  77,  91,  99,  112,
+                                    120, 127, 128, 129, 136, 143, 144, 255, 256, 300, 1024, kIpcMax};
+
+}  // namespace
+
+TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
+  const std::vector<uint8_t> pattern = ipcPattern();
+  DeviceBuffer<uint8_t> d_src(kIpcBuf);
+  DeviceBuffer<uint8_t> d_dst(kIpcBuf);
   d_src.copyFrom(pattern);
 
-  for (int n : {1, 8, 15, 16, 17, 24, 31, 40, 61, 64, 77, 91, 99, 112, 120, 127, 128, 129, 136, 143, 144, 255, 256,
-                300, 1024, kMax}) {
+  for (int n : kIpcSizes) {
     for (int srcOff : {0, 1, 4, 8, 13}) {
       for (int dstOff : {0, 3, 8}) {
-        HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kBuf));
-        kernelIpcPutRoundtrip<<<1, 1>>>(d_dst.ptr + kGuard + dstOff, d_src.ptr + kGuard + srcOff, n);
+        HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kIpcBuf));
+        kernelIpcPutRoundtrip<<<1, 1>>>(d_dst.ptr + kIpcGuard + dstOff, d_src.ptr + kIpcGuard + srcOff, n);
         syncAndCheck();
-        auto got = d_dst.copyTo();
-        int bad = 0;
-        for (int i = 0; i < kBuf && bad < 4; ++i) {
-          const int j = i - kGuard - dstOff;
-          const uint8_t expect = (j >= 0 && j < n) ? pattern[static_cast<size_t>(kGuard + srcOff + j)] : kIpcDstFill;
-          if (got[static_cast<size_t>(i)] != expect) {
-            ++bad;
-            ADD_FAILURE() << "n=" << n << " srcOff=" << srcOff << " dstOff=" << dstOff << " byte " << j;
-          }
+        expectIpcCopy(d_dst.copyTo(), pattern, n, srcOff, dstOff, 1);
+      }
+    }
+  }
+}
+
+// Lane counts that split the chunks unevenly, leave lanes idle, or run past one 32-lane wave.
+TEST_F(GinAnvilIpcDeviceTest, IpcPutLanes_LaneCounts) {
+  const std::vector<uint8_t> pattern = ipcPattern();
+  DeviceBuffer<uint8_t> d_src(kIpcBuf);
+  DeviceBuffer<uint8_t> d_dst(kIpcBuf);
+  d_src.copyFrom(pattern);
+
+  for (int lanes : {2, 3, 7, 16, 64}) {
+    for (int n : kIpcSizes) {
+      for (int srcOff : {0, 13}) {
+        for (int dstOff : {0, 3}) {
+          HIP_CHECK(hipMemset(d_dst.ptr, kIpcDstFill, kIpcBuf));
+          kernelIpcPutLanes<<<1, 64>>>(d_dst.ptr + kIpcGuard + dstOff, d_src.ptr + kIpcGuard + srcOff, n, lanes);
+          syncAndCheck();
+          expectIpcCopy(d_dst.copyTo(), pattern, n, srcOff, dstOff, lanes);
         }
       }
     }
@@ -320,6 +363,256 @@ TEST_F(GinAnvilIpcDeviceTest, Put_IpcSmallMessage) {
   auto got = d_dst.copyTo();
   for (int i = 0; i < kBytes; ++i) {
     EXPECT_EQ(got[static_cast<size_t>(i)], srcPat[static_cast<size_t>(i)]);
+  }
+}
+
+// The generic put's sequence: every thread offers the coop put, then thread 0 puts if it was declined.
+// The put signals indexed signal 0 (SignalInc) and, with withCounter, bumps counter 0.
+template <typename Coop>
+__global__ void kernelPutCoop(PutHarness* h, int nbytes, bool withCounter, int* doneOut) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = 2;
+  ginCtx.rank = 0;
+  ncclGinSignalDescriptor sig{};
+  sig.type = NCCL_GIN_SIGNAL_TYPE_INDEXED;
+  sig.indexedSignal.signalId = 0;
+  auto dstWin = reinterpret_cast<ncclGinWindow_t>(&h->dstMh);
+  auto srcWin = reinterpret_cast<ncclGinWindow_t>(&h->srcMh);
+  const bool done = ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+      ginCtx, Coop{}, 1, dstWin, 0, srcWin, 0, static_cast<size_t>(nbytes), sig, ncclGinSignalInc, 0, withCounter, 0,
+      cuda::thread_scope_system, cuda::thread_scope_thread);
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    doneOut[0] = done;
+    if (!done) {
+      ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(
+          ginCtx, ncclCoopThread{}, 1, true, dstWin, 0, srcWin, 0, static_cast<size_t>(nbytes), sig,
+          ncclGinSignalInc, 0, withCounter, 0, false, nullptr, cuda::thread_scope_system, cuda::thread_scope_thread);
+    }
+  }
+}
+
+namespace {
+
+// Rank 0's put to peer 1, whose dst window, signal cell and (with a queue) SDMA queue are local.
+struct CoopPutRig {
+  static constexpr int kMax = 1000, kTail = 32;
+  static constexpr int kQueueTag = 42;
+  std::vector<uint8_t> srcPat;
+  DeviceBuffer<uint8_t> src{kMax};
+  DeviceBuffer<uint8_t> dst{kMax + kTail};
+  DeviceBuffer<int> done{1};
+  DeviceBuffer<uint64_t> signals{1};
+  DeviceBuffer<uint64_t> counters{1};
+  DeviceBuffer<uintptr_t> remoteVas{2};
+  DeviceBuffer<uintptr_t> sigAddrs{2};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> queue{1};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> queueRow{2};
+  DeviceBuffer<PutHarness> h{1};
+
+  CoopPutRig(uint32_t threshold, bool withQueue) : srcPat(kMax) {
+    for (int i = 0; i < kMax; ++i) srcPat[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 7 + 3);
+    src.copyFrom(srcPat);
+    signals.zero();
+    counters.zero();
+    sdma_anvil::SdmaQueueDeviceHandle stub{};
+    stub.tag = kQueueTag;
+    queue.upload(stub);
+    queueRow.copyFrom(std::vector<sdma_anvil::SdmaQueueDeviceHandle*>{queue.ptr, queue.ptr});
+    remoteVas.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(dst.ptr)});
+    sigAddrs.copyFrom(std::vector<uintptr_t>{0, reinterpret_cast<uintptr_t>(signals.ptr)});
+    PutHarness host{};
+    host.ctx.layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
+    host.ctx.sdmaThreshold = threshold;
+    host.ctx.numChannels = 1;
+    host.ctx.nRanks = 2;
+    host.ctx.rank = 0;
+    host.ctx.queueHandles = withQueue ? reinterpret_cast<void**>(queueRow.ptr) : nullptr;
+    host.ctx.counters = counters.ptr;
+    host.ctx.signal_remote_addrs = sigAddrs.ptr;
+    host.dstMh.remote_vas = remoteVas.ptr;
+    host.dstMh.baseAddr = reinterpret_cast<uintptr_t>(dst.ptr);
+    host.srcMh.baseAddr = reinterpret_cast<uintptr_t>(src.ptr);
+    h.upload(host);
+  }
+
+  // A put of n bytes from a 64-thread CTA (or one thread); returns whether PutCoop made it.
+  int put(bool cta, int n, bool withCounter) {
+    HIP_EXPECT(hipMemset(dst.ptr, kIpcDstFill, kMax + kTail));
+    done.zero();
+    if (cta) {
+      kernelPutCoop<ncclCoopCta><<<1, 64>>>(h.ptr, n, withCounter, done.ptr);
+    } else {
+      kernelPutCoop<ncclCoopThread><<<1, 1>>>(h.ptr, n, withCounter, done.ptr);
+    }
+    HIP_EXPECT(hipGetLastError());
+    HIP_EXPECT(hipDeviceSynchronize());
+    return done.download();
+  }
+
+  // The first `landed` bytes of dst are the payload's; the rest is still the fill.
+  void expectDst(int landed, const std::string& what) {
+    auto got = dst.copyTo();
+    for (int i = 0; i < kMax + kTail; ++i) {
+      const uint8_t expect = i < landed ? srcPat[static_cast<size_t>(i)] : kIpcDstFill;
+      if (got[static_cast<size_t>(i)] != expect) {
+        ADD_FAILURE() << what << " byte " << i;
+        break;
+      }
+    }
+  }
+};
+
+// While alive, the stub queue logs its calls instead of copying.
+class SdmaStubRecordOnly {
+public:
+  SdmaStubRecordOnly() { set(true); }
+  ~SdmaStubRecordOnly() { set(false); }
+  SdmaStubRecordOnly(const SdmaStubRecordOnly&) = delete;
+  SdmaStubRecordOnly& operator=(const SdmaStubRecordOnly&) = delete;
+
+  static sdma_anvil::SdmaStubLog log() {
+    sdma_anvil::SdmaStubLog out{};
+    HIP_EXPECT(hipMemcpyFromSymbol(&out, HIP_SYMBOL(sdma_anvil::g_sdmaStubLog), sizeof(out)));
+    return out;
+  }
+
+private:
+  static void set(bool on) {
+    sdma_anvil::SdmaStubLog empty{};
+    empty.recordOnly = on;
+    HIP_EXPECT(hipMemcpyToSymbol(HIP_SYMBOL(sdma_anvil::g_sdmaStubLog), &empty, sizeof(empty)));
+  }
+};
+
+}  // namespace
+
+// At, below and above the threshold, with no SDMA queue: a CTA makes a put of more than 128 B; a smaller
+// put, or one thread, declines it to Put. Either way the payload lands, the bytes after it stay untouched,
+// and each put adds one to the signal (and the counter).
+TEST_F(GinAnvilIpcDeviceTest, Put_Coop) {
+  CoopPutRig rig(/*threshold=*/128, /*withQueue=*/false);
+  uint64_t puts = 0, counted = 0;
+  for (bool cta : {true, false}) {
+    for (int n : {0, 1, 17, 100, 128, 129, CoopPutRig::kMax}) {
+      for (bool withCounter : {false, true}) {
+        const std::string what = std::string(cta ? "cta" : "thread") + " n=" + std::to_string(n);
+        const int done = rig.put(cta, n, withCounter);
+        ++puts;
+        counted += withCounter;
+        EXPECT_EQ(done, cta && n > 128 ? 1 : 0) << what;  // 128 B and less: one thread
+        EXPECT_EQ(rig.signals.download(), puts) << what;
+        EXPECT_EQ(rig.counters.download(), counted) << what;
+        rig.expectDst(n, what);
+      }
+    }
+  }
+}
+
+// With a queue to the peer, a CTA makes every put of more than 128 B (Put the 64 B one): up to the SDMA
+// threshold with loads and stores, above it as an SDMA copy from thread 0, which the stub logs and does not
+// make. Each adds one to the signal and the counter.
+TEST_F(GinAnvilIpcDeviceTest, Put_CoopWithQueue) {
+  for (uint32_t threshold : {16u, 128u, 256u}) {
+    CoopPutRig rig(threshold, /*withQueue=*/true);
+    uint64_t puts = 0;
+    for (int n : {64, 129, 256, 257, CoopPutRig::kMax}) {
+      const std::string what = "threshold=" + std::to_string(threshold) + " n=" + std::to_string(n);
+      const bool ipc = n <= static_cast<int>(threshold);
+      SdmaStubRecordOnly recordOnly;
+      const int done = rig.put(/*cta=*/true, n, /*withCounter=*/true);
+      const sdma_anvil::SdmaStubLog log = SdmaStubRecordOnly::log();
+      ++puts;
+      EXPECT_EQ(done, n > 128 ? 1 : 0) << what;
+      EXPECT_EQ(rig.signals.download(), puts) << what;
+      EXPECT_EQ(rig.counters.download(), puts) << what;
+      rig.expectDst(ipc ? n : 0, what);
+      if (ipc) {
+        EXPECT_EQ(log.count, 0u) << what;
+        continue;
+      }
+      ASSERT_GE(log.count, 1u) << what;
+      EXPECT_EQ(log.calls[0].op, sdma_anvil::kSdmaStubPut) << what;
+      EXPECT_EQ(log.calls[0].dst, static_cast<void*>(rig.dst.ptr)) << what;
+      EXPECT_EQ(log.calls[0].src, static_cast<void*>(rig.src.ptr)) << what;
+      EXPECT_EQ(log.calls[0].size, static_cast<size_t>(n)) << what;
+      EXPECT_EQ(log.calls[0].tag, CoopPutRig::kQueueTag) << what;
+    }
+  }
+}
+
+// As Put, a put whose dst window has no copy on the peer copies nothing but still signals and counts.
+TEST_F(GinAnvilIpcDeviceTest, Put_CoopUnmappedDst) {
+  for (bool withQueue : {false, true}) {
+    CoopPutRig rig(/*threshold=*/128, withQueue);
+    rig.remoteVas.copyFrom(std::vector<uintptr_t>{0, 0});
+    uint64_t puts = 0;
+    for (int n : {64, 129, CoopPutRig::kMax}) {
+      const std::string what = std::string(withQueue ? "queue" : "no queue") + " n=" + std::to_string(n);
+      SdmaStubRecordOnly recordOnly;
+      EXPECT_EQ(rig.put(/*cta=*/true, n, /*withCounter=*/true), n > 128 ? 1 : 0) << what;
+      ++puts;
+      EXPECT_EQ(rig.signals.download(), puts) << what;
+      EXPECT_EQ(rig.counters.download(), puts) << what;
+      EXPECT_EQ(SdmaStubRecordOnly::log().count, 0u) << what;
+      rig.expectDst(0, what);
+    }
+  }
+}
+
+// Each copying rank records its wave; rank 0 records the lane count.
+template <typename Coop>
+__device__ void recordPutCoopLanes(Coop coop, int* nLanesOut, int* waveOut) {
+  const int rank = coop.thread_rank();
+  const int nLanes = nccl::gin::anvil::detail::putCoopLanes(coop);
+  if (rank == 0) nLanesOut[0] = nLanes;
+  if (rank < nLanes) waveOut[rank] = static_cast<int>(threadIdx.x) / warpSize;
+}
+
+// The coop is built here: ncclCoopWarp's width (WARP_SIZE) differs between the host and the device pass.
+enum PutCoopKind { kCoopCta, kCoopWarp, kCoopTile4, kCoopWarpSpan2 };
+__global__ void kernelPutCoopLanes(int kind, int* nLanesOut, int* waveOut) {
+  const int t = static_cast<int>(threadIdx.x);
+  switch (kind) {
+    case kCoopCta: recordPutCoopLanes(ncclCoopCta{}, nLanesOut, waveOut); break;
+    case kCoopWarp:
+      if (t < warpSize) recordPutCoopLanes(ncclCoopWarp{}, nLanesOut, waveOut);
+      break;
+    case kCoopTile4:
+      if (t < 4) recordPutCoopLanes(ncclCoopTile<4>{}, nLanesOut, waveOut);
+      break;
+    case kCoopWarpSpan2:  // warps 2 and 3
+      if (t >= 2 * warpSize && t < 4 * warpSize) recordPutCoopLanes(ncclCoopWarpSpan(2, 2, 0), nLanesOut, waveOut);
+      break;
+  }
+}
+
+// The copying lanes must be rank 0's wave: rank 0's fence before the signal waits only for its own
+// wave's stores. A 256-thread CTA, a warp, a 4-lane tile and a warp span that starts at warp 2.
+TEST_F(GinAnvilIpcDeviceTest, PutCoopLanes_AreRankZerosWave) {
+  hipDeviceProp_t prop{};
+  ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&prop, 0));
+  const int warp = prop.warpSize;
+  constexpr int kThreads = 256;
+  DeviceBuffer<int> d_nLanes(1);
+  DeviceBuffer<int> d_wave(kThreads);
+  const struct {
+    PutCoopKind kind;
+    const char* what;
+    int lanes, wave;
+  } cases[] = {{kCoopCta, "cta", warp, 0},
+               {kCoopWarp, "warp", warp, 0},
+               {kCoopTile4, "tile4", 4, 0},
+               {kCoopWarpSpan2, "warpspan", warp, 2}};
+  for (const auto& c : cases) {
+    d_nLanes.zero();
+    HIP_CHECK(hipMemset(d_wave.ptr, 0xFF, kThreads * sizeof(int)));
+    kernelPutCoopLanes<<<1, kThreads>>>(c.kind, d_nLanes.ptr, d_wave.ptr);
+    syncAndCheck();
+    EXPECT_EQ(d_nLanes.download(), c.lanes) << c.what;
+    auto wave = d_wave.copyTo();
+    for (int r = 0; r < c.lanes; ++r) EXPECT_EQ(wave[static_cast<size_t>(r)], c.wave) << c.what << " rank " << r;
   }
 }
 
