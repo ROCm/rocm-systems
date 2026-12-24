@@ -994,6 +994,11 @@ public:
                                       std::size_t &completed_bytes, VmTransferToken &token,
                                       bool allow_deferred, const VmTransferMaintenance &maintenance,
                                       const VmTransferIngress &ingress = {}) const;
+  /// @brief Try a complete local execute read under a previously acquired grant.
+  /// Refusal has no effects. The caller must still probe before reading a
+  /// wider span than the instruction itself through the ordinary path.
+  [[nodiscard]] bool try_fetch_granted(VmLocalGrantView grant, uint64_t address,
+                                       std::span<std::byte> bytes) const;
   /// @brief Try one translated span with all-or-nothing refusal.
   /// @details Refusal leaves both bytes and backing untouched. It does not
   /// report a guest fault; the caller must issue its original smaller accesses.

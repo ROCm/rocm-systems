@@ -188,7 +188,7 @@ TEST(FpDivFixupGfx11, IeeeNanAndStatusQualification) {
   check_rdna3_ieee_nan<64, 64>(rj_internal_arith_v_div_fixup_f64_w64);
 }
 
-template <int Width, int Lanes, typename Call, typename Cases>
+template <int Width, int Lanes, bool LegacyF16 = false, typename Call, typename Cases>
 static void check_gfx950_div_fixup(Call call, const Cases &cases) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -320,7 +320,8 @@ static void check_gfx950_div_fixup(Call call, const Cases &cases) {
     write_fp(r.v, 0, Width, inf);
     write_fp(r.v + 2, 0, Width, 1);
     write_fp(r.v + 4, 0, Width, one);
-    for (uint64_t rnd : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
+    for (uint64_t rnd : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                         RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
       for (bool flush_both : {false, true}) {
         status = 0;
         const uint64_t fl = flush_both ? (RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -334,8 +335,9 @@ static void check_gfx950_div_fixup(Call call, const Cases &cases) {
                        r.template operand < Width == 64 ? 2 : 1 > (2),
                        r.template operand < Width == 64 ? 2 : 1 > (4), &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
-        EXPECT_EQ(read_fp(r.v + 6, 0, Width),
-                  (!flush_both && rnd == RJ_INTERNAL_ARITH_FP_ROUND_ZERO) ? inf - 1 : inf);
+        const bool to_max_finite = !flush_both && (rnd == RJ_INTERNAL_ARITH_FP_ROUND_DOWN ||
+                                                   rnd == RJ_INTERNAL_ARITH_FP_ROUND_ZERO);
+        EXPECT_EQ(read_fp(r.v + 6, 0, Width), to_max_finite ? inf - 1 : inf);
         EXPECT_EQ(status, flush_both ? RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0
                                      : (RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW |
                                         RJ_INTERNAL_ARITH_EXCEPTION_INEXACT |
@@ -343,104 +345,216 @@ static void check_gfx950_div_fixup(Call call, const Cases &cases) {
       }
     }
 
-    // F32/F64 bit_exact_strict handles plain, CLAMP, and inactive OMOD_2 numerically without
-    // touching status, while bit_exact_strict_with_fp_status accumulates DIV0 on plain (1, 0, 1)
-    // when DX10_CLAMP=0 and best-effort active OMOD scales (max_finite, 1, max_finite) to +Inf.
-    if constexpr (Width != 16) {
+    constexpr int kRegs = Width == 64 ? 2 : 1;
+    const auto invoke = [&](uint64_t fl, Mask mask, uint64_t mod, auto &reg, uint32_t *st) {
+      return call(fl, mask, mod, reg.template operand<kRegs>(6), reg.template operand<kRegs>(0),
+                  reg.template operand<kRegs>(2), reg.template operand<kRegs>(4), st);
+    };
+
+    // Encoded CLAMP (all four ops) and qualified OMOD_2 (non-legacy F16/F32/F64) suppress TRAPSTS
+    // in mode 3 while matching MI350X numeric results across active and inactive OMOD_2.
+    write_fp(r.v, 0, Width, one);
+    write_fp(r.v + 2, 0, Width, 0);
+    write_fp(r.v + 4, 0, Width, one);
+    for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (bool dx10_off : {false, true}) {
+        status = 0x40U;
+        ASSERT_EQ(invoke(cpu | sem | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                             (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
+                         Mask(1), RJ_INTERNAL_ARITH_ALU_CLAMP, r, &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(read_fp(r.v + 6, 0, Width), one);
+        EXPECT_EQ(status, 0x40U);
+      }
+    }
+    write_fp(r.v + 2, 0, Width, snan);
+    status = 0x40U;
+    ASSERT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+                     Mask(1), RJ_INTERNAL_ARITH_ALU_CLAMP, r, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(read_fp(r.v + 6, 0, Width), snan | quiet);
+    EXPECT_EQ(status, 0x40U);
+
+    if constexpr (!LegacyF16) {
       write_fp(r.v, 0, Width, one);
       write_fp(r.v + 2, 0, Width, 0);
       write_fp(r.v + 4, 0, Width, one);
-      for (uint64_t mod : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP),
-                           uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2)}) {
-        for (bool dx10_off : {false, true}) {
-          status = 0x40U;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                             RJ_INTERNAL_ARITH_FP_IEEE_MODE |
-                             (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
-                         Mask(1), mod, r.template operand < Width == 64 ? 2 : 1 > (6),
-                         r.template operand < Width == 64 ? 2 : 1 > (0),
-                         r.template operand < Width == 64 ? 2 : 1 > (2),
-                         r.template operand < Width == 64 ? 2 : 1 > (4), &status),
-                    RJ_INTERNAL_ARITH_SUCCESS);
-          EXPECT_EQ(read_fp(r.v + 6, 0, Width), mod == RJ_INTERNAL_ARITH_ALU_CLAMP ? one : inf);
-          EXPECT_EQ(status, 0x40U);
-        }
-      }
-      // Clamped sNaN with DX10_CLAMP=0 preserves/quiets NaN numerically while keeping
-      // TRAPSTS==0x40.
-      write_fp(r.v + 2, 0, Width, snan);
       status = 0x40U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                         RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                     Mask(1), RJ_INTERNAL_ARITH_ALU_CLAMP,
-                     r.template operand < Width == 64 ? 2 : 1 > (6),
-                     r.template operand < Width == 64 ? 2 : 1 > (0),
-                     r.template operand < Width == 64 ? 2 : 1 > (2),
-                     r.template operand < Width == 64 ? 2 : 1 > (4), &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
-      EXPECT_EQ(read_fp(r.v + 6, 0, Width), snan | quiet);
-      EXPECT_EQ(status, 0x40U);
-      // Active best-effort OMOD (mul:2 with IEEE=0 and FLUSH_OUTPUT_DENORMALS=1) scales
-      // (max_finite, 1, max_finite) to +Inf while keeping TRAPSTS==0x40 under DX10_CLAMP=0.
-      write_fp(r.v, 0, Width, inf - 1);
-      write_fp(r.v + 2, 0, Width, one);
-      write_fp(r.v + 4, 0, Width, inf - 1);
-      status = 0x40U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
-                         RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                     Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2,
-                     r.template operand < Width == 64 ? 2 : 1 > (6),
-                     r.template operand < Width == 64 ? 2 : 1 > (0),
-                     r.template operand < Width == 64 ? 2 : 1 > (2),
-                     r.template operand < Width == 64 ? 2 : 1 > (4), &status),
+      ASSERT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+                       Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 6, 0, Width), inf);
       EXPECT_EQ(status, 0x40U);
+
+      // Active OMOD_2 (IEEE=0, FLUSH_OUTPUT_DENORMALS=1) scales max_finite across modes 1-3,
+      // honoring RTZ overflow under FLUSH_INPUT_DENORMALS and preserving IEEE=0 sNaNs.
+      write_fp(r.v, 0, Width, inf - 1);
+      write_fp(r.v + 2, 0, Width, one);
+      write_fp(r.v + 4, 0, Width, inf - 1);
+      for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        status = 0x40U;
+        ASSERT_EQ(invoke(cpu | sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                         Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(read_fp(r.v + 6, 0, Width), inf);
+        EXPECT_EQ(status, 0x40U);
+
+        status = 0x40U;
+        ASSERT_EQ(invoke(cpu | sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP_ROUND_ZERO,
+                         Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(read_fp(r.v + 6, 0, Width), inf - 1);
+        EXPECT_EQ(status, 0x40U);
+      }
+      write_fp(r.v + 2, 0, Width, snan);
+      status = 0x40U;
+      ASSERT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                       Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(read_fp(r.v + 6, 0, Width), snan);
+      EXPECT_EQ(status, 0x40U);
+
+      // MI350X div_cvt_micro (m050_noieee_d1_rne: IEEE=0, inputs preserved, outputs flushed):
+      // plain FIXUP keeps a subnormal quotient whose doubled magnitude would reach the normal
+      // range, whereas active mul:2 flushes the subnormal quotient to +0.0 before doubling.
+      constexpr uint64_t sub_p =
+          Width == 16 ? 0x0273ULL : (Width == 32 ? 0x007fffffULL : 0x800fffffffffffffULL);
+      constexpr uint64_t norm_b =
+          Width == 16 ? 0x0aa0ULL : (Width == 32 ? 0x437f8000ULL : 0x3feffffffffffffeULL);
+      constexpr uint64_t norm_c =
+          Width == 16 ? 0xbb95ULL : (Width == 32 ? 0x3c007c01ULL : 0x0010000000000000ULL);
+      constexpr uint64_t plain_sub =
+          Width == 16 ? 0x8273ULL : (Width == 32 ? 0x007fffffULL : 0x000fffffffffffffULL);
+      write_fp(r.v, 0, Width, sub_p);
+      write_fp(r.v + 2, 0, Width, norm_b);
+      write_fp(r.v + 4, 0, Width, norm_c);
+      for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        const uint64_t d1_rne = cpu | sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+        status = 0x40U;
+        ASSERT_EQ(invoke(d1_rne, Mask(1), 0, r, &status), RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(read_fp(r.v + 6, 0, Width), plain_sub);
+        status = 0x40U;
+        ASSERT_EQ(invoke(d1_rne, Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(read_fp(r.v + 6, 0, Width), 0ULL);
+        EXPECT_EQ(status, 0x40U);
+      }
+      if constexpr (Width == 16) {
+        // Also verify (P, B, C) = (0x0200, 0x4000, 0x0400) where 2 * P == smallest normal 0x0400.
+        write_fp(r.v, 0, 16, 0x0200U);
+        write_fp(r.v + 2, 0, 16, 0x4000U);
+        write_fp(r.v + 4, 0, 16, 0x0400U);
+        for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+          const uint64_t d1_rne = cpu | sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                                  RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+          status = 0x40U;
+          ASSERT_EQ(invoke(d1_rne, Mask(1), 0, r, &status), RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(read_fp(r.v + 6, 0, 16), 0x0200ULL);
+          ASSERT_EQ(invoke(d1_rne, Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(read_fp(r.v + 6, 0, 16), 0ULL);
+          EXPECT_EQ(status, 0x40U);
+        }
+      }
     }
 
-    // Unmeasured/suppressed mode-3 controls (CLAMP, OMOD, ROUND_UP/ROUND_DOWN, DPP) reject cleanly.
+    // Unmeasured controls (OMOD_4/OMOD_HALF, CLAMP|OMOD_2, active OMOD_2+RUP/FP16_OVFL, legacy
+    // F16 OMOD_2, and F16 DPP) reject cleanly without modifying VDST or TRAPSTS.
     r.v[6][0] = 0xdeadbeefU;
     status = 0xa5U;
-    EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                       RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                   Mask(1), RJ_INTERNAL_ARITH_ALU_CLAMP,
-                   r.template operand < Width == 64 ? 2 : 1 > (6),
-                   r.template operand < Width == 64 ? 2 : 1 > (0),
-                   r.template operand < Width == 64 ? 2 : 1 > (2),
-                   r.template operand < Width == 64 ? 2 : 1 > (4), &status),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-    EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                       RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-                   Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2,
-                   r.template operand < Width == 64 ? 2 : 1 > (6),
-                   r.template operand < Width == 64 ? 2 : 1 > (0),
-                   r.template operand < Width == 64 ? 2 : 1 > (2),
-                   r.template operand < Width == 64 ? 2 : 1 > (4), &status),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-    EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                       RJ_INTERNAL_ARITH_FP_ROUND_UP,
-                   Mask(1), 0, r.template operand < Width == 64 ? 2 : 1 > (6),
-                   r.template operand < Width == 64 ? 2 : 1 > (0),
-                   r.template operand < Width == 64 ? 2 : 1 > (2),
-                   r.template operand < Width == 64 ? 2 : 1 > (4), &status),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-    EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                   Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2,
-                   r.template operand < Width == 64 ? 2 : 1 > (6),
-                   r.template operand < Width == 64 ? 2 : 1 > (0),
-                   r.template operand < Width == 64 ? 2 : 1 > (2),
-                   r.template operand < Width == 64 ? 2 : 1 > (4), &status),
+    for (uint64_t bad_mod :
+         {uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_4), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_HALF),
+          uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_2)}) {
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                       Mask(1), bad_mod, r, &status),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                       Mask(1), bad_mod, r, &status),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    }
+    EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                         RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                         RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                     Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    if constexpr (LegacyF16) {
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                       Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                       Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+    }
     if constexpr (Width == 16) {
-      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1),
-                     RJ_INTERNAL_ARITH_DPP8, r.template operand < Width == 64 ? 2 : 1 > (6),
-                     r.template operand < Width == 64 ? 2 : 1 > (0),
-                     r.template operand < Width == 64 ? 2 : 1 > (2),
-                     r.template operand < Width == 64 ? 2 : 1 > (4), &status),
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                           RJ_INTERNAL_ARITH_FP16_OVFL,
+                       Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r, &status),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1),
+                       RJ_INTERNAL_ARITH_DPP8, r, &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
+    // Inactive OMOD_4 (with IEEE set) and F16 DPP16 quad broadcast succeed in mode 2 and return
+    // UNSUPPORTED_FP_STATUS in mode 3; non-F16 widths also ignore FP16_OVFL on active OMOD_2.
+    {
+      Registers<8, 64> ok;
+      write_fp(ok.v, 0, Width, one);
+      write_fp(ok.v + 2, 0, Width, one);
+      write_fp(ok.v + 4, 0, Width, one);
+      EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                           RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                       Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_4, ok, nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(read_fp(ok.v + 6, 0, Width), one);
+      if constexpr (Width == 16) {
+        write_fp(ok.v, 0, 16, 0x4000U);
+        write_fp(ok.v, 1, 16, one);
+        write_fp(ok.v + 2, 1, 16, one);
+        write_fp(ok.v + 4, 1, 16, 0x4000U);
+        const uint64_t quad_bcast0 = RJ_INTERNAL_ARITH_DPP16 | RJ_INTERNAL_ARITH_DPP_ROW_MASK |
+                                     RJ_INTERNAL_ARITH_DPP_BANK_MASK;
+        EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                             RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                         Mask(3), quad_bcast0, ok, nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(read_fp(ok.v + 6, 1, 16), 0x4000ULL);
+        EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                         Mask(3), quad_bcast0, ok, &status),
+                  RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      } else if constexpr (!LegacyF16) {
+        EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP16_OVFL,
+                         Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, ok, nullptr),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+      }
+    }
+    EXPECT_EQ(invoke(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+                     Mask(1), 0, r, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(r.v[6][0], 0xdeadbeefU);
     EXPECT_EQ(status, 0xa5U);
   }
@@ -449,10 +563,10 @@ static void check_gfx950_div_fixup(Call call, const Cases &cases) {
 TEST(FpDivFixupGfx950, IeeeNanAndStatusQualification) {
   check_gfx950_div_fixup<16, 32>(rj_internal_arith_v_div_fixup_f16_w32_gfx950, status_cases_f16);
   check_gfx950_div_fixup<16, 64>(rj_internal_arith_v_div_fixup_f16_w64_gfx950, status_cases_f16);
-  check_gfx950_div_fixup<16, 32>(rj_internal_arith_v_div_fixup_legacy_f16_w32_gfx950,
-                                 status_cases_f16);
-  check_gfx950_div_fixup<16, 64>(rj_internal_arith_v_div_fixup_legacy_f16_w64_gfx950,
-                                 status_cases_f16);
+  check_gfx950_div_fixup<16, 32, true>(rj_internal_arith_v_div_fixup_legacy_f16_w32_gfx950,
+                                       status_cases_f16);
+  check_gfx950_div_fixup<16, 64, true>(rj_internal_arith_v_div_fixup_legacy_f16_w64_gfx950,
+                                       status_cases_f16);
   check_gfx950_div_fixup<32, 32>(rj_internal_arith_v_div_fixup_f32_w32_gfx950, status_cases_f32);
   check_gfx950_div_fixup<32, 64>(rj_internal_arith_v_div_fixup_f32_w64_gfx950, status_cases_f32);
   check_gfx950_div_fixup<64, 32>(rj_internal_arith_v_div_fixup_f64_w32_gfx950, status_cases_f64);
@@ -952,6 +1066,8 @@ template <int Lanes, typename Call> static void check_omod_overflow_lane(Call ca
 TEST(FpDivFixupF16Gfx11, OmodOverflowLaneKeepsItsOperands) {
   check_omod_overflow_lane<32>(rj_internal_arith_v_div_fixup_f16_w32);
   check_omod_overflow_lane<64>(rj_internal_arith_v_div_fixup_f16_w64);
+  check_omod_overflow_lane<32>(rj_internal_arith_v_div_fixup_f16_w32_gfx950);
+  check_omod_overflow_lane<64>(rj_internal_arith_v_div_fixup_f16_w64_gfx950);
 }
 
 // Only Loose takes the _gfx942 FIXUP model on gfx10. With IEEE clear it quiets a signaling NaN

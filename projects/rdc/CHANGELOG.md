@@ -59,27 +59,51 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdc_get_num_partition()` returns 1 for each GPU that RDC lists in a partition mode such as DPX or CPX**, so programs that add the partitions of every listed GPU, such as dynolog, no longer fail. `RDC_FI_GPU_PARTITION_COUNT` still reports how many partitions the GPU is split into.
   - With this `rdcd`, an `rdci` from ROCm 10.1 or 10.2 rejects `rdci dmon -i gS.P` for P above 0 and shows no partitions in `rdci discovery -i`.
 
+- **`rdc_instance_profile_get()` returns different errors for a resource type it cannot report**.
+  - A value that is not a resource type returns `RDC_ST_BAD_PARAMETER` instead of `RDC_ST_NOT_SUPPORTED`, and a type that the GPU's partition profile does not list returns `RDC_ST_NOT_SUPPORTED` instead of `RDC_ST_UNKNOWN_ERROR`.
+
 ### Resolved Issues
 
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
 
+- **A GPU reset policy resets a GPU once per violation**.
+  - A policy with the GPU reset action (`rdci policy -A 1`) reset the GPU at every policy check, twice a second, while its condition was met, which could leave the GPUs wedged. RDC now resets the GPU again only after the condition clears or the policy is set again, and resets an XGMI hive once. The callback reports the reset once, and RDC waits 5 seconds after a reset before it checks the next GPU of any group, so GPUs that need a reset at the same time are reset 5 seconds apart.
+
+- **Deleting policies and destroying GPU groups frees their policy data**.
+  - `rdcd` and processes that embed RDC kept memory for each GPU group whose policies were deleted or that was destroyed. `rdc_policy_get()` now returns `RDC_ST_NOT_FOUND` for such a group.
+
 - **A partition instance index such as `g0.1` reports the name, IDs, UUID and compute unit count of the GPU index of the same partition**.
   - `rdc_device_get_attributes()` returned `RDC_ST_SMI_ERROR` for it, and these fields read as errors.
 
+- **RDC no longer keeps the field watches of destroyed groups**.
+  - `rdcd` and processes that embed RDC grew with every field watch of a GPU group or field group destroyed while watched. `rdc_field_unwatch()` of a group that does not exist, also one never created, now returns `RDC_ST_OK` (it could return `RDC_ST_NOT_FOUND`), and `rdc_field_watch()` of a destroyed group returns `RDC_ST_GROUP_NOT_FOUND` or `RDC_ST_FLDGROUP_NOT_FOUND` (was `RDC_ST_CONFLICT`).
+
 - **`RDC_FI_GPU_MEMORY_TOTAL` of partition instance 0, such as `g0.0`, reports the total that AMD SMI reports for that partition**, as the GPU index of the same partition does. It was divided by the partition count.
+
+- **Updates read the throttle data of each GPU once for all its throttle health fields**.
+  - Each throttle health field read it on its own, about 100 ms per read. With the 12 throttle health fields watched on 4 MI300A GPUs, an update took about 4.9 s, so the other watched fields missed their update frequency; it now takes about 0.4 s.
 
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 
+- **`rdc_instance_profile_get()` reports a partition's DMA and JPEG engines**. It returned `RDC_ST_NOT_SUPPORTED` for `RDC_ACCELERATOR_DMA` and `RDC_ACCELERATOR_JPEG`.
+
 - **`rdc_test_case_run()` returns `RDC_ST_BAD_PARAMETER` for a configuration above 1 MiB (`RDC_MAX_DIAG_CONFIG_SIZE`)**, in both modes.
   - Through `rdcd`, a configuration of 2 GiB or more crashed the calling program, and one above about 4 MiB failed with `RDC_ST_CLIENT_ERROR`.
+
+- **`rdc_group_gpu_add()` accepts partition instance 0 of a GPU with one partition**, such as `g0.0` of a GPU in SPX mode or of a GPU that cannot be partitioned. It returned `RDC_ST_BAD_PARAMETER`.
 
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
 
+- **`rdc_device_topology_get()` with a partition instance index, such as `g0.0`, reports the GPU's own entry as unknown**, as it does with a GPU index.
+  - It reported a link from the GPU to itself, with weight 0, 0 hops and peer-to-peer access.
+
 - **`rdc_start_embedded()` and `rdc_stop_embedded()` can be called from several threads at the same time.**
   - A program whose threads each started and stopped their own embedded handle crashed, often within a few hundred calls.
+
+- **`rdc_connect()` and `rdc_start_embedded()` no longer fail with `RDC_ST_FAIL_LOAD_MODULE` while another thread calls `rdc_shutdown()`**.
 
 - **C API calls check more of their arguments**. `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name instead of crashing. `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for an out-of-range socket or partition number, even if it is too large to convert. Such numbers could crash the process, as could a NULL output to `rdc_parse_partition_string()`, which now returns `false`.
   - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
@@ -87,6 +111,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **RDC removes `HSA_TOOLS_LIB`, which breaks rocprofiler-sdk, once when the RDC library loads instead of at every embedded handle start.**
   - Other threads of the program that read the environment while a handle started could miss a variable. A value that the program sets after the RDC library has loaded is kept.
+
+- **Watching fields, and starting or stopping jobs and health watches, no longer wait for a read of slow fields**.
+  - With slow fields watched, such as the throttle health fields, each `rdc_field_watch()`, `rdc_field_unwatch()`, job and health call waited for the read in progress, up to several seconds.
 
 - **`rdc_diagnostic_run()` refuses a level or a configuration that it cannot run**. It returns `RDC_ST_BAD_PARAMETER` for a level other than short, medium and long, and `RDC_ST_NOT_SUPPORTED` for a custom configuration. It returned `RDC_ST_OK` and ran no test, or the short run.
 

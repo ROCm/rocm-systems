@@ -1222,8 +1222,9 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *  @param[in] job_id The name of the job.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if
- *  its job fields are no longer watched; rdc_job_remove() removes such a job.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the job is not running, or if a
+ *  client unwatched its job fields and RDC has since dropped that watch;
+ *  rdc_job_remove() removes such a job.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if job_id is NULL, has no NUL in
  *  its first 64 bytes, or is not a job ID as rdc_job_start_stats() describes it.
  */
@@ -1682,7 +1683,12 @@ rdc_status_t rdc_field_get_value_since(rdc_handle_t p_rdc_handle, uint32_t gpu_i
  *
  *  @param[in] field_group_id  The field group id.
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK is returned upon successful call, also when the GPU group
+ *  or the field group does not exist (destroyed, or never created): the watches
+ *  of a group end when it is destroyed.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if both groups exist and RDC has no
+ *  watch of the field group for the GPU group: it was never watched, or it was
+ *  unwatched longer ago than its max_keep_age.
  */
 rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_field_grp_t field_group_id);
@@ -1838,7 +1844,17 @@ const char* rdc_diagnostic_result_string(rdc_diag_result_t result);
  *  @brief Set the RDC policy. Each group has multiple policies, these policies can be set by this
  * API one by one. Multiple calls of this API will override the existing policy.
  *
- *  @details Set the RDC policy
+ *  @details Set the RDC policy. RDC checks the policies twice a second. A policy with
+ *  ::RDC_POLICY_ACTION_GPU_RESET resets a GPU of the group once when the GPU meets the condition:
+ *  RDC resets the GPU again only after a check reads the condition as no longer met, or after the
+ *  policy is set again. A GPU reset also resets the GPU's other partitions and the other GPUs of
+ *  its XGMI hive: a policy resets those again only after a check reads its condition as no longer
+ *  met, or after it is set again. A reset that fails is logged, and not repeated for the same
+ *  violation. After a reset, RDC waits 5 seconds before it checks the next GPU, of any group, as
+ *  AMD SMI asks: GPUs that meet their conditions at the same time are reset 5 seconds apart, and
+ *  the checks and callbacks of every group wait as long.
+ *  A condition whose value never falls, such as the count of retired pages, resets a GPU once
+ *  until the policy is set again.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1874,6 +1890,8 @@ rdc_status_t rdc_policy_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if count or policies is NULL.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if the group has no policy, also once its last policy
+ *  is deleted, or after the next policy check once the group is destroyed.
  */
 rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id, uint32_t* count,
                             rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]);
@@ -1907,7 +1925,9 @@ typedef struct {
   rdc_gpu_group_t group_id;          //!< The group id trigger this callback
   int64_t value;                     //!< The current value that meet the condition
   uint32_t gpu_index;                //!< GPU index that hit the condition
-  bool reset_triggered;              //!< if reset was attempted
+  bool reset_triggered;              //!< if RDC tries to reset the GPU at this check: once per
+                                     //!< violation, and not for a GPU that another reset (of its
+                                     //!< XGMI hive or of another partition of it) already reset
 } rdc_policy_callback_response_t;
 
 /**
@@ -2071,13 +2091,15 @@ rdc_status_t rdc_health_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_i
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
- *  @param[in] gpu_index The GPU gpu index.
+ *  @param[in] gpu_index The GPU index or partition instance index.
  *
  *  @param[out] results  The device topology. link_infos[i] describes the link from
  *  gpu_index to GPU i, for each of the num_of_gpus GPUs, and has its gpu_index set to i.
  *  A value that cannot be read is reported as unknown: the maximum value for weight,
  *  min_bandwidth, max_bandwidth and hops, RDC_IOLINK_TYPE_UNDEFINED for link_type and false
- *  for is_p2p_accessible. The entry for gpu_index itself has all of these unknown values.
+ *  for is_p2p_accessible. The entry for gpu_index itself has all of these unknown values; for a
+ *  partition instance index, that is the entry of the GPU index that rdc_device_get_all() lists
+ *  for the same partition (in SPX mode, the GPU's own index).
  *
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if results is NULL.
  *  @retval ::RDC_ST_OK is returned upon successful call.
@@ -2303,11 +2325,16 @@ typedef struct {
  *  @param[out] profile  The details how the resource is allocated. Its resource_type
  *  is resource_type.
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK is returned upon successful call, also with every count 0 for a GPU
+ *  whose partition profiles AMD SMI does not support.
  *  @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, or an instance of one,
  *  for a partition that AMD SMI does not list, and for an entity_index that names no GPU
  *  or GPU partition of this machine.
  *  @retval ::RDC_ST_PERM_ERROR if AMD SMI lets only root read the partition profiles.
+ *  @retval ::RDC_ST_NOT_SUPPORTED if the GPU's partition profile has no resource of
+ *  resource_type, for example no video encoder.
+ *  @retval ::RDC_ST_BAD_PARAMETER if resource_type is not a value of
+ *  rdc_instance_resource_type_t below ::RDC_ACCELERATOR_RESOURCE_MAX, or profile is NULL.
  *  Other AMD SMI failures return the RDC status that matches them.
  */
 rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity_index,
@@ -2322,7 +2349,8 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
  * is 1. A partitioned GPU that is listed once counts its partitions. For a
  * partition instance index (::RDC_DEVICE_ROLE_PARTITION_INSTANCE), whose
  * device_index numbers the physical GPUs (sockets) rather than the listed ones,
- * the count is the number of partitions of that physical GPU.
+ * the count is the number of partitions of that physical GPU. A GPU that is not
+ * partitioned, in SPX mode or without partition support, counts 1.
  * ::RDC_FI_GPU_PARTITION_COUNT reports the partition count of the physical GPU
  * of any GPU index.
  *

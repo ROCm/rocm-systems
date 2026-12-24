@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <sstream>
@@ -107,6 +108,9 @@ public:
                                 VmAccessKind access) const override {
     if ((access == VmAccessKind::Execute && fetch_unavailable) ||
         (access == VmAccessKind::Read && read_unavailable)) {
+      if (on_retry) {
+        on_retry();
+      }
       return {.outcome = VmAccessOutcome::Unavailable, .translation = {}};
     }
     return identity_.translate(address, size, access);
@@ -114,6 +118,7 @@ public:
 
   bool fetch_unavailable = true;
   bool read_unavailable = false;
+  std::function<void()> on_retry;
 
 private:
   IdentityAddressSpaceTranslator identity_;
@@ -605,6 +610,23 @@ TEST_F(ClockedIssueCycleTest, RetainedMemoryAccessIsNotIdle) {
   (void)cu->run_issue_cycle(0b01);
   EXPECT_EQ(waves[0]->state(), WfState::VM_RETRY);
   EXPECT_FALSE(cu->issue_cycle_idle());
+
+  // A debugger retries a paused queue outside the ordinary cycle. While the
+  // pipeline holds its only entry outside the queue, a callback runs a nested
+  // cycle. A second unavailable result must still be retried after resume.
+  bool reentered = false;
+  translator->on_retry = [&] {
+    reentered = true;
+    EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  };
+  waves[0]->set_runtime_suspended(true);
+  cu->retry_paused_queue_memory(waves[0]->process_id(), waves[0]->queue_id(),
+                                /*replay_loads=*/false);
+  EXPECT_TRUE(reentered);
+  EXPECT_EQ(waves[0]->state(), WfState::VM_RETRY);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  waves[0]->set_runtime_suspended(false);
+  translator->on_retry = {};
   translator->read_unavailable = false;
   for (int cycle = 0; cycle < 8 && !cu->issue_cycle_idle(); ++cycle) {
     (void)cu->run_issue_cycle(0);
@@ -1110,9 +1132,9 @@ TEST(ClockedIssueChargesTest, ADeferredTensorTransferKeepsItsCharge) {
   std::unique_ptr<ComputeUnitCore> cu;
   ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, rocjitsu::IsaFamily::Cdna5));
   GpuVm vm;
-  const AddressSpaceHandle address_space = vm.register_address_space(
-      0, std::make_shared<DataOutcomeTranslator>(VmAccessOutcome::Unavailable),
-      std::make_shared<GpuMemoryPhysicalAccess>(memory));
+  auto translator = std::make_shared<DataOutcomeTranslator>(VmAccessOutcome::Unavailable);
+  const AddressSpaceHandle address_space =
+      vm.register_address_space(0, translator, std::make_shared<GpuMemoryPhysicalAccess>(memory));
   ASSERT_TRUE(address_space);
   cu->set_gpu_vm(&vm);
   // tensor_load_to_lds s[0:3], s[12:19]: one dword from kGlobalData.
@@ -1143,6 +1165,18 @@ TEST(ClockedIssueChargesTest, ADeferredTensorTransferKeepsItsCharge) {
   const MemoryPipeline::WaitCounterTokens charges = cu->issue_charges(0);
   ASSERT_EQ(charges.size, 1u);
   EXPECT_EQ(charges.types[0], WaitCounterType::TENSORCNT);
+
+  // Pipeline retries do not depend on selecting a wave to issue. An
+  // unavailable retry must keep the work pending for the next cycle.
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_EQ(wave->state(), WfState::VM_RETRY);
+  EXPECT_EQ(wave->wait_counters().tensorcnt, 1u);
+  translator->data_outcome = VmAccessOutcome::Complete;
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_EQ(wave->state(), WfState::RUNNING);
+  EXPECT_TRUE(wave->wait_counters().empty());
+  EXPECT_EQ(wave->lds().read32(wave->lds_base()), 0x12345678u);
+  EXPECT_EQ(wave->pc, kProgram + words.size() * 4);
   wave->halt();
 }
 
@@ -1427,6 +1461,50 @@ TEST(ClockedRoutedMemoryTest, IssueAndTrafficObserversHaveSeparateSubscriptions)
     EXPECT_EQ(loaded[0], 0x200u);
     EXPECT_EQ(loaded[kLanes - 1], 0x200u + kLanes - 1);
   }
+}
+
+TEST(ClockedRoutedMemoryTest, NativeLdsLoadReportsOnlyWhileListening) {
+  GpuMemory memory{"lds_memory"};
+  L2Cache l2{"lds_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, IsaFamily::Cdna5));
+  for (uint8_t dst : {2, 3}) {
+    const auto words = cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 0, .vdst = dst});
+    const auto pc = kProgram + 8 * (dst - 2);
+    memory.write32(pc, words[0]);
+    memory.write32(pc + 4, words[1]);
+  }
+  auto *wave = cu->dispatch_wf(0, kProgram, kSgprs, kVgprs, kLanes);
+  ASSERT_NE(wave, nullptr);
+  wave->set_lds_base(kLdsBase);
+  wave->set_lds_size(kLanes * 4);
+  wave->set_exec(UINT32_MAX);
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    cu->write_vgpr(wave->vgpr_alloc().base, lane, lane * 4);
+    cu->lds().write32(kLdsBase + lane * 4, lane + 1);
+  }
+  RecordingListener listener;
+  for (bool listen : {false, true}) {
+    cu->set_routed_memory_listener(listen ? &listener : nullptr);
+    ASSERT_EQ(cu->run_issue_cycle(1), 1u);
+    ASSERT_EQ(listener.seen.size(), listen ? 1u : 0u);
+    const auto charges = cu->issue_charges(0);
+    ASSERT_EQ(charges.size, 1u);
+    EXPECT_EQ(charges.types[0], WaitCounterType::DSCNT);
+    EXPECT_TRUE(wave->wait_counters().empty());
+  }
+  cu->set_routed_memory_listener(nullptr);
+  const auto &access = listener.seen.front();
+  EXPECT_EQ(access.route, MemoryRoute::LOCAL);
+  EXPECT_FALSE(access.normalized_to_local);
+  ASSERT_EQ(access.addresses.size(), kLanes);
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    EXPECT_EQ(access.addresses[lane], kLdsBase + lane * 4);
+    for (uint32_t dst : {2u, 3u}) {
+      EXPECT_EQ(cu->read_vgpr_storage(wave->vgpr_alloc().base + dst, lane), lane + 1);
+    }
+  }
+  wave->halt();
 }
 
 TEST(ClockedRoutedMemoryTest, ListenerLeavesAnOrderedCountInBounds) {

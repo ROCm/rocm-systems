@@ -647,7 +647,17 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  return handler_of(p_rdc_handle)->rdc_instance_profile_get(entity_index, resource_type, profile);
+  // A C caller can pass a value that rdc_instance_resource_type_t does not have. Compare it as an
+  // integer before it goes on: loading it through the enum type is undefined.
+  int32_t raw_type;
+  static_assert(sizeof(raw_type) == sizeof(resource_type), "a 32-bit enum");
+  memcpy(&raw_type, &resource_type, sizeof(raw_type));
+  if (raw_type < RDC_ACCELERATOR_XCC || raw_type >= RDC_ACCELERATOR_RESOURCE_MAX) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  return handler_of(p_rdc_handle)
+      ->rdc_instance_profile_get(entity_index, static_cast<rdc_instance_resource_type_t>(raw_type),
+                                 profile);
 }
 
 // Keeps every path that get_rocm_path() returns, so that each returned pointer keeps its
