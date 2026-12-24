@@ -1372,20 +1372,20 @@ parse_timer_data(std::int64_t _tid, const bundle_t* _init,
     const auto* _last = _init;
     for(const auto& itr : _data)
     {
-        auto const* _bt_data = itr->get<backtrace>();
-        auto const* _bt_time = itr->get<backtrace_timestamp>();
+        auto const* bt_data = itr->get<backtrace>();
+        auto const* bt_time = itr->get<backtrace_timestamp>();
 
-        if(!_bt_data || !_bt_time || _bt_data->empty() || _bt_time->get_tid() != _tid)
+        if(!bt_data || !bt_time || bt_data->empty() || bt_time->get_tid() != _tid)
         {
             continue;
         }
 
         auto _ret  = timer_sampling_data{};
-        _ret.m_tid = _bt_time->get_tid();
+        _ret.m_tid = bt_time->get_tid();
         _ret.m_beg = _last->get<backtrace_timestamp>()->get_timestamp();
-        _ret.m_end = _bt_time->get_timestamp();
+        _ret.m_end = bt_time->get_timestamp();
 
-        _ret.m_stack = backtrace::filter_and_patch(_bt_data->get());
+        _ret.m_stack = backtrace::filter_and_patch(bt_data->get());
 
         // a previous sample without metrics would make the delta a running total
         const auto* metrics  = itr->get<backtrace_metrics>();

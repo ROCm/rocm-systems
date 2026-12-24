@@ -23,6 +23,7 @@
 #include <timemory/components/macros.hpp>
 #include <timemory/components/rusage/components.hpp>
 #include <timemory/components/rusage/types.hpp>
+#include <timemory/components/trip_count/components.hpp>
 #include <timemory/components/trip_count/extern.hpp>
 #include <timemory/macros.hpp>
 #include <timemory/math.hpp>
@@ -219,8 +220,8 @@ cache_backtrace_metrics_events(const std::uint32_t device_id, std::uint64_t time
             _track_name, _value, _system_tid });
     };
 
-    apply_for_all_thread_names<Category>(_tid, [&](const std::string& _track_name) {
-        insert_event_and_sample(_track_name.c_str(), value);
+    apply_for_all_thread_names<Category>(_tid, [&](const std::string& track_name) {
+        insert_event_and_sample(track_name.c_str(), value);
     });
 }
 }  // namespace
