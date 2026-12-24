@@ -101,7 +101,8 @@ public:
 
     /// Constructs the processor over @p metadata without registering anything yet.
     void build(std::shared_ptr<metadata_registry> metadata,
-               const std::vector<agent>& agents, std::string db_path = "rocpd_test.db")
+               const std::vector<agent>& agents, std::string db_path = "rocpd_test.db",
+               std::vector<std::string> callstack_skipped_module_prefixes = {})
     {
         auto manager = std::make_shared<agent_manager>();
         for(auto agent_entry : agents)
@@ -114,14 +115,16 @@ public:
         m_processor = std::make_unique<rocpd_processor_t<mock_profiler_hub::policy>>(
             std::move(metadata), std::move(manager),
             rocpd_output{ .path = std::move(db_path), .pid = static_cast<pid_t>(k_pid) },
-            std::move(writer), std::vector<std::string>{});
+            std::move(writer), std::move(callstack_skipped_module_prefixes));
     }
 
     /// build() followed by prepare_for_processing().
     void prepare(std::shared_ptr<metadata_registry> metadata,
-                 const std::vector<agent>& agents, std::string db_path = "rocpd_test.db")
+                 const std::vector<agent>& agents, std::string db_path = "rocpd_test.db",
+                 std::vector<std::string> callstack_skipped_module_prefixes = {})
     {
-        build(std::move(metadata), agents, std::move(db_path));
+        build(std::move(metadata), agents, std::move(db_path),
+              std::move(callstack_skipped_module_prefixes));
         m_processor->prepare_for_processing();
     }
 

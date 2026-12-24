@@ -208,11 +208,18 @@ TEST_F(flush_worker_test, file_or_link_left_at_the_path_is_replaced)
     const std::string target        = test_file_path + ".target";
 
     write_file(test_file_path, "left by an earlier run", k_open_to_all);
+    // A second name of the old file shows what somebody who has it open reads.
+    std::filesystem::remove(target);
+    std::filesystem::create_hard_link(test_file_path, target);
     run_worker(worker_sync, test_file_path);
     EXPECT_EQ(permissions_of(test_file_path), k_owner_only);
     EXPECT_EQ(content_of(test_file_path), "new");
+    // The old file is not written to.
+    EXPECT_EQ(content_of(target), "left by an earlier run");
+    EXPECT_EQ(permissions_of(target), k_open_to_all);
 
     std::filesystem::remove(test_file_path);
+    std::filesystem::remove(target);
     write_file(target, "somebody else's", k_open_to_all);
     std::filesystem::create_symlink(target, test_file_path);
     run_worker(worker_sync, test_file_path);

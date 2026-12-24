@@ -17,16 +17,15 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include <algorithm>
-#include <array>
+#include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <stdlib.h>
+#include <search.h>
 #include <sys/ucontext.h>
 #include <ucontext.h>
 
@@ -38,7 +37,9 @@ using services::callstack::capture_stack;
 using services::callstack::captured_stack;
 using services::callstack::module_info;
 using services::callstack::symbols::elf_file;
+using ::testing::Contains;
 using ::testing::ElementsAre;
+using ::testing::EndsWith;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 
@@ -123,13 +124,13 @@ is_libc(const slice& entry)
     return file_name_of(entry).starts_with("libc.");
 }
 
-/// Whether there are frames of libc, and only of libc, between sort_and_capture() and the
-/// innermost frame.
+/// Whether there are frames of libc, and only of libc, between search_and_capture() and
+/// the innermost frame.
 bool
 has_libc_below_the_caller(const std::vector<slice>& slices)
 {
     const auto caller = std::ranges::find_if(slices, [](const slice& entry) {
-        return entry.name.find("sort_and_capture") != std::string::npos;
+        return entry.name.find("search_and_capture") != std::string::npos;
     });
     return slices.end() - caller > 2 &&
            std::all_of(caller + 1, slices.end() - 1, is_libc);
@@ -170,26 +171,26 @@ chain_outer(captured_stack& captured)
 }
 
 __attribute__((noinline)) int
-capture_in_comparator(const void* /*left*/, const void* /*right*/, void* argument)
+capture_in_comparator(const void* key, const void* /*element*/)
 {
-    auto& captured = *static_cast<captured_stack*>(argument);
-    if(captured.stack.empty())
-    {
-        ucontext_t context{};
-        getcontext(&context);
-        captured = capture_stack(context);
-    }
+    // lfind passes the key through; it is the caller's captured_stack, which is not
+    // const.
+    auto& captured =
+        *const_cast<captured_stack*>(static_cast<const captured_stack*>(key));
+    ucontext_t context{};
+    getcontext(&context);
+    captured = capture_stack(context);
     asm volatile("" ::: "memory");
     return 0;
 }
 
 /// A stack with frames of libc between two functions of this test.
+// lfind, not qsort_r: ASan and TSan intercept qsort_r and put their own frame between.
 __attribute__((noinline)) void
-sort_and_capture(captured_stack& captured)
+search_and_capture(captured_stack& captured)
 {
-    std::array<int, 2> values{ 2, 1 };
-    ::qsort_r(values.data(), values.size(), sizeof(int), &capture_in_comparator,
-              &captured);
+    std::size_t count = 1;
+    ::lfind(&captured, &captured, &count, sizeof(captured), &capture_in_comparator);
     asm volatile("" ::: "memory");
 }
 
@@ -317,6 +318,8 @@ TEST_F(callstack_decoder_test_interface,
     EXPECT_THAT(names[size - 2], HasSubstr("chain_middle"));
     EXPECT_THAT(names[size - 3], HasSubstr("chain_outer"));
     EXPECT_THAT(names[size - 4], HasSubstr("TestBody"));
+    // Nothing is cut off at the outer end.
+    EXPECT_THAT(names, Contains("main"));
     const std::vector<span_of_thread> expected(
         size, { .tid = k_tid, .start = m_first_ns, .end = m_second_ns });
     EXPECT_EQ(times_of(slices), expected);
@@ -326,7 +329,7 @@ TEST_F(callstack_decoder_test_interface,
        skipped_module_loses_its_frames_and_the_frames_around_them_stay)
 {
     captured_stack captured;
-    sort_and_capture(captured);
+    search_and_capture(captured);
     ASSERT_FALSE(captured.stack.empty());
 
     const auto all  = decode_own_stack(captured);
@@ -341,7 +344,7 @@ TEST_F(callstack_decoder_test_interface,
     std::erase_if(expected, is_libc);
     EXPECT_EQ(names_of(kept), names_of(expected));
     ASSERT_GE(kept.size(), 2U);
-    EXPECT_THAT(kept[kept.size() - 2].name, HasSubstr("sort_and_capture"));
+    EXPECT_THAT(kept[kept.size() - 2].name, HasSubstr("search_and_capture"));
     EXPECT_THAT(kept.back().name, HasSubstr("capture_in_comparator"));
     EXPECT_EQ(names_of(mid_name), names_of(all));
 }
@@ -415,10 +418,37 @@ TEST_F(callstack_decoder_test_interface,
     EXPECT_EQ(nlohmann::json::parse(replaced.front().call_stack).at("file"),
               second.path());
 
+    // The same file at another base that still covers the address, and no sample between
+    // the unload and the load.
+    auto moved    = loaded_at_base(second.path());
+    moved.base_va = k_base - elf_file::k_code_size;
+    moved.size    = 2 * elf_file::k_code_size;
+    m_stream.unload(k_t6000, loaded_at_base(second.path()));
+    m_stream.load(k_t6000, moved);
+    m_stream.snapshot(k_tid, k_t7000, k_base + k_offset);
+    EXPECT_THAT(names_of(decode()), ElementsAre(EndsWith("+0x2100")));
+
     // A thread whose samples from before the replacement come after it in the stream.
     m_stream.snapshot(k_other_tid, k_t1500, k_base + k_offset);
     m_stream.snapshot(k_other_tid, k_t2600, k_base + k_offset);
     EXPECT_THAT(names_of(decode()), ElementsAre("before"));
+}
+
+TEST_F(callstack_decoder_test_interface,
+       library_loaded_where_a_skipped_one_was_is_not_skipped)
+{
+    const elf_file first{ { { .name = "before", .address = k_function, .size = 0x10 } } };
+    const elf_file second{ { { .name = "after", .address = k_function, .size = 0x10 } } };
+    build({ path::filename(first.path()) });
+    m_stream.modules({ .timestamp_ns = 1, .modules = { loaded_at_base(first.path()) } });
+    m_stream.snapshot(k_tid, k_t1000, k_base + k_offset);
+    m_stream.snapshot(k_tid, k_t2000, k_base + k_offset);
+    EXPECT_THAT(decode(), IsEmpty());
+
+    m_stream.unload(k_t3000, loaded_at_base(first.path()));
+    m_stream.load(k_t4000, loaded_at_base(second.path()));
+    m_stream.snapshot(k_tid, k_t5000, k_base + k_offset);
+    EXPECT_THAT(names_of(decode()), ElementsAre("after"));
 }
 
 TEST_F(callstack_decoder_test_interface, malformed_chunk_throws)
@@ -434,11 +464,18 @@ TEST_F(callstack_decoder_test_interface, malformed_chunk_throws)
     // The second chunk without the first.
     EXPECT_THROW(m_decoder->feed(second.front()), std::runtime_error);
 
+    // A chunk cut short gives the slices of the whole records before the cut.
     build();
-    auto cut = first.front();
+    testing::stream_writer stream;
+    for(const std::uint64_t time : { k_t1000, k_t2000, k_t3000 })
+    {
+        stream.snapshot(k_tid, time, k_address);
+    }
+    auto cut = stream.take_chunks().at(0);
     cut.bytes.pop_back();
     EXPECT_THROW(m_decoder->feed(cut), std::runtime_error);
-    EXPECT_THAT(m_slices, IsEmpty());
+    EXPECT_THAT(times_of(m_slices),
+                ElementsAre(span_of_thread{ k_tid, k_t1000, k_t2000 }));
 }
 
 }  // namespace
