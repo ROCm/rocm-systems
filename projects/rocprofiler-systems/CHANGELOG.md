@@ -11,7 +11,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - The timemory PAPI components (`papi_array`, `papi_vector`) and the per-thread PAPI
   hardware-counter tracks built on them were removed, along with the `ROCPROFSYS_PAPI_FAIL_ON_ERROR`,
   `ROCPROFSYS_PAPI_OVERFLOW`, `ROCPROFSYS_PAPI_QUIET` and `ROCPROFSYS_PAPI_THREADING`
-  settings. `ROCPROFSYS_PAPI_EVENTS` and `ROCPROFSYS_PAPI_MULTIPLEXING` remain.
+  settings. Delete these four settings from existing configuration files: a file that still
+  sets one of them now stops the run with `Unknown setting`.
+  `ROCPROFSYS_PAPI_EVENTS` and `ROCPROFSYS_PAPI_MULTIPLEXING` remain.
   `rocprof-sys-avail -H -c CPU` now lists only the events that can be counted on the machine.
 - Process sampling runs each source (CPU, GPU AMD SMI, AI NIC, hipFile, GPU perf counters)
   on its own thread (`omni.<source>`), so a slow source no longer delays the others.
