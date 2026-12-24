@@ -1404,7 +1404,7 @@ hipError_t GraphExecBase::CreateStreams(uint32_t num_streams, int devId) {
     }
 
     // Pin the queue so dynamic queue management won't release it between launches
-    stream->vdev()->PinQueue();
+    stream->vdev()->PinQueue(/*graph_stream=*/true);
     // Acquire a queue that doesn't collide with previously created internal streams.
     // On the first stream (used_qids empty) this is a normal acquisition.
     if (!used_qids.empty()) {
@@ -1446,7 +1446,7 @@ hipError_t GraphExecBase::EnsureCrossDeviceStream() {
   }
 
   auto& parallel_streams = parallel_streams_[captureDeviceId_];
-  stream->vdev()->PinQueue();
+  stream->vdev()->PinQueue(/*graph_stream=*/true);
   // Avoid colliding with the queues already held by the capture-device pool.
   std::unordered_set<uint64_t> used_qids;
   for (auto* existing : parallel_streams) {
@@ -1980,6 +1980,7 @@ bool GraphExecSegmented::ShouldCollapseToSingleStream() const {
 // Carries the per-launch state needed by the completion callback: the graph
 // whose refcount to drop and all root/child signal sets to recycle.
 struct GraphLaunchCleanup {
+  bool tracked = false;  // Launch is included in GraphExecBase::pending_replays_
   GraphExecBase* exec;
   std::vector<GraphLaunchSignalSet> signal_sets;
 };
@@ -3127,6 +3128,10 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
   for (auto& signal_set : cleanup->signal_sets) {
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
+  if (cleanup->tracked) {
+    if (command_exec_status != CL_COMPLETE) execBase->queue_moves_disabled_.store(true);
+    execBase->pending_replays_.fetch_sub(1, std::memory_order_release);
+  }
   delete cleanup;
   execBase->release();
 }
@@ -3499,7 +3504,7 @@ hipError_t GraphExecSegmented::EnqueueSegment(const Segment& segment, hip::Strea
 }
 
 // ================================================================================================
-void GraphExecBase::UpdateStreams(hip::Stream* launch_stream) {
+void GraphExecBase::UpdateStreams(hip::Stream* launch_stream, bool can_move) {
   int devId = (launch_stream != nullptr) ? launch_stream->vdev()->device().index()
                                          : captureDeviceId_;
   streams_.clear();
@@ -3516,20 +3521,37 @@ void GraphExecBase::UpdateStreams(hip::Stream* launch_stream) {
 
   // Collect queue IDs already in use, starting with the launch stream if present.
   std::unordered_set<uint64_t> used_qids;
+  uint64_t launch_qid = 0;
   hip::Stream* skipped_stream = nullptr;
   if (launch_stream != nullptr) {
-    used_qids.insert(launch_stream->getQueueID());
+    launch_qid = launch_stream->getQueueID();
+    used_qids.insert(launch_qid);
     // The launch stream fills slot 0 here, so a stream added for cross-device use
     // stays idle.
     skipped_stream = (devId == captureDeviceId_) ? cross_device_stream_ : nullptr;
+  }
+
+  std::unordered_set<uint64_t> avoid;
+  if (can_move) {
+    avoid = used_qids;
+    for (auto* stream : parallel_streams) {
+      if (stream != skipped_stream) avoid.insert(stream->getQueueID());
+    }
   }
 
   for (auto* stream : parallel_streams) {
     if (stream == skipped_stream) {
       continue;
     }
+    if (can_move) {
+      stream->vdev()->SelectGraphQueue(avoid, *launch_stream->vdev());
+      avoid.insert(stream->getQueueID());
+    }
     uint64_t qid = stream->getQueueID();
-    if (used_qids.count(qid) > 0) {
+    // SelectGraphQueue() may choose the queue of the launch stream on purpose. While replays from
+    // several launch streams are in flight, the queue also keeps them in order.
+    const bool keep_queue = can_move ? (qid == launch_qid) : replay_streams_mixed_;
+    if (used_qids.count(qid) > 0 && !keep_queue) {
       // Collision: this stream shares a HW queue with the launch stream or another
       // internal stream. Re-acquire a different queue, avoiding all used ones.
       if (stream->vdev()->ReacquireQueueExcluding(used_qids)) {
@@ -3958,7 +3980,18 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
       return status;
     }
   }
-  UpdateStreams(cross_device_launch ? nullptr : launch_stream);
+  // The segments on internal streams are ordered after the previous replay through the launch
+  // stream, so an internal stream can change queues between replays from one launch stream.
+  if (pending_replays_.fetch_add(1, std::memory_order_acq_rel) == 0) {
+    replay_stream_id_ = launch_stream->GetStreamId();
+    replay_streams_mixed_ = false;
+  } else if (replay_stream_id_ != launch_stream->GetStreamId()) {
+    replay_streams_mixed_ = true;
+  }
+  const bool can_move = !cross_device_launch && max_streams_dev_.size() == 1 &&
+                        !replay_streams_mixed_ &&
+                        !queue_moves_disabled_.load(std::memory_order_relaxed);
+  UpdateStreams(cross_device_launch ? nullptr : launch_stream, can_move);
 
   // Root and child signal sets borrowed for this launch. The root completion
   // callback re-arms and returns all of them to their respective managers.
@@ -4052,8 +4085,10 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   }
   amd::Event& event = CallbackCommand->event();
   constexpr bool kBlocking = false;
+  if (status != hipSuccess || own_callback_cmd) queue_moves_disabled_.store(true);
   auto* cleanup = new GraphLaunchCleanup();
   cleanup->exec = this;
+  cleanup->tracked = true;
   cleanup->signal_sets = std::move(launch_signal_sets);
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     // setCallback essentially never fails, but if it does the launch's GPU work

@@ -40,6 +40,26 @@ struct AqlSlotReservation {
   uint64_t barrier_bit_slot_before_reservation;
 };
 
+//! Regular work in a HW queue, i.e. anything but the packets of a graph replay
+struct RegularWork {
+  //! Last slot with a dispatch or a dependency. Markers without one take no time.
+  std::atomic<uint64_t> lastSlot{kInvalidAqlSlot};
+
+  //! A profiler tool can intercept the queue. The read index then follows the write index before
+  //! the packets run, so the streams also leave the completion signal of their last packet here.
+  //! The signal is null if the packet has none.
+  std::mutex lock;
+  std::unordered_map<const VirtualGPU*, ProfilingSignal*> lastSignals;
+
+  ~RegularWork();
+  //! Takes a reference to the signal
+  void SetLastSignal(const VirtualGPU* gpu, ProfilingSignal* signal);
+  //! Must be called before the stream leaves the queue
+  void RemoveStream(const VirtualGPU* gpu);
+  //! True if the queue has unfinished regular work after waited_slot
+  bool IsPending(uint64_t read_index, uint64_t waited_slot);
+};
+
 //! True while the calling thread is inside HsaAmdSignalHandler (async-events thread).
 bool InAsyncSignalHandler();
 
@@ -972,11 +992,13 @@ class VirtualGPU : public device::VirtualDevice {
   void AcquireQueueWithPreference() override;
 
   //! Pin the HW queue so ReleaseHwQueue() becomes a no-op (used by graph internal streams)
-  void PinQueue() override { queue_pinned_ = true; }
+  void PinQueue(bool graph_stream = false) override;
   //! Unpin the HW queue, allowing ReleaseHwQueue() to release it again
-  void UnpinQueue() override { queue_pinned_ = false; }
+  void UnpinQueue() override;
   //! Release current HW queue and acquire a new one, avoiding queues with IDs in the excluded set
   bool ReacquireQueueExcluding(const std::unordered_set<uint64_t>& excluded_ids) override;
+  void SelectGraphQueue(const std::unordered_set<uint64_t>& avoid,
+                        device::VirtualDevice& launch) override;
 
   // Return pointer to PrintfDbg
   PrintfDbg* printfDbg() const { return printfdbg_; }
@@ -1165,7 +1187,7 @@ class VirtualGPU : public device::VirtualDevice {
                              uint16_t header);
 
   //! Record the final slot in a submission as this VirtualGPU's previous packet.
-  void CompleteAqlSubmission(const AqlSlotReservation& reservation);
+  void CompleteAqlSubmission(const AqlSlotReservation& reservation, bool regular_work = true);
 
   void resetKernArgPool() { managed_kernarg_buffer_.ResetPool(); }
 
@@ -1215,12 +1237,18 @@ class VirtualGPU : public device::VirtualDevice {
     if (!skip_signal && completion_signal.handle != 0) {
       last_packet_with_signal_index_ = index;
     }
+    TrackSignal(last_packet_with_signal_index_ == index);
   }
   template <typename AqlPacket>
   inline void TrackQueueProgress(const AqlPacket& packet, uint64_t index,
                                  bool skip_signal = false) {
     TrackQueueProgress(packet.completion_signal, index, skip_signal);
   }
+
+  //! Leave information about the last packet for Device::SelectGraphQueue()
+  void TrackSignal(bool has_signal);
+  //! Remember that this stream waits for the signal of another stream
+  void TrackWait(const ProfilingSignal& signal) const;
 
   //! Returns true if the queue is considered as idle, i.e. all submitted packets are complete.
   //! Note: it doesn't track the state of caches.
@@ -1302,10 +1330,18 @@ class VirtualGPU : public device::VirtualDevice {
   volatile uint64_t* doorbell_ptr_ = nullptr;
   //! Largest barrier-bit slot shared by every VirtualGPU using the physical HW queue.
   std::shared_ptr<std::atomic<uint64_t>> largest_aql_barrier_bit_slot_;
+  //! Regular work in the physical HW queue, shared by every VirtualGPU using it
+  std::shared_ptr<RegularWork> regular_work_;
+  //! Slots of other HW queues this stream waits for, by queue ID. All earlier packets in that
+  //! queue are complete when the wait is over.
+  mutable std::unordered_map<uint64_t, uint64_t> waited_slots_;
+  bool graph_stream_ = false;  //!< Internal stream of a graph
+  bool graph_replay_ = false;  //!< The packets being submitted belong to a graph replay
   //! Serialized-publish state shared by every VirtualGPU using the physical HW queue.
   std::shared_ptr<std::atomic<uint64_t>> serialize_aql_header_publish_;
   //! Final AQL slot submitted by this stream, or kInvalidAqlSlot before its first packet.
   uint64_t last_aql_packet_slot_ = kInvalidAqlSlot;
+  uint64_t last_barrier_bit_slot_ = kInvalidAqlSlot;  //!< Last barrier packet of this stream
   alignas(64) hsa_barrier_and_packet_t barrier_packet_ {};
   alignas(64) hsa_amd_barrier_value_packet_t barrier_value_packet_ {};
 

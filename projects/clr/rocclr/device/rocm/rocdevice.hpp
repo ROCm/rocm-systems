@@ -60,6 +60,8 @@ class VirtualDevice;
 class PrintfDbg;
 class AbceEngineSet;
 
+struct RegularWork;
+
 class ProfilingSignal : public amd::ReferenceCountedObject {
  public:
   //! Sentinel for dispatch_slot_ when this signal doesn't time a reported graph dispatch.
@@ -72,6 +74,9 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
   //! AccumulateCommand dispatch record this signal supplies timing for.
   uint32_t dispatch_slot_ = kNoDispatchSlot;
   std::recursive_mutex lock_;  //!< Signal lock for update
+  //! HW queue and slot of the packet, if it completes after all earlier packets in the queue
+  uint64_t barrier_queue_id_ = 0;
+  uint64_t barrier_slot_ = std::numeric_limits<uint64_t>::max();
 
   //! Reuse bookkeeping, touched only by the owning tracker: use_seq_ and use_fence_ by every
   //! tracker, the rest by RetiringSignalTracker. Kept out of flags_ because timestamp processing
@@ -755,6 +760,8 @@ class Device : public NullDevice {
     bool deviceMemRingBuf = false;
     //! Largest barrier-bit slot shared by every VirtualGPU using this physical queue.
     std::shared_ptr<std::atomic<uint64_t>> largestAqlBarrierBitSlot;
+    //! Regular work of every VirtualGPU using this physical queue
+    std::shared_ptr<RegularWork> regularWork;
     //! Start slot of the reservation cleared to write its AQL header next.
     std::shared_ptr<std::atomic<uint64_t>> serializeAqlHeaderPublish;
   };
@@ -776,6 +783,14 @@ class Device : public NullDevice {
                                    hsa_queue_t* preferred = nullptr,
                                    const std::unordered_set<uint64_t>* excluded_ids = nullptr);
   bool ReleaseActiveQueue(hsa_queue_t* queue, amd::CommandQueue::Priority priority);
+  //! Track how many references to a pooled queue belong to pinned graph streams
+  void AdjustGraphBindings(hsa_queue_t* queue, int delta);
+  //! Move a pinned graph reference to the queue preferred for the next replay and return it.
+  //! last_slot is the last slot written by the stream. The launch stream waits for the slots of
+  //! other queues in waited_slots. Returns nullptr to keep the queue.
+  hsa_queue_t* SelectGraphQueue(hsa_queue_t* current, uint64_t last_slot,
+                                const std::unordered_set<uint64_t>& avoid, uint64_t launch_qid,
+                                const std::unordered_map<uint64_t, uint64_t>& waited_slots);
 
   //! Look up per-queue extras (metadata ring buffer and placement).
   QueueExtras GetQueueExtras(hsa_queue_t* queue);
@@ -962,9 +977,14 @@ class Device : public NullDevice {
   struct QueueInfo {
     int refCount;             //! Reference counter. Shows how many time the queue was shared
     bool hasDedicatedQueue_;  //! True if this queue is a dedicated queue (e.g., null stream)
+    int graphBindings = 0;    //!< Part of refCount held by pinned graph streams
 
     // Constructor
     QueueInfo() : refCount(0), hasDedicatedQueue_(false) {}
+
+    //! Regular streams holding the queue. Graph internal streams keep their reference for the
+    //! lifetime of the graph, so refCount doesn't tell if anybody competes for the queue.
+    int RegularRefs() const { return refCount - graphBindings; }
 
     //! Get the current hardware queue depth (wptr - rptr)
     static uint64_t GetHwQueueDepth(hsa_queue_t* queue) {
