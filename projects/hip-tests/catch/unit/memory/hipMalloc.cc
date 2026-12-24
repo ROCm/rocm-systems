@@ -452,6 +452,7 @@ HIP_TEST_CASE(Unit_hipMalloc_double_alloc_on_same_pointer) {
   HIP_CHECK(hipMalloc(&d1, sizeof(float) * size));
   d2 = d1;
   HIP_CHECK(hipMalloc(&d1, sizeof(float) * size));
+  REQUIRE(d1 != d2);
 
   HIP_CHECK(hipStreamCreate(&stream));
 
