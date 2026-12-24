@@ -2023,18 +2023,43 @@ instead of silently escaping verification.</p>
 pipeline augmentations that are not selected through the rewrite registry, such
 as WMMA completion-wait insertion; those remain covered by their existing
 implementation-specific tests.</p>
-<p>Translation and final verification require every runtime-loaded executable byte
-to reside in one <code>SHF_ALLOC | SHF_EXECINSTR</code> section named <code>.text</code>. Inputs with
-another allocated executable section, or with executable bytes only in a
-differently named section, fail closed instead of leaving an unaudited stream in
-the output object.</p>
+<p>The verifier keeps its own layout rule for the final object: no section named
+<code>.text</code> and no allocated executable section, or exactly one allocated
+executable section, which is the one <code>.text</code>. A data-only input outside that
+rule is copied unchanged, but verification then rejects it: for example one
+that keeps an empty executable <code>.init</code>, or an empty non-executable <code>.text</code>
+that a linker script retained.</p>
+<p>For an input with code, translation and final verification require exactly
+one <code>SHF_ALLOC | SHF_EXECINSTR</code> section, named <code>.text</code>, and the entry of every
+<code>STT_OBJECT</code> kernel descriptor inside it. The entry of an
+<code>STT_AMDGPU_HSA_KERNEL</code> descriptor is not checked, so when <code>.text</code> holds bytes,
+code such a descriptor names outside <code>.text</code> is copied untranslated. Inputs
+with another allocated executable section, or with executable bytes only in a
+differently named section, fail closed instead of leaving an unaudited stream
+in the output object. Executable bytes outside <code>.text</code> that no kernel entry
+names are not detected, in a non-executable section or in none.
+An input with no <code>.text</code> at all, or an empty one, is refused too, unless it
+has no code. An object whose executable sections hold no bytes and that defines
+no kernel descriptor ROCr loads (an <code>STT_OBJECT</code> named <code>*.kd</code>, or any
+<code>STT_AMDGPU_HSA_KERNEL</code> symbol) is data-only, with <code>.text</code> empty or, as lld
+<code>--gc-sections</code> leaves a module of device globals, absent. Same-target
+translation copies it unchanged with a <code>data-only</code> warning and checks nothing
+else about it: ROCr's loader applies its own checks, such as its relocation
+rules, to the unchanged bytes. Any other translation refuses it. An input with
+code that is not a linked shared object (<code>ET_DYN</code>) is refused. Translation
+checks these and the other ELF layout assumptions in <code>dbi-design.md</code> with
+<code>RewritableCodeObject::verify()</code> before it examines any record.</p>
 <p>Executable entries use the same preservation contract as translation and ELF
 patching: kernel descriptors, relocation-backed function tables, allocated
 target-less dynamic zero-addend <code>R_AMDGPU_ABS32_LO</code>, <code>R_AMDGPU_ABS32_HI</code>,
 <code>R_AMDGPU_ABS64</code>, and <code>R_AMDGPU_ABS32</code> relocations to ordinary text symbols, and
 <code>R_AMDGPU_RELATIVE64</code> addends into <code>.text</code>. The explicit-symbol forms store,
 respectively, the low 32 bits, high 32 bits, full 64 bits, or truncated 32 bits
-of the relocated symbol value.</p>
+of the relocated symbol value. A target-less record that names code (an
+<code>R_AMDGPU_RELATIVE64</code> addend into <code>.text</code>, or a symbol defined there) always
+writes inside an allocated data section: translation refuses an input with a
+loader write anywhere else before translating. An explicit-target record
+follows its target section's flag.</p>
 <p>ROCr derives dynamic <code>STT_OBJECT</code>, <code>STT_AMDGPU_HSA_KERNEL</code>, and <code>STT_FUNC</code>
 addresses from <code>st_value</code>; only <code>STT_FUNC</code> is treated here as a
 relocation-backed executable entry. ROCr instead resolves <code>STT_NOTYPE</code> as an
@@ -2049,12 +2074,15 @@ the dynamic-loader allowlist above. An allocated, zero-addend explicit-target
 non-<code>R_AMDGPU_NONE</code> relocation type. An explicit-target <code>STT_NOTYPE</code> reference
 also creates an entry for <code>R_AMDGPU_ABS64</code>; other ordinary non-section text
 symbols require only symbol remapping. Explicit-target <code>R_AMDGPU_NONE</code> records
-are ignored.</p>
+are ignored, offsets included: when <code>.text</code> grows, an offset growth cannot
+carry, such as one past the last LOAD, is left as it is instead of refusing the
+rewrite.</p>
 <p>An <code>ET_DYN</code> <code>SHT_RELA</code> section is malformed when its nonzero <code>sh_info</code> is out of
-range or names an <code>SHT_NULL</code> section. Translation rejects that section metadata
-before inspecting individual relocation records. The later <code>R_AMDGPU_NONE</code> and
-text-relocation compatibility checks therefore skip malformed sections; the
-earlier structural rejection owns the diagnostic.</p>
+range or names an <code>SHT_NULL</code> section. For an input with code, translation
+refuses that section metadata, and <code>R_AMDGPU_NONE</code> in a target-less <code>RELA</code>
+section, before inspecting individual relocation records. The text-relocation
+compatibility checks therefore skip malformed sections; the earlier refusal owns
+the diagnostic.</p>
 <p>Relocation sections explicitly targeting non-allocated sections are likewise
 metadata and do not create executable entries. If a runtime-referenced source
 entry is emitted at multiple output placements, materialization fails closed:

@@ -2206,14 +2206,15 @@ and dynamic writes outside descriptors retain the existing shared admission.
 This check does not resolve relocation values or add ABI qualification.</p>
 <p>The Drop ownership profile admits closed direct CFGs with independent kernel
 entries. It rejects shared helpers/calls, indirect or unresolved flow,
-firmware-preload entries, and declared executable owners outside the analyzed
-text. LDS uses complete ownership facts for supported shared-helper, recovered-call
-and CDNA preload profiles as described below. Non-aliasing unselected sections
-are preserved; their executable flag alone
-does not imply another text section. Additional allocated executable sections
-must decode completely and satisfy the shared source checks before discovery
-can return an inventory. Detailed admission and diagnostics are in
-the <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/fault_mutation_context.cpp">source context</a>
+firmware-preload entries, and a declared descriptor owner that does not resolve
+in its owner inventory. LDS uses complete ownership facts for supported
+shared-helper, recovered-call and CDNA preload profiles as described below.
+Non-aliasing unselected sections are preserved. An object with an executable
+section other than <code>.text</code> is refused before discovery (see the ELF layout
+assumptions in <a href="../dbi-design/#elf-layout-assumptions">dbi-design.md</a>); that
+limits executable sections, not where loaded code lives. Detailed admission and
+diagnostics are in the
+<a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/fault_mutation_context.cpp">source context</a>
 and <a href="https://github.com/ROCm/rocm-systems/blob/develop/emulation/rocjitsu/lib/rocjitsu/src/rocjitsu/code/patch/instrumentor.h">shared Instrumentor contract</a>.</p>
 <p>The LDS address profiles cover these exact instruction families:</p>
 <table>
@@ -2363,6 +2364,11 @@ unrelated allocated metadata moves. Complete address-builder relocation is not
 implemented; see <a href="../dbi-design/#instruction-replacement">replacement validation</a>.</p>
 <p>Retained direct branches also reject when growth moves their source and
 destination differently, including later allocated sections and loaded tails.
+They also reject when either end lies where growth cannot place it: the old end
+of <code>.text</code>, the range above it before the first moved section or LOAD, or past
+the last LOAD. A fallthrough off the end of <code>.text</code> is not such an edge: it
+ends at the <code>s_endpgm</code> guard DBI places there (see
+<a href="../dbi-design/#instruction-replacement">replacement validation</a>).
 Full-text source facts include unreachable references, so discovery may succeed
 while apply rejects the complete Drop batch.</p>
 <p>For ConSan use, follow the <a href="../consan/#fault-injection">fresh-prepare integration contract</a>.
@@ -2579,9 +2585,12 @@ and file-size limits reach these I/O checks and incomplete-file cleanup,
 regardless of the caller's signal dispositions.</p>
 <p>Diagnostics go to stderr. Discovery, selection and mutation failures preserve
 the library's typed error as <code>code=NAME</code> before the explanatory message.
-The code names are <code>BadIdentity</code>, <code>UnsupportedTarget</code>, <code>UnsupportedForm</code>,
-<code>AmbiguousSelection</code>, <code>IncompleteSelection</code>, <code>InvalidParameters</code>,
-<code>ValidationFailure</code>, <code>NoCandidates</code> and <code>OrdinalOutOfRange</code>. Runners can classify
+The code names are <code>NothingToRewrite</code>, <code>BadIdentity</code>, <code>UnsupportedTarget</code>,
+<code>UnsupportedForm</code>, <code>AmbiguousSelection</code>, <code>IncompleteSelection</code>,
+<code>InvalidParameters</code>, <code>ValidationFailure</code>, <code>NoCandidates</code> and
+<code>OrdinalOutOfRange</code>. <code>NothingToRewrite</code> means the input holds no code: no
+allocated executable section holds bytes and no symbol defines a kernel
+descriptor ROCr loads, as in a module of device globals. Runners can classify
 these errors without matching the English message; argument/read diagnostics
 have no typed library code. Library error offsets do not encode whether a
 location is present, so those diagnostic prefixes omit the numeric field.
