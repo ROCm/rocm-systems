@@ -1,12 +1,14 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "common/clocks.hpp"
 #include "services/callstack/reader.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/sampler.hpp"
 #include "services/callstack/signal_capture.hpp"
 #include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
+#include "services/callstack/tests/sampled_stream.hpp"
 
 #include <gtest/gtest.h>
 
@@ -16,18 +18,23 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
+#include <functional>
 #include <limits>
 #include <new>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include <cerrno>
 #include <pthread.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <time.h>
@@ -71,38 +78,6 @@ private:
     void* m_data;
 };
 
-/// Address range of each snapshot's stack copy.
-struct stack_ranges : record_handler_interface
-{
-    struct range
-    {
-        std::uint64_t begin = 0;
-        std::uint64_t size  = 0;
-    };
-
-    void on_maps_init(const maps_init_record&) override {}
-    void on_maps_delta(const maps_delta_record&) override {}
-    void on_snapshot(const snapshot_record& record) override
-    {
-        ranges.push_back({ .begin = record.stack_addr, .size = record.stack.size() });
-    }
-
-    std::vector<range> ranges;
-};
-
-/// The stack copy of each snapshot in the stream of @p units.
-[[nodiscard]] std::vector<stack_ranges::range>
-read_stacks(const std::vector<std::vector<std::byte>>& units)
-{
-    stack_ranges handler;
-    reader       stream_reader;
-    for(const auto& unit : units)
-    {
-        stream_reader.feed(unit, handler);
-    }
-    return handler.ranges;
-}
-
 constexpr double      k_freq_hz = 1'000.0;
 constexpr std::size_t k_samples = 5;
 
@@ -128,7 +103,7 @@ void*
 run_sampled(void* argument)
 {
     auto&      recorder = *static_cast<sampler*>(argument);
-    const auto tid      = static_cast<pid_t>(::syscall(SYS_gettid));
+    const auto tid      = current_tid();
     recorder.register_thread(tid);
     spin_until_sampled<UsedBytes>(recorder);
     recorder.unregister_thread(tid);
@@ -137,11 +112,11 @@ run_sampled(void* argument)
 
 /// Samples a thread that runs on @p stack.
 template <std::size_t UsedBytes>
-std::vector<stack_ranges::range>
+std::vector<sampled_snapshot>
 sample_thread(const stack_memory& stack)
 {
-    std::vector<std::vector<std::byte>> units;
-    const auto store = [&units](std::span<const std::byte> unit) {
+    stream_units units;
+    const auto   store = [&units](std::span<const std::byte> unit) {
         units.emplace_back(unit.begin(), unit.end());
     };
     sampler recorder{ sampler::config{ .sample_freq_hz = k_freq_hz, .sink = store } };
@@ -157,44 +132,7 @@ sample_thread(const stack_memory& stack)
     ::pthread_attr_destroy(&attributes);
     recorder.stop();
 
-    return read_stacks(units);
-}
-
-/// Waits until @p condition holds. False after a timeout.
-template <typename Condition>
-[[nodiscard]] bool
-wait_until(Condition condition)
-{
-    constexpr auto k_timeout = std::chrono::seconds{ 20 };
-    const auto     deadline  = std::chrono::steady_clock::now() + k_timeout;
-    while(!condition())
-    {
-        if(std::chrono::steady_clock::now() >= deadline)
-        {
-            return false;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
-    }
-    return true;
-}
-
-/// Changes a stack that is larger than a copy of it, as long as @p keep_on holds.
-/// Every sample of the calling thread is then a large record.
-template <typename Condition>
-void
-spin_on_a_changing_stack(Condition keep_on)
-{
-    constexpr std::size_t k_words =
-        2 * std::size_t{ k_snapshot_stack_bytes } / sizeof(std::uint64_t);
-
-    std::array<volatile std::uint64_t, k_words> words{};
-    for(std::uint64_t round = 1; keep_on(); ++round)
-    {
-        for(auto& word : words)
-        {
-            word = round;
-        }
-    }
+    return snapshots_of(units);
 }
 
 /// Threads that have the sampler sample them, each with large records. They end with
@@ -206,7 +144,7 @@ public:
     {
         for(std::size_t i = 0; i < count; ++i)
         {
-            m_threads.emplace_back([this, &recorder] { run(recorder); });
+            add(recorder);
         }
     }
     busy_threads(const busy_threads&)            = delete;
@@ -222,10 +160,15 @@ public:
         }
     }
 
+    void add(sampler& recorder)
+    {
+        m_threads.emplace_back([this, &recorder] { run(recorder); });
+    }
+
 private:
     void run(sampler& recorder)
     {
-        recorder.register_thread(static_cast<pid_t>(::syscall(SYS_gettid)));
+        recorder.register_thread(current_tid());
         spin_on_a_changing_stack(
             [this] { return !m_done.load(std::memory_order_relaxed); });
     }
@@ -233,15 +176,6 @@ private:
     std::atomic<bool>        m_done{ false };
     std::vector<std::thread> m_threads;
 };
-
-/// The process's POSIX timers, as the kernel lists them; empty when it has none.
-[[nodiscard]] bool
-has_timers()
-{
-    std::ifstream timers{ "/proc/self/timers" };
-    std::string   line;
-    return static_cast<bool>(std::getline(timers, line));
-}
 
 struct sink_error : std::runtime_error
 {
@@ -283,13 +217,13 @@ struct failing_stop_sink
         }
     }
 
-    std::thread::id                     stopper = std::this_thread::get_id();
-    std::atomic<bool>                   hold_worker{ false };
-    std::atomic<bool>                   worker_held{ false };
-    std::atomic<bool>                   failed{ false };
-    int                                 calls_after_failure = 0;
-    bool                                recording           = false;
-    std::vector<std::vector<std::byte>> units;
+    std::thread::id   stopper = std::this_thread::get_id();
+    std::atomic<bool> hold_worker{ false };
+    std::atomic<bool> worker_held{ false };
+    std::atomic<bool> failed{ false };
+    int               calls_after_failure = 0;
+    bool              recording           = false;
+    stream_units      units;
 };
 
 /// One run of @p recorder with @p sink. True when stop() threw what the sink threw.
@@ -331,23 +265,6 @@ run_until_stop_fails(sampler& recorder, failing_stop_sink& sink)
     return false;
 }
 
-/// Snapshots in the stream of @p units; throws what the reader throws.
-[[nodiscard]] std::size_t
-snapshots_in(const std::vector<std::vector<std::byte>>& units)
-{
-    return read_stacks(units).size();
-}
-
-/// CPU time of the calling thread. A wall-clock timer of a running thread fires at
-/// least as often as its period fits into it.
-[[nodiscard]] std::chrono::nanoseconds
-thread_cpu_time()
-{
-    timespec now{};
-    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
-    return std::chrono::seconds{ now.tv_sec } + std::chrono::nanoseconds{ now.tv_nsec };
-}
-
 // Of a thread's ring in signal_capture: it holds so many samples, and it wakes the
 // worker when it holds a quarter of them.
 constexpr std::size_t k_ring_capacity   = 64;
@@ -358,8 +275,262 @@ void
 spin_until_the_ring_overflows()
 {
     constexpr auto k_run = std::chrono::milliseconds{ 200 };
-    const auto     end   = thread_cpu_time() + k_run;
-    spin_on_a_changing_stack([end] { return thread_cpu_time() < end; });
+    spin_for_cpu_time(k_run);
+}
+
+/// A sink that keeps the units. With fail_next it throws once, instead of keeping, and
+/// with hold_next it stays in one call, so that the rings of the sampler overflow.
+struct test_sink
+{
+    void operator()(std::span<const std::byte> unit)
+    {
+        ++calls;
+        if(fail_next.exchange(false))
+        {
+            throw sink_error{};
+        }
+        if(hold_next.exchange(false))
+        {
+            constexpr auto k_hold = std::chrono::milliseconds{ 200 };
+            std::this_thread::sleep_for(k_hold);
+        }
+        units.emplace_back(unit.begin(), unit.end());
+    }
+
+    std::atomic<bool> fail_next{ false };
+    std::atomic<bool> hold_next{ false };
+    std::atomic<int>  calls{ 0 };
+    stream_units      units;
+};
+
+[[nodiscard]] sampler::config
+config_for(test_sink& sink)
+{
+    return { .sample_freq_hz = k_freq_hz, .sink = [&sink](auto unit) { sink(unit); } };
+}
+
+/// The signal that signal_capture uses.
+[[nodiscard]] int
+capture_signal()
+{
+    constexpr int k_offset = 4;
+    return SIGRTMIN + k_offset;
+}
+
+[[nodiscard]] struct sigaction
+signal_action()
+{
+    struct sigaction action
+    {};
+    ::sigaction(capture_signal(), nullptr, &action);
+    return action;
+}
+
+void
+set_signal_handler(void (*handler)(int))
+{
+    struct sigaction action
+    {};
+    action.sa_handler = handler;
+    ::sigemptyset(&action.sa_mask);
+    ::sigaction(capture_signal(), &action, nullptr);
+}
+
+void
+application_handler(int /*signal_number*/)
+{}
+
+/// The error code of the std::system_error that making a sampler throws, or 0.
+[[nodiscard]] int
+error_of_making_a_sampler()
+{
+    test_sink sink;
+    try
+    {
+        const sampler recorder{ config_for(sink) };
+    } catch(const std::system_error& e)
+    {
+        return e.code().value();
+    }
+    return 0;
+}
+
+/// Memory to use as a stack, with memory that cannot be read right above it.
+class stack_below_a_guard
+{
+public:
+    stack_below_a_guard()
+    : m_data{ ::mmap(nullptr, k_size + k_guard, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) }
+    {
+        if(m_data == MAP_FAILED || ::mprotect(top(), k_guard, PROT_NONE) != 0)
+        {
+            throw std::bad_alloc{};
+        }
+    }
+    stack_below_a_guard(const stack_below_a_guard&)            = delete;
+    stack_below_a_guard& operator=(const stack_below_a_guard&) = delete;
+    stack_below_a_guard(stack_below_a_guard&&)                 = delete;
+    stack_below_a_guard& operator=(stack_below_a_guard&&)      = delete;
+    ~stack_below_a_guard() { ::munmap(m_data, k_size + k_guard); }
+
+    [[nodiscard]] void* top() const { return static_cast<std::byte*>(m_data) + k_size; }
+
+private:
+    static constexpr std::size_t k_size  = std::size_t{ 64 } * 1024;
+    static constexpr std::size_t k_guard = std::size_t{ 64 } * 1024;
+
+    void* m_data;
+};
+
+/**
+ * @brief Waits with the stack pointer at @p stack_top until errno differs from
+ *        @p marker or @p done is set, and stores errno as last read in @p seen.
+ *
+ * In assembly: the loop uses no stack of its own, and a signal then finds nothing above
+ * the stack pointer that can be read.
+ */
+void
+watch_errno(const void* stack_top, int marker, const std::atomic<bool>& done, int& seen)
+{
+    static_assert(sizeof(std::atomic<bool>) == 1);
+    const int* const error = &errno;
+    asm volatile("mov %%rsp, %%r12\n\t"
+                 "mov %[top], %%rsp\n\t"
+                 "1:\n\t"
+                 "movl (%[error]), %%eax\n\t"
+                 "cmpl %[marker], %%eax\n\t"
+                 "jne 2f\n\t"
+                 "cmpb $0, (%[done])\n\t"
+                 "je 1b\n\t"
+                 "2:\n\t"
+                 "mov %%r12, %%rsp\n\t"
+                 "movl %%eax, (%[seen])"
+                 :
+                 : [top] "r"(stack_top), [error] "r"(error), [marker] "r"(marker),
+                   [done] "r"(&done), [seen] "r"(&seen)
+                 : "rax", "r12", "cc", "memory");
+}
+
+/// The soft limit on queued signals at 0, as long as the object lives: timer_create()
+/// then fails.
+class no_new_timers
+{
+public:
+    no_new_timers()
+    {
+        ::getrlimit(RLIMIT_SIGPENDING, &m_previous);
+        const rlimit none{ .rlim_cur = 0, .rlim_max = m_previous.rlim_max };
+        ::setrlimit(RLIMIT_SIGPENDING, &none);
+    }
+    no_new_timers(const no_new_timers&)            = delete;
+    no_new_timers& operator=(const no_new_timers&) = delete;
+    no_new_timers(no_new_timers&&)                 = delete;
+    no_new_timers& operator=(no_new_timers&&)      = delete;
+    ~no_new_timers() { ::setrlimit(RLIMIT_SIGPENDING, &m_previous); }
+
+private:
+    rlimit m_previous{};
+};
+
+/// The id of a thread that has ended and that the kernel no longer lists.
+[[nodiscard]] pid_t
+ended_thread()
+{
+    pid_t tid = 0;
+    std::thread{ [&tid] { tid = current_tid(); } }.join();
+    const auto task = "/proc/self/task/" + std::to_string(tid);
+    EXPECT_TRUE(wait_until([&task] { return ::access(task.c_str(), F_OK) != 0; }));
+    return tid;
+}
+
+/// A thread that is sampled for a few periods of its CPU time, and then ends.
+void
+run_shortly(sampler& recorder)
+{
+    constexpr auto k_run = std::chrono::milliseconds{ 5 };
+
+    recorder.register_thread(current_tid());
+    spin_for_cpu_time(k_run);
+    recorder.unregister_thread(current_tid());
+}
+
+/// Snapshots taken from @p from to @p until.
+[[nodiscard]] std::size_t
+count_between(const std::vector<sampled_snapshot>& snapshots, std::uint64_t from,
+              std::uint64_t until)
+{
+    return static_cast<std::size_t>(
+        std::ranges::count_if(snapshots, [from, until](const auto& snapshot) {
+            return snapshot.timestamp_ns > from && snapshot.timestamp_ns < until;
+        }));
+}
+
+/// The threads that have a snapshot taken after @p time.
+[[nodiscard]] std::set<std::uint32_t>
+threads_sampled_after(const std::vector<sampled_snapshot>& snapshots, std::uint64_t time)
+{
+    std::set<std::uint32_t> threads;
+    for(const auto& snapshot : snapshots)
+    {
+        if(snapshot.timestamp_ns > time)
+        {
+            threads.insert(snapshot.tid);
+        }
+    }
+    return threads;
+}
+
+/// The time of a pause.
+struct pause_window
+{
+    std::uint64_t from  = 0;
+    std::uint64_t until = 0;
+};
+
+/// Pauses @p recorder, has it attach one more thread, and resumes it.
+[[nodiscard]] pause_window
+pause_with_a_new_thread(sampler& recorder, busy_threads& threads)
+{
+    constexpr auto k_paused_time = std::chrono::milliseconds{ 30 };
+    const auto     attached      = recorder.attached_threads() + 1;
+
+    recorder.pause();
+    EXPECT_TRUE(recorder.is_paused());
+    pause_window window{ .from = clocks::timeline::now_ns() };
+    threads.add(recorder);
+    EXPECT_TRUE(wait_until([&] { return recorder.attached_threads() == attached; }));
+    std::this_thread::sleep_for(k_paused_time);
+    window.until = clocks::timeline::now_ns();
+    recorder.resume();
+    EXPECT_FALSE(recorder.is_paused());
+    return window;
+}
+
+/// Waits until @p recorder has many more samples.
+[[nodiscard]] bool
+wait_for_more_samples(const sampler& recorder)
+{
+    constexpr std::size_t k_more = 100;
+    const auto            wanted = recorder.total_samples() + k_more;
+    return wait_until([&] { return recorder.total_samples() >= wanted; });
+}
+
+/// A run of @p recorder in which every counter of the run gets above 0.
+void
+run_with_losses(sampler& recorder, test_sink& sink)
+{
+    recorder.start();
+    busy_threads threads{ recorder, 2 };
+    EXPECT_TRUE(wait_until([&] { return recorder.attached_threads() == 2; }));
+    {
+        const no_new_timers limit;
+        threads.add(recorder);
+        EXPECT_TRUE(wait_until([&] { return recorder.failed_attaches() == 1; }));
+    }
+    sink.hold_next.store(true);
+    EXPECT_TRUE(wait_until([&] { return recorder.lost_samples() > 0; }));
+    recorder.stop();
 }
 
 /// Whether a sampler refuses to be made with @p freq_hz.
@@ -386,17 +557,17 @@ protected:
     {
         m_capture.detach_tid(m_tid, m_pipeline);
         m_pipeline.finalize();
-        return snapshots_in(m_units);
+        return snapshots_of(m_units).size();
     }
 
-    const pid_t                         m_tid = static_cast<pid_t>(::syscall(SYS_gettid));
-    std::vector<std::vector<std::byte>> m_units;
-    std::atomic<std::size_t>            m_total{ 0 };
-    std::atomic<std::size_t>            m_lost{ 0 };
-    bool                                m_sink_fails = false;
-    signal_capture                      m_capture{ k_freq_hz };
-    streaming_pipeline                  m_pipeline{ streaming_pipeline::config{
-                         .sink =
+    const pid_t              m_tid = static_cast<pid_t>(::syscall(SYS_gettid));
+    stream_units             m_units;
+    std::atomic<std::size_t> m_total{ 0 };
+    std::atomic<std::size_t> m_lost{ 0 };
+    bool                     m_sink_fails = false;
+    signal_capture           m_capture{ k_freq_hz };
+    streaming_pipeline       m_pipeline{ streaming_pipeline::config{
+              .sink =
             [this](std::span<const std::byte> unit) {
                 if(m_sink_fails)
                 {
@@ -491,8 +662,8 @@ TEST(callstack_sampler_test, short_stack_is_copied_up_to_its_end)
     ASSERT_GE(ranges.size(), k_samples);
     for(const auto& range : ranges)
     {
-        EXPECT_LT(range.size, k_snapshot_stack_bytes);
-        EXPECT_EQ(range.begin + range.size, stack.end());
+        EXPECT_LT(range.stack_size, k_snapshot_stack_bytes);
+        EXPECT_EQ(range.stack_begin + range.stack_size, stack.end());
     }
 }
 
@@ -504,12 +675,14 @@ TEST(callstack_sampler_test, deep_stack_is_copied_up_to_the_limit)
 
     ASSERT_GE(ranges.size(), k_samples);
     // The first and the last samples may fall outside spin_until_sampled().
-    EXPECT_TRUE(std::ranges::any_of(
-        ranges, [](const auto& range) { return range.size == k_snapshot_stack_bytes; }));
+    EXPECT_TRUE(std::ranges::any_of(ranges, [](const auto& range) {
+        return range.stack_size == k_snapshot_stack_bytes;
+    }));
     for(const auto& range : ranges)
     {
-        EXPECT_EQ(range.size, std::min<std::uint64_t>(k_snapshot_stack_bytes,
-                                                      stack.end() - range.begin));
+        EXPECT_EQ(range.stack_size,
+                  std::min<std::uint64_t>(k_snapshot_stack_bytes,
+                                          stack.end() - range.stack_begin));
     }
 }
 
@@ -528,9 +701,192 @@ TEST(callstack_sampler_test, sink_error_in_stop_leaves_it_and_the_next_run_works
     EXPECT_TRUE(wait_until([&] { return recorder.total_samples() >= k_samples; }));
     recorder.stop();
 
-    const auto snapshots = snapshots_in(sink.units);
+    const auto snapshots = snapshots_of(sink.units).size();
     EXPECT_GE(snapshots, k_samples);
     EXPECT_EQ(snapshots, recorder.total_samples());
     EXPECT_EQ(sink.calls_after_failure, 0);
+}
+
+TEST(callstack_sampler_test, second_sampler_is_rejected_while_one_exists)
+{
+    test_sink sink;
+    {
+        sampler recorder{ config_for(sink) };
+        recorder.start();
+
+        EXPECT_THROW(const sampler second{ config_for(sink) }, std::logic_error);
+
+        const busy_threads threads{ recorder, 1 };
+        EXPECT_TRUE(wait_for_more_samples(recorder));
+    }
+    EXPECT_NO_THROW(const sampler next{ config_for(sink) });
+}
+
+TEST(callstack_sampler_test, application_handler_for_the_signal_is_left_alone)
+{
+    const auto previous = signal_action();
+
+    for(auto* const handler : { &application_handler, SIG_IGN })
+    {
+        set_signal_handler(handler);
+
+        EXPECT_EQ(error_of_making_a_sampler(), EBUSY);
+        EXPECT_EQ(signal_action().sa_handler, handler);
+    }
+
+    set_signal_handler(SIG_DFL);
+    {
+        test_sink     sink;
+        const sampler recorder{ config_for(sink) };
+        EXPECT_NE(signal_action().sa_handler, SIG_DFL);
+    }
+    EXPECT_EQ(signal_action().sa_handler, SIG_DFL);
+    ::sigaction(capture_signal(), &previous, nullptr);
+}
+
+TEST(callstack_sampler_test, paused_sampler_takes_no_samples_and_a_resumed_one_does)
+{
+    test_sink sink;
+    sampler   recorder{ config_for(sink) };
+    recorder.pause();
+    EXPECT_FALSE(recorder.is_paused());
+    recorder.start();
+    busy_threads threads{ recorder, 1 };
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+
+    const auto first = pause_with_a_new_thread(recorder, threads);
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+    const auto second = pause_with_a_new_thread(recorder, threads);
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+    recorder.stop();
+
+    // A signal that was on its way at the pause may still arrive: one for each thread
+    // whose timer ran then.
+    const auto snapshots = snapshots_of(sink.units);
+    EXPECT_LE(count_between(snapshots, first.from, first.until), 1U);
+    EXPECT_LE(count_between(snapshots, second.from, second.until), 2U);
+    EXPECT_EQ(threads_sampled_after(snapshots, second.until).size(), 3U);
+}
+
+TEST(callstack_sampler_test, errno_of_the_sampled_thread_is_unchanged)
+{
+    constexpr int         k_marker = 1234;
+    constexpr std::size_t k_wanted = 20;
+
+    test_sink                 sink;
+    sampler                   recorder{ config_for(sink) };
+    const stack_below_a_guard stack;
+    std::atomic<bool>         done{ false };
+    int                       seen = 0;
+    recorder.start();
+
+    std::thread thread{ [&] {
+        recorder.register_thread(current_tid());
+        errno = k_marker;
+        watch_errno(stack.top(), k_marker, done, seen);
+    } };
+    EXPECT_TRUE(wait_until([&] { return recorder.total_samples() >= k_wanted; }));
+    done.store(true);
+    thread.join();
+    recorder.stop();
+
+    EXPECT_EQ(seen, k_marker);
+    // The copy of the stack failed in these samples, which sets errno in the handler.
+    const auto snapshots = snapshots_of(sink.units);
+    EXPECT_GE(
+        std::ranges::count_if(
+            snapshots, [](const auto& snapshot) { return snapshot.stack_size == 0; }),
+        static_cast<std::ptrdiff_t>(k_wanted));
+}
+
+TEST(callstack_sampler_test, thread_that_ended_before_its_attach_is_no_failure)
+{
+    test_sink sink;
+    sampler   recorder{ config_for(sink) };
+    recorder.start();
+
+    recorder.register_thread(ended_thread());
+    const busy_threads threads{ recorder, 1 };
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+    recorder.stop();
+
+    EXPECT_EQ(recorder.attached_threads(), 1U);
+    EXPECT_EQ(recorder.failed_attaches(), 0U);
+    EXPECT_FALSE(recorder.worker_failed());
+}
+
+TEST(callstack_sampler_test, samples_of_many_short_threads_are_all_in_the_stream)
+{
+    constexpr int         k_rounds  = 10;
+    constexpr std::size_t k_at_once = 10;
+
+    test_sink sink;
+    sampler   recorder{ config_for(sink) };
+    recorder.start();
+
+    for(int round = 0; round < k_rounds; ++round)
+    {
+        std::array<std::thread, k_at_once> threads;
+        std::ranges::generate(
+            threads, [&] { return std::thread{ run_shortly, std::ref(recorder) }; });
+        std::ranges::for_each(threads, &std::thread::join);
+    }
+    recorder.stop();
+
+    EXPECT_GT(recorder.total_samples(), 0U);
+    EXPECT_EQ(snapshots_of(sink.units).size(), recorder.total_samples());
+    EXPECT_GT(recorder.attached_threads(), 0U);
+    EXPECT_LE(recorder.attached_threads(), k_rounds * k_at_once);
+    EXPECT_EQ(recorder.failed_attaches(), 0U);
+    EXPECT_FALSE(recorder.worker_failed());
+}
+
+TEST(callstack_sampler_test, sink_error_on_the_worker_ends_the_run)
+{
+    test_sink sink;
+    sampler   recorder{ config_for(sink) };
+    sink.fail_next.store(true);
+    recorder.start();
+    {
+        const busy_threads threads{ recorder, 2 };
+        EXPECT_TRUE(wait_until([&] { return recorder.worker_failed(); }));
+
+        EXPECT_NO_THROW(recorder.stop());
+    }
+    EXPECT_EQ(sink.calls.load(), 1);
+    EXPECT_FALSE(has_timers());
+
+    recorder.start();
+    EXPECT_FALSE(recorder.worker_failed());
+    const busy_threads threads{ recorder, 1 };
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+    recorder.stop();
+    EXPECT_EQ(snapshots_of(sink.units).size(), recorder.total_samples());
+}
+
+TEST(callstack_sampler_test, second_run_counts_from_zero_with_a_new_stream)
+{
+    test_sink sink;
+    sampler   recorder{ config_for(sink) };
+    run_with_losses(recorder, sink);
+    EXPECT_GT(recorder.total_samples(), 0U);
+    EXPECT_GT(recorder.lost_samples(), 0U);
+    EXPECT_GT(recorder.attached_threads(), 0U);
+    EXPECT_GT(recorder.failed_attaches(), 0U);
+    sink.units.clear();
+
+    recorder.start();
+    EXPECT_EQ(recorder.total_samples(), 0U);
+    EXPECT_EQ(recorder.lost_samples(), 0U);
+    EXPECT_EQ(recorder.attached_threads(), 0U);
+    EXPECT_EQ(recorder.failed_attaches(), 0U);
+    EXPECT_EQ(recorder.final_stream_stats().full_snapshots, 0U);
+
+    const busy_threads threads{ recorder, 1 };
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+    recorder.stop();
+    EXPECT_EQ(recorder.attached_threads(), 1U);
+    EXPECT_EQ(recorder.failed_attaches(), 0U);
+    EXPECT_EQ(snapshots_of(sink.units).size(), recorder.total_samples());
 }
 }  // namespace rocprofsys::services::callstack
