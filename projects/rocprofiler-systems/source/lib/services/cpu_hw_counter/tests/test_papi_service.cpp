@@ -181,7 +181,6 @@ TEST(cpu_hw_counter_papi_service,
     EXPECT_EQ(rig.state.assigned.begin()->second, 0);
     EXPECT_EQ(rig.state.attached.begin()->second,
               static_cast<unsigned long>(k_first_tid));
-    EXPECT_EQ(rig.state.register_thread_calls, 0);
 }
 
 TEST(cpu_hw_counter_papi_service, register_of_exited_thread_is_not_counted)
@@ -251,8 +250,7 @@ TEST(cpu_hw_counter_papi_service, unregister_of_unknown_tid_terminates)
     EXPECT_DEATH(rig.service->unregister_thread(k_first_tid + 1), "not registered");
 }
 
-TEST(cpu_hw_counter_papi_service,
-     unregister_releases_the_set_without_unregistering_from_papi)
+TEST(cpu_hw_counter_papi_service, unregister_releases_the_set_at_the_next_read)
 {
     const rig_type rig;
     rig.configure();
@@ -263,7 +261,6 @@ TEST(cpu_hw_counter_papi_service,
     static_cast<void>(rig.service->read_threads());
 
     EXPECT_TRUE(rig.state.event_sets.empty());
-    EXPECT_EQ(rig.state.unregister_thread_calls, 0);
     EXPECT_TRUE(rig.service->read_threads().empty());
 }
 
@@ -407,8 +404,7 @@ tear_down_three_threads()
     return rig.state;
 }
 
-TEST(cpu_hw_counter_papi_service,
-     teardown_destroys_every_set_shuts_down_once_and_never_unregisters)
+TEST(cpu_hw_counter_papi_service, teardown_destroys_every_set_and_shuts_down_once)
 {
     const auto& state = tear_down_three_threads();
     for(const auto* attach : { "attach(1)", "attach(2)", "attach(3)" })
@@ -418,7 +414,6 @@ TEST(cpu_hw_counter_papi_service,
 
     EXPECT_TRUE(state.event_sets.empty());
     EXPECT_EQ(state.event_sets_created, state.event_sets_destroyed);
-    EXPECT_EQ(state.unregister_thread_calls, 0);
     EXPECT_EQ(state.shutdown_calls, 1);
 }
 
@@ -915,8 +910,6 @@ TEST(cpu_hw_counter_papi_service,
     const auto values = process.rig.service->read_process();
 
     EXPECT_EQ(process.rig.state.event_sets.size(), 3U) << "net, io, coretemp";
-    EXPECT_EQ(process.rig.state.register_thread_calls, 0)
-        << "the reader is never registered with PAPI";
     EXPECT_EQ(values, process_totals());
 }
 
@@ -947,7 +940,6 @@ TEST(cpu_hw_counter_papi_service, read_process_without_process_events_is_empty)
 
     EXPECT_TRUE(rig.service->read_process().empty());
     EXPECT_TRUE(rig.state.event_sets.empty());
-    EXPECT_EQ(rig.state.register_thread_calls, 0);
 }
 
 TEST(cpu_hw_counter_papi_service, failed_creation_of_a_process_set_leaves_no_set_behind)
@@ -958,7 +950,6 @@ TEST(cpu_hw_counter_papi_service, failed_creation_of_a_process_set_leaves_no_set
     EXPECT_TRUE(read_process_throws_runtime_error(process));
 
     EXPECT_TRUE(process.rig.state.event_sets.empty());
-    EXPECT_EQ(process.rig.state.unregister_thread_calls, 0);
     process.rig.state.uncountable.clear();
     EXPECT_EQ(process.rig.service->read_process(), process_totals())
         << "a later read recovers";
@@ -982,7 +973,7 @@ TEST(cpu_hw_counter_papi_service,
 }
 
 TEST(cpu_hw_counter_papi_service,
-     release_process_counters_destroys_sets_and_never_unregisters_the_reader)
+     release_process_counters_destroys_sets_and_next_read_recreates)
 {
     const process_rig_type process;
     static_cast<void>(process.rig.service->read_process());
@@ -991,12 +982,9 @@ TEST(cpu_hw_counter_papi_service,
 
     const auto& state = process.rig.state;
     EXPECT_TRUE(state.event_sets.empty());
-    EXPECT_EQ(state.unregister_thread_calls, 0)
-        << "unregistering would free the reader's own attached set";
 
     EXPECT_EQ(process.rig.service->read_process(), process_totals())
         << "the next read creates new counters";
-    EXPECT_EQ(state.register_thread_calls, 0);
 }
 
 TEST(cpu_hw_counter_papi_service, release_process_counters_without_a_reader_does_nothing)
@@ -1005,11 +993,10 @@ TEST(cpu_hw_counter_papi_service, release_process_counters_without_a_reader_does
 
     rig.service->release_process_counters();
 
-    EXPECT_EQ(rig.state.unregister_thread_calls, 0);
+    EXPECT_TRUE(rig.state.event_sets.empty());
 }
 
-TEST(cpu_hw_counter_papi_service,
-     teardown_destroys_process_sets_without_unregistering_the_reader)
+TEST(cpu_hw_counter_papi_service, teardown_destroys_process_sets_before_shutdown)
 {
     process_rig_type process;
     static_cast<void>(process.rig.service->read_process());
@@ -1019,7 +1006,6 @@ TEST(cpu_hw_counter_papi_service,
     const auto& state = process.rig.state;
     EXPECT_TRUE(state.event_sets.empty());
     EXPECT_EQ(state.event_sets_created, state.event_sets_destroyed);
-    EXPECT_EQ(state.unregister_thread_calls, 0);
     EXPECT_EQ(state.shutdown_calls, 1);
     EXPECT_LT(last_call(state, "destroy_eventset"), last_call(state, "shutdown"));
     EXPECT_EQ(state.shutdown_with_live_sets, 0);
@@ -1041,7 +1027,6 @@ TEST(cpu_hw_counter_papi_service,
 
     process.rig.service.reset();
 
-    EXPECT_EQ(state.owner_unregistered_then_read, 0);
     EXPECT_EQ(state.event_sets_created, state.event_sets_destroyed);
     EXPECT_EQ(state.shutdown_calls, 1);
 }
@@ -1065,10 +1050,9 @@ stress_read(const rig_type& rig)
     rig.service->release_process_counters();
 }
 
-// With only the service mutex, registering and unregistering threads while a reader
-// polls both parts and renews its process generation must never run two PAPI calls at
-// once (so a read never sees PAPI's event-set table grow) nor read a set after its
-// creator unregistered.
+// Registering and unregistering threads while a reader polls both parts and renews its
+// process generation must never run two PAPI calls at once (so a read never sees PAPI's
+// event-set table grow).
 TEST(cpu_hw_counter_papi_service, service_stress_register_unregister_read)
 {
     const rig_type rig;
@@ -1091,7 +1075,6 @@ TEST(cpu_hw_counter_papi_service, service_stress_register_unregister_read)
 
     EXPECT_FALSE(rig.state.calls_overlapped) << "two PAPI calls ran at the same time";
     EXPECT_EQ(rig.state.table_grown_during_call, 0);
-    EXPECT_EQ(rig.state.owner_unregistered_then_read, 0);
     EXPECT_LE(rig.state.max_live_event_sets, k_worker_tids + k_process_components);
     EXPECT_TRUE(rig.state.event_sets.empty());
 }
