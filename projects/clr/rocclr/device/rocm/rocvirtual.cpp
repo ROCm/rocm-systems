@@ -4005,7 +4005,9 @@ bool VirtualGPU::ManagedBuffer::Create(Device::MemorySegment mem_segment) {
   pool_chunk_end_ = pool_size_ / num_chunk_signals_;
   active_chunk_ = 0;
   mem_segment_ = mem_segment;
-  // Reuse the pool of a destroyed stream: its block is mapped and its chunk signals are idle
+  // Reuse the pool of a destroyed stream: its block is mapped and its chunk signals are idle.
+  // The rest of this function only allocates the memory and the signals, which a reused pool
+  // already has.
   if (ROC_STREAM_POOL_CACHE_SIZE != 0) {
     Device::IdlePool pool;
     if (gpu_.dev().TakeIdlePool(mem_segment, pool_size_, num_chunk_signals_, &pool)) {
