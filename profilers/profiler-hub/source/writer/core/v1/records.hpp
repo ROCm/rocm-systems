@@ -86,9 +86,7 @@ void
 check_args(const std::vector<writer_types::v1::arg_data_t>& args, bool has_event);
 
 /**
- * The track of the sample an insert adds by itself. There is one when the environment has
- * a track_name and the record has an event. The environment then needs a thread_id too.
- * Without an event the track_name is ignored.
+ * A track_name requires a thread_id. With an event, the named track supplies the sample.
  */
 [[nodiscard]] std::optional<row_id_t>
 find_sample_track(const registry_t&                            registry,

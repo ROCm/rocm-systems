@@ -3,6 +3,7 @@
 
 #include "writer/storage/v1/storage.hpp"
 
+#include "schema/embedded_schema.hpp"
 #include "writer/storage/schema.hpp"
 #include "writer/storage/v1/insert_sql.hpp"
 
@@ -24,6 +25,15 @@ namespace profiler_hub::writer::v1
 
 namespace
 {
+
+static_assert(std::ranges::any_of(rocpd::data_storage::schema::k_embedded_schemas,
+                                  [](const auto& schema) {
+                                      constexpr auto version = insert_sql.schema_version;
+                                      return schema.major == version.major &&
+                                             schema.minor == version.minor &&
+                                             schema.patch == version.patch;
+                                  }),
+              "The SDK catalog must contain the schema selected by writer API v1");
 
 /**
  * Checks a value the schema restricts with a CHECK constraint, so the message names the
@@ -395,15 +405,17 @@ storage_t::commit()
     run(m_statements.commit);
 }
 
-void
+bool
 storage_t::rollback() noexcept
 {
     try
     {
         run(m_statements.rollback);
+        return true;
     } catch([[maybe_unused]] const std::exception& error)
     {
         LOG_ERROR("Failed to roll back an insert: {}", error.what());
+        return false;
     }
 }
 

@@ -3,7 +3,7 @@
 
 #include "writer/storage/schema.hpp"
 
-#include "data_storage/backends/embedded_schema.hpp"
+#include "schema/embedded_schema.hpp"
 
 #include "debug.hpp"
 

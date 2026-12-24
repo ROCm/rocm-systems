@@ -108,18 +108,7 @@ to_json(const writer_types::v1::source_code_info_t& source_code)
     }
     if(!source_code.source_code_lines.empty())
     {
-        json_t lines = json_t::array();
-        for(const auto& line : source_code.source_code_lines)
-        {
-            if(!line.empty())
-            {
-                lines.push_back(std::string(line));
-            }
-        }
-        if(!lines.empty())
-        {
-            j["source_code_lines"] = lines;
-        }
+        j["source_code_lines"] = source_code.source_code_lines;
     }
     if(!source_code.assembly_instruction_lines.empty())
     {

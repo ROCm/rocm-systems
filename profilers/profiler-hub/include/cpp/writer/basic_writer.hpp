@@ -26,8 +26,9 @@ class writer_state_t;
  * writer is used by one thread at a time.
  *
  * Entities are registered before they are referenced. Registering the same entity again
- * does nothing. An insert either stores all of its rows or none, and the writer stays
- * usable after a failed call.
+ * does nothing. A failed insert rolls back its rows. If rollback itself fails, the
+ * call preserves the original exception and all later registrations, inserts and flushes
+ * throw std::runtime_error.
  *
  * Every member throws std::invalid_argument for a bad record: a required id that is not
  * set, a value outside the allowed set, an empty string where one is stored in the string
@@ -123,9 +124,9 @@ public:
 
     /**
      * @brief Write the trace to its file.
-     * @note Ends the writer: every later call throws std::runtime_error. When this call
-     * itself fails, it leaves no file behind and can be repeated. It fails when the file
-     * was created by somebody else in the meantime.
+     * @note A successful flush ends the writer. If the destination already exists,
+     * this call throws std::runtime_error and preserves its contents. The caller
+     * can retry on the same writer once the path is free.
      */
     void flush_in_memory_data_to_disk();
 

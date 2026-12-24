@@ -135,12 +135,6 @@ target_compile_options(
 )
 
 # ------------------------------------------------------------ #
-# Source
-# ------------------------------------------------------------ #
-
-add_subdirectory(source)
-
-# ------------------------------------------------------------ #
 # Public API
 # ------------------------------------------------------------ #
 
@@ -217,10 +211,6 @@ target_include_directories(
     profiler-hub-objects
     PRIVATE ${SQL_SCHEMA_BINARY_DIR}
 )
-target_include_directories(
-    profiler-hub-writer-objects
-    PRIVATE ${SQL_SCHEMA_BINARY_DIR}
-)
 
 # ------------------------------------------------------------ #
 # SQLite3
@@ -260,6 +250,18 @@ if(PROFILER_HUB_ENABLE_PYTORCH_KINETO)
 endif()
 
 # ------------------------------------------------------------ #
+# Source
+# ------------------------------------------------------------ #
+
+find_package(Threads REQUIRED)
+add_subdirectory(source)
+
+target_include_directories(
+    profiler-hub-writer-objects
+    PRIVATE ${SQL_SCHEMA_BINARY_DIR}
+)
+
+# ------------------------------------------------------------ #
 # Logging
 # ------------------------------------------------------------ #
 
@@ -288,6 +290,7 @@ add_library(
 add_library(
     profiler-hub-static
     STATIC
+    $<TARGET_OBJECTS:profiler-hub_queries>
     $<TARGET_OBJECTS:profiler-hub-objects>
     $<TARGET_OBJECTS:profiler-hub-writer-objects>
 )
@@ -319,6 +322,7 @@ set_target_properties(
 )
 
 foreach(_target profiler-hub profiler-hub-static)
+    target_compile_features(${_target} PUBLIC cxx_std_20)
     target_include_directories(
         ${_target}
         PUBLIC
@@ -352,83 +356,66 @@ foreach(_target profiler-hub profiler-hub-static)
     endif()
 endforeach()
 
-# profiler-hub-static's own link requirements no longer come from
-# target_link_libraries() above (that only supplies the $<BUILD_INTERFACE:>
-# object library), so consumers of the *installed* static package would
-# otherwise get no transitive link requirements at all. Explicitly restore
-# the ones that are genuinely resolvable by real consumers; queries and
-# profiler-hub-objects itself are always in-tree-only and never belong here.
-# sqlite3 is omitted, as it has always been: listing it would change the
-# installed static contract. nlohmann_json is deliberately excluded too: it is a
-# PRIVATE, header-only dependency of profiler-hub-objects that never appears
-# in the installed public headers, so it carries no link symbols a static
-# consumer needs. profiler-hub (SHARED) needs no such list: its dependencies
-# are already fully baked into the .so.
-#
-# Each dependency added here must also get a matching entry accumulated below
-# into profiler_hub_static_find_dependencies: the installed config resolves it
-# via conditional find_package() and records the result in
-# profiler-hub_static_FOUND (see profiler-hub-config.cmake.in). A shared-only
-# consumer is unaffected if one is missing on its prefix - CMake tolerates an
-# unresolvable INTERFACE_LINK_LIBRARIES entry on an IMPORTED target as long as
-# nothing actually links that target (verified empirically, CMake 3.28).
-#
-# Deliberately not keyed off ${_dep}_FOUND: that variable just reflects the
-# most recent find_package(${_dep}) call in this directory scope, and can
-# flip to TRUE later on (e.g. a nested FetchContent'd dependency probing for
-# its own external ${_dep}) even though the actual ${_dep}::${_dep} target
-# still refers to the FIRST definition - which, when the initial
-# find_package() failed and we fell back to FetchContent, is our own
-# in-tree, non-IMPORTED build target (aliased, not exported). Superbuild
-# environments that redirect find_package() to a super-project package
-# (e.g. TheRock) can legitimately fail a version-pinned find_package() while
-# a later, unversioned one for the same package succeeds elsewhere in this
-# scope, so check the target's actual IMPORTED-ness instead of the latching
-# _FOUND variable.
+# The installed archive contains the objects of locally built static dependencies.
+# Resolve externally provided libraries only for consumers of the static component.
 set(profiler_hub_static_iface_libs "")
 set(profiler_hub_static_find_dependencies "")
-set(_profiler_hub_static_deps fmt spdlog)
+set(_profiler_hub_static_deps fmt spdlog Threads)
+if(TARGET profiler-hub-sqlite3-shared)
+    list(
+        APPEND profiler_hub_static_iface_libs
+        "$<INSTALL_INTERFACE:profiler-hub::profiler-hub-sqlite3-shared>"
+    )
+else()
+    list(APPEND _profiler_hub_static_deps SQLite3)
+endif()
+if(CMAKE_DL_LIBS)
+    list(
+        APPEND profiler_hub_static_iface_libs
+        "$<INSTALL_INTERFACE:${CMAKE_DL_LIBS}>"
+    )
+endif()
 if(PROFILER_HUB_ENABLE_PYTORCH_KINETO)
     list(APPEND _profiler_hub_static_deps ZLIB)
 endif()
 foreach(_dep ${_profiler_hub_static_deps})
-    set(_profiler_hub_dep_target "${_dep}::${_dep}")
-    if(TARGET ${_profiler_hub_dep_target})
-        get_target_property(
-            _profiler_hub_dep_aliased
-            ${_profiler_hub_dep_target}
-            ALIASED_TARGET
+    if(_dep STREQUAL "SQLite3")
+        set(_profiler_hub_dep_target SQLite::SQLite3)
+    else()
+        set(_profiler_hub_dep_target "${_dep}::${_dep}")
+    endif()
+    get_target_property(
+        _profiler_hub_dep_imported
+        ${_profiler_hub_dep_target}
+        IMPORTED
+    )
+    get_target_property(_profiler_hub_dep_type ${_profiler_hub_dep_target} TYPE)
+    if(
+        NOT _profiler_hub_dep_imported
+        AND _profiler_hub_dep_type STREQUAL "STATIC_LIBRARY"
+    )
+        target_sources(
+            profiler-hub-static
+            PRIVATE $<TARGET_OBJECTS:${_profiler_hub_dep_target}>
         )
-        if(_profiler_hub_dep_aliased)
-            set(_profiler_hub_dep_target "${_profiler_hub_dep_aliased}")
-        endif()
-        get_target_property(
-            _profiler_hub_dep_is_imported
-            ${_profiler_hub_dep_target}
-            IMPORTED
+    else()
+        list(
+            APPEND profiler_hub_static_iface_libs
+            "$<INSTALL_INTERFACE:${_profiler_hub_dep_target}>"
         )
-        if(_profiler_hub_dep_is_imported)
-            list(
-                APPEND profiler_hub_static_iface_libs
-                "$<INSTALL_INTERFACE:${_dep}::${_dep}>"
-            )
-            # QUIET, not find_dependency(): a miss on the consumer's prefix
-            # must set profiler-hub_static_MISSING_DEPENDENCIES, not abort
-            # the whole config for consumers who never touch the static lib.
-            string(
-                APPEND profiler_hub_static_find_dependencies
-                "find_package(${_dep} QUIET)\n"
-                "if(NOT TARGET ${_dep}::${_dep})\n"
-                "    list(APPEND profiler-hub_static_MISSING_DEPENDENCIES \"${_dep}\")\n"
-                "endif()\n"
-            )
-        endif()
+        string(
+            APPEND profiler_hub_static_find_dependencies
+            "find_package(${_dep} QUIET)\n"
+            "if(NOT TARGET ${_profiler_hub_dep_target})\n"
+            "    list(APPEND profiler-hub_static_MISSING_DEPENDENCIES \"${_dep}\")\n"
+            "endif()\n"
+        )
     endif()
 endforeach()
 unset(_profiler_hub_static_deps)
 unset(_profiler_hub_dep_target)
-unset(_profiler_hub_dep_aliased)
-unset(_profiler_hub_dep_is_imported)
+unset(_profiler_hub_dep_type)
+unset(_profiler_hub_dep_imported)
 set_target_properties(
     profiler-hub-static
     PROPERTIES INTERFACE_LINK_LIBRARIES "${profiler_hub_static_iface_libs}"

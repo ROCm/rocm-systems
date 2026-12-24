@@ -3,20 +3,19 @@
 
 #pragma once
 
-#include "writer/core/string_cache.hpp"
-#include "writer/interfaces/storage.hpp"
-
 namespace profiler_hub::writer
 {
 
+class writer_state_t;
+
 /**
  * Makes one insert atomic in the two places it leaves traces: the storage and the string
- * cache. Unless commit() succeeded, the destructor undoes both.
+ * cache. A failed rollback ends the writer.
  */
 class transaction_t
 {
 public:
-    transaction_t(storage_t& storage, string_cache_t& strings);
+    explicit transaction_t(writer_state_t& state);
     ~transaction_t();
 
     transaction_t(const transaction_t&)            = delete;
@@ -27,8 +26,7 @@ public:
     void commit();
 
 private:
-    storage_t&      m_storage;
-    string_cache_t& m_strings;
+    writer_state_t& m_state;
     bool            m_committed = false;
 };
 
