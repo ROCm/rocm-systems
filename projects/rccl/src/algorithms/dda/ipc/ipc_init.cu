@@ -10,6 +10,7 @@
 #include "archinfo.h"
 #include "checks.h"
 #include "comm.h"
+#include "graph/topo.h"
 #include "debug.h"
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/ipc/ipc_mem_handler.h"
@@ -17,6 +18,7 @@
 #include "param.h"
 #include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
+#include "utils.h"
 
 #include <cuda_runtime.h>
 
@@ -41,6 +43,47 @@ RCCL_PARAM(DdaIpcBankedScratch, "DDA_IPC_BANKED_SCRATCH", -1);
   } while (0)
 
 namespace {
+
+// ROCM-37349: physical XGMI links may belong to DEV rather than GPU.
+bool ddaPcieOnlyGfx950(const ncclComm* comm) {
+  if (comm->nNodes != 1 || comm->nRanks != 8 || !comm->archName || !IsArchMatch(comm->archName, "gfx950") ||
+      !comm->topo || comm->topo->nodes[GPU].count != 8) {
+    return false;
+  }
+  bool hasPci = false;
+  for (int type : {GPU, DEV}) {
+    const auto& set = comm->topo->nodes[type];
+    for (int i = 0; i < set.count; ++i) {
+      const auto& node = set.nodes[i];
+      for (int l = 0; l < node.nlinks; ++l) {
+        const int link = node.links[l].type;
+        if (link == LINK_NVL || link == LINK_C2C) return false;
+        hasPci |= link == LINK_PCI;
+      }
+    }
+  }
+  return hasPci;
+}
+
+// HIP ordinals are process-local. Keep the PCI function in the bus ID to distinguish logical partitions.
+bool ddaResolveLocalPeers(const ncclComm* comm, int (&devices)[kDdaNranks]) {
+  int count = 0;
+  if (CUDACLEARERROR(hipGetDeviceCount(&count)) != hipSuccess || count < kDdaNranks) return false;
+  std::fill_n(devices, kDdaNranks, -1);
+  for (int dev = 0; dev < count; ++dev) {
+    int64_t busId;
+    if (getBusId(dev, &busId) != ncclSuccess) return false;
+    for (int rank = 0; rank < kDdaNranks; ++rank) {
+      if (comm->peerInfo[rank].busId != busId) continue;
+      if (devices[rank] != -1) return false;
+      devices[rank] = dev;
+    }
+  }
+  for (int rank = 0; rank < kDdaNranks; ++rank) {
+    if (devices[rank] < 0 || std::find(devices, devices + rank, devices[rank]) != devices + rank) return false;
+  }
+  return devices[comm->rank] == comm->cudaDev;
+}
 
 // The scratch comes from hipExtMallocWithFlags, so allocTracker is updated here, not by an allocator helper.
 void freeDdaIpcScratch(ncclComm* comm, void* scratch, size_t bytes) {
@@ -82,7 +125,9 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   // whenever ranks share a hostHash, regardless of actual P2P support (paths.cc).
   // Use hipDeviceCanAccessPeer directly — the authoritative runtime check for IPC
   // capability, and the same check used in init.cc for hasPeerAccess.
-  for (int i = 0; i < comm->nRanks; i++) {
+  // Exchange checks peer access and atomics together using locally resolved devices below.
+  const bool exchangeEpoch = ddaPcieOnlyGfx950(comm);
+  for (int i = 0; !exchangeEpoch && i < comm->nRanks; i++) {
     for (int j = i + 1; j < comm->nRanks; j++) {
       int canAccess = 0;
       hipError_t err = hipDeviceCanAccessPeer(&canAccess, comm->peerInfo[i].cudaDev, comm->peerInfo[j].cudaDev);
@@ -166,8 +211,35 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   const bool wantBanked = rcclParamDdaEnable() &&
                           nccl_dda_detail::ddaIpcBankedScratchWanted(rcclParamDdaIpcBankedScratch(), archBanked);
 
-  // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: ready.
   int ready = (barrierState == nullptr || !tableOk) ? 0 : 1;
+  // Each rank checks its outgoing posts. Vote together so a failed query cannot strand other ranks in DDA.
+  if (ready && exchangeEpoch) {
+    int devices[kDdaNranks];
+    if (!ddaResolveLocalPeers(comm, devices)) {
+      INFO(NCCL_INIT, "DDA IPC: cannot uniquely map all ranks to locally visible GPUs");
+      ready = 0;
+    }
+    const int src = comm->cudaDev;
+    for (int peer = 0; ready && peer < comm->nRanks; ++peer) {
+      if (peer == comm->rank) continue;
+      const int dst = devices[peer];
+      int canAccess = 0;
+      if (!cudaOk(hipDeviceCanAccessPeer(&canAccess, src, dst), "hipDeviceCanAccessPeer") || !canAccess) {
+        INFO(NCCL_INIT, "DDA IPC: no peer access from GPU %d to GPU %d", src, dst);
+        ready = 0;
+        break;
+      }
+      int supported = 0;
+      if (!cudaOk(hipDeviceGetP2PAttribute(&supported, hipDevP2PAttrNativeAtomicSupported, src, dst),
+                  "hipDeviceGetP2PAttribute") || !supported) {
+        INFO(NCCL_INIT, "DDA IPC: native peer atomics unavailable from GPU %d to GPU %d", src, dst);
+        ready = 0;
+        break;
+      }
+    }
+  }
+
+  // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: ready.
   bool banked = false;
   std::vector<int> allReady(kDdaNranks, 0);
   allReady[comm->rank] = nccl_dda_detail::ddaIpcReadyWord(ready, wantBanked);  // banks only if every rank wants them
@@ -215,6 +287,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     return ncclSuccess;
   }
 
+  barrierState->barrierHost.setExchangeEpoch(exchangeEpoch);
+  INFO(NCCL_INIT, "DDA IPC barrier=%s", exchangeEpoch ? "exchange" : "epoch");
   barrierState->scratchAllocBytes = bytes;
   void** const peerTable = static_cast<void**>(peerDev);
   barrierState->stagingBankPeerPtrsDev = banked ? peerTable + nccl_dda_detail::kDdaIpcStagingBankPeerIndex : nullptr;

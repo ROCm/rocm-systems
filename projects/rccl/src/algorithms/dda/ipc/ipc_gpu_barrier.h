@@ -83,14 +83,15 @@ public:
 
   __host__ DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf);
 
-  // A posted store, no round trip. kRelease orders the sender's earlier writes before it.
+  // kRelease orders the sender's earlier writes before the post. Exchange publishes the epoch with an atomic RMW.
   template <bool kRelease>
-  __device__ inline void postEpoch(int senderRank, int senderBlock, uint32_t epoch) const {
+  __device__ inline void postEpoch(int senderRank, int senderBlock, uint32_t epoch, bool exchange) const {
     FlagType* const slot = flags_ + getFlagIdx(senderRank, senderBlock);
-    if constexpr (kRelease) {
-      __scoped_atomic_store_n(slot, epoch, __ATOMIC_RELEASE, __MEMORY_SCOPE_SYSTEM);
+    constexpr int order = kRelease ? __ATOMIC_RELEASE : __ATOMIC_RELAXED;
+    if (exchange) {
+      (void)__scoped_atomic_exchange_n(slot, epoch, order, __MEMORY_SCOPE_SYSTEM);
     } else {
-      __scoped_atomic_store_n(slot, epoch, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+      __scoped_atomic_store_n(slot, epoch, order, __MEMORY_SCOPE_SYSTEM);
     }
   }
 
@@ -137,6 +138,7 @@ class IpcGpuBarrier {
 public:
   using FlagType = DeviceMailbox::FlagType;
   __host__ IpcGpuBarrier() = default;
+  __host__ void setExchangeEpoch(bool enabled) { exchangeEpoch_ = enabled; }
 
   static __host__ std::pair<std::unique_ptr<IpcGpuBarrierResources>, IpcGpuBarrier> mallocAndInit(
     int nRanks, int nBlocks, int selfRank, void* bootstrap, DdaKernelParams params);
@@ -173,7 +175,7 @@ public:
       const int peerRank = threadIdx.x;
       FlagType* const epochWord = barrierCtl_ + kIpcEpochWordBase + blockIdx.x;
       const uint32_t epoch = __scoped_atomic_load_n(epochWord, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + 1u;
-      allMailboxes_[peerRank].postEpoch<hasPreviousMemAccess>(selfRank_, blockIdx.x, epoch);
+      allMailboxes_[peerRank].postEpoch<hasPreviousMemAccess>(selfRank_, blockIdx.x, epoch, exchangeEpoch_);
       if constexpr (kStagingBankArrive) {
         if (peerRank == 0) {
           // Relaxed: each used counter read fed a staging store before the barrier, so it returned before this arrival.
@@ -227,6 +229,7 @@ private:
   std::array<DeviceMailbox, NRANKS> allMailboxes_;
   DdaKernelParams params_{};
   FlagType* barrierCtl_{nullptr};
+  bool exchangeEpoch_{false};
 
   __host__ IpcGpuBarrier(int nRanks, int nBlocks, int selfRank, const std::array<DeviceMailbox, NRANKS>& allMailboxes,
                          DdaKernelParams params, FlagType* barrierCtl);

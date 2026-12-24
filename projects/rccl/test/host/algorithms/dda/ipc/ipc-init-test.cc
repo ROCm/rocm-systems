@@ -19,6 +19,7 @@
 
 #include "fakes/bootstrap_stubs.h"
 #include "fakes/hip_fakes.h"
+#include "fakes/utils_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"  // RCCL_DDA_IPC_BANKED_SCRATCH per test through g_loadParam
 #include "fakes/rccl_wrap_fakes.h"
@@ -191,6 +192,7 @@ class IpcInitMicrotest : public ::testing::Test {
     g_loadParam = [](const char*, int64_t deftVal) { return deftVal; };
     ResetBootstrapStubs();
     ResetHipFakes();
+    ResetUtilsFakes();
     ResetRcclWrapFakes();
   }
 
@@ -248,6 +250,24 @@ class IpcInitMicrotest : public ::testing::Test {
     EXPECT_TRUE(closedPublished_.empty());
   }
 
+  void SetPcieTopology() {
+    comm_->cudaDev = kRank;
+    for (int r = 0; r < kNRanks; ++r) peerInfo_[r].busId = (r + 1) << 12;
+    g_getBusId = [](int dev, int64_t* id) {
+      *id = (dev + 1) << 12;
+      return ncclSuccess;
+    };
+    topo_ = std::make_unique<ncclTopoSystem>();
+    comm_->topo = topo_.get();
+    auto& gpus = topo_->nodes[GPU];
+    gpus.count = kNRanks;
+    for (int i = 0; i < kNRanks; ++i) {
+      gpus.nodes[i].nlinks = 1;
+      gpus.nodes[i].links[0].type = LINK_PCI;
+    }
+  }
+
+  std::unique_ptr<ncclTopoSystem> topo_;
   bool failScratchAlloc_ = false;
   int failCopyKind_ = -1;
   bool failPeerTableAlloc_ = false;
@@ -263,6 +283,126 @@ class IpcInitMicrotest : public ::testing::Test {
   std::vector<ncclPeerInfo> peerInfo_;
   std::unique_ptr<ncclComm> comm_;
 };
+
+TEST_F(IpcInitMicrotest, ExchangeRequiresPcieOnlyGfx950) {
+  EXPECT_FALSE(ddaPcieOnlyGfx950(comm_.get()));
+  SetPcieTopology();
+  auto& gpus = topo_->nodes[GPU];
+  for (int i = 0; i < kNRanks; ++i) gpus.nodes[i].nlinks = 0;
+  EXPECT_FALSE(ddaPcieOnlyGfx950(comm_.get()));
+  for (int i = 0; i < kNRanks; ++i) gpus.nodes[i].nlinks = 1;
+  EXPECT_TRUE(ddaPcieOnlyGfx950(comm_.get()));
+
+  comm_->nRanks = kNRanks - 1;
+  EXPECT_FALSE(ddaPcieOnlyGfx950(comm_.get()));
+  comm_->nRanks = kNRanks;
+  comm_->nNodes = 2;
+  EXPECT_FALSE(ddaPcieOnlyGfx950(comm_.get()));
+  comm_->nNodes = 1;
+  char gfx942[] = "gfx942";
+  comm_->archName = gfx942;
+  EXPECT_FALSE(ddaPcieOnlyGfx950(comm_.get()));
+  comm_->archName = kGfx950;
+
+  auto& devs = topo_->nodes[DEV];
+  devs.count = 1;
+  devs.nodes[0].nlinks = 1;
+  devs.nodes[0].links[0].type = LINK_NVL;
+  EXPECT_FALSE(ddaPcieOnlyGfx950(comm_.get()));
+  devs.nodes[0].links[0].type = LINK_PCI;
+  EXPECT_TRUE(ddaPcieOnlyGfx950(comm_.get()));
+  gpus.nodes[kNRanks - 1].links[0].type = LINK_C2C;
+  EXPECT_FALSE(ddaPcieOnlyGfx950(comm_.get()));
+  comm_->topo = nullptr;
+}
+
+TEST_F(IpcInitMicrotest, ExchangeChecksEveryOutgoingPeer) {
+  SetPcieTopology();
+  std::set<int> peers;
+  g_hipDeviceGetP2PAttribute = [&](int* value, hipDeviceP2PAttr attr, int src, int dst) {
+    EXPECT_EQ(hipDevP2PAttrNativeAtomicSupported, attr);
+    EXPECT_EQ(kRank, src);
+    EXPECT_NE(src, dst);
+    peers.insert(dst);
+    *value = 1;
+    return hipSuccess;
+  };
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(kNRanks - 1, static_cast<int>(peers.size()));
+  ExpectDda(false);
+}
+
+TEST_F(IpcInitMicrotest, ExchangeUsesLocalOrdinalsAndPciFunctions) {
+  SetPcieTopology();
+  // Local device 0 is a nonmember partition on the same physical GPU as rank 0.
+  g_deviceCount = kNRanks + 1;
+  peerInfo_[0].busId = 0x1001;
+  g_getBusId = [](int dev, int64_t* id) {
+    *id = dev == kNRanks ? 0x1001 : (dev + 1) << 12;
+    return ncclSuccess;
+  };
+  std::set<int> peers;
+  g_hipDeviceCanAccessPeer = [](int* can, int src, int dst) {
+    *can = src != 0 && dst != 0;
+    return hipSuccess;
+  };
+  g_hipDeviceGetP2PAttribute = [&](int* value, hipDeviceP2PAttr, int src, int dst) {
+    EXPECT_EQ(kRank, src);
+    peers.insert(dst);
+    *value = 1;
+    return hipSuccess;
+  };
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ((std::set<int>{2, 3, 4, 5, 6, 7, 8}), peers);
+  ExpectDda(false);
+}
+
+TEST_F(IpcInitMicrotest, ExchangeMissingLocalPeerVotesAgainstDda) {
+  SetPcieTopology();
+  peerInfo_[0].busId = 0x1001;
+  g_hipDeviceGetP2PAttribute = [](int* value, hipDeviceP2PAttr, int, int) {
+    *value = 1;
+    return hipSuccess;
+  };
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, ExchangeAmbiguousLocalPeerVotesAgainstDda) {
+  SetPcieTopology();
+  g_deviceCount = kNRanks + 1;
+  g_getBusId = [](int dev, int64_t* id) {
+    *id = dev == kNRanks ? 0x1000 : (dev + 1) << 12;
+    return ncclSuccess;
+  };
+  g_hipDeviceGetP2PAttribute = [](int* value, hipDeviceP2PAttr, int, int) {
+    *value = 1;
+    return hipSuccess;
+  };
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, MissingPeerAtomicsVotesAgainstDda) {
+  SetPcieTopology();
+  g_hipDeviceGetP2PAttribute = [](int* value, hipDeviceP2PAttr, int, int dst) {
+    *value = dst != kNRanks - 1;
+    return hipSuccess;
+  };
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, PeerAtomicQueryFailureVotesAgainstDda) {
+  SetPcieTopology();
+  g_hipDeviceGetP2PAttribute = [](int*, hipDeviceP2PAttr, int, int) { return hipErrorInvalidValue; };
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
 
 // Ready is 1 with no LL epoch cells and no zero fill; the device allocations are the scratch and the peer table.
 TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_SetsUpWithoutLLState) {
