@@ -163,6 +163,9 @@ TEST_F(ring_table_test_interface, clear_frees_all_slots_and_invalidates_old_tick
     const auto new_second = publish(m_other_ring);
     EXPECT_EQ(new_first.slot, first.slot);
     EXPECT_EQ(new_second.slot, second.slot);
+    // The old tickets do not open the slots that are in use again.
+    EXPECT_EQ(visit(first), nullptr);
+    EXPECT_EQ(visit(second), nullptr);
     EXPECT_EQ(visit(new_second), &m_other_ring);
     // Not busy any more.
     m_table->retire(new_second);

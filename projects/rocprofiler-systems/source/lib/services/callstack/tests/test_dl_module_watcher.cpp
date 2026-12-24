@@ -54,6 +54,7 @@ TEST(dl_module_watcher_test, first_list_has_the_executable_with_the_code_of_this
     const auto executable =
         std::ranges::find(list.modules, self_exe_path(), &module_info::path);
     ASSERT_NE(executable, list.modules.end());
+    // POSIX lets a function pointer be converted to void*, as dlsym() relies on.
     expect_inside(address_of(reinterpret_cast<const void*>(&code_of_this_test)),
                   *executable);
 }
@@ -79,7 +80,7 @@ TEST(dl_module_watcher_test, loaded_library_gives_one_add_dated_with_the_previou
     const auto previous_look = watcher.last_observed_ns();
     ASSERT_GT(previous_look, list.wall_ns);
 
-    const loaded_module library;
+    loaded_module library;
     ASSERT_NE(library.function(), nullptr) << k_test_module_path;
     const auto deltas = watcher.poll();
 
@@ -89,6 +90,15 @@ TEST(dl_module_watcher_test, loaded_library_gives_one_add_dated_with_the_previou
     EXPECT_EQ(deltas[0].module.path, k_test_module_path);
     expect_inside(address_of(library.function()), deltas[0].module);
     EXPECT_TRUE(watcher.poll().empty());
+
+    // The watcher keeps what it saw: unloading the library is the next change.
+    library.unload();
+    ASSERT_FALSE(is_test_module_loaded());
+    const auto removed = watcher.poll();
+
+    ASSERT_EQ(removed.size(), 1U);
+    EXPECT_EQ(removed[0].operation, maps_delta_record::op::remove);
+    EXPECT_EQ(removed[0].module.path, k_test_module_path);
 }
 
 TEST(dl_module_watcher_test, unloaded_library_gives_one_remove)

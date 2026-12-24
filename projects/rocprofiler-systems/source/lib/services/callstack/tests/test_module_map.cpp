@@ -71,11 +71,14 @@ paths_loaded_at(const module_map& map, std::uint64_t time)
 TEST(module_map_test, address_range_is_half_open)
 {
     constexpr std::uint64_t k_file_offset = 0x1000;
+    constexpr std::uint64_t k_other_base  = k_base + 0x10'0000;
 
+    // With a larger module in the map, only the size of the first one ends its range.
     module_map map;
-    auto       mod  = make_module(k_lib);
-    mod.file_offset = k_file_offset;
-    map.apply(maps_init_record{ .wall_ns = k_load, .modules = { mod } });
+    auto       mod    = make_module(k_lib);
+    mod.file_offset   = k_file_offset;
+    const auto larger = make_module(k_new_lib, k_other_base, 2 * k_size);
+    map.apply(maps_init_record{ .wall_ns = k_load, .modules = { mod, larger } });
 
     EXPECT_EQ(path_at(map, k_base - 1, k_load), std::nullopt);
     EXPECT_EQ(path_at(map, k_base + k_size - 1, k_load), k_lib);
@@ -128,7 +131,7 @@ TEST(module_map_test, removal_picks_the_right_path_of_two_at_one_address)
               (std::vector<std::string>{ k_lib, k_new_lib }));
 }
 
-TEST(module_map_test, small_module_behind_a_large_one_is_found)
+TEST(module_map_test, large_module_behind_a_small_one_is_found)
 {
     constexpr std::uint64_t k_large_size = 0x10'0000;
     constexpr std::uint64_t k_inside     = k_base + 0x8'0000;
@@ -145,6 +148,8 @@ TEST(module_map_test, small_module_behind_a_large_one_is_found)
     // A small module at a lower address than the large one is found too.
     load(map, make_module(k_new_lib, k_base - k_size), k_later);
     EXPECT_EQ(path_at(map, k_base - 1, k_later), k_new_lib);
+    // The large module is still found after that small one was loaded.
+    EXPECT_EQ(path_at(map, k_inside + k_size, k_later), k_lib);
 }
 
 TEST(module_map_test, loaded_at_lists_the_modules_of_that_time_by_address)

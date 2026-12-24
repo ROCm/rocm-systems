@@ -98,6 +98,7 @@ capture_stack(const ucontext_t& context)
     std::size_t stack_bytes = 0;
     const int   failed = pthread_attr_getstack(&attributes, &stack_begin, &stack_bytes);
     pthread_attr_destroy(&attributes);
+    // A pointer holds an address of 64 bits on x86_64, so the number is the address.
     const auto end = reinterpret_cast<std::uint64_t>(stack_begin) + stack_bytes;
     if(failed != 0 || captured.stack_addr >= end)
     {

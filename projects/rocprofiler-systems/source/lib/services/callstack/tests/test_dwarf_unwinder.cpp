@@ -17,17 +17,20 @@
 #include <span>
 #include <vector>
 
+#include <asm/perf_regs.h>
 #include <sys/ucontext.h>
 #include <ucontext.h>
 
 // Functions that are never run: the unwinder gets their addresses as the RIP of a
 // snapshot.
 //
-// Without .cfi_* directives: no unwind rule covers it.
+// Without .cfi_* directives: no unwind rule covers it. The nops in front of its label
+// keep the bytes before it from being those of a `ret` or of a call.
 // The other one has the rules that clang writes around an epilogue: at the `ret` they
 // still say that rbp is at CFA-16, below the stack pointer.
 asm(R"(
     .pushsection .text
+    .skip 8, 0x90
     .globl k_callstack_test_leaf_without_cfi
     .hidden k_callstack_test_leaf_without_cfi
     .type k_callstack_test_leaf_without_cfi, @function
@@ -70,6 +73,8 @@ struct call_chain
     std::array<std::uint64_t, 3> returns{};
     // Where level_2 keeps its return address.
     std::uint64_t level_2_return_at = 0;
+    // The frame pointer of level_3.
+    std::uint64_t level_3_frame = 0;
 };
 
 std::uint64_t
@@ -84,6 +89,9 @@ __attribute__((noinline)) void
 level_3(call_chain& chain)
 {
     chain.returns[2] = address_of(__builtin_return_address(0));
+    // Asking for the frame address makes the compiler keep a frame pointer here, also
+    // in an optimized build: level_3 cannot be unwound without the right rbp.
+    chain.level_3_frame = address_of(__builtin_frame_address(0));
     ucontext_t context{};
     getcontext(&context);
     chain.stack = capture_stack(context);
@@ -206,6 +214,7 @@ TEST_F(dwarf_unwinder_test_interface, sample_on_a_ret_continues_at_the_caller)
 {
     const auto ret     = address_of(k_callstack_test_ret_with_cfi);
     const auto entered = entered_from(m_chain.stack, ret);
+    ASSERT_EQ(m_chain.stack.regs[perf_slot_of(PERF_REG_X86_BP)], m_chain.level_3_frame);
 
     // The `ret`, the call in level_3() that the pushed address follows, and its chain.
     auto expected = chain_frames();
@@ -213,6 +222,7 @@ TEST_F(dwarf_unwinder_test_interface, sample_on_a_ret_continues_at_the_caller)
     expected.insert(expected.begin(), ret);
 
     EXPECT_EQ(first(unwind(entered.view()), expected.size()), expected);
+    EXPECT_EQ(unwind(entered.view(), 2), first(expected, 2));
 }
 
 TEST_F(dwarf_unwinder_test_interface, leaf_without_cfi_continues_at_the_caller)
@@ -225,10 +235,30 @@ TEST_F(dwarf_unwinder_test_interface, leaf_without_cfi_continues_at_the_caller)
     expected.insert(expected.begin(), leaf);
 
     EXPECT_EQ(first(unwind(entered.view()), expected.size()), expected);
+    EXPECT_EQ(unwind(entered.view(), 2), first(expected, 2));
+}
+
+TEST_F(dwarf_unwinder_test_interface,
+       leaf_without_cfi_ignores_a_top_of_stack_that_follows_no_call)
+{
+    const auto leaf    = address_of(k_callstack_test_leaf_without_cfi);
+    auto       entered = entered_from(m_chain.stack, leaf);
+    // An address in code with only nops before it.
+    const std::uint64_t no_return_address = leaf + 1;
+    std::memcpy(entered.stack.data(), &no_return_address, sizeof(no_return_address));
+
+    const auto frames = unwind(entered.view());
+
+    ASSERT_GE(frames.size(), 2U);
+    EXPECT_EQ(frames[0], leaf);
+    EXPECT_NE(frames[1], no_return_address - 1);
 }
 
 TEST_F(dwarf_unwinder_test_interface, no_module_at_the_time_gives_no_frames)
 {
+    // A good unwind first: the change of modules then replaces what it has set up.
+    EXPECT_EQ(first(unwind(m_chain.stack.view()), chain_frames().size()), chain_frames());
+
     m_unwinder.set_time(m_loaded_ns - 1);
     EXPECT_TRUE(unwind(m_chain.stack.view()).empty());
 

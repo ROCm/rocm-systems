@@ -278,9 +278,6 @@ malformed_inputs()
     auto past_end = valid;
     past_end.pop_back();
 
-    auto trailing = valid;
-    trailing.insert(trailing.end(), 2, std::byte{ 0 });
-
     return {
         { .name        = "unit_shorter_than_the_chunk_header",
           .unit        = bytes_t(sizeof(chunk_header) - 1),
@@ -450,7 +447,7 @@ TEST_F(module_stream_test_interface, more_than_a_chunk_goes_into_numbered_units)
     read_all();
 }
 
-TEST_P(malformed_unit_test_interface, throws_and_nothing_reaches_the_handler)
+TEST_P(malformed_unit_test_interface, throws_without_handing_over_the_bad_record)
 {
     // The unit that the inputs are damaged from is accepted.
     StrictMock<mock_record_handler> accepting;
@@ -467,6 +464,87 @@ TEST_P(malformed_unit_test_interface, throws_and_nothing_reaches_the_handler)
 INSTANTIATE_TEST_SUITE_P(module_stream, malformed_unit_test_interface,
                          ::testing::ValuesIn(malformed_inputs()),
                          [](const auto& info) { return std::string{ info.param.name }; });
+
+TEST_F(module_stream_test_interface, records_before_a_malformed_one_are_handed_over)
+{
+    auto unit = unit_of(record_type::maps_delta, delta_body(0, module_entry("/a")));
+    // Too few for the header of a second record.
+    unit.insert(unit.end(), 2, std::byte{ 0 });
+
+    EXPECT_CALL(m_handler, on_maps_delta(_));
+    const auto message = rejection_of(unit, m_handler);
+
+    EXPECT_NE(message.find("too few for a record header"), std::string::npos) << message;
+}
+
+TEST_F(module_stream_test_interface, module_list_is_split_only_above_the_record_limit)
+{
+    // 124 entries of 528 bytes and one of 51 fill a record body with its 12-byte prefix.
+    constexpr std::size_t k_entries     = 124;
+    constexpr std::size_t k_path_length = 500;
+    constexpr std::size_t k_last_path   = 23;
+
+    maps_init_record list{ .wall_ns = 1, .modules = {} };
+    for(std::size_t i = 0; i < k_entries; ++i)
+    {
+        list.modules.push_back(numbered_module(i, k_path_length));
+    }
+    list.modules.push_back(numbered_module(k_entries, k_last_path));
+    m_framer->write_split(list);
+    list.modules.back() = numbered_module(k_entries, k_last_path + 1);
+    m_framer->write_split(list);
+    m_framer->flush();
+
+    std::vector<std::size_t> modules_per_record;
+    EXPECT_CALL(m_handler, on_maps_init(_))
+        .WillRepeatedly([&modules_per_record](const maps_init_record& record) {
+            modules_per_record.push_back(record.modules.size());
+        });
+    read_all();
+
+    EXPECT_EQ(modules_per_record,
+              (std::vector<std::size_t>{ k_entries + 1, k_entries, 1 }));
+}
+
+TEST_F(module_stream_test_interface, unit_is_closed_only_above_the_chunk_size)
+{
+    constexpr std::size_t k_fixed_bytes =
+        k_record_header_bytes + k_delta_prefix_bytes + k_module_fixed_bytes;
+    constexpr std::size_t k_path_length = 1000;
+    constexpr std::size_t k_records =
+        (k_chunk_bytes - sizeof(chunk_header)) / (k_fixed_bytes + k_path_length);
+    // The path of one more record that fills the unit exactly.
+    constexpr std::size_t k_last_path = k_chunk_bytes - sizeof(chunk_header) -
+                                        (k_records * (k_fixed_bytes + k_path_length)) -
+                                        k_fixed_bytes;
+
+    const auto write = [this](std::size_t path_length) {
+        m_framer->write(maps_delta_record{ .wall_ns   = 1,
+                                           .operation = maps_delta_record::op::add,
+                                           .module = numbered_module(1, path_length) });
+    };
+    for(const std::size_t last_path : { k_last_path, k_last_path + 1 })
+    {
+        for(std::size_t i = 0; i < k_records; ++i)
+        {
+            write(k_path_length);
+        }
+        write(last_path);
+        m_framer->flush();
+    }
+
+    std::vector<std::size_t> sizes;
+    sizes.reserve(m_units.size());
+    for(const auto& unit : m_units)
+    {
+        sizes.push_back(unit.size());
+    }
+    constexpr std::size_t k_without_last =
+        sizeof(chunk_header) + (k_records * (k_fixed_bytes + k_path_length));
+    EXPECT_EQ(sizes, (std::vector<std::size_t>{ k_chunk_bytes, k_without_last,
+                                                sizeof(chunk_header) + k_fixed_bytes +
+                                                    k_last_path + 1 }));
+}
 
 TEST_F(module_stream_test_interface, exception_of_the_handler_passes)
 {
