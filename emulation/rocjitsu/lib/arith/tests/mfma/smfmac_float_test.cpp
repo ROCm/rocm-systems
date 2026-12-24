@@ -83,8 +83,7 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
         for (int reg = 0; reg < D; ++reg) {
           disjoint[Dest + reg] = input[aliasing_offset + reg];
         }
-        ASSERT_EQ(invoke(target, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         disjoint, Dest),
+        ASSERT_EQ(invoke(target, rocjitsu::arith::test::kStrictFpStatus, disjoint, Dest),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int reg = 0; reg < D; ++reg) {
           exact_expected[aliasing_offset + reg] = disjoint[Dest + reg];
@@ -98,8 +97,8 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
           if (target == gfx942 && semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
             ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(actual, exact_expected);
-          } else if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                     semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          } else if (semantics == rocjitsu::arith::test::kStrictNan ||
+                     semantics == rocjitsu::arith::test::kStrictFpStatus) {
             ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(actual, input);
           } else {
@@ -117,8 +116,7 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
               disjoint[Dest + reg] = input[aliasing_offset + reg];
             }
             ASSERT_EQ(invoke(target,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                                 RJ_INTERNAL_ARITH_FP16_OVFL,
+                             rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP16_OVFL,
                              disjoint, Dest),
                       RJ_INTERNAL_ARITH_SUCCESS);
             for (int reg = 0; reg < D; ++reg) {
@@ -145,10 +143,9 @@ template <int M, int K, int Bits> void arithmetic(Entry entry, Entry gfx942 = nu
       constexpr int metadata_bits = 4 * (M * K / 256);
       const int set = (controls & 3) ? 0 : (controls >> 3) % (32 / metadata_bits);
       const int shift = metadata_bits * set;
-      for (uint64_t mode :
-           {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT),
-            uint64_t(target == gfx942 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                      : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT)}) {
+      for (uint64_t mode : {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT),
+                            uint64_t(target == gfx942 ? rocjitsu::arith::test::kStrictFpStatus
+                                                      : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT)}) {
         auto expected = input;
         for (auto &word : expected[Index]) {
           word >>= shift;
@@ -306,9 +303,9 @@ TEST(SparseFloatMatrix, smfmac_f32_32x32x64_bf8_bf8_w64) {
 // qNaN -> 0x00000000) and multi-step NaN flushing where step 0 produces NaN and step 1
 // accumulates a finite dot product.
 TEST(SparseFloatMatrix, Gfx942Fp16OvflMatchesCapturedSparseF16AndFp8) {
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+        rocjitsu::arith::test::kStrictFpStatus}) {
     for (Entry fn : {rj_internal_arith_v_smfmac_f32_16x16x32_f16_w64,
                      rj_internal_arith_v_smfmac_f32_16x16x64_fp8_fp8_w64}) {
       std::array<std::array<uint32_t, 64>, 2> a_zero{};

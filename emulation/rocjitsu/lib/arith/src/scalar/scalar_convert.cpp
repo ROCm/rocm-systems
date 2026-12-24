@@ -170,9 +170,6 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
   if (Op != Convert::PackedHalfRtz && !status && rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   const bool report = rocjitsu::arith::reports_fp_status(flags);
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -196,8 +193,8 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
                                                 RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
 
   return run<Op, true>(flags, 0, d, a, b);

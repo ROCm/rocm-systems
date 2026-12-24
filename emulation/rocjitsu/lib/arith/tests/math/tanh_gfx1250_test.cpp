@@ -51,9 +51,8 @@ template <bool Half> void check() {
                 (shift ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0) |
                 (omod & 1 ? RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
             uint32_t status = 0x55;
-            const bool strict =
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+            const bool strict = semantics == rocjitsu::arith::test::kStrictFpStatus ||
+                                semantics == rocjitsu::arith::test::kStrictNan;
             ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.data(), actual.data(), &status),
                       strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                              : RJ_INTERNAL_ARITH_SUCCESS);

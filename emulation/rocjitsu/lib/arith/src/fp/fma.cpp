@@ -147,12 +147,13 @@ int fma_with_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                               source, b, c, excp_flag_user);
         });
   }
-  const bool report = !Dx9Zero && rocjitsu::arith::reports_fp_status(flags);
-  if constexpr (Rdna3) {
-    if (report) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if constexpr (Rdna3 && !Dx9Zero) {
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
     }
   }
+  const bool report = !Dx9Zero && rocjitsu::arith::reports_fp_status(flags);
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
@@ -230,12 +231,13 @@ int literal_fma(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, 
           rocjitsu::arith::kFmaGuestFpFlags | (Rdna3 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0))) {
     return error;
   }
-  const bool report = rocjitsu::arith::reports_fp_status(flags);
   if constexpr (Rdna3) {
-    if (report) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
     }
   }
+  const bool report = rocjitsu::arith::reports_fp_status(flags);
   if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }

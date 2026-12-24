@@ -299,9 +299,10 @@ int unary_loose(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t
   if (int error = rocjitsu::arith::validate(flags, modifiers & ~known, fp_flags)) {
     return error;
   }
-  if (!AcceptExact &&
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (!AcceptExact) {
+    if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+      return error;
+    }
   }
   if (exec_mask == 0) {
     return RJ_INTERNAL_ARITH_SUCCESS;
@@ -446,7 +447,10 @@ int unary(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *d, c
       ((!ReportIntegral && Op != rocjitsu::arith::Unary::Sqrt &&
         Op != rocjitsu::arith::Unary::FrexpMant) ||
        !rocjitsu::arith::is_exact(flags))) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
+    }
   }
   if constexpr (Op != rocjitsu::arith::Unary::Fract) {
     if (QuietNan || rocjitsu::arith::is_exact(flags)) {
@@ -522,19 +526,14 @@ int unary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
 template <rocjitsu::arith::Unary Op, typename Mask>
 int gfx950_unary_f32(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
                      const uint32_t *a, uint32_t *trapsts) {
-  const bool requested_mode2 =
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
 
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  const uint64_t core_flags =
-      Op == rocjitsu::arith::Unary::Fract
-          ? flags
-          : rocjitsu::arith::sdwa_fixed_round_flags(flags, instruction_flags);
+  uint64_t core_flags = Op == rocjitsu::arith::Unary::Fract
+                            ? flags
+                            : rocjitsu::arith::sdwa_fixed_round_flags(flags, instruction_flags);
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         if (int error = unary<Op, FpArch::PreGfx12, false, true>(core_flags, 0, core_mode, nullptr,
@@ -545,8 +544,11 @@ int gfx950_unary_f32(uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
             (instruction_flags & RJ_INTERNAL_ARITH_ALU_SDWA) &&
             (rocjitsu::arith::effective_output_modifiers(flags, instruction_flags) &
              RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
-        if (requested_mode2 && ((instruction_flags >> 32) || active_sdwa_omod)) {
-          return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+        if ((instruction_flags >> 32) || active_sdwa_omod) {
+          if (int error =
+                  rocjitsu::arith::limit_semantics(core_flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+            return error;
+          }
         }
         if constexpr (sizeof(Mask) == 4) {
           return unary<Op, FpArch::PreGfx12, false, true>(core_flags, exec_mask, core_mode, d, a,
@@ -606,11 +608,9 @@ int rj_internal_arith_v_trunc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_trunc_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary<rocjitsu::arith::Unary::Trunc>(flags, exec_mask, instruction_flags, d, a,
                                               excp_flag_user);
@@ -643,11 +643,9 @@ int rj_internal_arith_v_ceil_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_ceil_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary<rocjitsu::arith::Unary::Ceil>(flags, exec_mask, instruction_flags, d, a,
                                              excp_flag_user);
@@ -681,11 +679,9 @@ int rj_internal_arith_v_rndne_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_rndne_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary<rocjitsu::arith::Unary::Rndne>(flags, exec_mask, instruction_flags, d, a,
                                               excp_flag_user);
@@ -719,11 +715,9 @@ int rj_internal_arith_v_floor_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_floor_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary<rocjitsu::arith::Unary::Floor>(flags, exec_mask, instruction_flags, d, a,
                                               excp_flag_user);
@@ -734,9 +728,6 @@ int rj_internal_arith_v_sqrt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_
                                      uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (exec_mask && !trapsts && rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
-  }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
   }
   return unary<rocjitsu::arith::Unary::Sqrt, FpArch::PreGfx12>(flags, exec_mask, instruction_flags,
                                                                d, a, trapsts);
@@ -769,9 +760,6 @@ int rj_internal_arith_v_sqrt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
   if (exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Sqrt>(flags, exec_mask, instruction_flags, d, a,
                                              excp_flag_user);
 }
@@ -779,9 +767,6 @@ int rj_internal_arith_v_sqrt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_rcp_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Rcp, FpArch::PreGfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, trapsts);
 }
@@ -797,9 +782,6 @@ int rj_internal_arith_v_rcp_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_rcp_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Rcp>(flags, exec_mask, instruction_flags, d, a,
                                             excp_flag_user);
 }
@@ -807,9 +789,6 @@ int rj_internal_arith_v_rcp_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_rsq_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Rsq, FpArch::PreGfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, trapsts);
 }
@@ -825,9 +804,6 @@ int rj_internal_arith_v_rsq_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_rsq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Rsq>(flags, exec_mask, instruction_flags, d, a,
                                             excp_flag_user);
 }
@@ -835,9 +811,6 @@ int rj_internal_arith_v_rsq_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_exp_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Exp, FpArch::PreGfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, trapsts);
 }
@@ -853,9 +826,6 @@ int rj_internal_arith_v_exp_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_exp_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Exp>(flags, exec_mask, instruction_flags, d, a,
                                             excp_flag_user);
 }
@@ -863,9 +833,6 @@ int rj_internal_arith_v_exp_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_log_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Log, FpArch::PreGfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, trapsts);
 }
@@ -881,9 +848,6 @@ int rj_internal_arith_v_log_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_log_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary<rocjitsu::arith::Unary::Log>(flags, exec_mask, instruction_flags, d, a,
                                             excp_flag_user);
 }
@@ -892,11 +856,9 @@ int rj_internal_arith_v_log_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_fract_f32_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                       [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary<rocjitsu::arith::Unary::Fract, FpArch::PreGfx12, false, true>(
       flags, exec_mask, instruction_flags, d, a);
@@ -906,11 +868,9 @@ int rj_internal_arith_v_fract_f32_w32(uint64_t flags, uint32_t exec_mask,
 int rocjitsu::arith::gfx12_fract_f32_w32_numeric(uint64_t flags, uint32_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *d,
                                                  const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary<rocjitsu::arith::Unary::Fract, FpArch::Gfx12, false, true>(
       flags, exec_mask, instruction_flags, d, a, excp_flag_user);
@@ -934,11 +894,9 @@ int rj_internal_arith_v_fract_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask
 int rj_internal_arith_v_frexp_mant_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a,
                                            [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary<rocjitsu::arith::Unary::FrexpMant, FpArch::PreGfx12>(flags, exec_mask, mode, d, a);
 }
@@ -982,11 +940,9 @@ int rj_internal_arith_v_trunc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_trunc_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Trunc>(flags, exec_mask, instruction_flags, d, a,
                                                      excp_flag_user);
@@ -1019,11 +975,9 @@ int rj_internal_arith_v_ceil_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_ceil_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Ceil>(flags, exec_mask, instruction_flags, d, a,
                                                     excp_flag_user);
@@ -1057,11 +1011,9 @@ int rj_internal_arith_v_rndne_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_rndne_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Rndne>(flags, exec_mask, instruction_flags, d, a,
                                                      excp_flag_user);
@@ -1095,11 +1047,9 @@ int rj_internal_arith_v_floor_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_floor_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Floor>(flags, exec_mask, instruction_flags, d, a,
                                                      excp_flag_user);
@@ -1110,9 +1060,6 @@ int rj_internal_arith_v_sqrt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_
                                      uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
   if (exec_mask && !trapsts && rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
-  }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
   }
   return unary_wave64<rocjitsu::arith::Unary::Sqrt, FpArch::PreGfx12>(
       flags, exec_mask, instruction_flags, d, a, trapsts);
@@ -1145,9 +1092,6 @@ int rj_internal_arith_v_sqrt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
   if (exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Sqrt>(flags, exec_mask, instruction_flags, d, a,
                                                     excp_flag_user);
 }
@@ -1155,9 +1099,6 @@ int rj_internal_arith_v_sqrt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_rcp_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Rcp, FpArch::PreGfx12>(
       flags, exec_mask, instruction_flags, d, a, trapsts);
 }
@@ -1173,9 +1114,6 @@ int rj_internal_arith_v_rcp_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_rcp_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Rcp>(flags, exec_mask, instruction_flags, d, a,
                                                    excp_flag_user);
 }
@@ -1183,9 +1121,6 @@ int rj_internal_arith_v_rcp_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_rsq_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Rsq, FpArch::PreGfx12>(
       flags, exec_mask, instruction_flags, d, a, trapsts);
 }
@@ -1201,9 +1136,6 @@ int rj_internal_arith_v_rsq_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_rsq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Rsq>(flags, exec_mask, instruction_flags, d, a,
                                                    excp_flag_user);
 }
@@ -1211,9 +1143,6 @@ int rj_internal_arith_v_rsq_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_exp_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Exp, FpArch::PreGfx12>(
       flags, exec_mask, instruction_flags, d, a, trapsts);
 }
@@ -1229,9 +1158,6 @@ int rj_internal_arith_v_exp_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_exp_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Exp>(flags, exec_mask, instruction_flags, d, a,
                                                    excp_flag_user);
 }
@@ -1239,9 +1165,6 @@ int rj_internal_arith_v_exp_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Evaluate the instruction under its inherited architecture policy.
 int rj_internal_arith_v_log_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Log, FpArch::PreGfx12>(
       flags, exec_mask, instruction_flags, d, a, trapsts);
 }
@@ -1257,9 +1180,6 @@ int rj_internal_arith_v_log_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_log_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return unary_wave64<rocjitsu::arith::Unary::Log>(flags, exec_mask, instruction_flags, d, a,
                                                    excp_flag_user);
 }
@@ -1268,11 +1188,9 @@ int rj_internal_arith_v_log_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_fract_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                       [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Fract, FpArch::PreGfx12, false, true>(
       flags, exec_mask, instruction_flags, d, a);
@@ -1282,11 +1200,9 @@ int rj_internal_arith_v_fract_f32_w64(uint64_t flags, uint64_t exec_mask,
 int rocjitsu::arith::gfx12_fract_f32_w64_numeric(uint64_t flags, uint64_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *d,
                                                  const uint32_t *a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Fract, FpArch::Gfx12, false, true>(
       flags, exec_mask, instruction_flags, d, a, excp_flag_user);
@@ -1310,11 +1226,9 @@ int rj_internal_arith_v_fract_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask
 int rj_internal_arith_v_frexp_mant_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a,
                                            [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return unary_wave64<rocjitsu::arith::Unary::FrexpMant, FpArch::PreGfx12>(flags, exec_mask, mode,
                                                                            d, a);
@@ -1336,13 +1250,10 @@ int rj_internal_arith_v_frexp_mant_f32_w64_gfx12(uint64_t flags, uint64_t exec_m
 int rj_internal_arith_v_trunc_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary<rocjitsu::arith::Unary::Trunc, FpArch::PreGfx12, true>(
@@ -1355,13 +1266,10 @@ int rj_internal_arith_v_trunc_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_trunc_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary_wave64<rocjitsu::arith::Unary::Trunc, FpArch::PreGfx12, true>(
@@ -1374,13 +1282,10 @@ int rj_internal_arith_v_trunc_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_ceil_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary<rocjitsu::arith::Unary::Ceil, FpArch::PreGfx12, true>(
@@ -1393,13 +1298,10 @@ int rj_internal_arith_v_ceil_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_ceil_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary_wave64<rocjitsu::arith::Unary::Ceil, FpArch::PreGfx12, true>(
@@ -1412,13 +1314,10 @@ int rj_internal_arith_v_ceil_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_floor_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary<rocjitsu::arith::Unary::Floor, FpArch::PreGfx12, true>(
@@ -1431,13 +1330,10 @@ int rj_internal_arith_v_floor_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_floor_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary_wave64<rocjitsu::arith::Unary::Floor, FpArch::PreGfx12, true>(
@@ -1450,13 +1346,10 @@ int rj_internal_arith_v_floor_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_rndne_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary<rocjitsu::arith::Unary::Rndne, FpArch::PreGfx12, true>(
@@ -1469,13 +1362,10 @@ int rj_internal_arith_v_rndne_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_rndne_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_value_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
   }
+
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary_wave64<rocjitsu::arith::Unary::Rndne, FpArch::PreGfx12, true>(
@@ -1488,15 +1378,8 @@ int rj_internal_arith_v_rndne_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_frexp_mant_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_numeric_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1510,15 +1393,8 @@ int rj_internal_arith_v_frexp_mant_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_frexp_mant_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, uint32_t *trapsts) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
-
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_numeric_only(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
@@ -1532,9 +1408,6 @@ int rj_internal_arith_v_frexp_mant_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_fract_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary<rocjitsu::arith::Unary::Fract, FpArch::PreGfx12, true>(
@@ -1546,9 +1419,6 @@ int rj_internal_arith_v_fract_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_fract_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         return unary_wave64<rocjitsu::arith::Unary::Fract, FpArch::PreGfx12, true>(
@@ -1560,11 +1430,8 @@ int rj_internal_arith_v_fract_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_trunc_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary<rocjitsu::arith::Unary::Trunc, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1574,11 +1441,8 @@ int rj_internal_arith_v_trunc_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_ceil_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary<rocjitsu::arith::Unary::Ceil, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1588,11 +1452,8 @@ int rj_internal_arith_v_ceil_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_rndne_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary<rocjitsu::arith::Unary::Rndne, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1602,11 +1463,8 @@ int rj_internal_arith_v_rndne_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_floor_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary<rocjitsu::arith::Unary::Floor, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1616,11 +1474,8 @@ int rj_internal_arith_v_floor_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_trunc_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Trunc, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1630,11 +1485,8 @@ int rj_internal_arith_v_trunc_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_ceil_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Ceil, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1644,11 +1496,8 @@ int rj_internal_arith_v_ceil_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_rndne_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Rndne, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1658,11 +1507,8 @@ int rj_internal_arith_v_rndne_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_floor_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t *state) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Floor, FpArch::PreGfx12, true>(
       flags, exec_mask, instruction_flags, d, a, state);
@@ -1672,13 +1518,8 @@ int rj_internal_arith_v_floor_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_frexp_mant_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary<rocjitsu::arith::Unary::FrexpMant, FpArch::PreGfx12, true, false, true>(
       flags, exec_mask, mode, d, a);
@@ -1688,13 +1529,8 @@ int rj_internal_arith_v_frexp_mant_f32_w32_gfx908(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_frexp_mant_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary_wave64<rocjitsu::arith::Unary::FrexpMant, FpArch::PreGfx12, true, false, true>(
       flags, exec_mask, mode, d, a);
@@ -1704,13 +1540,8 @@ int rj_internal_arith_v_frexp_mant_f32_w64_gfx908(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_fract_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                              uint32_t *d, const uint32_t *a,
                                              [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary<rocjitsu::arith::Unary::Fract, FpArch::PreGfx12, true, false, true>(flags, exec_mask,
                                                                                    mode, d, a);
@@ -1720,13 +1551,8 @@ int rj_internal_arith_v_fract_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_fract_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                              uint32_t *d, const uint32_t *a,
                                              [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return error;
-  }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return unary_wave64<rocjitsu::arith::Unary::Fract, FpArch::PreGfx12, true, false, true>(
       flags, exec_mask, mode, d, a);
@@ -1855,8 +1681,9 @@ int rj_internal_arith_v_frexp_mant_f32_w64_gfx10(uint64_t flags, uint64_t exec_m
 int rj_internal_arith_v_frexp_mant_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    [[maybe_unused]] uint32_t *status) {
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+    return error;
   }
   return rj_internal_arith_v_frexp_mant_f32_w32_gfx12(flags, exec_mask, mode, d, a, nullptr);
 }
@@ -1864,8 +1691,9 @@ int rj_internal_arith_v_frexp_mant_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 int rj_internal_arith_v_frexp_mant_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    [[maybe_unused]] uint32_t *status) {
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+    return error;
   }
   return rj_internal_arith_v_frexp_mant_f32_w64_gfx12(flags, exec_mask, mode, d, a, nullptr);
 }

@@ -121,9 +121,6 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
   if constexpr (Gfx1150) {
     flags = rocjitsu::arith::gfx1150_scalar_flags(flags);
   }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   const bool report = rocjitsu::arith::reports_fp_status(flags);
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -139,7 +136,6 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
 // Retain the legacy gfx1250 scalar FMA model without advertising new empirical support.
 template <bool Half, bool Accumulate>
 int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b, uint32_t c) {
-  const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
 
   if (int error = rocjitsu::arith::validate(flags, mode,
                                             RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -147,9 +143,8 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
                                                 (Half ? 0 : RJ_INTERNAL_ARITH_FP_ROUND_MASK))) {
     return error;
   }
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::inherited_numeric(flags)) {
+    return error;
   }
   return run<Half, Accumulate, true>(flags, 0, d, a, b, c);
 }

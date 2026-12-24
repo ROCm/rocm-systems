@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded older FP32 reciprocal/root bindings: output controls, aliases and masks.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -38,8 +39,8 @@ float reference(float value, int operation, bool quiet) {
   const rocjitsu::test::Unary32 calls[] = {
       rj_internal_arith_v_rcp_f32_w32, rj_internal_arith_v_rsq_f32_w32,
       rj_internal_arith_v_sqrt_f32_w32, rj_internal_arith_v_rcp_f32_w32};
-  const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                         (quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
+  const uint64_t flags =
+      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
   return std::bit_cast<float>(uint32_t(rocjitsu::test::evaluate_unary32(
       calls[operation], flags, 0, std::bit_cast<uint32_t>(value))));
 }
@@ -118,14 +119,14 @@ TEST(LegacyNativeF32, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
         // Only the GFX10 RCP, RSQ and RCP_IFLAG exports report status.
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -190,12 +191,12 @@ TEST(LegacyNativeF32, Arithmetic) {
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               uint32_t causes = 0;
-              const bool qualified = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+              const bool qualified = semantics == ArithmeticSemantics::BitExactNanFpStatus;
               const rocjitsu::test::Unary32 gfx10_calls[] = {
                   rj_internal_arith_v_rcp_f32_w32_gfx10, rj_internal_arith_v_rsq_f32_w32_gfx10,
                   nullptr, rj_internal_arith_v_rcp_iflag_f32_w32_gfx10};
               const uint64_t flags =
-                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  (RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS | RJ_INTERNAL_ARITH_STRICT) |
                   ((sample.mode & 0x10) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                   ((sample.mode & 0x20) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
                   ((sample.mode & 0x100) ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) |
@@ -279,11 +280,11 @@ TEST(LegacyNativeF32, Gfx10RcpIflagBestEffortUsesRdnaModel) {
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
     for (int lanes : {32, 64}) {
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort}) {
+      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact}) {
         SCOPED_TRACE(::testing::Message() << family.arch << ':' << lanes << ':' << int(semantics));
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -313,12 +314,12 @@ TEST(LegacyNativeF32, Gfx10RcpIflagBestEffortUsesRdnaModel) {
   }
 }
 
-// Decoded CDNA1/CDNA2 FP32 SFUs route through _gfx908 in Loose and BitExactBestEffort:
+// Decoded CDNA1/CDNA2 FP32 SFUs route through _gfx908 in Loose and BitExact:
 // - v_rcp_iflag_f32_e64 mul:2 at MODE=0xf0 ignores OMOD (2.0 -> 0.5) and quiets sNaN
 //   (0x7f800123 -> 0x7fc00123).
 // - v_sin_f32_sdwa mul:2 at MODE=0x00 quiets sNaN (0x7f800001 -> 0x7fc00001) in both modes.
 // - v_rcp/sqrt/exp/log_f32_sdwa mul:4 at MODE=0x00 uses the exact core before scaling in
-//   BitExactBestEffort (3.0 -> 0x3faaaaaa for RCP) rather than falling back to Loose.
+//   BitExact (3.0 -> 0x3faaaaaa for RCP) rather than falling back to Loose.
 TEST(LegacyNativeF32, OlderCdnaPreservesInheritedBestEffortAndSdwaPolicy) {
   const struct {
     rocjitsu::IsaFamily arch;
@@ -335,7 +336,7 @@ TEST(LegacyNativeF32, OlderCdnaPreservesInheritedBestEffortAndSdwaPolicy) {
   };
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort}) {
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact}) {
       SCOPED_TRACE(::testing::Message() << family.arch << ':' << int(semantics));
       ComputeUnitCore::Config config{};
       config.arch = family.arch;
@@ -379,8 +380,8 @@ TEST(LegacyNativeF32, OlderCdnaPreservesInheritedBestEffortAndSdwaPolicy) {
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
       EXPECT_EQ(cu->read_vgpr(base + 1, 0), 0x7fc00001U);
 
-      // 3. v_{rcp,sqrt,exp,log}_f32_sdwa v1, v0 mul:4 at MODE=0x00 in BitExactBestEffort.
-      if (semantics == ArithmeticSemantics::BitExactBestEffort) {
+      // 3. v_{rcp,sqrt,exp,log}_f32_sdwa v1, v0 mul:4 at MODE=0x00 in BitExact.
+      if (semantics == ArithmeticSemantics::BitExact) {
         const struct {
           uint16_t vop1;
           rocjitsu::test::Unary32 api;
@@ -392,10 +393,9 @@ TEST(LegacyNativeF32, OlderCdnaPreservesInheritedBestEffortAndSdwaPolicy) {
             {family.exp_vop1, rj_internal_arith_v_exp_f32_w32_gfx908, 0x3fc00000U, 0U},
             {family.log_vop1, rj_internal_arith_v_log_f32_w32_gfx908, 0x40400000U, 0U},
         };
-        const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                               RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                               RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+        const uint64_t flags =
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+            RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
         const uint64_t mods = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_4;
         for (const auto &c : sdwa_mul4) {
           cu->write_vgpr(base, 0, c.input);

@@ -96,9 +96,9 @@ template <int Bits, int Lanes, typename Call> void check_gfx950_compare(Call cal
         const uint64_t numeric_flags =
             cpu |
             (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE ? RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
-             : semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-                 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-                 : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) |
+             : semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT
+                 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT
+                 : rocjitsu::arith::test::kStrictNan) |
             (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE
                    : 0);
         Mask expected = ~Mask(0);
@@ -108,8 +108,7 @@ template <int Bits, int Lanes, typename Call> void check_gfx950_compare(Call cal
                   RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t expected_status = 0x100;
         const bool reports =
-            (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) &&
-            dx10_clamp_off;
+            (semantics == rocjitsu::arith::test::kStrictFpStatus) && dx10_clamp_off;
         if (reports) {
           uint32_t causes = 0;
           (void)comparison_mask<Lanes>(mode, exec_mask, [&](int source, int lane) {

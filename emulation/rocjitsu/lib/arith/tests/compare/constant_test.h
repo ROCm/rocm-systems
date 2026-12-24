@@ -71,8 +71,7 @@ void check_constant_compare(Call call, bool value) {
                                            RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                            RJ_INTERNAL_ARITH_FP_IEEE_MODE
                                      : 0;
-        bool unsupported =
-            Floating && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool unsupported = Floating && semantics == rocjitsu::arith::test::kStrictFpStatus;
         ASSERT_EQ(invoke(cpu | semantics | fp_flags, exec_mask, mode, &output.result, &status),
                   unsupported ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                               : RJ_INTERNAL_ARITH_SUCCESS);

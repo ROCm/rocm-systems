@@ -4,6 +4,7 @@
 // Tests for packed FP16 selection operations.
 
 #include "common/cpu.h"
+#include "common/semantics.h"
 #include "common/wave.h"
 #include "fp/reference.h"
 #include "fp/selection_test.h"
@@ -177,10 +178,9 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
   using namespace rocjitsu::arith::test;
   for (uint64_t semantics : semantics_modes()) {
     uint32_t status = 0x80000000U;
-    const int expected =
-        !Gfx950 && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-            ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-            : RJ_INTERNAL_ARITH_SUCCESS;
+    const int expected = !Gfx950 && semantics == rocjitsu::arith::test::kStrictFpStatus
+                             ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                             : RJ_INTERNAL_ARITH_SUCCESS;
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, &status), expected);
     EXPECT_EQ(status, 0x80000000U);
   }
@@ -197,12 +197,12 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
     input.v[reg][0] = 0xfc010001U + reg;
     input.v[reg][1] = 0x7e230000U | (reg == 1 ? 0x8000U : 0U);
   }
-  const uint64_t modes_to_test[] = {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+  const uint64_t modes_to_test[] = {rocjitsu::arith::test::kStrictNan,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
                                     RJ_INTERNAL_ARITH_SEMANTICS_LOOSE};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : modes_to_test) {
-      if (!Gfx950 && propagate && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+      if (!Gfx950 && propagate && semantics == rocjitsu::arith::test::kStrictNan) {
         using Mask = WaveMask<Lanes>;
         constexpr Mask active = Mask(1) << (Lanes - 1);
         Registers<4, Lanes> r;
@@ -275,7 +275,7 @@ template <int Lanes, typename Call> void check_strict_nan_gate(Call call) {
   using Mask = WaveMask<Lanes>;
   constexpr Mask exec = Mask(1) << (Lanes - 1);
   for (auto cpu : supported_cpu_levels()) {
-    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan;
     uint32_t status = 0x80;
     ASSERT_EQ(call(flags, 0, RJ_INTERNAL_ARITH_PK_HI_A_LOW, nullptr, nullptr, nullptr, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -325,8 +325,8 @@ TEST(FpPkTernarySelection, Wave64Gfx950) {
 TEST(FpPkTernarySelection, Gfx950TrapstsCauses) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    const uint64_t flags =
+        cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     for (bool maximum : {false, true}) {
       auto fn32 = maximum ? rj_internal_arith_v_pk_maximum3_f16_w32_gfx950
                           : rj_internal_arith_v_pk_minimum3_f16_w32_gfx950;
@@ -395,7 +395,7 @@ TEST(FpPackedHalf, CapturedNanSelection) {
           gfx12 ? rj_internal_arith_v_pk_max_num_f16_w32 : rj_internal_arith_v_pk_max_f16_w32};
       for (bool ieee : {false, true}) {
         const int profile = gfx12 ? 2 : int(ieee);
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                                (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
         for (int operation = 0; operation < 4; ++operation) {
           for (const auto &sample : cases) {
@@ -428,7 +428,7 @@ void check_rdna_packed_causes(Call call, bool legacy, bool nan_propagating) {
   constexpr unsigned lanes = sizeof(Mask) * 8;
   const Mask last = Mask{1} << (lanes - 1);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
     uint32_t a[lanes]{}, b[lanes]{}, output[lanes]{};
     a[lanes - 1] = 0x7c350001;
     b[lanes - 1] = 0x40003c00;
@@ -465,8 +465,7 @@ void check_rdna_packed_causes(Call call, bool legacy, bool nan_propagating) {
     }
     ASSERT_EQ(call(flags, Mask{}, 0, nullptr, nullptr, nullptr, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
-    const bool explicit_reporting =
-        policy == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const bool explicit_reporting = policy == rocjitsu::arith::test::kStrictFpStatus;
     EXPECT_EQ(call(flags, last, RJ_INTERNAL_ARITH_PK_CLAMP, pd, pa, pb, nullptr),
               explicit_reporting ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS
                                  : RJ_INTERNAL_ARITH_SUCCESS);

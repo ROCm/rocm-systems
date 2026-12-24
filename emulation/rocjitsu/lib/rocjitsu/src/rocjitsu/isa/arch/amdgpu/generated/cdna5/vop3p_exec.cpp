@@ -205,14 +205,11 @@ void VPkMinU16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VPkFmaF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return;
   }
   const uint64_t modifiers = (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0u) |
@@ -233,21 +230,17 @@ void VPkFmaF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
       (amdgpu::pk16_src_needs_narrowing(inst_.src1, src1.size_bits()) ? 2u : 0u) |
       (amdgpu::pk16_src_needs_narrowing(inst_.src2, src2.size_bits()) ? 4u : 0u);
   const unsigned replicate_sources = 0;
-  amdgpu::arith::execute_packed_fma16<false>(wf, rj_internal_arith_v_pk_fma_f16_w32_gfx1250,
-                                             rj_internal_arith_v_pk_fma_f16_w64_gfx1250,
-                                             wf.cu().arithmetic_flags(), modifiers, vdst, src0,
-                                             src1, src2, false, narrow_sources, replicate_sources);
+  amdgpu::arith::execute_packed_fma16<false>(
+      wf, rj_internal_arith_v_pk_fma_f16_w32_gfx1250, rj_internal_arith_v_pk_fma_f16_w64_gfx1250,
+      qualified_flags, modifiers, vdst, src0, src1, src2, false, narrow_sources, replicate_sources);
 }
 
 void VPkAddF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
+  uint64_t qualified_flags = wf.cu().arithmetic_flags();
   if (!wf.exec()) {
     return;
   }
-  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    wf.report_instruction_execution_error(
-        amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+  if (!wf.qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
     return;
   }
   const uint64_t modifiers = (inst_.clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0u) |
@@ -264,7 +257,7 @@ void VPkAddF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
       (amdgpu::pk16_src_needs_narrowing(inst_.src1, src1.size_bits()) ? 2u : 0u);
   amdgpu::arith::execute_packed_binary16(
       wf, rj_internal_arith_v_pk_add_f16_w32_gfx1250, rj_internal_arith_v_pk_add_f16_w64_gfx1250,
-      wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, false, narrow_sources);
+      qualified_flags, modifiers, vdst, src0, src1, false, narrow_sources);
 }
 
 void VPkMulF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {

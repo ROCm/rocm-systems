@@ -3,6 +3,7 @@
 
 // Decoded half-unary bindings, guest controls and register layouts.
 // Independent numerical coverage lives in lib/arith/tests/math/.
+#include "arith_policy_test_util.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -264,7 +265,7 @@ TEST(OlderHalfUnary, Bindings) {
       for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -368,7 +369,7 @@ TEST(OlderHalfUnary, Bindings) {
                   uint64_t flags =
                       (semantics == ArithmeticSemantics::Loose
                            ? RJ_INTERNAL_ARITH_SEMANTICS_LOOSE
-                           : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
+                           : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT) |
                       (op >= 6 && op <= 12 ? 0 : uint64_t(wave->fp_round_mode_f16_f64()) << 24);
                   flags |= (denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
                   flags |= (denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
@@ -434,7 +435,7 @@ TEST(OlderHalfUnary, Bindings) {
   }
 }
 
-// BitExactBestEffort uses the RDNA model for every encoding, as the strict modes do: with IEEE
+// BitExact uses the RDNA model for every encoding, as the strict modes do: with IEEE
 // clear, VOP1 and identity SDWA (7e04baf9 00061600) TRUNC both keep sNaN 0x7c01. The DWORD
 // destination keeps the quiet bit visible.
 TEST(OlderHalfUnary, Gfx10BestEffortSdwaPreservesSignalingNaN) {
@@ -447,7 +448,7 @@ TEST(OlderHalfUnary, Gfx10BestEffortSdwaPreservesSignalingNaN) {
     ScopedIsaExecutionBackend backend(execution_backend);
     ComputeUnitCore::Config config{};
     config.arch = arch;
-    config.arithmetic = {ArithmeticSemantics::BitExactBestEffort};
+    config.arithmetic = {ArithmeticSemantics::BitExact};
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 8;

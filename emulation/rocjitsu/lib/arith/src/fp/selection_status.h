@@ -108,7 +108,10 @@ int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, Dest d,
     return error;
   }
   if (!qualified) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (flags & RJ_INTERNAL_ARITH_STRICT) {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+    return numeric(flags, exec, modifiers, d, a, b, nullptr);
   }
   if (exec && !status) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;

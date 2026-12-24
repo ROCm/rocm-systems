@@ -61,9 +61,8 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const ui
           rocjitsu::arith::kFmaGuestFpFlags | (Older ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0))) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >
-      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
@@ -127,22 +126,20 @@ int wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const
 template <typename Mask, typename Entry>
 int run_gfx950(Entry entry, uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
                const uint32_t *a, const uint32_t *b, uint32_t *trapsts) {
-  const bool requested_mode2 =
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
 
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   const uint64_t check_flags =
-      (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+      (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN;
   if (int error = entry(check_flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if (int error =
+          rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+    return error;
   }
-  if (requested_mode2 && (instruction_flags >> 32)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if ((instruction_flags >> 32)) {
+    if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+      return error;
+    }
   }
   return entry(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }

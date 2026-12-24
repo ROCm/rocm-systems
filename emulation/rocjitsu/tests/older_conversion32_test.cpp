@@ -4,6 +4,7 @@
 // Decoded older-target FP32/integer conversions: independent arithmetic, guest
 // controls, source staging, destination placement, aliases and inactive lanes.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "conversion32_reference.h"
 #include "decode_test_util.h"
@@ -141,13 +142,13 @@ TEST(OlderConversion32, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+           {ArithmeticSemantics::BitExactNanFpStatus, ArithmeticSemantics::Loose}) {
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -222,9 +223,8 @@ TEST(OlderConversion32, Arithmetic) {
             ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
             const uint32_t causes = wave->pending_alu_causes();
             EXPECT_EQ(wave->trapsts(), 0x100U | causes);
-            const bool reports = !cdna &&
-                                 semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
-                                 operation < 4;
+            const bool reports =
+                !cdna && semantics == ArithmeticSemantics::BitExactNanFpStatus && operation < 4;
             if (!reports) {
               EXPECT_EQ(causes, 0u);
             } else if (sample.form == Form::Vop1 && sample.mode == 0xf0) {

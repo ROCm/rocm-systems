@@ -5,6 +5,7 @@
 
 #include "common/cpu.h"
 #include "common/floating_point.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 #include "rj_cpu/rj_cpu.h"
@@ -32,7 +33,7 @@ void check(Call call, Call reference) {
   input[4] = 1;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       for (uint64_t mode :
            std::array<uint64_t, 3>{0, RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2,
                                    RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_CLAMP}) {
@@ -47,8 +48,8 @@ void check(Call call, Call reference) {
           }
         }
         if (reference) {
-          ASSERT_EQ(reference(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, UINT32_MAX, 0,
-                              result.data(), wide.data(), nullptr),
+          ASSERT_EQ(reference(cpu | rocjitsu::arith::test::kStrictNan, UINT32_MAX, 0, result.data(),
+                              wide.data(), nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
         } else {
           for (int lane = 0; lane < 32; ++lane) {
@@ -110,14 +111,13 @@ void check(Call call, Call reference) {
       }
     }
   }
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }
-  EXPECT_EQ(
-      call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, 0, nullptr, nullptr, nullptr),
-      RJ_INTERNAL_ARITH_SUCCESS);
+  EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, 0, nullptr, nullptr, nullptr),
+            RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(call(0, 0, 1ULL << 63, nullptr, nullptr, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
@@ -164,8 +164,8 @@ TEST(Gfx1250Bf16Math, Tanh) { check(rj_internal_arith_v_tanh_bf16_w32_gfx1250, n
 // A literal witness prevents accidentally replacing truncation with BF16 RNE.
 TEST(Gfx1250Bf16Math, TruncatingReciprocal) {
   uint32_t input[32] = {0x4040}, output[32]{};
-  ASSERT_EQ(rj_internal_arith_v_rcp_bf16_w32_gfx1250(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, output, input, nullptr),
+  ASSERT_EQ(rj_internal_arith_v_rcp_bf16_w32_gfx1250(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 1, 0,
+                                                     output, input, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(output[0], 0x3eaaU);
 }

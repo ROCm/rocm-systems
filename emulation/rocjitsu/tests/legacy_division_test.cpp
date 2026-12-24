@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Older division routing: guest rounding, conditions, exception causes and aliased half writes.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
@@ -47,14 +48,13 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
     if (cdna && lanes == 32) {
       continue;
     }
-    for (auto semantics :
-         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
       if (cdna && semantics != ArithmeticSemantics::Loose) {
         continue; // CDNA does not report these division causes.
       }
       ComputeUnitCore::Config config{};
       config.arch = arch;
-      config.arithmetic = {semantics};
+      config.arithmetic = capture_test_policy(semantics);
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 8;
@@ -153,7 +153,7 @@ void check_family(rocjitsu::IsaFamily arch, const IsaExecutionBackend &backend, 
                 }
               }
               EXPECT_EQ(wave->vcc(), operation == 1 ? 0U : 0x55U);
-              if (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+              if (semantics == ArithmeticSemantics::BitExactNanFpStatus) {
                 // The FMAS midpoint is inexact under each nonempty GFX10 rounding
                 // case. FIXUP receives a zero denominator in the last active lane.
                 const uint32_t causes = operation == 1   ? RJ_INTERNAL_ARITH_EXCEPTION_INEXACT

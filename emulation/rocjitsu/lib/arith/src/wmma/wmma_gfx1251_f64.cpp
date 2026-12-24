@@ -23,8 +23,8 @@ int rj_internal_arith_v_wmma_f64_16x16x4_f64_w32(uint64_t flags, uint64_t instru
                            kMatrixIgnoredFpFlags | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   const uint64_t controls =
       (instruction_flags & 7) | ((instruction_flags & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? 8 : 0);

@@ -237,19 +237,19 @@ TEST(ConversionPackedGfx10, ExactMatchesHardwareAndSdwa) {
         regs.v[1][lane] = b[lane % 4];
       }
       uint32_t status = 0x100U;
-      ASSERT_EQ(rj_internal_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                    ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | modifiers, regs.v[2], regs.v[0], regs.v[1],
-                    &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(
+          rj_internal_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(
+              cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+              ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | modifiers, regs.v[2], regs.v[0], regs.v[1],
+              &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 64; ++lane) {
         EXPECT_EQ(regs.v[2][lane], golden[lane % 4]);
       }
       EXPECT_EQ(status, 0x100U);
       // RTZ raises no causes: mode 3 accepts the same encoding and preserves sticky status.
       ASSERT_EQ(rj_internal_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                    cpu | rocjitsu::arith::test::kStrictFpStatus |
                         RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                         RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
                     ~0ULL, RJ_INTERNAL_ARITH_CVT_SDWA | modifiers, regs.v[2], regs.v[0], regs.v[1],
@@ -301,10 +301,10 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx11, SdwaOutput) {
           cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
           RJ_INTERNAL_ARITH_CVT_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, regs.v[2], regs.v[0],
           regs.v[1], &status);
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         regs.expect_preserved(before, 0, 0);
-      } else if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+      } else if (semantics == rocjitsu::arith::test::kStrictNan) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         regs.expect_preserved(before, 0, 0);
       } else {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // gfx90a FP64 MFMA decoding, accumulator banks, overlap and inherited fused arithmetic.
+#include "arith_policy_test_util.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/execution_backend.h"
@@ -55,7 +56,7 @@ template <int M, int Batch> void check_f64_mfma() {
   for (auto semantics : {ArithmeticSemantics::Loose}) {
     ComputeUnitCore::Config config{};
     config.arch = rocjitsu::IsaFamily::Cdna2;
-    config.arithmetic = {semantics};
+    config.arithmetic = capture_test_policy(semantics);
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 256;

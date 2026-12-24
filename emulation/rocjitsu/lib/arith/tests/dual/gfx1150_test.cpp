@@ -4,6 +4,7 @@
 // Check output flushing, masked writes and overlap for gfx1150 dual DX9 multiplication.
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_dual.h"
 
 #include <gtest/gtest.h>
@@ -27,9 +28,9 @@ TEST(DualGfx1150, Dx9FlushingAndCauses) {
     input.v[1][lane] = cases[lane % 4].b;
   }
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics :
+         {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+          rocjitsu::arith::test::kStrictFpStatus}) {
       for (uint64_t rounding = 0; rounding < 4; ++rounding) {
         const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | (rounding << 24);
@@ -44,8 +45,7 @@ TEST(DualGfx1150, Dx9FlushingAndCauses) {
               const auto &test = cases[lane % 4];
               const bool active = exec_mask & (1U << lane);
               EXPECT_EQ(actual.v[dst][lane], active ? test.result : input.v[dst][lane]);
-              if (active &&
-                  semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              if (active && semantics == rocjitsu::arith::test::kStrictFpStatus) {
                 expected |= test.causes;
               }
             }

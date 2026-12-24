@@ -3,6 +3,7 @@
 
 // Inherited legacy multiply: selected rounding witnesses and scalar/SIMD agreement.
 #include "common/cpu.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
@@ -18,7 +19,7 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   const auto cpus = rocjitsu::arith::test::supported_cpu_levels();
   const uint64_t semantics[] = {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT};
+                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT};
   std::minstd_rand random;
   uint32_t a[Lanes], b[Lanes], expected[Lanes], actual[Lanes];
   const uint32_t *ap = a, *bp = b;
@@ -60,7 +61,7 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
             continue;
           }
           const uint64_t flags =
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp | (uint64_t(rounding) << 24);
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | fp | (uint64_t(rounding) << 24);
           uint32_t *out = expected;
           ASSERT_EQ(call(flags, Mask(-1), mode, out, ap, bp, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
           if (!rounding && !fp && !mode) {
@@ -110,8 +111,8 @@ template <int Lanes, bool Older, typename Call> void check(Call call) {
     }
   }
   uint32_t *out = actual;
-  for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+  for (uint64_t semantics :
+       {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
     EXPECT_EQ(call(semantics, Mask(-1), 0, out, ap, bp, nullptr),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }

@@ -77,9 +77,6 @@ int rj_internal_arith_ds_permute_b32_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d,
                                          const uint32_t *addr, const uint32_t *data,
                                          uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<false, 32, 32>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }
 
@@ -89,9 +86,6 @@ int rj_internal_arith_ds_permute_b32_w64(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d,
                                          const uint32_t *addr, const uint32_t *data,
                                          uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<false, 64, 32>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }
 
@@ -101,9 +95,6 @@ int rj_internal_arith_ds_permute_b32_w64_gfx12(uint64_t flags, uint64_t exec_mas
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *addr, const uint32_t *data,
                                                uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<false, 64, 64>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }
 
@@ -113,9 +104,6 @@ int rj_internal_arith_ds_bpermute_b32_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *addr, const uint32_t *data,
                                           uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<true, 32, 32>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }
 
@@ -125,9 +113,6 @@ int rj_internal_arith_ds_bpermute_b32_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *addr, const uint32_t *data,
                                           uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<true, 64, 32>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }
 
@@ -137,9 +122,6 @@ int rj_internal_arith_ds_bpermute_b32_w64_gfx12(uint64_t flags, uint64_t exec_ma
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 const uint32_t *addr, const uint32_t *data,
                                                 uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<true, 64, 64>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }
 
@@ -149,9 +131,6 @@ int rj_internal_arith_ds_bpermute_fi_b32_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *addr, const uint32_t *data,
                                              uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<true, 32, 32, true>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }
 
@@ -161,8 +140,5 @@ int rj_internal_arith_ds_bpermute_fi_b32_w64(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *addr, const uint32_t *data,
                                              uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return permute<true, 64, 64, true>(flags, exec_mask, instruction_flags, d, addr, data, offset);
 }

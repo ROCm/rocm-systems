@@ -49,13 +49,12 @@ host_cpu_override_from_fb(const fb::SimulationConfig &config, util::DiagnosticEm
 
 /// Parse arithmetic settings through the configuration diagnostic channel.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
-parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit_error,
+parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit_error, bool strict,
                         std::string_view field = "arithmetic.semantics") {
-  auto policy = amdgpu::parse_arithmetic_policy(semantics);
+  auto policy = amdgpu::parse_arithmetic_policy(semantics, strict);
   if (policy.failed()) {
-    return emit_error.emit() << field
-                             << ": Arithmetic semantics must be loose, bit_exact_best_effort, "
-                             << "bit_exact_strict, or bit_exact_strict_with_fp_status";
+    return emit_error.emit() << field << ": Arithmetic semantics must be loose, bit_exact, "
+                             << "bit_exact_nan, or bit_exact_nan_fp_status";
   }
   return policy;
 }
@@ -63,15 +62,17 @@ parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit
 /// Decode policy, using Loose for omitted configuration/checkpoint fields.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
 arithmetic_from_fb(const fb::ArithmeticPolicyConfig *policy, util::DiagnosticEmitter emit_error) {
-  return parse_arithmetic_config(
-      policy && policy->semantics() ? policy->semantics()->string_view() : "loose", emit_error);
+  return parse_arithmetic_config(policy && policy->semantics() ? policy->semantics()->string_view()
+                                                               : "loose",
+                                 emit_error, policy && policy->strict().value_or(false));
 }
 
-/// @brief Serialize the effective per-CU policy using its configuration name.
+/// @brief Serialize the global policy using its configuration name.
 inline flatbuffers::Offset<fb::ArithmeticPolicyConfig>
 arithmetic_to_fb(flatbuffers::FlatBufferBuilder &builder, amdgpu::ArithmeticPolicy policy) {
   return fb::CreateArithmeticPolicyConfig(
-      builder, builder.CreateString(amdgpu::arithmetic_semantics_name(policy.semantics)));
+      builder, builder.CreateString(amdgpu::arithmetic_semantics_name(policy.semantics)),
+      policy.strict);
 }
 
 /// @brief Launch override: disable checks, enable ordinary checks, or also enable XCNT.
@@ -150,7 +151,7 @@ inline util::FailureOr<std::string> read_config_file(const std::string &path,
 }
 
 /// The only JSON config version this build accepts, spelled as an integer token.
-inline constexpr std::string_view kConfigVersion = "2";
+inline constexpr std::string_view kConfigVersion = "3";
 inline constexpr std::string_view kConfigVersionGuide =
     "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version";
 

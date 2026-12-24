@@ -73,12 +73,13 @@ int packed_arithmetic(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_
     return error;
   }
   if constexpr (Gfx950) {
-    if (rocjitsu::arith::reports_fp_status(flags)) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
     }
-  } else if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >=
-             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  } else if (int error =
+                 rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;

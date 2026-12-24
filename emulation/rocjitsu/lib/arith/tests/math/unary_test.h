@@ -53,7 +53,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           input.v[1][lane] = 0xdeadbeefU;
         }
         int scenario = base / Lanes;
-        uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+        uint64_t flags = rocjitsu::arith::test::kStrictNan;
         if (scenario & 1) {
           flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
         }
@@ -176,13 +176,13 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
                                          : scenario % 3 == 1 ? 0x7f800000U
                                                              : 1U;
         }
-        uint64_t flags = ((iflag || (op == 4 && (scenario & 1)))
-                              ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                              : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) |
-                         (scenario & 1 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
-                         (scenario & 4 ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
-                         (scenario & 2 ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
-                         (!Gfx12 && (scenario & 8) ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
+        uint64_t flags =
+            ((iflag || (op == 4 && (scenario & 1))) ? rocjitsu::arith::test::kStrictFpStatus
+                                                    : rocjitsu::arith::test::kStrictNan) |
+            (scenario & 1 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+            (scenario & 4 ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
+            (scenario & 2 ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
+            (!Gfx12 && (scenario & 8) ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
         uint64_t mode = ((uint64_t(scenario) & 3) << 6) |
                         (scenario & 4 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
                         (scenario & 8 ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
@@ -275,12 +275,11 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000040U;
           const bool reporting = math_status || frexp_status || integral_status;
-          int wanted =
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !reporting
-                  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-              : !accepts_exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
-                  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                  : RJ_INTERNAL_ARITH_SUCCESS;
+          int wanted = semantics == rocjitsu::arith::test::kStrictFpStatus && !reporting
+                           ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                       : !accepts_exact && semantics == rocjitsu::arith::test::kStrictNan
+                           ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                           : RJ_INTERNAL_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v[d], actual.v[0], &status),
                     wanted);
           if (wanted) {
@@ -290,7 +289,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           }
           // SQRT status gets dedicated literal cases below; other semantics
           // must not access status even when supplied with valid storage.
-          if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (semantics != rocjitsu::arith::test::kStrictFpStatus) {
             EXPECT_EQ(status, 0x80000040U);
           }
           uint32_t effective = uint32_t(mode);
@@ -315,7 +314,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
                         input.v[d][lane] & ~(0xffffU << shift));
               expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(actual.v[d][lane] >> shift))),
                          f16_value(expected),
-                         precise ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                         precise ? rocjitsu::arith::test::kStrictNan
                                  : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/0x1p-24f, /*rtol=*/1.1e-3f);
             } else {
@@ -332,7 +331,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
                 expected = unary_reference(op, std::bit_cast<float>(raw), effective);
               }
               expect_f32(actual.v[d][lane], expected,
-                         precise ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                         precise ? rocjitsu::arith::test::kStrictNan
                                  : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/0.0f, /*rtol=*/2.5e-7f);
             }
@@ -369,8 +368,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           for (int lane = 0; lane < Lanes; ++lane) {
             r.v[0][lane] = base + lane;
           }
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                             RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
                          WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v[1], r.v[0], nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -411,7 +409,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
           }
           r.v[0][7] = sample.input;
           uint32_t status = 0x80000040U;
-          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+          ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus |
                              (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF),
                          exec_mask, 0, r.v[1], r.v[0], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
@@ -438,7 +436,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
                            exec_mask, clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0, r.v[0], r.v[0],
                            &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
-            bool report = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            bool report = semantics == rocjitsu::arith::test::kStrictFpStatus;
             bool exceptional = (exec_mask & 1) || ((exec_mask >> (Lanes - 1)) & 1);
             EXPECT_EQ(status, 0x80000000U | (report && exceptional && !clamp ? 0x40U : 0));
           }
@@ -454,17 +452,16 @@ template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Ca
   // The direct strict rejection is checked below.
   auto numeric = [call](uint64_t flags, WaveMask<Lanes> exec_mask, uint64_t mode, uint32_t *d,
                         const uint32_t *a, uint32_t *status) {
-    if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-      flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN) {
+      flags = (flags & ~(RJ_INTERNAL_ARITH_SEMANTICS_MASK | RJ_INTERNAL_ARITH_STRICT)) |
+              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT;
     }
     return call(flags, exec_mask, mode, d, a, status);
   };
   check_unary<Lanes, Half, false>(numeric, op, /*iflag=*/false, RJ_INTERNAL_ARITH_ALU_SDWA);
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
         continue; // Reporting is checked as unsupported by check_unary.
       }
       for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
@@ -472,7 +469,7 @@ template <int Lanes, bool Half, typename Call> void check_cdna_integral_unary(Ca
         for (int lane = 0; lane < Lanes; ++lane) {
           r.v[0][lane] = Half ? 0xabcd7d23U : 0xff812345U;
         }
-        const bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+        const bool strict = semantics == rocjitsu::arith::test::kStrictNan;
         uint32_t status = 0x80;
         ASSERT_EQ(call(cpu | semantics | ieee | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                        ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[0], r.v[0], &status),

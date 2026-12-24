@@ -221,7 +221,7 @@ set_tests_properties(
     RocjitsuVersion
     PROPERTIES
         PASS_REGULAR_EXPRESSION
-            "rocjitsu ${PROJECT_VERSION}[\r\n]+git revision: .+[\r\n]+git commit: .+[\r\n]+config_version: 2[\r\n]*$"
+            "rocjitsu ${PROJECT_VERSION}[\r\n]+git revision: .+[\r\n]+git commit: .+[\r\n]+config_version: 3[\r\n]*$"
 )
 set(_rj_paths_runtime "${CMAKE_CURRENT_BINARY_DIR}/paths-runtime")
 add_test(

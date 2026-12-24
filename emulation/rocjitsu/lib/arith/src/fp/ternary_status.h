@@ -21,7 +21,7 @@ int resolve_ternary_status(uint64_t &flags, uint64_t exec_mask, uint64_t mode, u
                                            !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)));
   flags = without_fp_status(flags);
   status = report ? status : nullptr;
-  return validate_semantics(flags);
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // First-pair DEN and the selected intermediate's DEN have separate qualification.

@@ -243,9 +243,6 @@ int gfx10_trig(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint
         mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
     return rocjitsu::arith::with_sdwa_output<LegacyOutput>(
         flags, exec, mode, d, [&](uint64_t core_mode) {
-          if (int error = rocjitsu::arith::validate_semantics(core_flags)) {
-            return error;
-          }
           return rocjitsu::arith::cdna_numeric_sfu<Native>(core_flags, exec, core_mode, d, a,
                                                            status);
         });
@@ -264,9 +261,6 @@ int gfx10_trig(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint
 // require it.
 int rj_internal_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig<false, true>(flags, exec_mask, mode, d, a, trapsts);
 }
 
@@ -275,9 +269,6 @@ int rj_internal_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // require it.
 int rj_internal_arith_v_sin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig_wave64<false, true>(flags, exec_mask, mode, d, a, trapsts);
 }
 
@@ -287,9 +278,6 @@ int rj_internal_arith_v_sin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_internal_arith_v_sin_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig<false, false>(flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
@@ -299,9 +287,6 @@ int rj_internal_arith_v_sin_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, ui
 int rj_internal_arith_v_sin_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig_wave64<false, false>(flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
@@ -310,9 +295,6 @@ int rj_internal_arith_v_sin_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, ui
 // require it.
 int rj_internal_arith_v_cos_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig<true, true>(flags, exec_mask, mode, d, a, trapsts);
 }
 
@@ -321,9 +303,6 @@ int rj_internal_arith_v_cos_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // require it.
 int rj_internal_arith_v_cos_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                                     const uint32_t *a, uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig_wave64<true, true>(flags, exec_mask, mode, d, a, trapsts);
 }
 
@@ -333,9 +312,6 @@ int rj_internal_arith_v_cos_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_internal_arith_v_cos_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig<true, false>(flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
@@ -345,9 +321,6 @@ int rj_internal_arith_v_cos_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, ui
 int rj_internal_arith_v_cos_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                           uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return trig_wave64<true, false>(flags, exec_mask, mode, d, a, excp_flag_user);
 }
 

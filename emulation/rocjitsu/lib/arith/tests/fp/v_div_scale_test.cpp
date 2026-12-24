@@ -3,6 +3,7 @@
 
 // Tests for division operand rescaling and the resulting condition mask.
 
+#include "common/semantics.h"
 #include "fp/div_omod_gfx11_test.h"
 #include "fp/div_scale_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -58,8 +59,8 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
   constexpr uint64_t one = Width == 32 ? 0x3f800000ULL : 0x3ff0000000000000ULL;
   constexpr uint64_t snan = Width == 32 ? 0x7f800001ULL : 0x7ff0000000000001ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t semantics :
+         {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
         for (int operand : {1, 2}) {
           Registers<8, Lanes> r;
@@ -341,8 +342,7 @@ void check_scale_down(Call call, const DivScaleCapture (&captures)[N]) {
       for (const auto &test : captures) {
         const uint32_t round = Width == 32 ? test.mode & 3 : (test.mode >> 2) & 3;
         const uint32_t denorm = Width == 32 ? (test.mode >> 4) & 3 : (test.mode >> 6) & 3;
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                               (uint64_t(round) << 24) |
+        const uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan | (uint64_t(round) << 24) |
                                (denorm & 1 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                                (denorm & 2 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
         Registers<8, Lanes> r;
@@ -361,9 +361,9 @@ void check_scale_down(Call call, const DivScaleCapture (&captures)[N]) {
         EXPECT_EQ(condition, test.condition ? ~Mask(0) : Mask(0));
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(read_fp(r.v + 6, lane, Width), test.d)
-              << std::hex << cpu << '/' << RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
-              << " mode 0x" << test.mode << " a 0x" << test.a << " flags 0x"
-              << test.instruction_flags << " lane " << std::dec << lane;
+              << std::hex << cpu << '/' << rocjitsu::arith::test::kStrictNan << " mode 0x"
+              << test.mode << " a 0x" << test.a << " flags 0x" << test.instruction_flags << " lane "
+              << std::dec << lane;
         }
       }
     }
@@ -390,7 +390,7 @@ template <int Width, int Lanes, typename Call> void check_repaired_lane(Call cal
         write_fp(r.v + 4, lane, Width, b);
       }
       Mask condition = 0;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), 0,
+      ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan, ~Mask(0), 0,
                      r.template operand < Width == 64 ? 2 : 1 > (6), &condition,
                      r.template operand < Width == 64 ? 2 : 1 > (0),
                      r.template operand < Width == 64 ? 2 : 1 > (2),
@@ -398,8 +398,8 @@ template <int Width, int Lanes, typename Call> void check_repaired_lane(Call cal
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(read_fp(r.v + 6, lane, Width), lane % 32 == 19 ? tiny_d : normal_d)
-            << std::hex << cpu << '/' << RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT << " lane "
-            << std::dec << lane;
+            << std::hex << cpu << '/' << rocjitsu::arith::test::kStrictNan << " lane " << std::dec
+            << lane;
       }
     }
   }
@@ -459,7 +459,7 @@ static void check_cdna_scale(Call call, Call inherited) {
       const int destination = sample & 1 ? 0 : 6;
       auto expected = input;
       Mask expected_condition = 0;
-      ASSERT_EQ(inherited(fp | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec_mask, signs,
+      ASSERT_EQ(inherited(fp | rocjitsu::arith::test::kStrictNan, exec_mask, signs,
                           expected.template operand < Width == 64 ? 2 : 1 > (destination),
                           &expected_condition,
                           expected.template operand < Width == 64 ? 2 : 1 > (0),
@@ -467,7 +467,7 @@ static void check_cdna_scale(Call call, Call inherited) {
                           expected.template operand < Width == 64 ? 2 : 1 > (4)),
                 0);
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
         auto actual = input;
         Mask condition = ~Mask(0);
         ASSERT_EQ(call(cpu | fp | semantics, exec_mask, signs | ignored,
@@ -512,8 +512,8 @@ static void check_cdna_scale(Call call, Call inherited) {
     }
   }
   Mask condition = 7;
-  EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr,
-                 &condition, nullptr, nullptr, nullptr),
+  EXPECT_EQ(call(rocjitsu::arith::test::kStrictFpStatus, Mask(0), 0, nullptr, &condition, nullptr,
+                 nullptr, nullptr),
             RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   EXPECT_EQ(condition, Mask(7));
   EXPECT_EQ(call(0, Mask(0), 0, nullptr, &condition, nullptr, nullptr, nullptr), 0);

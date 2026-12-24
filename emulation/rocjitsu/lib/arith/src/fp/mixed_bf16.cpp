@@ -60,9 +60,8 @@ int run(rocjitsu::arith::MixedFma destination, uint64_t flags, uint32_t exec_mas
                                             rocjitsu::arith::kFmaGuestFpFlags)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >
-      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(

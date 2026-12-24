@@ -3,6 +3,7 @@
 
 // Tests for lit-multiply special values and gfx11/gfx12 modifier behavior.
 
+#include "common/semantics.h"
 #include "fp/captured_gfx11_test.h"
 #include "graphics/helpers.h"
 #include "rj_arith/detail/rj_arith_graphics.h"
@@ -43,8 +44,8 @@ TEST(Mullit, Gfx10PlainStrictStatusPreservesSeed) {
     d[0] = 0xdeadbeef;
     const uint32_t *ap = a, *bp = b, *cp = c;
     uint32_t *dp = d, sticky = 0x55;
-    for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    for (auto policy :
+         {rocjitsu::arith::test::kStrictFpStatus, rocjitsu::arith::test::kStrictNan}) {
       auto flags = policy | RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
       ASSERT_EQ(call(flags, 1ULL << 63, 0, dp, ap, bp, cp, &sticky), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[63], 0x7f800000u);
@@ -178,9 +179,9 @@ template <int Lanes, class Call> void check_gfx1151_dpp(Call call) {
   constexpr uint64_t mode = RJ_INTERNAL_ARITH_FP_ROUND_ZERO | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                             RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   for (uint64_t dpp : {dpp_modes[0], mirror}) {
-    for (uint64_t policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t policy :
+         {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+          rocjitsu::arith::test::kStrictFpStatus}) {
       Registers<3, Lanes> r;
       r.v[0][Lanes - 8] = 0x7f7fffff;
       r.v[1][Lanes - 8] = r.v[2][Lanes - 8] = 0;

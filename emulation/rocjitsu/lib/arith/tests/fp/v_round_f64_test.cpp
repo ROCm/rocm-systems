@@ -3,6 +3,7 @@
 
 // Tests for FP64 rounding to integral values and FRACT.
 
+#include "common/semantics.h"
 #include "fp/captured_gfx11_test.h"
 #include "fp/loose_unary_f64.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -259,7 +260,7 @@ TEST(FpRoundF64, DirectedRounding) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
       for (uint64_t rounding : {uint64_t(0), RJ_INTERNAL_ARITH_FP_ROUND_UP,
                                 RJ_INTERNAL_ARITH_FP_ROUND_DOWN, RJ_INTERNAL_ARITH_FP_ROUND_ZERO}) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << rounding);
@@ -491,8 +492,7 @@ TEST(FpIntegralF64Legacy, SignalingNan) {
       Registers<4, 64> r;
       write_fp(r.v, 0, 64, 0xfff0123456789abcULL);
       uint32_t status = 0x100;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, r.v + 2, r.v,
-                     &status),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 1, 0, r.v + 2, r.v, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 2, 0, 64), 0xfff8123456789abcULL);
       EXPECT_EQ(status, 0x100U);
@@ -508,9 +508,8 @@ TEST(FpFractF64, RoundsTinyNegativeBelowOne) {
     words[0][63] = 1;
     words[1][63] = 0x80000000;
     uint32_t status = 0x80;
-    ASSERT_EQ(rj_internal_arith_v_fract_f64_w64_gfx12(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL << 63, 0,
-                  d, a, &status),
+    ASSERT_EQ(rj_internal_arith_v_fract_f64_w64_gfx12(cpu | rocjitsu::arith::test::kStrictFpStatus,
+                                                      1ULL << 63, 0, d, a, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(words[0][63], 0xffffffffu);
     EXPECT_EQ(words[1][63], 0x3fefffffu);
@@ -525,16 +524,15 @@ TEST(FpFractF64Gfx10, StrictModesUseRdnaStatus) {
   const auto check = [](auto call, auto exec) {
     Registers<4, 64> r;
     write_fp(r.v, 0, 64, 0x7ff0000000000000ULL);
-    const uint64_t mode3 = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    const uint64_t mode3 =
+        rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     EXPECT_EQ(call(mode3, exec, 0, r.v + 2, r.v, nullptr), RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     uint32_t status = 0x100;
     ASSERT_EQ(call(mode3, exec, 0, r.v + 2, r.v, &status), RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x101U);
-    EXPECT_EQ(
-        call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-             exec, 0, r.v + 2, r.v, nullptr),
-        RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(call(rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, exec, 0,
+                   r.v + 2, r.v, nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(call(mode3, 0, 0, r.v + 2, r.v, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
   };
   check(rj_internal_arith_v_fract_f64_w32_gfx10, uint32_t(1));
@@ -544,10 +542,9 @@ TEST(FpFractF64Gfx10, StrictModesUseRdnaStatus) {
 // With IEEE clear, only Loose takes the _gfx908 model, which quiets the signaling NaN. Every
 // bit-exact mode returns the RDNA3 result; only mode 3 adds INVALID with DX10_CLAMP clear.
 TEST(FpFractF64Gfx10, QuietsSignalingNaNOnlyInLoose) {
-  constexpr uint64_t modes[] = {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  constexpr uint64_t modes[] = {
+      RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+      rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics : modes) {
       for (bool wave64 : {false, true}) {
@@ -568,8 +565,7 @@ TEST(FpFractF64Gfx10, QuietsSignalingNaNOnlyInLoose) {
         EXPECT_EQ(out[1][lane],
                   semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE ? 0x7ff80000u : 0x7ff00000u)
             << semantics << ' ' << wave64;
-        const bool report =
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const bool report = semantics == rocjitsu::arith::test::kStrictFpStatus;
         EXPECT_EQ(status, report ? 0x101u : 0x100u) << semantics << ' ' << wave64;
       }
     }

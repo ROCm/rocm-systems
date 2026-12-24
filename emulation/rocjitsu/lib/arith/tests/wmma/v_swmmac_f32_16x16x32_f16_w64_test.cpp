@@ -223,7 +223,7 @@ TEST(SwmmacF32F16W64, CapturedRegisters) {
       }
       const int d = key == 0 ? 29 : 24;
       ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                    cpu | rocjitsu::arith::test::kStrictNan,
                     key == 0 ? 0 : RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2, r.v + d, r.v, r.v + 8,
                     r.v[32]),
                 RJ_INTERNAL_ARITH_SUCCESS);

@@ -192,7 +192,7 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
           for (auto &reg : result) {
             reg.fill(test.initial);
           }
-          const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+          const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                                  (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
           Entry fn = gfx950 ? rj_internal_arith_v_mfma_i32_16x16x32_i8_w64_gfx950
                             : rj_internal_arith_v_mfma_i32_16x16x32_i8_w64;
@@ -240,7 +240,7 @@ TEST(DenseIntegerMatrix, Gfx90aOverflowModeSaturatesHardwareWitness) {
         for (auto &reg : acc_storage) {
           reg.fill(0x7fffffe0u);
         }
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                                (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
         ASSERT_EQ(form.entry(flags, 0, dst.data(), ab.data(), ab.data(), acc.data()),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -280,7 +280,7 @@ TEST(DenseIntegerMatrix, OverflowModeSaturatesEachHardwarePassWitness) {
         for (auto &reg : acc_storage) {
           reg.fill(0x7ffffc17u);
         }
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                                (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
         ASSERT_EQ(
             entry(flags, 0, dst.data(), RegisterOperand{src_a}, RegisterOperand{src_b}, acc.data()),
@@ -316,7 +316,7 @@ TEST(DenseIntegerMatrix, SingleBatchBlgpBroadcastPreservedOnGfx942Only) {
   uint32_t *dst[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
   constexpr uint64_t blgp4 = 4ULL << RJ_INTERNAL_ARITH_MFMA_BLGP_SHIFT;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus;
     ASSERT_EQ(rj_internal_arith_v_mfma_i32_16x16x32_i8_w64(flags, blgp4, dst, src_a, src_b, acc),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(result[0][0], 32u);
@@ -368,8 +368,8 @@ TEST(DenseIntegerMatrix, MfmaK4PreservesPartiallyOverlappingAccumulators) {
             expected[d_start + reg * stride + lane] = c[reg][lane];
           }
         }
-        ASSERT_EQ(shape.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0,
-                              d.data(), zero.data(), zero.data(), c.data()),
+        ASSERT_EQ(shape.entry(cpu | rocjitsu::arith::test::kStrictFpStatus, 0, d.data(),
+                              zero.data(), zero.data(), c.data()),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(actual, expected);
       }
@@ -401,7 +401,7 @@ TEST(DenseIntegerMatrix, MfmaGfx950PerPassSaturationWideShapes) {
       ref_c[r] = ref[r].data();
     }
     const uint64_t base_flags =
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_INTERNAL_ARITH_FP16_OVFL;
+        rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP16_OVFL;
     ASSERT_EQ(
         fn(RJ_INTERNAL_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, ref_c.data()),
         RJ_INTERNAL_ARITH_SUCCESS);

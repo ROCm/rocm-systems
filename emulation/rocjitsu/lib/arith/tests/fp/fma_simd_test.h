@@ -9,6 +9,7 @@
 #include "common/cpu.h"
 #include "common/floating_point.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_cpu/rj_cpu.h"
@@ -32,7 +33,7 @@ template <int Lanes, typename Call> void check_half_fma_directed_flush(Call call
       r.v[0][0] = 0x0800;
       r.v[2][0] = negative ? 0x0ab1 : 0x8ab1;
       r.v[4][0] = negative ? 0x8400 : 0x0400;
-      uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+      uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                        RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                        (negative ? RJ_INTERNAL_ARITH_FP_ROUND_DOWN : RJ_INTERNAL_ARITH_FP_ROUND_UP);
       ASSERT_EQ(call(flags, Mask(1), 0, r.v[6], r.v[0], r.v[2], r.v[4], nullptr),
@@ -49,9 +50,8 @@ template <int Width, int Lanes, bool Packed = false, typename Call>
 void check_fma_simd(Call call, const std::vector<uint64_t> &instruction_flag_cases,
                     bool check_register_input_flush = true,
                     const std::vector<uint64_t> &semantics_cases = {
-                        RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+                        RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan,
+                        rocjitsu::arith::test::kStrictFpStatus}) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   const auto cpus = supported_cpu_levels();
   if (check_register_input_flush) {

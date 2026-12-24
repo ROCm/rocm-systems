@@ -35,8 +35,8 @@ TEST(RdnaPackedFmac, SourceRouteDependsOnGenerationAndAbsBitsNegateHighComponent
       dest[62] = 0xdeadbeef;
       dest[63] = 0x4c003c00; // 16, 1
       uint32_t status = 0x40;
-      EXPECT_EQ(api(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
-                    descriptor | signs, dp, ap, bp, &status),
+      EXPECT_EQ(api(rocjitsu::arith::test::kStrictFpStatus, exec, descriptor | signs, dp, ap, bp,
+                    &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(dest[62], 0xdeadbeef);
       EXPECT_EQ(dest[63], expected);
@@ -48,9 +48,9 @@ TEST(RdnaPackedFmac, SourceRouteDependsOnGenerationAndAbsBitsNegateHighComponent
         std::pair{RJ_INTERNAL_ARITH_ALU_ABS_A, 0x48004200u}}) {
     dest[63] = 0x4c003c00;
     uint32_t status = 0x40;
-    ASSERT_EQ(rj_internal_arith_v_pk_fmac_f16_w64_gfx10(
-                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec,
-                  descriptor | signs, dp, ap, bp, &status),
+    ASSERT_EQ(rj_internal_arith_v_pk_fmac_f16_w64_gfx10(rocjitsu::arith::test::kStrictFpStatus,
+                                                        exec, descriptor | signs, dp, ap, bp,
+                                                        &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(dest[63], expected);
     EXPECT_EQ(status, 0x40u);
@@ -129,10 +129,10 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
         uint32_t status = 0x80000000U;
         int result = entry(cpu | semantics | fp, Mask(1), RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[2],
                            r.v[0], r.v[1], &status);
-        if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           r.expect_preserved(before, 0, 0);
-        } else if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+        } else if (semantics == rocjitsu::arith::test::kStrictNan) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           r.expect_preserved(before, 0, 0);
         } else {
@@ -177,10 +177,10 @@ TEST(FpPkFmacF16W64Gfx942, SdwaOutput) {
           cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
           RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, regs.v[2], regs.v[0],
           regs.v[1], &status);
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+      if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         regs.expect_preserved(before, 0, 0);
-      } else if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+      } else if (semantics == rocjitsu::arith::test::kStrictNan) {
         EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         regs.expect_preserved(before, 0, 0);
       } else {

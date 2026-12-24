@@ -192,7 +192,7 @@ which is the better of the two failures for a checkpoint request.
   Values that look like integers or booleans are stored as such. Keys are
   checked against the selected backend's schema. An unknown key reports the
   available options; `mirage emulators -l` also lists them. The rocjitsu
-  emulator option `arithmetic_semantics` is profile-only. Use `--bit-exact`
+  emulator options `arithmetic_semantics` and `arithmetic_strict` are profile-only. Use `--bit-exact`
   for a one-run override.
 * `--plugin NAME` enables an execution plugin (e.g. `race`, `logging`)
   with its schema defaults. Repeatable, and merged with whatever the
@@ -226,11 +226,11 @@ which is the better of the two failures for a checkpoint request.
   names a `dbt_guest.simulator_config`, cannot be copied this way and is
   refused — set `cpu_thread_budget` in the file instead.
 * `--bit-exact` prefers bit-exact CPU arithmetic where supported by rj-arith,
-  permitting approximate fallback elsewhere (`bit_exact_best_effort`). It does
+  permitting approximate fallback elsewhere (`bit_exact` with `strict: false`). It does
   not require FP status or guarantee exactness. For strict modes and the default,
   use the expert [JSON policy](../../rocjitsu/docs/configuration.md#cpu-arithmetic-policy).
   Supply arithmetic in one JSON source: either the saved profile's
-  `emulator.options.arithmetic_semantics` or the simulator config's top-level
+  `emulator.options` (`arithmetic_semantics` and `arithmetic_strict`) or the simulator config's top-level
   `arithmetic`. Supplying both is an error even with `--bit-exact`.
   To customize a bundled simulator config, copy it, edit its arithmetic
   policy and pass the copy with `--config`. Use a profile without an arithmetic setting.

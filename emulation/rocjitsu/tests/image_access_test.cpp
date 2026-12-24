@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "gfx11_mimg_test_common.h"
 #include "rdna_arithmetic/samples.h"
@@ -4077,15 +4078,15 @@ void check_rdna_image_lod(IsaFamily arch) {
   cfg.sgprs_per_wf = 104;
   cfg.vgprs_per_wf = 4;
   const auto decoder = Decoder::create(cfg.arch);
-  for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactBestEffort,
-                         amdgpu::ArithmeticSemantics::BitExactStrict,
-                         amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-    cfg.arithmetic.semantics = semantics;
+  for (auto semantics :
+       {amdgpu::ArithmeticSemantics::BitExact, amdgpu::ArithmeticSemantics::BitExactNan,
+        amdgpu::ArithmeticSemantics::BitExactNanFpStatus}) {
+    cfg.arithmetic = capture_test_policy(semantics);
     for (unsigned lanes : {32U, 64U}) {
       std::unique_ptr<amdgpu::ComputeUnitCore> cu;
       ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "image_cu", cfg, &memory, &l2));
       // Also cover the portable footprint on hosts with vector backends.
-      if (semantics == amdgpu::ArithmeticSemantics::BitExactStrict) {
+      if (semantics == amdgpu::ArithmeticSemantics::BitExactNan) {
         cu->limit_arithmetic_cpu_level(0);
       }
       auto *wave = cu->dispatch_wf(0, 0, 104, 4, lanes);

@@ -4,6 +4,7 @@
 /// @file scalar_f16_constant_test.cpp
 /// @brief Decoded scalar F16 source formatting and full-word destination controls.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
@@ -43,7 +44,7 @@ TEST(ScalarF16ConstantTest, Rdna35MinFormatsNumericInlineFloats) {
   amdgpu::L2Cache cache{"rdna35_scalar_f16_cache"};
   amdgpu::ComputeUnitCore::Config config{};
   // Keep bitwise and FP-status checks independent of the application default.
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
@@ -73,8 +74,8 @@ TEST(Rdna35ScalarFp, WaveModesAndExceptionsWithEmptyExec) {
   amdgpu::GpuMemory memory{"scalar_fp_memory"};
   amdgpu::L2Cache l2{"scalar_fp_l2"};
   amdgpu::ComputeUnitCore::Config config{};
-  // FP causes are reported only in BitExactStrictWithFpStatus.
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  // FP causes are reported only in BitExactNanFpStatus.
+  config.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
@@ -159,7 +160,7 @@ TEST(Rdna35ScalarFp, PairedScalarAndVectorResultsAndCauses) {
     amdgpu::L2Cache l2{"rdna35_scalar_pairs"};
     amdgpu::ComputeUnitCore::Config config{};
     config.arch = IsaFamily::Rdna3_5;
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    config.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 24;
@@ -287,13 +288,13 @@ TEST(Rdna35ScalarFp, NanPolicyAndAliasing) {
       {0xa0020100, 0x2f1, 0x3f800000, 0x33800000, 0x3f800001, 32, false},
   };
   for (int lanes : {32, 64}) {
-    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus,
-                           amdgpu::ArithmeticSemantics::Loose}) {
+    for (auto semantics :
+         {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, amdgpu::ArithmeticSemantics::Loose}) {
       amdgpu::GpuMemory memory("rdna35_scalar_policy");
       amdgpu::L2Cache cache("rdna35_scalar_policy");
       amdgpu::ComputeUnitCore::Config config{};
       config.arch = rocjitsu::IsaFamily::Rdna3_5;
-      config.arithmetic = {semantics};
+      config.arithmetic = capture_test_policy(semantics);
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 8;
@@ -366,7 +367,7 @@ protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     config.arch = GetParam().arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;

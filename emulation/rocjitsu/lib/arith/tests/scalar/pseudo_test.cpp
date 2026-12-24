@@ -3,6 +3,7 @@
 
 // Tests for scalar-result special functions without EXEC masking.
 
+#include "common/semantics.h"
 #include "math/unary_test.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include <bit>
@@ -63,15 +64,12 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
             mode |= RJ_INTERNAL_ARITH_ALU_CLAMP;
           }
           uint32_t d = 123, status = 0x80000000U;
-          int wanted =
-              Gfx1250 &&
-                      (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                       semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT)
-                  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                  : RJ_INTERNAL_ARITH_SUCCESS;
+          int wanted = Gfx1250 && (semantics == rocjitsu::arith::test::kStrictFpStatus ||
+                                   semantics == rocjitsu::arith::test::kStrictNan)
+                           ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                           : RJ_INTERNAL_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, mode, &d, a, &status), wanted);
-          if (!Gfx1250 &&
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+          if (!Gfx1250 && semantics == rocjitsu::arith::test::kStrictFpStatus) {
             EXPECT_EQ(status & ~0x3fU, 0x80000000U);
           } else {
             EXPECT_EQ(status, 0x80000000U);
@@ -86,7 +84,7 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
             EXPECT_EQ(d >> 16, 0U);
             expected = f16_value(half_unary_reference(op, a, uint32_t(mode), false));
             expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(d))), expected,
-                       precise ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                       precise ? rocjitsu::arith::test::kStrictNan
                                : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                        /*atol=*/0x1p-24f, /*rtol=*/1.1e-3f);
           } else {
@@ -98,7 +96,7 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
               expected = !(expected > 0) ? 0 : std::min(expected, 1.0f);
             }
             expect_f32(d, expected,
-                       precise ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+                       precise ? rocjitsu::arith::test::kStrictNan
                                : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                        /*atol=*/0.0f, /*rtol=*/2.5e-7f);
           }
@@ -160,15 +158,15 @@ TEST(PseudoMath, Gfx1201ScalarDestinationExceptionFlags) {
   };
   for (auto cpu : supported_cpu_levels()) {
     for (const auto &c : cases) {
-      const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
       uint32_t result = 0xdeadbeef, status = 0x80000040;
       ASSERT_EQ(c.call(cpu | semantics | c.flags, c.modifiers, &result, c.input, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result, c.result);
       EXPECT_EQ(status, 0x80000040U | c.causes);
       uint32_t numeric = 0xdeadbeef;
-      ASSERT_EQ(c.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | c.flags, c.modifiers,
-                       &numeric, c.input, nullptr),
+      ASSERT_EQ(c.call(cpu | rocjitsu::arith::test::kStrictNan | c.flags, c.modifiers, &numeric,
+                       c.input, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(numeric, c.result);
     }
@@ -342,7 +340,7 @@ TEST(PseudoMath, NaNModifiers) {
     for (const auto &sample : cases) {
       for (int i = 0; i < 2; ++i) {
         uint32_t d = 0, status = 0x80000000U;
-        ASSERT_EQ(sample.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+        ASSERT_EQ(sample.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
                               modes[i] | RJ_INTERNAL_ARITH_ALU_OMOD_HALF, &d, sample.input,
                               &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
@@ -355,13 +353,12 @@ TEST(PseudoMath, NaNModifiers) {
 
 TEST(PseudoScalarStatus, RequiresStorageBeforeWritingExplicitStatusResult) {
   uint32_t result = 0xdeadbeef;
-  EXPECT_EQ(
-      rj_internal_arith_v_s_sqrt_f32(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0,
-                                     &result, 0x7f800001, nullptr),
-      RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(rj_internal_arith_v_s_sqrt_f32(rocjitsu::arith::test::kStrictFpStatus, 0, &result,
+                                           0x7f800001, nullptr),
+            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(result, 0xdeadbeefu);
-  EXPECT_EQ(rj_internal_arith_v_s_sqrt_f32(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, &result,
-                                           0, nullptr),
-            RJ_INTERNAL_ARITH_SUCCESS);
+  EXPECT_EQ(
+      rj_internal_arith_v_s_sqrt_f32(rocjitsu::arith::test::kStrictNan, 0, &result, 0, nullptr),
+      RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, 0u);
 }

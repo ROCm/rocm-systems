@@ -9,13 +9,20 @@ namespace {
 template <auto Operation, typename Mask, typename... Args>
 int gfx1250_fma(uint64_t flags, Mask exec_mask, Args... args) {
   using namespace rocjitsu::arith;
-  // CDNA5 qualification is pending, so strict numerics are not promised (as for gfx1250 MUL).
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-  }
   if (reports_fp_status(flags)) {
     int error = Operation(without_fp_status(flags), Mask(0), args..., nullptr);
-    return error ? error : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (error) {
+      return error;
+    }
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
+    }
+  }
+  // Reuse the existing numerical model for a permissive exact request, including
+  // its guest rounding. Qualification of the corresponding CDNA5 forms is pending.
+  if (int error = inherited_numeric(flags)) {
+    return error;
   }
   return Operation(flags, exec_mask, args..., nullptr);
 }

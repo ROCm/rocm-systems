@@ -9,14 +9,16 @@
 #include <vector>
 
 namespace rocjitsu::arith::test {
+inline constexpr uint64_t kStrictNan =
+    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN | RJ_INTERNAL_ARITH_STRICT;
+inline constexpr uint64_t kStrictFpStatus =
+    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS | RJ_INTERNAL_ARITH_STRICT;
+
 inline std::vector<uint64_t> semantics_modes() {
-  return {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  return {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, kStrictNan,
+          kStrictFpStatus};
 }
 
-// Loose and mode 1 may take approximate shortcuts.
-inline std::vector<uint64_t> hardware_semantics() {
-  return {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT};
-}
+// Callers of this helper compare complete numerical result encodings.
+inline std::vector<uint64_t> hardware_semantics() { return {kStrictNan}; }
 } // namespace rocjitsu::arith::test

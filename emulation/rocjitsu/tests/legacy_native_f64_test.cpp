@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Older FP64 native math and range-reduction table: guest controls, aliases and masks.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "rj_arith/rj_arith.h"
@@ -48,12 +49,13 @@ double reference(double value, int operation, bool ieee) {
 // The bridge owns source selection, paired-register aliasing and conversion of MODE to ABI flags.
 // The direct native operations have separate silicon value/status vectors in the arithmetic tests.
 uint64_t gfx10_native_reference(uint64_t raw, int operation, uint32_t mode, uint64_t modifiers,
-                                uint32_t &causes) {
+                                uint32_t &causes, bool report) {
   auto run = operation == 0   ? rj_internal_arith_v_rcp_f64_w32
              : operation == 1 ? rj_internal_arith_v_rsq_f64_w32
                               : rj_internal_arith_v_sqrt_f64_w32;
-  const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                         (uint64_t((mode >> 2) & 3) << 24) |
+  const uint64_t flags = (report ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS
+                                 : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT) |
+                         RJ_INTERNAL_ARITH_STRICT | (uint64_t((mode >> 2) & 3) << 24) |
                          ((mode & 0x40) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                          ((mode & 0x80) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
                          ((mode & 0x100) ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) |
@@ -148,14 +150,14 @@ TEST(LegacyNativeF64, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-            ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-        if (cdna && semantics >= ArithmeticSemantics::BitExactStrict) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact,
+            ArithmeticSemantics::BitExactNan, ArithmeticSemantics::BitExactNanFpStatus}) {
+        if (cdna && semantics >= ArithmeticSemantics::BitExactNan) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -221,8 +223,9 @@ TEST(LegacyNativeF64, Arithmetic) {
                 const bool active = (exec_mask >> lane & 1) && !sample.suppress;
                 uint64_t raw = sample.scalar ? 0x3ff8000000000000ULL : input[lane];
                 if (active && native) {
-                  expected = gfx10_native_reference(raw, operation, sample.mode, modifiers,
-                                                    expected_status);
+                  expected = gfx10_native_reference(
+                      raw, operation, sample.mode, modifiers, expected_status,
+                      semantics == ArithmeticSemantics::BitExactNanFpStatus);
                 } else if (active) {
                   if (sample.absolute) {
                     raw &= 0x7fffffffffffffffULL;
@@ -252,10 +255,9 @@ TEST(LegacyNativeF64, Arithmetic) {
                     (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
                 EXPECT_EQ(actual, expected) << "lane=" << lane;
               }
-              EXPECT_EQ(wave->trapsts(),
-                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus
-                            ? expected_status
-                            : 0x100u);
+              EXPECT_EQ(wave->trapsts(), semantics == ArithmeticSemantics::BitExactNanFpStatus
+                                             ? expected_status
+                                             : 0x100u);
             }
           }
         }
@@ -305,14 +307,14 @@ TEST(LegacyNativeF64, TrigPreop) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-            ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact,
+            ArithmeticSemantics::BitExactNan, ArithmeticSemantics::BitExactNanFpStatus}) {
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;

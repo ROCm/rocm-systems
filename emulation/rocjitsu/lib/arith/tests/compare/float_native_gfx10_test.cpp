@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "compare/rdna_float_compare_test.h"
 #include "rj_arith/rj_arith.h"
 
@@ -21,8 +22,8 @@ TEST(CompareSdwaGfx10, StatusMasksAndValidation) {
   constexpr uint64_t unordered = (uint64_t{8} << RJ_INTERNAL_ARITH_CMP_SDWA_PRED_SHIFT) |
                                  (5u << RJ_INTERNAL_ARITH_CMP_SDWA_SEL_A_SHIFT) |
                                  (4u << RJ_INTERNAL_ARITH_CMP_SDWA_SEL_B_SHIFT);
-  constexpr uint64_t status_flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                                    RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+  constexpr uint64_t status_flags =
+      rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
   uint64_t result = ~last;
   uint32_t state = 0x20;
   EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, last, unordered, &result, a, b,
@@ -46,8 +47,8 @@ TEST(CompareSdwaGfx10, StatusMasksAndValidation) {
                                                        nullptr, b, &state),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(result, 0x1234u);
-  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                       last, unordered, &result, a, b, nullptr),
+  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(rocjitsu::arith::test::kStrictNan, last,
+                                                       unordered, &result, a, b, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, last);
   EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(status_flags, 0, unordered, &result, nullptr,
@@ -68,9 +69,8 @@ TEST(CompareSdwaGfx10, StatusMasksAndValidation) {
   constexpr uint64_t truth = (uint64_t{15} << RJ_INTERNAL_ARITH_CMP_SDWA_PRED_SHIFT) |
                              (5u << RJ_INTERNAL_ARITH_CMP_SDWA_SEL_A_SHIFT) |
                              (4u << RJ_INTERNAL_ARITH_CMP_SDWA_SEL_B_SHIFT);
-  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                       last | 1, truth, odd, nullptr, nullptr,
-                                                       nullptr),
+  EXPECT_EQ(rj_internal_arith_v_cmp_sdwa_f16_w64_gfx10(rocjitsu::arith::test::kStrictNan, last | 1,
+                                                       truth, odd, nullptr, nullptr, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(vgpr[31], 0x1u);
   EXPECT_EQ(vgpr[32], 0x80000000u);
@@ -79,9 +79,8 @@ TEST(CompareSdwaGfx10, StatusMasksAndValidation) {
   EXPECT_EQ(rj_internal_arith_v_cmp_u_f16_w64_gfx1150(status_flags, last, unordered, &result, a, b,
                                                       &state),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
-  EXPECT_EQ(rj_internal_arith_v_cmp_u_f16_w64_gfx12(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, last, unordered,
-                &result, a, b, &state),
+  EXPECT_EQ(rj_internal_arith_v_cmp_u_f16_w64_gfx12(rocjitsu::arith::test::kStrictFpStatus, last,
+                                                    unordered, &result, a, b, &state),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 
@@ -89,13 +88,13 @@ TEST(CompareDppGfx12, ActiveExplicitNullIsRejectedBeforeWrites) {
   uint32_t input[32]{};
   const uint32_t *a = input;
   constexpr uint64_t mode = RJ_INTERNAL_ARITH_DPP8;
-  constexpr uint64_t report = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  constexpr uint64_t report = rocjitsu::arith::test::kStrictFpStatus;
   uint32_t result = 0x55;
   EXPECT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx12(report, 1, mode, &result, a, a, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(result, 0x55u);
-  EXPECT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx12(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                     1, mode, &result, a, a, nullptr),
+  EXPECT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx12(rocjitsu::arith::test::kStrictNan, 1, mode,
+                                                     &result, a, a, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, 1u);
   EXPECT_EQ(
@@ -120,7 +119,7 @@ TEST(CompareRdnaStatus, ExplicitStorageIndependentOfDx10AndData) {
       if (dx10 && fn == register_case<CaseCall64, rj_internal_arith_v_cmp_u_f64_w64_gfx12>) {
         continue;
       }
-      const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | dx10;
+      const uint64_t flags = rocjitsu::arith::test::kStrictFpStatus | dx10;
       uint64_t result = 0x55;
       EXPECT_EQ(fn(flags, 1, 0, &result, operands, operands, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
@@ -914,8 +913,7 @@ TEST(CompareGfx10StatusAliasing, Arithmetic) {
   r.v[0][31] = 0x7fc00001;
   uint32_t result = 0;
   ASSERT_EQ(rj_internal_arith_v_cmp_eq_f32_w32_gfx10(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                    RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+                rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
                 (1U << 31) | 1U, RJ_INTERNAL_ARITH_ALU_CLAMP, &result, r.v[0], r.v[2], r.v[2]),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(result, 1U);
@@ -941,7 +939,7 @@ TEST(CompareF64Gfx10, PoisonedStackKeepsLaneMasks) {
   const uint32_t *a[]{zero[0], zero[1]}, *b[]{one[0], one[1]};
   for (uint64_t cpu : supported_cpu_levels()) {
     SCOPED_TRACE(cpu);
-    const uint64_t numeric = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    const uint64_t numeric = cpu | rocjitsu::arith::test::kStrictNan;
     uint32_t mask = 0x55;
     poison_stack();
     EXPECT_EQ(rj_internal_arith_v_cmp_eq_f64_w32_gfx10(numeric, ~0u, 0, &mask, a, b, nullptr),

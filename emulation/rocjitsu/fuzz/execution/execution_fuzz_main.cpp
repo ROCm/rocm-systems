@@ -520,7 +520,9 @@ int main(int argc, char **argv) {
         (total.arithmetic_flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >> 16);
     std::cout << ",\"arithmetic_semantics\":\""
               << rocjitsu::amdgpu::arithmetic_semantics_name(semantics)
-              << "\",\"arithmetic_cpu\":\"" << rj_internal_cpu_name(total.arithmetic_flags) << '"';
+              << "\",\"arithmetic_strict\":"
+              << ((total.arithmetic_flags & RJ_INTERNAL_ARITH_STRICT) ? "true" : "false")
+              << ",\"arithmetic_cpu\":\"" << rj_internal_cpu_name(total.arithmetic_flags) << '"';
   }
   std::cout << "}\n";
   return 0;

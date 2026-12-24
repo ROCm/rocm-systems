@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Older floating MFMA broadcast mapping, guest/fixed denormals and accumulator banks.
+#include "arith_policy_test_util.h"
 #include "rj_arith/rj_arith.h"
 #include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/code/rj_code.h"
@@ -45,10 +46,10 @@ void broadcast_banks_and_denormals(int format) {
     ScopedIsaExecutionBackend backend(arch == rocjitsu::IsaFamily::Cdna1
                                           ? &cdna1::execution_backend()
                                           : &cdna2::execution_backend());
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort}) {
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact}) {
       ComputeUnitCore::Config config{};
       config.arch = arch;
-      config.arithmetic = {semantics};
+      config.arithmetic = capture_test_policy(semantics);
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 256;

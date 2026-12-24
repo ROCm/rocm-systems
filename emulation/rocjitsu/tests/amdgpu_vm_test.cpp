@@ -176,7 +176,7 @@ TEST(CommandProcessorTest, FanoutAndShaderEngineRotationSkipNarrowRegisterBlocks
   const std::string wide = R"({"name":"se1","type":"shader_engine","children":[
     {"name":"cu","type":"compute_unit","config":[{"key":"sgprs_per_wf","value":"104"}]}]})";
   const std::string json =
-      R"({"config_version":2,"exec_mode":"clocked","num_threads":1,"vm":{"arch":"cdna3"},
+      R"({"config_version":3,"exec_mode":"clocked","num_threads":1,"vm":{"arch":"cdna3"},
     "topology":{"root":{"type":"soc","children":[{"name":"vram","type":"gpu_memory"},
     {"name":"xcd0","type":"xcd","children":[{"name":"cp","type":"command_processor"},
     {"name":"l2","type":"l2_cache"},)" +
@@ -660,7 +660,7 @@ TEST(LdsAllocationTest, PacketGroupSizeMaterializesDynamicWorkgroupBacking) {
 }
 
 TEST(VmLifecycleTest, CreateAndDestroy) {
-  std::string json = R"({"config_version":2,"max_ticks":10000,"num_threads":1,
+  std::string json = R"({"config_version":3,"max_ticks":10000,"num_threads":1,
     "vm":{"arch":"cdna3"},
     "topology":{
       "root":{
@@ -716,13 +716,13 @@ TEST(VmLifecycleTest, CreateAndDestroy) {
 }
 
 TEST(VmLifecycleTest, MissingArchFails) {
-  const char *json = R"({"config_version":2,"vm":{"gpu":{"num_shader_engines":1}}})";
+  const char *json = R"({"config_version":3,"vm":{"gpu":{"num_shader_engines":1}}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }
 
 TEST(VmLifecycleTest, InvalidArchFails) {
-  const char *json = R"({"config_version":2,"vm":{"arch":"bogus"}})";
+  const char *json = R"({"config_version":3,"vm":{"arch":"bogus"}})";
   rj_vm_t *handle = nullptr;
   EXPECT_NE(rj_vm_create_from_string(json, RJ_VM_MODE_DEFAULT, &handle), ROCJITSU_STATUS_SUCCESS);
 }

@@ -6,6 +6,7 @@
 #include "common/floating_point.h"
 #include "common/fp8_conversion_reference.h"
 #include "common/nonuniform.h"
+#include "common/semantics.h"
 #include "common/wave.h"
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_dot.h"
@@ -241,7 +242,7 @@ template <int Lanes, typename Call> void check_fp8_dot_exact_simd(Call call) {
     }
     auto exec_mask = exec_mask_for_case<Lanes>(scenario % 5);
     int aliasing_offset = scenario % 4;
-    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    uint64_t flags = rocjitsu::arith::test::kStrictNan;
     auto reference = input;
     ASSERT_EQ((invoke_dot<false, false>(call, flags, exec_mask, instruction_flags,
                                         reference.v[aliasing_offset], reference.v[0],

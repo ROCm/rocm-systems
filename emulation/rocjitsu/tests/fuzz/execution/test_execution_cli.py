@@ -57,6 +57,17 @@ class ExecutionFuzzCliTest(unittest.TestCase):
             self.assertEqual(stats["inputs_executed"], 1)
             self.assertEqual(stats["executed"], 2)
 
+    def test_replay_distinguishes_strict_and_permissive_exact_requests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "input.bin"
+            for selector, strict in [(2, False), (5, True)]:
+                path.write_bytes(bytes([selector << 4, 0, 0, 0, 0x80, 0xBF]))
+                result = self.run_execution_fuzz("--input", path, "--target", "gfx1250")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                stats = json.loads(result.stdout)
+                self.assertEqual(stats["arithmetic_semantics"], "bit_exact")
+                self.assertIs(stats["arithmetic_strict"], strict)
+
     def test_target_override_ignores_input_selector(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             input_path = Path(temporary) / "input.bin"
@@ -112,7 +123,7 @@ class ExecutionFuzzCliTest(unittest.TestCase):
             self.assertTrue(all(target & TARGET_MASK == 10 for target, _ in headers))
             self.assertEqual(
                 {(target >> 4, mode >> 6) for target, mode in headers},
-                {(semantics, cpu) for semantics in range(5) for cpu in range(4)},
+                {(semantics, cpu) for semantics in range(9) for cpu in range(4)},
             )
             modes = {mode for _, mode in headers}
             harness_modes = WAIT_CHECKING_BIT | CACHE_MEMORY_BIT | CPU_MASK

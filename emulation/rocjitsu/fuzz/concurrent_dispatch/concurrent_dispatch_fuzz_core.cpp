@@ -241,7 +241,7 @@ util::FailureOr<uint32_t> representative_xcd_count(execution_fuzz::FuzzTarget ta
 std::string fuzz_config(execution_fuzz::FuzzTarget target, uint32_t xcd_count) {
   const rocjitsu::IsaFamily arch = execution_fuzz::target_arch(target);
   std::string json =
-      R"({"config_version":2,"num_threads":1,"async_helper_threads":0,"exec_mode":"functional","vm":{"arch":")";
+      R"({"config_version":3,"num_threads":1,"async_helper_threads":0,"exec_mode":"functional","vm":{"arch":")";
   json += config::arch_to_string(arch);
   json += R"(","target":")";
   json += execution_fuzz::target_name(target);

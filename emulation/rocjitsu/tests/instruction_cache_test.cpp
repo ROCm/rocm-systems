@@ -1005,7 +1005,7 @@ TEST(InstructionCacheCuTest, LaterWaveOverflowEnablesObservationOfNextWave) {
   CuFixture fixture("adjacent_overflow", 4, false, rocjitsu::IsaFamily::Rdna4);
   auto *cu = fixture.cu();
   ASSERT_NE(cu, nullptr);
-  cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+  cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true});
   amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
   const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
   const auto handle = register_granted_code(vmid, process, adapter, code, generation);
@@ -2309,7 +2309,7 @@ TEST(DecodedInstructionCacheCuTest, RetainedRdnaArithmeticDrainsBeforeALUTrapDel
     ASSERT_TRUE(access);
     cu->set_gpu_vm(&vm);
     cu->set_functional_quantum(1);
-    cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true});
     auto *wf = fixture.launch(1, 0);
     ASSERT_NE(wf, nullptr);
     wf->set_process_id(7);

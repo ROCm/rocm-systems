@@ -63,14 +63,12 @@ void check_signaling_clamp_compare(Call call, Call numeric) {
                                (scenario & 1 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                                    RJ_INTERNAL_ARITH_FP_IEEE_MODE
                                              : 0);
-        const bool rejected =
-            !Constant && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const bool rejected = !Constant && semantics == rocjitsu::arith::test::kStrictFpStatus;
         Mask expected = ~Mask(0);
         if (!rejected) {
           const uint64_t numeric_flags =
-              Constant && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                  ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT
+              Constant && semantics == rocjitsu::arith::test::kStrictFpStatus
+                  ? (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | rocjitsu::arith::test::kStrictNan
                   : flags;
           ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected,
                             input.template operand < Bits == 64 ? 2 : 1 > (0),
@@ -78,9 +76,7 @@ void check_signaling_clamp_compare(Call call, Call numeric) {
                     RJ_INTERNAL_ARITH_SUCCESS);
         }
         uint32_t expected_status = 0x100;
-        if (!rejected &&
-            ((Constant &&
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)) &&
+        if (!rejected && ((Constant && semantics == rocjitsu::arith::test::kStrictFpStatus)) &&
             scenario) {
           for (int lane = 0; lane < Lanes; ++lane) {
             if ((exec_mask >> lane) & 1) {

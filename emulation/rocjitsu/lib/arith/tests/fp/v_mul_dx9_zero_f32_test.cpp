@@ -108,8 +108,7 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
             int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
                               r.v[2], &fp_status);
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
-            const bool reporting =
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            const bool reporting = semantics == rocjitsu::arith::test::kStrictFpStatus;
             if (reporting && exec_mask) {
               EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
             } else {
@@ -158,8 +157,8 @@ template <typename Call> void check_zero_lanes(Call call) {
         }
         const uint32_t *ap[] = {x}, *bp[] = {y};
         uint32_t fp_status = 0;
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U,
-                       instruction_flags, d, ap[0], bp[0], &fp_status),
+        ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | flush, ~0U, instruction_flags, d,
+                       ap[0], bp[0], &fp_status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (lane % 4 == 3) {
@@ -200,8 +199,8 @@ template <typename Call> void check_subnormal_lane(Call call) {
       uint32_t d[32];
       const uint32_t *ap[] = {a}, *bp[] = {b};
       uint32_t fp_status = 0;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, 0, d, ap[0],
-                     bp[0], &fp_status),
+      ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | flush, ~0U, 0, d, ap[0], bp[0],
+                     &fp_status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         uint32_t expected =
@@ -262,8 +261,8 @@ TEST(RdnaDx9Multiply, ZeroProductRetainsSelectedOperandCauses) {
   for (bool legacy : {false, true}) {
     const auto op = legacy ? rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx11
                            : rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx1201;
-    const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                           (legacy ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
+    const uint64_t flags =
+        rocjitsu::arith::test::kStrictFpStatus | (legacy ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
     struct Case {
       uint32_t rhs, state;
     };
@@ -300,8 +299,7 @@ template <int Lanes, typename Call> void check_dx9_storage(Call operation, bool 
       ASSERT_EQ(operation(flags, Mask{0}, 0, nullptr, nullptr, nullptr, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       const int null_error = operation(flags, last, 0, d, a, b, nullptr);
-      const bool required =
-          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const bool required = semantics == rocjitsu::arith::test::kStrictFpStatus;
       EXPECT_EQ(null_error,
                 required ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS : RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(output[Lanes - 1], required ? 0xdeadbeefu : 0u);

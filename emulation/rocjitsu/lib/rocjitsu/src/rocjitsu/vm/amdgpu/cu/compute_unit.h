@@ -2148,7 +2148,8 @@ private:
       const auto op = inst->amdgpu_operation();
       const bool reads = wf.exec() || op == Operation::V_WRITELANE_B32 ||
                          op == Operation::V_READLANE_B32 || op == Operation::V_READFIRSTLANE_B32;
-      if (reads && config_.arithmetic.semantics >= ArithmeticSemantics::BitExactStrict) {
+      if (reads && config_.arithmetic.strict &&
+          config_.arithmetic.semantics != ArithmeticSemantics::Loose) {
         constexpr auto reason = "gfx1010 VALU NULL source has no repeatable value";
         wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue,
                                               reason);

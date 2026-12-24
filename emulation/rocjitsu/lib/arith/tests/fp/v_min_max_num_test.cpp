@@ -3,6 +3,7 @@
 
 // Tests for numeric-preferred FP min/max.
 
+#include "common/semantics.h"
 #include "fp/reference.h"
 #include "fp/selection_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -115,7 +116,7 @@ TEST(FpMaxNumF32Gfx1250, Arithmetic) {
 
 TEST(FpMinNumF32, Gfx12SignalingNaNTakesPriorityOverOmodOverflow) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
     uint32_t a[64]{}, b[64]{};
     uint32_t *d = a;
     const uint32_t *ap = a, *bp = b;
@@ -148,9 +149,8 @@ TEST(FpMaxNumF32, Gfx12Wave64Dpp8ReportsFetchedInactiveSignalingNaN) {
       uint32_t *d = result;
       const uint32_t *ap = a, *bp = b;
       uint32_t status = 0x100;
-      ASSERT_EQ(rj_internal_arith_v_max_num_f32_w64(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL << 63,
-                    reverse | fi, d, ap, bp, &status),
+      ASSERT_EQ(rj_internal_arith_v_max_num_f32_w64(cpu | rocjitsu::arith::test::kStrictFpStatus,
+                                                    1ULL << 63, reverse | fi, d, ap, bp, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result[63], 0x3f800000u) << fi;
       EXPECT_EQ(status, fi ? 0x101u : 0x100u);

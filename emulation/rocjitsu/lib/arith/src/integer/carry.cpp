@@ -128,9 +128,6 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, u
 int rj_internal_arith_v_add_co_u32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d, uint32_t *carry,
                                        const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<rocjitsu::arith::CarryOp::Add, false>(flags, exec_mask, instruction_flags, d, carry, a,
                                                    b, 0);
 }
@@ -140,9 +137,6 @@ int rj_internal_arith_v_add_co_u32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_sub_co_u32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d, uint32_t *carry,
                                        const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<rocjitsu::arith::CarryOp::Sub, false>(flags, exec_mask, instruction_flags, d, carry, a,
                                                    b, 0);
 }
@@ -152,9 +146,6 @@ int rj_internal_arith_v_sub_co_u32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_subrev_co_u32_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d, uint32_t *carry,
                                           const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<rocjitsu::arith::CarryOp::Subrev, false>(flags, exec_mask, instruction_flags, d, carry,
                                                       a, b, 0);
 }
@@ -165,9 +156,6 @@ int rj_internal_arith_v_add_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d, uint32_t *carry,
                                           const uint32_t *a, const uint32_t *b,
                                           uint32_t input_carry) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<rocjitsu::arith::CarryOp::Add, true>(flags, exec_mask, instruction_flags, d, carry, a,
                                                   b, input_carry);
 }
@@ -178,9 +166,6 @@ int rj_internal_arith_v_sub_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d, uint32_t *carry,
                                           const uint32_t *a, const uint32_t *b,
                                           uint32_t input_carry) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<rocjitsu::arith::CarryOp::Sub, true>(flags, exec_mask, instruction_flags, d, carry, a,
                                                   b, input_carry);
 }
@@ -191,9 +176,6 @@ int rj_internal_arith_v_subrev_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              uint32_t *carry, const uint32_t *a, const uint32_t *b,
                                              uint32_t input_carry) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<rocjitsu::arith::CarryOp::Subrev, true>(flags, exec_mask, instruction_flags, d, carry,
                                                      a, b, input_carry);
 }
@@ -203,9 +185,6 @@ int rj_internal_arith_v_subrev_co_ci_u32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_add_co_u32_w64(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d, uint64_t *carry,
                                        const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<rocjitsu::arith::CarryOp::Add, false>(flags, exec_mask, instruction_flags, d,
                                                           carry, a, b, 0);
 }
@@ -215,9 +194,6 @@ int rj_internal_arith_v_add_co_u32_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_sub_co_u32_w64(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *d, uint64_t *carry,
                                        const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<rocjitsu::arith::CarryOp::Sub, false>(flags, exec_mask, instruction_flags, d,
                                                           carry, a, b, 0);
 }
@@ -227,9 +203,6 @@ int rj_internal_arith_v_sub_co_u32_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_subrev_co_u32_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d, uint64_t *carry,
                                           const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<rocjitsu::arith::CarryOp::Subrev, false>(flags, exec_mask, instruction_flags, d,
                                                              carry, a, b, 0);
 }
@@ -240,9 +213,6 @@ int rj_internal_arith_v_add_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d, uint64_t *carry,
                                           const uint32_t *a, const uint32_t *b,
                                           uint64_t input_carry) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<rocjitsu::arith::CarryOp::Add, true>(flags, exec_mask, instruction_flags, d,
                                                          carry, a, b, input_carry);
 }
@@ -253,9 +223,6 @@ int rj_internal_arith_v_sub_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d, uint64_t *carry,
                                           const uint32_t *a, const uint32_t *b,
                                           uint64_t input_carry) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<rocjitsu::arith::CarryOp::Sub, true>(flags, exec_mask, instruction_flags, d,
                                                          carry, a, b, input_carry);
 }
@@ -266,9 +233,6 @@ int rj_internal_arith_v_subrev_co_ci_u32_w64(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              uint64_t *carry, const uint32_t *a, const uint32_t *b,
                                              uint64_t input_carry) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<rocjitsu::arith::CarryOp::Subrev, true>(flags, exec_mask, instruction_flags, d,
                                                             carry, a, b, input_carry);
 }

@@ -128,11 +128,10 @@ void check(Call call) {
         auto actual = input, expected = input;
         int error = invoke(flags, exec_mask, 0, actual.v + destination, actual.v, actual.v + 32,
                            actual.v + 48);
-        bool exact = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                     semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool exact = semantics == rocjitsu::arith::test::kStrictNan ||
+                     semantics == rocjitsu::arith::test::kStrictFpStatus;
         bool status_rejected =
-            !Gfx1250 && Src != 2 &&
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            !Gfx1250 && Src != 2 && semantics == rocjitsu::arith::test::kStrictFpStatus;
         bool rejected = (Gfx1250 && exact) || status_rejected;
         ASSERT_EQ(error, Gfx1250 && exact  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                          : status_rejected ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS

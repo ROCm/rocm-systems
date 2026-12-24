@@ -92,7 +92,7 @@ TEST(ConversionInheritedGoldens, FloatingDestinations) {
       const uint32_t *a[] = {source[0], source[1]};
       uint32_t *d[] = {result[0], result[1]};
       uint32_t status = 0;
-      ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | test.flags, 1,
+      ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | test.flags, 1,
                           test.modifiers, d, a, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result[0][0] | (uint64_t(result[1][0]) << 32), test.expected)
@@ -130,7 +130,7 @@ TEST(ConversionInheritedGoldens, Fp8Narrowing) {
       other[0] = test.seed;
       const uint32_t *a = source, *b = other;
       uint32_t *d = result;
-      uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+      uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                        (test.saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
       ASSERT_EQ(test.call(flags, 1, 0, d, a, b, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result[0], test.expected) << "input=" << test.input << " cpu=" << cpu;
@@ -157,7 +157,7 @@ TEST(ConversionInheritedGoldens, Fp8Widening) {
       source[0] = test.input;
       const uint32_t *a = source;
       uint32_t *d = result;
-      ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, d, a),
+      ASSERT_EQ(test.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 1, 0, d, a),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(result[0], test.expected) << "input=" << test.input << " cpu=" << cpu;
     }

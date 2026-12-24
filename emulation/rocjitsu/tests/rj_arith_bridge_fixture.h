@@ -49,14 +49,12 @@ public:
 // Use one architecture for decoding and execution, with observed register writes.
 class BridgeFixture {
 public:
-  explicit BridgeFixture(
-      bool rdna3, uint32_t lanes = 32,
-      ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::BitExactBestEffort},
-      uint32_t vgprs = 256);
-  explicit BridgeFixture(
-      rocjitsu::IsaFamily arch, uint32_t lanes = 32,
-      ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::BitExactBestEffort},
-      uint32_t vgprs = 256, uint32_t sgprs = 104);
+  explicit BridgeFixture(bool rdna3, uint32_t lanes = 32,
+                         ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::BitExact},
+                         uint32_t vgprs = 256);
+  explicit BridgeFixture(rocjitsu::IsaFamily arch, uint32_t lanes = 32,
+                         ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::BitExact},
+                         uint32_t vgprs = 256, uint32_t sgprs = 104);
   ~BridgeFixture();
 
   uint32_t base() const { return wave->vgpr_alloc().base; }

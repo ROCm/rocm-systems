@@ -1,5 +1,5 @@
 {
-  "config_version": 2,
+  "config_version": 3,
   "agent_name": "mi350x",
   "thread_allocations": [
     {"num_threads": 1, "cpu_dispatch_threads": 1, "async_helper_threads": 0},

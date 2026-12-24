@@ -4,6 +4,7 @@
 // Decoded older-target FP16 conversions: inherited guest policies, full-word
 // versus preserved-half destinations, source selection, aliases and EXEC.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -49,7 +50,7 @@ uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned 
     const unsigned destination_denorm =
         wide ? wave.fp_denorm_mode_f32() : wave.fp_denorm_mode_f16_f64();
     const unsigned rounding = wide ? wave.fp_round_mode_f32() : wave.fp_round_mode_f16_f64();
-    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24);
+    uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (uint64_t(rounding) << 24);
     flags |= wave.ieee_mode() ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0;
     flags |= wave.dx10_clamp() ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     flags |= !wide && wave.fp16_ovfl() ? RJ_INTERNAL_ARITH_FP16_OVFL : 0;
@@ -202,13 +203,13 @@ TEST(OlderConversion16, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+           {ArithmeticSemantics::BitExactNanFpStatus, ArithmeticSemantics::Loose}) {
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 144;
@@ -313,7 +314,7 @@ TEST(OlderConversion16, Arithmetic) {
             }
             std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
             ASSERT_NE(instruction, nullptr);
-            const bool strict = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+            const bool strict = semantics == ArithmeticSemantics::BitExactNanFpStatus;
             ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
             const uint32_t causes = wave->pending_alu_causes();
             EXPECT_EQ(wave->trapsts(), 0x100U | causes);

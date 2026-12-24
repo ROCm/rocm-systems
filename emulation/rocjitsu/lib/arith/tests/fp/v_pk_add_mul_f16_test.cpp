@@ -5,6 +5,7 @@
 
 #include "common/cpu.h"
 #include "common/integer.h"
+#include "common/semantics.h"
 #include "fp/binary_arithmetic_test.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -106,7 +107,7 @@ TEST(FpPackedBinaryF16, TinyAfterRounding) {
   const uint32_t kept[] = {0x43ff0400U, 0x43ff0400U, 0x43ff03ffU, 0x43ff03ffU};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (bool flush : {true, false}) {
           Registers<3, 32> r;
@@ -381,8 +382,8 @@ template <size_t N, typename Call>
 void check_packed_captures(Call call, const PackedCapture (&captures)[N], bool ieee) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+    for (uint64_t semantics :
+         {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan}) {
       for (const auto &test : captures) {
         const uint32_t denorm = (test.mode >> 6) & 3;
         const uint64_t flags = cpu | semantics | (uint64_t((test.mode >> 2) & 3) << 24) |
@@ -441,7 +442,7 @@ TEST(HalfArithmetic, SimdGuestModes) {
     for (unsigned rounding = 0; rounding < 4; ++rounding) {
       for (unsigned control = 0; control < 16; ++control) {
         const uint64_t flags =
-            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24) |
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (uint64_t(rounding) << 24) |
             (control & 1 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
             (control & 2 ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0) |
             (control & 4 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
@@ -505,16 +506,14 @@ TEST(HalfArithmetic, Gfx12StatusMayShareAnUpperSource) {
     a[63] = 0x3c00;
     const uint32_t *x = a, *y = b;
     uint32_t *z = d;
-    ASSERT_EQ(rj_internal_arith_v_add_f16_w64_gfx12(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                  (uint64_t{1} << 63) | 1, 0, z, x, y, a + 63),
+    ASSERT_EQ(rj_internal_arith_v_add_f16_w64_gfx12(cpu | rocjitsu::arith::test::kStrictFpStatus,
+                                                    (uint64_t{1} << 63) | 1, 0, z, x, y, a + 63),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[63], 0x3c00u);
     EXPECT_EQ(a[63], 0x3c00u | RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
     d[63] = 0xdeadbeef;
-    EXPECT_EQ(rj_internal_arith_v_add_f16_w64_gfx12(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                  uint64_t{1} << 63, 0, z, x, y, nullptr),
+    EXPECT_EQ(rj_internal_arith_v_add_f16_w64_gfx12(cpu | rocjitsu::arith::test::kStrictFpStatus,
+                                                    uint64_t{1} << 63, 0, z, x, y, nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(d[63], 0xdeadbeefu);
   }

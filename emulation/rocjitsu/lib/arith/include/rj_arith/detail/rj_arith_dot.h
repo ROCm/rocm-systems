@@ -16,7 +16,7 @@ extern "C" {
 
 // On the observed gfx1201, FP8/BF8 DOT4 and FP32-output DOT2 leave EXCP_FLAG_USER
 // unchanged, including invalid and inexact cases. The RDNA3/RDNA4 FP32- and true16-output DOT2,
-// RDNA3 DOT2ACC and gfx1030 DOT2 entries below accept bit_exact_strict_with_fp_status and leave
+// RDNA3 DOT2ACC and gfx1030 DOT2 entries below accept bit_exact_nan_fp_status and leave
 // the status register unchanged; this is an instruction policy, not missing reporting.
 
 // DPP8/DPP16 permute the complete A word before modifiers; B/C stay in their original lanes. True16
@@ -261,10 +261,10 @@ int rj_internal_arith_v_dot8_u32_u4_w64(uint64_t flags, uint64_t exec_mask,
 // SIGNED_A/B are rejected. Saturation occurs only after all products and C.
 // DOT*C reads D as the accumulator, wraps, and requires instruction_flags == 0.
 // gfx1250 DOT4 keeps IU signedness and half selection. I32_IU8 saturates with CLAMP like
-// the unsuffixed entry. No MI455X capture overflows U32_U8, so with CLAMP both strict modes
-// return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS without writing D; the others ignore CLAMP
-// and wrap. Wave32/64 use 32/64 lanes per VGPR. Accepted calls return the same integer result in
-// every semantics mode.
+// the unsuffixed entry. No MI455X capture overflows U32_U8, so with CLAMP strict requests above
+// Loose return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS without writing D; the others ignore
+// CLAMP and wrap. Wave32/64 use 32/64 lanes per VGPR. Accepted calls return the same integer result
+// in every semantics mode.
 
 int rj_internal_arith_v_dot2_i32_i16_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
@@ -367,7 +367,7 @@ int rj_internal_arith_v_dot2c_f32_f16_w64_gfx942(uint64_t flags, uint64_t exec_m
 
 // MI350X (gfx950) FP16 DOT2 retains fast pair-sum SIMD arithmetic in Loose, and uses the 2-product
 // 24-bit aligned fixed-point dot with nearest-even normalization and canonical -qNaN (0xffc00000)
-// in bit_exact_best_effort, bit_exact_strict, and bit_exact_strict_with_fp_status; FP status
+// in bit_exact, bit_exact_nan, and bit_exact_nan_fp_status; FP status
 // (trapsts) is unchanged (measured on MI350X across 20 MODE presets for VOP3P v_dot2_f32_f16 and
 // plain VOP2 v_dot2c_f32_f16, separately in the 6-preset W3B probe for v_dot2c_f32_f16_dpp, and
 // across all 20 MODE presets for VOP3P, VOP2, VOP3, and DPP in W4B dot_enc).

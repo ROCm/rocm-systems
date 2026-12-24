@@ -37,9 +37,6 @@ template <typename T, bool Signed> T extract(T a, uint32_t field) {
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bfe_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -57,9 +54,6 @@ int rj_internal_arith_s_bfe_u32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bfe_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -77,9 +71,6 @@ int rj_internal_arith_s_bfe_i32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bfe_u64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -97,9 +88,6 @@ int rj_internal_arith_s_bfe_u64(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bfe_i64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint64_t a,
                                 uint32_t b, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -117,9 +105,6 @@ int rj_internal_arith_s_bfe_i64(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_internal_arith_s_bfm_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d, uint32_t a,
                                 uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -136,9 +121,6 @@ int rj_internal_arith_s_bfm_b32(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_internal_arith_s_bfm_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d, uint32_t a,
                                 uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -155,9 +137,6 @@ int rj_internal_arith_s_bfm_b64(uint64_t flags, uint64_t instruction_flags, uint
 // Return errors before changing outputs.
 int rj_internal_arith_s_bitset0_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                     uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -173,9 +152,6 @@ int rj_internal_arith_s_bitset0_b32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs.
 int rj_internal_arith_s_bitset0_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                     uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -191,9 +167,6 @@ int rj_internal_arith_s_bitset0_b64(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs.
 int rj_internal_arith_s_bitset1_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                     uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -209,9 +182,6 @@ int rj_internal_arith_s_bitset1_b32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs.
 int rj_internal_arith_s_bitset1_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                     uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }

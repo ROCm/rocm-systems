@@ -38,7 +38,7 @@ inline void execute_scaled_conversion(Wavefront &wave, Wave32 wave32, Wave64 wav
   const bool observe_special_data =
       SignedSpecialScale || (Narrow &&
                              (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS &&
                              (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) != 0);
   const uint64_t a_mask = observe_special_data ? exec_mask : data_mask;
   const uint64_t b_mask = (observe_special_data && !SeedB) ? exec_mask : data_mask;

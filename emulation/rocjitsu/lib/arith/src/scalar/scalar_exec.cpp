@@ -36,9 +36,6 @@ int store_exec(uint64_t flags, uint64_t mode, T *d, T result, T new_exec, T *exe
 int rj_internal_arith_s_and_saveexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                          uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                          uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = exec_mask & a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -48,9 +45,6 @@ int rj_internal_arith_s_and_saveexec_b32(uint64_t flags, uint64_t instruction_fl
 int rj_internal_arith_s_or_saveexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                         uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                         uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = exec_mask | a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -60,9 +54,6 @@ int rj_internal_arith_s_or_saveexec_b32(uint64_t flags, uint64_t instruction_fla
 int rj_internal_arith_s_xor_saveexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                          uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                          uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = exec_mask ^ a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -72,9 +63,6 @@ int rj_internal_arith_s_xor_saveexec_b32(uint64_t flags, uint64_t instruction_fl
 int rj_internal_arith_s_nand_saveexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                           uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = ~(exec_mask & a);
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -84,9 +72,6 @@ int rj_internal_arith_s_nand_saveexec_b32(uint64_t flags, uint64_t instruction_f
 int rj_internal_arith_s_nor_saveexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                          uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                          uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = ~(exec_mask | a);
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -96,9 +81,6 @@ int rj_internal_arith_s_nor_saveexec_b32(uint64_t flags, uint64_t instruction_fl
 int rj_internal_arith_s_xnor_saveexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                           uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = ~(exec_mask ^ a);
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -108,9 +90,6 @@ int rj_internal_arith_s_xnor_saveexec_b32(uint64_t flags, uint64_t instruction_f
 int rj_internal_arith_s_and_not0_saveexec_b32(uint64_t flags, uint64_t instruction_flags,
                                               uint32_t *d, uint32_t a, uint32_t exec_mask,
                                               uint32_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = exec_mask & ~a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -120,9 +99,6 @@ int rj_internal_arith_s_and_not0_saveexec_b32(uint64_t flags, uint64_t instructi
 int rj_internal_arith_s_or_not0_saveexec_b32(uint64_t flags, uint64_t instruction_flags,
                                              uint32_t *d, uint32_t a, uint32_t exec_mask,
                                              uint32_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = exec_mask | ~a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -132,9 +108,6 @@ int rj_internal_arith_s_or_not0_saveexec_b32(uint64_t flags, uint64_t instructio
 int rj_internal_arith_s_and_not1_saveexec_b32(uint64_t flags, uint64_t instruction_flags,
                                               uint32_t *d, uint32_t a, uint32_t exec_mask,
                                               uint32_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = a & ~exec_mask;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -144,9 +117,6 @@ int rj_internal_arith_s_and_not1_saveexec_b32(uint64_t flags, uint64_t instructi
 int rj_internal_arith_s_or_not1_saveexec_b32(uint64_t flags, uint64_t instruction_flags,
                                              uint32_t *d, uint32_t a, uint32_t exec_mask,
                                              uint32_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = a | ~exec_mask;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -156,9 +126,6 @@ int rj_internal_arith_s_or_not1_saveexec_b32(uint64_t flags, uint64_t instructio
 int rj_internal_arith_s_and_not0_wrexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                             uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = exec_mask & ~a;
   return store_exec(flags, instruction_flags, d, new_exec, new_exec, exec, scc);
 }
@@ -168,9 +135,6 @@ int rj_internal_arith_s_and_not0_wrexec_b32(uint64_t flags, uint64_t instruction
 int rj_internal_arith_s_and_not1_wrexec_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                             uint32_t a, uint32_t exec_mask, uint32_t *exec,
                                             uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint32_t new_exec = a & ~exec_mask;
   return store_exec(flags, instruction_flags, d, new_exec, new_exec, exec, scc);
 }
@@ -180,9 +144,6 @@ int rj_internal_arith_s_and_not1_wrexec_b32(uint64_t flags, uint64_t instruction
 int rj_internal_arith_s_and_saveexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                          uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                          uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = exec_mask & a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -192,9 +153,6 @@ int rj_internal_arith_s_and_saveexec_b64(uint64_t flags, uint64_t instruction_fl
 int rj_internal_arith_s_or_saveexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                         uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                         uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = exec_mask | a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -204,9 +162,6 @@ int rj_internal_arith_s_or_saveexec_b64(uint64_t flags, uint64_t instruction_fla
 int rj_internal_arith_s_xor_saveexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                          uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                          uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = exec_mask ^ a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -216,9 +171,6 @@ int rj_internal_arith_s_xor_saveexec_b64(uint64_t flags, uint64_t instruction_fl
 int rj_internal_arith_s_nand_saveexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                           uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                           uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = ~(exec_mask & a);
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -228,9 +180,6 @@ int rj_internal_arith_s_nand_saveexec_b64(uint64_t flags, uint64_t instruction_f
 int rj_internal_arith_s_nor_saveexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                          uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                          uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = ~(exec_mask | a);
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -240,9 +189,6 @@ int rj_internal_arith_s_nor_saveexec_b64(uint64_t flags, uint64_t instruction_fl
 int rj_internal_arith_s_xnor_saveexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                           uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                           uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = ~(exec_mask ^ a);
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -252,9 +198,6 @@ int rj_internal_arith_s_xnor_saveexec_b64(uint64_t flags, uint64_t instruction_f
 int rj_internal_arith_s_and_not0_saveexec_b64(uint64_t flags, uint64_t instruction_flags,
                                               uint64_t *d, uint64_t a, uint64_t exec_mask,
                                               uint64_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = exec_mask & ~a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -264,9 +207,6 @@ int rj_internal_arith_s_and_not0_saveexec_b64(uint64_t flags, uint64_t instructi
 int rj_internal_arith_s_or_not0_saveexec_b64(uint64_t flags, uint64_t instruction_flags,
                                              uint64_t *d, uint64_t a, uint64_t exec_mask,
                                              uint64_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = exec_mask | ~a;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -276,9 +216,6 @@ int rj_internal_arith_s_or_not0_saveexec_b64(uint64_t flags, uint64_t instructio
 int rj_internal_arith_s_and_not1_saveexec_b64(uint64_t flags, uint64_t instruction_flags,
                                               uint64_t *d, uint64_t a, uint64_t exec_mask,
                                               uint64_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = a & ~exec_mask;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -288,9 +225,6 @@ int rj_internal_arith_s_and_not1_saveexec_b64(uint64_t flags, uint64_t instructi
 int rj_internal_arith_s_or_not1_saveexec_b64(uint64_t flags, uint64_t instruction_flags,
                                              uint64_t *d, uint64_t a, uint64_t exec_mask,
                                              uint64_t *exec, uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = a | ~exec_mask;
   return store_exec(flags, instruction_flags, d, exec_mask, new_exec, exec, scc);
 }
@@ -300,9 +234,6 @@ int rj_internal_arith_s_or_not1_saveexec_b64(uint64_t flags, uint64_t instructio
 int rj_internal_arith_s_and_not0_wrexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                             uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                             uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = exec_mask & ~a;
   return store_exec(flags, instruction_flags, d, new_exec, new_exec, exec, scc);
 }
@@ -312,9 +243,6 @@ int rj_internal_arith_s_and_not0_wrexec_b64(uint64_t flags, uint64_t instruction
 int rj_internal_arith_s_and_not1_wrexec_b64(uint64_t flags, uint64_t instruction_flags, uint64_t *d,
                                             uint64_t a, uint64_t exec_mask, uint64_t *exec,
                                             uint32_t *scc) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   uint64_t new_exec = a & ~exec_mask;
   return store_exec(flags, instruction_flags, d, new_exec, new_exec, exec, scc);
 }

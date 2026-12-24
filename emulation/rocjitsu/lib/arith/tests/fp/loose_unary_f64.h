@@ -76,13 +76,13 @@ void check_loose_unary_f64(Call call, const std::function<double(double)> &refer
 
             int result = call(flags, exec_mask, mode, r.v + aliasing_offset, r.v, &fp_status);
             if (!reports_integral && !frexp && !reports_fract &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
-            if (!accepts_exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+            if (!accepts_exact && semantics == rocjitsu::arith::test::kStrictNan) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
@@ -95,7 +95,7 @@ void check_loose_unary_f64(Call call, const std::function<double(double)> &refer
                 continue;
               }
               if ((reports_integral || frexp) && gfx12 && !(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
-                  semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+                  semantics == rocjitsu::arith::test::kStrictFpStatus) {
                 const uint64_t mag = read_fp(input.v, lane, 64) & 0x7fffffffffffffffULL;
                 if ((frexp && mag == 0x7ff0000000000000ULL) ||
                     (mag > 0x7ff0000000000000ULL && !(mag & (1ULL << 51)))) {
@@ -113,8 +113,7 @@ void check_loose_unary_f64(Call call, const std::function<double(double)> &refer
               write_fp(expected_registers.v + aliasing_offset, lane, 64, fp_bits(value, 64));
             }
 
-            if (reports_fract &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (reports_fract && semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(fp_status & ~0x7fU, 0x80000000U);
             } else {
               EXPECT_EQ(fp_status, expected_status);

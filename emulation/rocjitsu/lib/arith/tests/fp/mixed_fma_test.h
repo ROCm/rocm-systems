@@ -113,8 +113,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
         }
       }
     }
-    uint64_t flags =
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t((sample / 8) % 4) << 24);
+    uint64_t flags = rocjitsu::arith::test::kStrictNan | (uint64_t((sample / 8) % 4) << 24);
     if (sample & 32) {
       flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
     }
@@ -134,8 +133,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
       flags |= RJ_INTERNAL_ARITH_FP_IEEE_MODE;
     }
     if (gfx12 && Kind != 0 && sample % 2) {
-      flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | rocjitsu::arith::test::kStrictFpStatus;
     }
     Mask exec_mask = sample % 3 == 0 ? ~Mask(0) : Mask(0xaaaaaaaaaaaaaaaaULL);
     int aliasing_offset = sample % 4;
@@ -169,7 +167,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma(Call call, bo
   // 2^-24 (FP16 subnormal) times 2^24 is exactly one unless FP16 input flushes.
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
       for (bool preserve : {false, true}) {
         Registers<4, Lanes> r;
         r.v[0][0] = 0x0001;

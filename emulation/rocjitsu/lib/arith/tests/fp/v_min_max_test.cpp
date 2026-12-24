@@ -270,8 +270,8 @@ TEST(FpSelection, ExactDirectedBits) {
         write_fp(r.v, 0, c.width, c.a);
         write_fp(r.v + 2, 0, c.width, c.b);
         uint32_t status = 0;
-        ASSERT_EQ(c.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | c.flags, 1,
-                         c.instruction_flags, r.v + 4, r.v, r.v + 2, &status),
+        ASSERT_EQ(c.call(cpu | rocjitsu::arith::test::kStrictNan | c.flags, 1, c.instruction_flags,
+                         r.v + 4, r.v, r.v + 2, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(read_fp(r.v + 4, 0, c.width), c.expected);
       }
@@ -286,7 +286,7 @@ TEST(FpSelection, HalfOverflowControl) {
       Registers<4, 32> r;
       r.v[0][0] = r.v[1][0] = r.v[2][0] = 0x7bff;
       ASSERT_EQ(rj_internal_arith_v_min3_num_f16_w32(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                         (saturate ? RJ_INTERNAL_ARITH_FP16_OVFL : 0),
                     1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
@@ -312,9 +312,8 @@ TEST(FpSelection, TernaryDppUpperRow) {
                                          (0x140ULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
                                          (8ULL << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT) |
                                          RJ_INTERNAL_ARITH_DPP_BANK_MASK;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                     (1ULL << 16) | (1ULL << 48), instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2],
-                     nullptr),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, (1ULL << 16) | (1ULL << 48),
+                     instruction_flags, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][16], 0xdeadbeefU);
       EXPECT_EQ(r.v[3][48], width == 16 ? 0xdead3c00U : 0x3f800000U);
@@ -435,7 +434,7 @@ void check_sdwa(Call call, bool maximum, bool reports) {
         const int result = call(flags, exec_mask, mode, actual.v[aliasing_offset], actual.v[0],
                                 actual.v[1], &status);
         EXPECT_EQ(status, 0x100U);
-        if (!reports && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        if (!reports && semantics == rocjitsu::arith::test::kStrictFpStatus) {
           EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           actual.expect_preserved(input, 0, 0);
           continue;
@@ -518,7 +517,7 @@ TEST(FpLegacySelection, SdwaRounding) {
           data.v[0][lane] = sample.input;
         }
         uint32_t state = 0x80000000U;
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+        const uint64_t flags = cpu | rocjitsu::arith::test::kStrictNan |
                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                (uint64_t(rounding) << 24);
         const uint64_t mode = RJ_INTERNAL_ARITH_ALU_SDWA | (uint64_t(sample.omod) << 6);
@@ -569,8 +568,8 @@ TEST(FpMinMax, OutputBoundaries) {
       write_fp(r.v, 0, sample.width, sample.a);
       write_fp(r.v + 2, 0, sample.width, sample.b);
       uint32_t status = 0x1234;
-      ASSERT_EQ(sample.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, sample.modifiers,
-                            r.v + 4, r.v, r.v + 2, &status),
+      ASSERT_EQ(sample.call(cpu | rocjitsu::arith::test::kStrictNan, 1, sample.modifiers, r.v + 4,
+                            r.v, r.v + 2, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 4, 0, sample.width), sample.expected)
           << "width=" << sample.width << " cpu=" << cpu;

@@ -48,8 +48,8 @@ TEST(RegisterScreenPartition, Arithmetic) {
         for (uint64_t exec_mask : {0ULL, 0x80000000800000a5ULL, ~0ULL}) {
           for (int aliasing_offset : {0, 2}) {
             auto actual = input, expected = input;
-            bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                          semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                          semantics == rocjitsu::arith::test::kStrictFpStatus;
             ASSERT_EQ(rj_internal_arith_v_screen_partition_4se_b32_w64(
                           cpu | semantics, exec_mask, 0, actual.v[aliasing_offset], actual.v[0]),
                       strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS

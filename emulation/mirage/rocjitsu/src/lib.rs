@@ -513,7 +513,12 @@ pub fn describe() -> EmulatorDescription {
         }, OptionDef {
             name: "arithmetic_semantics".to_owned(),
             dtype: mirage_core::common::SimpleType::String,
-            description: "CPU arithmetic: loose (default), bit_exact_best_effort (loose fallback), bit_exact_strict (fail if unsupported by rj-arith), bit_exact_strict_with_fp_status (also require FP status).".to_owned(),
+            description: "CPU arithmetic guarantee: loose (default), bit_exact, bit_exact_nan or bit_exact_nan_fp_status.".to_owned(),
+            default: None,
+        }, OptionDef {
+            name: "arithmetic_strict".to_owned(),
+            dtype: mirage_core::common::SimpleType::Boolean,
+            description: "Require the requested CPU arithmetic guarantee. The default permits fallback.".to_owned(),
             default: None,
         }])
         .collect(),
@@ -1070,7 +1075,7 @@ fn resolve_sim_config(def: &EmulatorDef) -> Result<SimConfig> {
     // (deriving per-GPU identities from the single `device` template).
     // Each node's host process emulates the GPUs local to that node, so
     // the per-node `gpus_per_node` is what the config requests.
-    const CONFIG_VERSION: u64 = 2;
+    const CONFIG_VERSION: u64 = 3;
     let mut sim = serde_json::json!({
         "config_version": CONFIG_VERSION,
         "max_ticks": 100000u64,
@@ -1376,9 +1381,9 @@ fn collect_missing_fields(
 
 const ARITHMETIC_SEMANTICS: &[&str] = &[
     "loose",
-    "bit_exact_best_effort",
-    "bit_exact_strict",
-    "bit_exact_strict_with_fp_status",
+    "bit_exact",
+    "bit_exact_nan",
+    "bit_exact_nan_fp_status",
 ];
 
 /// Validate launch options once for both profile and supplied-config paths.
@@ -1409,10 +1414,11 @@ fn launch_overrides(options: &SimpleMap) -> Result<serde_json::Map<String, serde
             }
         }
     }
+    let mut arithmetic = serde_json::Map::new();
     if let Some(value) = options.get("arithmetic_semantics") {
         match value {
             SimpleValue::String(mode) if ARITHMETIC_SEMANTICS.contains(&mode.as_str()) => {
-                overrides.insert("arithmetic".into(), serde_json::json!({"semantics": mode}));
+                arithmetic.insert("semantics".into(), mode.clone().into());
             }
             _ => {
                 return Err(MirageError::Other(format!(
@@ -1422,7 +1428,42 @@ fn launch_overrides(options: &SimpleMap) -> Result<serde_json::Map<String, serde
             }
         }
     }
+    if let Some(value) = options.get("arithmetic_strict") {
+        let SimpleValue::Boolean(strict) = value else {
+            return Err(MirageError::Other(
+                "rocjitsu arithmetic_strict must be a boolean".into(),
+            ));
+        };
+        arithmetic.insert("strict".into(), (*strict).into());
+    }
+    if !arithmetic.is_empty() {
+        overrides.insert("arithmetic".into(), arithmetic.into());
+    }
     Ok(overrides)
+}
+
+// Validate explicit choices before a higher-priority source can mask them.
+fn validate_arithmetic(value: &serde_json::Value) -> Result<()> {
+    let fields = value
+        .as_object()
+        .ok_or_else(|| MirageError::Other("rocjitsu config arithmetic must be an object".into()))?;
+    if let Some(mode) = fields.get("semantics")
+        && !mode
+            .as_str()
+            .is_some_and(|mode| ARITHMETIC_SEMANTICS.contains(&mode))
+    {
+        return Err(MirageError::Other(format!(
+            "invalid arithmetic.semantics: {mode}"
+        )));
+    }
+    if let Some(strict) = fields.get("strict")
+        && !strict.is_boolean()
+    {
+        return Err(MirageError::Other(
+            "arithmetic.strict must be a boolean".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn apply_launch_overrides(
@@ -1431,86 +1472,59 @@ fn apply_launch_overrides(
     bit_exact: bool,
 ) -> Result<()> {
     if let Some(policy) = sim.get("arithmetic") {
-        let fields = policy
-            .as_object()
-            .ok_or_else(|| MirageError::Other("arithmetic must be an object".into()))?;
-        if let Some(mode) = fields.get("semantics") {
-            if !mode
-                .as_str()
-                .is_some_and(|name| ARITHMETIC_SEMANTICS.contains(&name))
-            {
-                return Err(MirageError::Other(format!(
-                    "invalid arithmetic.semantics: {mode}"
-                )));
-            }
-            if overrides.contains_key("arithmetic") {
-                return Err(MirageError::Other("both the saved profile and simulator config specify arithmetic; choose one JSON source".into()));
-            }
+        validate_arithmetic(policy)?;
+        if (policy.get("semantics").is_some() || policy.get("strict").is_some())
+            && overrides.contains_key("arithmetic")
+        {
+            return Err(MirageError::Other("both the saved profile and simulator config specify arithmetic; choose one JSON source".into()));
         }
     }
     if bit_exact {
         overrides.insert(
             "arithmetic".into(),
-            serde_json::json!({"semantics":"bit_exact_best_effort"}),
+            serde_json::json!({"semantics":"bit_exact", "strict":false}),
         );
     }
     if overrides.is_empty() {
         return Ok(());
     }
+    let arithmetic = overrides
+        .get("arithmetic")
+        .and_then(|v| v.as_object())
+        .cloned()
+        .unwrap_or_default();
     let backend = dbt_guest_backend(sim)?;
-    if overrides.contains_key("arithmetic") && backend == DbtGuestBackend::Hardware {
-        return Err(MirageError::Other(
-            "arithmetic_semantics applies to CPU arithmetic, not hardware DBT execution".into(),
-        ));
-    }
-    // A separate host config is where these settings would have to land.
-    // Its relative path also cannot survive moving the guest config to a copy.
-    if backend != DbtGuestBackend::Disabled
-        && let Some(simulator_config) = sim["dbt_guest"]["simulator_config"].as_str()
-        && !simulator_config.is_empty()
-    {
-        let flags = overrides
-            .keys()
-            .map(|k| {
-                if k == "arithmetic" {
-                    "arithmetic_semantics".into()
-                } else {
-                    format!("--{}", k.replace('_', "-"))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" and ");
-        let keys = overrides
-            .keys()
-            .map(|k| {
-                if k == "arithmetic" {
-                    "arithmetic.semantics"
-                } else {
-                    k.as_str()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" and ");
+    let arithmetic_options = arithmetic
+        .keys()
+        .map(|k| format!("arithmetic_{k}"))
+        .collect::<Vec<_>>();
+    if !arithmetic.is_empty() && backend == DbtGuestBackend::Hardware {
         return Err(MirageError::Other(format!(
-            "{flags} cannot be combined with a dbt_guest simulator_config; \
-             set {keys} in {simulator_config} instead"
+            "{} applies to CPU arithmetic, not hardware DBT execution",
+            arithmetic_options.join(" and ")
         )));
     }
-    let map = sim
-        .as_object_mut()
-        .ok_or_else(|| MirageError::Other("rocjitsu config is not a JSON object".into()))?;
-    for (key, value) in overrides {
-        if key == "arithmetic" {
-            // Keep unrelated fields, including typos for the native loader to reject.
-            let arithmetic = map.entry(key).or_insert_with(|| serde_json::json!({}));
-            let fields = arithmetic.as_object_mut().ok_or_else(|| {
-                MirageError::Other("rocjitsu config arithmetic must be an object".into())
-            })?;
-            fields.insert("semantics".into(), value["semantics"].clone());
-        } else {
-            map.insert(key, value);
+    if backend != DbtGuestBackend::Disabled
+        && let Some(path) = sim["dbt_guest"]["simulator_config"].as_str()
+        && !path.is_empty()
+    {
+        let mut flags = arithmetic_options;
+        let mut keys: Vec<_> = arithmetic
+            .keys()
+            .map(|k| format!("arithmetic.{k}"))
+            .collect();
+        for k in overrides.keys().filter(|k| *k != "arithmetic") {
+            flags.push(format!("--{}", k.replace('_', "-")));
+            keys.push(k.clone());
         }
+        return Err(MirageError::Other(format!(
+            "{} cannot be combined with a dbt_guest simulator_config; set {} in {path} instead",
+            flags.join(" and "),
+            keys.join(" and ")
+        )));
     }
+    // Preserve unrelated JSON fields for validation by the native loader.
+    merge_config(sim, serde_json::Value::Object(overrides));
     Ok(())
 }
 
@@ -1522,6 +1536,8 @@ fn check_config_keys(bytes: &[u8]) -> serde_json::Result<()> {
     struct ArithmeticKeys {
         #[serde(rename = "semantics")]
         _semantics: Option<IgnoredAny>,
+        #[serde(rename = "strict")]
+        _strict: Option<IgnoredAny>,
     }
     #[derive(serde::Deserialize)]
     struct ConfigKeys {
@@ -1545,7 +1561,7 @@ fn supplied_config_with_overrides(
     let mut sim: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
         MirageError::Other(format!(
             "rocjitsu config {}: {e}. Launch overrides need plain JSON; \
-             set cpu_thread_budget, wait_checking or arithmetic.semantics in the file instead.",
+             set the corresponding fields in the file instead.",
             cfg.display()
         ))
     })?;
@@ -2107,7 +2123,7 @@ mod tests {
                     if saved {
                         profile.insert(
                             "arithmetic".into(),
-                            serde_json::json!({"semantics":"bit_exact_strict"}),
+                            serde_json::json!({"semantics":"bit_exact_nan"}),
                         );
                     }
                     let result = apply_launch_overrides(&mut sim, profile, flag);
@@ -2122,9 +2138,9 @@ mod tests {
                     }
                     result.unwrap();
                     let expected = if flag {
-                        Some("bit_exact_best_effort")
+                        Some("bit_exact")
                     } else if saved {
-                        Some("bit_exact_strict")
+                        Some("bit_exact_nan")
                     } else {
                         file["semantics"].as_str()
                     };
@@ -2151,6 +2167,55 @@ mod tests {
                 .to_string()
                 .contains("emulator.options")
         );
+    }
+
+    #[test]
+    fn saved_false_strictness_conflicts_with_supplied_semantics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("gpu.json");
+        std::fs::write(&path, r#"{"arithmetic":{"semantics":"bit_exact_nan"}}"#).unwrap();
+
+        let mut def = def_with_gpus(1);
+        def.options.insert(
+            "config".into(),
+            SimpleValue::String(path.display().to_string()),
+        );
+        def.options
+            .insert("arithmetic_strict".into(), SimpleValue::Boolean(false));
+        for flag in [false, true] {
+            def.launch_bit_exact = flag;
+            let err = resolve_sim_config(&def).unwrap_err().to_string();
+            assert!(err.contains("choose one JSON source"), "{err}");
+        }
+    }
+
+    #[test]
+    fn strictness_and_semantics_must_come_from_the_same_json_source() {
+        let mut profile = serde_json::Map::new();
+        profile.insert(
+            "arithmetic".into(),
+            serde_json::json!({"semantics":"bit_exact_nan"}),
+        );
+        for flag in [false, true] {
+            let mut sim = serde_json::json!({"arithmetic":{"strict":false}});
+            let error = apply_launch_overrides(&mut sim, profile.clone(), flag).unwrap_err();
+            assert!(error.to_string().contains("choose one JSON source"));
+        }
+        let mut sim = serde_json::json!({"arithmetic":{"strict":true}});
+        apply_launch_overrides(&mut sim, serde_json::Map::new(), true).unwrap();
+        assert_eq!(
+            sim["arithmetic"],
+            serde_json::json!({"semantics":"bit_exact","strict":false})
+        );
+        let mut sim = serde_json::json!({"dbt_guest":{"enabled":true,"execution_backend":"simulator","simulator_config":"host.json"}});
+        profile.insert("arithmetic".into(), serde_json::json!({"strict":true}));
+        let error = apply_launch_overrides(&mut sim, profile, false)
+            .unwrap_err()
+            .to_string();
+        for expected in ["arithmetic_strict", "arithmetic.strict", "host.json"] {
+            assert!(error.contains(expected), "{error}");
+        }
+        assert!(!error.contains("semantics"), "{error}");
     }
 
     #[test]
@@ -3214,7 +3279,7 @@ mod tests {
                 &config,
                 serde_json::to_vec(&serde_json::json!({
                     "vm": {"gpu": {"device": {"gfx_target_version": version}}},
-                    "arithmetic": {"semantics": if version == 90402 { "bit_exact_strict" } else { "loose" }}
+                    "arithmetic": {"semantics": if version == 90402 { "bit_exact_nan" } else { "loose" }}
                 }))
                 .unwrap(),
             )
@@ -3240,7 +3305,7 @@ mod tests {
         let injected = std::fs::read(session_config(&ctx.runtime_dir).unwrap()).unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&injected).unwrap()["arithmetic"]["semantics"],
-            "bit_exact_strict"
+            "bit_exact_nan"
         );
         let injected = device_of_bytes(&injected).and_then(|d| d.gfx_target());
         assert_eq!(injected, ctx.profile.emulated_gfx_target());
@@ -3856,7 +3921,7 @@ mod tests {
     fn rewrites_do_not_hide_duplicate_versions() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("guest.json");
-        let bytes = br#"{"config_version":2,"config_version":2,
+        let bytes = br#"{"config_version":2,"config_version":3,
             "dbt_guest":{"simulator_config":"host.json"}}"#;
         std::fs::write(&path, bytes).unwrap();
         let mut overrides = serde_json::Map::new();
@@ -3876,16 +3941,22 @@ mod tests {
         let path = tmp.path().join("gpu.json");
         for (source, option, value, duplicate) in [
             (
-                r#"{"arithmetic":{"semantics":"bit_exact_strict"},"arithmetic":{}}"#,
+                r#"{"arithmetic":{"semantics":"bit_exact_nan"},"arithmetic":{}}"#,
                 "arithmetic_semantics",
                 SimpleValue::String("loose".into()),
                 "arithmetic",
             ),
             (
-                r#"{"arithmetic":{"semantics":"bit_exact_strict","semantics":"loose"}}"#,
+                r#"{"arithmetic":{"semantics":"bit_exact_nan","semantics":"loose"}}"#,
                 "cpu_thread_budget",
                 SimpleValue::Number(1),
                 "semantics",
+            ),
+            (
+                r#"{"arithmetic":{"strict":false,"strict":true}}"#,
+                "cpu_thread_budget",
+                SimpleValue::Number(1),
+                "strict",
             ),
         ] {
             std::fs::write(&path, source).unwrap();
@@ -4059,7 +4130,7 @@ mod tests {
             ),
         ] {
             // Exercise both the launcher shorthand and an expert profile override.
-            for mode in ["bit_exact_best_effort", "bit_exact_strict"] {
+            for mode in ["bit_exact", "bit_exact_nan"] {
                 let mut sim = json!({"dbt_guest": guest});
                 let overrides =
                     serde_json::from_value(json!({"arithmetic": {"semantics": mode}})).unwrap();

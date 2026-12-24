@@ -113,8 +113,8 @@ int floating_gfx1250(uint64_t flags, uint64_t mode, uint32_t *scc, uint32_t a, u
                                                 RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
 
   return floating<Bits, Predicate>(flags, 0, scc, a, b, excp_flag_user);
@@ -125,9 +125,6 @@ int floating_gfx1250(uint64_t flags, uint64_t mode, uint32_t *scc, uint32_t a, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_eq_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -138,9 +135,6 @@ int rj_internal_arith_s_cmp_eq_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_lg_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -151,9 +145,6 @@ int rj_internal_arith_s_cmp_lg_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_gt_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -164,9 +155,6 @@ int rj_internal_arith_s_cmp_gt_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_ge_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -177,9 +165,6 @@ int rj_internal_arith_s_cmp_ge_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_lt_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -190,9 +175,6 @@ int rj_internal_arith_s_cmp_lt_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_le_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -203,9 +185,6 @@ int rj_internal_arith_s_cmp_le_i32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_eq_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -216,9 +195,6 @@ int rj_internal_arith_s_cmp_eq_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_lg_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -229,9 +205,6 @@ int rj_internal_arith_s_cmp_lg_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_gt_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -242,9 +215,6 @@ int rj_internal_arith_s_cmp_gt_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_ge_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -255,9 +225,6 @@ int rj_internal_arith_s_cmp_ge_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_lt_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -268,9 +235,6 @@ int rj_internal_arith_s_cmp_lt_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_le_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -281,9 +245,6 @@ int rj_internal_arith_s_cmp_le_u32(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bitcmp0_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -294,9 +255,6 @@ int rj_internal_arith_s_bitcmp0_b32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bitcmp1_b32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -307,9 +265,6 @@ int rj_internal_arith_s_bitcmp1_b32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bitcmp0_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint64_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -320,9 +275,6 @@ int rj_internal_arith_s_bitcmp0_b64(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_bitcmp1_b64(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint64_t a, uint32_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -333,9 +285,6 @@ int rj_internal_arith_s_bitcmp1_b64(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_eq_u64(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint64_t a, uint64_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -346,9 +295,6 @@ int rj_internal_arith_s_cmp_eq_u64(uint64_t flags, uint64_t instruction_flags, u
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmp_lg_u64(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint64_t a, uint64_t b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -360,9 +306,6 @@ int rj_internal_arith_s_cmp_lg_u64(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_lt_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -374,9 +317,6 @@ int rj_internal_arith_s_cmp_lt_f32(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_lt_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -388,9 +328,6 @@ int rj_internal_arith_s_cmp_lt_f16(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_eq_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -402,9 +339,6 @@ int rj_internal_arith_s_cmp_eq_f32(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_eq_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -416,9 +350,6 @@ int rj_internal_arith_s_cmp_eq_f16(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_le_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -430,9 +361,6 @@ int rj_internal_arith_s_cmp_le_f32(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_le_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -444,9 +372,6 @@ int rj_internal_arith_s_cmp_le_f16(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_gt_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -458,9 +383,6 @@ int rj_internal_arith_s_cmp_gt_f32(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_gt_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -472,9 +394,6 @@ int rj_internal_arith_s_cmp_gt_f16(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_lg_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -486,9 +405,6 @@ int rj_internal_arith_s_cmp_lg_f32(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_lg_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -500,9 +416,6 @@ int rj_internal_arith_s_cmp_lg_f16(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_ge_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -514,9 +427,6 @@ int rj_internal_arith_s_cmp_ge_f32(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_ge_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                    uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -528,9 +438,6 @@ int rj_internal_arith_s_cmp_ge_f16(uint64_t flags, uint64_t instruction_flags, u
 // require it.
 int rj_internal_arith_s_cmp_o_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -542,9 +449,6 @@ int rj_internal_arith_s_cmp_o_f32(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_cmp_o_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -556,9 +460,6 @@ int rj_internal_arith_s_cmp_o_f16(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_cmp_u_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -570,9 +471,6 @@ int rj_internal_arith_s_cmp_u_f32(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_cmp_u_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                   uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -584,9 +482,6 @@ int rj_internal_arith_s_cmp_u_f16(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_cmp_nge_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -598,9 +493,6 @@ int rj_internal_arith_s_cmp_nge_f32(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_nge_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -612,9 +504,6 @@ int rj_internal_arith_s_cmp_nge_f16(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_nlg_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -626,9 +515,6 @@ int rj_internal_arith_s_cmp_nlg_f32(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_nlg_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -640,9 +526,6 @@ int rj_internal_arith_s_cmp_nlg_f16(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_ngt_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -654,9 +537,6 @@ int rj_internal_arith_s_cmp_ngt_f32(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_ngt_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -668,9 +548,6 @@ int rj_internal_arith_s_cmp_ngt_f16(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_nle_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -682,9 +559,6 @@ int rj_internal_arith_s_cmp_nle_f32(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_nle_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -696,9 +570,6 @@ int rj_internal_arith_s_cmp_nle_f16(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_neq_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -710,9 +581,6 @@ int rj_internal_arith_s_cmp_neq_f32(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_neq_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -724,9 +592,6 @@ int rj_internal_arith_s_cmp_neq_f16(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_nlt_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -738,9 +603,6 @@ int rj_internal_arith_s_cmp_nlt_f32(uint64_t flags, uint64_t instruction_flags, 
 // require it.
 int rj_internal_arith_s_cmp_nlt_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -750,9 +612,6 @@ int rj_internal_arith_s_cmp_nlt_f16(uint64_t flags, uint64_t instruction_flags, 
 // RDNA3 SOPK immediate comparisons: signed extends, unsigned zero-extends.
 int rj_internal_arith_s_cmpk_eq_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_eq_i32(flags, instruction_flags, scc, a,
                                         uint32_t(immediate) |
                                             ((immediate & 0x8000U) ? 0xffff0000U : 0));
@@ -762,9 +621,6 @@ int rj_internal_arith_s_cmpk_eq_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_lg_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_lg_i32(flags, instruction_flags, scc, a,
                                         uint32_t(immediate) |
                                             ((immediate & 0x8000U) ? 0xffff0000U : 0));
@@ -774,9 +630,6 @@ int rj_internal_arith_s_cmpk_lg_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_gt_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_gt_i32(flags, instruction_flags, scc, a,
                                         uint32_t(immediate) |
                                             ((immediate & 0x8000U) ? 0xffff0000U : 0));
@@ -786,9 +639,6 @@ int rj_internal_arith_s_cmpk_gt_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_ge_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_ge_i32(flags, instruction_flags, scc, a,
                                         uint32_t(immediate) |
                                             ((immediate & 0x8000U) ? 0xffff0000U : 0));
@@ -798,9 +648,6 @@ int rj_internal_arith_s_cmpk_ge_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_lt_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_lt_i32(flags, instruction_flags, scc, a,
                                         uint32_t(immediate) |
                                             ((immediate & 0x8000U) ? 0xffff0000U : 0));
@@ -810,9 +657,6 @@ int rj_internal_arith_s_cmpk_lt_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_le_i32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_le_i32(flags, instruction_flags, scc, a,
                                         uint32_t(immediate) |
                                             ((immediate & 0x8000U) ? 0xffff0000U : 0));
@@ -822,9 +666,6 @@ int rj_internal_arith_s_cmpk_le_i32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_eq_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_eq_u32(flags, instruction_flags, scc, a, uint32_t(immediate));
 }
 
@@ -832,9 +673,6 @@ int rj_internal_arith_s_cmpk_eq_u32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_lg_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_lg_u32(flags, instruction_flags, scc, a, uint32_t(immediate));
 }
 
@@ -842,9 +680,6 @@ int rj_internal_arith_s_cmpk_lg_u32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_gt_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_gt_u32(flags, instruction_flags, scc, a, uint32_t(immediate));
 }
 
@@ -852,9 +687,6 @@ int rj_internal_arith_s_cmpk_gt_u32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_ge_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_ge_u32(flags, instruction_flags, scc, a, uint32_t(immediate));
 }
 
@@ -862,9 +694,6 @@ int rj_internal_arith_s_cmpk_ge_u32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_lt_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_lt_u32(flags, instruction_flags, scc, a, uint32_t(immediate));
 }
 
@@ -872,226 +701,223 @@ int rj_internal_arith_s_cmpk_lt_u32(uint64_t flags, uint64_t instruction_flags, 
 // Return errors before changing outputs. SCC is an ordinary instruction result.
 int rj_internal_arith_s_cmpk_le_u32(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                     uint32_t a, uint16_t immediate) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return rj_internal_arith_s_cmp_le_u32(flags, instruction_flags, scc, a, uint32_t(immediate));
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_lt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 1>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_lt_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 1>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_eq_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 2>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_eq_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 2>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_le_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 3>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_le_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 3>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_gt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 4>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_gt_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 4>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_lg_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 5>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_lg_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 5>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_ge_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 6>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_ge_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *scc, uint32_t a, uint32_t b,
                                            uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 6>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_o_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                           uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 7>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_o_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                           uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 7>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_u_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                           uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 8>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_u_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *scc,
                                           uint32_t a, uint32_t b, uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 8>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nge_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 9>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nge_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 9>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nlg_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 10>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nlg_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 10>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_ngt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 11>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_ngt_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 11>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nle_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 12>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nle_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 12>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_neq_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 13>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_neq_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<16, 13>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nlt_f32_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {
   return floating_gfx1250<32, 14>(flags, instruction_flags, scc, a, b, excp_flag_user);
 }
 
-// Evaluate the gfx1250 scalar predicate; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported.
+// Evaluate the gfx1250 scalar predicate; strict bit_exact_nan and strict bit_exact_nan_fp_status
+// are unsupported.
 int rj_internal_arith_s_cmp_nlt_f16_gfx1250(uint64_t flags, uint64_t instruction_flags,
                                             uint32_t *scc, uint32_t a, uint32_t b,
                                             uint32_t *excp_flag_user) {

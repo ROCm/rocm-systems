@@ -45,16 +45,18 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (int error = validate(flags, mode, allowed_flags)) {
     return error;
   }
-  if (Gfx1250 &&
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (Gfx1250) {
+    if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+      return error;
+    }
   }
   // MI350X Wave 4A (raw HW_REG_TRAPSTS[8:0]): F32/F16-source wide scaled narrowing latches INVALID
   // (0x01) and INPUT_DENORM (0x02) in TRAPSTS across all 8 MODE presets (including DX10_CLAMP set),
   // whereas BF16-source PK32/SR_PK32 forms never modify TRAPSTS.
   if constexpr (!Gfx1250 && Src != Source::Bf16) {
-    if (reports_fp_status(flags)) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
     }
   }
   if (!exec_mask) {

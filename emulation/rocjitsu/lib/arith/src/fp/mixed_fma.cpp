@@ -183,7 +183,13 @@ int gfx1250_mixed_fma(uint64_t flags, Mask exec_mask, uint64_t instruction_flags
   if (rocjitsu::arith::reports_fp_status(flags)) {
     const int error = Operation(rocjitsu::arith::without_fp_status(flags), Mask(0),
                                 instruction_flags, nullptr, nullptr, nullptr, nullptr, nullptr);
-    return error ? error : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (error) {
+      return error;
+    }
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
+    }
   }
   return Operation(flags, exec_mask, instruction_flags, d, a, b, c, nullptr);
 }
@@ -197,9 +203,6 @@ int rj_internal_arith_v_fma_mix_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask
                                               const uint32_t *a, const uint32_t *b,
                                               const uint32_t *c,
                                               [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma<rocjitsu::arith::MixedFma::Float>(flags, exec_mask, instruction_flags, d, a, b,
                                                      c);
 }
@@ -212,9 +215,6 @@ int rj_internal_arith_v_fma_mixlo_f16_w32_gfx12(uint64_t flags, uint32_t exec_ma
                                                 const uint32_t *a, const uint32_t *b,
                                                 const uint32_t *c,
                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma<rocjitsu::arith::MixedFma::Low>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -225,9 +225,6 @@ int rj_internal_arith_v_fma_mixhi_f16_w32_gfx12(uint64_t flags, uint32_t exec_ma
                                                 const uint32_t *a, const uint32_t *b,
                                                 const uint32_t *c,
                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma<rocjitsu::arith::MixedFma::High>(flags, exec_mask, instruction_flags, d, a, b,
                                                     c);
 }
@@ -239,9 +236,6 @@ int rj_internal_arith_v_fma_mix_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask
                                               const uint32_t *a, const uint32_t *b,
                                               const uint32_t *c,
                                               [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma_wave64<rocjitsu::arith::MixedFma::Float>(flags, exec_mask, instruction_flags, d,
                                                             a, b, c);
 }
@@ -254,9 +248,6 @@ int rj_internal_arith_v_fma_mixlo_f16_w64_gfx12(uint64_t flags, uint64_t exec_ma
                                                 const uint32_t *a, const uint32_t *b,
                                                 const uint32_t *c,
                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma_wave64<rocjitsu::arith::MixedFma::Low>(flags, exec_mask, instruction_flags, d, a,
                                                           b, c);
 }
@@ -268,9 +259,6 @@ int rj_internal_arith_v_fma_mixhi_f16_w64_gfx12(uint64_t flags, uint64_t exec_ma
                                                 const uint32_t *a, const uint32_t *b,
                                                 const uint32_t *c,
                                                 [[maybe_unused]] uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma_wave64<rocjitsu::arith::MixedFma::High>(flags, exec_mask, instruction_flags, d,
                                                            a, b, c);
 }
@@ -337,9 +325,6 @@ int rj_internal_arith_v_fma_mix_f32_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c,
                                         [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma<rocjitsu::arith::MixedFma::Float, true>(flags, exec_mask, instruction_flags, d,
                                                            a, b, c);
 }
@@ -350,9 +335,6 @@ int rj_internal_arith_v_fma_mixlo_f16_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma<rocjitsu::arith::MixedFma::Low, true>(flags, exec_mask, instruction_flags, d, a,
                                                          b, c);
 }
@@ -363,9 +345,6 @@ int rj_internal_arith_v_fma_mixhi_f16_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma<rocjitsu::arith::MixedFma::High, true>(flags, exec_mask, instruction_flags, d, a,
                                                           b, c);
 }
@@ -376,9 +355,6 @@ int rj_internal_arith_v_fma_mix_f32_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c,
                                         [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma_wave64<rocjitsu::arith::MixedFma::Float, true>(flags, exec_mask,
                                                                   instruction_flags, d, a, b, c);
 }
@@ -389,9 +365,6 @@ int rj_internal_arith_v_fma_mixlo_f16_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma_wave64<rocjitsu::arith::MixedFma::Low, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, b, c);
 }
@@ -402,9 +375,6 @@ int rj_internal_arith_v_fma_mixhi_f16_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           const uint32_t *a, const uint32_t *b, const uint32_t *c,
                                           [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mixed_fma_wave64<rocjitsu::arith::MixedFma::High, true>(flags, exec_mask,
                                                                  instruction_flags, d, a, b, c);
 }

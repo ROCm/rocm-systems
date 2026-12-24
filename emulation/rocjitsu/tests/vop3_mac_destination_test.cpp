@@ -3,6 +3,7 @@
 
 // A low-half MAC write on CDNA clears the upper half of the destination VGPR.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
@@ -189,15 +190,14 @@ TEST(Vop3FmacDecoded, Cdna4HalfMadAndMacAcceptMode3AndRejectDppMode3) {
     cfg.sgprs_per_wf = SGPRS_PER_WF;
     cfg.vgprs_per_wf = VGPRS_PER_WF;
     cfg.lds_size_kb = 64;
-    cfg.arithmetic.semantics = semantics;
+    cfg.arithmetic = capture_test_policy(semantics);
     rocjitsu::test::initialize_compute_unit(cu, "cu_cdna4_half_mad_mode3", cfg, &mem, &l2);
   };
 
   amdgpu::GpuMemory mem("cdna4_half_mad_mode3_mem");
   amdgpu::L2Cache l2("cdna4_half_mad_mode3_l2");
   std::unique_ptr<amdgpu::ComputeUnitCore> cu;
-  ASSERT_NO_FATAL_FAILURE(
-      make_cu(amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus, mem, l2, cu));
+  ASSERT_NO_FATAL_FAILURE(make_cu(amdgpu::ArithmeticSemantics::BitExactNanFpStatus, mem, l2, cu));
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
   auto *wf = cu->dispatch_wf(0, 0, SGPRS_PER_WF, VGPRS_PER_WF);
   ASSERT_NE(wf, nullptr);
@@ -318,7 +318,7 @@ TEST(Vop3FmacDecoded, Cdna4HalfMadAndMacAcceptMode3AndRejectDppMode3) {
   amdgpu::GpuMemory mem2("cdna4_half_mad_mode2_mem");
   amdgpu::L2Cache l22("cdna4_half_mad_mode2_l2");
   std::unique_ptr<amdgpu::ComputeUnitCore> cu2;
-  ASSERT_NO_FATAL_FAILURE(make_cu(amdgpu::ArithmeticSemantics::BitExactStrict, mem2, l22, cu2));
+  ASSERT_NO_FATAL_FAILURE(make_cu(amdgpu::ArithmeticSemantics::BitExactNan, mem2, l22, cu2));
   auto *wf2 = cu2->dispatch_wf(0, 0, SGPRS_PER_WF, VGPRS_PER_WF);
   ASSERT_NE(wf2, nullptr);
   wf2->set_exec(1ULL);

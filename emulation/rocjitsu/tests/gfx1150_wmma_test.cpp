@@ -35,7 +35,7 @@ TEST(Gfx1150Wmma, StrictIntermediateRoundingAndSaturation) {
       const auto input = uniform_input({0xdeadbeef, test.a, test.b, 0x7fffffff, 0});
       check(IsaFamily::Rdna3_5, width, {test.encoding, test.sources}, 0x2fa, input,
             {{0, test.result}, {255, test.result}}, 256,
-            amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus);
+            amdgpu::ArithmeticSemantics::BitExactNanFpStatus);
     }
   }
 }
