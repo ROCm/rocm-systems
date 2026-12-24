@@ -70,6 +70,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Removed Wave Issue Wait on gfx115x, and LDS Bank Conflicts per Access and three latency metrics on gfx1250. Only the old System Speed-of-Light block showed them.
 
+* Removed LDS Access Latency and UTCL1 Request Latency on gfx1250. Hardware bugs make their counters report wrong values.
+
 * Removed the analyze option `--normal-unit` (`-n`). Analyze aggregates metrics over dispatches, which was the default. A metric that is normalized, for example per cycle, says so in its formula and description.
   * Units, table titles and the Memory Chart heading no longer name a normalization unit.
 

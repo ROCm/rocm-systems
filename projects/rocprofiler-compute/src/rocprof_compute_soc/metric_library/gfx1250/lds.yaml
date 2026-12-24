@@ -1,8 +1,3 @@
-lds.access_lat:
-  name: LDS Access Latency
-  formula: SUM(SQ_INST_LEVEL_LDS_ACCUM) / SUM(SQ_INSTS_LDS_sum)
-  unit: Cycles
-  description: Average LDS access latency in cycles.
 lds.address_conflict_stall_rate:
   name: LDS Address Conflict Stall Rate
   formula: 100 * SUM(TX_VMW_LDS_ADDR_CONFLICT_sum) / SUM(TX_VMW_VMW_BUSY_sum)
