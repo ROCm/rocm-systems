@@ -25,7 +25,7 @@ def nic_perf_env(rocprof_config) -> dict[str, str]:
     return {
         "ROCPROFSYS_USE_PID": "OFF",
         "ROCPROFSYS_LOG_LEVEL": "trace",
-        "ROCPROFSYS_USE_PROCESS_SAMPLING": "OFF",
+        "ROCPROFSYS_USE_PROCESS_SAMPLING": "ON",
         "ROCPROFSYS_SAMPLING_FREQ": "50",
         "ROCPROFSYS_SAMPLING_CPUS": "none",
         "ROCPROFSYS_TIMEMORY_COMPONENTS": "network_stats",
@@ -87,10 +87,10 @@ class TestNIC(RocprofsysTest):
         self.assert_perfetto(
             result,
             counter_names=[
-                "receive byte",
-                "receive packet",
-                "transmit byte",
-                "transmit packet",
+                "rx:byte (S)",
+                "rx:packet (S)",
+                "tx:byte (S)",
+                "tx:packet (S)",
             ],
             pass_regex=self.PERFETTO_PASS_REGEX,
             fail_regex=self.PERFETTO_FAIL_REGEX,
