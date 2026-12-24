@@ -51,6 +51,7 @@
 #include <hip/hip_runtime.h>
 #include <ios>
 #include <numeric>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -3031,6 +3032,165 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_PingPongPayload_SingleNode) {
     EXPECT_EQ(errors[3], 0) << "a signal did not arrive";
     EXPECT_EQ(errors[4], 0) << "stale payloads";
     EXPECT_EQ(errors[5], 0) << "the last put did not complete";
+    int bad = 0;
+    for (int e : errors) bad += e;
+    ASSERT_MPI_EQ(0, bad);
+  }
+}
+
+// One-way put+signal latency through RCCL: today's gin.put against an armed send. Rank 0 sends and
+// rank 1 echoes; one-way time is the measured round trips' time over 2. Both modes stamp the first
+// and last words of the source before each send and check both words of the destination on each
+// arrival, so they do the same work. Signals accumulate across runs: round r of a run waits for
+// sigBase + r. Failures per kind in error[]: 0 a post that failed, 1 a send that failed, 2 a signal
+// that did not arrive within the limit, 3 a stale payload, 4 the last armed put not complete.
+enum class AnvilLatencyMode { Put, Armed };
+constexpr int kAnvilLatencyErrorKinds = 5;
+
+__global__ void anvilLatencyPingPongKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, uint64_t* src,
+                                           const uint64_t* dst, size_t bytes, int warmup, int rounds,
+                                           uint64_t sigBase, AnvilLatencyMode mode, ncclGinAnvilArmedChannel_t ch,
+                                           int* error, uint64_t* ticks, struct ncclDevComm devComm) {
+  if (threadIdx.x != 0) return;
+  constexpr ncclGinSignal_t kSigIdx = 0;
+  constexpr uint64_t kTimeoutCycles = 2000000000ull;  // about a second of clock64
+  const int rank = devComm.rank;
+  const int total = warmup + rounds;
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (mode == AnvilLatencyMode::Armed) {
+    for (int r = 1; r <= total; ++r) {
+      if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, bytes, ncclGin_SignalInc{kSigIdx}) == 0) {
+        atomicAdd(&error[0], 1);
+        return;
+      }
+    }
+  }
+  const size_t last = bytes / sizeof(uint64_t) - 1;
+  auto arrive = [&](uint64_t expect) {
+    if (gin.waitSignal(ncclCoopThread(), kSigIdx, expect, 64, cuda::memory_order_acquire, kTimeoutCycles) !=
+        ncclSuccess) {
+      atomicAdd(&error[2], 1);
+      return false;
+    }
+    if (dst[0] != expect || dst[last] != expect) atomicAdd(&error[3], 1);
+    return true;
+  };
+  uint64_t t0 = wall_clock64();
+  for (int r = 1; r <= total; ++r) {
+    if (r == warmup + 1) t0 = wall_clock64();
+    const uint64_t stamp = sigBase + r;
+    if (rank == 1 && !arrive(stamp)) return;
+    src[0] = stamp;
+    src[last] = stamp;
+    if (mode == AnvilLatencyMode::Armed) {
+      if (rcclGinArmedSend(ch) == 0) atomicAdd(&error[1], 1);
+    } else {
+      gin.put(ncclTeamWorld(devComm), 1 - rank, dstWin, 0, srcWin, 0, bytes, ncclGin_SignalInc{kSigIdx});
+    }
+    if (rank == 0 && !arrive(stamp)) return;
+  }
+  ticks[0] = wall_clock64() - t0;
+  if (mode == AnvilLatencyMode::Armed) {
+    const uint64_t start = clock64();
+    while (!rcclGinArmedDone(ch, total)) {
+      if (clock64() - start > kTimeoutCycles) {
+        atomicAdd(&error[4], 1);
+        return;
+      }
+    }
+  } else {
+    gin.flush(ncclCoopThread());
+  }
+}
+
+// Opt-in latency report (RCCL_GIN_ARMED_LATENCY=1): prints rank 0's one-way time per size and mode,
+// and fails only on a lost signal, a stale payload or a failed post or send. Today's path depends on
+// NCCL_GIN_ANVIL_SDMA_THRESHOLD (at or below it a put is a load/store copy, not SDMA); run it with
+// the default and with 0. RCCL_GIN_ARMED_LATENCY_SIZES overrides the sizes (comma-separated bytes).
+TEST_F(GinMPIDeviceTests, AnvilArmed_PingPongLatency_SingleNode) {
+  if (std::getenv("RCCL_GIN_ARMED_LATENCY") == nullptr)
+    GTEST_SKIP() << "Opt-in latency report: set RCCL_GIN_ARMED_LATENCY=1";
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
+    GTEST_SKIP() << "Requires exactly 2 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  int dev = 0, rateKHz = 0;
+  ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
+  ASSERT_MPI_EQ(hipSuccess, hipDeviceGetAttribute(&rateKHz, hipDeviceAttributeWallClockRate, dev));
+  ASSERT_MPI_GT(rateKHz, 0);
+
+  std::vector<size_t> sizes = {8, 4096, 65536, size_t(1) << 20};
+  if (const char* s = std::getenv("RCCL_GIN_ARMED_LATENCY_SIZES")) {
+    sizes.clear();
+    for (std::stringstream ss(s); ss.good();) {
+      std::string tok;
+      std::getline(ss, tok, ',');
+      if (!tok.empty()) sizes.push_back(std::stoull(tok));
+    }
+  }
+  const char* threshold = std::getenv("NCCL_GIN_ANVIL_SDMA_THRESHOLD");
+  constexpr int kWarmup = 100, kRounds = 2000, kReps = 5;  // kWarmup + kRounds fits one channel's depth
+
+  for (const size_t bytes : sizes) {
+    SCOPED_TRACE(::testing::Message() << "bytes=" << bytes);
+    ASSERT_MPI_TRUE(bytes >= sizeof(uint64_t));
+    std::vector<uint8_t> zeros(bytes, 0);
+    ncclDevCommRequirements reqs = defaultGinReqs();
+    reqs.ginSignalCount = 1;
+    GinSymmetricBuffers buf;
+    auto setup = prepareGinSymmetricBuffers(&buf, comm, bytes, zeros.data(), reqs);
+    ASSERT_GIN_SYMMETRIC_SETUP(setup);
+    int* dErrors = nullptr;
+    uint64_t* dTicks = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dErrors, kAnvilLatencyErrorKinds * sizeof(int)));
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dTicks, sizeof(uint64_t)));
+    ASSERT_MPI_EQ(hipSuccess, hipMemset(dErrors, 0, kAnvilLatencyErrorKinds * sizeof(int)));
+    uint64_t sigBase = 0;
+
+    for (const AnvilLatencyMode mode : {AnvilLatencyMode::Put, AnvilLatencyMode::Armed}) {
+      std::vector<double> oneWayUs;
+      for (int rep = 0; rep < kReps; ++rep) {
+        ncclGinAnvilArmedChannel_t ch = nullptr;
+        if (mode == AnvilLatencyMode::Armed)
+          ASSERT_MPI_EQ(ncclSuccess, ncclGinAnvilArmedChannelCreate(comm, 1 - MPIEnvironment::world_rank, 0, &ch));
+        MPI_Barrier(MPI_COMM_WORLD);
+        anvilLatencyPingPongKernel<<<1, 1, 0, stream>>>(
+            buf.srcWin, buf.dstWin, static_cast<uint64_t*>(buf.dSrc), static_cast<const uint64_t*>(buf.dDst), bytes,
+            kWarmup, kRounds, sigBase, mode, ch, dErrors, dTicks, buf.devComm);
+        ASSERT_MPI_EQ(hipSuccess, syncStreamWithinTimeout(stream, /*seconds=*/120));
+        MPI_Barrier(MPI_COMM_WORLD);
+        if (ch != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, ch));
+        sigBase += kWarmup + kRounds;
+        uint64_t ticks = 0;
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(&ticks, dTicks, sizeof(ticks), hipMemcpyDeviceToHost));
+        oneWayUs.push_back(ticks * 1000.0 / rateKHz / (2.0 * kRounds));
+      }
+      std::sort(oneWayUs.begin(), oneWayUs.end());
+      if (MPIEnvironment::world_rank == 0)
+        printf("[ ARMED-LAT ] bytes=%zu mode=%s threshold=%s one-way us: median %.2f min %.2f max %.2f (%d runs of "
+               "%d round trips)\n",
+               bytes, mode == AnvilLatencyMode::Armed ? "armed" : "put", threshold ? threshold : "default",
+               oneWayUs[kReps / 2], oneWayUs.front(), oneWayUs.back(), kReps, kRounds);
+    }
+
+    int errors[kAnvilLatencyErrorKinds] = {};
+    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(errors, dErrors, sizeof(errors), hipMemcpyDeviceToHost));
+    (void)hipFree(dErrors);
+    (void)hipFree(dTicks);
+    EXPECT_EQ(errors[0], 0) << "rcclGinArmedPost failed";
+    EXPECT_EQ(errors[1], 0) << "rcclGinArmedSend failed";
+    EXPECT_EQ(errors[2], 0) << "a signal did not arrive";
+    EXPECT_EQ(errors[3], 0) << "stale payloads";
+    EXPECT_EQ(errors[4], 0) << "the last armed put did not complete";
     int bad = 0;
     for (int e : errors) bad += e;
     ASSERT_MPI_EQ(0, bad);
