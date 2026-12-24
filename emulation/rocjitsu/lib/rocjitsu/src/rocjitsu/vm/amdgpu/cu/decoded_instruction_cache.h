@@ -74,16 +74,14 @@ public:
   }
 
   /// Return an instruction with the PC, VMID and words passed to decode().
-  /// A deferred pipeline may already own it, and tensor DMA retains its
-  /// continuation outside this cache.
+  /// A deferred pipeline may already own the instruction and its continuation.
   [[gnu::always_inline]] void return_completed(uint64_t pc, uint32_t vmid, Words words,
                                                DecodeResult &decoded) {
     if (decoded.failed()) {
       return;
     }
     auto &instruction = decoded.value();
-    if (instruction->amdgpu_memory_addressing() != MemoryAddressing::Tensor &&
-        !instruction->data() && !borrows_fetch_buffer(*instruction, words)) {
+    if (!instruction->data() && !borrows_fetch_buffer(*instruction, words)) {
       if (primary_hit_ == reinterpret_cast<uintptr_t>(instruction.get())) {
         // decode() validated this key and took the sole instruction owner.
         // A nested decode, installation or clear replaces the hint, so no

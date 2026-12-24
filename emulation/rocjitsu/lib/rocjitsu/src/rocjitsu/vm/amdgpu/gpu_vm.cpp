@@ -6,6 +6,7 @@
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_transfer_batch.h"
+#include "rocjitsu/vm/amdgpu/memory_transaction.h"
 #include "rocjitsu/vm/amdgpu/vm_local_grants.h"
 
 #include "util/log.h"
@@ -43,7 +44,14 @@ uint64_t allocate_vm_access_state_id() {
 
 } // namespace
 
-class GpuVmRootLineage {};
+// Legacy pins share this lineage with the ordinary binding. Invalidation
+// withdraws its identity before revoking either state, then publishes a new
+// one only after all older pins are invalid.
+class GpuVmRootLineage {
+public:
+  uint64_t legacy_vm = 0;
+  std::atomic<uint64_t> legacy_identity{0};
+};
 
 // Every CU contributes to the same monotonic write count. Recovery reads it
 // at dispatch boundaries, while ordinary writes only update a private stripe.
@@ -109,7 +117,7 @@ public:
                    std::shared_ptr<PhysicalMemoryAccess> physical_memory = {},
                    std::shared_ptr<const FaultReporter> fault_reporter = {},
                    std::shared_ptr<CacheWriteSequence> cache_write_sequence = {},
-                   std::shared_ptr<const GpuVmRootLineage> root_lineage = {})
+                   std::shared_ptr<GpuVmRootLineage> root_lineage = {})
       : translator(std::move(translator)), physical_memory(std::move(physical_memory)),
         fixed_execute_admission(this->translator && this->translator->execute_admission_is_fixed()),
         local_grants(this->translator ? this->translator->local_grants() : nullptr),
@@ -144,7 +152,7 @@ public:
   const std::shared_ptr<CacheWriteSequence> cache_write_sequence;
   // Invalidation retains this identity; an explicit backing/root replacement
   // rotates it even if the caller reuses the same translator objects.
-  const std::shared_ptr<const GpuVmRootLineage> root_lineage;
+  const std::shared_ptr<GpuVmRootLineage> root_lineage;
   const std::shared_ptr<VmTransferEffectGate> effect_gate =
       std::make_shared<VmTransferEffectGate>();
   mutable util::DistributedSharedMutex mutex;
@@ -153,6 +161,9 @@ public:
 class GpuVmBindingState {
 public:
   std::atomic<uint32_t> references{0};
+  // Pin creators share the registry lock and serialize changes to this
+  // binding's weak pin list. Revocation holds the registry lock exclusively.
+  std::mutex pins_mutex;
 };
 
 namespace {
@@ -967,15 +978,29 @@ bool GpuVmAccess::revoked() const {
 
 size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
                                   std::span<std::byte> dst) const {
-  // Adjacent rows can share a backing transaction in the contiguous path.
-  // Only batch disjoint rows with a gap, whose original transfers end at each row.
-  if (!row_bytes || stride <= row_bytes || row_bytes > kMaxContiguousBytes ||
-      dst.size() % row_bytes) {
+  if (!row_bytes || row_bytes > kMaxContiguousBytes) {
     return 0;
   }
-  const size_t rows = dst.size() / row_bytes;
-  if (rows < 2 || rows > kMaxReadRows || row_bytes - 1 > UINT64_MAX - address ||
-      stride > (UINT64_MAX - address - (row_bytes - 1)) / (rows - 1)) {
+  return try_read_strided({address, stride, row_bytes, row_bytes}, dst) / row_bytes;
+}
+
+size_t GpuVmAccess::try_read_strided(const VmStridedRead &read, std::span<std::byte> dst) const {
+  const auto &[address, stride, row_bytes, dst_pitch] = read;
+  if (!row_bytes || row_bytes > dst_pitch || dst.size() % dst_pitch) {
+    return 0;
+  }
+  const size_t rows = dst.size() / dst_pitch;
+  // Adjacent rows can share a transaction. Submit a contiguous region as
+  // one long row, split at the ordinary read and GPU page boundaries.
+  if (!rows || rows > kMaxReadRows || (rows == 1 && row_bytes <= kMaxContiguousBytes) ||
+      row_bytes - 1 > UINT64_MAX - address ||
+      (rows > 1 &&
+       (stride <= row_bytes || stride > (UINT64_MAX - address - (row_bytes - 1)) / (rows - 1)))) {
+    return 0;
+  }
+  // Preserve whole elements and transactions at every interior boundary.
+  if (row_bytes > kMaxContiguousBytes &&
+      (address % kMaxMemoryTransactionBytes || (rows > 1 && stride % kMaxMemoryTransactionBytes))) {
     return 0;
   }
   const uint64_t last_offset = stride * (rows - 1) + (row_bytes - 1);
@@ -994,8 +1019,8 @@ size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_
   if (!access_state_->valid || !access_state_->translator || !access_state_->physical_memory) {
     return 0;
   }
-  return access_state_->translator->try_read_rows(*access_state_->physical_memory, grant, address,
-                                                  stride, row_bytes, dst);
+  return access_state_->translator->try_read_strided(*access_state_->physical_memory, grant, read,
+                                                     dst);
 }
 
 bool GpuVmAccess::try_fetch_granted(VmLocalGrantView grant, uint64_t address,
@@ -2280,6 +2305,11 @@ AddressSpaceHandle GpuVm::allocate_locked(Binding binding) {
   if (binding.access_state == nullptr) {
     binding.access_state = std::make_shared<GpuVmAccessState>();
   }
+  if (binding.legacy_cache_compatible) {
+    auto &lineage = *binding.access_state->root_lineage;
+    lineage.legacy_vm = instance_id_;
+    lineage.legacy_identity.store(binding.access_state->cache_identity, std::memory_order_relaxed);
+  }
   if (binding.binding_state == nullptr) {
     binding.binding_state = std::make_shared<GpuVmBindingState>();
   }
@@ -2314,6 +2344,7 @@ const GpuVm::Binding *GpuVm::find_locked(AddressSpaceHandle handle) const {
 
 void GpuVm::advance_access_state_locked(Binding &binding,
                                         std::shared_ptr<GpuVmAccessState> replacement) {
+  assert(!binding.legacy_cache_compatible);
   if (binding.access_state != nullptr) {
     {
       std::unique_lock state_lock(binding.access_state->mutex);
@@ -2328,6 +2359,9 @@ void GpuVm::revoke_access_state_locked(Binding &binding) {
   if (binding.access_state != nullptr) {
     {
       std::unique_lock state_lock(binding.access_state->mutex);
+      if (binding.legacy_cache_compatible) {
+        binding.access_state->root_lineage->legacy_identity.store(0, std::memory_order_release);
+      }
       binding.access_state->valid = false;
     }
     binding.access_state->effect_gate->revoke();
@@ -2535,6 +2569,10 @@ bool GpuVm::invalidate(AddressSpaceHandle handle) {
       binding->access_state->root_lineage);
   revoke_access_state_locked(*binding);
   binding->access_state = std::move(replacement);
+  if (binding->legacy_cache_compatible) {
+    binding->access_state->root_lineage->legacy_identity.store(
+        binding->access_state->cache_identity, std::memory_order_release);
+  }
   ++binding->translation_epoch;
   if (binding->translation_epoch == 0) {
     ++binding->translation_epoch;
@@ -2680,18 +2718,21 @@ GpuVm::try_acquire_current_namespace(const GpuVmAccess &access) const noexcept {
 }
 
 std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {
-  std::lock_guard lock(mutex_);
+  std::shared_lock lock(mutex_);
   Binding *binding = find_locked(handle);
   if (binding == nullptr) {
     return std::nullopt;
   }
-  std::erase_if(binding->pinned_access_states,
-                [](const std::weak_ptr<GpuVmAccessState> &state) { return state.expired(); });
   auto access_state = std::make_shared<GpuVmAccessState>(
       binding->access_state->translator, binding->access_state->physical_memory,
       binding->access_state->fault_reporter, binding->access_state->cache_write_sequence,
       binding->access_state->root_lineage);
-  binding->pinned_access_states.emplace_back(access_state);
+  {
+    std::lock_guard pins_lock(binding->binding_state->pins_mutex);
+    std::erase_if(binding->pinned_access_states,
+                  [](const std::weak_ptr<GpuVmAccessState> &state) { return state.expired(); });
+    binding->pinned_access_states.emplace_back(access_state);
+  }
   return GpuVmAccess(handle,
                      {.vmid = binding->vmid,
                       .translation_epoch = binding->translation_epoch,
@@ -2700,6 +2741,19 @@ std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {
                       .ready = binding->access_state->translator != nullptr &&
                                binding->access_state->physical_memory != nullptr},
                      std::move(access_state));
+}
+
+uint64_t GpuVm::current_legacy_pin_generation(const GpuVmAccess &pin) const {
+  const auto *state = pin.access_state_.get();
+  if (!state || state->root_lineage->legacy_vm != instance_id_) {
+    return 0;
+  }
+  // Acquiring the new identity observes revocation of every older pin.
+  // Test the pin afterward, and exclude an ordinary snapshot itself.
+  const auto identity = state->root_lineage->legacy_identity.load(std::memory_order_acquire);
+  return identity != state->cache_identity && state->valid.load(std::memory_order_acquire)
+             ? identity
+             : 0;
 }
 
 std::optional<GpuVmAccess> GpuVm::snapshot_vmid(uint32_t vmid) const {

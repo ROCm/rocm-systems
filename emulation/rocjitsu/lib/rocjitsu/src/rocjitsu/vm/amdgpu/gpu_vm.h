@@ -193,11 +193,10 @@ public:
                                                               VmAccessKind access) const {
     return translate(address, size, access);
   }
-  /// Optional bulk read under a uniform local grant. Inputs are bounded by
-  /// GpuVmAccess::try_read_rows. Refuse the first unsupported row without effects.
-  [[nodiscard]] virtual size_t try_read_rows(PhysicalMemoryAccess &, const VmLocalGrantView &,
-                                             uint64_t, uint64_t, size_t,
-                                             std::span<std::byte>) const {
+  /// Optional bulk read under a uniform local grant. See
+  /// GpuVmAccess::try_read_strided for its destination cursor and bounds.
+  [[nodiscard]] virtual size_t try_read_strided(PhysicalMemoryAccess &, const VmLocalGrantView &,
+                                                const VmStridedRead &, std::span<std::byte>) const {
     return 0;
   }
 
@@ -488,6 +487,10 @@ public:
   /// retries on the root that admitted the transaction. Invalidation,
   /// unregister, and reset still revoke it synchronously.
   [[nodiscard]] std::optional<GpuVmAccess> snapshot_pinned(AddressSpaceHandle handle);
+  /// Return the ordinary generation's cache identity when this VM created the
+  /// legacy pin and both access states remain current. Zero requires a fresh
+  /// lookup. This test does not pin page-table entries or authorize effects.
+  [[nodiscard]] uint64_t current_legacy_pin_generation(const GpuVmAccess &pin) const;
   /// @brief Capture the current binding selected by a numeric VMID.
   /// @details The lookup and snapshot occur under one lock, so unregister and
   /// VMID reuse cannot substitute a different generation between them.

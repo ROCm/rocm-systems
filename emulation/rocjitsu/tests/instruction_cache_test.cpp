@@ -1526,7 +1526,8 @@ public:
 
   void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
                                         amdgpu::Wavefront &) override {
-    if (!inst.is_memory_op()) {
+    if (!inst.is_memory_op() &&
+        inst.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Tensor) {
       return;
     }
     ++before_count;
@@ -1536,7 +1537,8 @@ public:
 
   void onAmdgpuAfterExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
                                        amdgpu::Wavefront &) override {
-    if (inst.is_memory_op()) {
+    if (inst.is_memory_op() ||
+        inst.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Tensor) {
       instructions.push_back(&inst);
       prepared_states.push_back(inst.data());
     }
@@ -3077,6 +3079,142 @@ TEST(DecodedInstructionCacheCuTest, ScalarMemoryReusesDecodeAndStateWithCurrentA
     EXPECT_EQ(observed->instructions[issue], observed->instructions.front());
     EXPECT_EQ(observed->prepared_states[issue], observed->prepared_states.front());
   }
+}
+
+TEST(DecodedInstructionCacheCuTest, TensorDmaResamplesDescriptorsAndClearsMaskedBytes) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  CuFixture fixture("decoded_tensor_memory", 1, false, arch);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  auto decoder = std::make_unique<CountingDecoder>(arch);
+  auto *counter = decoder.get();
+  cu->replace_decoder_for_test(std::move(decoder));
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<MemoryReuseObserver>();
+  auto *seen = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+  cu->set_plugin_group(plugins);
+
+  // tensor_load_to_lds followed by tensor_store_from_lds, both using D0 in
+  // s[0:3], D1 in s[12:19], and null D2 and D3.
+  fixture.write_program(std::array<uint32_t, 6>{0xd0710001u, 0x7c000000u, 0x7c7c0c00u, 0xd0714001u,
+                                                0x7c000000u, 0x7c7c0c00u});
+  auto *wave = fixture.launch(1, 0);
+  ASSERT_NE(wave, nullptr);
+  wave->set_lds_size(256);
+  const auto s = wave->sgpr_alloc().base;
+  for (uint32_t offset : {1u, 3u, 18u, 19u}) {
+    cu->write_sgpr(s + offset, 0);
+  }
+  cu->write_sgpr(s, 1);
+  cu->write_sgpr(s + 12, 2u << 16); // i32
+  cu->write_sgpr(s + 14, 1u << 16); // One tensor row.
+  cu->write_sgpr(s + 15, 2u << 16); // Two tile columns.
+  cu->write_sgpr(s + 16, 1);        // One tile row.
+  cu->write_sgpr(s + 17, 2);        // Row stride in elements.
+  for (uint32_t width : {2u, 1u, 0u, 2u}) {
+    SCOPED_TRACE(width);
+    const uint32_t address = 0x400000 + width * 16;
+    fixture.memory().write32(address, 3 + width);
+    fixture.memory().write32(address + 4, 7 + width);
+    cu->write_sgpr(s + 2, address);
+    cu->write_sgpr(s + 13, width << 16);
+    wave->pc = kCodeBase;
+    cu->step();
+    ASSERT_EQ(wave->pc, kCodeBase + 12);
+    const uint32_t first = width > 0 ? 3 + width : 0;
+    const uint32_t second = width > 1 ? 7 + width : 0;
+    EXPECT_EQ(wave->lds().read32(wave->lds_base()), first);
+    EXPECT_EQ(wave->lds().read32(wave->lds_base() + 4), second);
+
+    // The store shares CU scratch with the compact load but uses the
+    // explicit element list. Publish both columns, including masked zeros.
+    cu->write_sgpr(s + 2, address + 8);
+    cu->write_sgpr(s + 13, 2u << 16);
+    cu->step();
+    ASSERT_EQ(wave->pc, kCodeBase + 24);
+    EXPECT_EQ(fixture.memory().read32(address + 8), first);
+    EXPECT_EQ(fixture.memory().read32(address + 12), second);
+    EXPECT_TRUE(wave->wait_counters().empty());
+  }
+  EXPECT_EQ(counter->calls, 2u);
+  EXPECT_EQ(seen->before_count, 8u);
+  ASSERT_EQ(seen->prepared_states.size(), 8u);
+  ASSERT_NE(seen->prepared_states.front(), nullptr);
+  for (const auto *state : seen->prepared_states) {
+    EXPECT_EQ(state, seen->prepared_states.front());
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, ADeferredTensorOwnsItsDecodeAndPayloadAcrossOtherWaves) {
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  constexpr uint32_t kLocal = 0x100, kDeferred = 0x104, kOther = 0x108;
+  rocjitsu::test::AsyncVmHarness owner;
+  auto memory = std::make_shared<rocjitsu::test::AsyncVmMemory>(*owner.owner, 0x200, kDeferred,
+                                                                kDeferred + 4);
+  // tensor_load_to_lds s[0:3], s[12:19] followed by s_nop.
+  constexpr std::array<uint32_t, 4> code{0xd0710001u, 0x7c000000u, 0x7c7c0c00u, kSNop};
+  constexpr std::array<uint32_t, 4> values{11, 22, 33, 44};
+  memory->store(0, std::as_bytes(std::span(code)));
+  memory->store(kLocal, std::as_bytes(std::span(values)));
+  GpuVm vm;
+  const auto handle = vm.register_translated(7, memory, memory);
+  ASSERT_TRUE(handle);
+  CuFixture fixture("decoded_tensor_retry", 2, false, arch);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  cu->set_gpu_vm(&vm);
+  auto decoder = std::make_unique<CountingDecoder>(arch);
+  auto *counter = decoder.get();
+  cu->replace_decoder_for_test(std::move(decoder));
+  auto prepare = [&](amdgpu::Wavefront &wave) {
+    wave.set_process_id(7);
+    wave.set_address_space(handle);
+    wave.set_lds_base(cu->allocate_lds(256));
+    wave.set_lds_size(256);
+    const auto s = wave.sgpr_alloc().base;
+    // One row of two dwords.
+    const std::array<uint32_t, 4> d0{1, 0, kOther, 0};
+    const std::array<uint32_t, 8> d1{2u << 16, 2u << 16, 1u << 16, 2u << 16, 1, 2, 0, 0};
+    for (uint32_t i = 0; i < d0.size(); ++i) {
+      cu->write_sgpr(s + i, d0[i]);
+    }
+    for (uint32_t i = 0; i < d1.size(); ++i) {
+      cu->write_sgpr(s + 12 + i, d1[i]);
+    }
+  };
+  auto *wave = fixture.launch(1, 0, 0);
+  ASSERT_NE(wave, nullptr);
+  prepare(*wave);
+  cu->step();
+  ASSERT_EQ(wave->lds().read32(wave->lds_base()), values[2]);
+  ASSERT_EQ(wave->lds().read32(wave->lds_base() + 4), values[3]);
+
+  wave->pc = 0;
+  cu->write_sgpr(wave->sgpr_alloc().base + 2, kLocal);
+  cu->step();
+  ASSERT_EQ(counter->calls, 1u);
+  ASSERT_EQ(wave->state(), amdgpu::WfState::VM_RETRY);
+  // The first dword is staged and the second is pending. A retry must
+  // preserve the staged value even if its source and the CU scratch change.
+  constexpr std::array<uint32_t, 1> changed{55};
+  memory->store(kLocal, std::as_bytes(std::span(changed)));
+  auto *other = fixture.launch(1, 1, 0);
+  ASSERT_NE(other, nullptr);
+  prepare(*other);
+  cu->step();
+  EXPECT_EQ(counter->calls, 2u);
+  EXPECT_EQ(other->lds().read32(other->lds_base()), values[2]);
+  EXPECT_EQ(other->lds().read32(other->lds_base() + 4), values[3]);
+  EXPECT_EQ(wave->lds().read32(wave->lds_base()), values[2]);
+  EXPECT_EQ(wave->lds().read32(wave->lds_base() + 4), values[3]);
+  ASSERT_TRUE(owner.engine.step());
+  cu->step();
+  EXPECT_EQ(wave->lds().read32(wave->lds_base()), values[0]);
+  EXPECT_EQ(wave->lds().read32(wave->lds_base() + 4), values[1]);
+  EXPECT_TRUE(wave->wait_counters().empty());
+  EXPECT_EQ(memory->backing->posts, 1u);
+  EXPECT_EQ(memory->backing->read_effects, 1u);
 }
 
 TEST(DecodedInstructionCacheCuTest, FlatMemoryReusesCurrentExecDataAndRoute) {

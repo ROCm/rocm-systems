@@ -2499,10 +2499,10 @@ ComputeUnitCore::route_prepared_memory_inst(std::unique_ptr<Instruction> &inst, 
                                  ? plugin_group_->memory_routing_subscriptions(wf)
                                  : ExecutionPluginGroup::MemoryRoutingSubscriptions{};
   const bool observe_routed_access = subscriptions.issue || subscriptions.traffic;
-  // Scalar and ordinary global accesses already name their pipeline. Keep
-  // FLAT address scratch and observer payloads off their unobserved path.
+  // Resolve FLAT apertures and check native DS atomic alignment before
+  // reporting a route. Other unobserved requests already name their pipeline.
   uint8_t route_tag = inst->data()->tag();
-  if (route_tag == LOCAL_MEM ||
+  if ((route_tag == LOCAL_MEM && inst->data_as<VectorMemState>()->atomic_op != AtomicOp::NONE) ||
       (route_tag == GLOBAL_MEM && inst->amdgpu_memory_addressing() == MemoryAddressing::Flat) ||
       observe_routed_access || routed_memory_listener_ || deferred_gds_sources) {
     route_tag = resolve_memory_route(*inst, wf, deferred_gds_sources, subscriptions,
@@ -4577,15 +4577,19 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
   // transition rather than a per-ISA mnemonic list. See its use.
   const bool was_in_trap_handler = active->in_trap_handler();
 
-  // Keep ordinary memory scratch local to the CU. A pipeline that keeps
+  // Keep synchronous memory scratch local to the CU. A pipeline that keeps
   // the instruction also keeps its state, leaving the slot empty.
   const auto memory_storage = [&]() -> Instruction::RetiredStorage & {
     return inst->amdgpu_memory_addressing() == MemoryAddressing::Scalar ? scalar_memory_storage_
                                                                         : vector_memory_storage_;
   };
-  if (reuse_decoded && inst->is_memory_op() &&
-      inst->amdgpu_memory_addressing() != MemoryAddressing::Tensor) {
-    memory_storage().offer(*inst);
+  // Tensor DMA is a wait producer and executes before memory pipeline issue.
+  if (reuse_decoded && (inst->is_memory_op() || inst->is_memory_wait_producer())) {
+    if (inst->amdgpu_memory_addressing() == MemoryAddressing::Tensor) {
+      tensor_memory_storage_.offer(*inst);
+    } else if (inst->is_memory_op()) {
+      memory_storage().offer(*inst);
+    }
   }
   const uint32_t executing_process = active->process_id();
   const util::Result execution_result =
@@ -4697,8 +4701,12 @@ ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const Decode
       handle_memory_access_failure(*active, tensor_outcome, issue_pc);
       return IssueOutcome::Issued;
     }
+    if (reuse_decoded) {
+      inst->retire_data();
+      tensor_memory_storage_.collect(*inst);
+    }
     active->pc += inst_size;
-    return IssueOutcome::Issued;
+    return finish_issue(IssueOutcome::Issued);
   }
 
   // Wait producers outside the pipelines complete inline. Record the
