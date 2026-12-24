@@ -2968,6 +2968,7 @@ add_executable(
     patch/fault_injection/lds_wrong_address_test.cpp
     patch/fault_injection/atomic_wrong_address_test.cpp
     patch/fault_injection/atomic_weaken_order_test.cpp
+    patch/fault_injection/atomic_weaken_order_profiles_test.cpp
     patch/fault_injection/atomic_buffer_test.cpp
     patch/fault_injection/lds_ownership_test.cpp
     patch/fault_injection/lds_target_ownership_test.cpp

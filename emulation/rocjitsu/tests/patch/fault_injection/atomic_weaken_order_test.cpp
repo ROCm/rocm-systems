@@ -354,17 +354,31 @@ TEST(FaultAtomicWeakenOrder, SurvivingPublicationWaitForcesAcquireFallback) {
   }
 }
 
-TEST(FaultAtomicWeakenOrder, CapabilitiesCoverGfx1201WavesAndVmemFamilies) {
+TEST(FaultAtomicWeakenOrder, CapabilitiesCoverAdmittedTargetsWavesAndVmemFamilies) {
   const std::vector<AtomicOrderCapability> capabilities = atomic_weaken_order_capabilities();
-  EXPECT_EQ(capabilities.size(), 6u);
+  EXPECT_EQ(capabilities.size(), 17u);
+  const auto has_row = [&](rj_code_target_id_t target, uint32_t wave, std::string_view family) {
+    return std::ranges::any_of(capabilities, [&](const AtomicOrderCapability &row) {
+      return row.target == target && row.wave_size == wave && row.family == family;
+    });
+  };
   for (const uint32_t wave : {32u, 64u}) {
     for (const std::string_view family : {"flat_atomic", "global_atomic", "buffer_atomic"}) {
-      EXPECT_TRUE(std::ranges::any_of(capabilities,
-                                      [&](const AtomicOrderCapability &row) {
-                                        return row.target == ROCJITSU_CODE_TARGET_GFX1201 &&
-                                               row.wave_size == wave && row.family == family;
-                                      }))
-          << wave << " " << family;
+      EXPECT_TRUE(has_row(ROCJITSU_CODE_TARGET_GFX1201, wave, family)) << wave << " " << family;
+    }
+  }
+  for (const std::string_view family : {"flat_atomic", "global_atomic", "buffer_atomic"}) {
+    EXPECT_TRUE(has_row(ROCJITSU_CODE_TARGET_GFX1250, 32u, family)) << family;
+  }
+  for (const rj_code_target_id_t target :
+       {ROCJITSU_CODE_TARGET_GFX950, ROCJITSU_CODE_TARGET_GFX942}) {
+    for (const std::string_view family : {"flat_atomic", "global_atomic"}) {
+      EXPECT_TRUE(has_row(target, 64u, family)) << family;
+    }
+  }
+  for (const uint32_t wave : {32u, 64u}) {
+    for (const std::string_view family : {"flat_atomic", "global_atomic"}) {
+      EXPECT_TRUE(has_row(ROCJITSU_CODE_TARGET_GFX1100, wave, family)) << wave << " " << family;
     }
   }
 }
