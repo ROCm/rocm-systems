@@ -112,9 +112,7 @@ compute.total_flops:
   formula: SUM($wave_size * SQ_INSTS_VALU_sum) / (SUM(End_Timestamp - Start_Timestamp) / 1e9) / 1e9
   unit: GFLOP/s
   description: >-
-    Achieved compute throughput measured in billions of floating-point operations per
-    second. This value, combined with arithmetic intensity, determines the kernel's
-    position on the roofline chart for performance analysis.
+    Achieved compute throughput in billions of floating-point operations per second.
 compute.total_insts:
   name: Total Instructions
   formula: AVG(SQ_INSTS_ALL_sum)
@@ -124,19 +122,13 @@ compute.valu_flops:
   name: VALU FLOPs
   formula: SUM(SQ_INSTS_VALU_sum * $wave_size) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
-  description: >-
-    Floating-point operations per second on the VALU. Peak is based on FP32 FMA
-    single-issue (128 FLOPs/CU/cycle). VOPD dual-issue doubles throughput (FP32 to 256,
-    FP16 packed to 512 FLOPs/CU/cycle). Uses aggregate instruction counter.
+  description: Floating-point operations per second on the VALU.
   peak: $max_sclk * $cu_per_gpu * 128 / 1000
 compute.valu_flops_f64:
   name: VALU FLOPs (F64)
   formula: SUM(SQ_INSTS_VALU_DP_sum * $wave_size) / SUM(End_Timestamp - Start_Timestamp)
   unit: GFLOP/s
-  description: >-
-    64-bit floating-point operations per second on the VALU. Peak is 4 FLOPs/CU/cycle
-    (FP32 FMA rate / 32). Uses dedicated FP64 instruction counter
-    (SQ_INSTS_VALU_DP_sum).
+  description: 64-bit floating-point operations per second on the VALU.
   peak: $max_sclk * $cu_per_gpu * 4 / 1000
 compute.wave32_lds_parameter_load_insts:
   name: WAVE32 LDS Parameter Load Instructions

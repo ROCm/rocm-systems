@@ -8,7 +8,7 @@ dispatch.lds_allocation:
   formula: AVG(LDS_Per_Workgroup)
   unit: Bytes per Workgroup
   description: >-
-    The number of bytes of LDS memory (or, shared memory) allocated per workgroup. Note:
+    The number of bytes of LDS memory (shared memory) allocated per workgroup. Note:
     This may also be larger than what was requested at compile time due to both
     allocation granularity and dynamic per-dispatch LDS allocations.
 dispatch.scratch_allocation:
@@ -43,4 +43,4 @@ dispatch.workgroups_per_wgp:
   name: Workgroups per WGP
   formula: AVG(Grid_Size / Workgroup_Size) / ($cu_per_gpu / 2)
   unit: Workgroups per WGP
-  description: The number of workgroups in the launch divided by the number of WGPs.
+  description: Number of workgroups in the launch for each WGP.

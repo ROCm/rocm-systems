@@ -16,8 +16,6 @@ class gfx1102_soc(OmniSoC_Base):
         self.set_arch("gfx1102")
         self.set_perfmon_config(mi_gpu_specs.get_perfmon_config("gfx1102"))
 
-        self._mspec.lds_banks_per_cu = 32
-
     @demarcate
     def profiling_setup(self) -> Optional[List[str]]:
         """Perform any SoC-specific setup prior to profiling."""

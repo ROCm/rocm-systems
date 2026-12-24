@@ -1,7 +1,7 @@
 {
   "archs": ["gfx110x"],
-  "description": "RDNA3 (Navi3x): WGPs, LDS/GL0/SQC, GL1, GL2, GCEA, VRAM.",
-  "scope": {"labels": ["GPU", "VRAM"], "split": "vram"},
+  "description": "RDNA3 (Navi3x): WGPs, LDS/GL0/SQC, GL1, GL2, GCEA, Device Memory.",
+  "scope": {"labels": ["GPU", "Device Memory"], "split": "vram"},
   "blocks": [
     {"id": "cu", "title": "WGPs", "column": 0, "row": 0, "order": 0, "style": "list", "content": [
       {"metric_id": "wave.occupancy_pct", "title": "Wavefront Occupancy", "category": "util", "bar": true},
@@ -42,7 +42,7 @@
       {"metric_id": "gcea.sysarb_stall_rate", "title": "SysArb Stall", "category": "stall", "bar": true}
     ]},
 
-    {"id": "vram", "title": "VRAM", "column": 5, "row": 0, "order": 0, "style": "panel"}
+    {"id": "vram", "title": "Device Memory", "column": 5, "row": 0, "order": 0, "style": "panel"}
   ],
   "arrows": [
     {"from": "cu", "to": "lds", "direction": "both", "metric_id": "compute.insts_lds", "title": "LDS", "category": "neutral", "style": "inline", "group": "Request"},

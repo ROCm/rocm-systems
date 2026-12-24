@@ -303,10 +303,18 @@ def test_reconstruct_specs_from_sysinfo_warns_on_another_version(monkeypatch):
 
 
 @pytest.mark.misc
-def test_finalize_soc_fields_sets_l2_banks_and_mem_data_rate(monkeypatch):
-    """finalize fills l2_banks and mem_data_rate from the GPU arch values."""
+def test_finalize_soc_fields_sets_gpu_arch_values(monkeypatch):
+    """finalize fills the specs from the GPU arch values."""
     monkeypatch.setitem(specs.mi_gpu_specs._l2_banks_dict, "gfx1100", 6)
-    monkeypatch.setitem(specs.mi_gpu_specs._mem_data_rate_dict, "gfx1100", 3)
+    monkeypatch.setitem(
+        specs.mi_gpu_specs._arch_entries,
+        "gfx1100",
+        {"mem_data_rate": 3, "lds_banks_per_cu": 5},
+    )
+    monkeypatch.setitem(
+        specs.mi_gpu_specs._arch_entries, "gfx90a", {"pipes_per_gpu": 7}
+    )
+    cdna_spec = MachineSpecsCDNA(gpu_arch="gfx90a", gpu_model="made_up_model")
     spec = MachineSpecsRDNA(
         gpu_arch="gfx1100",
         gpu_model="made_up_model",
@@ -318,15 +326,20 @@ def test_finalize_soc_fields_sets_l2_banks_and_mem_data_rate(monkeypatch):
         "gpu_cache_info": {},
         "vram_bit_width": 64,
         "perf_level": "AUTO",
+        "compute_partition": "N/A",
+        "memory_partition": "N/A",
     }
     with patch.object(specs, "set_cache_sizes", return_value={}), patch.object(
         specs.mi_gpu_specs, "get_num_dies", return_value=1
     ):
         spec.finalize_soc_fields(gpu_info)
+        cdna_spec.finalize_soc_fields(gpu_info)
 
     assert spec.l2_banks == "6"
     assert spec.total_l2_chan == "6"
     assert spec.mem_data_rate == "3"
+    assert spec.lds_banks_per_cu == "5"
+    assert cdna_spec.pipes_per_gpu == "7"
 
 
 @pytest.mark.misc

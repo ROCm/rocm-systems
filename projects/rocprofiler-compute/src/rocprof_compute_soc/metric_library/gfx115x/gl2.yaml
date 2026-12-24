@@ -10,12 +10,16 @@ gl2.ea_rd_req_dram:
   name: EA Read Requests (DRAM)
   formula: AVG(GL2C_EA_RDREQ_DRAM_sum)
   unit: Requests
-  description: Number of GL2 read requests sent through the EA toward system memory.
+  description: >-
+    Number of GL2 read requests sent through the Efficiency Arbiter (EA) toward system
+    memory.
 gl2.ea_wr_req_dram:
   name: EA Write Requests (DRAM)
   formula: AVG(GL2C_EA_WRREQ_DRAM_sum)
   unit: Requests
-  description: Number of GL2 write requests sent through the EA toward system memory.
+  description: >-
+    Number of GL2 write requests sent through the Efficiency Arbiter (EA) toward system
+    memory.
 gl2.fabric_rd_bw:
   name: GL2-Fabric Read Bandwidth
   formula: SUM(GL2C_EA_RDREQ_32B_sum * 32 + GL2C_EA_RDREQ_64B_sum * 64 + GL2C_EA_RDREQ_96B_sum * 96 + GL2C_EA_RDREQ_128B_sum * 128) / SUM(End_Timestamp - Start_Timestamp)

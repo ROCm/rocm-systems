@@ -56,8 +56,8 @@ class MIGPUSpecs:
     _perfmon_config: Dict[str, Any] = {}  # key: gpu_arch
     # key: gpu_arch, GL2C channels (arch default)
     _l2_banks_dict: Dict[str, int] = {}
-    # key: gpu_arch, data transfers per memory clock
-    _mem_data_rate_dict: Dict[str, int] = {}
+    # key: gpu_arch, the arch's entry in mi_gpu_spec.yaml
+    _arch_entries: Dict[str, Dict[str, Any]] = {}
 
     # key: gpu_model, identifies die specs, and allows for reverse search of gpu arch
     # and gpu series by model identifier
@@ -125,6 +125,8 @@ class MIGPUSpecs:
             |-- architecture (list)
                     |-- perfmon_config
                     |-- l2_banks (GL2C channels; arch default)
+                    |-- lds_banks_per_cu (LDS banks per compute unit)
+                    |-- pipes_per_gpu (scheduler pipes per GPU, CDNA)
                     |-- mem_data_rate (data transfers per memory clock)
                     |-- gpu model
                     |-- chip_ids
@@ -164,6 +166,7 @@ class MIGPUSpecs:
                 curr_gpu_arch = archs.get("gpu_arch")
 
                 cls._gpu_series_dict[curr_gpu_arch] = curr_gpu_series
+                cls._arch_entries[curr_gpu_arch] = archs
                 if archs.get("experimental"):
                     cls._experimental_archs.add(curr_gpu_arch)
                 if archs.get("sdk_counter_definitions", False):
@@ -171,8 +174,6 @@ class MIGPUSpecs:
                 cls._perfmon_config[curr_gpu_arch] = archs.get("perfmon_config", {})
                 if "l2_banks" in archs:
                     cls._l2_banks_dict[curr_gpu_arch] = int(archs["l2_banks"])
-                if "mem_data_rate" in archs:
-                    cls._mem_data_rate_dict[curr_gpu_arch] = int(archs["mem_data_rate"])
                 cls._gpu_model_dict[curr_gpu_arch] = []
                 if "roofline" in archs:
                     cls._roofline[curr_gpu_arch] = archs["roofline"]
@@ -498,9 +499,9 @@ class MIGPUSpecs:
         return arch_value
 
     @classmethod
-    def get_mem_data_rate(cls, gpu_arch: str) -> Optional[int]:
-        """Return gpu_arch's data transfers per memory clock, if it has a value."""
-        return cls._mem_data_rate_dict.get(gpu_arch)
+    def get_arch_value(cls, gpu_arch: str, key: str) -> Optional[int]:
+        """Return the number under key for gpu_arch in mi_gpu_spec.yaml, if any."""
+        return cls._arch_entries.get(gpu_arch, {}).get(key)
 
     @classmethod
     def get_chip_id_dict(cls) -> Dict[int, str]:

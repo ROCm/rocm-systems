@@ -11,6 +11,8 @@
 #       |-- architecture: currently, only mi300 gpus hold different architectures
 #           |-- perfmon_config, copy from aqlprofile from gfxip/gfx<version>/gfx<version>_block_info.h block counter registers
 #           |-- l2_banks # GL2C channels; arch default when a model has no override
+#           |-- lds_banks_per_cu # LDS banks per compute unit
+#           |-- pipes_per_gpu # Scheduler pipes per GPU (CDNA)
 #           |-- mem_data_rate # Data transfers per memory clock
 #           |-- gpu model
 #           |-- chip_ids: chip id is specific to the environment the gpu is being used on
@@ -44,6 +46,8 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx908
         l2_banks: 32
+        lds_banks_per_cu: 32
+        pipes_per_gpu: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -64,6 +68,8 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx90a
         l2_banks: 32
+        lds_banks_per_cu: 32
+        pipes_per_gpu: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -100,6 +106,8 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx942
         l2_banks: 16
+        lds_banks_per_cu: 32
+        pipes_per_gpu: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -264,6 +272,8 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx950
         l2_banks: 16
+        lds_banks_per_cu: 32
+        pipes_per_gpu: 4
         perfmon_config:
           SQ: 8
           TA: 2
@@ -389,6 +399,7 @@ mi_gpu_spec:
         # l2_banks is memory bus width / 16. Cards that share a chip id use the
         # largest count, so the L2 peak is not too low.
         l2_banks: 24
+        lds_banks_per_cu: 32
         # Data transfers per memory clock: 16 for GDDR6. gfx1103 uses system
         # memory and assumes DDR5 (2).
         mem_data_rate: 16
@@ -441,6 +452,7 @@ mi_gpu_spec:
               physical: 29790  # 0x745E  Radeon PRO W7800
       - gpu_arch: gfx1101
         l2_banks: 16
+        lds_banks_per_cu: 32
         mem_data_rate: 16
         perfmon_config:
           SQ: 8
@@ -475,6 +487,7 @@ mi_gpu_spec:
               physical: 29822  # 0x747E  RX 7800 XT / 7700 XT
       - gpu_arch: gfx1102
         l2_banks: 8
+        lds_banks_per_cu: 32
         mem_data_rate: 16
         perfmon_config:
           SQ: 8
@@ -499,6 +512,7 @@ mi_gpu_spec:
       - gpu_arch: gfx1103
         # Measured. Bus width / 16 does not hold for this APU.
         l2_banks: 4
+        lds_banks_per_cu: 32
         mem_data_rate: 2
         perfmon_config:
           SQ: 8
@@ -543,6 +557,7 @@ mi_gpu_spec:
       - gpu_arch: gfx1150
         sdk_counter_definitions: true
         l2_banks: 8
+        lds_banks_per_cu: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -569,6 +584,7 @@ mi_gpu_spec:
       - gpu_arch: gfx1151
         sdk_counter_definitions: true
         l2_banks: 8
+        lds_banks_per_cu: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -595,6 +611,7 @@ mi_gpu_spec:
       - gpu_arch: gfx1152
         sdk_counter_definitions: true
         l2_banks: 4
+        lds_banks_per_cu: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -621,6 +638,7 @@ mi_gpu_spec:
       - gpu_arch: gfx1153
         sdk_counter_definitions: true
         l2_banks: 4
+        lds_banks_per_cu: 32
         perfmon_config:
           SQ: 8
           TA: 2
@@ -651,6 +669,7 @@ mi_gpu_spec:
         experimental: true
         sdk_counter_definitions: true
         l2_banks: 16
+        lds_banks_per_cu: 32
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -687,6 +706,7 @@ mi_gpu_spec:
         experimental: true
         sdk_counter_definitions: true
         l2_banks: 32
+        lds_banks_per_cu: 32
         perfmon_config:
           SQ: 8
           SQG: 8
@@ -726,6 +746,8 @@ mi_gpu_spec:
     gpu_archs:
       - gpu_arch: gfx1250
         l2_banks: 24
+        lds_banks_per_cu: 32
+        pipes_per_gpu: 4
         perfmon_config:
           CHA: 4
           CHC: 4

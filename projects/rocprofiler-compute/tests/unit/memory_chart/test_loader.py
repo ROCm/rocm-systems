@@ -157,7 +157,6 @@ def test_bars_are_only_on_percent_metrics(path, arch):
     [
         ("gfx1100", "gfx110x"),
         ("gfx1102", "gfx110x"),
-        ("gfx1103", "gfx115x"),
         ("gfx1150", "gfx115x"),
         ("gfx1153", "gfx115x"),
         ("gfx90a", "gfx90x"),

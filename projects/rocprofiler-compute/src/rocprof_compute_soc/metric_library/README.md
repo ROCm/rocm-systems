@@ -96,10 +96,10 @@ A description says what the metric counts. It follows the
 6. **Terms.** "wavefront", not "wave"; "for example", not "e.g." or "for instance";
    "Graphics Level Arbiter", not "Graphic Level Arbiter"; "Scalable Data Port (SDP)".
    Spell out an abbreviation unless it is a well-known GPU profiling term.
-7. **Library text only.** No sentence about how a panel shows the metric ("also
-   presented as a percent of the peak"), no see-reference, no `Equation:` sentence
-   (`formula` holds the equation) and no TODO note. A note about the formula is a YAML
-   comment next to it.
+7. **Library text only.** Say what the metric measures, with no counter names and no
+   explanation of the arithmetic. No see-reference, no `Equation:` sentence (`formula`
+   holds the equation) and no TODO note. A note about the formula goes in the
+   performance model documentation.
 8. **Spelling and grammar.** Correct English spelling and grammar.
 9. **Characters.** Plain ASCII (`->` for an arrow, no trademark mark), ending with a
    period.

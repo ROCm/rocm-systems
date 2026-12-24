@@ -139,6 +139,12 @@ def totall2_banks(
     return None
 
 
+def _arch_spec_value(gpu_arch: Optional[str], key: str) -> Optional[str]:
+    """Return the mi_gpu_spec.yaml value of key for gpu_arch as a spec string."""
+    value = mi_gpu_specs.get_arch_value(gpu_arch, key)
+    return None if value is None else str(value)
+
+
 def set_cache_sizes(
     gpu_model: str,
     num_cu: int,
@@ -917,6 +923,7 @@ class MachineSpecs:
             self.l2_banks,
             getattr(self, "compute_partition", None),
         )
+        self.lds_banks_per_cu = _arch_spec_value(self.gpu_arch, "lds_banks_per_cu")
         self.num_dies = mi_gpu_specs.get_num_dies(self.gpu_model)
         self.cache_sizes = set_cache_sizes(
             self.gpu_model,
@@ -1065,6 +1072,7 @@ class MachineSpecsCDNA(MachineSpecs):
             )
         )
         super().finalize_soc_fields(gpu_info)
+        self.pipes_per_gpu = _arch_spec_value(self.gpu_arch, "pipes_per_gpu")
         self.num_memory_channels = self._get_hbm_channels()
 
 
@@ -1120,8 +1128,7 @@ class MachineSpecsRDNA(MachineSpecs):
 
         self.perf_level = gpu_info.get("perf_level")
 
-        mem_data_rate = mi_gpu_specs.get_mem_data_rate(self.gpu_arch)
-        self.mem_data_rate = None if mem_data_rate is None else str(mem_data_rate)
+        self.mem_data_rate = _arch_spec_value(self.gpu_arch, "mem_data_rate")
 
         super().finalize_soc_fields(gpu_info)
 
