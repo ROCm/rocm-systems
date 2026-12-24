@@ -11,6 +11,9 @@
 #include "net_telemetry.h"
 #include "qp_sharing.h"
 #include "net_ib_cast_inspect.h"
+#include "archinfo.h"
+
+#include <hip/hip_runtime.h>
 
 extern int64_t ncclParamIbCastQpsPerConn();
 RCCL_PARAM(IbCastQpsPerP2p, "IB_QPS_PER_P2P", 0);
@@ -18,6 +21,7 @@ extern int64_t ncclParamIbCastGdrFlushDisable();
 // AMD AINIC
 RCCL_PARAM(IbCastCtsOffloadEnabled, "CTS_OFFLOAD_ENABLED", -1);
 RCCL_PARAM(IbCastP2pDisableCts, "IB_P2P_DISABLE_CTS", 1);
+RCCL_PARAM(IbCastMaxMsgSize, "IB_MAX_MSG_SIZE", -1);
 
 bool IbCastAinicRoce = 0;
 bool IbCastMultiplaneEnable = false;
@@ -165,19 +169,26 @@ static int IbCastRelaxedOrderingCapable(void) {
 
 static bool ncclMlx5dvDmaBufCapable(ibv_context* context) {
   ncclResult_t res;
-  int dev_fail = 0;
+  int ibvErrno = 0;
+  int mlxErrno = 0;
 
   struct ibv_pd* pd;
   NCCLCHECKGOTO(wrap_ibv_alloc_pd(&pd, context), res, failure);
-  // Test kernel DMA-BUF support with a dummy call (fd=-1)
+  // Sample the ibv probe before the mlx5 call overwrites errno. A missing
+  // mlx5dv_reg_dmabuf_mr is ENOSYS and means not data-direct. Kernel DMA-BUF
+  // support is ibvErrno. On libibverbs 39 the ibv dummy call sets EBADF itself,
+  // so this mlx errno does not reach IbCastDmaBufSupport().
   (void)wrap_direct_ibv_reg_dmabuf_mr(pd, 0ULL /*offset*/, 0ULL /*len*/, 0ULL /*iova*/, -1 /*fd*/, 0 /*flags*/);
-  dev_fail |= (errno == EOPNOTSUPP) || (errno == EPROTONOSUPPORT);
+  ibvErrno = errno;
   (void)wrap_direct_mlx5dv_reg_dmabuf_mr(pd, 0ULL /*offset*/, 0ULL /*len*/, 0ULL /*iova*/, -1 /*fd*/, 0 /*flags*/,
                                          0 /* mlx5 flags*/);
-  dev_fail |= (errno == EOPNOTSUPP) || (errno == EPROTONOSUPPORT);
+  mlxErrno = errno;
   NCCLCHECKGOTO(wrap_ibv_dealloc_pd(pd), res, failure);
-  // stop the search and goto failure
-  if (dev_fail) goto failure;
+  errno = ibvErrno;
+  if (ibvErrno == EOPNOTSUPP || ibvErrno == EPROTONOSUPPORT) return false;
+  // Symbol absent: not a data-direct device. Kernel DMA-BUF support is ibvErrno.
+  if (mlxErrno == ENOSYS) return false;
+  if (mlxErrno == EOPNOTSUPP || mlxErrno == EPROTONOSUPPORT) return false;
   return true;
 failure:
   return false;
@@ -237,14 +248,10 @@ extern "C" ncclResult_t ncclIbCastTestGetPlaneIndex(int devPlane, int16_t* count
 }
 
 ncclResult_t IbCastMakeVDeviceInternal(int* d, ncclNetVDeviceProps_t* props) {
-  // On AINIC, NIC fusion (cast) is disabled by default: each NIC runs independently.
-  // User must explicitly set NCCL_IB_MERGE_NICS=1 to override.
-  if (props->ndevs > 1) {
-    if (ncclParamIbCastMergeNics() == 0 || (rcclUseAinic() && ncclParamIbCastMergeNics() != 1)) {
-      WARN("NET/IB : Skipping makeVDevice%s, Please set NCCL_IB_MERGE_NICS=1",
-           rcclUseAinic() ? " (disabled by default on AINIC)" : "");
-      return ncclInvalidUsage;
-    }
+  // NIC fusion is on by default on every fabric, AINIC included; NCCL_IB_MERGE_NICS=0 turns it off.
+  if (ncclParamIbCastMergeNics() == 0 && props->ndevs > 1) {
+    WARN("NET/IB : Skipping makeVDevice, Please set NCCL_IB_MERGE_NICS=1");
+    return ncclInvalidUsage;
   }
 
   if (props->ndevs == 0) {
@@ -335,13 +342,19 @@ ncclResult_t IbCastMakeVDeviceInternal(int* d, ncclNetVDeviceProps_t* props) {
     }
   }
 
-  // CTS Offload and CTS Inline are not yet compatible with NIC Fusion
-  // (NCCL_IB_MERGE_NICS). Disable them when a multi-NIC vNIC is created.
+  // CTS Offload is not yet compatible with NIC Fusion (NCCL_IB_MERGE_NICS). CTS Inline Data
+  // cannot address a fused NIC either: its 32-byte CTS entry carries a single rkey, so data
+  // written to any member but the first would use the wrong key. Disable both when a multi-NIC
+  // vNIC is created; IB Use Inline stays, since the full CTS entry has one rkey per member.
+  // Both flags are process-global.
   if (tmp.vProps.ndevs > 1) {
-    if (IbCastOffloadEnabled) {
+    if (IbCastOffloadEnabled || IbCastAinicCtsInlineData) {
       INFO(NCCL_INIT | NCCL_NET,
-           "NET/IB : NIC Fusion (ndevs=%d) - disabling CTS Offload (not yet supported with merge)", tmp.vProps.ndevs);
+           "NET/IB : NIC Fusion (ndevs=%d) - disabling CTS Offload and CTS Inline Data (a single-rkey CTS entry "
+           "cannot address fused NICs)",
+           tmp.vProps.ndevs);
       IbCastOffloadEnabled = false;
+      IbCastAinicCtsInlineData = false;
     }
   }
 
@@ -382,6 +395,57 @@ ncclResult_t IbCastFinalizeDevices(void) {
 }
 
 extern int64_t IbCastArThreshold;
+
+static bool IbCastGpuIsGfx1250() {
+  int dev = 0;
+  hipDeviceProp_t prop{};
+  if (hipGetDevice(&dev) != hipSuccess || hipGetDeviceProperties(&prop, dev) != hipSuccess) {
+    (void)hipGetLastError();
+    return false;
+  }
+  return IsArchMatch(prop.gcnArchName, "gfx1250");
+}
+
+// A positive RCCL_IB_MAX_MSG_SIZE explicitly sets the cap, overriding the
+// automatic gfx1250 and port limits. When unset or 0, the cap is the smallest
+// of the gfx1250 256 MiB limit and the non-zero port max_msg_sz values. The
+// result is raised to at least kMinCap (128 MiB; 1 MiB in host unit-test
+// builds, so tests can split with small buffers) and rounded down to
+// IB_WRITE_CHUNK_ALIGNMENT.
+static void IbCastInitMaxPostSendBytes() {
+  constexpr uint32_t kGfx1250Cap = 256u * 1024u * 1024u;
+#ifdef RCCL_TEST_IB_CAST_SMALL_MIN_CAP
+  constexpr uint32_t kMinCap = 1024u * 1024u;
+#else
+  constexpr uint32_t kMinCap = 128u * 1024u * 1024u;
+#endif
+  const int64_t requested = rcclParamIbCastMaxMsgSize();
+  IbCastMaxPostSendBytes = UINT32_MAX;
+
+  if (requested > 0) {
+    INFO(NCCL_ENV, "NET/IB: RCCL_IB_MAX_MSG_SIZE set by environment to %lld", (long long)requested);
+    if (requested < (int64_t)kMinCap) {
+      WARN("NET/IB: RCCL_IB_MAX_MSG_SIZE=%lld is below the IB-CAST minimum of %u bytes; using %u bytes",
+           (long long)requested, kMinCap, kMinCap);
+    }
+    IbCastMaxPostSendBytes = (uint32_t)std::min(requested, (int64_t)UINT32_MAX);
+  } else {
+    if (IbCastGpuIsGfx1250()) {
+      IbCastMaxPostSendBytes = std::min(IbCastMaxPostSendBytes, kGfx1250Cap);
+    }
+    for (int i = 0; i < IbCastNDevs; i++) {
+      uint32_t portMax = IbCastDevs[i].portAttr.max_msg_sz;
+      if (portMax != 0 && portMax < IbCastMaxPostSendBytes) IbCastMaxPostSendBytes = portMax;
+    }
+  }
+  // The floor covers every source, so no data post splits below kMinCap.
+  IbCastMaxPostSendBytes = std::max(IbCastMaxPostSendBytes, kMinCap);
+  // Round down to the IB_WRITE_CHUNK_ALIGNMENT
+  IbCastMaxPostSendBytes -= IbCastMaxPostSendBytes % IB_WRITE_CHUNK_ALIGNMENT;
+  INFO(NCCL_ENV, "NET/IB: IB-CAST data posts default to %u bytes",
+    IbCastMaxPostSendBytes);
+}
+
 ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallback_t profFunction) {
   // Never NCCLCHECKed; telemetry reports its own failures. See net_telemetry.h.
   if (rcclTelemetryInit() != 0) {
@@ -468,6 +532,8 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
           }
           continue;
         }
+        const uint64_t adapterGuid =
+            rcclIbAdapterGuid(devices[d]->ibdev_path, devAttr.sys_image_guid, devAttr.node_guid);
         for (int port_num = 1; port_num <= devAttr.phys_port_cnt; port_num++) {
           struct ibv_port_attr portAttr;
           if (ncclSuccess != wrap_ibv_query_port(context, port_num, &portAttr)) {
@@ -503,14 +569,17 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
                 TRACE(NCCL_NET, "NET/IB: Device %s does not support Data Direct DMA.", devices[d]->name);
               } else {
                 WARN("NET/IB: Error in mlx5dv_get_data_direct_sysfs_path with device %s", devices[d]->name);
-                return res;
+                // No port of this device has been recorded yet, so the context is still ours to close.
+                (void)wrap_ibv_close_device(context);
+                ret = res;
+                goto fail;
               }
             }
           }
           for (int dev = devOffset; dev < devCount; ++dev) {
             IbCastDevs[IbCastNDevs].device = d;
             IbCastDevs[IbCastNDevs].ibProvider = ibProvider;
-            IbCastDevs[IbCastNDevs].guid = devAttr.sys_image_guid;
+            IbCastDevs[IbCastNDevs].guid = adapterGuid;
             IbCastDevs[IbCastNDevs].portAttr = portAttr;
             IbCastDevs[IbCastNDevs].portNum = port_num;
             IbCastDevs[IbCastNDevs].link = portAttr.link_layer;
@@ -540,7 +609,7 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
                           ret, fail);
             if (dev == 1) {
               snprintf(IbCastDevs[IbCastNDevs].devName, MAXNAMESIZE, "%s_dma", devices[d]->name);
-              NCCLCHECK(ncclCalloc(&IbCastDevs[IbCastNDevs].pciPath, PATH_MAX));
+              NCCLCHECKGOTO(ncclCalloc(&IbCastDevs[IbCastNDevs].pciPath, PATH_MAX), ret, fail);
               strncpy(IbCastDevs[IbCastNDevs].pciPath, dataDirectDevicePath, PATH_MAX);
               IbCastDevs[IbCastNDevs].capsProvider.mlx5.dataDirect = 1;
             }
@@ -550,10 +619,11 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
             IbCastDevs[IbCastNDevs].oooRqSize = oooRqSize;
             IbCastDevs[IbCastNDevs].udSupported = -1;
             IbCastDevs[IbCastNDevs].rdmaReadSupported = -1;
+            IbCastDevs[IbCastNDevs].atomicSupported = -1;
             IbCastDevs[IbCastNDevs].mrCache.capacity = 0;
             IbCastDevs[IbCastNDevs].mrCache.population = 0;
             IbCastDevs[IbCastNDevs].mrCache.slots = NULL;
-            NCCLCHECK(IbCastStatsInit(&IbCastDevs[IbCastNDevs].stats));
+            NCCLCHECKGOTO(IbCastStatsInit(&IbCastDevs[IbCastNDevs].stats), ret, fail);
 
             IbCastDevs[IbCastNDevs].railId = (userIfId >= 0) ? userIfs[userIfId].rail : -1;
             IbCastDevs[IbCastNDevs].planeId = (userIfId >= 0) ? userIfs[userIfId].plane : -1;
@@ -574,10 +644,6 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
                  IbCastDevs[IbCastNDevs].oooRqSize,
                  IbCastAinicRoce ? IbCastDevs[IbCastNDevs].capsProvider.ionic.udmaCount : 0u);
 
-            IbCastAsyncThread = std::thread(IbCastAsyncThreadMain, IbCastDevs + IbCastNDevs);
-            ncclSetThreadName(IbCastAsyncThread.native_handle(), "NCCL IbAsync %2d", IbCastNDevs);
-            IbCastAsyncThread.detach();
-
             IbCastNDevs++;
             nPorts++;
           }
@@ -588,9 +654,10 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
         }
       }
 
-      if (devices && (ncclSuccess != wrap_ibv_free_device_list(devices))) {
-        ret = ncclInternalError;
-        goto fail;
+      if (devices) {
+        // wrap_ibv_free_device_list never fails; clear devices so the fail path cannot free it twice
+        wrap_ibv_free_device_list(devices);
+        devices = NULL;
       }
     }
     if (IbCastNDevs == 0) {
@@ -609,6 +676,12 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
     }
     // sort devices to ensure a consistent order across nodes
     if (ncclParamIbCastDevicePciOrder()) qsort(IbCastDevs, IbCastNDevs, sizeof(struct ncclIbDev), IbCastCompareDevs);
+    // Start the async-event threads only once IbCastDevs[] has its final, stable device order.
+    for (int d = 0; d < IbCastNDevs; d++) {
+      IbCastAsyncThread = std::thread(IbCastAsyncThreadMain, IbCastDevs + d);
+      ncclSetThreadName(IbCastAsyncThread.native_handle(), "NCCL IbAsync %2d", d);
+      IbCastAsyncThread.detach();
+    }
     // Once sorted, get the realPort ID, the plane index, and create the virtual devices.
     // Doing it after sorting ensures that devices will have consistent realPort IDs and plane indexes accross ranks.
     char line[2048] = "";
@@ -685,7 +758,7 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
            IbCastUseInline ? "Enabled" : "Disabled", IbCastGdrFlushDisable ? "Disabled" : "Enabled");
 
       int64_t udmaPolicy = rcclParamIbCastUDMAPolicy();
-      if (udmaPolicy < (int64_t)ncclIbCastUDMAPolicy::First || udmaPolicy > (int64_t)ncclIbCastUDMAPolicy::Last) {
+      if (!ncclIbCastUDMAPolicyIsValid(udmaPolicy)) {
         WARN("NET/IB : RCCL_IB_UDMA_POLICY=%ld is invalid (must be %d-%d). Using RCCL_IB_UDMA_POLICY=%d.", udmaPolicy,
              (int)ncclIbCastUDMAPolicy::First, (int)ncclIbCastUDMAPolicy::Last,
              (int)ncclIbCastUDMAPolicy::ChannelAffinity);
@@ -732,14 +805,26 @@ exit:
         WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d):"
              " disabling out-of-order RQ", BY_ORDER);
       }
+      // An unset scheme resolves to BY_INDEX once the scheduler is on, so only an explicit
+      // SCHEME=BY_ORDER gets here with the scheduler still enabled.
+      if (castGlobalQpSchedParms.enable) {
+        WARN("NET/IB: BY_ORDER matching requested (NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME=%d) but the QP "
+             "scheduler is enabled: unsupported combination; WRR/split-data are no-ops on BY_ORDER comms "
+             "(unset NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME or set it to %d)",
+             BY_ORDER, BY_INDEX);
+      }
+    } else if (castGlobalQpSchedParms.enable && ncclParamIbCastOooRq()) {
+      INFO(NCCL_INIT | NCCL_NET,
+           "NET/IB : out-of-order RQ uses ID-based matching (%d): the QP scheduler "
+           "skips RTT sampling, so QP weights do not adapt",
+           BY_ID);
     }
     IbCastReportMatchingScheme();
   }
+  if (ret == ncclSuccess) IbCastInitMaxPostSendBytes();
   return ret;
 fail:
-  if (devices && (ncclSuccess != wrap_ibv_free_device_list(devices))) {
-    WARN("NET/IB : Unable to free device list");
-  }
+  if (devices) wrap_ibv_free_device_list(devices);
   goto exit;
 }
 

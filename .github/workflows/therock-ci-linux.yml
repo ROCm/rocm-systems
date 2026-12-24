@@ -1,3 +1,13 @@
+# DEPRECATED: retained solely for media-libs-ci.yml.
+#
+# This was a shared build workflow for TheRock single-arch CI, which was
+# removed in b7ae4f90d3a. media-libs-ci.yml is now its only consumer, and it
+# calls this in build-only mode: the test job and the projects_to_test,
+# test_type and test_runs_on inputs were dropped in that same commit.
+#
+# Do not add new callers. Slated for removal once media libs CI moves to
+# TheRock's multi-arch pipeline (therock-multi-arch-ci.yml).
+
 name: TheRock CI Linux
 
 on:
@@ -5,20 +15,12 @@ on:
     inputs:
       cmake_options:
         type: string
-      projects_to_test:
-        type: string
-      test_type:
-        type: string
-        default: "standard"
       package_version:
         type: string
         required: true
       amdgpu_families:
         type: string
         default: "gfx94X-dcgpu"
-      test_runs_on:
-        type: string
-        default: "linux-gfx942-1gpu-core42-ossci-rocm"
       build_runs_on:
         type: string
         default: "azure-linux-scale-rocm"
@@ -33,7 +35,7 @@ jobs:
     permissions:
       id-token: write
     container:
-      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:cf4f6d9909056906e4a1c0bc4c245658a0af4c6a6174082a86adfa2d518b7aeb # 2026-08-18
+      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     strategy:
       fail-fast: true
     env:
@@ -44,13 +46,16 @@ jobs:
     steps:
       - name: "Checking out repository for rocm-systems"
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
 
       - name: Checkout TheRock repository
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: 488e66e7c2220df926c2762e9b97a50becfb4239 # 2026-10-21
+          ref: 464dfdcae7560a07cd511bf823b9ddf0194c4d48 # 2026-12-24
+          persist-credentials: false
 
       - name: Install python deps
         run: |
@@ -127,20 +132,6 @@ jobs:
         run: |
           python TheRock/build_tools/github_actions/post_build_upload.py \
             --run-id ${{ github.run_id }} \
-            --artifact-group ${{ env.AMDGPU_FAMILIES }} \
+            --artifact-group "${AMDGPU_FAMILIES}" \
             --build-dir TheRock/build \
             --upload
-
-  therock-test-linux:
-    name: "Test"
-    needs: [therock-build-linux]
-    # Skip tests if test_runs_on is empty (build-only mode) or gfx950-dcgpu (capacity)
-    # TODO(TheRock#3288): Re-enable gfx950-dcgpu runners once we get more capacity
-    if: ${{ inputs.test_runs_on != '' && inputs.amdgpu_families != 'gfx950-dcgpu' }}
-    uses: ./.github/workflows/therock-test-packages.yml
-    with:
-      projects_to_test: ${{ inputs.projects_to_test }}
-      test_type: ${{ inputs.test_type }}
-      amdgpu_families: ${{ inputs.amdgpu_families }}
-      test_runs_on: ${{ inputs.test_runs_on }}
-      platform: "linux"

@@ -102,6 +102,12 @@ struct queue_callbacks_t
 class Queue
 {
 public:
+    enum class engine_type
+    {
+        compute,
+        non_compute
+    };
+
     using context_t       = context::context;
     using context_array_t = common::container::small_vector<const context_t*>;
     using callback_t      = void (*)(hsa_status_t status, hsa_queue_t* source, void* data);
@@ -122,7 +128,8 @@ public:
     // with the intended Queue WriteInterceptor function (hsa_amd_queue_intercept_handler).
     using set_write_interceptor_t = std::function<void(hsa_amd_queue_intercept_handler, void*)>;
 
-    Queue(const AgentCache& agent, CoreApiTable table);
+    // For tests: creates no runtime queue. `intercept_queue`, if any, is the ring writes go to.
+    Queue(const AgentCache& agent, CoreApiTable table, hsa_queue_t* intercept_queue = nullptr);
     Queue(const AgentCache&  agent,
           uint32_t           size,
           hsa_queue_type32_t type,
@@ -135,18 +142,28 @@ public:
           hsa_queue_t**      queue);
 
     // Used when creating a Queue from a previously created intercept queue.
+    //
+    // A non-participant is a Queue the profiling machinery does not manage. It submits no
+    // profiler-enable packet into the ring, is never registered with the serializer, and
+    // owns its ready_signal. Not counter-capable.
     Queue(const AgentCache&       agent,
           CoreApiTable            core_api,
           AmdExtTable             ext_api,
           hsa_queue_t*            queue,
-          set_write_interceptor_t set_write_interceptor);
+          set_write_interceptor_t set_write_interceptor,
+          bool                    profiling_participant = true);
     virtual ~Queue();
 
     const hsa_queue_t*        intercept_queue() const { return _intercept_queue; };
     virtual const AgentCache& get_agent() const { return _agent; }
+    engine_type               get_engine_type() const { return _engine_type; }
 
     void signal_async_handler(pooled_signal_t* _signal, hsa_signal_t raw_signal, void* data) const;
     static pooled_signal_t* create_signal(uint32_t attribute, hsa_signal_t* _signal, bool use_pool);
+    static bool             try_create_signal(uint32_t          attribute,
+                                              hsa_signal_t*     _signal,
+                                              bool              use_pool,
+                                              pooled_signal_t** out_pooled);
     static void             release_signal(pooled_signal_t* signal);
     static void             destroy_signal(pooled_signal_t* signal);
 
@@ -171,12 +188,12 @@ public:
         return _core_api.hsa_signal_load_scacquire_fn(_active_kernels);
     }
 
-    // Block up to one ~5s slice for in-flight async completion handlers to finish. Returns true if
-    // the queue drained (zero active kernels), false if the slice elapsed first. HSA's signal wait
-    // does not wake spuriously, so false is a real per-slice timeout rather than an early return.
-    // Teardown callers treat false as warn-and-proceed. Callers needing a guaranteed drain loop
-    // until true (e.g., see @replay_drain_or_fatal).
-    bool sync() const;
+    // Block for in-flight async completion handlers to finish, bounded by @p timeout_ns or, at
+    // the default of 0, by the built-in ~5s slice. Returns the kernels still active on expiry,
+    // HSA's signal wait does not wake spuriously, so a non-zero return is a real timeout. Teardown
+    // callers warn and proceed; callers needing a guaranteed drain loop until it returns zero (e.g.
+    // @replay_drain_or_fatal).
+    uint64_t sync(const uint64_t timeout_ns = 0) const;
 
     void register_callback(ClientID id, queue_callbacks_t callbacks);
     void remove_callback(ClientID id);
@@ -196,16 +213,20 @@ public:
     hsa_signal_t                    ready_signal    = {.handle = 0};
 
 private:
+    friend class QueueController;
+    engine_type                          _engine_type          = engine_type::compute;
     std::atomic<int>                     _notifiers            = {0};
     std::atomic<int64_t>                 _active_async_packets = {0};
     CoreApiTable                         _core_api             = {};
     AmdExtTable                          _ext_api              = {};
     const AgentCache&                    _agent;
-    common::Synchronized<callback_map_t> _callbacks       = {};
-    hsa_queue_t*                         _intercept_queue = nullptr;
-    queue_state                          _state           = queue_state::normal;
-    std::mutex                           _lock_queue      = {};
-    hsa_signal_t                         _active_kernels  = {.handle = 0};
+    common::Synchronized<callback_map_t> _callbacks         = {};
+    hsa_queue_t*                         _intercept_queue   = nullptr;
+    queue_state                          _state             = queue_state::normal;
+    std::mutex                           _lock_queue        = {};
+    hsa_signal_t                         _active_kernels    = {.handle = 0};
+    bool                                 _tracked_queue     = true;
+    bool                                 _synced_in_destroy = false;
 };
 
 inline rocprofiler_queue_id_t

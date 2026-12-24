@@ -6,7 +6,7 @@
 //! A primary-process VM may survive session destruction in the kernel. The
 //! Linux process connection retains its exact render files through exit for
 //! later activation; secondary bindings are released with their session.
-use super::{drm, errno, error, native_error, os_file, os_memory, sys, sysfs, uapi};
+use super::{connection, drm, errno, error, native_error, os_file, os_memory, sysfs, uapi};
 use crate::device::event::{
     DeviceEvent, GpuHardwareException, GpuMemoryFault, GpuMemoryFaultCause, GpuResetCause,
     GpuResetScope,
@@ -20,8 +20,17 @@ use crate::{Error, ErrorKind};
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+mod hdp;
+mod host_alias;
+mod registered_svm;
+mod scratch;
+pub(super) use host_alias::KfdHostAlias;
+pub(super) use registered_svm::KfdRegisteredHost;
+use scratch::ScratchPool;
 
 /// Process-local set of activated device VMs and their shared loss events.
 ///
@@ -42,7 +51,6 @@ struct Bindings {
     devices: Vec<Shared<DeviceVm>>,
 }
 
-const SCRATCH_BASE_ALIGNMENT: usize = 64 * 1024;
 const GRAPHICS_IMPORT_ALIGNMENT: usize = 256 * 1024;
 const IPC_PAGE_SIZE: u64 = 4096;
 const IPC_APERTURE_DGPU: u32 = 1;
@@ -52,198 +60,13 @@ const IPC_FRAGMENT: u32 = 1 << 31;
 /// Native exception delivery pauses when a subscriber falls this far behind.
 const MAX_RETAINED_EXCEPTIONS: usize = 64;
 
-/// One free or allocated interval in the process scratch aperture.
-#[derive(Clone, Copy)]
-struct ScratchRange {
-    /// Byte offset within the reserved scratch aperture.
-    offset: u64,
-    /// Byte extent of this interval.
-    size: u64,
-    /// Whether a queue currently owns this interval.
-    allocated: bool,
-}
-
-/// Lazily reserved scratch aperture shared by queues on one device VM.
-///
-/// The reservation is retained if programming its KFD base has an ambiguous
-/// outcome; reusing that virtual range could otherwise alias live GPU state.
-struct ScratchPool {
-    /// Largest scratch aperture supported by this device.
-    capacity: u64,
-    /// Process VA reservation retained after native base programming.
-    reservation: Option<os_memory::Reservation>,
-    /// Free and allocated intervals within the reservation.
-    ranges: Vec<ScratchRange>,
-    /// Native base programming may have succeeded despite an error.
-    uncertain: bool,
-}
-
-impl ScratchPool {
-    fn new(properties: sysfs::KfdQueueProperties) -> Self {
-        let per_xcc =
-            crate::topology::GpuInfo::scratch_bytes_per_xcc(properties.gfx_target / 10_000);
-        let capacity = per_xcc
-            .checked_mul(u64::from(properties.xcc_count))
-            .filter(|capacity| *capacity != 0 && usize::try_from(*capacity).is_ok())
-            .unwrap_or(0);
-        Self {
-            capacity,
-            reservation: None,
-            ranges: Vec::new(),
-            uncertain: false,
-        }
-    }
-
-    fn initialize(&mut self, vm: &DeviceVm) -> Result<(), Error> {
-        if self.uncertain {
-            return Err(error(
-                ErrorKind::DriverContract,
-                "KFD scratch-base programming outcome is uncertain",
-            ));
-        }
-        if self.reservation.is_some() {
-            return Ok(());
-        }
-        if self.capacity == 0 {
-            return Err(error(
-                ErrorKind::Unsupported,
-                "native target has no scratch aperture capacity",
-            ));
-        }
-        self.ranges.try_reserve_exact(1)?;
-        let reservation = os_memory::Reservation::new(
-            usize::try_from(self.capacity).map_err(|_| {
-                error(
-                    ErrorKind::ResourceExhausted,
-                    "scratch capacity exceeds the host address width",
-                )
-            })?,
-            SCRATCH_BASE_ALIGNMENT,
-            (
-                vm.address_range().0,
-                vm.address_range().1.min((1_u64 << 48) - 1),
-            ),
-            false,
-        )
-        .map_err(|source| native_error("scratch address reservation", source))?;
-        let address = reservation.address() as u64;
-        let result = vm.loss.kfd.set_scratch_backing_va(vm.gpu_id, address);
-        self.reservation = Some(reservation);
-        if let Err(source) = result {
-            // The ioctl has no output that can prove whether a failing call
-            // changed the process base. Retain the VA until process teardown.
-            self.uncertain = true;
-            return Err(native_error("AMDKFD_IOC_SET_SCRATCH_BACKING_VA", source));
-        }
-        self.ranges.try_push(ScratchRange {
-            offset: 0,
-            size: self.capacity,
-            allocated: false,
-        })?;
-        Ok(())
-    }
-
-    fn allocate(&mut self, vm: &DeviceVm, size: u64) -> Result<u64, Error> {
-        self.initialize(vm)?;
-        let index = self
-            .ranges
-            .iter()
-            .position(|range| !range.allocated && range.size >= size)
-            .ok_or_else(|| {
-                error(
-                    ErrorKind::ResourceExhausted,
-                    "scratch aperture is exhausted",
-                )
-            })?;
-        let range = self.ranges[index];
-        if range.size != size {
-            self.ranges.try_push(ScratchRange {
-                offset: range.offset + size,
-                size: range.size - size,
-                allocated: false,
-            })?;
-        }
-        self.ranges[index].size = size;
-        self.ranges[index].allocated = true;
-        self.reservation
-            .as_ref()
-            .and_then(|reservation| (reservation.address() as u64).checked_add(range.offset))
-            .ok_or_else(|| error(ErrorKind::Internal, "scratch address overflow"))
-    }
-
-    fn release(&mut self, address: u64, size: u64) -> Result<(), Error> {
-        let base = self
-            .reservation
-            .as_ref()
-            .map(|reservation| reservation.address() as u64)
-            .ok_or_else(|| error(ErrorKind::Internal, "scratch aperture is not initialized"))?;
-        let offset = address
-            .checked_sub(base)
-            .ok_or_else(|| error(ErrorKind::Internal, "scratch address precedes its aperture"))?;
-        let range = self
-            .ranges
-            .iter_mut()
-            .find(|range| range.allocated && range.offset == offset && range.size == size)
-            .ok_or_else(|| error(ErrorKind::Internal, "scratch range is not allocated"))?;
-        range.allocated = false;
-        loop {
-            let mut pair = None;
-            for first in 0..self.ranges.len() {
-                if self.ranges[first].allocated {
-                    continue;
-                }
-                for second in first + 1..self.ranges.len() {
-                    if self.ranges[second].allocated {
-                        continue;
-                    }
-                    let first_end = self.ranges[first]
-                        .offset
-                        .checked_add(self.ranges[first].size);
-                    let second_end = self.ranges[second]
-                        .offset
-                        .checked_add(self.ranges[second].size);
-                    if first_end == Some(self.ranges[second].offset)
-                        || second_end == Some(self.ranges[first].offset)
-                    {
-                        pair = Some((first, second));
-                        break;
-                    }
-                }
-                if pair.is_some() {
-                    break;
-                }
-            }
-            let Some((first, second)) = pair else {
-                break;
-            };
-            let offset = self.ranges[first].offset.min(self.ranges[second].offset);
-            let size = self.ranges[first]
-                .size
-                .checked_add(self.ranges[second].size)
-                .ok_or_else(|| error(ErrorKind::Internal, "scratch range size overflow"))?;
-            self.ranges[first] = ScratchRange {
-                offset,
-                size,
-                allocated: false,
-            };
-            let last = self
-                .ranges
-                .pop()
-                .ok_or_else(|| error(ErrorKind::Internal, "scratch range list is empty"))?;
-            if second < self.ranges.len() {
-                self.ranges[second] = last;
-            }
-        }
-        Ok(())
-    }
-}
-
 impl VmBindings {
     pub(super) fn shutdown(&mut self) -> Result<(), Error> {
         let bindings = self
             .bindings
             .get_mut()
             .map_err(|_| error(ErrorKind::Internal, "VM bindings lock poisoned"))?;
+        super::queue::Doorbells::retire_session_peers(&bindings.devices)?;
         while let Some(vm) = bindings.devices.last_mut() {
             // An abandoned native resource can retain VM metadata. Keep this
             // binding and fail teardown while that dependency exists.
@@ -274,6 +97,18 @@ impl VmBindings {
     pub(super) fn is_empty_for_test(&self) -> bool {
         self.bindings.lock().unwrap().devices.is_empty()
     }
+
+    #[cfg(test)]
+    pub(super) fn with_devices_for_test(devices: Vec<Shared<DeviceVm>>) -> Self {
+        Self {
+            process: AtomicU32::new(std::process::id()),
+            bindings: Mutex::new(Bindings {
+                loss: None,
+                devices,
+            }),
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             process: AtomicU32::new(0),
@@ -326,10 +161,12 @@ impl VmBindings {
 
     pub(super) fn device(
         &self,
-        kfd: &Shared<sys::Kfd>,
+        kfd: &Shared<connection::Kfd>,
         node: &sysfs::KfdNode,
+        xnack_requested: Option<super::XnackModeRequest>,
+        debugger: Option<super::DebuggerRegistration>,
     ) -> Result<Shared<DeviceVm>, Error> {
-        self.device_with_render(kfd, node, sysfs::open_render)
+        self.device_with_render(kfd, node, xnack_requested, debugger, sysfs::open_render)
     }
 
     // Supplying the opener lets tests exercise concurrent initialization and
@@ -340,8 +177,10 @@ impl VmBindings {
     )]
     fn device_with_render(
         &self,
-        kfd: &Shared<sys::Kfd>,
+        kfd: &Shared<connection::Kfd>,
         node: &sysfs::KfdNode,
+        xnack_requested: Option<super::XnackModeRequest>,
+        debugger: Option<super::DebuggerRegistration>,
         open_render: impl FnOnce(u32) -> io::Result<File>,
     ) -> Result<Shared<DeviceVm>, Error> {
         kfd.check_process()
@@ -349,6 +188,12 @@ impl VmBindings {
         let mut runtime = kfd
             .runtime_guard()
             .map_err(|source| native_error("KFD runtime serialization", source))?;
+        kfd.configure_debugger_locked(&mut runtime, debugger)
+            .map_err(|source| native_error("KFD debugger registration", source))?;
+        if let Some(request) = xnack_requested {
+            kfd.configure_xnack_mode_locked(&mut runtime, request)
+                .map_err(|source| native_error("KFD XNACK configuration", source))?;
+        }
         let process = std::process::id();
         let owner = self
             .process
@@ -502,6 +347,10 @@ pub(crate) struct DeviceVm {
 }
 
 impl DeviceVm {
+    pub(crate) fn event_origin_id(&self) -> crate::device::event::DeviceEventOriginId {
+        crate::device::event::DeviceEventOriginId::from_driver_key(u64::from(self.gpu_id))
+    }
+
     pub(super) fn render(&self) -> Result<&File, Error> {
         self.render
             .as_ref()
@@ -512,10 +361,11 @@ impl DeviceVm {
             .kfd
             .check_process()
             .map_err(|e| native_error("render close process check", e))?;
-        let render = self
-            .render
-            .as_ref()
-            .ok_or_else(|| error(ErrorKind::InvalidArgument, "render endpoint was closed"))?;
+        // Linux consumes the descriptor even when close reports an error.
+        // It is taken only after all preceding cleanup has succeeded.
+        let Some(render) = self.render.as_ref() else {
+            return Ok(());
+        };
         self.vmem
             .get_mut()
             .map_err(|_| error(ErrorKind::Internal, "virtual-memory mapping lock poisoned"))?
@@ -537,16 +387,20 @@ impl DeviceVm {
         self.loss.has_latched_loss()
     }
 
-    pub(super) fn kfd(&self) -> &sys::Kfd {
+    pub(super) fn kfd(&self) -> &connection::Kfd {
         &self.loss.kfd
     }
 
-    pub(super) fn kfd_owner(&self) -> Shared<sys::Kfd> {
+    pub(super) fn kfd_owner(&self) -> Shared<connection::Kfd> {
         self.loss.kfd.clone()
     }
 
     pub(super) fn address_range(&self) -> (u64, u64) {
         (self.base, self.limit)
+    }
+
+    pub(super) fn endpoint_id(&self) -> [u8; 16] {
+        self.identity
     }
 
     pub(super) fn next_sdma_engine_id(&self, count: u32) -> u32 {
@@ -570,7 +424,7 @@ impl DeviceVm {
             .initialize(self)
     }
 
-    fn allocate_scratch(&self, size: u64) -> Result<u64, Error> {
+    fn allocate_scratch(&self, size: u64) -> Result<(u64, Arc<AtomicBool>), Error> {
         self.initialize_scratch()?;
         if size == 0 || size % 4096 != 0 {
             return Err(error(
@@ -599,7 +453,7 @@ impl DeviceVm {
 /// serialized observer, so neither path can consume another path's details.
 struct LossEvent {
     /// Exact KFD connection that created the native event IDs.
-    kfd: Shared<sys::Kfd>,
+    kfd: Shared<connection::Kfd>,
     /// Native hardware exception event identity.
     hardware_event_id: AtomicU32,
     /// Native memory exception event identity.
@@ -610,6 +464,10 @@ struct LossEvent {
     memory_destroy_uncertain: AtomicBool,
     /// Serialized retained records and subscriber cursors.
     observed: Mutex<ObservedEvents>,
+    /// Live BO-backed CPU mappings available for safe registration reuse.
+    host_aliases: Mutex<Vec<Shared<host_alias::HostAliasRecord>>>,
+    /// Page/GPU grants shared by process-context SVM host registrations.
+    svm_registrations: Mutex<registered_svm::Registry>,
     /// Sticky terminal connection-loss flag.
     lost: AtomicBool,
 }
@@ -722,6 +580,28 @@ pub(crate) struct KfdEventSubscription {
 }
 
 impl KfdEventSubscription {
+    /// Waits on the connection's two persistent exception events without
+    /// holding the observation lock needed by other subscribers.
+    pub(crate) fn wait_native(&self, timeout: Duration) -> Result<(), Error> {
+        self.owner
+            .kfd
+            .check_process()
+            .map_err(|source| native_error("KFD event wait", source))?;
+        let milliseconds =
+            timeout.as_millis() + u128::from(timeout.subsec_nanos() % 1_000_000 != 0);
+        let milliseconds =
+            u32::try_from(milliseconds.min(i32::MAX as u128)).unwrap_or(i32::MAX as u32);
+        match self.owner.kfd.wait_exception_events(
+            self.owner.hardware_event_id.load(Ordering::Acquire),
+            self.owner.memory_event_id.load(Ordering::Acquire),
+            milliseconds,
+        ) {
+            Ok(_) => Ok(()),
+            Err(source) if source.raw_os_error() == Some(errno::EINTR) => Ok(()),
+            Err(source) => Err(native_error("KFD event wait", source)),
+        }
+    }
+
     fn take_record(&self, records: &mut ObservedEvents) -> Option<DeviceEvent> {
         let seen = self.cursor.load(Ordering::Acquire);
         let record = *records.events.iter().find(|event| event.sequence > seen)?;
@@ -829,7 +709,7 @@ impl LossEvent {
         Ok(())
     }
 
-    fn create(kfd: Shared<sys::Kfd>) -> Result<Shared<Self>, Error> {
+    fn create(kfd: Shared<connection::Kfd>) -> Result<Shared<Self>, Error> {
         let observed = ObservedEvents::new()?;
         let event = Shared::new(Self {
             kfd,
@@ -838,35 +718,39 @@ impl LossEvent {
             hardware_destroy_uncertain: AtomicBool::new(false),
             memory_destroy_uncertain: AtomicBool::new(false),
             observed: Mutex::new(observed),
+            host_aliases: Mutex::new(Vec::new()),
+            svm_registrations: Mutex::new(registered_svm::Registry::default()),
             lost: AtomicBool::new(false),
         })?;
-        let mut args = uapi::CreateEvent::default();
-        let result = event
-            .kfd
-            .create_exception_event(uapi::HW_EXCEPTION, &mut args);
-        event
-            .hardware_event_id
-            .store(args.event_id, Ordering::Release);
-        result.map_err(|source| native_error("KFD hardware-exception event creation", source))?;
-        if args.event_id == 0 {
-            return Err(error(
-                ErrorKind::DriverContract,
-                "KFD returned an invalid hardware-exception event",
-            ));
-        }
-        let mut args = uapi::CreateEvent::default();
-        let result = event
-            .kfd
-            .create_exception_event(uapi::MEMORY_EXCEPTION, &mut args);
-        event
-            .memory_event_id
-            .store(args.event_id, Ordering::Release);
-        result.map_err(|source| native_error("KFD memory-exception event creation", source))?;
-        if args.event_id == 0 {
-            return Err(error(
-                ErrorKind::DriverContract,
-                "KFD returned an invalid memory-exception event",
-            ));
+        for (event_type, id, operation) in [
+            (
+                uapi::HW_EXCEPTION,
+                &event.hardware_event_id,
+                "KFD hardware-exception event creation",
+            ),
+            (
+                uapi::MEMORY_EXCEPTION,
+                &event.memory_event_id,
+                "KFD memory-exception event creation",
+            ),
+        ] {
+            let mut args = uapi::CreateEvent::default();
+            let result = event.kfd.create_exception_event(event_type, &mut args);
+            // EFAULT can leave a partially copied ID. Drop may roll back
+            // only identifiers whose complete value reached this owner.
+            if !result
+                .as_ref()
+                .is_err_and(|e| e.raw_os_error() == Some(errno::EFAULT))
+            {
+                id.store(args.event_id, Ordering::Release);
+            }
+            result.map_err(|source| native_error(operation, source))?;
+            if args.event_id == 0 {
+                return Err(error(
+                    ErrorKind::DriverContract,
+                    "KFD returned an invalid exception event",
+                ));
+            }
         }
         Ok(event)
     }
@@ -962,6 +846,9 @@ impl LossEvent {
                 exception.gpu_id,
                 DeviceEvent::GpuHardwareException(GpuHardwareException {
                     endpoint_id: None,
+                    origin_id: Some(crate::device::event::DeviceEventOriginId::from_driver_key(
+                        u64::from(exception.gpu_id),
+                    )),
                     scope: if exception.reset_type == 0 {
                         GpuResetScope::WholeGpu
                     } else {
@@ -1091,10 +978,13 @@ pub(super) enum BufferKind {
     Vram {
         public: bool,
         coherent: bool,
+        extended_coherent: bool,
         uncached: bool,
         contiguous: bool,
     },
     Gtt,
+    /// Coherent GPU mapping with no CPU view or public alias.
+    PrivateGtt,
     Mmio,
     OwnedUserptr {
         cache: HostMappingPolicy,
@@ -1115,6 +1005,13 @@ fn host_cache_flags(cache: HostMappingPolicy) -> u32 {
 struct PeerVm {
     /// Peer VM retained while its native mapping exists.
     vm: Shared<DeviceVm>,
+}
+
+/// Definite USERPTR/SVM collision before KFD created any native object.
+/// The original host lease is returned only after the speculative VA owner
+/// has completed cleanup, so another registration mechanism can take it.
+pub(super) struct RejectedUserptr {
+    pub(super) backing: Option<HostBackingLease>,
 }
 
 /// Complete ownership record for a KFD allocation and all of its mappings.
@@ -1147,6 +1044,9 @@ pub(crate) struct KfdAllocation {
     origin_gpu_id: u32,
     /// KFD placement and permission flags.
     native_flags: u32,
+    /// GPU permissions established for this owner, including imports whose
+    /// backing flags do not encode the importing VM's access.
+    access_permissions: DeviceAccess,
     /// Native identity of the physical backing for import checks.
     physical_backing_id: [u64; 2],
     /// Driver metadata retained from a DMA-BUF import.
@@ -1161,6 +1061,11 @@ pub(crate) struct KfdAllocation {
     freeing: bool,
     /// Native outcome is ambiguous, so backing cannot be reused safely.
     uncertain: bool,
+    /// Published CPU mapping that must outlive any borrowed registrations.
+    host_alias_record: Option<Shared<host_alias::HostAliasRecord>>,
+    /// Provider and exported identities retained across access-set changes.
+    host_alias_frontend_id: OnceLock<[u64; 2]>,
+    host_alias_exported_id: OnceLock<[u64; 2]>,
 }
 
 fn allocation_source(kind: BufferKind, size: usize) -> Result<(Option<usize>, usize, u64), Error> {
@@ -1210,6 +1115,34 @@ impl KfdAllocation {
         permissions: DeviceAccess,
         backing: Option<HostBackingLease>,
     ) -> Result<Owned<Self>, Error> {
+        let mut rejected = None;
+        Self::create_with_peers_recover_userptr(
+            vm,
+            peers,
+            desc,
+            kind,
+            permissions,
+            backing,
+            &mut rejected,
+        )
+    }
+
+    /// Returns host ownership separately only for a clean no-object USERPTR
+    /// collision. Generic allocation, mapping, and copyout errors never qualify.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "native ownership and definitive rejection form one transaction"
+    )]
+    pub(super) fn create_with_peers_recover_userptr(
+        vm: Shared<DeviceVm>,
+        peers: impl ExactSizeIterator<Item = Shared<DeviceVm>>,
+        desc: AllocationDesc,
+        kind: BufferKind,
+        permissions: DeviceAccess,
+        backing: Option<HostBackingLease>,
+        rejected: &mut Option<RejectedUserptr>,
+    ) -> Result<Owned<Self>, Error> {
+        *rejected = None;
         if !permissions.contains(DeviceAccess::READ) {
             return Err(error(
                 ErrorKind::Unsupported,
@@ -1279,20 +1212,23 @@ impl KfdAllocation {
         if size == 0 {
             return Err(error(ErrorKind::InvalidArgument, "allocation size is zero"));
         }
-        let userptr_offset = match kind {
-            BufferKind::Userptr(pages) => pages.address & (page - 1),
-            _ => 0,
+        let native_size = if let BufferKind::Userptr(pages) = kind {
+            let (_, cover) =
+                crate::memory::device::registered_host_page_cover(pages.address, size, page)
+                    .ok_or_else(|| {
+                        error(ErrorKind::InvalidArgument, "invalid registered host extent")
+                    })?;
+            cover
+        } else {
+            size.checked_add(page - 1)
+                .map(|size| size & !(page - 1))
+                .ok_or_else(|| {
+                    error(
+                        ErrorKind::ResourceExhausted,
+                        "native allocation size overflows",
+                    )
+                })?
         };
-        let native_size = size
-            .checked_add(userptr_offset)
-            .and_then(|size| size.checked_add(page - 1))
-            .map(|size| size & !(page - 1))
-            .ok_or_else(|| {
-                error(
-                    ErrorKind::ResourceExhausted,
-                    "native allocation size overflows",
-                )
-            })?;
         if !desc.alignment.is_power_of_two() {
             return Err(error(
                 ErrorKind::InvalidArgument,
@@ -1308,7 +1244,10 @@ impl KfdAllocation {
         let owned_userptr = matches!(kind, BufferKind::OwnedUserptr { .. });
         let owns_payload = matches!(
             kind,
-            BufferKind::Vram { .. } | BufferKind::Gtt | BufferKind::OwnedUserptr { .. }
+            BufferKind::Vram { .. }
+                | BufferKind::Gtt
+                | BufferKind::PrivateGtt
+                | BufferKind::OwnedUserptr { .. }
         );
         let reservation = if owned_userptr {
             os_memory::Reservation::new_shared_host(native_size, alignment, bounds)
@@ -1337,6 +1276,7 @@ impl KfdAllocation {
             logical_size: desc.size,
             origin_gpu_id,
             native_flags: 0,
+            access_permissions: permissions,
             physical_backing_id: [0; 2],
             metadata: Vec::new(),
             scratch_range: None,
@@ -1344,6 +1284,9 @@ impl KfdAllocation {
             access_change: None,
             freeing: false,
             uncertain: false,
+            host_alias_record: None,
+            host_alias_frontend_id: OnceLock::new(),
+            host_alias_exported_id: OnceLock::new(),
         })?;
         let mut args = uapi::AllocMemory {
             va: allocation.address()? as u64,
@@ -1355,6 +1298,7 @@ impl KfdAllocation {
                     BufferKind::Vram {
                         public,
                         coherent,
+                        extended_coherent,
                         uncached,
                         contiguous,
                     } => {
@@ -1362,12 +1306,18 @@ impl KfdAllocation {
                             | uapi::NO_SUBSTITUTE
                             | if public { uapi::PUBLIC } else { 0 }
                             | if coherent { uapi::COHERENT } else { 0 }
+                            | if extended_coherent {
+                                uapi::EXT_COHERENT
+                            } else {
+                                0
+                            }
                             | if uncached { uapi::UNCACHED } else { 0 }
                             | if contiguous { uapi::CONTIGUOUS } else { 0 }
                     }
                     BufferKind::Gtt => {
                         uapi::GTT | uapi::COHERENT | uapi::UNCACHED | uapi::NO_SUBSTITUTE
                     }
+                    BufferKind::PrivateGtt => uapi::GTT | uapi::COHERENT,
                     BufferKind::Mmio => uapi::MMIO_REMAP | uapi::COHERENT,
                     BufferKind::OwnedUserptr { cache } => {
                         uapi::USERPTR | uapi::NO_SUBSTITUTE | host_cache_flags(cache)
@@ -1392,6 +1342,23 @@ impl KfdAllocation {
             .as_ref()
             .err()
             .is_some_and(|source| source.raw_os_error() == Some(errno::EFAULT));
+        if matches!(kind, BufferKind::Userptr(_))
+            && allocation.handle.is_none()
+            && result
+                .as_ref()
+                .err()
+                .is_some_and(|source| source.raw_os_error() == Some(libc::EADDRINUSE))
+        {
+            // kfd_ioctl_alloc_memory_of_gpu rejects overlap with its SVM
+            // interval tree before allocating the BO. A changed handle would
+            // contradict that proof and must follow ordinary error cleanup.
+            let backing = allocation.backing.take();
+            if let Err(error) = allocation.free() {
+                allocation.backing = backing;
+                return Err(error);
+            }
+            *rejected = Some(RejectedUserptr { backing });
+        }
         result.map_err(|source| native_error("AMDKFD_IOC_ALLOC_MEMORY_OF_GPU", source))?;
         if allocation.handle.is_none() {
             allocation.uncertain = true;
@@ -1433,6 +1400,7 @@ impl KfdAllocation {
         allocation.mapping = GpuMapping::Mapping(0);
         allocation.finish_map()?;
         allocation.vm.check()?;
+        allocation.publish_host_alias()?;
         Ok(allocation)
     }
 
@@ -1476,7 +1444,7 @@ impl KfdAllocation {
         // Reserve owner storage before taking an aperture range. Once the
         // range is acquired, publication of its cleanup owner cannot fail.
         let owner = Owned::<Self>::try_new_uninit()?;
-        let address = vm.allocate_scratch(desc.size)?;
+        let (address, poison) = vm.allocate_scratch(desc.size)?;
         let Ok(address_usize) = usize::try_from(address) else {
             vm.release_scratch(address, desc.size)?;
             return Err(error(
@@ -1484,7 +1452,14 @@ impl KfdAllocation {
                 "scratch address exceeds the host address width",
             ));
         };
-        let reservation = os_memory::Reservation::view(address_usize, size);
+        let reservation =
+            match os_memory::Reservation::view_with_poison(address_usize, size, poison) {
+                Ok(reservation) => reservation,
+                Err(source) => {
+                    vm.release_scratch(address, desc.size)?;
+                    return Err(native_error("scratch reservation process identity", source));
+                }
+            };
         let mut allocation = owner.write(Self {
             vm: vm.clone(),
             peers,
@@ -1498,6 +1473,7 @@ impl KfdAllocation {
             logical_size: desc.size,
             origin_gpu_id,
             native_flags: 0,
+            access_permissions: DeviceAccess::READ | DeviceAccess::WRITE,
             physical_backing_id: [0; 2],
             metadata: Vec::new(),
             scratch_range: Some((address, desc.size)),
@@ -1505,6 +1481,9 @@ impl KfdAllocation {
             access_change: None,
             freeing: false,
             uncertain: false,
+            host_alias_record: None,
+            host_alias_frontend_id: OnceLock::new(),
+            host_alias_exported_id: OnceLock::new(),
         });
         let mut args = uapi::AllocMemory {
             va: address,
@@ -1646,6 +1625,7 @@ impl KfdAllocation {
             logical_size: byte_length,
             origin_gpu_id: native_info.gpu_id,
             native_flags: native_info.flags,
+            access_permissions: permissions,
             physical_backing_id: file_info.physical_id,
             metadata: details.metadata,
             scratch_range: None,
@@ -1653,6 +1633,9 @@ impl KfdAllocation {
             access_change: None,
             freeing: false,
             uncertain: false,
+            host_alias_record: None,
+            host_alias_frontend_id: OnceLock::new(),
+            host_alias_exported_id: OnceLock::new(),
         })?;
         let mut args = uapi::ImportDmaBuf {
             va: allocation.address()? as u64,
@@ -1693,6 +1676,7 @@ impl KfdAllocation {
         allocation.mapping = GpuMapping::Mapping(0);
         allocation.finish_map()?;
         allocation.vm.check()?;
+        allocation.publish_host_alias()?;
         Ok(allocation)
     }
 
@@ -1806,6 +1790,7 @@ impl KfdAllocation {
             logical_size: native_info.size,
             origin_gpu_id: native_info.gpu_id,
             native_flags: native_info.flags,
+            access_permissions: DeviceAccess::READ | DeviceAccess::WRITE,
             physical_backing_id: file_info.physical_id,
             metadata: details.metadata,
             scratch_range: None,
@@ -1813,6 +1798,9 @@ impl KfdAllocation {
             access_change: None,
             freeing: false,
             uncertain: false,
+            host_alias_record: None,
+            host_alias_frontend_id: OnceLock::new(),
+            host_alias_exported_id: OnceLock::new(),
         })?;
         let mut args = uapi::ImportDmaBuf {
             va: allocation.address()? as u64,
@@ -1857,6 +1845,7 @@ impl KfdAllocation {
         allocation.mapping = GpuMapping::Mapping(0);
         allocation.finish_map()?;
         allocation.vm.check()?;
+        allocation.publish_host_alias()?;
         Ok(allocation)
     }
 
@@ -1952,6 +1941,7 @@ impl KfdAllocation {
             logical_size,
             origin_gpu_id: words[7],
             native_flags: 0,
+            access_permissions: DeviceAccess::READ | DeviceAccess::WRITE,
             physical_backing_id: [0; 2],
             metadata: Vec::new(),
             scratch_range: None,
@@ -1959,6 +1949,9 @@ impl KfdAllocation {
             access_change: None,
             freeing: false,
             uncertain: false,
+            host_alias_record: None,
+            host_alias_frontend_id: OnceLock::new(),
+            host_alias_exported_id: OnceLock::new(),
         })?;
         let mut args = uapi::IpcImportHandle {
             va_addr: allocation.address()? as u64,
@@ -1999,6 +1992,7 @@ impl KfdAllocation {
             allocation.finish_map()?;
         }
         allocation.vm.check()?;
+        allocation.publish_host_alias()?;
         Ok(allocation)
     }
 
@@ -2027,6 +2021,37 @@ impl KfdAllocation {
 
     pub(crate) fn metadata(&self) -> &[u8] {
         self.metadata.as_slice()
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn diagnostic_memory(
+        &self,
+    ) -> Result<crate::device::gpu::diagnostic::DiagnosticMemory<'_>, Error> {
+        self.vm
+            .kfd()
+            .check_process()
+            .map_err(|source| native_error("diagnostic allocation", source))?;
+        if self.freeing
+            || self.uncertain
+            || !matches!(self.mapping, GpuMapping::Mapped)
+            || self.native_flags & (uapi::DOORBELL | uapi::MMIO_REMAP) != 0
+        {
+            return Err(error(
+                ErrorKind::Unsupported,
+                "allocation has no retained diagnostic backing",
+            ));
+        }
+        let info = self.cached_info();
+        // SAFETY: Native cleanup is excluded by this borrow. Registered callers
+        // retain their pages by the allocation's original lifetime contract.
+        unsafe {
+            crate::device::gpu::diagnostic::DiagnosticMemory::borrow(
+                self,
+                info.device_address,
+                info.host_address,
+                info.size,
+            )
+        }
     }
 
     pub(crate) fn check(&self) -> Result<(), Error> {
@@ -2084,24 +2109,16 @@ impl KfdAllocation {
         Ok(())
     }
 
-    /// Returns the queue's mapped index words while this allocation stays live.
+    /// Returns a mapped control word while this queue allocation stays live.
     /// The queue selects the loads and sampling needed by its transport.
-    pub(super) fn queue_indices(
-        &self,
-        read_offset: usize,
-        write_offset: usize,
-    ) -> Result<(&AtomicU64, &AtomicU64), Error> {
+    pub(super) fn queue_word(&self, offset: usize) -> Result<&AtomicU64, Error> {
         let reservation = self
             .reservation
             .as_ref()
             .ok_or_else(|| error(ErrorKind::Internal, "queue pointer mapping is missing"))?;
-        let read = reservation
-            .atomic_u64_at(read_offset)
-            .map_err(|e| native_error("queue index read", e))?;
-        let write = reservation
-            .atomic_u64_at(write_offset)
-            .map_err(|e| native_error("queue index read", e))?;
-        Ok((read, write))
+        reservation
+            .atomic_u64_at(offset)
+            .map_err(|e| native_error("queue control read", e))
     }
 
     /// Queue construction initializes only owned CPU-visible backing, before
@@ -2247,6 +2264,10 @@ impl KfdAllocation {
             .count();
         self.gpu_ids.try_reserve(additions)?;
         self.peers.try_reserve(additions)?;
+        // The access set in a published alias record is immutable. Retire it
+        // before changing KFD mappings, and refuse changes while aliases use
+        // the old set.
+        self.begin_host_alias_cleanup()?;
         self.finish_access_change()?;
         for device in devices {
             if self.gpu_ids.iter().any(|id| *id == device.gpu_id) {
@@ -2278,7 +2299,8 @@ impl KfdAllocation {
             });
             self.finish_access_change()?;
         }
-        self.vm.check()
+        self.vm.check()?;
+        self.publish_host_alias()
     }
 
     fn transfer(&mut self) -> Result<(), Error> {
@@ -2519,6 +2541,10 @@ impl KfdAllocation {
                 "re-exported DMA-BUF changed physical identity",
             ));
         }
+        if let Some(source) = &self.host_alias_record {
+            source.note_export(file_info.physical_id);
+            let _ = self.host_alias_exported_id.set(file_info.physical_id);
+        }
         Ok(DmaBuf::new(
             file.into(),
             DmaBufInfo {
@@ -2591,6 +2617,7 @@ impl KfdAllocation {
             .kfd
             .check_process()
             .map_err(|source| native_error("KFD allocation free", source))?;
+        self.begin_host_alias_cleanup()?;
         self.freeing = true;
         if self.uncertain {
             return Err(error(
@@ -2655,6 +2682,7 @@ impl KfdAllocation {
 impl Drop for KfdAllocation {
     fn drop(&mut self) {
         if let Err(error) = self.free() {
+            self.abandon_host_alias();
             crate::memory::device::record_rollback(error, self.remaining_backing_byte_length());
             if self.handle.is_some() || self.uncertain {
                 if let Some(backing) = self.backing.take() {
@@ -2683,7 +2711,7 @@ mod tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(super) fn queue_fixture(
-    kfd: Shared<sys::Kfd>,
+    kfd: Shared<connection::Kfd>,
     render: File,
     node: sysfs::KfdNode,
 ) -> Shared<DeviceVm> {
@@ -2693,7 +2721,7 @@ pub(super) fn queue_fixture(
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 pub(super) fn queue_fixture_with_range(
-    kfd: Shared<sys::Kfd>,
+    kfd: Shared<connection::Kfd>,
     render: File,
     node: sysfs::KfdNode,
     bounds: (u64, u64),
@@ -2705,6 +2733,8 @@ pub(super) fn queue_fixture_with_range(
         hardware_destroy_uncertain: AtomicBool::new(false),
         memory_destroy_uncertain: AtomicBool::new(false),
         observed: Mutex::new(ObservedEvents::new().unwrap()),
+        host_aliases: Mutex::new(Vec::new()),
+        svm_registrations: Mutex::new(registered_svm::Registry::default()),
         lost: AtomicBool::new(false),
     })
     .unwrap();
@@ -2723,6 +2753,7 @@ pub(super) fn queue_fixture_with_range(
         sdma_next_engine: AtomicU32::new(0),
         scratch: Mutex::new(ScratchPool::new(sysfs::KfdQueueProperties {
             gfx_target: 120_001,
+            target_profile: crate::topology::GpuTargetProfile::Gfx1201,
             xcc_count: 1,
             ..sysfs::KfdQueueProperties::default()
         })),

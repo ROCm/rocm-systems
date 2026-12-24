@@ -82,7 +82,6 @@ constexpr char VERSION[] = ROCSHMEM_VERSION;
  */
 __host__ void rocshmem_init(void);
 
-
 /**
  * @brief Query rocSHMEM context from host API (DEPRECATED)
  *
@@ -90,13 +89,13 @@ __host__ void rocshmem_init(void);
  *             which provides better CUDA graph compatibility and automatic
  *             module initialization.
  *
- * @param[out] ctx      Returns ROCSHMEM_CTX_DEFAULT device pointer that users
- *                      can query from one instance of rocshmem host library and
- *                      use later for dynamic module initialization in
- *                      kernel bitcode device library in the same application
+ * @return ROCSHMEM_CTX_DEFAULT device pointer that users can query from one
+ *         instance of rocshmem host library and use later for dynamic module
+ *         initialization in kernel bitcode device library in the same
+ *         application
  */
 [[deprecated("Use rocshmem_hipmodule_init() instead")]]
-__host__ void * rocshmem_get_device_ctx();
+__host__ void* rocshmem_get_device_ctx();
 
 /**
  * @brief Initialize rocSHMEM device context for a specific HIP module
@@ -124,12 +123,12 @@ __host__ int rocshmem_hipmodule_init(hipModule_t module, hipStream_t stream = nu
  *
  * @param[in]  pe       remote PE
  *
- * @param[out] ptr      Returns remote symmetric heap device pointer from host-side API.
- *                      This can be used to issue load/store from custom kernels
- *                      instead of using rocshmem device side get/put APIs for RMA operations.
+ * @return Remote symmetric heap device pointer. This can be used to issue
+ *         load/store from custom kernels instead of using rocshmem device
+ *         side get/put APIs for RMA operations.
  */
-__host__ void* rocshmem_ptr(const void *dest, int pe);
-__device__ ATTR_NO_INLINE void* rocshmem_ptr(const void *dest, int pe);
+__host__ void* rocshmem_ptr(const void* dest, int pe);
+__device__ ATTR_NO_INLINE void* rocshmem_ptr(const void* dest, int pe);
 
 #if defined(HAVE_EXTERNAL_MPI)
 /**
@@ -146,8 +145,7 @@ __device__ ATTR_NO_INLINE void* rocshmem_ptr(const void *dest, int pe);
  * @return int          returns 0 upon success; otherwise, it returns a nonzero
  *                      value
  */
-[[deprecated]] __host__ int rocshmem_init_thread(int requested, int *provided,
-                                                 MPI_Comm comm);
+[[deprecated]] __host__ int rocshmem_init_thread(int requested, int* provided, MPI_Comm comm);
 #endif
 
 /**
@@ -162,7 +160,7 @@ __device__ ATTR_NO_INLINE void* rocshmem_ptr(const void *dest, int pe);
  * @return int        returns 0 upon success; otherwise, it returns a nonzero
  *                    value
  */
-__host__ int rocshmem_init_attr(unsigned int flags, rocshmem_init_attr_t *attr);
+__host__ int rocshmem_init_attr(unsigned int flags, rocshmem_init_attr_t* attr);
 
 /**
  * @brief Return a uniqueID
@@ -170,7 +168,7 @@ __host__ int rocshmem_init_attr(unsigned int flags, rocshmem_init_attr_t *attr);
  * @return int        returns 0 upon success; otherwise, it returns a nonzero
  *                    value
  */
-__host__ int rocshmem_get_uniqueid(rocshmem_uniqueid_t *uid);
+__host__ int rocshmem_get_uniqueid(rocshmem_uniqueid_t* uid);
 
 /**
  * @brief Initializes the rocshmem_init_attr_t struct
@@ -184,17 +182,63 @@ __host__ int rocshmem_get_uniqueid(rocshmem_uniqueid_t *uid);
  * @return int         returns 0 upon success; otherwise, it returns a nonzero
  *                     value
  */
-__host__ int rocshmem_set_attr_uniqueid_args(int rank, int nranks,
-                                             rocshmem_uniqueid_t *uid,
-                                             rocshmem_init_attr_t *attr);
+__host__ int rocshmem_set_attr_uniqueid_args(int rank, int nranks, rocshmem_uniqueid_t* uid,
+                                             rocshmem_init_attr_t* attr);
+/**
+ * @brief Query the initialization state of the rocSHMEM library.
+ *
+ * It can be called at any time and from any thread, including before
+ * initialization, after rocshmem_finalize(), and while another thread is
+ * initializing or finalizing. It never aborts and never logs. Observing
+ * ROCSHMEM_STATUS_IS_INITIALIZED guarantees that all of initialization is
+ * visible to the calling thread; it does not make init or finalize themselves
+ * thread-safe.
+ *
+ * @return int  One of the rocshmem_init_status_t values:
+ *              - ROCSHMEM_STATUS_NOT_INITIALIZED before initialization and
+ *                after rocshmem_finalize() has completed.
+ *              - ROCSHMEM_STATUS_IS_BOOTSTRAPPED: the bootstrap (MPI or
+ *                unique ID) is up but the backend is not yet usable.
+ *              - ROCSHMEM_STATUS_IS_INITIALIZED: the library is ready for
+ *                use.
+ *              rocSHMEM never returns ROCSHMEM_STATUS_LIMITED_MPG or
+ *              ROCSHMEM_STATUS_FULL_MPG.
+ *
+ * Guarantees: after any rocshmem_init* routine returns, the status is at
+ * least ROCSHMEM_STATUS_IS_BOOTSTRAPPED. After a collective routine
+ * (e.g. rocshmem_malloc, rocshmem_barrier_all) returns, it is at least
+ * ROCSHMEM_STATUS_IS_INITIALIZED.
+ */
+__host__ int rocshmem_init_status();
+
 /**
  * @brief Query the thread mode used by the runtime.
  *
  * @param[out] provided Thread mode the runtime is operating in.
- *
- * @return void.
  */
-__host__ void rocshmem_query_thread(int *provided);
+__host__ void rocshmem_query_thread(int* provided);
+
+/**
+ * @brief Dynamic LDS bytes the LDS-staged copy fast path wants for
+ * work-group/wave put/get; size rocshmem_set_lds_stage()'s buffer with
+ * this. Reflects ROCSHMEM_LDS_STAGE_TILE_BYTES (doubled). 0 if unbuilt
+ * (no USE_LDS_STAGE/USE_TDM).
+ *
+ * @return Number of bytes of dynamic LDS required.
+ */
+__host__ size_t rocshmem_query_lds_stage_bytes();
+
+/**
+ * @brief Deprecated: Use rocshmem_query_lds_stage_bytes() instead.
+ * Queries bytes of dynamic LDS the LDS-staged copy fast path wants.
+ *
+ * @deprecated Use rocshmem_query_lds_stage_bytes() instead. This function
+ * will be removed in a future release.
+ *
+ * @return Number of bytes of dynamic LDS required.
+ */
+[[deprecated("Use rocshmem_query_lds_stage_bytes() instead")]]
+__host__ size_t rocshmem_query_tdm_lds_bytes();
 
 /**
  * @brief Function that dumps internal stats to stdout.
@@ -221,7 +265,7 @@ __host__ void rocshmem_finalize();
  *
  * @todo Return error code instead of ptr.
  */
-__host__ void *rocshmem_malloc(size_t size);
+__host__ void* rocshmem_malloc(size_t size);
 
 /**
  * @brief Allocate memory of \p size bytes from the symmetric heap with the
@@ -258,7 +302,7 @@ __host__ void *rocshmem_malloc(size_t size);
  *         \c NULL if \p alignment is invalid or the allocation cannot be
  *         satisfied.
  */
-__host__ void *rocshmem_align(size_t alignment, size_t size);
+__host__ void* rocshmem_align(size_t alignment, size_t size);
 
 /**
  * @brief Allocate memory for an array of \p count elements of \p size bytes
@@ -286,7 +330,7 @@ __host__ void *rocshmem_align(size_t alignment, size_t size);
  * @return A pointer to the zero-initialized allocation on the symmetric
  *         heap, or \c NULL on the failure conditions described above.
  */
-__host__ void *rocshmem_calloc(size_t count, size_t size);
+__host__ void* rocshmem_calloc(size_t count, size_t size);
 
 /**
  * @brief Free a memory allocation from the symmetric heap.
@@ -294,7 +338,7 @@ __host__ void *rocshmem_calloc(size_t count, size_t size);
  *
  * @param[in] ptr Pointer to previously allocated memory on the symmetric heap.
  */
-__host__ void rocshmem_free(void *ptr);
+__host__ void rocshmem_free(void* ptr);
 
 /**
  * @brief Registers a non-symmetric buffer
@@ -302,14 +346,14 @@ __host__ void rocshmem_free(void *ptr);
  * @param[in] addr Pointer to previously allocated user memory
  * @param[in] length Length of addr
  */
-__host__ int rocshmem_buffer_register(void *addr, size_t length);
+__host__ int rocshmem_buffer_register(void* addr, size_t length);
 
 /**
  * @brief Deregisters previously registered user memory
  *
  * @param[in] addr Pointer to previously registered memory
  */
-__host__ int rocshmem_buffer_unregister(void *addr);
+__host__ int rocshmem_buffer_unregister(void* addr);
 
 /**
  * @brief Deregisters all previously registered user memory
@@ -336,7 +380,7 @@ __host__ void rocshmem_buffer_unregister_all();
  *
  * @return The rocSHMEM-managed symmetric address on success, nullptr otherwise.
  */
-__host__ void *rocshmem_buffer_register_symmetric(void *addr, size_t length);
+__host__ void* rocshmem_buffer_register_symmetric(void* addr, size_t length);
 
 /**
  * @brief Deregisters a previously registered symmetric user buffer.
@@ -349,7 +393,7 @@ __host__ void *rocshmem_buffer_register_symmetric(void *addr, size_t length);
  *
  * @return ROCSHMEM_SUCCESS on success, ROCSHMEM_ERROR otherwise.
  */
-__host__ int rocshmem_buffer_unregister_symmetric(void *addr);
+__host__ int rocshmem_buffer_unregister_symmetric(void* addr);
 
 /**
  * @brief Query for the number of PEs.
@@ -371,7 +415,7 @@ __host__ int rocshmem_my_pe();
  * @param[out] major  ROCSHMEM_MAJOR_VERSION.
  * @param[out] minor  ROCSHMEM_MINOR_VERSION.
  */
-__host__ void rocshmem_info_get_version(int *major, int *minor);
+__host__ void rocshmem_info_get_version(int* major, int* minor);
 
 /**
  * @brief Returns the vendor-defined string identifying this library.
@@ -381,7 +425,7 @@ __host__ void rocshmem_info_get_version(int *major, int *minor);
  *
  * @param[out] name  Buffer to receive the vendor string.
  */
-__host__ void rocshmem_info_get_name(char *name);
+__host__ void rocshmem_info_get_name(char* name);
 
 /**
  * @brief Returns the vendor-specific library version of rocSHMEM.
@@ -394,8 +438,7 @@ __host__ void rocshmem_info_get_name(char *name);
  * @param[out] minor  Vendor minor version.
  * @param[out] patch  Vendor patch version.
  */
-__host__ void rocshmem_vendor_get_version_info(int *major, int *minor,
-                                               int *patch);
+__host__ void rocshmem_vendor_get_version_info(int* major, int* minor, int* patch);
 
 /**
  * @brief Creates an OpenSHMEM context.
@@ -405,14 +448,12 @@ __host__ void rocshmem_vendor_get_version_info(int *major, int *minor,
  *
  * @return Zero on success and nonzero otherwise.
  */
-__host__ int rocshmem_ctx_create(int64_t options, rocshmem_ctx_t *ctx);
+__host__ int rocshmem_ctx_create(int64_t options, rocshmem_ctx_t* ctx);
 
 /**
  * @brief Destroys an OpenSHMEM context.
  *
  * @param[out] ctx    Context handle.
- *
- * @return void.
  */
 __host__ void rocshmem_ctx_destroy(rocshmem_ctx_t ctx);
 
@@ -428,7 +469,7 @@ __host__ void rocshmem_ctx_destroy(rocshmem_ctx_t ctx);
  *         teams, a value of -1 is returned.
  */
 __host__ int rocshmem_team_translate_pe(rocshmem_team_t src_team, int src_pe,
-                                         rocshmem_team_t dest_team);
+                                        rocshmem_team_t dest_team);
 
 /**
  * @brief Query the number of PEs in a team.
@@ -469,11 +510,10 @@ __host__ int rocshmem_team_my_pe(rocshmem_team_t team);
  * @return Zero on success; non-zero on failure.
  */
 __host__ int rocshmem_team_split_2d(rocshmem_team_t parent_team, int xrange,
-                                    const rocshmem_team_config_t *xaxis_config, long xaxis_mask,
-                                    rocshmem_team_t *xaxis_team,
-                                    const rocshmem_team_config_t *yaxis_config, long yaxis_mask,
-                                    rocshmem_team_t *yaxis_team);
-
+                                    const rocshmem_team_config_t* xaxis_config, long xaxis_mask,
+                                    rocshmem_team_t* xaxis_team,
+                                    const rocshmem_team_config_t* yaxis_config, long yaxis_mask,
+                                    rocshmem_team_t* yaxis_team);
 
 /**
  * @brief Create a new a team of PEs. Must be called by all PEs
@@ -483,7 +523,7 @@ __host__ int rocshmem_team_split_2d(rocshmem_team_t parent_team, int xrange,
  * @param[in] start       The lowest PE number of the subset of the PEs
  *                        from the parent team that will form the new
  *                        team.
- * @param[in] stide       The stride between team PE members in the
+ * @param[in] stride      The stride between team PE members in the
  *                        parent team that comprise the subset of PEs
  *                        that will form the new team.
  * @param[in] size        The number of PEs in the new team.
@@ -498,11 +538,9 @@ __host__ int rocshmem_team_split_2d(rocshmem_team_t parent_team, int xrange,
  *
  * @return Zero upon successful team creation; non-zero if erroneous.
  */
-__host__ int rocshmem_team_split_strided(rocshmem_team_t parent_team,
-                                          int start, int stride, int size,
-                                          const rocshmem_team_config_t *config,
-                                          long config_mask,
-                                          rocshmem_team_t *new_team);
+__host__ int rocshmem_team_split_strided(rocshmem_team_t parent_team, int start, int stride,
+                                         int size, const rocshmem_team_config_t* config,
+                                         long config_mask, rocshmem_team_t* new_team);
 
 /**
  * @brief Destroy a team. Must be called by all PEs in the team.
@@ -516,8 +554,6 @@ __host__ int rocshmem_team_split_strided(rocshmem_team_t parent_team,
  *                 ROCSHMEM_TEAM_SHARED are silently ignored (no-op).
  *                 Passing a handle that was already destroyed or
  *                 never created results in undefined behavior.
- *
- * @return None.
  */
 __host__ void rocshmem_team_destroy(rocshmem_team_t team);
 
@@ -526,8 +562,6 @@ __host__ void rocshmem_team_destroy(rocshmem_team_t team);
  * OpenSHMEM semantics.
  *
  * @param[in] ctx     Context with which to perform this operation.
- *
- * @return void.
  */
 __host__ void rocshmem_ctx_fence(rocshmem_ctx_t ctx);
 
@@ -537,8 +571,6 @@ __host__ void rocshmem_fence();
  * @brief Completes all previous operations posted on the host.
  *
  * @param[in] ctx     Context with which to perform this operation.
- *
- * @return void.
  */
 __host__ void rocshmem_ctx_quiet(rocshmem_ctx_t ctx);
 
@@ -548,16 +580,12 @@ __host__ void rocshmem_quiet();
  * @brief enqueues a quiet operation on given stream.
  *
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
 __host__ void rocshmem_quiet_on_stream(hipStream_t stream);
 
 /**
  * @brief perform a collective barrier between all PEs in the system.
  * The caller is blocked until the barrier is resolved.
- *
- * @return void
  */
 __host__ void rocshmem_barrier_all();
 
@@ -568,15 +596,11 @@ __host__ void rocshmem_barrier_all();
  * Passing ROCSHMEM_TEAM_INVALID is a no-op.
  *
  * @param[in] team Team participating in the barrier.
- *
- * @return void
  */
 __host__ void rocshmem_barrier(rocshmem_team_t team);
 
 /**
  * @brief enqueues a collective barrier on given stream.
- *
- * @return void
  */
 __host__ void rocshmem_barrier_all_on_stream(hipStream_t stream);
 
@@ -588,18 +612,13 @@ __host__ void rocshmem_barrier_all_on_stream(hipStream_t stream);
  *
  * @param[in] team    Team participating in the barrier.
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
-__host__ void rocshmem_barrier_on_stream(rocshmem_team_t team,
-                                         hipStream_t stream);
+__host__ void rocshmem_barrier_on_stream(rocshmem_team_t team, hipStream_t stream);
 
 /**
  * @brief enqueues a sync_all operation on given stream.
  *
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
 __host__ void rocshmem_sync_all_on_stream(hipStream_t stream);
 
@@ -614,11 +633,8 @@ __host__ void rocshmem_sync_all_on_stream(hipStream_t stream);
  *
  * @param[in] team    Team participating in the sync.
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
-__host__ void rocshmem_team_sync_on_stream(rocshmem_team_t team,
-                                           hipStream_t stream);
+__host__ void rocshmem_team_sync_on_stream(rocshmem_team_t team, hipStream_t stream);
 
 /**
  * @brief enqueues an alltoall collective operation on given stream.
@@ -629,12 +645,9 @@ __host__ void rocshmem_team_sync_on_stream(rocshmem_team_t team,
  * @param[in] source  Source address. Must be an address on the symmetric heap.
  * @param[in] size    Number of bytes to transfer per pair of PEs.
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
-__host__ void rocshmem_alltoallmem_on_stream(rocshmem_team_t team, void *dest,
-                                             const void *source, size_t size,
-                                             hipStream_t stream);
+__host__ void rocshmem_alltoallmem_on_stream(rocshmem_team_t team, void* dest, const void* source,
+                                             size_t size, hipStream_t stream);
 
 /**
  * @brief enqueues a broadcast collective operation on given stream.
@@ -646,12 +659,9 @@ __host__ void rocshmem_alltoallmem_on_stream(rocshmem_team_t team, void *dest,
  * @param[in] nelems  Number of bytes to broadcast.
  * @param[in] pe_root Root PE (relative to team) from which to broadcast.
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
-__host__ void rocshmem_broadcastmem_on_stream(rocshmem_team_t team, void *dest,
-                                              const void *source, size_t nelems,
-                                              int pe_root, hipStream_t stream);
+__host__ void rocshmem_broadcastmem_on_stream(rocshmem_team_t team, void* dest, const void* source,
+                                              size_t nelems, int pe_root, hipStream_t stream);
 
 /**
  * @brief enqueues a getmem RMA operation on given stream.
@@ -662,11 +672,8 @@ __host__ void rocshmem_broadcastmem_on_stream(rocshmem_team_t team, void *dest,
  * @param[in] nelems  Size of the transfer in bytes.
  * @param[in] pe      PE of the remote process.
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
-__host__ void rocshmem_getmem_on_stream(void *dest, const void *source,
-                                        size_t nelems, int pe,
+__host__ void rocshmem_getmem_on_stream(void* dest, const void* source, size_t nelems, int pe,
                                         hipStream_t stream);
 
 /**
@@ -678,11 +685,8 @@ __host__ void rocshmem_getmem_on_stream(void *dest, const void *source,
  * @param[in] nelems  Size of the transfer in bytes.
  * @param[in] pe      PE of the remote process.
  * @param[in] stream  HIP stream on which to enqueue the operation.
- *
- * @return void
  */
-__host__ void rocshmem_putmem_on_stream(void *dest, const void *source,
-                                        size_t nelems, int pe,
+__host__ void rocshmem_putmem_on_stream(void* dest, const void* source, size_t nelems, int pe,
                                         hipStream_t stream);
 
 /**
@@ -702,34 +706,59 @@ __host__ void rocshmem_putmem_on_stream(void *dest, const void *source,
  * ROCSHMEM_SIGNAL_ADD)
  * @param[in] pe        PE number of the remote PE
  * @param[in] stream    HIP stream on which to enqueue the operation
- *
- * @return void
  */
-__host__ void rocshmem_putmem_signal_on_stream(void *dest, const void *source,
-                                               size_t nelems,
-                                               uint64_t *sig_addr,
-                                               uint64_t signal, int sig_op,
+__host__ void rocshmem_putmem_signal_on_stream(void* dest, const void* source, size_t nelems,
+                                               uint64_t* sig_addr, uint64_t signal, int sig_op,
                                                int pe, hipStream_t stream);
+
+/**
+ * @brief Enqueue a signal add operation on a HIP stream.
+ *
+ * Atomically adds \p signal to the signal data object at \p sig_addr on PE
+ * \p pe after all previously enqueued work on \p stream completes. Use
+ * rocshmem_quiet_on_stream to ensure completion of the update.
+ *
+ * @param[in] sig_addr  Symmetric address of the signal data object on the
+ *                      remote PE
+ * @param[in] signal    Value to add to the signal data object
+ * @param[in] pe        PE number of the remote PE
+ * @param[in] stream    HIP stream on which to enqueue the operation
+ */
+__host__ void rocshmem_signal_add_on_stream(uint64_t* sig_addr, uint64_t signal, int pe,
+                                            hipStream_t stream);
+
+/**
+ * @brief Enqueue a signal set operation on a HIP stream.
+ *
+ * Atomically sets the signal data object at \p sig_addr on PE \p pe to
+ * \p signal after all previously enqueued work on \p stream completes. Use
+ * rocshmem_quiet_on_stream to ensure completion of the update.
+ *
+ * @param[in] sig_addr  Symmetric address of the signal data object on the
+ *                      remote PE
+ * @param[in] signal    Value to store in the signal data object
+ * @param[in] pe        PE number of the remote PE
+ * @param[in] stream    HIP stream on which to enqueue the operation
+ */
+__host__ void rocshmem_signal_set_on_stream(uint64_t* sig_addr, uint64_t signal, int pe,
+                                            hipStream_t stream);
 
 /**
  * @brief Wait on a signal variable until it satisfies the specified condition,
  * with the operation enqueued on a HIP stream.
  *
- * This function blocks the calling thread until the signal variable at
+ * This function does not block the calling thread. Work enqueued on
+ * \p stream after this call does not start until the signal variable at
  * \p sig_addr satisfies the comparison condition (* \p sig_addr \p cmp
- * \p cmp_value). The wait operation is executed asynchronously on the
- * specified HIP stream.
+ * \p cmp_value).
  *
  * @param[in] sig_addr  Address of the signal variable on the symmetric heap
  * @param[in] cmp       Comparison operator (e.g., ROCSHMEM_CMP_EQ,
  * ROCSHMEM_CMP_GE, ROCSHMEM_CMP_NE, etc.)
  * @param[in] cmp_value Value to compare against
  * @param[in] stream    HIP stream on which to enqueue the operation
- *
- * @return void
  */
-__host__ void rocshmem_signal_wait_until_on_stream(uint64_t *sig_addr, int cmp,
-                                                   uint64_t cmp_value,
+__host__ void rocshmem_signal_wait_until_on_stream(uint64_t* sig_addr, int cmp, uint64_t cmp_value,
                                                    hipStream_t stream);
 
 /**
@@ -739,8 +768,6 @@ __host__ void rocshmem_signal_wait_until_on_stream(uint64_t *sig_addr, int cmp,
  * In contrast with the shmem_barrier_all routine, shmem_sync_all only ensures
  * completion and visibility of previously issued memory stores and does not
  * ensure completion of remote memory updates issued via OpenSHMEM routines.
- *
- * @return void
  */
 __host__ void rocshmem_sync_all();
 
@@ -755,8 +782,6 @@ __host__ void rocshmem_sync_all();
  * Passing ROCSHMEM_TEAM_INVALID is a no-op.
  *
  * @param[in] team Team participating in the sync.
- *
- * @return void
  */
 __host__ void rocshmem_team_sync(rocshmem_team_t team);
 
@@ -764,8 +789,6 @@ __host__ void rocshmem_team_sync(rocshmem_team_t team);
  * @brief allows any PE to force the termination of an entire program.
  *
  * @param[in] status    The exit status from the main program.
- *
- * @return void
  */
 __host__ void rocshmem_global_exit(int status);
 
@@ -778,8 +801,6 @@ __host__ void rocshmem_global_exit(int status);
  * any threads in this work-group invoke other rocSHMEM functions.
  *
  * Must be called collectively by all threads in the work-group.
- *
- * @return void.
  */
 [[deprecated]] __device__ void rocshmem_wg_init();
 
@@ -788,8 +809,6 @@ __host__ void rocshmem_global_exit(int status);
  * work-group completion if the work-group also called rocshmem_wg_init().
  *
  * Must be called collectively by all threads in the work-group.
- *
- * @return void.
  */
 [[deprecated]] __device__ void rocshmem_wg_finalize();
 
@@ -804,19 +823,68 @@ __host__ void rocshmem_global_exit(int status);
  *                      to requested thread mode.
  *
  * Must be called collectively by all threads in the work-group.
- *
- * @return void.
  */
-[[deprecated]] __device__ void rocshmem_wg_init_thread(int requested, int *provided);
+[[deprecated]] __device__ void rocshmem_wg_init_thread(int requested, int* provided);
 
 /**
  * @brief Query the thread mode used by the runtime.
  *
  * @param[out] provided Thread mode the runtime is operating in.
- *
- * @return void.
  */
-__device__ void rocshmem_query_thread(int *provided);
+__device__ void rocshmem_query_thread(int* provided);
+
+/**
+ * @brief Dynamic LDS bytes the LDS-staged copy fast path wants for
+ * work-group/wave put/get; size rocshmem_set_lds_stage()'s buffer with
+ * this. Reflects ROCSHMEM_LDS_STAGE_TILE_BYTES (doubled). 0 if unbuilt
+ * (no USE_LDS_STAGE/USE_TDM).
+ *
+ * @return Number of bytes of dynamic LDS required.
+ */
+__device__ size_t rocshmem_query_lds_stage_bytes();
+
+/**
+ * @brief Deprecated: Use rocshmem_query_lds_stage_bytes() instead.
+ * Queries bytes of dynamic LDS the LDS-staged copy fast path wants.
+ *
+ * @deprecated Use rocshmem_query_lds_stage_bytes() instead. This function
+ * will be removed in a future release.
+ *
+ * @return Number of bytes of dynamic LDS required.
+ */
+[[deprecated("Use rocshmem_query_lds_stage_bytes() instead")]]
+__device__ size_t rocshmem_query_tdm_lds_bytes();
+
+/**
+ * @brief Registers the LDS buffer this work-group lets rocSHMEM use for
+ * its LDS-staged copy fast path, for both work-group and wave
+ * put/get. Publishes to the block via an internal barrier before
+ * returning. Reset to "unregistered" on rocshmem_wg_ctx_create(); a
+ * work-group that never calls this never uses the fast path.
+ *
+ * Work-group put/get uses the whole buffer; wave put/get splits it one
+ * slice per wave, so concurrent waves don't share LDS bytes.
+ *
+ * @param[in] lds        Workgroup-shared LDS buffer at least lds_bytes long.
+ *                       At least 8-byte aligned; 256-byte recommended.
+ * @param[in] lds_bytes  Size of \p lds in bytes. See
+ *                       rocshmem_query_lds_stage_bytes(); 0 disables this
+ *                       fast path.
+ */
+__device__ void rocshmem_set_lds_stage(void* lds, size_t lds_bytes);
+
+/**
+ * @brief Deprecated: Use rocshmem_set_lds_stage() instead.
+ * Registers the LDS buffer for the LDS-staged copy fast path.
+ *
+ * @deprecated Use rocshmem_set_lds_stage() instead. This function
+ * will be removed in a future release.
+ *
+ * @param[in] lds        Workgroup-shared LDS buffer at least lds_bytes long.
+ * @param[in] lds_bytes  Size of \p lds in bytes.
+ */
+[[deprecated("Use rocshmem_set_lds_stage() instead")]]
+__device__ void rocshmem_set_tdm_lds(void* lds, size_t lds_bytes);
 
 /**
  * @brief Creates an OpenSHMEM context. By design, the context is private
@@ -831,22 +899,19 @@ __device__ void rocshmem_query_thread(int *provided);
  * thread returns non-zero value, the operation failed and a higher number of
  * `ROCSHMEM_MAX_NUM_CONTEXTS` is required.
  */
-__device__ ATTR_NO_INLINE int rocshmem_wg_ctx_create(int64_t options,
-                                                      rocshmem_ctx_t *ctx);
+__device__ ATTR_NO_INLINE int rocshmem_wg_ctx_create(int64_t options, rocshmem_ctx_t* ctx);
 
-__device__ ATTR_NO_INLINE int rocshmem_wg_team_create_ctx(
-    rocshmem_team_t team, long options, rocshmem_ctx_t *ctx);
+__device__ ATTR_NO_INLINE int rocshmem_wg_team_create_ctx(rocshmem_team_t team, long options,
+                                                          rocshmem_ctx_t* ctx);
 
 /**
  * @brief Destroys an OpenSHMEM context.
  *
  * Must be called collectively by all threads in the work-group.
  *
- * @param[in] The context to destroy.
- *
- * @return void.
+ * @param[in] ctx The context to destroy.
  */
-__device__ ATTR_NO_INLINE void rocshmem_wg_ctx_destroy(rocshmem_ctx_t *ctx);
+__device__ ATTR_NO_INLINE void rocshmem_wg_ctx_destroy(rocshmem_ctx_t* ctx);
 
 /**
  * @brief Guarantees order between messages in this context in accordance with
@@ -858,8 +923,6 @@ __device__ ATTR_NO_INLINE void rocshmem_wg_ctx_destroy(rocshmem_ctx_t *ctx);
  * rocSHMEM function.
  *
  * @param[in] ctx Context with which to perform this operation.
- *
- * @return void.
  */
 __device__ ATTR_NO_INLINE void rocshmem_ctx_fence(rocshmem_ctx_t ctx);
 
@@ -874,8 +937,6 @@ __device__ ATTR_NO_INLINE void rocshmem_fence();
  *
  * @param[in] ctx Context with which to perform this operation.
  * @param[in] pe destination pe.
- *
- * @return void.
  */
 __device__ ATTR_NO_INLINE void rocshmem_ctx_fence(rocshmem_ctx_t ctx, int pe);
 
@@ -890,8 +951,6 @@ __device__ ATTR_NO_INLINE void rocshmem_fence(int pe);
  * rocSHMEM function.
  *
  * @param[in] ctx Context with which to perform this operation.
- *
- * @return void.
  */
 __device__ ATTR_NO_INLINE void rocshmem_ctx_quiet(rocshmem_ctx_t ctx);
 
@@ -906,13 +965,12 @@ __device__ ATTR_NO_INLINE void rocshmem_quiet();
  * @param[in] target_pes Address of target PE array where the operations need to be completed.
  *
  * @param[in] npes The number of PEs in the target PE array.
- *
- * @return void.
  */
 
-__device__ ATTR_NO_INLINE void rocshmem_ctx_pe_quiet(rocshmem_ctx_t ctx, const int *target_pes, size_t npes);
+__device__ ATTR_NO_INLINE void rocshmem_ctx_pe_quiet(rocshmem_ctx_t ctx, const int* target_pes,
+                                                     size_t npes);
 
-__device__ ATTR_NO_INLINE void rocshmem_pe_quiet(const int *target_pes, size_t npes);
+__device__ ATTR_NO_INLINE void rocshmem_pe_quiet(const int* target_pes, size_t npes);
 
 /**
  * @brief Query the total number of PEs.
@@ -979,12 +1037,10 @@ __device__ int rocshmem_team_my_pe(rocshmem_team_t team);
  *         or if src_pe is not in both source and destination
  *         teams, a value of -1 is returned.
  */
-__device__ int rocshmem_team_translate_pe(rocshmem_team_t src_team,
-                                           int src_pe,
-                                           rocshmem_team_t dest_team);
+__device__ int rocshmem_team_translate_pe(rocshmem_team_t src_team, int src_pe,
+                                          rocshmem_team_t dest_team);
 
-__device__ ATTR_NO_INLINE void rocshmem_ctx_threadfence_system(
-    rocshmem_ctx_t ctx);
+__device__ ATTR_NO_INLINE void rocshmem_ctx_threadfence_system(rocshmem_ctx_t ctx);
 
 __device__ ATTR_NO_INLINE void rocshmem_threadfence_system();
 

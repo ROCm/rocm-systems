@@ -24,8 +24,8 @@ class ProfileModeImportGuard:
         "rocprof_compute_profile",
         "rocprof_compute_analyze",
         "rocprof_compute_soc",
-        "rocprof_compute_tui",
         "pc_sampling",
+        "ml_api_tracing",
         "utils",
         "vendored",
         "roofline",
@@ -150,7 +150,8 @@ def pytest_addoption(parser):
         type=int,
         default=20,
         help=(
-            "Sample budget for test_torch_trace_coverage (default 20). "
-            "Structural operators are always included. Use 100 for a nightly run."
+            "Number of operators test_torch_trace_coverage samples, split evenly "
+            "between ATen and structural operators (default 20). "
+            "Use 100 for a nightly run."
         ),
     )

@@ -181,7 +181,7 @@ invoke_category_region_stop(rocprofsys_category_t _category, const char* name,
         using category_type = category_type_id_t<Idx>;
 
         // skip if category is disabled
-        if(!trait::runtime_enabled<category_type>::get())
+        if(tracing::category_pop_disabled<category_type>())
         {
             return;
         }
@@ -217,7 +217,9 @@ rocprofsys_pop_trace_hidden(const char* name)
 extern "C" void
 rocprofsys_flush_pending_region_cache_hidden()
 {
-    rocprofsys::utility::category_region<>::instance().flush_pending_cached_entries();
+    // Drains pending region entries for every thread (not just the caller) so orphaned
+    // host frames on parked worker threads are emitted, tagged "[incomplete]"
+    rocprofsys::utility::category_region<>::flush_all_pending_cached_entries();
 }
 
 //======================================================================================//

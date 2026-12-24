@@ -35,10 +35,6 @@ class MonitorCommands:
         pcie=None,
         process=None,
         violation=None,
-        nic=None,
-        switch=None,
-        brcm_nic=None,
-        brcm_switch=None,
     ):
         """Populate a table with each GPU as an index to rows of targeted data
 
@@ -46,8 +42,6 @@ class MonitorCommands:
             args (Namespace): Namespace containing the parsed CLI args
             multiple_devices (bool, optional): True if checking for multiple devices. Defaults to False.
             gpu (device_handle, optional): device_handle for target device. Defaults to None.
-            nic (device_handle, optional): device_handle for target nic device. Defaults to None.
-            switch (device_handle, optional): device_handle for target switch device. Defaults to None.
             watch (bool, optional): Value override for args.watch. Defaults to None.
             watch_time (int, optional): Value override for args.watch_time. Defaults to None.
             iterations (int, optional): Value override for args.iterations. Defaults to None.
@@ -64,8 +58,6 @@ class MonitorCommands:
             pcie (bool, optional): Value override for args.pcie. Defaults to None.
             process (bool, optional): Value override for args.process. Defaults to None.
             violation (bool, optional): Value override for args.violation. Defaults to None.
-            brcm_nic (bool, optional): Value override for args.brcm_nic. Defaults to None.
-            brcm_switch (bool, optional): Value override for args.brcm_switch. Defaults to None.
 
         Raises:
             ValueError: Value error if no gpu value is provided
@@ -83,10 +75,6 @@ class MonitorCommands:
             args.watch_time = watch_time
         if iterations:
             args.iterations = iterations
-        if nic:
-            args.nic = nic
-        if switch:
-            args.switch = switch
 
         # monitor args
         if power_usage:
@@ -113,33 +101,6 @@ class MonitorCommands:
             args.pcie = pcie
         if process:
             args.process = process
-        if self.helpers.is_brcm_nic_initialized() and (
-            brcm_nic or getattr(args, "brcm_nic", False)
-        ):
-            self.metric_nic(
-                args,
-                multiple_devices,
-                watching_output,
-                watch,
-                watch_time,
-                iterations,
-                nic=args.nic,
-                nic_temperature=args.temperature,
-            )
-            return
-        if self.helpers.is_brcm_switch_initialized() and (
-            brcm_switch or getattr(args, "brcm_switch", False)
-        ):
-            self.metric_switch(
-                args,
-                multiple_devices,
-                watching_output,
-                watch,
-                watch_time,
-                iterations,
-                switch=args.switch,
-            )
-            return
         if not self.helpers.is_virtual_os():
             if violation:
                 args.violation = violation
@@ -435,7 +396,7 @@ class MonitorCommands:
                 temp_unit_json = "C"
                 # Add GPU board sensor headers
                 if gpu_board_temp_dict:
-                    for temp_sensor in sorted(gpu_board_temp_dict.keys()):
+                    for temp_sensor in gpu_board_temp_dict:
                         self.logger.table_header += f"{temp_sensor}".rjust(
                             max(len(temp_sensor) + 2, 7)
                         )
@@ -455,7 +416,7 @@ class MonitorCommands:
                 temp_unit_json = "C"
                 # Add base board sensor headers
                 if base_board_temp_dict:
-                    for temp_sensor in sorted(base_board_temp_dict.keys()):
+                    for temp_sensor in base_board_temp_dict:
                         self.logger.table_header += f"{temp_sensor}".rjust(
                             max(len(temp_sensor) + 2, 7)
                         )
@@ -828,15 +789,19 @@ class MonitorCommands:
         # PID-grouped aggregation rendered after the loop.
         if args.process and not getattr(self, "_monitor_suppress_process_collection", False):
             # Populate initial processes
+            list_error = None
             try:
                 process_list = amdsmi_interface.amdsmi_get_gpu_process_list(args.gpu)
             except amdsmi_exception.AmdSmiLibraryException as e:
-                if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
-                    raise PermissionError("Command requires elevation") from e
                 logging.debug(
                     "Failed to get process list for gpu %s | %s", gpu_id, e.get_error_info()
                 )
-                raise e
+                # Show the error in this GPU's process row, keeping its other metrics
+                # and the other GPUs, and record it for the exit code. NO_PERM still
+                # aborts.
+                self.helpers.record_or_raise(e)
+                list_error = f"[{e.get_error_info(detailed=False)}] Unable to get the process list"
+                process_list = []
 
             try:
                 num_compute_units = amdsmi_interface.amdsmi_get_gpu_asic_info(args.gpu)[
@@ -931,7 +896,9 @@ class MonitorCommands:
 
             for index, process in enumerate(filtered_process_values):
                 if process["process_info"] == "N/A":
-                    filtered_process_values[index]["process_info"] = "No running processes detected"
+                    filtered_process_values[index]["process_info"] = (
+                        list_error or "No running processes detected"
+                    )
 
             # Build the process table's title and header
             self.logger.secondary_table_title = "PROCESS INFO"
@@ -1200,11 +1167,17 @@ class MonitorCommands:
         it via _write_via_logger_destination after the primary table.
         """
         handles = args.gpu if isinstance(args.gpu, list) else [args.gpu]
+        list_error = None
         try:
             pid_list = amdsmi_interface.amdsmi_get_gpu_process_list_by_pid(handles)
         except amdsmi_exception.AmdSmiLibraryException as e:
+            # amdsmi_get_gpu_process_list_by_pid() raises only when no GPU's list
+            # can be read, as it leaves out a GPU whose list fails, so the error
+            # is the whole table's: show it there and count it for the exit code.
             logging.debug("Failed to get process list by pid | %s", e.get_error_info())
-            return
+            self.helpers.record_or_raise(e)
+            list_error = f"[{e.get_error_info(detailed=False)}] Unable to get the process list"
+            pid_list = []
 
         # Unit string constants — hoisted out of the loop (style cleanup)
         memory_usage_unit_default = "B"
@@ -1266,7 +1239,9 @@ class MonitorCommands:
                 filtered.append({"gpu_index": gpu_entry["gpu_index"], "process_info": info})
 
         if not filtered:
-            filtered.append({"gpu_index": "N/A", "process_info": "No running processes detected"})
+            filtered.append(
+                {"gpu_index": "N/A", "process_info": list_error or "No running processes detected"}
+            )
 
         # JSON / CSV: push rows into the logger's multiple_device_output so they
         # flow through print_output() — never write a raw ASCII tail that would

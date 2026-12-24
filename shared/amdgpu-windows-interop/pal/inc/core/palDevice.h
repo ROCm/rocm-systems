@@ -83,9 +83,6 @@ class IQueueSemaphore;
 class IShaderLibrary;
 class IStateBlock;
 class ISwapChain;
-#if PAL_WORK_LISTS_SUPPORT
-class IWorkList;
-#endif
 struct BorderColorPaletteCreateInfo;
 struct CmdAllocatorCreateInfo;
 struct CmdBufferCreateInfo;
@@ -124,10 +121,6 @@ struct SwapChainCreateInfo;
 struct SwapChainProperties;
 struct SvmGpuMemoryCreateInfo;
 struct GraphicPipelineViewInstancingInfo;
-#if PAL_WORK_LISTS_SUPPORT
-struct WorkListCreateInfo;
-enum class WorkListsFeatureLevel : uint32;
-#endif
 enum class WsiPlatform : uint32;
 enum class PipelineBindPoint : uint32;
 enum class VaRange : uint32;
@@ -160,7 +153,7 @@ constexpr uint32 MaxPixelPackerPerSe = 4;
 /// Defines host flags for Semaphore/Fence Array wait
 enum HostWaitFlags : uint32
 {
-    HostWaitAny = 0x1,  ///< If set this bit, return after any single semaphore/fence in the array has
+    HostWaitAny = 0x1,  ///< If set this bit, return after any semaphore/fence in the array has
                         ///  completed. if not set, wait for completion of all semaphores/fences in the
                         ///  array before returning.
 };
@@ -780,6 +773,9 @@ struct PalPublicSettings
     /// Disables VM page fault reporting to OS. This public setting is needed to give UMDs control
     /// of page fault reporting and app-specific workarounds.
     bool disableVmPageFaultReporting;
+
+    // Disables CWSR functionality for preemption on ACE queues.
+    bool disableCwsr;
 };
 
 /// Defines the modes that the GPU Profiling layer can use when its buffer fills.
@@ -1173,12 +1169,16 @@ struct DeviceProperties
                 /// distributedCompression field in @ref GpuMemoryCreateInfo.
                 uint32 supportDistributedCompression    : 1;
 
-                /// All GPU memory allocations in all heaps are always initialized to zero on creation.
-                /// The @ref initializeToZero flag is not needed when this is true.
-                uint32 alwaysInitializedToZero : 1;
+                /// Indicates support for allocating memory that is zero initialized
+                uint32 supportZeroInitializeMemory      : 1;
+
+                /// When 1, set the new topDownCaptureReplayAllocator flag (SEE GpuMemoryCreateFlags)
+                /// and leave the VaRange at default.
+                /// When 0, manually choose the CaptureReplay partition (SEE GpuMemoryCreateInfo::vaRange)
+                uint32 useTopDownCaptureReplay          : 1;
 
                 /// Reserved for future use.
-                uint32 reserved : 17;
+                uint32 reserved : 16;
             };
             uint32 u32All;           ///< Flags packed as 32-bit uint.
         } flags;                     ///< GPU memory property flags.
@@ -1283,17 +1283,11 @@ struct DeviceProperties
         /// any compute shader on any queue.
         uint32 maxAsyncComputeThreadGroupSize;
 
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION >= 951
         DispatchDims maxComputeThreadGroupCount;  ///< Maximum number of thread groups supported for compute pipelines
         DispatchDims maxTaskMeshThreadGroupCount; ///< Maximum number of thread groups supported for task+mesh pipelines
         DispatchDims maxMeshThreadGroupCount;     ///< Maximum number of thread groups supported for mesh-only pipelines
 
-        uint32 maxTaskPayloadSize; ///< Maximum size in bytes of payload passed from task shader to mesh shader
-#else
-        uint32 maxComputeThreadGroupCountX; ///< Maximum number of thread groups supported
-        uint32 maxComputeThreadGroupCountY; ///< Maximum number of thread groups supported
-        uint32 maxComputeThreadGroupCountZ; ///< Maximum number of thread groups supported
-#endif
+        uint32 maxTaskPayloadSize;  ///< Maximum size in bytes of payload passed from task shader to mesh shader
 
         uint32 maxBufferViewStride; ///< Maximum stride, in bytes, that can be specified in a buffer view.
 
@@ -1325,10 +1319,6 @@ struct DeviceProperties
 
         uint32                  cpUcodeVersion;   ///< Command processor feature version.
         uint32                  pfpUcodeVersion;  ///< Command processor, graphics prefetch firmware version.
-
-#if PAL_WORK_LISTS_SUPPORT
-        WorkListsFeatureLevel  workListsLevel; ///< Supported Work Lists feature level.
-#endif
 
         union
         {
@@ -1425,7 +1415,16 @@ struct DeviceProperties
                 uint64 supportCooperativeMatrix2          :  1; ///< HW supports Gfx12 extension cooperative matrix.
                 uint64 placeholder14                      :  3;
                 uint64 supportEiIncConst                  :  1;
-                uint64 reserved                           :  60; ///< Reserved for future use.
+                uint64 supportLiveDebugging               :  1; ///< PAL will install the 2nd-level debugger
+                                                                ///  trap handler; shader live debugging is supported.
+                uint64 placeholder15                      :  1;
+                uint64 supportPerpLineEndCaps             :  1; ///< HW can rasterize lines with perpendicular end caps
+                                                                ///  (i.e., as true rectangles).
+                                                                ///  @see RasterizerState::perpLineEndCapsEnable.
+                uint64 supportLineStipple                 :  1; ///< HW supports fixed-function line stippling.
+                                                                ///  @see MsaaStateCreateInfo::flags::enableLineStipple
+                                                                ///  and ICmdBuffer::CmdSetLineStippleState.
+                uint64 reserved                           :  56; ///< Reserved for future use.
             };
             uint64 u64All[2];           ///< Flags packed as 32-bit uint.
         } flags;                     ///< Device IP property flags.
@@ -1572,7 +1571,13 @@ struct DeviceProperties
                 uint32 forceAlignmentSupported    :  1; ///< If PalPublicSettings::hardwareBufferAlignmentMode
                                                         ///  has any effect.
                 uint32 haltOnAccessSupported      :  1; ///< KMD supports per-page halt-on-access memory tracking.
-                uint32 reserved                   : 18; ///< Reserved for future use.
+                uint32 omniCacheSupported         :  1; ///< KMD has OmniCache enabled system-wide, meaning that the
+                                                        ///  PlatformCreateInfo::flags::optInForOmniCache request
+                                                        ///  given at platform creation is honored on this device.
+                                                        ///  If clear, that request is ignored. This is informational
+                                                        ///  only; the opt-in must already have been made when the
+                                                        ///  platform was created.
+                uint32 reserved                   : 17; ///< Reserved for future use.
             };
             uint32 u32All;                              ///< Flags packed as 32-bit uint.
         } flags;                                        ///< OS-specific property flags.
@@ -4794,32 +4799,6 @@ public:
         void*                       pPlacementAddr,
         IStateBlock**               ppStateBlock) = 0;
 
-#if PAL_WORK_LISTS_SUPPORT
-    /// Determines the amount of system memory required for an @ref IWorkList object.  An allocation of this amount of
-    /// memory must be provided in the pPlacementAddr parameter of CreateWorkList().
-    ///
-    /// @returns  Size, in bytes, of system memory required for an IWorkList object with the specified properties.
-    ///           A return value of 0 indicates the createInfo was invalid.
-    virtual size_t GetWorkListSize() const = 0;
-
-    /// Creates an @ref IWorkList object with the requested properties.
-    ///
-    /// @param [in]  createInfo      Work list properties.
-    /// @param [in]  pPlacementAddr  Pointer to the location where PAL should construct this object.  There must be
-    ///                              as much size available here as reported by calling @ref GetWorkListSize().
-    /// @param [out] ppWorkList      Constructed work list object.  When successful, the returned address will be the
-    ///                              same as specified in pPlacementAddr.
-    ///
-    /// @returns  Success if the object was successfully created.  Otherwise, one of the following errors may be
-    ///           returned:
-    ///          + ErrorInvalidPointer if:
-    ///              - pPlacementAddr or ppWorkList is null.
-    virtual Result CreateWorkList(
-        const WorkListCreateInfo& createInfo,
-        void*                     pPlacementAddr,
-        IWorkList**               ppWorkList) = 0;
-#endif
-
     /// Determines the amount of system memory required for a MSAA state object.  An allocation of this amount of memory
     /// must be provided in the pPlacementAddr parameter of CreateMsaaState().
     ///
@@ -5384,6 +5363,15 @@ public:
     ///          + ErrorUnknown if an unexpected internal error occurs.
     virtual Result SetMlPowerOptimization(
         bool enableOptimization) const = 0;
+
+    /// Notifies the KMD of the current process's in-game frame rate cap for power optimization.
+    /// This function does not enforce the cap or guarantee that power optimizations are applied.
+    ///
+    /// @param [in] fpsCap Frame rate limit in frames per second; zero removes the process's cap notification.
+    ///
+    /// @returns Success if the notification is accepted by the KMD; otherwise, an appropriate error code.
+    virtual Result NotifyInGameFpsCap(
+        uint32 fpsCap) const = 0;
 
     /// Queries workstation caps on this device.
     ///

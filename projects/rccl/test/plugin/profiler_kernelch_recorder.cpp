@@ -4,8 +4,9 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Profiler plugin that records Coll, P2p, KernelCh and KernelPhase events for
-// ProfilerKernelChMPITests. It builds against the standalone headers an external
+// Profiler plugin that records Coll, P2p, KernelCh and KernelPhase events, and CollApi
+// and P2pApi events on request, for ProfilerKernelChMPITests, PatForcedMPITests and
+// DirectAllGatherProfilerMPITests. It builds against the standalone headers an external
 // plugin ships with (plugins/profiler/example/nccl), so it sees the same ABI an
 // out-of-tree plugin would.
 //
@@ -87,9 +88,13 @@ Record* newRecord(uint64_t type, const Context* ctx, void* parentObj) {
   return r;
 }
 
-void copyFunc(char* dst, const char* src) {
-  if (src == nullptr) return;
-  strncpy(dst, src, sizeof(((RcclKchRecord*)nullptr)->func) - 1);
+// dst is zeroed by newRecord, so copying at most N - 1 bytes keeps it terminated.
+template <size_t N>
+void copyField(char (&dst)[N], const char* src) {
+  if (src == nullptr) {
+    return;
+  }
+  strncpy(dst, src, N - 1);
 }
 
 ncclResult_t recorderInit(void** context, uint64_t commId, int* eActivationMask, const char* /*commName*/,
@@ -115,7 +120,9 @@ ncclResult_t recorderStartEvent(void* context, void** eHandle, ncclProfilerEvent
     }
     case ncclProfileColl: {
       Record* r = newRecord(eDescr->type, ctx, nullptr);
-      copyFunc(r->view.func, eDescr->coll.func);
+      copyField(r->view.func, eDescr->coll.func);
+      copyField(r->view.algo, eDescr->coll.algo);
+      copyField(r->view.proto, eDescr->coll.proto);
       r->view.seqNumber = eDescr->coll.seqNumber;
       r->view.count = eDescr->coll.count;
       r->view.nChannels = eDescr->coll.nChannels;
@@ -123,9 +130,21 @@ ncclResult_t recorderStartEvent(void* context, void** eHandle, ncclProfilerEvent
       *eHandle = r;
       break;
     }
-    case ncclProfileP2p: {
+    case ncclProfileCollApi:
+    case ncclProfileP2pApi: {
+      // RCCL starts these whenever task events are on, so record them only when
+      // asked: with no handle back, a P2p event keeps a null parent as before.
+      if (!(activationMask() & eDescr->type)) break;
       Record* r = newRecord(eDescr->type, ctx, nullptr);
-      copyFunc(r->view.func, eDescr->p2p.func);
+      const bool isColl = eDescr->type == ncclProfileCollApi;
+      copyField(r->view.func, isColl ? eDescr->collApi.func : eDescr->p2pApi.func);
+      r->view.count = isColl ? eDescr->collApi.count : eDescr->p2pApi.count;
+      *eHandle = r;
+      break;
+    }
+    case ncclProfileP2p: {
+      Record* r = newRecord(eDescr->type, ctx, eDescr->parentObj);
+      copyField(r->view.func, eDescr->p2p.func);
       r->view.count = eDescr->p2p.count;
       r->view.nChannels = eDescr->p2p.nChannels;
       r->view.peer = eDescr->p2p.peer;
@@ -168,6 +187,7 @@ ncclResult_t recorderStopEvent(void* eHandle) {
   }
   ++r->view.stopEvents;
   r->view.stopTid = (long)syscall(SYS_gettid);
+  r->view.stopOrder = gOrder++;
   return ncclSuccess;
 }
 

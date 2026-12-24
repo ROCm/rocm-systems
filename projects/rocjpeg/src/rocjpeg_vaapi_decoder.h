@@ -43,9 +43,7 @@ THE SOFTWARE.
 #include <va/va.h>
 #include <va/va_drm.h>
 #include <va/va_drmcommon.h>
-#ifdef ROCJPEG_USE_DLOPEN_VA
 #include "rocjpeg_vaapi_loader.h"
-#endif
 #include "rocjpeg_commons.h"
 #include "rocjpeg_parser.h"
 #include "../api/rocjpeg/rocjpeg.h"
@@ -107,7 +105,7 @@ typedef enum {
  *
  * This structure holds information about a memory pool entry used by the RocJpegVaapiDecoder.
  * It contains the image width and height, the entry status, an array of VA surface IDs,
- * and an array of HipInteropDeviceMem objects.
+ * an array of HipInteropDeviceMem objects, and the status of each VA surface.
  */
 struct RocJpegVaapiMemPoolEntry {
     uint32_t image_width;
@@ -115,6 +113,9 @@ struct RocJpegVaapiMemPoolEntry {
     MemPoolEntryStatus entry_status;
     std::vector<VASurfaceID> va_surface_ids;
     std::vector<HipInteropDeviceMem> hip_interops;
+    // Status of each surface in va_surface_ids. Surfaces are released one at a time, so the entry only
+    // becomes idle once all of them are idle; otherwise it could be reused while some are still in flight.
+    std::vector<MemPoolEntryStatus> surface_status;
 };
 
 /**
@@ -185,7 +186,8 @@ class RocJpegVaapiMemoryPool {
         /**
          * @brief Sets a VASurfaceID as idle.
          *
-         * This function sets the specified VASurfaceID as idle, indicating that it is available for reuse.
+         * This function sets the specified VASurfaceID as idle. Its pool entry becomes available for reuse
+         * once every surface of the entry is idle.
          *
          * @param surface_id The VASurfaceID to set as idle.
          * @return true if the VASurfaceID was successfully set as idle, false otherwise.
@@ -293,7 +295,8 @@ public:
     /**
      * @brief Submits a JPEG stream for decoding.
      * @param jpeg_stream_params The parameters of the JPEG stream.
-     * @param surface_id The ID of the output surface.
+     * @param surface_id The ID of the output surface. It is left unchanged until a pool surface is assigned and stays
+     *        set if the function fails after that, in which case the caller must sync and release that surface.
      *  @param decode_params Additional parameters for the decode operation.
      * @return The status of the decoding operation.
      */
@@ -358,12 +361,10 @@ public:
      */
     RocJpegStatus SetSurfaceAsIdle(VASurfaceID surface_id);
 private:
-#ifdef ROCJPEG_USE_DLOPEN_VA
     // Shared reference to the process-wide VA loader. The dlopen handle stays
     // open as long as at least one decoder instance exists; dlclose runs when
     // the last shared_ptr is destroyed.
     std::shared_ptr<RocJpegVaapiLoader> va_loader_;
-#endif
     int device_id_; // The ID of the device
     int drm_fd_; // The file descriptor for the DRM device
     uint32_t min_picture_width_; // The minimum width of the picture

@@ -115,21 +115,31 @@ if(RJ_INSTALL_TESTS)
     # this is a build-time custom command that runs --gtest_list_tests and writes
     # an installed CTest fragment like rocjitsu_tests.cmake.
     function(rj_install_gtest_cases target)
-        set(_fragment "${PROJECT_BINARY_DIR}/tests/install/${target}.cmake")
-        cmake_parse_arguments(ARG "" "TEST_FILTER;TEST_PREFIX" "" ${ARGN})
+        cmake_parse_arguments(
+            ARG
+            ""
+            "TEST_FILTER;TEST_PREFIX;TEST_SUFFIX;TIMEOUT"
+            "ENVIRONMENT"
+            ${ARGN}
+        )
+        set(_name "${target}${ARG_TEST_SUFFIX}")
+        set(_fragment "${PROJECT_BINARY_DIR}/tests/install/${_name}.cmake")
         add_custom_command(
             OUTPUT "${_fragment}"
             COMMAND
                 ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:${target}>"
                 "-DINSTALLED_EXECUTABLE=bin/${target}"
                 "-DTEST_FILTER=${ARG_TEST_FILTER}"
-                "-DTEST_PREFIX=${ARG_TEST_PREFIX}" "-DOUTPUT_FILE=${_fragment}"
-                -P "${RJ_INSTALL_GTEST_GENERATOR}"
+                "-DTEST_PREFIX=${ARG_TEST_PREFIX}"
+                "-DTEST_SUFFIX=${ARG_TEST_SUFFIX}"
+                "-DTEST_TIMEOUT=${ARG_TIMEOUT}"
+                "-DTEST_ENVIRONMENT=${ARG_ENVIRONMENT}"
+                "-DOUTPUT_FILE=${_fragment}" -P "${RJ_INSTALL_GTEST_GENERATOR}"
             DEPENDS ${target} "${RJ_INSTALL_GTEST_GENERATOR}"
             COMMENT "Generating installed CTest entries for ${target}"
             VERBATIM
         )
-        add_custom_target(${target}_installed_ctest ALL DEPENDS "${_fragment}")
+        add_custom_target(${_name}_installed_ctest ALL DEPENDS "${_fragment}")
         install(FILES "${_fragment}" DESTINATION ${RJ_INSTALL_TEST_DIR})
     endfunction()
 
@@ -137,6 +147,7 @@ if(RJ_INSTALL_TESTS)
     install(
         FILES
             "${PROJECT_SOURCE_DIR}/cmake/rj_run_filtered_gtest.cmake"
+            "${PROJECT_SOURCE_DIR}/cmake/rj_run_exact_gtest.cmake"
             "${PROJECT_SOURCE_DIR}/cmake/rj_run_gtest_shard.cmake"
         DESTINATION ${RJ_INSTALL_TEST_DIR}
     )
@@ -207,6 +218,8 @@ endfunction()
 # applied to both registrations. ENVIRONMENT applies only to the build-tree test;
 # INSTALL_ENVIRONMENT adds to the default installed test environment, which
 # points installed tests at packaged configs, kernels, binaries, and runtimes.
+# REQUIRES_INTERPOSER disables the build-tree registration and omits the installed
+# registration when the preload interposer is excluded from the build.
 function(rj_add_test)
     set(oneValueArgs NAME WORKING_DIRECTORY TIMEOUT SKIP_REGULAR_EXPRESSION)
     set(multiValueArgs
@@ -218,7 +231,7 @@ function(rj_add_test)
     )
     cmake_parse_arguments(
         ARG
-        "RUN_SERIAL"
+        "RUN_SERIAL;REQUIRES_INTERPOSER"
         "${oneValueArgs}"
         "${multiValueArgs}"
         ${ARGN}
@@ -240,6 +253,9 @@ function(rj_add_test)
     endif()
 
     add_test(NAME "${ARG_NAME}" COMMAND ${ARG_COMMAND})
+    if(ARG_REQUIRES_INTERPOSER AND NOT ROCJITSU_ENABLE_INTERPOSER)
+        set_tests_properties("${ARG_NAME}" PROPERTIES DISABLED TRUE)
+    endif()
 
     if(ARG_WORKING_DIRECTORY)
         set_tests_properties(
@@ -268,7 +284,11 @@ function(rj_add_test)
         set_tests_properties("${ARG_NAME}" PROPERTIES ENVIRONMENT "${_env}")
     endif()
 
-    if(RJ_INSTALL_TESTS AND ARG_INSTALL_COMMAND)
+    if(
+        RJ_INSTALL_TESTS
+        AND ARG_INSTALL_COMMAND
+        AND (NOT ARG_REQUIRES_INTERPOSER OR ROCJITSU_ENABLE_INTERPOSER)
+    )
         set(_install_args COMMAND ${ARG_INSTALL_COMMAND})
         if(ARG_TIMEOUT)
             list(APPEND _install_args TIMEOUT "${ARG_TIMEOUT}")
@@ -317,7 +337,12 @@ endfunction()
 # registered manually was still discovered on the installed side and ended up
 # registered twice under one name.
 function(rj_add_gtest_tests target)
-    cmake_parse_arguments(ARG "" "TEST_FILTER;TEST_PREFIX" "" ${ARGN})
+    # Mirror PROPERTIES TIMEOUT in the installed cases as well.
+    cmake_parse_arguments(ARG "" "TEST_FILTER;TEST_PREFIX;TIMEOUT" "" ${ARGN})
+    # An inherited GTEST_FILTER must not narrow the list that CTest caches.
+    if(NOT DEFINED ARG_TEST_FILTER)
+        list(PREPEND ARGN TEST_FILTER "*")
+    endif()
     gtest_discover_tests(${target} ${ARGN})
     if(RJ_INSTALL_TESTS)
         rj_install_test_target(${target})
@@ -325,6 +350,7 @@ function(rj_add_gtest_tests target)
             ${target}
             TEST_FILTER "${ARG_TEST_FILTER}"
             TEST_PREFIX "${ARG_TEST_PREFIX}"
+            TIMEOUT "${ARG_TIMEOUT}"
         )
     endif()
 endfunction()

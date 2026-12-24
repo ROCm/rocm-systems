@@ -43,25 +43,20 @@
 
 ////////////////////////////////////////////////////////////////////////////////
 // CUDA driver memory-location enum shim (host-NUMA)
-//
-// CU_MEM_LOCATION_TYPE_HOST_NUMA is a CUDA driver enumerator (CUmemLocationType,
-// value 3) with no ROCm equivalent: hipMemLocationType has no host-NUMA member,
-// CLR rejects host-NUMA VMM locations, and there is no <cuda.h> on the AMD build
-// (CUDA headers are hipified away), so the enumerator is undeclared in every AMD
-// translation unit. RCCL gates all host-NUMA VMM allocation paths behind
-// `CUDART_VERSION >= 12020 || ROCM_VERSION >= 71200`, so on a ROCm < 7.12 build the
-// only live references are the *ungated* v2.30.4 elastic-buffer-for-GIN comparisons
-// in dev_runtime.cc (host) and nccl_device/impl/gin__funcs.h (device). Define the
-// macro to its genuine CUDA value so those comparisons compile and stay inert: AMD
-// GIN segments are always device-backed (memType == CU_MEM_LOCATION_TYPE_DEVICE),
-// never host-NUMA, so every comparison evaluates false and the host-NUMA branches
-// never execute. A #define is collision-free precisely because no <cuda.h> declares
-// the enumerator on AMD; the guard leaves NVIDIA and ROCm >= 7.12 builds (which
-// provide the real API) untouched.
+// The GIN put-fence compares memType to HOST_NUMA, which dev_runtime.cc writes for host VMM segments.
+// HIP below 7.12 has no such enumerator, so define it here; NVIDIA and ROCm >= 7.12 are untouched.
 ////////////////////////////////////////////////////////////////////////////////
 
-#if defined(__HIP_PLATFORM_AMD__) && (!defined(ROCM_VERSION) || ROCM_VERSION < 71200)
+// 7.0.2.x backport: alias the real HostNuma (hipify does not map it); the CMake probe tells it from stock 7.0.2.
+// HIP_VERSION because rocmwrap.h is not included yet; unhipified host tests pin ROCM_VERSION < 7.12.
+#if defined(__HIP_PLATFORM_AMD__) && ((HIP_VERSION) < 71260540 || (defined(ROCM_VERSION) && ROCM_VERSION < 71200)) && \
+    !defined(CU_MEM_LOCATION_TYPE_HOST_NUMA)
+#if (HIP_VERSION) >= 70051831 && (HIP_VERSION) < 70060000 && defined(RCCL_HIP_MEM_LOCATION_HOST_SUPPORTED)
+// TODO: drop this alias once the 7.0.2.2 hipify ships the LCOMPILER-2603 mapping.
+#define CU_MEM_LOCATION_TYPE_HOST_NUMA hipMemLocationTypeHostNuma
+#else
 #define CU_MEM_LOCATION_TYPE_HOST_NUMA 3
+#endif
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -515,7 +510,7 @@ NCCL_DEVICE_INLINE uint64_t nccl_umul64hi(uint64_t a, uint64_t b) {
 #else // Host fallbacks
 
 inline uint32_t nccl_umulhi(uint32_t a, uint32_t b) {
-  return uint64_t(a) * b >> 32;
+  return (uint64_t)a * b >> 32;
 }
 
 inline uint64_t nccl_umul64hi(uint64_t a, uint64_t b) {
@@ -543,15 +538,24 @@ NCCL_DEVICE_INLINE T nccl_ldg(const T* ptr) {
 //
 // DWORDX4 detection replicated from rccl_ptr.h (hip_compat.h must be
 // self-contained and cannot include rccl_ptr.h).
+// Prefers the av builtins, which upstream LLVM also has, over the AMD-LLVM-only global ones, as rccl_ptr.h's
+// RCCL_STORE_B128_SYS does (see there for why).
 #if defined(__HIP_DEVICE_COMPILE__)
-#if (defined(__gfx942__) || defined(__gfx950__)) && __has_builtin(__builtin_amdgcn_global_load_b128) && \
+#if (defined(__gfx942__) || defined(__gfx950__)) && __has_builtin(__builtin_amdgcn_av_load_b128) && \
+  __has_builtin(__builtin_amdgcn_av_store_b128) && !defined(DWORDX4_INTRINSICS_FORCE_OFF)
+#define NCCL_COMPAT_HAVE_DWORDX4 1
+#define NCCL_COMPAT_USE_AV_B128 1
+#elif (defined(__gfx942__) || defined(__gfx950__)) && __has_builtin(__builtin_amdgcn_global_load_b128) && \
   __has_builtin(__builtin_amdgcn_global_store_b128) && !defined(DWORDX4_INTRINSICS_FORCE_OFF)
 #define NCCL_COMPAT_HAVE_DWORDX4 1
+#define NCCL_COMPAT_USE_AV_B128 0
 #else
 #define NCCL_COMPAT_HAVE_DWORDX4 0
+#define NCCL_COMPAT_USE_AV_B128 0
 #endif
 #else
 #define NCCL_COMPAT_HAVE_DWORDX4 0
+#define NCCL_COMPAT_USE_AV_B128 0
 #endif
 
 typedef __attribute__((__vector_size__(4 * sizeof(unsigned int)))) unsigned int nccl_compat_v4u;
@@ -566,7 +570,9 @@ NCCL_DEVICE_INLINE void nccl_st_volatile_v4_u32(void* ptr, uint32_t v0, uint32_t
   u.u32[1] = v1;
   u.u32[2] = v2;
   u.u32[3] = v3;
-#if NCCL_COMPAT_HAVE_DWORDX4
+#if NCCL_COMPAT_USE_AV_B128
+  __builtin_amdgcn_av_store_b128((nccl_compat_v4u_gptr)ptr, u.vec, __MEMORY_SCOPE_SYSTEM);
+#elif NCCL_COMPAT_HAVE_DWORDX4
   __builtin_amdgcn_global_store_b128((nccl_compat_v4u_gptr)ptr, u.vec, "");
 #else
   typedef __attribute__((address_space(1))) uint64_t* u64_gptr_t;
@@ -582,7 +588,9 @@ NCCL_DEVICE_INLINE void nccl_ld_volatile_v4_u32(const void* ptr, uint32_t& v0, u
     nccl_compat_v4u vec;
     uint32_t u32[4];
   } u;
-#if NCCL_COMPAT_HAVE_DWORDX4
+#if NCCL_COMPAT_USE_AV_B128
+  u.vec = __builtin_amdgcn_av_load_b128((nccl_compat_v4u_gptr)ptr, __MEMORY_SCOPE_SYSTEM);
+#elif NCCL_COMPAT_HAVE_DWORDX4
   u.vec = __builtin_amdgcn_global_load_b128((nccl_compat_v4u_gptr)ptr, "");
 #else
   typedef __attribute__((address_space(1))) uint64_t* u64_gptr_t;

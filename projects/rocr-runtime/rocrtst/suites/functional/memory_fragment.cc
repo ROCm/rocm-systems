@@ -9,6 +9,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "suites/functional/memory_fragment.h"
@@ -28,6 +29,11 @@ namespace {
 // (rather than promoted to a dedicated BO), which is exactly the path we
 // want to exercise here.
 constexpr size_t kFragmentBlockSize = 2 * 1024 * 1024;
+
+// A system request above one block is not sub-allocated: it gets a dedicated
+// allocation of the requested size. The zero-init and coherence tests also run
+// at this size so that the hand-off between the two paths is covered.
+constexpr size_t kAboveBlockSize = kFragmentBlockSize + 4096;
 
 // Deterministic, per-buffer/per-offset fingerprint. Distinct (id, offset)
 // pairs produce distinct bytes, so if two live fragments ever overlap, the
@@ -325,38 +331,50 @@ void MemoryFragment::FragmentZeroInitTest(void) {
     return;
   }
 
-  // Repeatedly allocate -> assert zeroed -> dirty -> free with a fixed size,
-  // which makes the sub-allocator very likely to hand back the same recycled
-  // fragment. A recycled fragment that still carries the previous (0xAB) data
-  // would fail the zero check, catching missing zero-initialization.
-  const size_t kSize = 4096;
-  const int kIters = 128;
-  for (int it = 0; it < kIters; ++it) {
-    uint8_t* p = nullptr;
-    hsa_status_t err = hsa_amd_memory_pool_allocate(
-        pool, kSize, 0, reinterpret_cast<void**>(&p));
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
-    ASSERT_NE(p, nullptr);
+  // Repeatedly allocate -> assert zeroed -> dirty -> free with a fixed size.
+  // A buffer that still carries the previous (0xAB) data fails the zero check,
+  // catching missing zero-initialization. Each size reaches its memory by a
+  // different path:
+  //   - one page: the sub-allocator hands back the same recycled fragment;
+  //   - exactly one block: the freed block comes back from the block cache;
+  //   - above one block: a dedicated allocation whose pages come from the OS.
+  const struct {
+    size_t size;
+    int iters;
+  } kCases[] = {{4096, 128}, {kFragmentBlockSize, 16}, {kAboveBlockSize, 16}};
 
-    for (size_t i = 0; i < kSize; ++i) {
-      ASSERT_EQ(p[i], 0u) << "Fragment not zero-initialized at iteration " << it
-                          << ", offset " << i;
+  for (const auto& c : kCases) {
+    for (int it = 0; it < c.iters; ++it) {
+      uint8_t* p = nullptr;
+      hsa_status_t err = hsa_amd_memory_pool_allocate(
+          pool, c.size, 0, reinterpret_cast<void**>(&p));
+      ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+      ASSERT_NE(p, nullptr);
+
+      // One assertion per buffer: a per-byte ASSERT is slow at these sizes.
+      size_t first_nonzero = 0;
+      while (first_nonzero < c.size && p[first_nonzero] == 0) ++first_nonzero;
+      ASSERT_EQ(first_nonzero, c.size)
+          << "Buffer of " << c.size << " bytes not zero-initialized at iteration "
+          << it << ", offset " << first_nonzero;
+
+      memset(p, 0xAB, c.size);
+
+      err = hsa_amd_memory_pool_free(p);
+      ASSERT_EQ(err, HSA_STATUS_SUCCESS);
     }
-
-    memset(p, 0xAB, kSize);
-
-    err = hsa_amd_memory_pool_free(p);
-    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
   }
 }
 
 void MemoryFragment::FragmentCoherenceOnPool(
     const char* label, hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
-    hsa_amd_memory_pool_t under_test_pool, bool grant_cpu) {
+    hsa_amd_memory_pool_t under_test_pool, bool grant_cpu, int num_elements,
+    hsa_amd_memory_pool_t kernarg_pool) {
   hsa_status_t err;
 
   if (verbosity() > 0) {
-    std::cout << "  Fragment coherence on " << label << " memory" << std::endl;
+    std::cout << "  Fragment coherence on " << label << " memory, "
+              << num_elements * sizeof(int) << " bytes" << std::endl;
   }
 
   // A standard (coarse-grain) system pool for scratch buffers the kernel also
@@ -366,10 +384,12 @@ void MemoryFragment::FragmentCoherenceOnPool(
                                            &global_pool);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
-  hsa_amd_memory_pool_t kernarg_pool;
-  err = hsa_amd_agent_iterate_memory_pools(cpuAgent, rocrtst::GetKernArgMemoryPool,
-                                           &kernarg_pool);
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  const bool device_kernargs = kernarg_pool.handle != 0;
+  if (!device_kernargs) {
+    err =
+        hsa_amd_agent_iterate_memory_pools(cpuAgent, rocrtst::GetKernArgMemoryPool, &kernarg_pool);
+    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  }
 
   uint32_t queue_size = 0;
   err = hsa_agent_get_info(gpuAgent, HSA_AGENT_INFO_QUEUE_MAX_SIZE, &queue_size);
@@ -380,14 +400,14 @@ void MemoryFragment::FragmentCoherenceOnPool(
                          0, 0, &queue);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
-  const int kNumElements = 256;
+  const int kNumElements = num_elements;
   const size_t kBufBytes = kNumElements * sizeof(int);
-  ASSERT_LE(kBufBytes, kFragmentBlockSize);
 
-  // sysMemory is the buffer under test: a sub-allocated fragment from the
-  // pool under test (fine-grain system or device/VRAM). The GPU atomically
-  // adds kValue to each element; the CPU must observe the result after the
-  // packet's system-scope release.
+  // sysMemory is the buffer under test, from the pool under test (fine-grain
+  // system or device/VRAM): a sub-allocated fragment, or a dedicated
+  // allocation when kBufBytes is above one block. The GPU atomically adds
+  // kValue to each element; the CPU must observe the result after the packet's
+  // system-scope release.
   int* sysMemory = NULL;
   err = hsa_amd_memory_pool_allocate(under_test_pool, kBufBytes, 0,
                                      reinterpret_cast<void**>(&sysMemory));
@@ -410,8 +430,18 @@ void MemoryFragment::FragmentCoherenceOnPool(
                                      reinterpret_cast<void**>(&oldValues));
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
+  set_kernel_file_name("atomicOperations_kernels.hsaco");
+  set_kernel_name("test_atomic_add");
+
+  err = rocrtst::LoadKernelFromObjFile(this, &gpuAgent);
+  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+
+  // The kernarg segment also holds hidden arguments after args_t, such as the
+  // global offsets. They must read as zero, and only system fragments come
+  // back zeroed, so size the buffer from the kernel and clear all of it.
+  const size_t kernarg_bytes = std::max<size_t>(kernarg_size(), sizeof(args_t));
   args* kernArguments = NULL;
-  err = hsa_amd_memory_pool_allocate(kernarg_pool, sizeof(args_t), 0,
+  err = hsa_amd_memory_pool_allocate(kernarg_pool, kernarg_bytes, 0,
                                      reinterpret_cast<void**>(&kernArguments));
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
@@ -429,17 +459,22 @@ void MemoryFragment::FragmentCoherenceOnPool(
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
   err = hsa_amd_agents_allow_access(1, &gpuAgent, NULL, kernArguments);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  if (device_kernargs) {
+    err = hsa_amd_agents_allow_access(1, &cpuAgent, NULL, kernArguments);
+    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  }
 
+  memset(kernArguments, 0, kernarg_bytes);
   kernArguments->a = sysMemory;
   kernArguments->b = gpuScratch;
   kernArguments->c = oldValues;
   kernArguments->d = kValue;
-
-  set_kernel_file_name("atomicOperations_kernels.hsaco");
-  set_kernel_name("test_atomic_add");
-
-  err = rocrtst::LoadKernelFromObjFile(this, &gpuAgent);
-  ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+  if (device_kernargs) {
+    // Reading back flushes the posted PCIe writes of the arguments ahead of
+    // the dispatch.
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    ASSERT_EQ(*reinterpret_cast<volatile int*>(&kernArguments->d), kValue);
+  }
 
   err = rocrtst::InitializeAQLPacket(this, &aql());
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
@@ -508,11 +543,23 @@ void MemoryFragment::FragmentCoherenceOnPool(
 
 void MemoryFragment::FragmentCoherenceTest(hsa_agent_t cpuAgent,
                                            hsa_agent_t gpuAgent) {
+  // One workgroup of elements: every buffer is a fragment.
+  const int kFragmentElements = 256;
+
   // System memory (fine-grain): host-accessible, no CPU-access grant needed.
   hsa_amd_memory_pool_t sys_pool;
   if (GetFineGrainSystemPool(&sys_pool)) {
     FragmentCoherenceOnPool("fine-grain system", cpuAgent, gpuAgent, sys_pool,
-                            /*grant_cpu=*/false);
+                            /*grant_cpu=*/false, kFragmentElements);
+
+    // Above one block the system buffers are dedicated allocations that the
+    // GPU reaches only through hsa_amd_agents_allow_access. Skipped on
+    // emulators, where a grid this large is slow.
+    if (!rocrtst::isEmuModeEnabled()) {
+      FragmentCoherenceOnPool("fine-grain system (above one block)", cpuAgent,
+                              gpuAgent, sys_pool, /*grant_cpu=*/false,
+                              static_cast<int>(kAboveBlockSize / sizeof(int)));
+    }
   } else if (verbosity() > 0) {
     std::cout << "  No fine-grain system pool; skipping system case."
               << std::endl;
@@ -523,7 +570,7 @@ void MemoryFragment::FragmentCoherenceTest(hsa_agent_t cpuAgent,
   if (GetDevicePool(gpuAgent, &dev_pool)) {
     if (PoolAccessibleByAgent(cpuAgent, dev_pool)) {
       FragmentCoherenceOnPool("device/VRAM", cpuAgent, gpuAgent, dev_pool,
-                              /*grant_cpu=*/true);
+                              /*grant_cpu=*/true, kFragmentElements);
     } else if (verbosity() > 0) {
       std::cout << "  Device pool not host-accessible (non-large-BAR); "
                    "skipping device case." << std::endl;
@@ -552,5 +599,133 @@ void MemoryFragment::FragmentCoherenceTest(void) {
 
   for (unsigned int i = 0; i < gpus.size(); ++i) {
     FragmentCoherenceTest(cpus[0], gpus[i]);
+  }
+}
+
+// Find the device kernarg pool on a GPU agent. Discrete GPUs publish it; APUs
+// and older runtimes do not.
+static bool GetDeviceKernargPool(hsa_agent_t gpuAgent, hsa_amd_memory_pool_t* pool_out) {
+  hsa_amd_memory_pool_t pool = {};
+  hsa_status_t err = hsa_amd_agent_iterate_memory_pools(
+      gpuAgent,
+      [](hsa_amd_memory_pool_t p, void* data) -> hsa_status_t {
+        uint32_t flags = 0;
+        hsa_status_t err =
+            hsa_amd_memory_pool_get_info(p, HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS, &flags);
+        if (err != HSA_STATUS_SUCCESS) return err;
+        if (flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT) {
+          *static_cast<hsa_amd_memory_pool_t*>(data) = p;
+          return HSA_STATUS_INFO_BREAK;
+        }
+        return HSA_STATUS_SUCCESS;
+      },
+      &pool);
+  if (err != HSA_STATUS_INFO_BREAK) return false;
+  *pool_out = pool;
+  return true;
+}
+
+void MemoryFragment::FragmentDeviceKernargTest(void) {
+  if (FragmentAllocatorDisabled()) {
+    // The vendored gtest predates GTEST_SKIP(), so emit the conventional
+    // grep-able "[ SKIPPED ]" marker instead of recording a real skip.
+    std::cout << "[ SKIPPED ] HSA_DISABLE_FRAGMENT_ALLOCATOR=1; fragment "
+                 "sub-allocator disabled."
+              << std::endl;
+    return;
+  }
+
+  std::vector<hsa_agent_t> cpus;
+  ASSERT_EQ(hsa_iterate_agents(rocrtst::IterateCPUAgents, &cpus), HSA_STATUS_SUCCESS);
+  ASSERT_GT(cpus.size(), 0u);
+
+  std::vector<hsa_agent_t> gpus;
+  ASSERT_EQ(hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus), HSA_STATUS_SUCCESS);
+
+  for (unsigned int i = 0; i < gpus.size(); ++i) {
+    hsa_amd_memory_pool_t pool;
+    if (!GetDeviceKernargPool(gpus[i], &pool)) {
+      if (verbosity() > 0) {
+        std::cout << "  No device kernarg pool on GPU " << i << "; skipping." << std::endl;
+      }
+      continue;
+    }
+
+    // The pool reports no grain flag so that callers picking a device pool by
+    // grain never select it, and it is not published as a region because hsa.h
+    // requires KERNARG regions to be fine grained.
+    uint32_t flags = 0;
+    ASSERT_EQ(hsa_amd_memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS, &flags),
+              HSA_STATUS_SUCCESS);
+    EXPECT_EQ(flags, static_cast<uint32_t>(HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT));
+    std::pair<uint64_t, bool> region_search = {pool.handle, false};
+    hsa_status_t err = hsa_agent_iterate_regions(
+        gpus[i],
+        [](hsa_region_t region, void* data) -> hsa_status_t {
+          auto* search = static_cast<std::pair<uint64_t, bool>*>(data);
+          if (region.handle == search->first) search->second = true;
+          return HSA_STATUS_SUCCESS;
+        },
+        &region_search);
+    ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+    EXPECT_FALSE(region_search.second)
+        << "Device kernarg pool is listed by hsa_agent_iterate_regions";
+
+    if (!PoolAccessibleByAgent(cpus[0], pool)) {
+      if (verbosity() > 0) {
+        std::cout << "  Device kernarg pool not host-accessible on GPU " << i
+                  << " (non-large-BAR); skipping." << std::endl;
+      }
+      continue;
+    }
+
+    // A dedicated buffer object costs at least one 2 MB block of device
+    // memory, so kCount small requests would charge kCount blocks without
+    // sub-allocation. Sub-allocated, they fit in one block, or two if an
+    // earlier user left a partly used one.
+    const int kCount = 32;
+    const size_t kSize = 4096;
+    uint64_t avail_before = 0, avail_after = 0;
+    ASSERT_EQ(hsa_agent_get_info(gpus[i], (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
+                                 &avail_before),
+              HSA_STATUS_SUCCESS);
+
+    std::vector<void*> ptrs(kCount, nullptr);
+    for (int n = 0; n < kCount; ++n) {
+      ASSERT_EQ(hsa_amd_memory_pool_allocate(pool, kSize, 0, &ptrs[n]), HSA_STATUS_SUCCESS);
+      ASSERT_EQ(hsa_amd_agents_allow_access(1, &cpus[0], NULL, ptrs[n]), HSA_STATUS_SUCCESS);
+
+      hsa_amd_pointer_info_t info = {};
+      info.size = sizeof(info);
+      ASSERT_EQ(hsa_amd_pointer_info(ptrs[n], &info, NULL, NULL, NULL), HSA_STATUS_SUCCESS);
+      EXPECT_NE(info.alloc_flags & HSA_AMD_POINTER_INFO_ALLOC_FLAG_EXECUTABLE, 0u)
+          << "Device kernarg allocation " << n << " is not executable";
+      // The pointer must report the same pool flag as the pool itself.
+      EXPECT_NE(info.global_flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT, 0u)
+          << "Device kernarg allocation " << n << " does not report KERNARG_INIT";
+    }
+
+    ASSERT_EQ(hsa_agent_get_info(gpus[i], (hsa_agent_info_t)HSA_AMD_AGENT_INFO_MEMORY_AVAIL,
+                                 &avail_after),
+              HSA_STATUS_SUCCESS);
+    const uint64_t charged = avail_before > avail_after ? avail_before - avail_after : 0;
+    if (verbosity() > 0) {
+      std::cout << "  GPU " << i << ": " << kCount << " x " << kSize
+                << " B from the device kernarg pool charged " << charged / 1024
+                << " KB of device memory" << std::endl;
+    }
+    EXPECT_LE(charged, 2 * kFragmentBlockSize)
+        << kCount << " small device kernarg allocations were not sub-allocated";
+
+    for (void* p : ptrs) ASSERT_EQ(hsa_amd_memory_pool_free(p), HSA_STATUS_SUCCESS);
+
+    FragmentOverlapOnPool("device kernarg", pool, /*grant_cpu=*/true, cpus[0],
+                          /*light=*/true);
+
+    hsa_amd_memory_pool_t sys_pool;
+    if (GetFineGrainSystemPool(&sys_pool)) {
+      FragmentCoherenceOnPool("fine-grain system, device kernargs", cpus[0], gpus[i], sys_pool,
+                              /*grant_cpu=*/false, /*num_elements=*/256, pool);
+    }
   }
 }

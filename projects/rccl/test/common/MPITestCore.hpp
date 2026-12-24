@@ -139,6 +139,12 @@ protected:
     hipStream_t test_stream_ = nullptr;
 
     /**
+   * @brief Flags for test_stream_; set before createTestCommunicator() to override.
+   * Honoured by createTestCommunicator() only.
+   */
+    unsigned int test_stream_flags_ = hipStreamDefault;
+
+    /**
    * @brief NCCL unique ID for communicator initialization
    *
    * Generated on rank 0 and broadcast to all ranks.
@@ -189,6 +195,17 @@ public:
    * @note Communicator is automatically destroyed in cleanup
    */
     virtual ncclResult_t createTestCommunicator();
+
+    /**
+   * @brief Optional config for createTestCommunicator().
+   *
+   * Return nullptr to initialize with ncclCommInitRank. A non-null pointer is
+   * passed to ncclCommInitRankConfig and must outlive that call.
+   */
+    virtual ncclConfig_t* communicatorConfig()
+    {
+        return nullptr;
+    }
 
     /**
    * @brief Get the active NCCL communicator for this test

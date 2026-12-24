@@ -47,13 +47,15 @@ jobs:
           sparse-checkout: .github
           sparse-checkout-cone-mode: true
           fetch-depth: 2
+          persist-credentials: false
 
       - name: Checkout TheRock repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           repository: "ROCm/TheRock"
           path: TheRock
-          ref: 488e66e7c2220df926c2762e9b97a50becfb4239 # 2026-10-21
+          ref: 464dfdcae7560a07cd511bf823b9ddf0194c4d48 # 2026-12-24
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -109,8 +111,6 @@ jobs:
         -DTHEROCK_ENABLE_SYSDEPS_AMD_MESA=ON
         -DTHEROCK_ENABLE_ROCDECODE=ON
         -DTHEROCK_ENABLE_ROCJPEG=ON
-      projects_to_test: ""
-      test_runs_on: ""
 
   therock-test-linux:
     name: "Test Media Libs"

@@ -7,6 +7,20 @@
 
 namespace simdojo {
 
+Port::Port(std::string name, PortID port_id, Component *owner, PortDirection direction,
+           PortProtocol protocol)
+    : Node(std::move(name)), port_id_(port_id), owner_(owner), direction_(direction),
+      protocol_(protocol) {
+  set_parent(owner);
+}
+
+Tick Component::current_tick() const { return engine_->context(partition_id()).current_tick(); }
+
+void Component::bring_forward(Event *timer, Tick timestamp) {
+  assert(timer->target() == this);
+  engine_->bring_forward(timer, timestamp);
+}
+
 void Component::schedule_event(Event *event, Tick timestamp, std::unique_ptr<Message> message) {
   engine_->schedule_event(event, timestamp, std::move(message));
 }
@@ -19,8 +33,9 @@ Port *Component::add_port(std::unique_ptr<Port> port) {
 
 Port *Component::find_port(PortID port_id) const {
   for (auto &p : ports_) {
-    if (p->port_id() == port_id)
+    if (p->port_id() == port_id) {
       return p.get();
+    }
   }
   return nullptr;
 }
@@ -45,8 +60,9 @@ void CompositeComponent::adopt_children(CompositeComponent &donor) {
 
 Component *CompositeComponent::find_child(const std::string &name) const {
   for (auto &c : children_) {
-    if (c->name() == name)
+    if (c->name() == name) {
       return c.get();
+    }
   }
   return nullptr;
 }
@@ -68,8 +84,9 @@ uint32_t CompositeComponent::num_descendants() const {
   for (auto &child : children_) {
     count++;
     auto *composite = dynamic_cast<const CompositeComponent *>(child.get());
-    if (composite != nullptr)
+    if (composite != nullptr) {
       count += composite->num_descendants();
+    }
   }
   return count;
 }
@@ -86,8 +103,9 @@ void Link::send(std::unique_ptr<Message> msg) {
     // in future clocked-mode configurations where LBTS synchronization is needed.
     msg->set_latency(latency_);
     Event *port_event = dst_->recv_event();
-    if (port_event->has_handler())
+    if (port_event->has_handler()) {
       port_event->execute(/*timestamp=*/0, msg.get());
+    }
     return;
   }
 
@@ -97,8 +115,8 @@ void Link::send(std::unique_ptr<Message> msg) {
   // Stamp the message with the partition's local processing tick (not GVT).
   // Using GVT would be stale in multi-threaded mode, potentially causing
   // cross-partition messages to arrive before what neighbors have processed.
-  // TICK_MAX is the "not yet stamped" sentinel (default in MessageHeader).
-  if (msg->header().timestamp == TICK_MAX) {
+  // kMaxTick is the "not yet stamped" sentinel (default in MessageHeader).
+  if (msg->header().timestamp == kMaxTick) {
     PartitionID pid = src_->owner()->partition_id();
     msg->set_timestamp(engine->context(pid).current_tick());
   }

@@ -186,6 +186,11 @@ ThreadTraceAQLPacketFactory::ThreadTraceAQLPacketFactory(
     if(params.no_detail_simd)
         aql_params.push_back({HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_OCCUPANCY_MODE, {1}});
 
+    if(params.exec_mask_trace)
+        aql_params.push_back({static_cast<hsa_ven_amd_aqlprofile_parameter_name_t>(
+                                  AQLPROFILE_ATT_PARAMETER_NAME_EXEC_MASK_TRACE),
+                              {1}});
+
     if(perf_ctrl != 0 && !params.perfcounters.empty())
     {
         for(const auto& perf_counter : params.perfcounters)
@@ -285,6 +290,15 @@ CounterPacketConstruct::can_collect()
                 max_allowed.emplace(block_pair, get_block_counters(_agent, instance));
             }
         }
+    }
+
+    // SP counters are programmed through SQ counter registers, so they also use up the SQ budget.
+    for(const auto& [block_pair, count] : counter_count)
+    {
+        if(block_pair.first != static_cast<int>(AQLPROFILE_BLOCK_NAME_SP)) continue;
+        const auto sq_block =
+            std::make_pair(HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ, block_pair.second);
+        if(auto* sq_count = common::get_val(counter_count, sq_block)) *sq_count += count;
     }
 
     // Check if the block count > max count

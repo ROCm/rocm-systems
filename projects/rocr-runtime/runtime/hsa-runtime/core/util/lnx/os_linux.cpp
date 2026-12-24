@@ -54,6 +54,9 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 #include <errno.h>
+#include <cassert>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <atomic>
 #include <memory>
@@ -65,11 +68,21 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <dirent.h>
+#include <cstdio>
 #if defined(__i386__) || defined(__x86_64__)
 #include <cpuid.h>
 #endif
 
-#ifdef __GLIBC__
+// On most glibc ports, DT_STRTAB (and other DT_* pointers) observed via
+// dl_iterate_phdr()'s dl_phdr_info are already relocated to an absolute
+// runtime address by ld.so before the program starts, so no further
+// adjustment by the load bias (dlpi_addr) is needed. This does NOT hold on
+// riscv64: ld-linux-riscv64.so leaves DT_STRTAB link-time-relative, so it
+// must still be added to dlpi_addr like on non-glibc (e.g. musl) libcs --
+// verified empirically: reading via (ptr) alone segfaults immediately on
+// riscv64 glibc, while (base)+(ptr) yields valid ELF string table content.
+#if defined(__GLIBC__) && !defined(__riscv)
 #define ABS_ADDR(base, ptr) (ptr)
 #else
 #define ABS_ADDR(base, ptr) ((base) + (ptr))
@@ -89,6 +102,65 @@ void* __stdcall ThreadTrampoline(void* arg) {
   void* Data = ar->entry_args;
   CallMe(Data);
   return nullptr;
+}
+
+// Parses a sysfs CPU list such as "0-55,112-167" into cpus.
+static bool ReadCpuList(const std::string& path, cpu_set_t* cpus, size_t cpus_size) {
+  FILE* file = fopen(path.c_str(), "r");
+  if (file == nullptr) return false;
+  MAKE_SCOPE_GUARD([&]() { fclose(file); });
+
+  CPU_ZERO_S(cpus_size, cpus);
+  unsigned first_cpu, last_cpu;
+  int num_matched;
+  while ((num_matched = fscanf(file, "%u-%u", &first_cpu, &last_cpu)) >= 1) {
+    if (num_matched == 1) last_cpu = first_cpu;
+    for (unsigned cpu = first_cpu; cpu <= last_cpu; cpu++) CPU_SET_S(cpu, cpus_size, cpus);
+    if (fgetc(file) != ',') break;
+  }
+  return true;
+}
+
+// Adds to cpuset every CPU of each NUMA node the calling thread is allowed to run on, so helper
+// threads stay in the NUMA domain(s) the application bound itself to. A caller that may run on
+// every node therefore yields every CPU. Returns false if no CPU could be added, e.g. when the
+// kernel has no NUMA support or the node topology in sysfs is unreadable.
+static bool FillCpuSetFromCallerNumaNodes(cpu_set_t* cpuset, int cores) {
+  // sched_getaffinity rejects masks smaller than the kernel's possible-CPU count, which can
+  // exceed get_nprocs_conf().
+  const int num_mask_cpus = Max(cores, CPU_SETSIZE);
+  const size_t mask_size = CPU_ALLOC_SIZE(num_mask_cpus);
+  cpu_set_t* caller_cpus = CPU_ALLOC(num_mask_cpus);
+  cpu_set_t* node_cpus = CPU_ALLOC(num_mask_cpus);
+  cpu_set_t* caller_node_cpus = CPU_ALLOC(num_mask_cpus);
+  MAKE_SCOPE_GUARD([&]() {
+    CPU_FREE(caller_cpus);
+    CPU_FREE(node_cpus);
+    CPU_FREE(caller_node_cpus);
+  });
+  if (caller_cpus == nullptr || node_cpus == nullptr || caller_node_cpus == nullptr) return false;
+
+  if (sched_getaffinity(0, mask_size, caller_cpus) != 0) return false;
+
+  const std::string node_root = "/sys/devices/system/node/";
+  DIR* node_dir = opendir(node_root.c_str());
+  if (node_dir == nullptr) return false;
+  MAKE_SCOPE_GUARD([&]() { closedir(node_dir); });
+
+  const size_t cpuset_size = CPU_ALLOC_SIZE(cores);
+  while (dirent* entry = readdir(node_dir)) {
+    unsigned node_id;
+    if (sscanf(entry->d_name, "node%u", &node_id) != 1) continue;
+    if (!ReadCpuList(node_root + entry->d_name + "/cpulist", node_cpus, mask_size)) continue;
+
+    CPU_AND_S(mask_size, caller_node_cpus, node_cpus, caller_cpus);
+    if (CPU_COUNT_S(mask_size, caller_node_cpus) == 0) continue;
+
+    for (int cpu = 0; cpu < cores; cpu++) {
+      if (CPU_ISSET_S(cpu, mask_size, node_cpus)) CPU_SET_S(cpu, cpuset_size, cpuset);
+    }
+  }
+  return CPU_COUNT_S(cpuset_size, cpuset) != 0;
 }
 
 // Thread container allows multiple waits and separate close (destroy).
@@ -139,8 +211,10 @@ class os_thread {
         return;
       }
       CPU_ZERO_S(CPU_ALLOC_SIZE(cores), cpuset);
-      for (int i = 0; i < cores; i++) {
-        CPU_SET_S(i, CPU_ALLOC_SIZE(cores), cpuset);
+      if (!FillCpuSetFromCallerNumaNodes(cpuset, cores)) {
+        for (int i = 0; i < cores; i++) {
+          CPU_SET_S(i, CPU_ALLOC_SIZE(cores), cpuset);
+        }
       }
 #ifdef HAVE_PTHREAD_ATTR_SETAFFINITY_NP
       err = pthread_attr_setaffinity_np(&attrib, CPU_ALLOC_SIZE(cores), cpuset);
@@ -774,6 +848,9 @@ bool ParseCpuID(cpuid_t* cpuinfo) {
       cpuinfo->mwaitx = !!((ecx >> 29) & 0x1);
     }
   }
+  if ((max_eax >= 7) && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
+    cpuinfo->clflushopt = !!((ebx >> 23) & 0x1);
+  }
   return true;
 #else
   return false;
@@ -815,7 +892,7 @@ bool UnmapMemory(void* va, size_t size) { return ::munmap(va, size) == 0; }
 bool MapMemory(void* va, size_t size, MemProt perms, int fd, uint64_t cpu_addr) {
   if (fd < 0)  return false;
 
-  void* mapped_ptr = ::mmap(va, size, MemProtToOsProt(perms), 
+  void* mapped_ptr = ::mmap(va, size, MemProtToOsProt(perms),
                             MAP_SHARED | MAP_FIXED, fd, cpu_addr);
   if (mapped_ptr != va)
       return false;
@@ -967,7 +1044,7 @@ IPCSocket CreateIPCServer(const char* name, int backlog) {
 }
 
 IPCSocket AcceptIPCConnection(IPCSocket server) {
-  int fd = accept(IPCSockToFd(server), NULL, NULL);
+  int fd = accept4(IPCSockToFd(server), NULL, NULL, SOCK_CLOEXEC);
   if (fd == -1) return INVALID_SOCKET_VALUE;
   return FdToIPCSock(fd);
 }
@@ -986,6 +1063,82 @@ IPCSocket ConnectToIPCServer(const char* name, std::chrono::milliseconds timeout
   auto deadline = std::chrono::steady_clock::now() + timeout;
   while (std::chrono::steady_clock::now() < deadline) {
     if (connect(fd, (struct sockaddr*)&address, sizeof(address)) == 0)
+      return FdToIPCSock(fd);
+    usleep(static_cast<useconds_t>(retryInterval.count()) * 1000);
+  }
+
+  close(fd);
+  return INVALID_SOCKET_VALUE;
+}
+
+IPCSocket CreateIPCServerUnique(uint32_t* token_out, int backlog) {
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd == -1) return INVALID_SOCKET_VALUE;
+
+  struct sockaddr_un address;
+  memset(&address, 0, sizeof(address));
+  address.sun_family = AF_UNIX;
+
+  // Autobind: pass only the family length; the kernel assigns a unique
+  // abstract-namespace name of the form "\0XXXXX" (5 lowercase hex digits),
+  // guaranteed unique within this network namespace (see unix(7)). Unlike
+  // pid-derived names, autobound names cannot collide across containers
+  // that share a network namespace but have separate pid namespaces.
+  if (bind(fd, (struct sockaddr*)&address, sizeof(sa_family_t)) != 0) {
+    close(fd);
+    return INVALID_SOCKET_VALUE;
+  }
+
+  // Read back the kernel-assigned name.
+  socklen_t addrlen = sizeof(address);
+  if (getsockname(fd, (struct sockaddr*)&address, &addrlen) != 0 ||
+      address.sun_path[0] != '\0' ||
+      addrlen != offsetof(struct sockaddr_un, sun_path) + 1 + 5) {
+    close(fd);
+    return INVALID_SOCKET_VALUE;
+  }
+  char hexname[6];
+  memcpy(hexname, &address.sun_path[1], 5);
+  hexname[5] = '\0';
+  *token_out = static_cast<uint32_t>(strtoul(hexname, nullptr, 16));
+
+  if (listen(fd, backlog) != 0) {
+    close(fd);
+    return INVALID_SOCKET_VALUE;
+  }
+  return FdToIPCSock(fd);
+}
+
+IPCSocket ConnectToIPCServerByToken(uint32_t token, std::chrono::milliseconds timeout,
+                                    std::chrono::milliseconds retryInterval) {
+  // Autobound abstract socket names are exactly 5 hex digits, so valid tokens
+  // occupy 20 bits. A larger value would be silently truncated by the %05x
+  // formatting below and connect to a name that cannot exist, burning the
+  // full retry window. Make the contract explicit and fail fast instead.
+  assert(token <= 0xFFFFFu && "IPC connection token exceeds the 20-bit autobind name domain");
+  if (token > 0xFFFFFu) return INVALID_SOCKET_VALUE;
+
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd == -1) return INVALID_SOCKET_VALUE;
+
+  struct sockaddr_un address;
+  memset(&address, 0, sizeof(address));
+  address.sun_family = AF_UNIX;
+  address.sun_path[0] = '\0';  // abstract namespace
+  char hexname[6];
+  // The kernel formats autobound names with lowercase %05x; reproduce exactly.
+  snprintf(hexname, sizeof(hexname), "%05x", token);
+  memcpy(&address.sun_path[1], hexname, 5);
+  // Abstract socket names are defined by the address LENGTH, not by NUL
+  // termination. Autobound names are exactly 5 bytes, so the exact length
+  // must be passed; padding to sizeof(address) would address a different
+  // socket.
+  const socklen_t addrlen =
+      static_cast<socklen_t>(offsetof(struct sockaddr_un, sun_path) + 1 + 5);
+
+  auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (connect(fd, (struct sockaddr*)&address, addrlen) == 0)
       return FdToIPCSock(fd);
     usleep(static_cast<useconds_t>(retryInterval.count()) * 1000);
   }

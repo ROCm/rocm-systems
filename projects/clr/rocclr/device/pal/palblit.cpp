@@ -2092,9 +2092,9 @@ bool KernelBlitManager::writeBufferRect(const void* srcHost, device::Memory& dst
     amd::Memory* amdMemory = pinHostMemory(srcHost, pinSize, partial);
 
     if (amdMemory == NULL) {
-      // Force SW copy
-      result = HostBlitManager::writeBufferRect(srcHost, dstMemory, hostRect, bufRect, size, entire,
-                                                copyMetadata);
+      // Pinning can fail (e.g. read-only pages); stage instead, dst is not CPU-mappable
+      result = DmaBlitManager::writeBufferRect(srcHost, dstMemory, hostRect, bufRect, size, entire,
+                                               copyMetadata);
       synchronize();
       return result;
     }
@@ -2674,9 +2674,10 @@ bool KernelBlitManager::runScheduler(device::Memory& vqueue, device::Memory& par
   return result;
 }
 
-void KernelBlitManager::writeRawData(device::Memory& memory, size_t size, const void* data) const {
+void KernelBlitManager::writeRawData(device::Memory& memory, size_t offset, size_t size,
+                                     const void* data) const {
   std::scoped_lock k(lockXferOps_);
-  static_cast<pal::Memory&>(memory).writeRawData(gpu(), 0, size, data, false);
+  static_cast<pal::Memory&>(memory).writeRawData(gpu(), offset, size, data, false);
 
   synchronize();
 }

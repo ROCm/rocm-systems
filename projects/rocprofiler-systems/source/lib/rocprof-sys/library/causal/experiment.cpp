@@ -10,6 +10,7 @@
 #include "common/path.hpp"
 #include "core/config.hpp"
 #include "core/demangler.hpp"
+#include "core/output/output_summary.hpp"
 #include "core/state.hpp"
 #include "library/causal/components/backtrace.hpp"
 #include "library/causal/components/progress_point.hpp"
@@ -38,6 +39,8 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#include <unistd.h>
 
 namespace rocprofsys::causal
 {
@@ -221,12 +224,6 @@ std::string
 experiment::description()
 {
     return "Records an experiment for causal profiling";
-}
-
-const std::atomic<experiment*>&
-experiment::get_current_experiment()
-{
-    return current_experiment;
 }
 
 bool
@@ -438,16 +435,6 @@ experiment::get_delay()
     return current_experiment_value.sample_delay;
 }
 
-double
-experiment::get_delay_scaling()
-{
-    if(!current_experiment.load())
-    {
-        return 0;
-    }
-    return current_experiment_value.delay_scaling;
-}
-
 std::uint32_t
 experiment::get_index()
 {
@@ -634,11 +621,13 @@ experiment::save_experiments(std::string _fname_base, const filename_config_t& _
                     _fname, std::string{ "causal_experiments" });
             }
             ofs << oss.str() << "\n";
+            ofs.close();
+            output::registry::instance().register_file(_fname, getpid());
         }
         else
         {
             throw std::runtime_error(
-                fmt::format("Error opening causal experiments output file: %s", _fname));
+                fmt::format("Error opening causal experiments output file: {}", _fname));
         }
     }
 
@@ -753,6 +742,9 @@ experiment::save_experiments(std::string _fname_base, const filename_config_t& _
             }
             ofs << "\n";
         }
+
+        ofs.close();
+        output::registry::instance().register_file(_fname, getpid());
     }
     else
     {
@@ -796,7 +788,7 @@ experiment::load_experiments(std::string _fname, const filename_config_t& _cfg,
         if(_throw_on_error)
         {
             throw std::runtime_error(
-                fmt::format("Error opening causal experiments input file: %s", _fname));
+                fmt::format("Error opening causal experiments input file: {}", _fname));
         }
     }
 

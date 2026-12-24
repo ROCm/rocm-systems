@@ -58,6 +58,7 @@
 #include "lib/rocprofiler-sdk/ompt.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/code_object.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
+#include "lib/rocprofiler-sdk/range_replay/roctx_replay.hpp"
 #include "lib/rocprofiler-sdk/rccl/rccl.hpp"
 #include "lib/rocprofiler-sdk/registration/attach.hpp"
 #include "lib/rocprofiler-sdk/registration/iterate.hpp"
@@ -77,6 +78,7 @@
 #include <rocprofiler-sdk/ompt.h>
 #include <rocprofiler-sdk/registration.h>
 #include <rocprofiler-sdk/version.h>
+#include <rocprofiler-sdk/cxx/details/tokenize.hpp>
 #include <rocprofiler-sdk/cxx/utility.hpp>
 
 #include <fmt/format.h>
@@ -293,8 +295,12 @@ get_status()
 
 struct attach_status
 {
-    std::atomic<bool> has_attach_table{false};
-    std::atomic<bool> is_attached{false};
+    std::atomic<bool>                    has_attach_table{false};
+    std::atomic<bool>                    is_attached{false};
+    std::atomic<bool>                    has_successful_attachment{false};
+    std::atomic<bool>                    hsa_registered{false};
+    std::atomic<bool>                    metadata_connected{false};
+    std::atomic<RocAttachDispatchTable*> attach_table{nullptr};
 };
 
 auto*
@@ -302,6 +308,16 @@ get_attach_status()
 {
     static auto*& _v = common::static_object<attach_status>::construct();
     return _v;
+}
+
+void
+initialize_attachment_metadata(RocAttachDispatchTable* attach_table)
+{
+    rocprofiler::code_object::initialize(attach_table);
+#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+    rocprofiler::pc_sampling::code_object::initialize(attach_table);
+#endif
+    rocprofiler::thread_trace::code_object::initialize(attach_table);
 }
 
 auto&
@@ -367,6 +383,7 @@ struct client_library
     rocprofiler_tool_configure_attach_result_t* configure_attach_result = nullptr;
     rocprofiler_client_id_t                     internal_client_id      = {};
     rocprofiler_client_id_t                     mutable_client_id       = {};
+    bool                                        configured_by_attach    = false;
 
     std::string_view get_name() const
     {
@@ -444,9 +461,15 @@ emplace_client(Tp&                                 data,
 client_library_vec_t
 find_clients()
 {
-    auto data = client_library_vec_t{};
+    auto data                     = client_library_vec_t{};
+    auto tool_library_load_failed = false;
 
-    auto is_unique_configure_func = [&data](auto* _cfg_func) {
+    // configure functions of ROCP_TOOL_LIBRARIES libraries which are not used because another
+    // library in the list could not be loaded
+    auto rejected_configure_funcs = std::unordered_set<rocprofiler_configure_func_t>{};
+
+    auto is_unique_configure_func = [&data, &rejected_configure_funcs](auto* _cfg_func) {
+        if(rejected_configure_funcs.count(_cfg_func) > 0) return false;
         for(const auto& itr : data)
         {
             if(itr && itr->configure_func && itr->configure_func == _cfg_func) return false;
@@ -494,30 +517,8 @@ find_clients()
             return std::vector<std::string>{};
         }
 
-        auto       val       = common::get_env("ROCP_TOOL_LIBRARIES", std::string{});
-        auto       val_arr   = std::vector<std::string>{};
-        size_t     pos       = 0;
-        const auto delimiter = std::string_view{":"};
-        auto       token     = std::string{};
-
-        if(val.empty())
-        {
-            // do nothing
-        }
-        else if(val.find(delimiter) == std::string::npos)
-        {
-            val_arr.emplace_back(val);
-        }
-        else
-        {
-            while((pos = val.find(delimiter)) != std::string::npos)
-            {
-                token = val.substr(0, pos);
-                if(!token.empty()) val_arr.emplace_back(token);
-                val.erase(0, pos + delimiter.length());
-            }
-        }
-        return val_arr;
+        return rocprofiler::sdk::parse::tokenize(
+            common::get_env("ROCP_TOOL_LIBRARIES", std::string{}), ":");
     };
 
     auto env = get_env_libs();
@@ -527,6 +528,9 @@ find_clients()
 
     if(!env.empty())
     {
+        // ROCP_TOOL_LIBRARIES libraries which were loaded
+        auto env_handles = std::vector<std::pair<std::string, void*>>{};
+
         for(const auto& itr : env)
         {
             ROCP_INFO << "[ROCP_TOOL_LIBRARIES] searching " << itr << " for rocprofiler_configure";
@@ -559,9 +563,35 @@ find_clients()
 
             if(!handle)
             {
-                ROCP_FATAL << "[ROCP_TOOL_LIBRARIES] error dlopening '" << itr << "'";
+                const auto* _err = dlerror();
+                ROCP_ERROR << "[ROCP_TOOL_LIBRARIES] error dlopening '" << itr
+                           << "': " << ((_err) ? _err : "unknown error");
+                tool_library_load_failed = true;
+                continue;
             }
 
+            env_handles.emplace_back(itr, handle);
+        }
+
+        // A library which could not be loaded fails the whole list: none of the libraries are
+        // used as tools, but the application continues
+        if(tool_library_load_failed)
+        {
+            ROCP_ERROR << "[ROCP_TOOL_LIBRARIES] no tool library in '"
+                       << common::get_env("ROCP_TOOL_LIBRARIES", std::string{})
+                       << "' will be used because at least one could not be loaded";
+
+            for(const auto& [itr, handle] : env_handles)
+            {
+                if(auto _sym = rocprofiler_configure_dlsym(handle))
+                    rejected_configure_funcs.emplace(_sym);
+            }
+            env_handles.clear();
+        }
+
+        for(const auto& [itr, env_handle] : env_handles)
+        {
+            auto* handle = env_handle;
             for(const auto& ditr : data)
             {
                 if(ditr->dlhandle && ditr->dlhandle == handle)
@@ -773,6 +803,7 @@ invoke_client_configure(std::optional<client_library>& itr)
     }
     else
     {
+        itr->configured_by_attach = false;
         context::deactivate_client_contexts(itr->internal_client_id);
         context::deregister_client_contexts(itr->internal_client_id);
     }
@@ -868,6 +899,45 @@ invoke_client_finalizers()
     return true;
 }
 
+using attachment_client_ptr_t = std::optional<client_library>*;
+
+void
+rollback_attachment_clients(const std::vector<attachment_client_ptr_t>& clients,
+                            const std::vector<attachment_client_ptr_t>& completed_attaches,
+                            bool                                        clear_selection)
+{
+    for(auto* client : clients)
+        if(client && *client) context::stop_client_contexts((*client)->internal_client_id);
+
+    hsa::async_copy_sync();
+    hsa::queue_controller_sync();
+    kfd::signal_less_fence_completions();
+    for(auto* client : clients)
+        if(client && *client) pc_sampling::service_sync((*client)->internal_client_id);
+
+    for(auto itr = completed_attaches.rbegin(); itr != completed_attaches.rend(); ++itr)
+    {
+        auto* client = *itr;
+        if(client && *client && (*client)->configure_attach_result &&
+           (*client)->configure_attach_result->tool_detach)
+            (*client)->configure_attach_result->tool_detach(
+                (*client)->configure_attach_result->tool_data);
+    }
+
+    for(auto* client : clients)
+    {
+        if(!client || !*client) continue;
+        context::deactivate_client_contexts((*client)->internal_client_id);
+    }
+
+    if(clear_selection)
+    {
+        auto lock = scoped_lock_t{get_registration_mutex()};
+        for(auto* client : clients)
+            if(client && *client) (*client)->configured_by_attach = false;
+    }
+}
+
 rocprofiler_status_t
 invoke_client_attaches()
 {
@@ -880,31 +950,61 @@ invoke_client_attaches()
         return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
     }
 
-    auto ret = ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
+    auto attachment_clients = std::vector<attachment_client_ptr_t>{};
     for(auto& itr : *get_clients())
-    {
-        if(itr && itr->configure_attach_result && itr->configure_attach_result->tool_attach)
-        {
-            auto _contexts = context::get_client_contexts(itr->internal_client_id);
+        if(itr && itr->configured_by_attach) attachment_clients.emplace_back(&itr);
 
+    auto ret                = ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
+    auto invoked_attaches   = false;
+    auto completed_attaches = std::vector<attachment_client_ptr_t>{};
+    for(auto* client : attachment_clients)
+    {
+        auto& itr       = *client;
+        auto  _contexts = context::get_client_contexts(itr->internal_client_id);
+        if(itr->configure_attach_result && itr->configure_attach_result->tool_attach)
+        {
             ROCP_INFO << fmt::format(
                 "Client {} is attaching... Number of contexts: {}", itr->name, _contexts.size());
 
-            itr->configure_attach_result->tool_attach(nullptr,
-                                                      _contexts.data(),
-                                                      _contexts.size(),
-                                                      itr->configure_attach_result->tool_data);
+            auto status =
+                itr->configure_attach_result->tool_attach(nullptr,
+                                                          _contexts.data(),
+                                                          _contexts.size(),
+                                                          itr->configure_attach_result->tool_data);
+            if(status != 0)
+            {
+                auto* attach_status = get_attach_status();
+                auto  clear_selection =
+                    attach_status == nullptr ||
+                    !attach_status->has_successful_attachment.load(std::memory_order_acquire);
+                rollback_attachment_clients(
+                    attachment_clients, completed_attaches, clear_selection);
+                if(attach_status != nullptr)
+                    attach_status->is_attached.store(false, std::memory_order_release);
+                return ROCPROFILER_STATUS_ERROR;
+            }
 
-            ret = ROCPROFILER_STATUS_SUCCESS;
+            ret              = ROCPROFILER_STATUS_SUCCESS;
+            invoked_attaches = true;
+            completed_attaches.emplace_back(client);
         }
-        else if(itr)
+        else
         {
-            ROCP_INFO << "Client " << itr->name << " does not have tool_attach function";
+            ROCP_WARNING << fmt::format(
+                "Attachment client '{}' does not implement tool_attach; it supports only the "
+                "initial attachment session",
+                itr->get_name());
+            itr->configured_by_attach = false;
+            ret                       = ROCPROFILER_STATUS_SUCCESS;
         }
     }
 
-    if(ret == ROCPROFILER_STATUS_SUCCESS && get_attach_status())
-        get_attach_status()->is_attached.store(true, std::memory_order_release);
+    auto* attach_status = get_attach_status();
+    if(invoked_attaches && attach_status != nullptr)
+    {
+        attach_status->has_successful_attachment.store(true, std::memory_order_release);
+        attach_status->is_attached.store(true, std::memory_order_release);
+    }
 
     return ret;
 }
@@ -924,7 +1024,9 @@ invoke_client_detaches()
     auto ret = ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
     for(auto& itr : *get_clients())
     {
-        if(itr && itr->configure_attach_result && itr->configure_attach_result->tool_detach)
+        if(!itr || !itr->configured_by_attach) continue;
+
+        if(itr->configure_attach_result && itr->configure_attach_result->tool_detach)
         {
             context::stop_client_contexts(itr->internal_client_id);
 
@@ -937,17 +1039,15 @@ invoke_client_detaches()
             kfd::signal_less_fence_completions();
             pc_sampling::service_sync(itr->internal_client_id);
 
-            auto _fini_status = get_fini_status();
-            if(_fini_status == 0) set_fini_status(-1);
             itr->configure_attach_result->tool_detach(itr->configure_attach_result->tool_data);
-            if(_fini_status == 0) set_fini_status(_fini_status);
             context::deactivate_client_contexts(itr->internal_client_id);
 
             ret = ROCPROFILER_STATUS_SUCCESS;
         }
-        else if(itr)
+        else
         {
-            ROCP_INFO << "Client " << itr->name << " does not have tool_detach function";
+            ROCP_ERROR << fmt::format("Attachment client '{}' does not implement tool_detach",
+                                      itr->get_name());
         }
     }
 
@@ -1078,6 +1178,150 @@ client_initialize(std::optional<client_library>& client)
     set_init_status(1);
 }
 
+rocprofiler_status_t
+configure_attachment_tools(const char* tool_paths)
+{
+    init_logging();
+    if(tool_paths == nullptr || std::string_view{tool_paths}.empty())
+        return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(!supports_attachment()) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    if(get_fini_status() != 0) return ROCPROFILER_STATUS_ERROR_FINALIZED;
+    auto init_status = get_init_status();
+    if(init_status < 0) return ROCPROFILER_STATUS_ERROR_CONFIGURATION_LOCKED;
+    if(init_status == 0) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+
+    struct pending_tool
+    {
+        std::string                  path;
+        void*                        handle    = nullptr;
+        rocprofiler_configure_func_t configure = nullptr;
+    };
+
+    auto tools         = std::vector<pending_tool>{};
+    auto close_pending = common::scope_destructor{[&]() {
+        for(const auto& tool : tools)
+            if(tool.handle) dlclose(tool.handle);
+    }};
+
+    auto paths = std::string_view{tool_paths};
+    for(size_t begin = 0; begin <= paths.size();)
+    {
+        auto end = paths.find(':', begin);
+        if(end == std::string_view::npos) end = paths.size();
+        auto path = std::string{paths.substr(begin, end - begin)};
+        if(path.empty()) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+
+        auto* handle    = dlopen(path.c_str(), RTLD_LOCAL | RTLD_LAZY);
+        auto  configure = rocprofiler_configure_func_t{};
+        if(handle) *(void**) (&configure) = dlsym(handle, "rocprofiler_configure");
+        if(!handle || !configure)
+        {
+            const auto* error = dlerror();
+            ROCP_ERROR << fmt::format(
+                "Failed to load attachment tool '{}': {}", path, error ? error : "unknown error");
+            if(handle) dlclose(handle);
+            return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        }
+        tools.emplace_back(pending_tool{std::move(path), handle, configure});
+        begin = end + 1;
+    }
+
+    auto selected = std::vector<attachment_client_ptr_t>{};
+    {
+        auto lock = scoped_lock_t{get_registration_mutex()};
+        if(get_fini_status() != 0) return ROCPROFILER_STATUS_ERROR_FINALIZED;
+
+        auto* clients = get_clients();
+        for(const auto& tool : tools)
+        {
+            auto existing = std::find_if(clients->begin(), clients->end(), [&](const auto& client) {
+                return client && client->configure_func == tool.configure;
+            });
+            if(existing != clients->end() && get_invoked_configures().count(tool.configure) > 0)
+            {
+                auto& client = *existing;
+                if(!client->configured_by_attach || client->configure_result == nullptr)
+                {
+                    ROCP_ERROR
+                        << "Attachment tool is already configured as a non-attachment client";
+                    return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
+                }
+            }
+        }
+
+        for(auto& tool : tools)
+        {
+            auto existing = std::find_if(clients->begin(), clients->end(), [&](const auto& client) {
+                return client && client->configure_func == tool.configure;
+            });
+            if(existing != clients->end())
+            {
+                auto& client                 = *existing;
+                client->configured_by_attach = true;
+                selected.emplace_back(&client);
+            }
+            else
+            {
+                auto& client =
+                    emplace_client(*clients, tool.path, tool.handle, tool.configure, nullptr);
+                client->configured_by_attach = true;
+                tool.handle                  = nullptr;
+                selected.emplace_back(&client);
+            }
+        }
+    }
+
+    // Preserve the previous cold-attachment ordering: connect helper metadata after ownership is
+    // known but before force-configure replays HSA. Warm replay remains delegated to the separate
+    // late-metadata work.
+    auto* attach_status = get_attach_status();
+    auto* attach_table  = attach_status->attach_table.load(std::memory_order_acquire);
+    auto  expected      = false;
+    if(attach_table && !attach_status->hsa_registered.load(std::memory_order_acquire) &&
+       attach_status->metadata_connected.compare_exchange_strong(
+           expected, true, std::memory_order_acq_rel))
+        initialize_attachment_metadata(attach_table);
+
+    for(auto* client : selected)
+    {
+        if(!*client)
+        {
+            rollback_attachment_clients(selected, {}, true);
+            return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        }
+        auto configure = (*client)->configure_func;
+        auto invoked   = false;
+        {
+            auto lock = scoped_lock_t{get_registration_mutex()};
+            invoked   = get_invoked_configures().count(configure) > 0;
+        }
+        if(!invoked)
+        {
+            auto status = ::rocprofiler_force_configure(configure);
+            if(status != ROCPROFILER_STATUS_SUCCESS)
+            {
+                rollback_attachment_clients(selected, {}, true);
+                return status;
+            }
+        }
+    }
+
+    auto ready = false;
+    {
+        auto lock = scoped_lock_t{get_registration_mutex()};
+        ready     = std::all_of(selected.begin(), selected.end(), [](const auto* client) {
+            return client && *client && (*client)->configured_by_attach &&
+                   (*client)->configure_result;
+        });
+    }
+    if(!ready)
+    {
+        rollback_attachment_clients(selected, {}, true);
+        return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    }
+    return ROCPROFILER_STATUS_SUCCESS;
+}
+
 void
 initialize()
 {
@@ -1158,25 +1402,25 @@ finalize()
     if(get_fini_status() > 0) __gcov_dump();
 #endif
 
-    if(get_fini_status() != 0)
+    if(get_fini_status() > 0)
     {
         ROCP_INFO << "ignoring finalization request (value=" << get_fini_status() << ")";
         return;
     }
 
-    static auto _sync = std::atomic_flag{};
-    if(_sync.test_and_set())
+    static thread_local bool _finalizing = false;
+    if(_finalizing)
     {
-        ROCP_INFO << "ignoring finalization request [already finalized] (value="
-                  << get_fini_status() << ")";
+        ROCP_INFO << "ignoring re-entrant finalization request (value=" << get_fini_status() << ")";
         return;
     }
-    // above returns true for all invocations after the first one
 
     ROCP_INFO << "finalizing rocprofiler (value=" << get_fini_status() << ")";
 
     static auto _once = std::once_flag{};
     std::call_once(_once, []() {
+        auto finalizing_scope =
+            common::scope_destructor{[]() { _finalizing = false; }, []() { _finalizing = true; }};
         auto num_clients = get_num_clients();
         set_fini_status(-1);
 
@@ -1323,8 +1567,8 @@ rocprofiler_force_configure(rocprofiler_configure_func_t configure_func)
                         "rocprofiler-sdk initialization is already in progress (init_status="
                      << _init_status
                      << "). The configuration window is closed; this commonly occurs when the "
-                        "OpenMP runtime invoked the SDK's ompt_start_tool() before the application "
-                        "called rocprofiler_force_configure().";
+                        "OpenMP runtime started an OMPT tool that initialized rocprofiler-sdk "
+                        "before the application called rocprofiler_force_configure().";
         return ROCPROFILER_STATUS_ERROR_CONFIGURATION_LOCKED;
     }
 
@@ -1398,19 +1642,18 @@ rocprofiler_set_api_table(const char* name,
     static auto _once = std::once_flag{};
     std::call_once(_once, rocprofiler::registration::initialize);
 
-    // Verify that the rocattach table is always the first table registered when the attach
-    // feature is in use. Any table registered before rocattach means modules may be initialized
-    // without awareness of attachment.
-    static auto _non_rocattach_registered = std::atomic<bool>{false};
+    // Queue and code-object modules require the rocattach table before HSA. Other runtime tables
+    // may arrive first without taking ownership of those HSA resources.
+    auto* attach_status = rocprofiler::registration::get_attach_status();
     if(std::string_view{name} == "rocattach")
     {
-        ROCP_CI_LOG_IF(WARNING, _non_rocattach_registered.load())
-            << "sdk-attach API table was not the first API table registered. The attach library "
-               "must be registered before all other API tables for correctness of traced objects.";
+        ROCP_CI_LOG_IF(WARNING, attach_status->hsa_registered.load())
+            << "sdk-attach API table was registered after HSA. The attach library must be "
+               "registered before HSA for correctness of traced objects.";
     }
-    else
+    else if(std::string_view{name} == "hsa")
     {
-        _non_rocattach_registered.store(true);
+        attach_status->hsa_registered.store(true, std::memory_order_release);
     }
 
     // pass to ROCTx init
@@ -1445,16 +1688,15 @@ rocprofiler_set_api_table(const char* name,
         // the potential loss of some API calls.
         rocprofiler::hip::restore_table(hip_runtime_api_table, lib_instance);
 
-        // any internal modifications to the HipDispatchTable need to be done before we make the
-        // copy or else those modifications will be lost when HIP API tracing is enabled
-        // because the HIP API tracing invokes the function pointers from the copy below
+        // store a reference of the HipDispatchTable implementations for invoking these
+        // functions without going through tracing wrappers
+        rocprofiler::hip::copy_table(hip_runtime_api_table, lib_instance);
+
         rocprofiler::hip::graph::update_table(hip_runtime_api_table);
         rocprofiler::hip::event::update_table(hip_runtime_api_table);
 
-        rocprofiler::hip::copy_table(hip_runtime_api_table, lib_instance);
-
         // install rocprofiler API wrappers
-        rocprofiler::hip::update_table(hip_runtime_api_table);
+        rocprofiler::hip::update_table(hip_runtime_api_table, lib_instance);
 
         // Tracing notifications the runtime has initialized
         rocprofiler::runtime_init::initialize(
@@ -1496,15 +1738,14 @@ rocprofiler_set_api_table(const char* name,
         // the potential loss of some API calls.
         rocprofiler::hip::restore_table(hip_compiler_api_table, lib_instance);
 
-        // any internal modifications to the HipCompilerDispatchTable need to be done before we make
-        // the copy or else those modifications will be lost when HIP API tracing is enabled because
-        // the HIP API tracing invokes the function pointers from the copy below
+        // store a reference of the HipCompilerDispatchTable implementations for invoking these
+        // functions without going through tracing wrappers
         rocprofiler::hip::copy_table(hip_compiler_api_table, lib_instance);
 
         rocprofiler::code_object::initialize(hip_compiler_api_table);
 
         // install rocprofiler API wrappers
-        rocprofiler::hip::update_table(hip_compiler_api_table);
+        rocprofiler::hip::update_table(hip_compiler_api_table, lib_instance);
 
         // allow tools to install API wrappers
         rocprofiler::intercept_table::notify_intercept_table_registration(
@@ -1631,6 +1872,7 @@ rocprofiler_set_api_table(const char* name,
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
                             ctx->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_EVENT) ||
+                            ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY) ||
                             (ctx->device_thread_trace != nullptr &&
                              ctx->device_thread_trace->requires_queue_intercept()));
                 });
@@ -1706,13 +1948,15 @@ rocprofiler_set_api_table(const char* name,
     {
         // pass to ROCTx init
         ROCP_FATAL_IF(num_tables < 3)
-            << "rocprofiler expected ROCTX library to pass 3 API tables, not " << num_tables;
-        ROCP_ERROR_IF(num_tables > 3)
-            << "rocprofiler expected ROCTX library to pass 3 API tables, not " << num_tables;
+            << "rocprofiler expected ROCTX library to pass 3 or 4 API tables, not " << num_tables;
+        ROCP_ERROR_IF(num_tables > 4)
+            << "rocprofiler expected ROCTX library to pass 3 or 4 API tables, not " << num_tables;
 
         auto* roctx_core = static_cast<roctxCoreApiTable_t*>(tables[0]);
         auto* roctx_ctrl = static_cast<roctxControlApiTable_t*>(tables[1]);
         auto* roctx_name = static_cast<roctxNameApiTable_t*>(tables[2]);
+        auto* roctx_rr =
+            (num_tables >= 4) ? static_cast<roctxRangeReplayApiTable_t*>(tables[3]) : nullptr;
 
         // needed for anytime initialization. If this is the first time the dispatch table is passed
         // to rocprofiler-sdk, this is a no-op. If a tool late initializes after another tool has
@@ -1733,6 +1977,8 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::restore_table(roctx_core, lib_instance);
         rocprofiler::marker::restore_table(roctx_ctrl, lib_instance);
         rocprofiler::marker::restore_table(roctx_name, lib_instance);
+        if(roctx_rr != nullptr)
+            rocprofiler::range_replay::restore_roctx_table(roctx_rr, lib_instance);
 
         // any internal modifications to the roctxApiTable_t need to be done before we make
         // the copy or else those modifications will be lost when ROCTx tracing is enabled because
@@ -1740,6 +1986,7 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::copy_table(roctx_core, lib_instance);
         rocprofiler::marker::copy_table(roctx_ctrl, lib_instance);
         rocprofiler::marker::copy_table(roctx_name, lib_instance);
+        if(roctx_rr != nullptr) rocprofiler::range_replay::copy_roctx_table(roctx_rr, lib_instance);
 
         // install rocprofiler API wrappers
         rocprofiler::marker::update_table(roctx_core);
@@ -1747,6 +1994,8 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::update_table(roctx_name);
 
         rocprofiler::marker::range::update_table(roctx_core, lib_instance);
+
+        if(roctx_rr != nullptr) rocprofiler::range_replay::update_roctx_table(roctx_rr);
 
         // Tracing notifications the runtime has initialized
         rocprofiler::runtime_init::initialize(
@@ -2036,16 +2285,26 @@ rocprofiler_set_api_table(const char* name,
 
         // Set has_attach_table before other initialization so that supports_attachment()
         // will be correct for any installed interceptions.
-        rocprofiler::registration::get_attach_status()->has_attach_table = true;
+        auto* status = rocprofiler::registration::get_attach_status();
+        status->attach_table.store(rocattach_api, std::memory_order_release);
+        status->has_attach_table = true;
 
-        // unlike other APIs, we do not offer tracing for our own attach library
-        // forward the table to the relevant code sections, then move on
-        rocprofiler::code_object::initialize(rocattach_api);
+        // Queue ownership must be shared from startup so startup and attachment clients can
+        // coexist. When a startup SDK already owns code-object interception, keep that ownership;
+        // late-client replay remains the responsibility of the anytime initialization path.
         rocprofiler::hsa::queue_controller_init(rocattach_api);
-#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-        rocprofiler::pc_sampling::code_object::initialize(rocattach_api);
-#endif
-        rocprofiler::thread_trace::code_object::initialize(rocattach_api);
+        auto* clients = rocprofiler::registration::get_clients();
+        auto  has_attachment_client =
+            clients != nullptr &&
+            std::any_of(clients->begin(), clients->end(), [](const auto& client) {
+                return client && client->configured_by_attach;
+            });
+        auto expected = false;
+        if(has_attachment_client && status->metadata_connected.compare_exchange_strong(
+                                        expected, true, std::memory_order_acq_rel))
+        {
+            rocprofiler::registration::initialize_attachment_metadata(rocattach_api);
+        }
     }
     else
     {

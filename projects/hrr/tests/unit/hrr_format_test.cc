@@ -146,6 +146,19 @@ HRR_TEST_CASE(Unit_HRR_Format_BadMagic) {
   REQUIRE_FALSE(hrr::load_archive(arc.path(), archive));
 }
 
+// Versions through v18 could contain typed 2D fill widths in bytes.
+HRR_TEST_CASE(Unit_HRR_Format_RejectByteWidthArchive) {
+  TmpArchive arc("byte_width");
+  hrr_file_header fh{};
+  fh.magic = HRR_MAGIC;
+  fh.version = 18;
+  std::vector<uint8_t> raw(sizeof(fh));
+  std::memcpy(raw.data(), &fh, sizeof(fh));
+  arc.write_raw(raw);
+  hrr::Archive archive;
+  REQUIRE_FALSE(hrr::load_archive(arc.path(), archive));
+}
+
 /**
  * Test Description
  * ----------------
@@ -466,29 +479,6 @@ HRR_TEST_CASE(Unit_HRR_Format_UnknownEventType) {
   REQUIRE(archive.events.size() == 1);
   CHECK(archive.events[0].header().event_type == 0xFFFFu);
   CHECK(archive.events[0].malloc_ev.ptr_handle == 0u);
-}
-
-// A kernel launch event with no arguments and one pinned host snapshot record,
-// cut `cut` bytes short of a whole record (v10 layout, as capture writes it).
-static std::vector<uint8_t> make_launch_with_snapshot(uint64_t seq,
-                                                      const std::vector<uint8_t>& rec,
-                                                      size_t cut = 0) {
-  std::vector<uint8_t> p(sizeof(hrr_event_header), 0);
-  auto put = [&](const void* d, size_t n) {
-    p.insert(p.end(), static_cast<const uint8_t*>(d), static_cast<const uint8_t*>(d) + n);
-  };
-  const uint64_t stream = 0, co_hash[2] = {0, 0};
-  const uint16_t name_len = 1, counts[2] = {0, 1};  // num_args, num_snapshots
-  const uint32_t dims[7] = {1, 1, 1, 1, 1, 1, 0}, attrs[2] = {0, 0};
-  put(&stream, 8); put(&name_len, 2); put("k", 1); put(co_hash, 16);
-  put(dims, sizeof(dims)); put(counts, sizeof(counts));
-  put(rec.data(), rec.size() - cut);
-  if (!cut) put(attrs, sizeof(attrs));
-  auto* h = reinterpret_cast<hrr_event_header*>(p.data());
-  h->event_type     = static_cast<uint16_t>(HRR_API_HIPMODULELAUNCHKERNEL);
-  h->sequence_id    = seq;
-  h->payload_length = static_cast<uint32_t>(p.size());
-  return p;
 }
 
 /**

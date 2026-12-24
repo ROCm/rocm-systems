@@ -5,11 +5,13 @@
 #include "core/agent_manager.hpp"
 #include "core/demangler.hpp"
 #include "core/trace_cache/cache_manager.hpp"
+#include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "library/rocprofiler-sdk/fwd.hpp"
 #include <cstdint>
 
 #include <memory>
+#include <optional>
 #include <timemory/utility/types.hpp>
 
 #include "logger/debug.hpp"
@@ -28,8 +30,7 @@ metadata_initialize_counter_category()
 void
 metadata_initialize_counter_track(const char* name)
 {
-    trace_cache::get_metadata_registry().add_track(
-        { .track_name = name, .thread_id = std::nullopt, .extdata = "{}" });
+    trace_cache::get_metadata_registry().ensure_track(name, std::nullopt);
 }
 
 void
@@ -56,7 +57,7 @@ metadata_initialize_counters_pmc(size_t dev_id, const std::string& name,
           .long_description = long_description,
           .component        = component,
           .units            = "Unit Count",
-          .value_type       = rocprofsys::trace_cache::ABSOLUTE,
+          .value_type       = rocprofsys::trace_cache::k_absolute,
           .block            = block,
           .expression       = expression,
           .is_constant      = 0,
@@ -118,7 +119,7 @@ counter_event::operator()(const std::string& track_name, timing_interval _timing
         const std::string call_stack      = "{}";
         const std::string line_info       = "{}";
         const size_t      agent_handle    = record.record_counter.agent_id.handle;
-        const size_t      value           = record.record_counter.counter_value;
+        const double      value           = record.record_counter.counter_value;
 
         auto const agent = get_agent_manager_instance().get_agent_by_handle(agent_handle);
 
@@ -128,8 +129,7 @@ counter_event::operator()(const std::string& track_name, timing_interval _timing
             track_name, _timing.start, event_metadata, stack_id, parent_stack_id,
             correlation_id, call_stack, line_info,
             static_cast<std::uint32_t>(agent.device_type_index),
-            static_cast<std::uint8_t>(agent.type), track_name, static_cast<double>(value),
-            std::nullopt });
+            static_cast<std::uint8_t>(agent.type), track_name, value, std::nullopt });
 
         trace_cache::get_buffer_storage().store(trace_cache::pmc_event_with_sample{
             static_cast<size_t>(

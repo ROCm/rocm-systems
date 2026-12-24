@@ -33,6 +33,7 @@ struct agent_manager
     std::vector<std::shared_ptr<agent>> get_agents() const;
 
     size_t get_gpu_agents_count() const;
+
     size_t get_cpu_agents_count() const;
 
 private:

@@ -27,18 +27,44 @@
 #include <cstdint>
 #include <cstdio>
 
-#if defined(ROCPROFILER_REGISTER_TEST_SDK_FIXTURE)
+#if defined(ROCPROFILER_REGISTER_TEST_INCOMPATIBLE_ATTACH_FIXTURE)
+
+extern "C" int
+rocprofiler_incompatible_attach_fixture() ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
+extern "C" int
+rocprofiler_incompatible_attach_fixture()
+{
+    return 0;
+}
+
+#elif defined(ROCPROFILER_REGISTER_TEST_SDK_FIXTURE)
+
+namespace
+{
+uint32_t set_api_table_calls = 0;
+}
 
 extern "C" {
 int
 rocprofiler_set_api_table(const char*, uint64_t, uint64_t, void**, uint64_t)
     ROCPROFILER_REGISTER_TEST_PUBLIC_API;
 
+uint32_t
+rocprofiler_test_set_api_table_calls() ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
 int
 rocprofiler_set_api_table(const char*, uint64_t, uint64_t, void**, uint64_t)
 {
+    ++set_api_table_calls;
     std::puts("runtime SONAME SDK fixture loaded");
     return 0;
+}
+
+uint32_t
+rocprofiler_test_set_api_table_calls()
+{
+    return set_api_table_calls;
 }
 }
 
@@ -62,10 +88,14 @@ rocprofiler_attach_set_api_table(const char*,
                                  uint64_t,
                                  void**,
                                  uint64_t,
-                                 register_api_table_func_t)
+                                 register_api_table_func_t register_api_table)
 {
     std::puts("runtime SONAME attach fixture loaded");
-    return 0;
+
+    // register like the real attach library so rocprofiler_register_attach can proceed
+    static void* api_table = nullptr;
+    auto         lib_id    = rocprofiler_register_library_indentifier_t{};
+    return register_api_table("rocattach", nullptr, 1, &api_table, 1, &lib_id);
 }
 }
 

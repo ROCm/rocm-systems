@@ -6,6 +6,8 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <limits>
+#include <string>
 #include <unordered_map>
 
 using namespace rocprofsys::common;
@@ -222,6 +224,18 @@ TEST_F(DuplicatedEnvironmentEntriesTest, RocmEventsPreservesDeviceSyntax)
     ASSERT_EQ(env_vars.size(), 1);
     EXPECT_EQ(env_vars[0], std::string{ env_vars::ROCM_EVENTS } +
                                "=GRBM_COUNT,SQ_WAVES,SQ_INSTS_VALU,TA_TA_BUSY:device=0");
+}
+
+TEST_F(DuplicatedEnvironmentEntriesTest, SingleEntryValueIsPreserved)
+{
+    std::vector<std::string> env_vars = {
+        "TIME_SPEC=12:12:00", "IPV6_ADDR=fe80::1",
+        "APP_PATH=/a:/b:/a",  "PYTHONPATH=:/opt/x",
+        "TRAIL=abc:",         std::string{ env_vars::TRACE_PERIODS } + "=0.5:0.5",
+    };
+    auto const expected = env_vars;
+    consolidate_env_entries(env_vars);
+    EXPECT_EQ(env_vars, expected);
 }
 
 class AddTorchLibraryPathTest : public ::testing::Test
@@ -524,6 +538,17 @@ TEST_F(FakeEnvGetEnvTest, FloatTrailingGarbageReturnsDefault)
 {
     fake_env::setenv("FOO", "1.5abc", 1);
     EXPECT_NEAR(fake_environment::get_env("FOO", 9.9), 9.9, 1e-9);
+}
+
+TEST_F(FakeEnvGetEnvTest, FloatOutOfFloatRangeReturnsDefault)
+{
+    constexpr auto k_max_float = std::numeric_limits<float>::max();
+
+    fake_env::setenv("FOO", std::to_string(k_max_float).c_str(), 1);
+    EXPECT_EQ(fake_environment::get_env("FOO", 7.0f), k_max_float);
+
+    fake_env::setenv("FOO", "1e300", 1);
+    EXPECT_EQ(fake_environment::get_env("FOO", 7.0f), 7.0f);
 }
 
 // ── Integral branch gaps ──────────────────────────────────────────────────────

@@ -64,7 +64,7 @@ union LibraryCreateFlags
                                                   ///  unconditionally enabled: the DebugBreak() shader intrinsic always
                                                   ///  triggers and code guarded by IsDebuggingEnabled() runs,
                                                   ///  regardless of whether a debugger is attached (work-graph node
-                                                  ///  compute).
+                                                  ///  compute, and graphics shader libraries).
         uint32 reserved                     : 29; ///< Reserved for future use.
     };
     uint32 u32All;                  ///< Flags packed as 32-bit uint.
@@ -103,7 +103,11 @@ public:
     /// @param hash         128-bit hash for ELF, base64-decoded from archive member name
     /// @param (out) pBlob  The returned ELF blob; must remain valid until CreatePipeline/CreateShaderLibrary returns.
     /// @returns            Success or error code
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1012
     virtual Result Get(const Hash128& hash, Util::Span<const void>* pBlob) = 0;
+#else
+    virtual Result Get(const Hash128& hash, Util::ConstByteSpan* pBlob) = 0;
+#endif
 };
 
 /// Specifies properties for creation of a compute @ref IShaderLibrary object.  Input structure to
@@ -117,7 +121,6 @@ struct ShaderLibraryCreateInfo
                                          ///  obtained via IDevice::LoadCodeObject().
                                          ///  The code-object ELF contains pre-compiled shaders, register values, and
                                          ///  additional metadata.
-    Util::Span<ICodeObject*> shaders;    ///< an array of Shader Object Elves
 #endif
     const void*          pCodeObject;    ///< Pointer to code-object ELF binary implementing the Pipeline ABI interface.
                                          ///  The code-object ELF contains pre-compiled shaders, register values, and
@@ -224,8 +227,25 @@ public:
     /// @returns Success if the library binaries were fetched successfully.
     ///          +ErrorUnavailable if a library binary was not fetched successfully.
     virtual Result GetCodeObjects(
+        uint32*                          pCount,
+        Util::Span<Util::ConstByteSpan>* pCodeObjects) const = 0;
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1012
+    Result GetCodeObjects(
         uint32*                             pCount,
-        Util::Span<Util::Span<const void>>* pCodeObjects) const = 0;
+        Util::Span<Util::Span<const void>>* pCodeObjects) const
+    {
+        static_assert(sizeof(Util::Span<const void>) == sizeof(Util::ConstByteSpan));
+        return GetCodeObjects(pCount, reinterpret_cast<Util::Span<Util::ConstByteSpan>*>(pCodeObjects));
+    }
+#endif
+
+    /// Returns the singleton libraries contained in an archive library. If this is not an archive library, returns
+    /// a single-entry span pointing to this same IShaderLibrary, consistent with IPipeline::GetPipelines().
+    /// The contents remain valid until this IShaderLibrary is destroyed.
+    ///
+    /// @returns The contained singleton libraries, or a single-entry span referring to this object if it is not an
+    ///          archive library.
+    virtual Util::Span<const IShaderLibrary* const> GetShaderLibraries() const = 0;
 
     /// Obtains the ICodeObjects used to create this shader library.
     ///

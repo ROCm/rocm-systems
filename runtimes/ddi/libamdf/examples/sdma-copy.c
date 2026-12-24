@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#include "host-publication.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -114,7 +115,8 @@ static int create_buffer(struct workload *w, struct buffer *b,
   CALL(w->api->memory_map(b->memory, &map, &b->mapping));
   INIT(b->host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CALL(w->api->host_mapping_query_info(b->mapping, &b->host));
-  REQUIRE(b->host.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+  REQUIRE(b->host.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                                 AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
   CALL(w->api->memory_query_address(b->memory, 0, AMDF_MEMORY_ADDRESS_GPU, &b->address));
   return 0;
 }
@@ -223,6 +225,7 @@ static int prepare(struct workload *w) {
   CALL(w->api->user_queue_map(w->queue, NULL, &w->mapping));
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->mapping, &w->transport));
+  REQUIRE(w->transport.host_publish_executor == AMDF_CACHE_TRANSITION_EXECUTOR_NONE);
   REQUIRE(w->transport.format_features == w->format_features);
   REQUIRE(w->transport.index_bits == 64 && w->transport.doorbell_bits == 64);
   REQUIRE(w->transport.ring_byte_length == queue.ring_byte_length);
@@ -277,8 +280,7 @@ static int run(struct workload *w) {
     memcpy(slot, commands, sizeof(commands));
     producer += sizeof(commands);
     w->in_flight = 1;
-    __atomic_store_n(write_index, producer, __ATOMIC_RELEASE);
-    __atomic_store_n(doorbell, producer, __ATOMIC_RELEASE);
+    publish_host_index(write_index, doorbell, producer);
     /* Completion grants host access to the payload; consumption grants reuse
      * of ring bytes. Both must be observed, and neither substitutes for the other. */
     unsigned polls = 0;

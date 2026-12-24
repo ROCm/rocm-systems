@@ -22,6 +22,7 @@
 #include <rccl_common.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #ifdef MPI_TESTS_ENABLED
@@ -35,6 +36,7 @@ ncclResult_t ncclPrepUCSync(struct ncclComm* comm, bool isComplete,
 
 ncclResult_t ncclCeInitBatchOpsParams(struct ncclCeBatchOpsParams* params, int nRanks);
 void         ncclCeFreeBatchOpsParams(struct ncclCeBatchOpsParams* params);
+int64_t      ncclParamCeChunkSize();
 
 // Fixture: skip if no CE driver; create comm; warmup AllGather → ncclCeInit; TearDown destroys comm.
 class CeInternalMPITest : public MPITestBase
@@ -101,7 +103,7 @@ protected:
     // Batch buffer for ncclPrepUCSync: capacity is based on the LSA-local team.
     std::vector<hipStreamBatchMemOpParams> makePrepSyncBatch() const
     {
-        size_t batchSize = NCCL_CE_SYNC_OPS_PER_RANK_UC * ceComm->devrState.lsaSize;
+        size_t batchSize = NCCL_CE_SYNC_OPS_PER_RANK_UC * ceComm->devrState.lsaTeamSize;
         return std::vector<hipStreamBatchMemOpParams>(batchSize);
     }
 
@@ -118,9 +120,9 @@ protected:
     // empty batch.
     void requireMinLsaRanks(int n)
     {
-        if(ceComm->devrState.lsaSize < n)
+        if(ceComm->devrState.lsaTeamSize < n)
             GTEST_SKIP() << "Need >= " << n << " ranks in the LSA team, have "
-                         << ceComm->devrState.lsaSize;
+                         << ceComm->devrState.lsaTeamSize;
     }
 
     // Allocate a batch, call ncclPrepUCSync once, and return both for inspection.
@@ -376,7 +378,7 @@ TEST_F(CeInternalMPITest, PrepUCSyncOpCount)
 {
     requireMinRanks(2);
     requireMinLsaRanks(2);
-    const int lsaSize = ceComm->devrState.lsaSize;
+    const int lsaSize = ceComm->devrState.lsaTeamSize;
     auto [batch, opIdx] = callPrepUCSync();
     EXPECT_EQ(opIdx, static_cast<size_t>(2 * (lsaSize - 1)))
         << "expected 2*(lsaSize-1) ops for lsaSize=" << lsaSize
@@ -388,7 +390,7 @@ TEST_F(CeInternalMPITest, PrepUCSyncNoSelfTargetedOp)
 {
     requireMinRanks(2);
     requireMinLsaRanks(2);
-    const int lsaRank = ceComm->devrState.lsaSelf;
+    const int lsaRank = ceComm->devrState.lsaTeamSelf;
 
     auto [batch, opIdx] = callPrepUCSync();
 
@@ -638,6 +640,128 @@ TEST_F(CeInternalMPITest, LaunchFourOpsNullStreamSucceeds)
     // srcGuards, dstGuards, and params freed automatically on scope exit.
 }
 
+// Mixes the high bits of the byte index so a wave that dropped its source offset cannot match.
+static uint8_t ChunkedOpByte(int op, size_t byte)
+{
+    return static_cast<uint8_t>(
+        (((op + 1) * 0x9E3779B97F4A7C15ull) + (byte * 0xBF58476D1CE4E5B9ull)) >> 56);
+}
+
+// Chunked launch: one op a wave-and-a-tail past the runtime chunk, one two
+// waves past it, and a short op that finishes in the first wave. A sentinel
+// past each destination must stay put, which fails if a wave copies past the
+// op's own size.
+//
+// Those finished bytes are also what a single unchunked batch would write, so
+// the round-robin log line is the witness that the wave split ran.
+//
+// ASSERT_* here returns from this helper. Nothing in the test follows the call.
+static void CheckChunkedBatch(ncclComm* comm, hipStream_t stream)
+{
+    using namespace RCCLTestGuards;
+    // NCCL_CE_CHUNK_SIZE is read at runtime and the op sizes follow it.
+    // kShortOp is 100 bytes and has to finish inside the first wave, so the chunk must be
+    // larger than kShortOp. Zero and negative values disable chunking in ncclCeLaunchBatchOps.
+    constexpr size_t  kShortOp      = 100;
+    constexpr size_t  kSentinel     = 16;
+    constexpr uint8_t kSentinelByte = 0xA5;
+    constexpr int     kOps          = 3;
+
+    // RCCL_CE_BATCH_ASYNC_ENABLE=0 sends the launch down the non-batch path in
+    // ncclCeLaunchBatchOps. That copy is correct and never logs the round-robin marker.
+    if(MPIHelpers::getEnvParam("RCCL_CE_BATCH_ASYNC_ENABLE", -2) == 0)
+    {
+        GTEST_SKIP() << "RCCL_CE_BATCH_ASYNC_ENABLE=0 disables the chunked batch path";
+    }
+
+    const int64_t chunkParam = ncclParamCeChunkSize();
+    if(chunkParam <= static_cast<int64_t>(kShortOp))
+    {
+        GTEST_SKIP() << "NCCL_CE_CHUNK_SIZE=" << chunkParam
+                     << " is outside what this test sizes buffers for"
+                     << " (chunk must be > " << kShortOp << ")";
+    }
+    const size_t kChunk      = static_cast<size_t>(chunkParam);
+    const size_t sizes[kOps] = {kChunk + 32, 2 * kChunk + 32, kShortOp};
+
+    std::vector<DeviceBufferAutoGuard> src(kOps), dst(kOps);
+    for(int i = 0; i < kOps; ++i)
+    {
+        const auto byteAt = [i](size_t b) { return ChunkedOpByte(i, b); };
+
+        void* p = nullptr;
+        ASSERT_EQ(hipMalloc(&p, sizes[i]), hipSuccess);
+        src[i].set(p);
+        ASSERT_EQ(RCCLTestHelpers::initializeBufferWithPattern<uint8_t>(src[i].get(), sizes[i], byteAt),
+                  hipSuccess);
+
+        p = nullptr;
+        ASSERT_EQ(hipMalloc(&p, sizes[i] + kSentinel), hipSuccess);
+        dst[i].set(p);
+        ASSERT_EQ(RCCLTestHelpers::zeroInitializeBuffer<uint8_t>(dst[i].get(), sizes[i]), hipSuccess);
+        ASSERT_EQ(RCCLTestHelpers::initializeBufferWithPattern<uint8_t>(
+                      static_cast<uint8_t*>(dst[i].get()) + sizes[i], kSentinel,
+                      [kSentinelByte](size_t) { return kSentinelByte; }),
+                  hipSuccess);
+    }
+
+    ncclCeBatchOpsParams params{};
+    ASSERT_EQ(ncclCeInitBatchOpsParams(&params, kOps), ncclSuccess);
+    SCOPE_EXIT(ncclCeFreeBatchOpsParams(&params));
+
+    for(int i = 0; i < kOps; ++i)
+    {
+        params.srcs[i]  = src[i].get();
+        params.dsts[i]  = dst[i].get();
+        params.sizes[i] = sizes[i];
+    }
+    params.numOps   = kOps;
+    params.chunking = true;
+
+    // Isolate this launch. The single-batch fallthrough logs a different line
+    // and never mentions round-robin chunking.
+    MPIHelpers::TestLogAssertionContext logCtx(
+        MPIHelpers::makeCombinedAssertionLogOptions(getTestMpiRank()));
+
+    ncclCeCollArgs collArgs{};
+    ASSERT_EQ(ncclCeLaunchBatchOps(comm, &params, stream, &collArgs), ncclSuccess);
+    ASSERT_EQ(hipStreamSynchronize(stream), hipSuccess);
+
+    const std::string log = logCtx.readNcclDebugLog() + logCtx.readPerRankStderrLog();
+    const std::string chunkMarker =
+        "Batch path with round-robin chunking (chunkSize=" + std::to_string(kChunk) +
+        "), numOps=" + std::to_string(kOps);
+    EXPECT_NE(log.find(chunkMarker), std::string::npos)
+        << "chunked launch did not take the round-robin wave path; log:\n"
+        << log;
+    EXPECT_EQ(log.find("Batch path without intraBatchSync"), std::string::npos)
+        << "chunked launch fell through to one batch; log:\n"
+        << log;
+
+    for(int i = 0; i < kOps; ++i)
+    {
+        const auto byteAt = [i](size_t b) { return ChunkedOpByte(i, b); };
+        size_t     errIdx = 0;
+        uint8_t    errExp = 0, errAct = 0;
+        EXPECT_TRUE(RCCLTestHelpers::verifyBufferData<uint8_t>(
+                        dst[i].get(), sizes[i], byteAt, 0, 0.0, &errIdx, &errExp, &errAct))
+            << "op " << i << " byte " << errIdx << " expected " << static_cast<int>(errExp)
+            << " got " << static_cast<int>(errAct);
+        EXPECT_TRUE(RCCLTestHelpers::verifyBufferData<uint8_t>(
+                        static_cast<uint8_t*>(dst[i].get()) + sizes[i], kSentinel,
+                        [kSentinelByte](size_t) { return kSentinelByte; }, 0, 0.0, &errIdx, &errExp,
+                        &errAct))
+            << "op " << i << " sentinel byte " << errIdx << " expected "
+            << static_cast<int>(kSentinelByte) << " got " << static_cast<int>(errAct);
+    }
+}
+
+// LAUNCH-04: round-robin chunking copies every byte and does not run past an op.
+TEST_F(CeInternalMPITest, LaunchChunkedUnequalSizes)
+{
+    CheckChunkedBatch(ceComm, getActiveStream());
+}
+
 // ===========================================================================
 // CeInternal_Neg – ncclCeImplemented logic (no CE hardware required)
 // ===========================================================================
@@ -650,16 +774,15 @@ TEST_F(CeInternalMPITest, LaunchFourOpsNullStreamSucceeds)
 // ncclFuncAllReduce). That PR updated the switch statement but never updated
 // this test, leaving a stale assertion that CE_Internal_Neg has failed on
 // ever since (verified identical on rccl/gfx1250:f43c171 and PR #8945 tip).
-// AllReduce's positive expectation now lives in NEG-02 below, alongside the
-// driver-gated checks for the other CE-supported collectives.
+// AllReduce and ReduceScatter positive expectations live in NEG-02 below,
+// alongside the driver-gated checks for the other CE-supported collectives.
 TEST(CeInternalNeg, CeImplementedReturnsFalseForUnsupported)
 {
-    EXPECT_FALSE(ncclCeImplemented(ncclFuncBroadcast,    ncclDevSum, ncclFloat32));
-    EXPECT_FALSE(ncclCeImplemented(ncclFuncReduceScatter, ncclDevSum, ncclFloat32));
+    EXPECT_FALSE(ncclCeImplemented(ncclFuncBroadcast, ncclDevSum, ncclFloat32));
 }
 
 // NEG-02: On ROCm 7.12+ or 7.0.2.x, ncclCeImplemented returns true for
-//         the five supported CE collectives.
+//         the supported CE collectives.
 TEST(CeInternalNeg, CeImplementedReturnsTrueOnSupportedDriver)
 {
     if(!isCeDriverSupported())
@@ -674,6 +797,7 @@ TEST(CeInternalNeg, CeImplementedReturnsTrueOnSupportedDriver)
     EXPECT_TRUE(ncclCeImplemented(ncclFuncScatter,   ncclDevSum, ncclFloat32));
     EXPECT_TRUE(ncclCeImplemented(ncclFuncGather,    ncclDevSum, ncclFloat32));
     EXPECT_TRUE(ncclCeImplemented(ncclFuncAllReduce, ncclDevSum, ncclFloat32));
+    EXPECT_TRUE(ncclCeImplemented(ncclFuncReduceScatter, ncclDevSum, ncclFloat32));
 }
 
 // NEG-03: ncclCeAlltoAllv rejects missing size metadata before launching transfers.
@@ -924,6 +1048,119 @@ TEST_F(CeAllReduceSpanningLsaTest, ForcedUnregisteredAllReduceUsesCe)
             EXPECT_NE(comm_->ceColl.ceARTmpBuf, nullptr) << "the CE AllReduce did not allocate staging";
         }
     }
+}
+
+// ===========================================================================
+// Internal RMA contexts on comms with unequal ranks per node
+//
+// ncclRmaProxyConnectOnce builds the hierarchical-CE internal contexts only when
+// ncclRmaWantInternalCtx says so, and ncclRmaProxyCreateContext is collective: a
+// rank that builds them while a peer does not leaves the first stuck in a handshake
+// the peer never answers (or fails the connect with a garbled handle). On a comm
+// that is not symmetric the device runtime overwrites each rank's LSA team size with
+// its own node size, so a gate that compares it against the largest node answers
+// differently on the largest node and on the others. Needs a comm that spans nodes
+// with different rank counts, e.g.
+//   mpirun --host a:8,b:4 -np 12   (NCCL_RMA_EAGER_INIT=1, NCCL_CTA_POLICY=2)
+// and NCCL_WIN_ENABLE=0 to take the non-symmetric path.
+// ===========================================================================
+
+class CeRmaInternalCtxUnevenNodesTest : public MPITestBase
+{
+protected:
+    ncclComm* comm_ = nullptr;
+
+    void SetUp() override
+    {
+        MPITestBase::SetUp();
+        if(::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure())
+            return;
+        if(!validateTestPrerequisites(/*min_processes=*/3, kNoProcessLimit,
+                                      /*require_power_of_two=*/false, /*min_nodes=*/2))
+            GTEST_SKIP() << "Requires 3+ ranks on 2+ nodes";
+        // The connect runs at comm init only when it is eager; otherwise it waits for the
+        // first window registration, which this test does not make.
+        if(MPIHelpers::getEnvParam("NCCL_RMA_EAGER_INIT", 0) != 1)
+            GTEST_SKIP() << "Needs NCCL_RMA_EAGER_INIT=1";
+
+        // A failed connect on some ranks (the defect under test) is reported on all of them.
+        ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+        comm_ = static_cast<ncclComm*>(getActiveCommunicator());
+        ASSERT_NE(comm_, nullptr);
+
+        // Node layout is comm-wide, so every rank takes the same branch below.
+        if(comm_->nNodes < 2 || comm_->minLocalRanks == comm_->maxLocalRanks)
+            GTEST_SKIP() << "Needs unequal ranks per node, e.g. --host a:8,b:4";
+        if(!MPIHelpers::allRanksTrue(comm_->hostRmaSupport))
+            GTEST_SKIP() << "Host RMA proxy is not available on this system";
+    }
+
+    void TearDown() override
+    {
+        comm_ = nullptr;
+        MPITestBase::TearDown();
+    }
+
+    // A public collective on the comm, with a per-rank pattern, so a comm left half
+    // initialised fails here rather than in a later test.
+    void expectAllGatherWorks()
+    {
+        constexpr size_t kCount = 256;
+        const int        nRanks = comm_->nRanks;
+        void*            send   = nullptr;
+        void*            recv   = nullptr;
+        ASSERT_EQ(hipSuccess, hipMalloc(&send, kCount * sizeof(int)));
+        RCCLTestGuards::DeviceBufferAutoGuard sendGuard(send);
+        ASSERT_EQ(hipSuccess, hipMalloc(&recv, kCount * nRanks * sizeof(int)));
+        RCCLTestGuards::DeviceBufferAutoGuard recvGuard(recv);
+
+        std::vector<int> host(kCount, comm_->rank + 1);
+        ASSERT_EQ(hipSuccess, hipMemcpy(send, host.data(), kCount * sizeof(int), hipMemcpyHostToDevice));
+        ASSERT_MPI_EQ(ncclSuccess, ncclAllGather(send, recv, kCount, ncclInt32, getActiveCommunicator(),
+                                                 getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+
+        std::vector<int> gathered(kCount * nRanks);
+        ASSERT_EQ(hipSuccess,
+                  hipMemcpy(gathered.data(), recv, gathered.size() * sizeof(int), hipMemcpyDeviceToHost));
+        bool ok = true;
+        for(int r = 0; r < nRanks; ++r)
+            for(size_t i = 0; i < kCount; ++i)
+                ok = ok && gathered[r * kCount + i] == r + 1;
+        EXPECT_TRUE(MPIHelpers::allRanksTrue(ok));
+    }
+};
+
+// RMA-INT-01: a non-symmetric comm never uses the hierarchical CE path, so none of its
+// ranks builds internal contexts. The connect completes everywhere (the defect failed it
+// on the largest node) and the comm runs a collective afterwards.
+TEST_F(CeRmaInternalCtxUnevenNodesTest, NonSymmetricCommBuildsNoInternalContextsOnAnyNode)
+{
+    if(MPIHelpers::getEnvParam("NCCL_WIN_ENABLE", 1) != 0)
+        GTEST_SKIP() << "Needs NCCL_WIN_ENABLE=0 for a non-symmetric comm";
+    ASSERT_MPI_FALSE(comm_->symmetricSupport);
+    if(!(comm_->config.CTAPolicy & NCCL_CTA_POLICY_ZERO))
+        GTEST_SKIP() << "Needs NCCL_CTA_POLICY=2, the policy that provisions internal contexts";
+
+    const auto& rma = comm_->rmaState.rmaProxyState;
+    EXPECT_TRUE(MPIHelpers::allRanksTrue(rma.connected)) << "the RMA proxy did not connect on every rank";
+    EXPECT_EQ(rma.numIntCtx, 0) << "rank " << comm_->rank << " built internal contexts on a non-symmetric comm";
+    ASSERT_NO_FATAL_FAILURE(expectAllGatherWorks());
+}
+
+// RMA-INT-02: whatever the symmetric setting, every rank of the comm decides alike. The
+// gate is part of a collective, so a split decision is the defect regardless of its value.
+TEST_F(CeRmaInternalCtxUnevenNodesTest, AllRanksAgreeOnInternalContexts)
+{
+    // Unequal ranks per node never take the hierarchical CE path, symmetric or not: the comm-wide
+    // LSA team is the gcd of the node sizes and stays below the largest node. So no rank builds the
+    // contexts, and every rank must say so. This pins the agreement invariant on the symmetric
+    // arm; the non-symmetric arm, where the old gate diverged per rank, is the test above.
+    const int  numIntCtx = comm_->rmaState.rmaProxyState.numIntCtx;
+    const bool none      = MPIHelpers::allRanksTrue(numIntCtx == 0);
+    EXPECT_TRUE(none) << "rank " << comm_->rank << " has " << numIntCtx
+                      << " internal contexts on a comm with unequal ranks per node";
+    ASSERT_NO_FATAL_FAILURE(expectAllGatherWorks());
 }
 
 // ===========================================================================

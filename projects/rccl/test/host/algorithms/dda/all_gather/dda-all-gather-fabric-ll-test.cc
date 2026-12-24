@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -35,6 +36,11 @@ constexpr size_t kSlotScratch = 2 * 8 * 32 * 16;
 template <int N>
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllGatherFabricLL<int8_t, N>);
+}
+
+template <int N>
+const void* InPlaceKernel() {
+  return KernelPtr(&dda::common::ddaAllGatherFabricLL<int8_t, N, true>);
 }
 
 class DdaAllGatherFabricLLMicrotest : public ::testing::Test {
@@ -65,6 +71,13 @@ class DdaAllGatherFabricLLMicrotest : public ::testing::Test {
     return ncclAllGatherDdaFabricLL(kSendbuff, kRecvbuff, sendcount, datatype, mock_.get(), kStream);
   }
 
+  const DdaLaunch& RunOneOn(const void* sendbuff, void* recvbuff, size_t sendcount, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllGatherDdaFabricLL(sendbuff, recvbuff, sendcount, datatype, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    return g_ddaLaunches.at(0);
+  }
+
   DdaFabricMockComm mock_;
   std::map<std::string, int64_t> params_;
 };
@@ -73,10 +86,6 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_BaselineFp32) {
   EXPECT_TRUE(Eligible(4));
 }
 
-TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_DdaLLZeroRejects) {
-  params_["RCCL_DDA_LL"] = 0;
-  EXPECT_FALSE(Eligible(4));
-}
 
 TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_NeedsCommAndBootstrap) {
   EXPECT_FALSE(ncclAllGatherDdaFabricLLEligible(nullptr, kSendbuff, kRecvbuff, 4, ncclFloat32));
@@ -90,8 +99,8 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_NeedsHandlerScratchAndPeersButNot
   for (int missing = 0; missing < 3; ++missing) {
     mock_.setFabricResourcesPresent(true);
     comm().ddaFabricMemHandler = missing == 0 ? nullptr : comm().ddaFabricMemHandler;
-    comm().ddaScratch = missing == 1 ? nullptr : comm().ddaScratch;
-    comm().ddaPeerPtrsDev = missing == 2 ? nullptr : comm().ddaPeerPtrsDev;
+    comm().ddaRegionLL.self = missing == 1 ? nullptr : comm().ddaRegionLL.self;
+    comm().ddaRegionLL.peersDev = missing == 2 ? nullptr : comm().ddaRegionLL.peersDev;
     EXPECT_FALSE(Eligible(4)) << "missing resource " << missing;
   }
 }
@@ -144,15 +153,15 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_GatheredTotalUpToAllGatherLLThres
 }
 
 TEST_F(DdaAllGatherFabricLLMicrotest, Eligible_PerRankPacketsMustFitTheSlot) {
-  comm().ddaScratchBytes = kSlotScratch;
+  comm().ddaRegionLL.bytes = kSlotScratch;
   EXPECT_TRUE(Eligible(64));
   EXPECT_FALSE(Eligible(68));
   // 31 packets per rank in the bank floor to a 16-packet slot.
-  comm().ddaScratchBytes = 2 * 8 * 31 * 16;
+  comm().ddaRegionLL.bytes = 2 * 8 * 31 * 16;
   EXPECT_TRUE(Eligible(32));
   EXPECT_FALSE(Eligible(36));
   // A bank under one 16-packet granule per rank leaves no slot at all.
-  comm().ddaScratchBytes = 2 * 8 * 15 * 16;
+  comm().ddaRegionLL.bytes = 2 * 8 * 15 * 16;
   EXPECT_FALSE(Eligible(4));
 }
 
@@ -178,7 +187,7 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Launch_FourAndEightRanksUnrolledOthersRunt
 }
 
 TEST_F(DdaAllGatherFabricLLMicrotest, Launch_PassesBuffersBytesEpochAndBank) {
-  comm().ddaScratchBytes = 4096 + 40;
+  comm().ddaRegionLL.bytes = 4096 + 40;
   ASSERT_EQ(Run(8, ncclFloat16), ncclSuccess);
   ASSERT_EQ(g_ddaLaunches.size(), 1u);
   const DdaLaunch& launch = g_ddaLaunches[0];
@@ -191,14 +200,14 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Launch_PassesBuffersBytesEpochAndBank) {
   EXPECT_EQ(launch.sharedMemBytes, 0u);
   EXPECT_EQ(launch.flags, 0u);
   ASSERT_EQ(launch.args.size(), 10u);
-  EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
+  EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaRegionLL.peersDev);
   EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
   EXPECT_EQ(launch.Arg<const int8_t*>(2), kSendbuff);
   EXPECT_EQ(launch.Arg<size_t>(3), 16u);
   EXPECT_EQ(launch.Arg<int>(4), 5);
   EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
   EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
-  EXPECT_EQ(launch.Arg<size_t>(8), 2064u);
+  EXPECT_EQ(launch.Arg<size_t>(8), 2048u);
   EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(9).flag, comm().abortFlagDev);
 }
 
@@ -219,6 +228,38 @@ TEST_F(DdaAllGatherFabricLLMicrotest, Launch_BlocksPerPeerFollowPacketCountCappe
 TEST_F(DdaAllGatherFabricLLMicrotest, Blocks_SizedOnBytesNotElements) {
   EXPECT_EQ(ncclAllGatherDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat16), 8u);
   EXPECT_EQ(ncclAllGatherDdaFabricLLBlocks(mock_.get(), 1024, ncclFloat32), 16u);
+}
+
+// sendbuff at recvbuff's self slot takes the kInPlace kernel, which reads that slot through recvbuff; sendbuff at
+// another rank's slot, at recvbuff itself (rank != 0) or elsewhere takes the plain one.
+TEST_F(DdaAllGatherFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
+  ASSERT_NE(Kernel<8>(), InPlaceKernel<8>());
+  constexpr size_t kCount = 4;
+  char* const recv = static_cast<char*>(kRecvbuff);
+  const size_t shard = kCount * sizeof(float);
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {8, {Kernel<8>(), InPlaceKernel<8>()}}, {4, {Kernel<4>(), InPlaceKernel<4>()}},
+      {12, {Kernel<0>(), InPlaceKernel<0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    comm().rank = nRanks == 4 ? 3 : 7;
+    void* self = recv + comm().rank * shard;
+    const DdaLaunch& launch = RunOneOn(self, kRecvbuff, kCount, ncclFloat32);
+    EXPECT_EQ(launch.kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
+    EXPECT_EQ(launch.Arg<const int8_t*>(2), self);
+    EXPECT_EQ(RunOneOn(recv + (comm().rank - 1) * shard, kRecvbuff, kCount, ncclFloat32).kernel, kernels.first)
+      << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kRecvbuff, kRecvbuff, kCount, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, kCount, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  // Rank 0's self slot is recvbuff itself.
+  comm().nRanks = 8;
+  comm().rank = 0;
+  EXPECT_EQ(RunOneOn(kRecvbuff, kRecvbuff, kCount, ncclFloat32).kernel, InPlaceKernel<8>());
+  comm().rank = 7;
+  EXPECT_EQ(RunOneOn(recv + 7 * shard, kRecvbuff, 2 * kCount, ncclBfloat16).kernel, InPlaceKernel<8>());
+  EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 2 * kCount, ncclBfloat16).kernel, Kernel<8>());
 }
 
 TEST_F(DdaAllGatherFabricLLMicrotest, Launch_LaunchErrorIsReported) {

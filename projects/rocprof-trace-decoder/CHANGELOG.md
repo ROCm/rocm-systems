@@ -1,10 +1,21 @@
 # Rocprof Trace Decoder Changelog
 
-## Unreleased version 0.2.3
+## Unreleased version 0.3.0
+
+### Added
+
+- Applications can decode SQTT device markers with `ROCPROFILER_THREAD_TRACE_DECODER_RECORD_MARKER` and select record types with `rocprof_trace_decoder_set_record_enabled`.
+
+### Changed
+
+- The shared library's SONAME is now `librocprof-trace-decoder.so.0.3`. Binaries linked against `.so.0.2` need the 0.2 library installed until they are relinked.
+
+## Changelog for version 0.2.3
 
 ### Added
 
 - Added new WMMA instruction encodings (8- and 16-cycle variants), decoded as VALU instructions.
+- Added `dispatch_id` to dispatch and occupancy records, and `ROCPROF_TRACE_DECODER_EVENT_DISPATCH_END` events marking when all waves of a dispatch ended (RDNA). IDs are unique only within an ME/pipe.
 
 ## Changelog for version 0.2.2 | ROCm 10.2
 

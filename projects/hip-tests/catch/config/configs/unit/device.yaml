@@ -12,6 +12,9 @@ device:
   Unit_hipDeviceFlushGPUDirectRDMAWrites_AttributesMatchProperties:
     <<: *level_default
     tags: [query]
+  Unit_hipDeviceFlushGPUDirectRDMAWrites_VmmImpliesRdma:
+    <<: *level_default
+    tags: [query]
   Unit_hipDeviceFlushGPUDirectRDMAWrites_CapabilityConsistency:
     <<: *level_default
     tags: [query]
@@ -99,6 +102,9 @@ device:
   Unit_hipDeviceGetCacheConfig_Positive_Default:
     <<: *level_default
     tags: [config, P0]
+  Unit_hipDeviceGetCacheConfig_Positive_RoundTrip:
+    <<: *level_default
+    tags: [config, P1]
   Unit_hipDeviceSynchronize_Positive_Empty_Streams:
     <<: *level_default
     tags: [synchronization, P0]
@@ -144,6 +150,9 @@ device:
   Unit_hipGetDeviceCount_HideDevices:
     <<: *level_default
     tags: [multigpu, query, P0]
+  Unit_hipGetDeviceCount_KeepsCpuAffinity:
+    <<: *level_default
+    tags: [query]
   Unit_hipGetDeviceProperties_ArchPropertiesTst:
     <<: *level_default
     tags: [query, smoke, P0]
@@ -222,6 +231,12 @@ device:
   Unit_hipDeviceGetLuid_VerifyLuidFrm_hipGetDeviceProperties:
     <<: *level_default
     tags: [query]
+  Unit_hipDeviceGetExecAffinitySupport_Positive:
+    <<: *level_2
+    tags: [query]
+  Unit_hipDeviceGetExecAffinitySupport_Negative:
+    <<: *level_2
+    tags: [query]
   Unit_Uuid_FntlTstsFor_SetEnv_HIP_VISIBLE_DEVICES:
     <<: *level_default
     disabled:
@@ -260,13 +275,19 @@ device:
     tags: [multigpu, P0]
   Unit_hipExtGetLinkTypeAndHopCount_Positive_Basic:
     <<: *level_default
-    tags: [query, P0]
+    tags: [query, P0, multigpu]
   Unit_hipExtGetLinkTypeAndHopCount_Negative_Parameters:
     <<: *level_default
     tags: [query, P0]
   Unit_hipDeviceSetLimit_Positive_StackSize:
     <<: *level_default
     tags: [config, P0]
+  Unit_hipDeviceSetLimit_Positive_LargeDynamicStack:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2744 - on Windows ROCr (gfx1101) the large stack kernel fails with scratch_size overflow, too many resources requested for launch."
+    tags: [config]
   Unit_hipDeviceSetLimit_Positive_PrintfFifoSize:
     <<: *level_default
     tags: [config]
@@ -315,6 +336,22 @@ device:
   Unit_hipDeviceGetSetLimit_Scratch_SetGetThreads:
     <<: *level_default
     tags: [config]
+  # GL2 Residency Control Tests - Compact Version (5 tests)
+  Unit_hipDeviceLimit_PersistingL2Cache_Comprehensive:
+    <<: *level_2
+    tags: [config, gl2_residency, P0]
+  Unit_hipDeviceLimit_PersistingL2Cache_BoundaryTests:
+    <<: *level_2
+    tags: [config, gl2_residency]
+  Unit_hipDeviceLimit_PersistingL2Cache_KernelIntegration:
+    <<: *level_2
+    tags: [config, gl2_residency, P0]
+  Unit_hipDeviceLimit_PersistingL2Cache_Concurrency:
+    <<: *level_2
+    tags: [config, gl2_residency, multigpu]
+  Unit_hipDeviceLimit_PersistingL2Cache_NegativeParams:
+    <<: *level_2
+    tags: [config, gl2_residency]
   Unit_hipDeviceSetSharedMemConfig_Positive_Basic:
     <<: *level_default
     tags: [config, P0]
@@ -372,6 +409,15 @@ device:
   Unit_hipInit_Positive:
     <<: *level_default
     tags: [init, smoke, P0]
+  Unit_hipInit_Positive_NoQueuesAtInit:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, amd_wsl, nvidia_linux, nvidia_windows]
+      reason: "ROCM-34268 - counts the process's KFD create-queue ioctls: unit/device/CMakeLists.txt builds it only for AMD on UNIX, and WSL has no KFD."
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - ffm#6149: the rocm-npi-dev FFM test workflow still loads the model through the HSA_MODEL_LIB hook, which bypasses libc ioctl() so no queue is counted; passes with the LD_PRELOAD interposer, re-enable when that workflow switches to it; needs to be re-triaged."
+    tags: [init, P0]
   Unit_hipInit_Negative:
     <<: *level_default
     disabled:
@@ -435,7 +481,8 @@ device:
   Unit_hipGetProcAddress_SetGetMemPoolAPIs:
     <<: *level_default
     tags: [multigpu, P0]
-  Unit_hipGetDriverEntryPoint_Positive: *level_default
+  Unit_hipGetDriverEntryPoint_Positive:
+    <<: *level_default
   Unit_hipGetDriverEntryPoint_Negative: *level_default
   Unit_hipGetDriverEntryPoint_spt_Positive: *level_default
   Unit_hipGetDriverEntryPoint_spt_Negative: *level_default
@@ -453,6 +500,20 @@ device:
       targets: [amd_wsl]
       reason: "AIRUNTIME-2744 - gfx1201 (amd_wsl) self-skips: variant skipped. Needs re-triage."
     tags: [multigpu]
+  Unit_hipAmdFileIo_Negative_InvalidFd:
+    <<: *level_default
+  Unit_hipAmdFileIo_Negative_NullDevicePtr:
+    <<: *level_default
+  Unit_hipAmdFileIo_ValidArgs_ErrorStateConsistent:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "ROCM-34884 - FFM aborts on the AIS ioctl"
+  Unit_hipAmdFileIo_Positive_WriteRead:
+    <<: *level_default
+    disabled:
+      targets: [amd_linux, amd_windows, amd_wsl, nvidia_linux, nvidia_windows]
+      reason: "AIRUNTIME-2892 - AIS file I/O support is HW specific and needs to be further triaged in CI."
   Unit_hipIpcOpenMemHandle_Negative_Open_In_Creating_Process:
     <<: *level_default
     tags: [P0]

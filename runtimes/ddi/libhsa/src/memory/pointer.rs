@@ -4,11 +4,24 @@
 //! HSA pointer metadata, access, and migration operations.
 
 use super::*;
+use std::borrow::Cow;
 
 /// Finds the owned allocation containing a device address.
-pub(super) fn owned_memory(runtime: &HsaState, address: usize) -> Option<&Memory> {
-    runtime
-        .memory_state
+pub(crate) fn owned_memory(runtime: &HsaSession, address: usize) -> Option<&Memory> {
+    let state = &runtime.memory_state;
+    let end = state
+        .allocation_bases
+        .partition_point(|base| *base <= address);
+    if let Some(memory) = state.allocation_bases[..end]
+        .last()
+        .and_then(|base| state.allocations.get(base))
+        .filter(|memory| memory.contains(address))
+    {
+        return Some(memory);
+    }
+    // A failed native free may restore a registration without indexing it.
+    // A mapping can also have a second, nonadjacent device address.
+    state
         .allocations
         .values()
         .find(|memory| memory.contains(address))
@@ -28,28 +41,128 @@ pub(super) fn owned_memory(runtime: &HsaState, address: usize) -> Option<&Memory
         })
 }
 
-/// Builds HSA pointer metadata for an address known to the runtime.
-pub(super) fn pointer_description(
-    runtime: &HsaState,
+/// Builds internal pointer metadata, including placement for copy routing.
+pub(crate) fn pointer_description(
+    runtime: &HsaSession,
     address: usize,
 ) -> Option<PointerDescription> {
-    vmem_pointer_description(runtime, address).or_else(|| {
-        owned_memory(runtime, address)
+    pointer_description_for_range(runtime, address, 1)
+}
+
+/// Selects a complete locked range when several registrations share an alias.
+pub(crate) fn pointer_description_for_range(
+    runtime: &HsaSession,
+    address: usize,
+    size: usize,
+) -> Option<PointerDescription> {
+    describe_range(runtime, address, size).map(Cow::into_owned)
+}
+
+/// Pool and import records can be read in place while the registry is locked.
+/// Virtual and locked ranges need a projection specific to the supplied view.
+fn describe_range(
+    runtime: &HsaSession,
+    address: usize,
+    size: usize,
+) -> Option<Cow<'_, PointerDescription>> {
+    vmem_pointer_description(runtime, address)
+        .map(Cow::Owned)
+        .or_else(|| owned_memory(runtime, address).map(|memory| Cow::Borrowed(&memory.description)))
+        .or_else(|| {
+            runtime
+                .memory_state
+                .locked_pointer_description(address, size)
+                .map(Cow::Owned)
+        })
+}
+
+impl MemoryState {
+    /// Finds one complete live registration with access for the selected GPU.
+    pub(super) fn locked_gpu_description(
+        &self,
+        address: usize,
+        size: usize,
+        gpu: HsaAgent,
+    ) -> Option<PointerDescription> {
+        self.locked_allocations
+            .iter()
+            .rev()
+            .find(|memory| {
+                memory.description.offset_range(address, size).is_some()
+                    && memory.description.accessible.contains(&gpu)
+                    && !memory.description.host_base.is_some_and(|host| {
+                        matches!(self.host_locks.get(&host), Some(HostLockState::Retiring))
+                    })
+            })
             .map(|memory| memory.description.clone())
+    }
+
+    /// Keeps retiring aliases recognizable and rejects access through their metadata.
+    pub(super) fn locked_pointer_description(
+        &self,
+        address: usize,
+        size: usize,
+    ) -> Option<PointerDescription> {
+        let memory = self
+            .locked_allocations
+            .iter()
+            .rev()
+            .find(|memory| {
+                memory.description.offset_range(address, size).is_some()
+                    && !memory.description.host_base.is_some_and(|host| {
+                        matches!(self.host_locks.get(&host), Some(HostLockState::Retiring))
+                    })
+            })
             .or_else(|| {
-                runtime
-                    .memory_state
-                    .locked_allocations
+                self.locked_allocations
+                    .iter()
+                    .rev()
+                    .find(|memory| memory.description.offset_range(address, size).is_some())
+            })
+            .or_else(|| {
+                self.locked_allocations
                     .iter()
                     .rev()
                     .find(|memory| memory.contains(address))
-                    .map(|memory| memory.description.clone())
-            })
-    })
+            })?;
+        let mut description = memory.description.clone();
+        if description
+            .host_base
+            .is_some_and(|host| matches!(self.host_locks.get(&host), Some(HostLockState::Retiring)))
+        {
+            // An unknown address would be accepted as an ordinary CPU pointer.
+            // Retain its bounds until every native owner finishes cleanup.
+            description.pointer_type = POINTER_TYPE_RESERVED_ADDR;
+            description.accessible.clear();
+        }
+        Some(description)
+    }
+}
+
+/// Projects pointer metadata to the public allocation-ownership contract.
+pub(crate) fn pointer_info_description(
+    runtime: &HsaSession,
+    address: usize,
+) -> Option<Cow<'_, PointerDescription>> {
+    let mut description = describe_range(runtime, address, 1)?;
+    let imported = runtime
+        .memory_state
+        .vmem_mappings
+        .range(..=address)
+        .next_back()
+        .filter(|(_, mapping)| mapping.contains(address))
+        .and_then(|(_, mapping)| runtime.memory_state.vmem_handles.get(&mapping.handle))
+        .is_some_and(VmemHandle::imported);
+    if imported {
+        // Import placement is useful for selecting copy agents, but does not
+        // identify the exporter's owning agent.
+        description.to_mut().owner = HsaAgent { handle: 0 };
+    }
+    Some(description)
 }
 
 /// Builds pointer metadata for a virtual memory mapping.
-fn vmem_pointer_description(runtime: &HsaState, address: usize) -> Option<PointerDescription> {
+fn vmem_pointer_description(runtime: &HsaSession, address: usize) -> Option<PointerDescription> {
     if let Some((_, mapping)) = runtime
         .memory_state
         .vmem_mappings
@@ -68,12 +181,32 @@ fn vmem_pointer_description(runtime: &HsaState, address: usize) -> Option<Pointe
             .filter(|(_, access)| access.permissions != ACCESS_PERMISSION_NONE)
             .map(|(&agent, _)| HsaAgent { handle: agent })
             .collect();
-        let host_access = mapping
-            .access
-            .get(&CPU_AGENT)
-            .is_some_and(|access| access.permissions != ACCESS_PERMISSION_NONE);
+        let host_access = mapping.access.iter().any(|(handle, access)| {
+            runtime.agents.is_cpu_agent(HsaAgent { handle: *handle })
+                && access.permissions != ACCESS_PERMISSION_NONE
+        });
         let owner = pool_owner(runtime, handle.pool).unwrap_or(HsaAgent { handle: 0 });
-        let global_flags = pool_global_flags(runtime, handle.pool).unwrap_or(0);
+        // Placement of an imported object supplies a routing hint only.
+        // Only a local allocation has known pool and creation properties.
+        let (global_flags, alloc_flags) = if let VmemBacking::Owned { flags, .. } = &handle.backing
+        {
+            let pool_flags = pool_global_flags(runtime, handle.pool)?;
+            let global = effective_global_flags(
+                pool_flags,
+                flags & ALLOC_UNCACHED != 0,
+                flags & ALLOC_PCIE != 0,
+            );
+            let mut properties = allocation_properties(pool_flags, *flags);
+            if cpu_pool(handle.pool) {
+                properties |= POINTER_ALLOC_NONPAGED;
+            }
+            if host_access {
+                properties |= POINTER_ALLOC_HOST_ACCESS;
+            }
+            (global, properties)
+        } else {
+            (0, 0)
+        };
         return Some(PointerDescription {
             pointer_type: POINTER_TYPE_HSA_VMEM,
             agent_base: mapping.address,
@@ -82,15 +215,7 @@ fn vmem_pointer_description(runtime: &HsaState, address: usize) -> Option<Pointe
             owner,
             global_flags,
             registered: true,
-            alloc_flags: if cpu_pool(handle.pool) {
-                POINTER_ALLOC_NONPAGED
-            } else {
-                0
-            } | if host_access {
-                POINTER_ALLOC_HOST_ACCESS
-            } else {
-                0
-            },
+            alloc_flags,
             user_data: reservation.description.user_data,
             accessible,
         });
@@ -101,37 +226,103 @@ fn vmem_pointer_description(runtime: &HsaState, address: usize) -> Option<Pointe
         .range(..=address)
         .next_back()
         .filter(|(_, reservation)| reservation.contains_range(address, 1))
-        .map(|(_, reservation)| reservation.description.clone())
+        .map(|(_, reservation)| {
+            let mut description = reservation.description.clone();
+            if let Some((start, size)) = svm::committed_range(&reservation.svm_ranges, address)
+            {
+                description.pointer_type = POINTER_TYPE_SVM;
+                description.agent_base = start;
+                description.host_base = Some(start);
+                description.size = size;
+                description.alloc_flags = POINTER_ALLOC_HOST_ACCESS;
+                description.accessible = runtime.agents.cpus.iter().enumerate()
+                    .map(|(index, _)| HsaAgent { handle: CPU_AGENT + index as u64 }).collect();
+                if let Ok(service) = svm_service(runtime, None) {
+                    use rocddi::memory::advice::{AdviceProperty, AdviceQuery, AdviceState, AdviceValue};
+                    if let Ok(values) = service.query(start as u64, size as u64, &[
+                        AdviceQuery::Property(AdviceProperty::HostAccess),
+                        AdviceQuery::Property(AdviceProperty::Coherent),
+                    ]) {
+                        if let [AdviceValue::Property(host), AdviceValue::Property(coherent)] = values.as_slice() {
+                            if *host != AdviceState::Enabled {
+                                description.host_base = None;
+                                description.alloc_flags = 0;
+                                description.accessible.clear();
+                            }
+                            description.global_flags = match coherent {
+                                AdviceState::Enabled => POOL_FLAG_FINE,
+                                AdviceState::Disabled => POOL_FLAG_COARSE,
+                                AdviceState::Mixed => 0,
+                            };
+                        }
+                    }
+                    for (index, gpu) in runtime.agents.gpus.iter().enumerate() {
+                        let Ok(target) = service.target(&gpu.device) else { continue; };
+                        let query = rocddi::memory::advice::AdviceQuery::Access(target);
+                        if service.query(start as u64, size as u64, &[query]).is_ok_and(|values| {
+                            matches!(values.as_slice(), [rocddi::memory::advice::AdviceValue::Access(
+                                rocddi::memory::advice::AdviceAccess::Accessible
+                                | rocddi::memory::advice::AdviceAccess::AccessibleInPlace
+                            )])
+                        }) {
+                            description.accessible.push(HsaAgent { handle: GPU_AGENT_BASE + index as u64 });
+                        }
+                    }
+                }
+            }
+            description
+        })
+}
+
+/// Resolves a registered host alias with the requested CPU permissions.
+/// Unknown ranges return `Ok(None)` without assuming host accessibility.
+pub(crate) fn registered_host_address(
+    runtime: &HsaSession,
+    address: usize,
+    size: usize,
+    required_access: u32,
+) -> Result<Option<usize>, Status> {
+    address.checked_add(size).ok_or(INVALID_ARGUMENT)?;
+    if let Some(description) = pointer_description_for_range(runtime, address, size) {
+        if description.pointer_type == POINTER_TYPE_RESERVED_ADDR {
+            return Err(INVALID_ALLOCATION);
+        }
+        if description.pointer_type == POINTER_TYPE_HSA_VMEM
+            && !description
+                .accessible
+                .iter()
+                .copied()
+                .filter(|agent| runtime.agents.is_cpu_agent(*agent))
+                .any(|agent| {
+                    vmem_copy_access(runtime, &description, agent, required_access).is_ok()
+                })
+        {
+            return Err(INVALID_ALLOCATION);
+        }
+        return description
+            .host_range(address, size)
+            .map(Some)
+            .ok_or(INVALID_ALLOCATION);
+    }
+    Ok(None)
 }
 
 /// Returns a host-accessible address for a validated copy range.
-pub(super) fn host_copy_address(
-    runtime: &HsaState,
+pub(crate) fn host_copy_address(
+    runtime: &HsaSession,
     address: usize,
     size: usize,
     required_access: u32,
 ) -> Result<usize, Status> {
-    address.checked_add(size).ok_or(INVALID_ARGUMENT)?;
-    if let Some(description) = pointer_description(runtime, address) {
-        if description.pointer_type == POINTER_TYPE_RESERVED_ADDR {
-            return Err(INVALID_ALLOCATION);
-        }
-        vmem_copy_access(
-            runtime,
-            &description,
-            HsaAgent { handle: CPU_AGENT },
-            required_access,
-        )?;
-        return description
-            .host_range(address, size)
-            .ok_or(INVALID_ALLOCATION);
+    if let Some(host) = registered_host_address(runtime, address, size, required_access)? {
+        return Ok(host);
     }
     crate::loader::loaded_host_range(&runtime.loader, address, size)
         .map(|host| host.unwrap_or(address))
 }
 
 /// Checks copy pointers and size, distinguishing an empty copy.
-pub(super) fn memory_copy_has_work(
+pub(crate) fn memory_copy_has_work(
     destination: *mut c_void,
     source: *const c_void,
     size: usize,
@@ -143,7 +334,7 @@ pub(super) fn memory_copy_has_work(
 }
 
 /// Computes the byte extent of a 32-bit fill operation.
-pub(super) fn memory_fill_size(
+pub(crate) fn memory_fill_size(
     pointer: *mut c_void,
     count: usize,
 ) -> Result<Option<usize>, Status> {
@@ -161,7 +352,7 @@ pub(super) fn memory_fill_size(
 }
 
 /// Writes pointer info to the validated destination.
-pub(super) unsafe fn write_pointer_info(
+pub(crate) unsafe fn write_pointer_info(
     destination: *mut HsaAmdPointerInfo,
     input_size: u32,
     description: Option<&PointerDescription>,
@@ -207,87 +398,12 @@ pub(super) unsafe fn write_pointer_info(
     }
 }
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_pointer_info")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-/// Writes the allocation type, bounds, and owner for a pointer.
-pub unsafe extern "C" fn hsa_amd_pointer_info(
-    pointer: *const c_void,
-    info: *mut HsaAmdPointerInfo,
-    allocator: PointerAllocator,
-    num_agents_accessible: *mut u32,
-    accessible: *mut *mut HsaAgent,
-) -> Status {
-    boundary(|| {
-        if pointer.is_null() || info.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        // SAFETY: The ABI requires info to reference initialized size storage.
-        let input_size = unsafe { info.cast::<u32>().read() };
-        if input_size == 0 {
-            return INVALID_ARGUMENT;
-        }
-        let description = {
-            let guard = match lock() {
-                Ok(guard) => guard,
-                Err(status) => return status,
-            };
-            let runtime = match guard.as_ref() {
-                Some(runtime) => runtime,
-                None => return NOT_INITIALIZED,
-            };
-            pointer_description(runtime, pointer as usize)
-        };
-        // SAFETY: The caller supplies input_size writable bytes at info.
-        unsafe { write_pointer_info(info, input_size, description.as_ref()) };
-
-        let (Some(description), Some(allocator)) = (description, allocator) else {
-            return SUCCESS;
-        };
-        if num_agents_accessible.is_null() || accessible.is_null() {
-            return SUCCESS;
-        }
-        let count = match u32::try_from(description.accessible.len()) {
-            Ok(count) => count,
-            Err(_) => return OUT_OF_RESOURCES,
-        };
-        // SAFETY: Both output pointers were checked above.
-        unsafe { num_agents_accessible.write(count) };
-        if description.accessible.is_empty() {
-            // SAFETY: The caller supplied writable pointer storage.
-            unsafe { accessible.write(std::ptr::null_mut()) };
-            return SUCCESS;
-        }
-        let Some(bytes) = description
-            .accessible
-            .len()
-            .checked_mul(size_of::<HsaAgent>())
-        else {
-            return OUT_OF_RESOURCES;
-        };
-        // SAFETY: The allocator is supplied by the caller for this exact purpose.
-        let storage = unsafe { allocator(bytes) }.cast::<HsaAgent>();
-        if storage.is_null() {
-            return OUT_OF_RESOURCES;
-        }
-        // SAFETY: The allocator returned storage for every accessible handle and
-        // the caller supplied writable output pointer storage.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                description.accessible.as_ptr(),
-                storage,
-                description.accessible.len(),
-            );
-            accessible.write(storage);
-        }
-        SUCCESS
-    })
-}
-
 /// Attaches caller data to a tracked allocation or reserved address range.
-fn set_pointer_userdata(runtime: &mut HsaState, address: usize, user_data: usize) -> bool {
+pub(crate) fn set_pointer_userdata(
+    runtime: &mut HsaSession,
+    address: usize,
+    user_data: usize,
+) -> bool {
     if let Some((_, reservation)) = runtime
         .memory_state
         .vmem_reservations
@@ -323,226 +439,4 @@ fn set_pointer_userdata(runtime: &mut HsaState, address: usize, user_data: usize
         }
     }
     false
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_pointer_info_set_userdata")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-/// Associates caller-owned data with a tracked allocation.
-pub unsafe extern "C" fn hsa_amd_pointer_info_set_userdata(
-    pointer: *const c_void,
-    user_data: *mut c_void,
-) -> Status {
-    boundary(|| {
-        let mut guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let runtime = match initialized_mut(&mut guard) {
-            Ok(runtime) => runtime,
-            Err(status) => return status,
-        };
-        if pointer.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        if set_pointer_userdata(runtime, pointer as usize, user_data as usize) {
-            SUCCESS
-        } else {
-            INVALID_ARGUMENT
-        }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_agents_allow_access")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-/// Grants the listed agents access to a memory allocation.
-pub unsafe extern "C" fn hsa_amd_agents_allow_access(
-    num_agents: u32,
-    agents: *const HsaAgent,
-    flags: *const u32,
-    pointer: *const c_void,
-) -> Status {
-    boundary(|| {
-        if num_agents == 0 || agents.is_null() || !flags.is_null() || pointer.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        let mut guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let runtime = match initialized_mut(&mut guard) {
-            Ok(runtime) => runtime,
-            Err(status) => return status,
-        };
-        // SAFETY: The caller supplies num_agents readable entries.
-        let agents = unsafe { std::slice::from_raw_parts(agents, num_agents as usize) };
-        if agents.iter().any(|agent| !runtime.is_agent(*agent)) {
-            return INVALID_AGENT;
-        }
-        let Some(key) = runtime
-            .memory_state
-            .allocations
-            .iter()
-            .find(|(_, memory)| memory.contains(pointer as usize))
-            .map(|(key, _)| *key)
-        else {
-            // This API is defined for memory-pool allocations. IPC, graphics,
-            // and locked ranges need their own native mapping lifecycle.
-            return INVALID_ALLOCATION;
-        };
-        let memory = &runtime.memory_state.allocations[&key];
-        if runtime
-            .memory_state
-            .copy_borrowed(memory.description.agent_base)
-        {
-            return OUT_OF_RESOURCES;
-        }
-        let owner = memory.description.owner;
-        let storage = if owner.handle == CPU_AGENT {
-            PoolStorage::System
-        } else if memory.pool_global_flags & POOL_FLAG_FINE != 0 {
-            PoolStorage::LocalFine
-        } else {
-            PoolStorage::LocalCoarse
-        };
-        if agents.iter().any(|agent| {
-            agent_pool_relationship(runtime, *agent, owner, storage).0 == POOL_ACCESS_NEVER
-                || (agent.handle == CPU_AGENT && memory.description.host_base.is_none())
-        }) {
-            return INVALID_ARGUMENT;
-        }
-        let mut desired = Vec::new();
-        if desired.try_reserve(agents.len().saturating_add(1)).is_err() {
-            return OUT_OF_RESOURCES;
-        }
-        for agent in agents.iter().copied().chain(std::iter::once(owner)) {
-            if !desired.contains(&agent) {
-                desired.push(agent);
-            }
-        }
-        let mut devices = Vec::new();
-        if devices.try_reserve(desired.len()).is_err() {
-            return OUT_OF_RESOURCES;
-        }
-        for agent in &desired {
-            if let Some(index) = runtime.gpu_index(*agent) {
-                devices.push(&runtime.gpus[index].device);
-            }
-        }
-        let Some(origin) = runtime
-            .gpus
-            .iter()
-            .map(|gpu| &gpu.device)
-            .find(|device| memory.allocation.originates_from(device))
-        else {
-            return ERROR;
-        };
-        let Some(memory) = runtime.memory_state.allocations.get_mut(&key) else {
-            return ERROR;
-        };
-        match memory.allocation.set_device_access(origin, &devices) {
-            Ok(()) => {
-                memory.description.accessible = desired;
-                SUCCESS
-            }
-            Err(error) => {
-                // Native calls can complete a prefix before reporting failure.
-                // Report only mappings still known to be available.
-                let cpu = HsaAgent { handle: CPU_AGENT };
-                let cpu_accessible = owner == cpu || memory.description.accessible.contains(&cpu);
-                memory.description.accessible.clear();
-                if memory
-                    .description
-                    .accessible
-                    .try_reserve(runtime.gpus.len() + usize::from(cpu_accessible))
-                    .is_ok()
-                {
-                    if cpu_accessible {
-                        memory.description.accessible.push(cpu);
-                    }
-                    for (index, gpu) in runtime.gpus.iter().enumerate() {
-                        if memory.allocation.device_address(&gpu.device).is_ok() {
-                            memory.description.accessible.push(HsaAgent {
-                                handle: GPU_AGENT_BASE + index as u64,
-                            });
-                        }
-                    }
-                }
-                match error.kind() {
-                    rocddi::ErrorKind::InvalidArgument | rocddi::ErrorKind::Unsupported => {
-                        INVALID_ARGUMENT
-                    }
-                    _ => map_error(error),
-                }
-            }
-        }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_memory_pool_can_migrate")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-/// Reports whether memory can migrate between two pools.
-pub unsafe extern "C" fn hsa_amd_memory_pool_can_migrate(
-    source_pool: HsaMemoryPool,
-    destination_pool: HsaMemoryPool,
-    result: *mut bool,
-) -> Status {
-    boundary(|| {
-        let guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let Some(runtime) = guard.as_ref() else {
-            return NOT_INITIALIZED;
-        };
-        if result.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        if pool_owner(runtime, source_pool).is_none()
-            || pool_owner(runtime, destination_pool).is_none()
-        {
-            return INVALID_MEMORY_POOL;
-        }
-        // ROCr does not currently implement migration between otherwise valid
-        // memory pools and publishes a negative result before reporting that.
-        unsafe { result.write(false) };
-        OUT_OF_RESOURCES
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_memory_migrate")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-/// Migrates an allocation to the requested memory pool.
-pub unsafe extern "C" fn hsa_amd_memory_migrate(
-    pointer: *const c_void,
-    memory_pool: HsaMemoryPool,
-    flags: u32,
-) -> Status {
-    boundary(|| {
-        let guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let Some(runtime) = guard.as_ref() else {
-            return NOT_INITIALIZED;
-        };
-        if pointer.is_null() || flags != 0 {
-            return INVALID_ARGUMENT;
-        }
-        if pool_owner(runtime, memory_pool).is_none() {
-            return INVALID_MEMORY_POOL;
-        }
-        OUT_OF_RESOURCES
-    })
 }

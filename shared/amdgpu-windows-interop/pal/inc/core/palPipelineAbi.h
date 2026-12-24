@@ -85,8 +85,6 @@ enum class AmdGpuMachineType : uint8
     Gfx1171 = 0x5E,  ///< EF_AMDGPU_MACH_AMDGCN_GFX1171
     Gfx1200   = 0x48,  ///< EF_AMDGPU_MACH_AMDGCN_GFX1200
     Gfx1201   = 0x4E,  ///< EF_AMDGPU_MACH_AMDGCN_GFX1201
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 958
-#endif
 };
 
 /// AmdGpuFeatureV4Type for the feature selection mask bits in e_flags.
@@ -133,8 +131,6 @@ enum GfxIpStepping : uint16
     // GFXIP 12.0.x steppings:
     GfxIpSteppingNavi44        = 0,
     GfxIpSteppingNavi48        = 1,
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 958
-#endif
 };
 
 /// Name of the section where our pipeline binaries store the disassembly for all shader stages.
@@ -580,20 +576,6 @@ enum class UserDataMapping : uint32
                                          ///  and topology. It can be valid for various shader stages.
     DynamicStateTable     = 0x10000024,  ///< 32-bit pointer to GPU memory containing dynamic state table.
 
-#if PAL_WORK_LISTS_SUPPORT
-    StateTableEntryAddr   = 0x10000025,  ///< 64-bit pointer to GPU memory containing the current state-block table
-                                         ///  entry active during a Work List dispatch or draw.  Can be omitted if
-                                         ///  the shader doesn't have non-uniform user-data arguments stored in the
-                                         ///  state-block table.
-    PrimaryRecordAddr     = 0x10000026,  ///< 64-bit pointer to GPU memory containing the current primary record which
-                                         ///  corresponds to the current Work List dispatch or draw.  Can be omitted if
-                                         ///  the shader doesn't have any user-data overridden in its primary record.
-    SecondaryRecordAddr   = 0x10000027,  ///< 64-bit pointer to GPU memory containing the current secondary record
-                                         ///  which corresponds to the current Work List dispatch or draw.  Can be
-                                         ///  omitted if the shader doesn't have any user-data overridden in its
-                                         ///  secondary record.
-#endif
-
     // Range of values for a user data PAL metadata register to be resolved at pipeline create time in PAL.
     // PipelineLinkStart+N is initialized by PAL to the (low 32 bits of the) address of symbol _amdgpu_pipelineLinkN
     // in any ELF piece of the pipeline. For odd N, the symbol is optional; if it is not present, the register is
@@ -874,7 +856,8 @@ enum class PointSpriteSelect : uint32
 };
 
 /// Geometry Shader output primitive type.
-enum class GsOutPrimType : uint32
+/// Defined as uint64 as this is primarily used in a 64b bitfield in GsInfo in the ELF metadata.
+enum class GsOutPrimType : uint64
 {
     PointList = 0, ///< A list of individual vertices that make up points.
     LineStrip,     ///< Each additional vertex after the first two makes a new line.
@@ -908,17 +891,6 @@ enum class CbConstUsageType : uint8
     Other
 };
 
-#if PAL_WORK_LISTS_SUPPORT
-/// Different draw/dispatch operation types for a Work List.
-enum class WorkListOpType : uint8
-{
-    Dispatch     = 0,
-    Draw         = 1,
-    DrawIndexed  = 2,
-    DispatchMesh = 3,
-};
-#endif
-
 /// Defines the various methods for how tessellated patches can be distributed amongst the GPU's shader engines.
 enum class TessDistributionMode : uint8
 {
@@ -946,6 +918,89 @@ enum class ZOrder : uint8
 
  constexpr uint32 PipelineMetadataBase = 0x10000000; ///< Deprecated - Pipeline Metadata base value to be OR'd with the
                                                      ///  PipelineMetadataEntry value when saving to ELF.
+
+/// Indicates how rounding works when converting IEEE to fixed point.
+enum IeeeToFixedPointRoundMode : uint32
+{
+    Truncate = 0, // Common for OGL
+    Round,
+    RoundToEven, // Common for D3D
+    RoundToOdd
+};
+
+/// Indicates a fixed point format
+enum FixedPointFormat : uint32
+{
+    SixteenPointEight_FourFractionalBits = 0, // 16.8 fixed point. 1/16th ( 4 fractional bits used)
+    SixteenPointEight_ThreeFractionalBits,    // 16.8 fixed point. 1/8th ( 3 fractional bits used)
+    SixteenPointEight_TwoFractionalBits,      // 16.8 fixed point. 1/4th ( 2 fractional bits used)
+    SixteenPointEight_OneFractionalBits,      // 16.8 fixed point. 1/2 ( 1 fractional bit used)
+    SixteenPointEight_ZeroFractionalBits,     // 16.8 fixed point. 1 ( 0 fractional bits used)
+    SixteenPointEight_EightFractionalBits,    // 16.8 fixed point. 1/256th ( 8 fractional bits)
+    FourteenPointTen_TenFractionalBits,       // 14.10 fixed point. 1/1024th (10 fractional bits)
+    TwelvePointTwelve_TwelveFractionalBits,   // 12.12 fixed point. 1/4096th (12 fractional bits)
+};
+
+/// Indicates the position format.
+enum PositionFormat : uint32
+{
+    None = 0,
+    OneComponent,
+    TwoComponents,
+    FourComponentsCompressed,
+    FourComponents,
+};
+
+/// Indicates the index format.
+enum IndexFormat : uint64
+{
+    IndexNone = 0,
+    IndexOneComponent,
+    IndexTwoComponents,
+    IndexFourComponentsCompressed,
+    IndexFourComponents,
+};
+
+/// Indicates where the position will be evaluated at in the pixel.
+enum PixelPositionLocation : uint32
+{
+    Center = 0,
+    Centroid,
+    Sample,
+};
+
+/// Indicates the export format - represents channel count and general type coming out of the PS to bound surfaces.
+enum ExportFormat : uint32
+{
+    Zero = 0,      // No exports done
+    _32_R,         // Can be FP32 or SINT32 / UINT32 R Component
+    _32_GR,        // Can be FP32 or SINT32 / UINT32 GR components
+    _32_AR,        // Can be FP32 or SINT32 / UINT32 AR Components
+    _FP16_ABGR,    // FP16 ABGR Components
+    _UNORM16_ABGR, // UNORM16 ABGR Components
+    _SNORM16_ABGR, // SNORM16 ABGR Components
+    _UINT16_ABGR,  // UINT16 ABGR Components
+    _SINT16_ABGR,  // SINT16 ABGR Components
+    _32_ABGR,      // Can be FP32 or SINT32 / UINT32 ABGR Components
+};
+
+/// Specifies the desired place in the pipeline for depth testing to occur.
+enum DepthOrder : uint32
+{
+    LateZ = 0,       // Depth testing happens pre-PS.
+    EarlyZThenLateZ, // Try to use do depth before the PS but fallback to after.
+    ReZ,             // Hybrid approach of pre (coarse) and post-Z (fine).
+    EarlyZThenReZ,   // Try to do depth before the PS but fallback to ReZ.
+};
+
+/// Specifies the details of conservative Z. This can allow depth testing to happen early (Pre-PS)
+/// in cases where the PS exports depth.
+enum ConservativeDepthExportMode : uint32
+{
+    ExportAnyZ = 0,     // Exported Z can be any value.
+    ExportLessThanZ,    // Exported Z will be assumed to be less than the source z value
+    ExportGreaterThanZ, // Exported Z will be assumed to be greater than the source z value
+};
 
  } //PalAbi
  } //Pal

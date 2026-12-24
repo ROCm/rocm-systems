@@ -37,15 +37,22 @@
 #include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_info_session.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
+#include "lib/rocprofiler-sdk/hsa/replay_window.hpp"
 #include "lib/rocprofiler-sdk/hsa/signal_pool.hpp"
 #include "lib/rocprofiler-sdk/kernel_dispatch/profiling_time.hpp"
 #include "lib/rocprofiler-sdk/kernel_dispatch/tracing.hpp"
+#include "lib/rocprofiler-sdk/kernel_replay/blit-copy.hpp"
 #include "lib/rocprofiler-sdk/kernel_replay/local_context.hpp"
 #include "lib/rocprofiler-sdk/kernel_replay/memory_snapshot.hpp"
 #include "lib/rocprofiler-sdk/kernel_replay/replay_callbacks.hpp"
+#include "lib/rocprofiler-sdk/kernel_replay/restore_policy.hpp"
+#include "lib/rocprofiler-sdk/kernel_replay/untracked_memory.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/queue_hooks.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
+#include "lib/rocprofiler-sdk/range_replay/queue_hooks.hpp"
+#include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
+#include "lib/rocprofiler-sdk/range_replay/replay_callbacks.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/spm/queue_hooks.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/queue_hooks.hpp"
@@ -102,108 +109,6 @@ namespace hsa
 namespace
 {
 constexpr auto null_hsa_signal = hsa_signal_t{.handle = 0};
-
-// A single blocking wait -- Queue::sync(), or the replay drain barrier -- gives up after one slice
-// and reports whether it drained. The replay drain helpers retry for at most max_slices slices and
-// report elapsed time in multiples of one slice, so every wait in that loop has to use the same
-// slice length; hardcoding it separately would make those elapsed figures fiction as soon as one
-// of them changed.
-constexpr int  seconds_per_slice = 5;
-constexpr int  max_slices        = 12;
-constexpr auto drain_slice       = std::chrono::seconds{seconds_per_slice};
-constexpr int  drain_budget_secs = seconds_per_slice * max_slices;
-
-// Per-agent replay serialization (reader/writer). A replay's snapshot->restore window must exclude
-// any concurrent GPU work on the agent that could mutate tracked device memory, but ordinary
-// dispatches do not conflict with one another. So this is a shared_mutex:
-//   * a replay window takes the UNIQUE (writer) lock for the whole drain->snap->passes->restore
-//     sequence, excluding all other replays and every non-replay dispatch on the agent;
-//   * a non-replay dispatch takes the SHARED (reader) lock across its submit, so many normal
-//     dispatches still run concurrently while a pending replay writer waits for in-flight submits
-//     to finish and blocks new ones from entering the window.
-// Different agents use different mutexes and run concurrently; combined with agent-scoped snapshots
-// this keeps multi-GPU replay isolated. The reader lock only bounds *submission*; the async GPU
-// tail is drained by the replay window before it snapshots.
-std::shared_mutex&
-agent_replay_mutex(rocprofiler_agent_id_t agent_id)
-{
-    // No get_fini_status() guard is needed here. Every caller reaches this only when
-    // has_active_replay_contexts() is true, and that returns false during finalization, so the
-    // static lock map below is never touched after teardown.
-    using lock_map_t    = std::unordered_map<rocprofiler_agent_id_t, std::shared_mutex>;
-    static auto*& locks = common::static_object<common::Synchronized<lock_map_t>>::construct();
-
-    return locks->wlock([](lock_map_t& _map, auto _id) -> std::shared_mutex& { return _map[_id]; },
-                        agent_id);
-}
-
-template <typename TryDrainFn>
-void
-replay_wait_or_fatal(TryDrainFn&& try_drain_once, std::string_view what)
-{
-    // One try_drain_once() call blocks for at most one slice, so the two together bound the wait
-    // at drain_budget_secs.
-    for(int i = 0; i < max_slices; ++i)
-    {
-        if(try_drain_once()) return;
-        ROCP_WARNING << fmt::format("kernel replay: still waiting for {} (~{}s elapsed)",
-                                    what,
-                                    (i + 1) * seconds_per_slice);
-    }
-    ROCP_FATAL << fmt::format(
-        "kernel replay: {} did not drain after ~{}s", what, drain_budget_secs);
-}
-
-// Drain a queue's in-flight async completion handler(s) during replay. Unlike Queue::sync()'s
-// teardown use (warn once and proceed), a replay pass must NOT proceed while a handler is still
-// running: PASS-EXIT, the tool's continue-decision, restore(), and the next submit would race the
-// handler that is still emitting records, releasing signals, and dropping correlation-id refs.
-// Each sync() call blocks up to one slice and reports whether the queue drained.
-void
-replay_drain_or_fatal(const Queue& queue)
-{
-    replay_wait_or_fatal([&]() { return queue.sync(); },
-                         "this queue's async completion handler(s)");
-}
-
-// Drain every queue on `agent` before snapshotting, WITHOUT holding the queue-map lock across the
-// wait. iterate_queues holds the queue-map read lock for the duration of its callback, so a
-// per-sibling blocking drain there would block stream creation/destruction for the whole drain
-// budget. Instead poll each queue's in-flight async count under a brief read lock and sleep
-// between polls, so the map lock is held only for the microsecond poll -- never across the wait.
-// Safe against concurrent queue destruction: a Queue is only dereferenced while the read lock is
-// held (destroy_queue erases under the write lock), and the live set is re-read every poll. The
-// per-agent writer lock held by the replay window blocks new dispatches on the agent, so in-flight
-// work only decreases and the poll converges; fatal on a genuinely stuck queue (beta feature),
-// matching replay_drain_or_fatal.
-void
-replay_drain_agent_or_fatal(hsa_agent_t agent)
-{
-    auto* queue_controller = get_queue_controller();
-    if(queue_controller == nullptr) return;
-
-    constexpr auto poll_interval = std::chrono::milliseconds{2};
-    constexpr auto max_wait      = std::chrono::seconds{drain_budget_secs};
-    const auto     deadline      = std::chrono::steady_clock::now() + max_wait;
-
-    for(;;)
-    {
-        int64_t in_flight = 0;
-        queue_controller->iterate_queues([&](const Queue* sibling) {
-            if(sibling != nullptr && sibling->get_agent().get_hsa_agent() == agent)
-                in_flight += sibling->active_async_packets();
-        });
-
-        if(in_flight == 0) return;
-
-        ROCP_FATAL_IF(std::chrono::steady_clock::now() >= deadline) << fmt::format(
-            "kernel replay: agent-wide drain stuck ({} async handler(s) still active after ~{}s)",
-            in_flight,
-            drain_budget_secs);
-
-        std::this_thread::sleep_for(poll_interval);
-    }
-}
 
 template <typename DomainT, typename... Args>
 inline bool
@@ -499,10 +404,16 @@ WriteInterceptor(const void* packets,
          !pc_sampling::is_configured_on_agent(queue.get_agent().get_rocp_agent()->id) &&
          context::get_active_contexts(full_packet_instrumentation_context_filter).empty());
 
+    // Unlike a service with a per-agent predicate, neither replay service can leave queues on other
+    // agents on the fast path. A range binds to an agent only when its first dispatch arrives, and
+    // a replay window's agent-wide drain and reader lock only see work that took the instrumented
+    // path, so a dispatch forwarded untouched just before or during a window would escape both.
     const bool has_kernel_replay = kernel_replay::has_active_replay_contexts();
+    const bool has_range_replay =
+        range_replay::has_active_range_replay_contexts() || range_replay::any_range_open();
 
     if(pkt_count == 0 || (no_real_consumers && !graph_launch_active && !has_kernel_replay &&
-                          !hip::event::is_active()))
+                          !has_range_replay && !hip::event::is_active()))
     {
         writer(packets, pkt_count);
         return;
@@ -524,7 +435,11 @@ WriteInterceptor(const void* packets,
         else if(packet_type == HSA_PACKET_TYPE_VENDOR_SPECIFIC)
         {
             const auto& ext_packet = packets_arr[i].ext_kernel_dispatch;
-            if(ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH)
+            if(ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH
+#    if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+               || ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD
+#    endif
+            )
             {
                 ++num_dispatch_packets;
             }
@@ -537,6 +452,9 @@ WriteInterceptor(const void* packets,
         writer(packets, pkt_count);
         return;
     }
+
+    // Must stay ahead of the graph-launch fast path below: see range_replay/queue_hooks.hpp.
+    if(has_range_replay) range_replay::submission_hook(&queue, packets_arr, pkt_count);
 
     if(has_kernel_replay)
     {
@@ -568,7 +486,8 @@ WriteInterceptor(const void* packets,
     // it out of the snapshot window and registers it with async_started() so the agent-wide drain
     // can see it. process_packet_batch increments gls->dispatch_count per dispatch packet, so the
     // graph summary is unaffected by which path runs.
-    if(graph_launch_active && no_real_consumers && !has_kernel_replay && !hip::event::is_active())
+    if(graph_launch_active && no_real_consumers && !has_kernel_replay && !has_range_replay &&
+       !hip::event::is_active())
     {
         gls->dispatch_count += num_dispatch_packets;
         writer(packets, pkt_count);
@@ -672,7 +591,11 @@ WriteInterceptor(const void* packets,
             if(packet_type == HSA_PACKET_TYPE_VENDOR_SPECIFIC)
             {
                 const auto& ext_packet = _packets[i].ext_kernel_dispatch;
-                if(ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH)
+                if(ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH
+#    if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+                   || ext_packet.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD
+#    endif
+                )
                 {
                     is_ext_kernel_dispatch = true;
                 }
@@ -847,7 +770,8 @@ WriteInterceptor(const void* packets,
                                       .group_segment_size   = pkt_info.group_segment_size,
                                       .workgroup_size       = pkt_info.workgroup_size,
                                       .grid_size            = pkt_info.grid_size,
-                                      .reserved_padding     = {0}}};
+                                      .reserved_padding     = {0}},
+                                  ROCPROFILER_KERNEL_DISPATCH_PIPE_ID_NONE};
 
             {
                 auto tracer_data = _packet_data.callback_record;
@@ -970,6 +894,7 @@ WriteInterceptor(const void* packets,
                 transformed_packets.emplace_back(
                     pc_sampling::hsa::generate_marker_packet_for_kernel(
                         corr_id, _packet_data.tracing_data.external_correlation_ids, dispatch_id));
+                _packet_data.has_pc_sampling_ref = true;
             }
 #endif
 
@@ -1176,20 +1101,103 @@ WriteInterceptor(const void* packets,
             // amd-vkale).
             replay_drain_agent_or_fatal(replay_agent);
 
-            // Save this agent's tracked device allocations so every pass runs against identical
-            // inputs. snap() returns ok=false if it could not capture the complete set (host memory
-            // pressure, a failed copy, or module-scope variables it could not enumerate). It logs
-            // which of those it hit.
-            const auto snapshot = kernel_replay::memory_snapshot::snap(replay_agent);
-
-            // Snapshot incomplete: restoring a partial snapshot between passes would corrupt
-            // application data, so decline replay. Close the CONFIG sequence, free our drain
-            // signal, and run this dispatch once still under the writer lock with its original
-            // completion signal, then return.
-            if(!snapshot.ok)
+            const auto gpu_backend_available =
+                kernel_replay::blit::prepare(queue) == HSA_STATUS_SUCCESS;
+            const auto device_only = replay_plan.snapshot_mode ==
+                                     kernel_replay::memory_snapshot::capture_mode::force_gpu;
+            if(!gpu_backend_available)
             {
-                LOG_FIRST_N(WARNING, 1) << "kernel replay: snapshot capture incomplete; running "
-                                           "this dispatch once without replay";
+                if(device_only && !kernel_replay::blit::has_code_object(queue))
+                    LOG_FIRST_N(WARNING, 1)
+                        << "kernel replay: device-only snapshot unavailable: the tool's "
+                           "replay_options allow only device memory, and there is no internal "
+                           "blit kernel for this GPU";
+                else if(device_only)
+                    LOG_FIRST_N(WARNING, 1)
+                        << "kernel replay: the internal blit kernel failed to load, so the "
+                           "device-only snapshot the tool's replay_options ask for is not possible";
+                else
+                    LOG_FIRST_N(WARNING, 1) << "kernel replay: internal blit kernel unavailable; "
+                                               "trying pinned-host snapshot backing";
+            }
+
+            // Whether to hash between passes is decided before the capture, which keeps the
+            // digests for it, and settled once the snapshot's size is known.
+            namespace restore_policy = kernel_replay::restore_policy;
+            const auto restore_key   = restore_policy::kernel_key_t{
+                replay_agent.handle, dispatch_pkt.kernel_dispatch.kernel_object};
+            auto restore_inputs =
+                restore_policy::inputs_t{restore_policy::requested_mode(),
+                                         replay_plan.indefinite ? 0 : replay_plan.total_passes,
+                                         restore_policy::history_of(restore_key)};
+            const auto want_digests =
+                gpu_backend_available && restore_policy::may_hash(restore_inputs);
+
+            // snap() holds the inventory read lock while this runs, so the blit must complete
+            // before it returns.
+            const auto capture_copy = [&](const auto& regions) {
+                auto pending = std::vector<kernel_replay::blit::packet_info>{};
+                auto status =
+                    kernel_replay::blit::capture(queue, writer, regions, want_digests, pending);
+                if(status != HSA_STATUS_SUCCESS || pending.empty()) return status;
+                return pending.back().wait();
+            };
+
+            // The capture keeps its tile list for the restores, and copies nothing when there is
+            // nothing to capture. Forget an older capture's list first, so this replay never
+            // restores from it.
+            if(gpu_backend_available) kernel_replay::blit::forget_kept_list(queue);
+
+            // Host memory only means no snapshot memory on the device, including an arena kept
+            // from an earlier replay.
+            if(replay_plan.snapshot_mode ==
+               kernel_replay::memory_snapshot::capture_mode::force_pinned)
+                kernel_replay::memory_snapshot::release_kept_arena(queue.get_agent().gpu_pool(),
+                                                                   replay_agent);
+
+            // Save this agent's tracked device allocations so every pass runs against identical
+            // inputs, in the memory the tool's replay_options allow. By default, place them against
+            // the GPU budget, then pinned host for what does not fit, cutting the region at the
+            // boundary, and materialize at most one arena per tier before capture starts. The blit
+            // copies both tiers; without it, the pinned tier is copied synchronously. A device-only
+            // snapshot needs the blit, so without it the snapshot stays empty and is declined.
+            auto snapshot = kernel_replay::memory_snapshot::snapshot_t{};
+            if(gpu_backend_available || !device_only)
+            {
+                const auto context = kernel_replay::memory_snapshot::capture_context_t{
+                    replay_agent,
+                    queue.get_agent().near_cpu(),
+                    queue.get_agent().gpu_pool(),
+                    queue.get_agent().cpu_pool(),
+                    replay_plan.snapshot_mode,
+                    gpu_backend_available,
+                };
+                if(gpu_backend_available)
+                    snapshot = kernel_replay::memory_snapshot::snap(context, capture_copy);
+                else
+                    snapshot = kernel_replay::memory_snapshot::snap(context);
+            }
+
+            // Snapshot incomplete, or checked kernel arguments identify memory outside it:
+            // restoring only part of what the passes write would corrupt application data, so
+            // decline replay. Close the CONFIG sequence, free our drain signal, and run this
+            // dispatch once still under the writer lock with its original completion signal, then
+            // return.
+            if(!snapshot.complete() || !kernel_replay::untracked_memory::can_replay_dispatch(
+                                           dispatch_pkt.kernel_dispatch, snapshot))
+            {
+                if(!snapshot.complete())
+                {
+                    if(replay_plan.snapshot_mode ==
+                       kernel_replay::memory_snapshot::capture_mode::automatic)
+                        LOG_FIRST_N(WARNING, 1) << "kernel replay: snapshot capture incomplete; "
+                                                   "running this dispatch once without replay";
+                    else
+                        LOG_FIRST_N(WARNING, 1)
+                            << "kernel replay: snapshot capture incomplete in the memory the "
+                               "tool's replay_options allow; running this dispatch once without "
+                               "replay";
+                }
                 kernel_replay::execute_config_phase_exit(
                     replay_plan, thr_id, internal_corr_id, ancestor_corr_id);
                 if(drain_signal != null_hsa_signal)
@@ -1213,8 +1221,86 @@ WriteInterceptor(const void* packets,
             auto local_ctx_tls_guard =
                 kernel_replay::scoped_local_context_control{context::get_active_contexts()};
 
-            // Per-pass loop: PASS enter -> submit -> drain the async handler -> PASS exit -> ask
-            // the tool whether to continue -> restore device memory before the next pass.
+            restore_inputs.gpu_bytes =
+                snapshot.stored_bytes(kernel_replay::memory_snapshot::storage_kind::gpu_local);
+            restore_inputs.pinned_bytes =
+                snapshot.stored_bytes(kernel_replay::memory_snapshot::storage_kind::pinned_host);
+            const auto has_digests =
+                gpu_backend_available && kernel_replay::blit::has_digests(queue);
+            auto restore_mode     = has_digests ? restore_policy::choose(restore_inputs)
+                                                : restore_policy::restore_mode::full;
+            auto hashed_restores  = uint32_t{0};
+            auto listed_restores  = uint32_t{0};
+            auto checked_unlisted = false;
+            ROCP_INFO << fmt::format(
+                "kernel replay: {} restores for {}B in GPU memory and {}B in pinned memory",
+                restore_policy::name_of(restore_mode),
+                restore_inputs.gpu_bytes,
+                restore_inputs.pinned_bytes);
+
+            auto restore_packets = std::vector<kernel_replay::blit::packet_info>{};
+
+            auto submit_and_drain_pass = [&]() {
+                process_packet_batch(packets_arr,
+                                     1,
+                                     forward_to_writer,
+                                     /*is_replay_pass=*/true,
+                                     replay_dispatch_id);
+
+                // Drain this pass's async handler (separate HSA thread: reads counters, emits
+                // records, releases signals/corr-id refs) before PASS EXIT / continue-decision /
+                // next submit, else we race its record delivery and reuse buffers and signals it
+                // still holds. This also implies GPU drain. Exactly one handler is in flight per
+                // pass (we drain before each submit, under the agent writer lock).
+                ROCP_FATAL_IF(queue.active_async_packets() > 1)
+                    << fmt::format("kernel replay: more than one async handler in flight during "
+                                   "a replay pass");
+                replay_drain_or_fatal(queue);
+
+                // The target kernel was queued behind the restore dependency barrier. Its
+                // completion proves the blit also completed, so the packet can be retired without
+                // another wait.
+                for(auto& restore : restore_packets)
+                    ROCP_FATAL_IF(restore.retire() != HSA_STATUS_SUCCESS)
+                        << "kernel replay: asynchronous restore blit failed";
+                restore_packets.clear();
+            };
+
+            // Counts the tiles that changed off the reused list. A result that cannot be read
+            // counts as changed, so the caller restores everything.
+            auto check_unlisted_tiles = [&]() -> uint32_t {
+                auto pending = std::vector<kernel_replay::blit::packet_info>{};
+                auto status  = kernel_replay::blit::check_unlisted(queue, writer, pending);
+                if(status == HSA_STATUS_SUCCESS && !pending.empty()) status = pending.back().wait();
+                pending.clear();
+                const auto counts = status == HSA_STATUS_SUCCESS
+                                        ? kernel_replay::blit::read_digest_counts(queue)
+                                        : std::nullopt;
+                if(!counts)
+                {
+                    ROCP_ERROR << fmt::format(
+                        "kernel replay: could not check the tiles off the list restored before "
+                        "each pass of kernel object {:#x}. Restoring every changed tile before the "
+                        "last pass",
+                        restore_key.kernel_object);
+                    return 1;
+                }
+                if(counts->unlisted_changed > 0)
+                    ROCP_ERROR << fmt::format(
+                        "kernel replay: {} of {} tiles changed outside the list restored before "
+                        "each pass of kernel object {:#x}, so earlier passes may have started from "
+                        "modified memory. Restoring every changed tile before the last pass{}",
+                        counts->unlisted_changed,
+                        counts->tiles,
+                        restore_key.kernel_object,
+                        restore_inputs.requested == restore_policy::restore_mode::automatic
+                            ? ". Its later dispatches restore everything."
+                            : "");
+                return counts->unlisted_changed;
+            };
+
+            // Per-pass loop: PASS enter -> optional restore -> submit -> drain the async handler ->
+            // PASS exit -> ask the tool whether to continue.
             for(uint64_t pass = 0;; ++pass)
             {
                 const bool is_final =
@@ -1224,20 +1310,96 @@ WriteInterceptor(const void* packets,
                 kernel_replay::execute_pass_phase_enter(
                     replay_plan, pass, thr_id, internal_corr_id, ancestor_corr_id, pass_state);
 
-                process_packet_batch(packets_arr,
-                                     1,
-                                     forward_to_writer,
-                                     /*is_replay_pass=*/true,
-                                     replay_dispatch_id);
+                if(pass == 0)
+                {
+                    submit_and_drain_pass();
+                }
+                else
+                {
+                    // Both restores run their callback under the inventory read lock. Submit the
+                    // target directly behind the blit and drain it before returning, so the lock
+                    // remains held until both packets complete. While every captured region is
+                    // still allocated, a restore works from the capture's tile list.
+                    auto restored = false;
+                    if(gpu_backend_available && kernel_replay::blit::has_kept_list(queue))
+                    {
+                        const auto status =
+                            kernel_replay::memory_snapshot::with_captured_regions(snapshot, [&]() {
+                                auto blit_status = HSA_STATUS_SUCCESS;
+                                if(restore_mode == restore_policy::restore_mode::full)
+                                {
+                                    blit_status = kernel_replay::blit::restore_all(
+                                        queue, writer, restore_packets);
+                                }
+                                else if(restore_mode ==
+                                            restore_policy::restore_mode::hash_every_pass ||
+                                        hashed_restores == 0)
+                                {
+                                    blit_status = kernel_replay::blit::restore_changed(
+                                        queue, writer, restore_packets);
+                                    ++hashed_restores;
+                                }
+                                else
+                                {
+                                    // Reusing the list assumes the kernel writes the same tiles
+                                    // every pass. Before the last pass, check the tiles off it,
+                                    // so the pass whose output the application keeps starts from
+                                    // the captured memory even when an earlier pass wrote others.
+                                    auto unlisted = uint32_t{0};
+                                    if(is_final)
+                                    {
+                                        checked_unlisted = true;
+                                        unlisted         = check_unlisted_tiles();
+                                    }
+                                    if(unlisted > 0)
+                                    {
+                                        blit_status = kernel_replay::blit::restore_changed(
+                                            queue, writer, restore_packets);
+                                        ++hashed_restores;
+                                    }
+                                    else
+                                    {
+                                        blit_status = kernel_replay::blit::restore_listed(
+                                            queue, writer, restore_packets);
+                                        ++listed_restores;
+                                    }
+                                }
+                                if(blit_status != HSA_STATUS_SUCCESS) return blit_status;
 
-                // Drain this pass's async handler (separate HSA thread: reads counters, emits
-                // records, releases signals/corr-id refs) before PASS EXIT / continue-decision /
-                // restore() / next submit, else we race its record delivery and reuse buffers and
-                // signals it still holds. This also implies GPU drain. Exactly one handler is in
-                // flight per pass (we drain before each submit, under the agent writer lock).
-                ROCP_FATAL_IF(queue.active_async_packets() > 1) << fmt::format(
-                    "kernel replay: more than one async handler in flight during a replay pass");
-                replay_drain_or_fatal(queue);
+                                submit_and_drain_pass();
+                                return HSA_STATUS_SUCCESS;
+                            });
+                        restored = status.has_value();
+                        ROCP_FATAL_IF(restored && *status != HSA_STATUS_SUCCESS)
+                            << "kernel replay: restore failed between passes. Aborting rather "
+                               "than continuing with corrupted device memory";
+                        // After a region is freed, the capture's tile list still points into it,
+                        // so the rest of this replay rebuilds the list from the live regions.
+                        if(!restored)
+                        {
+                            kernel_replay::blit::forget_kept_list(queue);
+                            restore_mode = restore_policy::restore_mode::full;
+                        }
+                    }
+
+                    if(!restored)
+                    {
+                        const auto batch_copy = [&](const auto& regions) {
+                            auto status =
+                                kernel_replay::blit::copy(queue, writer, regions, restore_packets);
+                            if(status != HSA_STATUS_SUCCESS) return status;
+
+                            submit_and_drain_pass();
+                            return HSA_STATUS_SUCCESS;
+                        };
+                        ROCP_FATAL_IF(
+                            !kernel_replay::memory_snapshot::restore(snapshot, batch_copy))
+                            << fmt::format(
+                                   "kernel replay: restore failed between passes (partial "
+                                   "host->device copy). Aborting rather than continuing with "
+                                   "corrupted device memory");
+                    }
+                }
 
                 kernel_replay::execute_pass_phase_exit(replay_plan, pass, pass_state);
 
@@ -1245,14 +1407,49 @@ WriteInterceptor(const void* packets,
                 // pass leaves device memory as the app expects, so no restore follows the break.
                 if(!kernel_replay::should_continue_replay(replay_plan, pass_state, pass, is_final))
                     break;
+            }
 
-                // Restore device memory between passes so the next pass sees identical inputs.
-                // A failed host->device copy leaves the snapshot only partially applied; continuing
-                // would submit the next pass over corrupted memory and (because the final pass
-                // skips restore) would also leave that corruption visible to the application.
-                ROCP_FATAL_IF(!kernel_replay::memory_snapshot::restore(snapshot)) << fmt::format(
-                    "kernel replay: restore failed between passes (partial host->device copy); "
-                    "aborting rather than continuing with corrupted device memory");
+            // The tiles off a reused list are checked before the last pass. A replay the tool ended
+            // before its planned last pass is checked here instead. What the restores found decides
+            // how this kernel's next dispatch restores.
+            if(restore_mode != restore_policy::restore_mode::full && hashed_restores > 0)
+            {
+                auto checked = (listed_restores == 0) || checked_unlisted;
+                if(!checked)
+                {
+                    const auto status =
+                        kernel_replay::memory_snapshot::with_captured_regions(snapshot, [&]() {
+                            auto pending = std::vector<kernel_replay::blit::packet_info>{};
+                            auto check_status =
+                                kernel_replay::blit::check_unlisted(queue, writer, pending);
+                            if(check_status != HSA_STATUS_SUCCESS || pending.empty())
+                                return check_status;
+                            return pending.back().wait();
+                        });
+                    checked = status && *status == HSA_STATUS_SUCCESS;
+                }
+
+                auto counts = std::optional<kernel_replay::blit::digest_counts_t>{};
+                if(checked) counts = kernel_replay::blit::read_digest_counts(queue);
+                if(counts)
+                {
+                    restore_policy::record(
+                        restore_key, counts->tiles, counts->changed, counts->unlisted_changed);
+                    ROCP_INFO << fmt::format("kernel replay: {} of {} tiles changed by a pass",
+                                             counts->changed,
+                                             counts->tiles);
+                    if(counts->unlisted_changed > 0 && !checked_unlisted)
+                        ROCP_ERROR << fmt::format(
+                            "kernel replay: {} of {} tiles changed outside the list restored "
+                            "before each pass of kernel object {:#x}, so a pass, possibly the "
+                            "last, may have started from modified memory{}",
+                            counts->unlisted_changed,
+                            counts->tiles,
+                            restore_key.kernel_object,
+                            restore_inputs.requested == restore_policy::restore_mode::automatic
+                                ? ". Its later dispatches restore everything."
+                                : "");
+                }
             }
 
             kernel_replay::execute_config_phase_exit(
@@ -1278,16 +1475,26 @@ WriteInterceptor(const void* packets,
         }
     }
 
-    // Kernel-replay reader side: while a replay service is active, a non-replay dispatch on this
-    // agent must not submit into a replay's snapshot->restore window -- restore() would revert this
+    // Replay reader side: while a replay service is active, a non-replay dispatch on this agent
+    // must not submit into a replay's snapshot->restore window -- restore() would revert this
     // dispatch's device writes. Hold the per-agent SHARED lock across the submit below so a replay
     // writer waits for in-flight submits to finish and cannot open its window until we return,
-    // while ordinary dispatches still run concurrently with each other. Gated on has_kernel_replay
-    // so non-replay runs take no lock at all. (The async GPU tail is handled by the replay window's
-    // agent-wide drain, not by this lock.)
+    // while ordinary dispatches still run concurrently with each other. Gated on the replay
+    // services so non-replay runs take no lock at all. (The async GPU tail is handled by the replay
+    // window's agent-wide drain, not by this lock.)
     std::optional<std::shared_lock<std::shared_mutex>> replay_reader_guard{};
-    if(has_kernel_replay)
-        replay_reader_guard.emplace(agent_replay_mutex(queue.get_agent().get_rocp_agent()->id));
+    std::atomic<uint64_t>*                             submit_epoch = nullptr;
+    if(has_kernel_replay || has_range_replay)
+    {
+        const auto agent_id = queue.get_agent().get_rocp_agent()->id;
+        replay_reader_guard.emplace(agent_replay_mutex(agent_id));
+        if(num_dispatch_packets > 0) submit_epoch = &agent_submit_epoch(agent_id);
+    }
+    // Declared after the reader guard so it runs first on every exit: the epoch advances once the
+    // packets are in the ring and before the reader lock is released.
+    const auto advance_submit_epoch = common::scope_destructor{[submit_epoch]() {
+        if(submit_epoch != nullptr) submit_epoch->fetch_add(1, std::memory_order_release);
+    }};
 
     bool should_batch_packets = true;
     queue.signal_callback([&should_batch_packets](const auto& map) {
@@ -1347,9 +1554,10 @@ WriteInterceptor(const void* packets,
 }
 }  // namespace
 
-Queue::Queue(const AgentCache& agent, CoreApiTable table)
+Queue::Queue(const AgentCache& agent, CoreApiTable table, hsa_queue_t* intercept_queue)
 : _core_api(table)
 , _agent(agent)
+, _intercept_queue(intercept_queue)
 {
     _core_api.hsa_signal_create_fn(0, 0, nullptr, &_active_kernels);
 }
@@ -1439,17 +1647,20 @@ Queue::Queue(
     CoreApiTable            core_api,
     AmdExtTable             ext_api,
     hsa_queue_t*            queue,
-    set_write_interceptor_t set_write_interceptor)  // NOLINT(performance-unnecessary-value-param)
+    set_write_interceptor_t set_write_interceptor,  // NOLINT(performance-unnecessary-value-param)
+    bool                    tracked_queue)
 : _core_api(core_api)
 , _ext_api(ext_api)
 , _agent(agent)
 , _intercept_queue(queue)
+, _tracked_queue(tracked_queue)
 {
-    if(!context::get_registered_contexts([](const context::context* ctx) {
-            return (ctx->dispatch_counter_collection || ctx->device_counter_collection ||
-                    ctx->dispatch_spm || ctx->device_spm || ctx->dispatch_thread_trace ||
-                    ctx->device_thread_trace);
-        }).empty())
+    if(tracked_queue && !context::get_registered_contexts([](const context::context* ctx) {
+                             return (ctx->dispatch_counter_collection ||
+                                     ctx->device_counter_collection || ctx->dispatch_spm ||
+                                     ctx->device_spm || ctx->dispatch_thread_trace ||
+                                     ctx->device_thread_trace);
+                         }).empty())
     {
         CHECK(_agent.cpu_pool().handle != 0);
         CHECK(_agent.get_hsa_agent().handle != 0);
@@ -1484,10 +1695,9 @@ Queue::Queue(
     signal_pool_init();  // ensure the signal pool is constructed
     // Since this is an active queue, the write interceptor may be called immediately, so this needs
     // to appear after signal construction.
-    if(!queue_interposition::supports_queue_interposition())
-    {
-        set_write_interceptor(WriteInterceptor, this);
-    }
+    // Connect the attachment helper's queue interceptor to the SDK callback.
+    // For queues using inline interception, this setter does nothing.
+    if(set_write_interceptor) set_write_interceptor(WriteInterceptor, this);
 }
 
 void
@@ -1500,11 +1710,18 @@ Queue::invoke_write_interceptor(const void*                           packets,
 
 Queue::~Queue()
 {
-    sync();
+    if(!_synced_in_destroy) sync();
 
     if(_active_kernels.handle != 0 && _core_api.hsa_signal_destroy_fn != nullptr)
     {
         _core_api.hsa_signal_destroy_fn(_active_kernels);
+    }
+
+    // A non-participant is never registered, so nothing else releases its ready_signal.
+    // block_signal is released on queue destruction, not here.
+    if(!_tracked_queue && ready_signal.handle != 0 && _core_api.hsa_signal_destroy_fn != nullptr)
+    {
+        _core_api.hsa_signal_destroy_fn(ready_signal);
     }
 }
 
@@ -1553,6 +1770,43 @@ Queue::create_signal(uint32_t attribute, hsa_signal_t* signal, bool use_pool)
     return nullptr;
 }
 
+bool
+Queue::try_create_signal(uint32_t          attribute,
+                         hsa_signal_t*     signal,
+                         bool              use_pool,
+                         pooled_signal_t** out_pooled)
+{
+    *signal = hsa_signal_t{.handle = 0};
+    if(out_pooled != nullptr) *out_pooled = nullptr;
+
+    if(auto* pool = get_signal_pool(); use_pool && pool && attribute == 0)
+    {
+        auto& _signal = pool->acquire(try_construct_hsa_signal, 0, 0, nullptr, attribute);
+        if(!_signal.in_use() || _signal.get().value.handle == 0)
+        {
+            if(_signal.in_use()) _signal.release();
+            return false;
+        }
+        *signal = _signal.get().value;
+        get_core_table()->hsa_signal_store_screlease_fn(*signal, 1);
+        if(out_pooled != nullptr) *out_pooled = &_signal;
+        return true;
+    }
+
+    if(!get_amd_ext_table() || !get_amd_ext_table()->hsa_amd_signal_create_fn) return false;
+    hsa_status_t status =
+        get_amd_ext_table()->hsa_amd_signal_create_fn(1, 0, nullptr, attribute, signal);
+    if((status != HSA_STATUS_SUCCESS && status != HSA_STATUS_INFO_BREAK) || signal->handle == 0)
+    {
+        *signal = hsa_signal_t{.handle = 0};
+        ROCP_WARNING << "hsa_amd_signal_create failed with error code " << status
+                     << " :: " << hsa::get_hsa_status_string(status);
+        return false;
+    }
+
+    return true;
+}
+
 void
 Queue::release_signal(pooled_signal_t* signal)
 {
@@ -1580,21 +1834,18 @@ Queue::destroy_signal(pooled_signal_t* signal)
     }
 }
 
-bool
-Queue::sync() const
+uint64_t
+Queue::sync(const uint64_t timeout_ns) const
 {
-    if(_active_kernels == null_hsa_signal) return true;
-
-    const auto _value =
-        _core_api.hsa_signal_wait_relaxed_fn(_active_kernels,
-                                             HSA_SIGNAL_CONDITION_EQ,
-                                             0,
-                                             std::chrono::nanoseconds{drain_slice}.count(),
-                                             HSA_WAIT_STATE_BLOCKED);
+    if(_active_kernels == null_hsa_signal) return 0;
+    auto       timeout = timeout_ns == 0 ? std::chrono::nanoseconds{drain_slice}.count()
+                                         : std::chrono::nanoseconds{timeout_ns}.count();
+    const auto _value  = _core_api.hsa_signal_wait_relaxed_fn(
+        _active_kernels, HSA_SIGNAL_CONDITION_EQ, 0, timeout, HSA_WAIT_STATE_BLOCKED);
 
     ROCP_WARNING_IF(_value != 0) << fmt::format(
         "Timeout while waiting for queue sync: {} kernels still active", _value);
-    return _value == 0;
+    return _value >= 0 ? static_cast<uint64_t>(_value) : 0;
 }
 
 void

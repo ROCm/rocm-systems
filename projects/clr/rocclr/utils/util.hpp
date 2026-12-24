@@ -130,6 +130,10 @@ template <typename T> constexpr inline T divRoundUp(T dividend, T divisor) {
   return (dividend + divisor - 1) / divisor;
 }
 
+template <typename T> inline T roundUp(T value, size_t alignment) {
+  return alignment > 1 ? (T)(divRoundUp<size_t>(value, alignment) * alignment) : value;
+}
+
 template <typename T> inline bool isMultipleOf(T value, size_t alignment) {
   if (isPowerOfTwo(alignment)) {
     // fast path, using logical operators
@@ -192,6 +196,18 @@ inline uint leastBitSet64(uint64_t value) {
       29, 50, 43, 46, 31, 37, 21, 57, 52, 8,  26, 49, 45, 36, 56, 7,  48, 35, 6,  34, 33, -1};
 
   return (uint)lookup67[((int64_t)value & -(int64_t)value) % 67];
+#endif
+}
+
+//! Index of the most significant set bit (floor of log2), or -1 for zero.
+inline uint mostBitSet64(uint64_t value) {
+#if defined(_WIN64)
+  unsigned long idx;
+  return _BitScanReverse64(&idx, (unsigned __int64)value) ? idx : (uint)-1;
+#elif defined(__GNUC__)
+  return value ? 63 - __builtin_clzll(value) : (uint)-1;
+#else
+  return value ? log2(value) : (uint)-1;
 #endif
 }
 

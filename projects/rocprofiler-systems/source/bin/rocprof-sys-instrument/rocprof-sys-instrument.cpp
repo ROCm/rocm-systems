@@ -8,6 +8,7 @@
 #include "common/env_vars.hpp"
 #include "common/environment.hpp"
 #include "common/path.hpp"
+#include "common/string_utility.hpp"
 #include "core/demangler.hpp"
 #include "dl/dl.hpp"
 #include "dynamic_dependency_listing.hpp"
@@ -37,8 +38,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <iomanip>
+#include <iostream>
 #include <iterator>
 #include <map>
 #include <regex>
@@ -293,6 +296,7 @@ auto _activate =
 //
 int
 main(int argc, char** argv)
+try
 {
     argv0 = argv[0];
 
@@ -423,6 +427,26 @@ main(int argc, char** argv)
     {
         _argv[i] = nullptr;
     }
+
+    // release the argument copies on every return path (e.g. --help, parse errors)
+    struct argv_guard
+    {
+        int&    argc_ref;
+        int&    cmdc_ref;
+        char**& argv_ref;
+        char**& cmdv_ref;
+
+        ~argv_guard()
+        {
+            std::for_each(argv_ref, argv_ref + argc_ref, std::free);
+            delete[] argv_ref;
+            std::for_each(cmdv_ref, cmdv_ref + cmdc_ref, std::free);
+            delete[] cmdv_ref;
+        }
+    };
+    const argv_guard argv_cleanup{
+        .argc_ref = argc, .cmdc_ref = _cmdc, .argv_ref = _argv, .cmdv_ref = _cmdv
+    };
 
     auto copy_str = [](char*& _dst, const char* _src) { _dst = strdup(_src); };
 
@@ -2204,17 +2228,18 @@ main(int argc, char** argv)
 
     for(auto const& itr : env_vars)
     {
-        auto const _pos = itr.find('=');
-        if(_pos == std::string::npos)
+        auto const parsed = rocprofsys::utility::string::split_key_value(itr);
+        if(!parsed)
         {
             errprintf(0, "environment variable %s not in form VARIABLE=VALUE\n",
                       itr.c_str());
+            continue;
         }
-        auto const _var = itr.substr(0, _pos);
-        auto const _val = itr.substr(_pos + 1);
-        rocprofsys::set_env(_var.c_str(), _val, 0);
-        auto _expr = rocprofsys_call_expr(_var, _val);
-        env_variables.emplace_back(_expr.get(env_func));
+        auto const key   = std::string{ parsed->key };
+        auto const value = std::string{ parsed->value };
+        rocprofsys::set_env(key.c_str(), value, 0);
+        auto expression = rocprofsys_call_expr(key, value);
+        env_variables.emplace_back(expression.get(env_func));
     }
 
     //----------------------------------------------------------------------------------//
@@ -2401,14 +2426,21 @@ main(int argc, char** argv)
         }
     }
 
-    if(main_exit_points)
+    // An optimized main can end with a tail call (jmp) instead of a ret. Dyninst reports
+    // that jmp as an exit point, but main has not finished there: finalizing at that
+    // point shuts the tracing session down before the program does its work.
+    auto main_end_points = filter_tail_call_points(main_exit_points);
+
+    if(!main_end_points.empty())
     {
         verbprintf(1, "Adding main exit snippets...\n");
-        // insert_instr(addr_space, *main_exit_points, _fini_sequence, BPatch_exit);
-        addr_space->insertSnippet(_fini_sequence, *main_exit_points);
+        // insert_instr(addr_space, main_end_points, _fini_sequence, BPatch_exit);
+        addr_space->insertSnippet(_fini_sequence, main_end_points);
     }
     else
     {
+        verbprintf(
+            1, "Main has no exit point besides tail calls. Adding fini callbacks...\n");
         for(auto* itr : _objs)
         {
             if(itr->name().find("librocprof-sys") != std::string::npos)
@@ -2865,18 +2897,6 @@ main(int argc, char** argv)
         }
     }
 
-    // cleanup
-    for(int i = 0; i < argc; ++i)
-    {
-        free(_argv[i]);
-    }
-    delete[] _argv;
-    for(int i = 0; i < _cmdc; ++i)
-    {
-        free(_cmdv[i]);
-    }
-    delete[] _cmdv;
-
     verbprintf(0, "End of rocprof-sys\n");
     verbprintf((code != 0) ? 0 : 1, "Exit code: %i\n", code);
 
@@ -2886,6 +2906,10 @@ main(int argc, char** argv)
         log_ofs->close();
     }
     return code;
+} catch(const std::exception& err)
+{
+    std::cerr << "[rocprof-sys] error: " << err.what() << '\n';
+    return EXIT_FAILURE;
 }
 
 //======================================================================================//

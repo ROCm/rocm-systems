@@ -50,6 +50,24 @@ tracking_flag()
     static auto*& _v = rocprofiler::common::static_object<std::atomic<bool>>::construct(false);
     return *_v;
 }
+
+uint64_t
+next_allocation_lifetime()
+{
+    static auto next = std::atomic<uint64_t>{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
+
+std::atomic<uint64_t>&
+generation_counter()
+{
+    struct generation_tag
+    {};
+    static auto*& _v =
+        rocprofiler::common::static_object<std::atomic<uint64_t>, generation_tag>::construct(
+            uint64_t{0});
+    return *_v;
+}
 }  // namespace
 
 // Tracked allocations. The map and its lock are bundled in a Synchronized wrapper so every access
@@ -64,6 +82,18 @@ inventory()
 {
     static auto*& _v = common::static_object<common::Synchronized<tracked_map_t>>::construct();
     return *_v;
+}
+
+uint64_t
+inventory_generation()
+{
+    return generation_counter().load(std::memory_order_relaxed);
+}
+
+void
+note_inventory_change()
+{
+    generation_counter().fetch_add(1, std::memory_order_relaxed);
 }
 
 common::Synchronized<tracked_map_t>&
@@ -100,7 +130,7 @@ record_unsupported_executable(void* ptr, size_t size)
     // stay out of both inventories (silent omit is correct for those).
     if(!q.trackable) return;
     unsupported_executable_inventory().wlock([&](auto& _map) {
-        _map[ptr] = alloc_info_t{size, q.agent};
+        _map[ptr] = alloc_info_t{size, q.agent, next_allocation_lifetime()};
     });
 }
 
@@ -123,12 +153,12 @@ retire_recorded_alloc(void* ptr)
     auto out = retired_alloc_t{};
     if(registration::get_fini_status() > 0) return out;
 
-    inventory().wlock([&](auto& _map) {
-        if(auto itr = _map.find(ptr); itr != _map.end())
-        {
-            out.tracked = itr->second;
-            _map.erase(itr);
-        }
+    modify_inventory([&](auto& _map) {
+        const auto itr = _map.find(ptr);
+        if(itr == _map.end()) return false;
+        out.tracked = itr->second;
+        _map.erase(itr);
+        return true;
     });
     unsupported_executable_inventory().wlock([&](auto& _map) {
         if(auto itr = _map.find(ptr); itr != _map.end())
@@ -145,7 +175,11 @@ reinstate_recorded_alloc(void* ptr, const retired_alloc_t& prev)
 {
     if(registration::get_fini_status() > 0) return;
 
-    if(prev.tracked) inventory().wlock([&](auto& _map) { _map[ptr] = *prev.tracked; });
+    if(prev.tracked)
+        modify_inventory([&](auto& _map) {
+            _map[ptr] = *prev.tracked;
+            return true;
+        });
     if(prev.unsupported)
         unsupported_executable_inventory().wlock(
             [&](auto& _map) { _map[ptr] = *prev.unsupported; });
@@ -236,14 +270,17 @@ record_alloc(void* ptr, size_t size)
 
     const auto q = query_alloc(ptr);
     if(!q.trackable) return;  // skip kernarg / host / fine-grained memory
-    inventory().wlock([&](auto& _map) { _map[ptr] = alloc_info_t{size, q.agent}; });
+    modify_inventory([&](auto& _map) {
+        _map[ptr] = alloc_info_t{size, q.agent, next_allocation_lifetime()};
+        return true;
+    });
 }
 
 void
 record_free(void* ptr)
 {
     if(registration::get_fini_status() > 0) return;
-    inventory().wlock([ptr](auto& _map) { _map.erase(ptr); });
+    modify_inventory([ptr](auto& _map) { return _map.erase(ptr) > 0; });
     unsupported_executable_inventory().wlock([ptr](auto& _map) { _map.erase(ptr); });
 }
 
@@ -271,6 +308,44 @@ unsupported_executable(hsa_agent_t agent)
             if(info.agent == agent) out.emplace(ptr, info.size);
     });
     return out;
+}
+
+tracked_map_t
+snap_allocation_identity(hsa_agent_t agent)
+{
+    if(registration::get_fini_status() > 0) return {};
+
+    auto out = tracked_map_t{};
+    inventory().rlock([&](const auto& map) {
+        for(const auto& [ptr, info] : map)
+            if(info.agent == agent) out.emplace(ptr, info);
+    });
+    return out;
+}
+
+bool
+allocations_match(hsa_agent_t agent, const tracked_map_t& expected)
+{
+    if(registration::get_fini_status() > 0) return expected.empty();
+
+    return inventory().rlock(
+        [&](const auto& map) { return allocations_match(agent, expected, map); });
+}
+
+bool
+allocations_match(hsa_agent_t          agent,
+                  const tracked_map_t& expected,
+                  const tracked_map_t& locked_inventory)
+{
+    auto count = size_t{0};
+    for(const auto& [ptr, info] : locked_inventory)
+    {
+        if(info.agent != agent) continue;
+        ++count;
+        const auto itr = expected.find(ptr);
+        if(itr == expected.end() || !(itr->second == info)) return false;
+    }
+    return count == expected.size();
 }
 
 bool

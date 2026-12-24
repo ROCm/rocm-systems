@@ -314,6 +314,12 @@ bool ParseCpuID(cpuid_t* cpuinfo) {
   *reinterpret_cast<int*>(cpuinfo->ManufacturerID) = regs[1];
   *reinterpret_cast<int*>(cpuinfo->ManufacturerID + 4) = regs[3];
   *reinterpret_cast<int*>(cpuinfo->ManufacturerID + 8) = regs[2];
+  const int max_leaf = regs[0];
+  cpuinfo->clflushopt = false;
+  if (max_leaf >= 7) {
+    __cpuidex(regs, 7, 0);
+    cpuinfo->clflushopt = ((regs[1] >> 23) & 0x1) != 0;
+  }
   // @todo fill the rest of CPU info
   return true;
 }
@@ -608,6 +614,23 @@ IPCSocket ConnectToIPCServer(const char* name, std::chrono::milliseconds timeout
     ::Sleep(static_cast<DWORD>(retryInterval.count()));
   }
   return INVALID_SOCKET_VALUE;
+}
+
+IPCSocket CreateIPCServerUnique(uint32_t* token_out, int backlog) {
+  // Windows process ids are globally unique system-wide and named pipes live
+  // in a global namespace, so a pid-derived pipe name cannot alias the way
+  // Linux namespaced pids can in a shared network namespace.
+  *token_out = static_cast<uint32_t>(GetCurrentProcessId());
+  char name[32];
+  snprintf(name, sizeof(name), "xhsa%u", *token_out);
+  return CreateIPCServer(name, backlog);
+}
+
+IPCSocket ConnectToIPCServerByToken(uint32_t token, std::chrono::milliseconds timeout,
+                                    std::chrono::milliseconds retryInterval) {
+  char name[32];
+  snprintf(name, sizeof(name), "xhsa%u", token);
+  return ConnectToIPCServer(name, timeout, retryInterval);
 }
 
 void SetIPCSocketRecvTimeout(IPCSocket sock, std::chrono::seconds timeout) {

@@ -62,15 +62,15 @@ enum class NullGpuId : uint32
     Phoenix1,      ///< 11.0.3
     Phoenix2,      ///< 11.0.3
     Strix1,        ///< 11.5.0
+    GorgonPoint1,  ///< 11.5.0
     StrixHalo,     ///< 11.5.1
     Krackan1,      ///< 11.5.2
+    GorgonPoint2,  ///< 11.5.2
     Krackan2,      ///< 11.5.3
     Gfx1170,       ///< 11.7.0
     Gfx1171,       ///< 11.7.1
     Navi44,        ///< 12.0.0
     Navi48,        ///< 12.0.1
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 958
-#endif
     Max,           ///< The maximum count of null devices.
     All,           ///< If you want to enumerate all null devices.
 };
@@ -266,6 +266,8 @@ enum class AsicRevision : uint32
     Navi48,               ///< 12.0.1
     Gfx1170,              ///< 11.7.0
     Gfx1171,              ///< 11.7.1
+    GorgonPoint1,         ///< 11.5.0
+    GorgonPoint2,         ///< 11.5.2
     Count,
 // These are not included in Count, since Count is the number of unique entries
 };
@@ -358,7 +360,11 @@ struct PlatformCreateInfo
                                                         ///  DevDriver RgpServer.
             uint32 dontOpenPrimaryNode            :  1; ///< No primary node is needed (Linux only)
             uint32 disableDevDriver               :  1; ///< If no DevDriverMgr should be created with this Platform.
-            uint32 reserved                       : 23; ///< Reserved for future use.
+            uint32 optInForOmniCache              :  1; ///< The process is requesting to opt into OmniCache. If set
+                                                        ///  and the KMD reports OmniCache as enabled system-wide, PAL
+                                                        ///  will request OmniCache for the process' GPU memory
+                                                        ///  allocations.
+            uint32 reserved                       : 22; ///< Reserved for future use.
         };
         uint32 u32All;                                  ///< Flags packed as 32-bit uint.
     } flags;                                            ///< Platform-wide creation flags.

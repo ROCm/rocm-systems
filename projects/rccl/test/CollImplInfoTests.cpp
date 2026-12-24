@@ -44,7 +44,7 @@
 #include "common/SymmetricBufferHelpers.hpp"  // RCCLTestHelpers::SymBuf (RAII deregister+free)
 #include "common/SymmetricKernelLog.hpp"
 #include "rccl_common.h"  // rcclGetCollImplInfo, rcclSymKGetInfo, rcclGetAlgoName, rcclGetProtocolName, rcclAddonAlgos_t
-#include "sym_kernels.h"  // ncclSymkMaxBlocks
+#include "sym_kernels.h"  // ncclSymkMaxBlocks, ncclSymkAgHierMaxBlocks, ncclSymkHierMaxBlocks
 
 // rccl_common.h drags in RCCL's internal NCCLCHECK (which `return`s). These tests
 // live in void functions, so use a gtest-friendly, non-returning check instead.
@@ -73,6 +73,7 @@ namespace RcclUnitTesting
       std::string protoName;             // e.g. "LL", "LL128", "SIMPLE"
       bool        hasChannels = false;
       int         channels = 0;
+      std::string symKernel;
     };
 
     std::string ReadFile(const std::string& path)
@@ -138,7 +139,7 @@ namespace RcclUnitTesting
           {
             proto = "LL";
           }
-          addon = {true, IsTdmSymmetricKernel(symKernel) ? "SymTDM" : "SYM", true, proto, false, 0};
+          addon = {true, IsTdmSymmetricKernel(symKernel) ? "SymTDM" : "SYM", true, proto, false, 0, symKernel};
         }
 
         if (func == "AllGather")
@@ -291,7 +292,7 @@ namespace RcclUnitTesting
     {
       for (ncclComm_t c : comms)
       {
-        // ncclCeAvailable needs symmetric memory, so cuMem; NCCL_CUMEM_ENABLE=1 still yields off on e.g. kernels < 6.8.
+        // ncclCeAvailable needs symmetric memory, so cuMem; NCCL_CUMEM_ENABLE=1 still yields off when the cuMem runtime check fails.
         if (!c->symmetricSupport)
         {
           return "no symmetric memory (cuMem unavailable on this host), so CE AllReduce is never selected";
@@ -415,13 +416,19 @@ namespace RcclUnitTesting
             << "symk did not report " << sel.algoName << " though dispatch ran it\nLOG:\n" << log;
 
           // Symmetric block count: at least 1 because the model rejects a zero count, at most
-          // ncclSymkMaxBlocks. Device independent, since the model clamps to that constant and to
-          // maxCTAs and never to the CU count. Was -1 before the model set maxChannels, which is
-          // the regression this guards.
+          // ncclSymkMaxBlocks, or the hierarchical kernels' own caps (ncclSymkAgHierMaxBlocks,
+          // ncclSymkHierMaxBlocks) where AllGather, ReduceScatter or AllReduce takes one. Device independent,
+          // since the model clamps to those constants and to maxCTAs and never to the CU count. Was -1
+          // before the model set maxChannels, which is the regression this guards.
+          const bool hierLdst =
+            sel.symKernel == "ReduceScatter_HierLsaLDST" || sel.symKernel == "AllReduce_HierLsaLDST";
+          const int maxSymkBlocks = sel.symKernel == "AllGather_HierLsaST" ? ncclSymkAgHierMaxBlocks :
+                                    sel.symKernel == "AllGather_HierLsaTmaST" ? ncclSymkAgHierTmaMaxBlocks :
+                                    hierLdst ? ncclSymkHierMaxBlocks : ncclSymkMaxBlocks;
           EXPECT_GE(symk.channels, 1)
             << "symk reported SYM without a channel count\nLOG:\n" << log;
-          EXPECT_LE(symk.channels, ncclSymkMaxBlocks)
-            << "symk channel count above ncclSymkMaxBlocks\nLOG:\n" << log;
+          EXPECT_LE(symk.channels, maxSymkBlocks)
+            << "symk channel count above the symmetric kernel block cap\nLOG:\n" << log;
         }
       }
 
@@ -471,6 +478,8 @@ namespace RcclUnitTesting
       {
         setenv("RCCL_CE_ALLREDUCE", "1", 1);
         setenv("RCCL_FORCE_CE_ALLREDUCE", "1", 1);
+        // The arch table may end the registered CE window inside the sweep (gfx1250: 4M); open it over the sweep.
+        setenv("RCCL_CE_AR_REG_MAX_MSG_BYTES", std::to_string(hiBytes).c_str(), 1);
       }
 
       // Ground truth = the library's own selection log. COLL covers the addon

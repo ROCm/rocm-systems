@@ -4,13 +4,17 @@
  */
 
 #include "buffer.h"
+#include "configuration.h"
 #include "context.h"
 #include "hip.h"
+#include "hipfile-span.h"
 #include "passkey.h"
 #include "sys.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <hip/hip_runtime_api.h>
+#include <span>
 #include <stdexcept>
 #include <syslog.h>
 #include <utility>
@@ -51,53 +55,76 @@ isValidBufferRegion(void *ptr, size_t length)
     return true;
 }
 
-Buffer::Buffer(const void *_buffer, size_t _length, int _flags, const PassKey<BufferMap> &)
-    : buffer{const_cast<void *>(_buffer)}, length{_length}, flags{_flags}
+Buffer::Buffer(const void *_buffer, size_t _length, int _flags, const PassKey<BufferMap> &) : flags{_flags}
 {
-    if (!buffer) {
+    if (!_buffer) {
         throw std::invalid_argument("Buffer pointer cannot be null.");
     }
 
+    void *buffer{const_cast<void *>(_buffer)};
+
     hipPointerAttribute_t _attrs = Context<Hip>::get()->hipPointerGetAttributes(buffer);
-    if (_attrs.type != hipMemoryTypeDevice) {
+
+    type = _attrs.type;
+
+    const bool hostEnabled{Context<Configuration>::get()->host()};
+    const bool validType{type == hipMemoryTypeDevice || (hostEnabled && type == hipMemoryTypeHost)};
+    if (!validType) {
         throw InvalidMemoryType();
     }
-    type   = _attrs.type;
-    gpu_id = _attrs.device;
 
-    if (!isValidBufferRegion(buffer, length)) {
+    gpu_id = type == hipMemoryTypeDevice ? _attrs.device : -1;
+
+    if (type == hipMemoryTypeDevice && !isValidBufferRegion(buffer, _length)) {
         throw InvalidPointerRange();
     }
+
+    memory = spanFromPointer(static_cast<std::byte *>(buffer), _length);
 }
 
-Buffer::Buffer(const void *_buffer, const PassKey<BufferMap> &)
-    : buffer{const_cast<void *>(_buffer)}, length{}, flags{}
+Buffer::Buffer(const void *_buffer, const PassKey<BufferMap> &) : flags{}
 {
-    if (!buffer) {
+    if (!_buffer) {
         throw std::invalid_argument("Buffer pointer cannot be null.");
     }
 
+    void *buffer{const_cast<void *>(_buffer)};
+
     hipPointerAttribute_t _attrs = Context<Hip>::get()->hipPointerGetAttributes(buffer);
-    if (_attrs.type != hipMemoryTypeDevice) {
+    if (_attrs.type != hipMemoryTypeDevice && _attrs.type != hipMemoryTypeHost) {
         throw InvalidMemoryType();
     }
-    type   = _attrs.type;
+    type = _attrs.type;
+
+    if (type == hipMemoryTypeHost) {
+        throw std::invalid_argument("Host buffer must be registered with an explicit size.");
+    }
+
     gpu_id = _attrs.device;
 
     HipMemAddressRange range{Context<Hip>::get()->hipMemGetAddressRange(buffer)};
-    length = range.size - (reinterpret_cast<uintptr_t>(buffer) - reinterpret_cast<uintptr_t>(range.base));
+    const size_t       length{range.size -
+                        (reinterpret_cast<uintptr_t>(buffer) - reinterpret_cast<uintptr_t>(range.base))};
+
+    memory = spanFromPointer(static_cast<std::byte *>(buffer), length);
 }
 
 void *
 Buffer::getBuffer() const
 {
-    return buffer;
+    return memory.data();
 }
 
 size_t
 Buffer::getLength() const
 {
-    return length;
+    return memory.size();
+}
+
+std::span<std::byte>
+Buffer::bytes() const
+{
+    return memory;
 }
 
 int

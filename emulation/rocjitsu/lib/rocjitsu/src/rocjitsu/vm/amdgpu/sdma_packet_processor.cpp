@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/sdma_packet_processor.h"
+#include "rocjitsu/vm/amdgpu/sdma/packet_format.h"
 
 #include "util/bit.h"
+#include "util/log.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
+#include <format>
 #include <limits>
 #include <optional>
 #include <utility>
@@ -22,6 +25,7 @@ enum class SdmaPacketExecutionOutcome {
   NeedInput,
   Unavailable,
   Faulted,
+  CacheMaintenanceFailed,
   Malformed,
 };
 
@@ -32,6 +36,7 @@ struct SdmaPacketExecutionResult {
   bool operation_committed = false;
   bool completion_published = false;
   bool retire_packet = false;
+  std::optional<uint32_t> malformed_header = std::nullopt;
 };
 
 constexpr uint8_t kOpNop = 0;
@@ -44,6 +49,7 @@ constexpr uint8_t kOpPollRegmem = 8;
 constexpr uint8_t kOpConditionalExecute = 9;
 constexpr uint8_t kOpAtomic = 10;
 constexpr uint8_t kOpConstantFill = 11;
+constexpr uint8_t kOpPtePde = 12;
 constexpr uint8_t kOpTimestamp = 13;
 constexpr uint8_t kOpRegisterWrite = 14;
 constexpr uint8_t kOpGcr = 17;
@@ -51,13 +57,19 @@ constexpr uint8_t kOpHdpFlush = 0x26;
 
 constexpr uint8_t kSubopLinear = 0;
 constexpr uint8_t kSubopLinearRect = 4;
+constexpr uint8_t kSubopLinearSwap = 9;
+constexpr uint8_t kSubopLargeSubWindow = 36;
 constexpr uint8_t kSubopFence64 = 2;
 constexpr uint8_t kSubopPollMemory64 = 5;
+constexpr uint8_t kAtomicAdd32 = 15;
+constexpr uint8_t kAtomicAdd64 = 47;
 
 constexpr std::size_t kTransferBytes = 4096;
+constexpr std::size_t kSwapSteps = 4;
 constexpr std::size_t kCopyLinearDwords = 7;
 constexpr std::size_t kCopyBroadcastDwords = 9;
 constexpr std::size_t kCopyLinearRectDwords = 13;
+constexpr std::size_t kCopyLargeSubWindowDwords = 20;
 constexpr std::size_t kFenceDwords = 4;
 constexpr std::size_t kFence64Dwords = 5;
 constexpr std::size_t kTrapDwords = 2;
@@ -65,12 +77,12 @@ constexpr std::size_t kPollDwords = 6;
 constexpr std::size_t kPoll64Dwords = 8;
 constexpr std::size_t kAtomicDwords = 8;
 constexpr std::size_t kFillDwords = 5;
+constexpr std::size_t kPtePdeGenerateDwords = 10;
+constexpr uint8_t kFillSizeDword = 2;
 constexpr std::size_t kTimestampDwords = 3;
 constexpr std::size_t kIndirectDwords = 6;
 constexpr std::size_t kConditionalDwords = 5;
 constexpr std::size_t kRegisterWriteDwords = 3;
-constexpr std::size_t kLegacyGcrDwords = 5;
-constexpr std::size_t kGfx1250GcrDwords = 6;
 constexpr std::size_t kWaitDwords = 7;
 constexpr std::size_t kCopyBodyDwords = 6;
 constexpr std::size_t kSignalDwords = 5;
@@ -132,9 +144,11 @@ public:
     Poll,
     Atomic,
     Fill,
+    GeneratePtes,
     Timestamp,
     Gcr,
     HdpFlush,
+    HdpPoll,
     Write,
     Indirect,
     Conditional,
@@ -163,17 +177,19 @@ public:
     uint64_t reference = 0;
     uint64_t mask = 0;
     uint64_t value = 0;
+    uint64_t increment = 0;
     uint64_t count = 0;
     uint64_t completed = 0;
     std::array<uint64_t, 2> destinations{};
     std::size_t destination_count = 0;
     std::size_t destination_index = 0;
+    std::size_t swap_step = 0;
     std::size_t io_progress = 0;
+    VmTransferToken transfer_token;
     std::size_t chunk_size = 0;
     std::array<std::byte, kTransferBytes> scratch{};
     std::vector<std::byte> payload;
     std::vector<std::byte> indirect;
-    std::optional<SdmaCacheLease> cache_lease;
     bool wait_enabled = false;
     bool signal_enabled = false;
     bool signal_decrement = false;
@@ -185,8 +201,9 @@ public:
     bool timestamp_captured = false;
     bool retire_on_fault = false;
     bool rectangular = false;
-    uint32_t rect_row_bytes = 0;
-    uint32_t rect_rows = 0;
+    bool swapping = false;
+    uint64_t rect_row_bytes = 0;
+    uint64_t rect_rows = 0;
     uint64_t src_pitch = 0;
     uint64_t dst_pitch = 0;
     uint64_t src_slice = 0;
@@ -204,11 +221,16 @@ public:
     operation.reset();
     root_dwords = 0;
     operation_committed = false;
+    committed_prefix = false;
     completion_published = false;
     retire_packet = false;
     pending = false;
   }
 
+  // Fault retirement covers the entire root packet, including finished children.
+  bool has_committed_effects() const { return committed_prefix || operation_committed; }
+
+  bool committed_prefix = false;
   std::vector<Frame> frames;
   std::optional<Operation> operation;
   std::size_t root_dwords = 0;
@@ -221,7 +243,28 @@ public:
 class SdmaPacketProcessor::Impl {
 public:
   explicit Impl(SdmaPacketDialect dialect, SdmaPacketCallbacks callbacks)
-      : dialect_(dialect), callbacks_(std::move(callbacks)) {}
+      : format_(sdma_packet_format(dialect)), callbacks_(std::move(callbacks)) {
+    if (callbacks_.acquire_cache_maintenance) {
+      data_maintenance_ = [this] {
+        auto acquired =
+            callbacks_.acquire_cache_maintenance(SdmaCacheOperation::WritebackInvalidate);
+        if (acquired.failed()) {
+          data_maintenance_failed_ = true;
+        }
+        return acquired;
+      };
+    }
+    if (callbacks_.admit_memory_ingress) {
+      data_ingress_ = [this](uint64_t address, std::size_t size, VmAccessKind access) {
+        return admit_memory_ingress(address, size, access);
+      };
+    }
+    if (callbacks_.admit_private_uc_gtt_copy_source) {
+      copy_source_ = [this](uint64_t address, std::size_t size) {
+        return callbacks_.admit_private_uc_gtt_copy_source(*access_, address, size);
+      };
+    }
+  }
 
   using State = SdmaPacketContinuation::Impl;
   using Kind = State::Kind;
@@ -235,10 +278,12 @@ public:
 
   SdmaPacketExecutionResult process(std::span<const uint32_t> words, const GpuVmAccess &access,
                                     State &state) {
-    if (state_ != nullptr)
+    if (state_ != nullptr) {
       return {};
+    }
     state_ = &state;
     access_ = &access;
+    data_maintenance_failed_ = false;
     struct Invocation {
       Impl &owner;
       ~Invocation() {
@@ -247,15 +292,20 @@ public:
       }
     } invocation{*this};
 
-    if (state_->pending)
+    if (state_->pending) {
       return run();
+    }
 
     const PacketExtent extent = packet_extent(words);
     if (extent.outcome != SdmaPacketExecutionOutcome::Complete) {
       return {.outcome = extent.outcome,
               .packet_dwords = extent.dwords,
               .required_dwords =
-                  extent.outcome == SdmaPacketExecutionOutcome::NeedInput ? extent.dwords : 0};
+                  extent.outcome == SdmaPacketExecutionOutcome::NeedInput ? extent.dwords : 0,
+              .malformed_header =
+                  extent.outcome == SdmaPacketExecutionOutcome::Malformed && !words.empty()
+                      ? std::optional(words.front())
+                      : std::nullopt};
     }
     clear();
     state_->frames.push_back(
@@ -267,28 +317,48 @@ public:
   }
 
   void clear() {
-    if (state_ != nullptr)
+    if (state_ != nullptr) {
       state_->clear();
+    }
   }
 
   void clear(State &state) noexcept { state.clear(); }
 
 private:
+  SdmaPacketExecutionOutcome map_data_outcome(VmAccessOutcome outcome) {
+    if (data_maintenance_failed_) {
+      return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+    }
+    return map_outcome(outcome);
+  }
+
   SdmaPacketExecutionResult result(SdmaPacketExecutionOutcome outcome) const {
+    std::optional<uint32_t> malformed_header = std::nullopt;
+    if (outcome == SdmaPacketExecutionOutcome::Malformed && !state_->frames.empty()) {
+      const Frame &frame = state_->frames.back();
+      if (frame.at < frame.words.size()) {
+        malformed_header = word(frame, 0);
+      }
+    }
     return {.outcome = outcome,
             .packet_dwords = state_->root_dwords,
-            .operation_committed = state_->operation_committed,
+            .operation_committed = state_->has_committed_effects(),
             .completion_published = state_->completion_published,
-            .retire_packet = state_->retire_packet};
+            .retire_packet = state_->retire_packet,
+            .malformed_header = malformed_header};
   }
 
   SdmaPacketExecutionResult finish(SdmaPacketExecutionOutcome outcome) {
     if (outcome == SdmaPacketExecutionOutcome::Complete) {
       state_->completion_published = true;
       state_->retire_packet = true;
+    } else if (outcome == SdmaPacketExecutionOutcome::CacheMaintenanceFailed &&
+               state_->has_committed_effects()) {
+      // Maintenance failures are terminal too: never replay a committed prefix.
+      state_->retire_packet = true;
     } else if ((outcome == SdmaPacketExecutionOutcome::Faulted ||
                 outcome == SdmaPacketExecutionOutcome::Malformed) &&
-               (state_->operation_committed ||
+               (state_->has_committed_effects() ||
                 (state_->operation && state_->operation->retire_on_fault))) {
       // Never expose an already-committed prefix for replay. Copy data faults
       // also preserve the established CP policy of retiring the failed copy.
@@ -307,25 +377,15 @@ private:
     return frame.words[frame.at + offset];
   }
 
-  bool gfx11_plus() const {
-    // Extended copy counts do not opt legacy dialects into gfx11 packet layouts.
-    // RDNA4 keeps those layouts; only its rectangle copy uses the GFX12 placement.
-    return dialect_ == SdmaPacketDialect::Gfx11Plus || dialect_ == SdmaPacketDialect::Rdna4 ||
-           dialect_ == SdmaPacketDialect::Gfx1250;
-  }
-
-  bool gfx12_linear_rect() const {
-    return dialect_ == SdmaPacketDialect::Rdna4 || dialect_ == SdmaPacketDialect::Gfx1250;
-  }
-
   PacketExtent packet_extent(std::span<const uint32_t> words) const {
     const auto need = [&](std::size_t dwords) {
       return PacketExtent{.outcome = words.size() < dwords ? SdmaPacketExecutionOutcome::NeedInput
                                                            : SdmaPacketExecutionOutcome::Complete,
                           .dwords = dwords};
     };
-    if (words.empty())
+    if (words.empty()) {
       return need(1);
+    }
 
     const uint32_t header = words.front();
     const uint8_t opcode = header & 0xff;
@@ -335,46 +395,65 @@ private:
       return need(((header >> 16) & 0x3fff) + 1);
     case kOpCopy: {
       constexpr uint8_t kSubopLinearBroadcast = 16;
-      if (subopcode == kSubopLinearRect)
+      if (subopcode == kSubopLinearRect) {
         return need(kCopyLinearRectDwords);
-      if (subopcode != kSubopLinear && subopcode != kSubopLinearBroadcast)
+      }
+      if (subopcode == kSubopLargeSubWindow) {
+        return format_.large_sub_window ? need(kCopyLargeSubWindowDwords) : PacketExtent{};
+      }
+      if (subopcode == kSubopLinearSwap) {
+        if (!format_.swap) {
+          return {};
+        }
+      } else if (subopcode != kSubopLinear && subopcode != kSubopLinearBroadcast) {
         return {};
-      if (gfx11_plus() && (header & ((1u << 30) | (1u << 31))) != 0) {
+      }
+      if (format_.copy_wait_signal && (header & ((1u << 30) | (1u << 31))) != 0) {
         const std::size_t copy_base = 1 + ((header & (1u << 30)) != 0 ? kWaitDwords : 0);
         const std::size_t signal_base = copy_base + kCopyBodyDwords;
         return need(signal_base + ((header & (1u << 31)) != 0 ? kSignalDwords : 0));
       }
       const bool broadcast =
-          subopcode == kSubopLinearBroadcast ||
-          (gfx11_plus() ? (header & (1u << 27)) != 0 : (header & (1u << 28)) != 0);
+          subopcode != kSubopLinearSwap &&
+          (subopcode == kSubopLinearBroadcast || (header & format_.broadcast_mask) != 0);
       return need(broadcast ? kCopyBroadcastDwords : kCopyLinearDwords);
     }
     case kOpFence:
-      return need(gfx11_plus() && subopcode == kSubopFence64 ? kFence64Dwords : kFenceDwords);
+      return need(format_.fence_poll64 && subopcode == kSubopFence64 ? kFence64Dwords
+                                                                     : kFenceDwords);
     case kOpTrap:
       return need(kTrapDwords);
     case kOpPollRegmem:
-      return need(gfx11_plus() && subopcode == kSubopPollMemory64 ? kPoll64Dwords : kPollDwords);
-    case kOpAtomic:
-      return ((header >> 25) & 0x7f) == 47 ? need(kAtomicDwords) : PacketExtent{};
+      return need(format_.fence_poll64 && subopcode == kSubopPollMemory64 ? kPoll64Dwords
+                                                                          : kPollDwords);
+    case kOpAtomic: {
+      const uint32_t operation = header >> 25;
+      const bool plain_add32 = operation == kAtomicAdd32 && util::bits(header, 8, 24) == 0;
+      return operation == kAtomicAdd64 || plain_add32 ? need(kAtomicDwords) : PacketExtent{};
+    }
     case kOpConstantFill:
       return need(kFillDwords);
+    case kOpPtePde:
+      return format_.generate_ptes && subopcode == 0 ? need(kPtePdeGenerateDwords) : PacketExtent{};
     case kOpTimestamp:
       return need(kTimestampDwords);
     case kOpRegisterWrite:
       return need(kRegisterWriteDwords);
     case kOpGcr:
-      return need(dialect_ == SdmaPacketDialect::Gfx1250 ? kGfx1250GcrDwords : kLegacyGcrDwords);
+      return need(format_.gcr.dwords);
     case kOpHdpFlush:
       return need(1);
     case kOpWrite: {
-      if (subopcode != kSubopLinear)
+      if (subopcode != kSubopLinear) {
         return {};
-      if (words.size() < 4)
+      }
+      if (words.size() < 4) {
         return need(4);
+      }
       const std::size_t count = (words[3] & 0x000fffff) + std::size_t{1};
-      if (count > std::numeric_limits<std::size_t>::max() - 4)
+      if (count > std::numeric_limits<std::size_t>::max() - 4) {
         return {};
+      }
       return need(4 + count);
     }
     case kOpIndirect:
@@ -386,14 +465,50 @@ private:
     }
   }
 
+  bool valid_swap(const Frame &frame, const Operation &operation, std::size_t copy_base,
+                  std::size_t signal_base) const {
+    const SdmaSwapLayout &layout = *format_.swap;
+    if ((word(frame, 0) & ~layout.header_mask) != 0 ||
+        (word(frame, copy_base) & ~0x3fffffffu) != 0 ||
+        (word(frame, copy_base + 1) & ~layout.parameter_mask) != 0 ||
+        operation.source % layout.alignment != 0 ||
+        operation.destinations[0] % layout.alignment != 0) {
+      return false;
+    }
+    // Partially overlapping ranges cannot be exchanged independently.
+    const uint64_t address_a = operation.source;
+    const uint64_t address_b = operation.destinations[0];
+    if (address_a != address_b &&
+        (address_a < address_b ? address_b - address_a : address_a - address_b) < operation.count) {
+      util::Logger::warn(std::format("unsupported partially overlapping SDMA swap operands: "
+                                     "address_a={:#x} address_b={:#x} bytes={}",
+                                     address_a, address_b, operation.count));
+      return false;
+    }
+    if (operation.wait_enabled &&
+        ((word(frame, 1) & ~0x007c0007u) != 0 || operation.function > 6 ||
+         (word(frame, 2) & 7u) != 0 || !valid_range(operation.address, sizeof(uint64_t)))) {
+      return false;
+    }
+    if (operation.signal_enabled &&
+        ((word(frame, signal_base) & ~0x007c007fu) != 0 ||
+         (word(frame, signal_base) & 0x7f) != 0x70 || (word(frame, signal_base + 1) & 7u) != 0 ||
+         !valid_range(operation.signal_address, sizeof(uint64_t)))) {
+      return false;
+    }
+    return true;
+  }
+
   SdmaPacketExecutionOutcome decode(Frame &frame) {
-    if (!has(frame, 1))
+    if (!has(frame, 1)) {
       return SdmaPacketExecutionOutcome::Malformed;
+    }
 
     const PacketExtent extent =
         packet_extent(std::span<const uint32_t>(frame.words).subspan(frame.at));
-    if (extent.outcome != SdmaPacketExecutionOutcome::Complete)
+    if (extent.outcome != SdmaPacketExecutionOutcome::Complete) {
       return SdmaPacketExecutionOutcome::Malformed;
+    }
 
     Operation operation;
     operation.dwords = extent.dwords;
@@ -408,14 +523,17 @@ private:
     case kOpCopy: {
       operation.kind = Kind::Copy;
       constexpr uint8_t kSubopLinearBroadcast = 16;
-      if (subopcode == kSubopLinearRect) {
-        if (!decode_linear_rect(frame, operation))
+      if (subopcode == kSubopLinearRect || subopcode == kSubopLargeSubWindow) {
+        if (!decode_linear_rect(frame, operation, subopcode == kSubopLargeSubWindow)) {
           return SdmaPacketExecutionOutcome::Malformed;
+        }
         break;
       }
-      if (subopcode != kSubopLinear && subopcode != kSubopLinearBroadcast)
+      operation.swapping = subopcode == kSubopLinearSwap;
+      if (subopcode != kSubopLinear && subopcode != kSubopLinearBroadcast && !operation.swapping) {
         return SdmaPacketExecutionOutcome::Malformed;
-      if (gfx11_plus() && (header & ((1u << 30) | (1u << 31))) != 0) {
+      }
+      if (format_.copy_wait_signal && (header & ((1u << 30) | (1u << 31))) != 0) {
         operation.wait_enabled = (header & (1u << 30)) != 0;
         operation.signal_enabled = (header & (1u << 31)) != 0;
         const std::size_t copy_base = 1 + (operation.wait_enabled ? kWaitDwords : 0);
@@ -431,8 +549,9 @@ private:
         operation.destinations[0] = join(word(frame, copy_base + 4), word(frame, copy_base + 5));
         operation.destination_count = 1;
         if (!valid_range(operation.source, operation.count) ||
-            !valid_range(operation.destinations[0], operation.count))
+            !valid_range(operation.destinations[0], operation.count)) {
           return SdmaPacketExecutionOutcome::Malformed;
+        }
         if (operation.signal_enabled) {
           const uint32_t signal_op = word(frame, signal_base) & 0x7f;
           operation.signal_address =
@@ -440,28 +559,34 @@ private:
           operation.signal_data = join(word(frame, signal_base + 3), word(frame, signal_base + 4));
           operation.signal_decrement = operation.signal_address > 0x1000 && signal_op == 0x70;
         }
+        if (operation.swapping && !valid_swap(frame, operation, copy_base, signal_base)) {
+          return SdmaPacketExecutionOutcome::Malformed;
+        }
         break;
       }
-      const bool broadcast =
-          subopcode == kSubopLinearBroadcast ||
-          (gfx11_plus() ? (header & (1u << 27)) != 0 : (header & (1u << 28)) != 0);
-      const uint32_t count_mask =
-          broadcast || dialect_ == SdmaPacketDialect::Legacy ? 0x003fffff : 0x3fffffff;
+      const bool broadcast = !operation.swapping && (subopcode == kSubopLinearBroadcast ||
+                                                     (header & format_.broadcast_mask) != 0);
+      const uint32_t count_mask = broadcast ? 0x003fffff : format_.linear_count_mask;
       operation.count = (word(frame, 1) & count_mask) + uint64_t{1};
       operation.source = join(word(frame, 3), word(frame, 4));
       operation.destinations[0] = join(word(frame, 5), word(frame, 6));
       operation.destination_count = broadcast ? 2 : 1;
-      if (broadcast)
+      if (broadcast) {
         operation.destinations[1] = join(word(frame, 7), word(frame, 8));
+      }
       if (!valid_range(operation.source, operation.count) ||
           !valid_range(operation.destinations[0], operation.count) ||
-          (broadcast && !valid_range(operation.destinations[1], operation.count)))
+          (broadcast && !valid_range(operation.destinations[1], operation.count))) {
         return SdmaPacketExecutionOutcome::Malformed;
+      }
+      if (operation.swapping && !valid_swap(frame, operation, 1, 0)) {
+        return SdmaPacketExecutionOutcome::Malformed;
+      }
       break;
     }
     case kOpFence:
       operation.kind = Kind::Fence;
-      if (gfx11_plus() && subopcode == kSubopFence64) {
+      if (format_.fence_poll64 && subopcode == kSubopFence64) {
         operation.address = join(word(frame, 1) & ~0x7u, word(frame, 2));
         operation.value = join(word(frame, 3), word(frame, 4));
         operation.count = sizeof(uint64_t);
@@ -477,7 +602,18 @@ private:
       break;
     case kOpPollRegmem:
       operation.kind = Kind::Poll;
-      if (gfx11_plus() && subopcode == kSubopPollMemory64) {
+      if (format_.hdp_poll) {
+        const auto packet = std::span(frame.words).subspan(frame.at, extent.dwords);
+        const auto hdp = format_.hdp_poll(packet, callbacks_.hdp_registers);
+        if (hdp == SdmaHdpPoll::Malformed) {
+          return SdmaPacketExecutionOutcome::Malformed;
+        }
+        if (hdp == SdmaHdpPoll::Flush) {
+          operation.kind = Kind::HdpPoll;
+          break;
+        }
+      }
+      if (format_.fence_poll64 && subopcode == kSubopPollMemory64) {
         operation.function = (header >> 28) & 0x7;
         operation.address = join(word(frame, 1) & ~0x7u, word(frame, 2));
         operation.reference = join(word(frame, 3), word(frame, 4));
@@ -496,16 +632,38 @@ private:
     case kOpAtomic:
       operation.kind = Kind::Atomic;
       operation.address = join(word(frame, 1), word(frame, 2));
-      operation.value = join(word(frame, 3), word(frame, 4));
-      operation.completes_signal =
-          static_cast<int64_t>(operation.value) < 0 && callbacks_.deliver_interrupt;
+      if ((header >> 25) == kAtomicAdd32) {
+        operation.count = sizeof(uint32_t);
+        operation.value = word(frame, 3);
+      } else {
+        operation.count = sizeof(uint64_t);
+        operation.value = join(word(frame, 3), word(frame, 4));
+        operation.completes_signal =
+            static_cast<int64_t>(operation.value) < 0 && callbacks_.deliver_interrupt;
+      }
       break;
     case kOpConstantFill:
       operation.kind = Kind::Fill;
       operation.address = join(word(frame, 1), word(frame, 2));
       operation.value32 = word(frame, 3);
-      operation.count = (word(frame, 4) & 0x3fffffff) + uint64_t{1};
       operation.fill_size = (header >> 30) & 0x3;
+      operation.count = (word(frame, 4) & 0x3fffffff) + uint64_t{1};
+      // The count names the first byte of the final dword, so include the
+      // remaining three bytes of that element.
+      if (operation.fill_size == kFillSizeDword) {
+        operation.count = (operation.count + 3) & ~uint64_t{3};
+      }
+      break;
+    case kOpPtePde:
+      operation.kind = Kind::GeneratePtes;
+      operation.address = join(word(frame, 1), word(frame, 2));
+      operation.mask = join(word(frame, 3), word(frame, 4));
+      operation.value = join(word(frame, 5), word(frame, 6));
+      operation.increment = join(word(frame, 7), word(frame, 8));
+      operation.count = ((word(frame, 9) & 0x7ffff) + uint64_t{1}) * sizeof(uint64_t);
+      if (!valid_range(operation.address, operation.count)) {
+        return SdmaPacketExecutionOutcome::Malformed;
+      }
       break;
     case kOpTimestamp:
       operation.kind = Kind::Timestamp;
@@ -513,7 +671,7 @@ private:
       break;
     case kOpGcr:
       operation.kind = Kind::Gcr;
-      operation.value32 = word(frame, dialect_ == SdmaPacketDialect::Gfx1250 ? 3 : 2);
+      operation.value32 = word(frame, format_.gcr.control);
       break;
     case kOpHdpFlush:
       operation.kind = Kind::HdpFlush;
@@ -521,12 +679,14 @@ private:
     case kOpWrite: {
       operation.kind = Kind::Write;
       const std::size_t count = (word(frame, 3) & 0x000fffff) + std::size_t{1};
-      if (count > std::numeric_limits<std::size_t>::max() / 4)
+      if (count > std::numeric_limits<std::size_t>::max() / 4) {
         return SdmaPacketExecutionOutcome::Malformed;
+      }
       operation.address = join(word(frame, 1), word(frame, 2));
       operation.count = count * sizeof(uint32_t);
-      if (!valid_range(operation.address, operation.count))
+      if (!valid_range(operation.address, operation.count)) {
         return SdmaPacketExecutionOutcome::Malformed;
+      }
       operation.payload.resize(static_cast<std::size_t>(operation.count));
       std::memcpy(operation.payload.data(), &frame.words[frame.at + 4], operation.payload.size());
       break;
@@ -534,12 +694,15 @@ private:
     case kOpIndirect: {
       operation.kind = Kind::Indirect;
       const std::size_t count = word(frame, 3) & 0x000fffff;
-      if (count > std::numeric_limits<std::size_t>::max() / sizeof(uint32_t))
+      if (count > std::numeric_limits<std::size_t>::max() / sizeof(uint32_t)) {
         return SdmaPacketExecutionOutcome::Malformed;
+      }
       operation.address = join(word(frame, 1), word(frame, 2));
       operation.indirect.resize(count * sizeof(uint32_t));
-      if (!operation.indirect.empty() && !valid_range(operation.address, operation.indirect.size()))
+      if (!operation.indirect.empty() &&
+          !valid_range(operation.address, operation.indirect.size())) {
         return SdmaPacketExecutionOutcome::Malformed;
+      }
       break;
     }
     case kOpConditionalExecute:
@@ -551,47 +714,87 @@ private:
     case kOpRegisterWrite:
       operation.kind = Kind::RegisterWrite;
       operation.address = word(frame, 1);
+      if (format_.register_byte_offset) {
+        const auto offset = format_.register_byte_offset(header, word(frame, 1));
+        if (!offset) {
+          return SdmaPacketExecutionOutcome::Malformed;
+        }
+        operation.address = *offset;
+      }
       operation.value32 = word(frame, 2);
       break;
     default:
       return SdmaPacketExecutionOutcome::Malformed;
     }
 
-    if (!has(frame, operation.dwords))
+    if (!has(frame, operation.dwords)) {
       return SdmaPacketExecutionOutcome::Malformed;
+    }
     if (frame.root) {
       state_->root_dwords = operation.dwords;
       // COND_EXE controls the dwords following its five-dword header. Keep the
       // available root stream until its predicate determines whether those
       // dwords execute as later packets or retire as one skipped region.
-      if (operation.kind != Kind::Conditional)
+      if (operation.kind != Kind::Conditional) {
         frame.words.resize(frame.at + operation.dwords);
+      }
     }
     state_->operation.emplace(std::move(operation));
     return SdmaPacketExecutionOutcome::Complete;
   }
 
-  SdmaPacketExecutionOutcome cache_before_write(Operation &operation) {
-    if (!operation.cache_lease && callbacks_.acquire_cache_maintenance)
-      operation.cache_lease.emplace(
-          callbacks_.acquire_cache_maintenance(SdmaCacheOperation::WritebackInvalidate));
-    return SdmaPacketExecutionOutcome::Complete;
+  // KFD routes ordinary peer reads through the fabric. Only a local
+  // counter can use read ingress or carry HSA signal metadata. Let atomic
+  // preflight report any denied operand at its own address.
+  bool local_counter(uint64_t address, std::size_t size) const {
+    return !access_->info().legacy_cache_compatible ||
+           access_->classify_data_route(address, size, VmAccessKind::Read,
+                                        /*report_fault=*/false) == VmDataRoute::Local;
+  }
+
+  MemoryIngressAdmission admit_memory_ingress(uint64_t address, std::size_t size,
+                                              VmAccessKind access) const {
+    if (!callbacks_.admit_memory_ingress) {
+      return {};
+    }
+    // KFD alias ingress can return Unavailable for both a closed gate and
+    // an unsupported peer route. Check the atomic operand before entering
+    // that gate so a permanent denial cannot stall the ring indefinitely.
+    if (access == VmAccessKind::Atomic && access_->info().legacy_cache_compatible) {
+      const VmAccessOutcome outcome = access_->probe_atomic_load(address, size);
+      if (outcome != VmAccessOutcome::Complete) {
+        return {.outcome = outcome, .permit = {}};
+      }
+    }
+    const std::array spans{MemoryIngressSpan{address, size, access}};
+    return callbacks_.admit_memory_ingress(*access_, spans);
+  }
+
+  util::FailureOr<CacheMaintenanceResult> acquire_write_cache_maintenance() const {
+    if (callbacks_.acquire_cache_maintenance) {
+      return callbacks_.acquire_cache_maintenance(SdmaCacheOperation::WritebackInvalidate);
+    }
+    return CacheMaintenanceResult{};
   }
 
   SdmaPacketExecutionOutcome atomic_fetch_add(Operation &operation, uint64_t address,
-                                              uint64_t amount) {
+                                              uint32_t width, uint64_t amount) {
     if (!operation.cas_expected_valid) {
-      const AtomicLoadResult loaded = access_->atomic_load(address, sizeof(uint64_t));
-      if (loaded.outcome != VmAccessOutcome::Complete)
+      const AtomicLoadResult loaded = access_->atomic_load(address, width);
+      if (loaded.outcome != VmAccessOutcome::Complete) {
         return map_outcome(loaded.outcome);
+      }
       operation.cas_expected = loaded.value;
       operation.cas_expected_valid = true;
     }
     for (;;) {
-      const AtomicCompareExchangeResult exchanged = access_->compare_exchange(
-          address, sizeof(uint64_t), operation.cas_expected, operation.cas_expected + amount);
-      if (exchanged.outcome != VmAccessOutcome::Complete)
+      const uint64_t sum = operation.cas_expected + amount;
+      const AtomicCompareExchangeResult exchanged =
+          access_->compare_exchange(address, width, operation.cas_expected,
+                                    width == sizeof(uint32_t) ? static_cast<uint32_t>(sum) : sum);
+      if (exchanged.outcome != VmAccessOutcome::Complete) {
         return map_outcome(exchanged.outcome);
+      }
       if (exchanged.exchanged) {
         operation.cas_expected_valid = false;
         state_->operation_committed = true;
@@ -601,107 +804,119 @@ private:
     }
   }
 
-  // COPY_LINEAR_RECT. Counts in the packet are stored as value-1. Pitches and the
-  // slice are in elements. RDNA4 and Gfx1250 use the GFX12 field placement.
-  // Earlier dialects, including the CDNA4 layout hipMemcpy2D submits, use the
-  // pre-GFX12 placement. A non-zero endian swap is rejected: the rectangle copy
-  // that reaches this path does not set one, and swapping would publish different
-  // bytes than the packet asked for.
-  bool decode_linear_rect(const Frame &frame, Operation &operation) {
-    const bool gfx12_rect = gfx12_linear_rect();
+  // Normalize the packed rectangle and the byte-oriented large sub-window into
+  // the same resumable copy. Pitches and extents encode value minus one.
+  bool decode_linear_rect(const Frame &frame, Operation &operation, bool large) {
+    const auto &rect = format_.rect;
     const uint32_t element = util::bits(word(frame, 0), 29, 31);
-    if (element > 4 || !has(frame, kCopyLinearRectDwords))
+    if (large) {
+      // Support the plain byte layout only. Slice pitches have 48 bits.
+      if ((word(frame, 0) >> 16) != 0 || (word(frame, 8) >> 16) != 0 ||
+          (word(frame, 16) >> 16) != 0) {
+        return false;
+      }
+    } else if (element > 4 || (word(frame, 12) & rect.endian_mask) != 0) {
       return false;
+    }
     const uint64_t element_bytes = uint64_t{1} << element;
-    // Highest bit of each field: GFX12 widens the offsets, pitches, and rectangle size.
-    const int xy_last = gfx12_rect ? 15 : 13;
-    const int z_last = gfx12_rect ? 13 : 10;
-    const int pitch_first = gfx12_rect ? 16 : 13;
 
-    const uint32_t src_off_x = util::bits(word(frame, 3), 0, xy_last);
-    const uint32_t src_off_y = util::bits(word(frame, 3), 16, 16 + xy_last);
-    const uint32_t src_off_z = util::bits(word(frame, 4), 0, z_last);
-    const uint64_t src_pitch_elements = util::bits(word(frame, 4), pitch_first, 31) + uint64_t{1};
-    const uint32_t dst_off_x = util::bits(word(frame, 8), 0, xy_last);
-    const uint32_t dst_off_y = util::bits(word(frame, 8), 16, 16 + xy_last);
-    const uint32_t dst_off_z = util::bits(word(frame, 9), 0, z_last);
-    const uint64_t dst_pitch_elements = util::bits(word(frame, 9), pitch_first, 31) + uint64_t{1};
-    const uint64_t rect_x = util::bits(word(frame, 11), 0, xy_last) + uint64_t{1};
-    const uint64_t rect_y = util::bits(word(frame, 11), 16, 16 + xy_last) + uint64_t{1};
-    const uint64_t rect_z = util::bits(word(frame, 12), 0, z_last) + uint64_t{1};
-    if (!gfx12_rect &&
-        (util::bits(word(frame, 12), 16, 17) != 0 || util::bits(word(frame, 12), 24, 25) != 0))
-      return false;
-
-    // A one-slice copy can still name a nonzero Z origin. The slice field is
-    // stored as value-minus-one, including when the copy itself has one slice.
-    const uint64_t src_slice_elements =
-        (gfx12_rect ? word(frame, 5) : util::bits(word(frame, 5), 0, 27)) + uint64_t{1};
-    const uint64_t dst_slice_elements =
-        (gfx12_rect ? word(frame, 10) : util::bits(word(frame, 10), 0, 27)) + uint64_t{1};
-
-    const std::optional<uint64_t> src_pitch = util::checked_mul(src_pitch_elements, element_bytes);
-    const std::optional<uint64_t> dst_pitch = util::checked_mul(dst_pitch_elements, element_bytes);
-    const std::optional<uint64_t> src_slice = util::checked_mul(src_slice_elements, element_bytes);
-    const std::optional<uint64_t> dst_slice = util::checked_mul(dst_slice_elements, element_bytes);
-    const std::optional<uint64_t> row_bytes = util::checked_mul(rect_x, element_bytes);
+    struct Operand {
+      uint64_t base;
+      uint32_t x;
+      uint32_t y;
+      uint32_t z;
+      uint64_t pitch;
+      uint64_t slice;
+    };
+    const auto operand = [&](std::size_t at) -> Operand {
+      const uint64_t base = join(word(frame, at), word(frame, at + 1));
+      if (large) {
+        return {.base = base,
+                .x = word(frame, at + 2),
+                .y = word(frame, at + 3),
+                .z = word(frame, at + 4),
+                .pitch = word(frame, at + 5) + uint64_t{1},
+                .slice = join(word(frame, at + 6), word(frame, at + 7)) + 1};
+      }
+      const uint64_t pitch = util::bits(word(frame, at + 3), rect.pitch_first, 31);
+      const uint64_t slice = word(frame, at + 4) & rect.slice_mask;
+      return {.base = base,
+              .x = util::bits(word(frame, at + 2), 0, rect.xy_last),
+              .y = util::bits(word(frame, at + 2), 16, 16 + rect.xy_last),
+              .z = util::bits(word(frame, at + 3), 0, rect.z_last),
+              .pitch = (pitch + 1) * element_bytes,
+              .slice = (slice + 1) * element_bytes};
+    };
+    const Operand src = operand(1);
+    const Operand dst = operand(large ? 9 : 6);
+    const uint64_t rect_x =
+        (large ? word(frame, 17) : util::bits(word(frame, 11), 0, rect.xy_last)) + uint64_t{1};
+    const uint64_t rect_y =
+        (large ? word(frame, 18) : util::bits(word(frame, 11), 16, 16 + rect.xy_last)) +
+        uint64_t{1};
+    const uint64_t rect_z =
+        (large ? word(frame, 19) : util::bits(word(frame, 12), 0, rect.z_last)) + uint64_t{1};
+    const uint64_t row_bytes = rect_x * element_bytes;
     const std::optional<uint64_t> row_count = util::checked_mul(rect_y, rect_z);
-    if (!src_pitch || !dst_pitch || !src_slice || !dst_slice || !row_bytes || !row_count ||
-        *row_bytes > std::numeric_limits<uint32_t>::max() ||
-        rect_y > std::numeric_limits<uint32_t>::max())
+    if (!row_count) {
       return false;
-    const std::optional<uint64_t> total_bytes = util::checked_mul(*row_bytes, *row_count);
-    if (!total_bytes)
+    }
+    const std::optional<uint64_t> total_bytes = util::checked_mul(row_bytes, *row_count);
+    if (!total_bytes) {
       return false;
+    }
 
-    const auto origin_address = [&](uint32_t low, uint32_t high, uint64_t off_x, uint64_t off_y,
-                                    uint64_t off_z, uint64_t pitch,
-                                    uint64_t slice) -> std::optional<uint64_t> {
-      const std::optional<uint64_t> x_bytes = util::checked_mul(off_x, element_bytes);
-      const std::optional<uint64_t> y_bytes = util::checked_mul(off_y, pitch);
-      const std::optional<uint64_t> z_bytes = util::checked_mul(off_z, slice);
-      if (!x_bytes || !y_bytes || !z_bytes)
+    const auto origin_address = [&](const Operand &op) -> std::optional<uint64_t> {
+      const std::optional<uint64_t> x_bytes = util::checked_mul(uint64_t{op.x}, element_bytes);
+      const std::optional<uint64_t> y_bytes = util::checked_mul(uint64_t{op.y}, op.pitch);
+      const std::optional<uint64_t> z_bytes = util::checked_mul(uint64_t{op.z}, op.slice);
+      if (!x_bytes || !y_bytes || !z_bytes) {
         return std::nullopt;
+      }
       std::optional<uint64_t> address = util::checked_add(*x_bytes, *y_bytes);
-      if (address)
+      if (address) {
         address = util::checked_add(*address, *z_bytes);
-      if (address)
-        address = util::checked_add(join(low, high), *address);
-      const std::optional<uint64_t> y_span = util::checked_mul(rect_y - 1, pitch);
-      const std::optional<uint64_t> z_span = util::checked_mul(rect_z - 1, slice);
-      if (!address || !y_span || !z_span)
+      }
+      if (address) {
+        address = util::checked_add(op.base, *address);
+      }
+      const std::optional<uint64_t> y_span = util::checked_mul(rect_y - 1, op.pitch);
+      const std::optional<uint64_t> z_span = util::checked_mul(rect_z - 1, op.slice);
+      if (!address || !y_span || !z_span) {
         return std::nullopt;
+      }
       std::optional<uint64_t> span = util::checked_add(*y_span, *z_span);
-      if (span)
-        span = util::checked_add(*span, *row_bytes);
-      if (!span || !valid_range(*address, *span))
+      if (span) {
+        span = util::checked_add(*span, row_bytes);
+      }
+      if (!span || !valid_range(*address, *span)) {
         return std::nullopt;
+      }
       return address;
     };
 
-    const std::optional<uint64_t> source = origin_address(
-        word(frame, 1), word(frame, 2), src_off_x, src_off_y, src_off_z, *src_pitch, *src_slice);
-    const std::optional<uint64_t> destination = origin_address(
-        word(frame, 6), word(frame, 7), dst_off_x, dst_off_y, dst_off_z, *dst_pitch, *dst_slice);
-    if (!source || !destination)
+    const std::optional<uint64_t> source = origin_address(src);
+    const std::optional<uint64_t> destination = origin_address(dst);
+    if (!source || !destination) {
       return false;
+    }
 
     operation.rectangular = true;
     operation.source = *source;
     operation.destinations[0] = *destination;
     operation.destination_count = 1;
     operation.count = *total_bytes;
-    operation.rect_row_bytes = static_cast<uint32_t>(*row_bytes);
-    operation.rect_rows = static_cast<uint32_t>(rect_y);
-    operation.src_pitch = *src_pitch;
-    operation.dst_pitch = *dst_pitch;
-    operation.src_slice = *src_slice;
-    operation.dst_slice = *dst_slice;
+    operation.rect_row_bytes = row_bytes;
+    operation.rect_rows = rect_y;
+    operation.src_pitch = src.pitch;
+    operation.dst_pitch = dst.pitch;
+    operation.src_slice = src.slice;
+    operation.dst_slice = dst.slice;
     return true;
   }
 
   static uint64_t rectangular_address(uint64_t base, uint64_t pitch, uint64_t slice,
-                                      uint32_t row_bytes, uint32_t rows, uint64_t completed) {
+                                      uint64_t row_bytes, uint64_t rows, uint64_t completed) {
     const uint64_t row = completed / row_bytes;
     const uint64_t column = completed % row_bytes;
     const uint64_t z = row / rows;
@@ -712,26 +927,39 @@ private:
   SdmaPacketExecutionOutcome execute_copy(Operation &operation) {
     if (operation.phase == 0) {
       if (operation.wait_enabled && operation.address > 0x1000) {
+        MemoryIngressAdmission admitted =
+            admit_memory_ingress(operation.address, sizeof(uint64_t), VmAccessKind::Read);
+        if (admitted.outcome != VmAccessOutcome::Complete) {
+          return map_outcome(admitted.outcome);
+        }
         const VmAccessOutcome outcome =
             access_->read(operation.address, std::span(operation.scratch).first(sizeof(uint64_t)),
                           operation.io_progress);
-        if (outcome != VmAccessOutcome::Complete)
+        if (outcome != VmAccessOutcome::Complete) {
           return map_outcome(outcome);
+        }
         uint64_t value = 0;
         std::memcpy(&value, operation.scratch.data(), sizeof(value));
         operation.io_progress = 0;
-        if (!compare(operation.function, value & operation.mask, operation.reference))
+        if (!compare(operation.function, value & operation.mask, operation.reference)) {
           return SdmaPacketExecutionOutcome::Unavailable;
+        }
       }
       operation.phase = 1;
     }
     if (operation.phase == 1) {
       if (operation.signal_decrement) {
+        MemoryIngressAdmission admitted =
+            admit_memory_ingress(operation.signal_address, sizeof(uint64_t), VmAccessKind::Read);
+        if (admitted.outcome != VmAccessOutcome::Complete) {
+          return map_outcome(admitted.outcome);
+        }
         const VmAccessOutcome outcome = access_->read(
             operation.signal_address, std::span(operation.scratch).first(sizeof(uint64_t)),
             operation.io_progress);
-        if (outcome != VmAccessOutcome::Complete)
+        if (outcome != VmAccessOutcome::Complete) {
           return map_outcome(outcome);
+        }
         operation.io_progress = 0;
       }
       operation.phase = 2;
@@ -740,29 +968,44 @@ private:
       operation.retire_on_fault = true;
       operation.phase = 3;
     }
-    if (operation.phase == 3)
-      cache_before_write(operation);
     while (operation.phase == 3 && operation.completed < operation.count) {
       if (operation.chunk_size == 0) {
         uint64_t room = operation.count - operation.completed;
         if (operation.rectangular) {
           const uint64_t column = operation.completed % operation.rect_row_bytes;
-          room = std::min(room, static_cast<uint64_t>(operation.rect_row_bytes) - column);
+          room = std::min(room, operation.rect_row_bytes - column);
         }
         operation.chunk_size = static_cast<std::size_t>(std::min<uint64_t>(kTransferBytes, room));
+        if (operation.swapping) {
+          operation.payload.resize(operation.chunk_size);
+        }
+      }
+      if (operation.swapping) {
+        const SdmaPacketExecutionOutcome outcome = execute_swap_chunk(operation);
+        if (outcome != SdmaPacketExecutionOutcome::Complete) {
+          return outcome;
+        }
+        operation.completed += operation.chunk_size;
+        operation.chunk_size = 0;
+        operation.swap_step = 0;
+        continue;
       }
       const auto address_at = [&](uint64_t base, uint64_t pitch, uint64_t slice) {
-        if (!operation.rectangular)
+        if (!operation.rectangular) {
           return base + operation.completed;
+        }
         return rectangular_address(base, pitch, slice, operation.rect_row_bytes,
                                    operation.rect_rows, operation.completed);
       };
       if (operation.destination_index == 0) {
-        const VmAccessOutcome read = access_->read(
-            address_at(operation.source, operation.src_pitch, operation.src_slice),
-            std::span(operation.scratch).first(operation.chunk_size), operation.io_progress);
-        if (read != VmAccessOutcome::Complete)
-          return map_outcome(read);
+        const VmAccessOutcome read =
+            access_->read(address_at(operation.source, operation.src_pitch, operation.src_slice),
+                          std::span(operation.scratch).first(operation.chunk_size),
+                          operation.io_progress, operation.transfer_token, VmAccessKind::Read, true,
+                          data_maintenance_, data_ingress_, copy_source_);
+        if (read != VmAccessOutcome::Complete) {
+          return map_data_outcome(read);
+        }
         operation.io_progress = 0;
         operation.destination_index = 1;
       }
@@ -773,11 +1016,14 @@ private:
                 : operation.destinations[operation.destination_index - 1] + operation.completed;
         const VmAccessOutcome write = access_->write(
             destination, std::span<const std::byte>(operation.scratch).first(operation.chunk_size),
-            operation.io_progress);
-        if (operation.io_progress != 0)
+            operation.io_progress, operation.transfer_token, true, data_maintenance_,
+            data_ingress_);
+        if (operation.io_progress != 0) {
           state_->operation_committed = true;
-        if (write != VmAccessOutcome::Complete)
-          return map_outcome(write);
+        }
+        if (write != VmAccessOutcome::Complete) {
+          return map_data_outcome(write);
+        }
         state_->operation_committed = true;
         operation.io_progress = 0;
         ++operation.destination_index;
@@ -788,38 +1034,102 @@ private:
     }
     operation.phase = 4;
     if (operation.signal_decrement) {
-      cache_before_write(operation);
-      const SdmaPacketExecutionOutcome outcome = atomic_fetch_add(
-          operation, operation.signal_address, uint64_t{0} - operation.signal_data);
-      if (outcome != SdmaPacketExecutionOutcome::Complete)
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.signal_address, sizeof(uint64_t), VmAccessKind::Atomic);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      [[maybe_unused]] auto cache_lease = acquire_write_cache_maintenance();
+      if (cache_lease.failed()) {
+        return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+      }
+      if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+        return SdmaPacketExecutionOutcome::Unavailable;
+      }
+      const SdmaPacketExecutionOutcome outcome =
+          atomic_fetch_add(operation, operation.signal_address, sizeof(uint64_t),
+                           uint64_t{0} - operation.signal_data);
+      if (outcome != SdmaPacketExecutionOutcome::Complete) {
         return outcome;
+      }
+      if (callbacks_.signal_completed) {
+        callbacks_.signal_completed();
+      }
     }
     return SdmaPacketExecutionOutcome::Complete;
   }
 
+  SdmaPacketExecutionOutcome execute_swap_chunk(Operation &operation) {
+    // Retain both original chunks and each physical-span cursor across retries.
+    // Reading either operand after the first write would lose its original bytes.
+    while (operation.swap_step < kSwapSteps) {
+      const std::size_t step = operation.swap_step;
+      const uint64_t address =
+          (step % 2 == 0 ? operation.source : operation.destinations[0]) + operation.completed;
+      VmAccessOutcome outcome;
+      if (step < 2) {
+        const std::span<std::byte> bytes =
+            step == 0 ? std::span(operation.scratch).first(operation.chunk_size)
+                      : std::span(operation.payload);
+        outcome = access_->read(address, bytes, operation.io_progress, operation.transfer_token,
+                                VmAccessKind::Read, true, data_maintenance_, data_ingress_,
+                                step == 0 ? copy_source_ : VmPrivateUcGttCopySource{});
+      } else {
+        const std::span<const std::byte> bytes =
+            step == 2 ? std::span<const std::byte>(operation.payload)
+                      : std::span<const std::byte>(operation.scratch).first(operation.chunk_size);
+        outcome = access_->write(address, bytes, operation.io_progress, operation.transfer_token,
+                                 true, data_maintenance_, data_ingress_);
+        if (operation.io_progress != 0) {
+          state_->operation_committed = true;
+        }
+      }
+      if (outcome != VmAccessOutcome::Complete) {
+        return map_data_outcome(outcome);
+      }
+      operation.io_progress = 0;
+      ++operation.swap_step;
+    }
+    return SdmaPacketExecutionOutcome::Complete;
+  }
+
+  void prepare_fill_chunk(Operation &operation) const {
+    if (operation.kind == Kind::GeneratePtes) {
+      static_assert(kTransferBytes % sizeof(uint64_t) == 0);
+      uint64_t address =
+          operation.value + operation.increment * (operation.completed / sizeof(uint64_t));
+      for (std::size_t offset = 0; offset < operation.chunk_size; offset += sizeof(uint64_t)) {
+        const uint64_t entry = address | operation.mask;
+        std::memcpy(operation.scratch.data() + offset, &entry, sizeof(entry));
+        address += operation.increment;
+      }
+      return;
+    }
+    const auto pattern = std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(operation.value32);
+    for (std::size_t index = 0; index < operation.chunk_size; ++index) {
+      operation.scratch[index] = format_.fill_repeats_dword || operation.fill_size == kFillSizeDword
+                                     ? pattern[(operation.completed + index) % pattern.size()]
+                                     : pattern[0];
+    }
+  }
+
   SdmaPacketExecutionOutcome execute_fill(Operation &operation) {
-    cache_before_write(operation);
     while (operation.completed < operation.count) {
       if (operation.chunk_size == 0) {
         operation.chunk_size = static_cast<std::size_t>(
             std::min<uint64_t>(kTransferBytes, operation.count - operation.completed));
-        const std::array<std::byte, sizeof(uint32_t)> pattern =
-            std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(operation.value32);
-        for (std::size_t index = 0; index < operation.chunk_size; ++index) {
-          operation.scratch[index] =
-              dialect_ == SdmaPacketDialect::Gfx1250 || operation.fill_size == 2
-                  ? pattern[(operation.completed + index) % pattern.size()]
-                  : pattern[0];
-        }
+        prepare_fill_chunk(operation);
       }
-      const VmAccessOutcome outcome =
-          access_->write(operation.address + operation.completed,
-                         std::span<const std::byte>(operation.scratch).first(operation.chunk_size),
-                         operation.io_progress);
-      if (operation.io_progress != 0)
+      const VmAccessOutcome outcome = access_->write(
+          operation.address + operation.completed,
+          std::span<const std::byte>(operation.scratch).first(operation.chunk_size),
+          operation.io_progress, operation.transfer_token, true, data_maintenance_, data_ingress_);
+      if (operation.io_progress != 0) {
         state_->operation_committed = true;
-      if (outcome != VmAccessOutcome::Complete)
-        return map_outcome(outcome);
+      }
+      if (outcome != VmAccessOutcome::Complete) {
+        return map_data_outcome(outcome);
+      }
       state_->operation_committed = true;
       operation.completed += operation.chunk_size;
       operation.chunk_size = 0;
@@ -829,13 +1139,15 @@ private:
   }
 
   SdmaPacketExecutionOutcome execute_write(Operation &operation) {
-    cache_before_write(operation);
     const VmAccessOutcome outcome =
-        access_->write(operation.address, operation.payload, operation.io_progress);
-    if (operation.io_progress != 0)
+        access_->write(operation.address, operation.payload, operation.io_progress,
+                       operation.transfer_token, true, data_maintenance_, data_ingress_);
+    if (operation.io_progress != 0) {
       state_->operation_committed = true;
-    if (outcome != VmAccessOutcome::Complete)
-      return map_outcome(outcome);
+    }
+    if (outcome != VmAccessOutcome::Complete) {
+      return map_data_outcome(outcome);
+    }
     state_->operation_committed = true;
     return SdmaPacketExecutionOutcome::Complete;
   }
@@ -843,49 +1155,115 @@ private:
   SdmaPacketExecutionOutcome execute_atomic(Operation &operation) {
     // Preserve the established CP behavior for the reserved low-address range.
     // In particular, do not derive signal metadata below address zero.
-    if (operation.address <= 0x1000)
+    if (operation.address <= 0x1000) {
       return SdmaPacketExecutionOutcome::Complete;
+    }
     const uint64_t signal_base = operation.address - sizeof(uint64_t);
-    if (operation.completes_signal && operation.phase == 0) {
+    if (operation.phase == 0 &&
+        (!operation.completes_signal || !local_counter(operation.address, operation.count))) {
+      operation.phase = 2;
+    }
+    if (operation.phase == 0 && !access_->info().legacy_cache_compatible &&
+        !operation.cas_expected_valid) {
+      // A System PTE can map guest RAM or a peer BAR. Only the admitted PCI
+      // atomic knows which backing supplied the word. Reuse it for the CAS.
+      const auto width = static_cast<uint32_t>(operation.count);
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.address, width, VmAccessKind::Atomic);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      const AtomicLoadResult loaded = access_->atomic_load(operation.address, width);
+      if (loaded.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(loaded.outcome);
+      }
+      operation.cas_expected = loaded.value;
+      operation.cas_expected_valid = true;
+      if (loaded.peer) {
+        operation.phase = 2;
+      }
+    }
+    if (operation.phase == 0) {
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(signal_base + 16, sizeof(uint64_t), VmAccessKind::Read);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
       VmAccessOutcome outcome =
           access_->read(signal_base + 16, operation.mailbox_bytes, operation.mailbox_read_progress);
-      if (outcome != VmAccessOutcome::Complete)
+      if (outcome != VmAccessOutcome::Complete) {
         return map_outcome(outcome);
+      }
       std::memcpy(&operation.mailbox, operation.mailbox_bytes.data(), sizeof(operation.mailbox));
       operation.phase = 1;
     }
-    if (operation.completes_signal && operation.phase == 1) {
+    if (operation.phase == 1) {
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(signal_base + 24, sizeof(uint32_t), VmAccessKind::Read);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
       VmAccessOutcome outcome =
           access_->read(signal_base + 24, operation.event_bytes, operation.event_read_progress);
-      if (outcome != VmAccessOutcome::Complete)
+      if (outcome != VmAccessOutcome::Complete) {
         return map_outcome(outcome);
+      }
       std::memcpy(&operation.event_id, operation.event_bytes.data(), sizeof(operation.event_id));
       operation.phase = 2;
     }
-    if (!operation.completes_signal)
-      operation.phase = 2;
     if (operation.phase == 2) {
-      cache_before_write(operation);
+      const auto width = static_cast<uint32_t>(operation.count);
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.address, width, VmAccessKind::Atomic);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      [[maybe_unused]] auto cache_lease = acquire_write_cache_maintenance();
+      if (cache_lease.failed()) {
+        return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+      }
+      if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+        return SdmaPacketExecutionOutcome::Unavailable;
+      }
       const SdmaPacketExecutionOutcome outcome =
-          atomic_fetch_add(operation, operation.address, operation.value);
-      if (outcome != SdmaPacketExecutionOutcome::Complete)
+          atomic_fetch_add(operation, operation.address, width, operation.value);
+      if (outcome != SdmaPacketExecutionOutcome::Complete) {
         return outcome;
+      }
       operation.phase = 3;
     }
     if (operation.completes_signal && operation.phase == 3 && operation.mailbox != 0) {
-      cache_before_write(operation);
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.mailbox, sizeof(uint64_t), VmAccessKind::Write);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      [[maybe_unused]] auto cache_lease = acquire_write_cache_maintenance();
+      if (cache_lease.failed()) {
+        return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+      }
+      if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+        return SdmaPacketExecutionOutcome::Unavailable;
+      }
       const VmAccessOutcome outcome =
           access_->atomic_store(operation.mailbox, sizeof(uint64_t), operation.event_id);
-      if (outcome != VmAccessOutcome::Complete)
+      if (outcome != VmAccessOutcome::Complete) {
         return map_outcome(outcome);
+      }
       operation.phase = 4;
     } else if (operation.phase == 3) {
       operation.phase = 4;
     }
-    if (operation.completes_signal && operation.phase == 4 && operation.event_id != 0) {
-      const VmAccessOutcome outcome = callbacks_.deliver_interrupt(operation.event_id);
-      if (outcome != VmAccessOutcome::Complete)
-        return map_outcome(outcome);
+    if (operation.completes_signal && operation.phase == 4) {
+      if (operation.event_id != 0) {
+        const VmAccessOutcome outcome = callbacks_.deliver_interrupt(operation.event_id);
+        if (outcome != VmAccessOutcome::Complete) {
+          return map_outcome(outcome);
+        }
+      }
+      if (callbacks_.signal_completed) {
+        callbacks_.signal_completed();
+      }
     }
     state_->completion_published = true;
     return SdmaPacketExecutionOutcome::Complete;
@@ -896,22 +1274,48 @@ private:
     case Kind::Nop:
     case Kind::HdpFlush:
       return SdmaPacketExecutionOutcome::Complete;
+    case Kind::HdpPoll: {
+      // A coherent host completes the request synchronously once device
+      // cache maintenance is visible. A busy device retries the whole poll.
+      auto cache_lease = acquire_write_cache_maintenance();
+      if (cache_lease.failed()) {
+        return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+      }
+      if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+        return SdmaPacketExecutionOutcome::Unavailable;
+      }
+      state_->operation_committed = true;
+      return SdmaPacketExecutionOutcome::Complete;
+    }
     case Kind::Copy:
       return execute_copy(operation);
     case Kind::Fence: {
-      cache_before_write(operation);
+      MemoryIngressAdmission admitted = admit_memory_ingress(
+          operation.address, static_cast<std::size_t>(operation.count), VmAccessKind::Write);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      [[maybe_unused]] auto cache_lease = acquire_write_cache_maintenance();
+      if (cache_lease.failed()) {
+        return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+      }
+      if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+        return SdmaPacketExecutionOutcome::Unavailable;
+      }
       std::memcpy(operation.scratch.data(), &operation.value,
                   static_cast<std::size_t>(operation.count));
       const VmAccessOutcome outcome = access_->write(
           operation.address, std::span<const std::byte>(operation.scratch).first(operation.count),
           operation.io_progress);
-      if (operation.io_progress != 0)
+      if (operation.io_progress != 0) {
         state_->operation_committed = true;
+      }
       return map_outcome(outcome);
     }
     case Kind::Trap: {
-      if (!callbacks_.deliver_interrupt)
+      if (!callbacks_.deliver_interrupt) {
         return SdmaPacketExecutionOutcome::Faulted;
+      }
       const VmAccessOutcome outcome = callbacks_.deliver_interrupt(operation.value32);
       if (outcome == VmAccessOutcome::Complete) {
         state_->operation_committed = true;
@@ -922,17 +1326,27 @@ private:
     case Kind::Poll: {
       uint64_t value = 0;
       if (operation.value32 != 0) {
+        const auto kind = local_counter(operation.address, operation.count) ? VmAccessKind::Read
+                                                                            : VmAccessKind::Atomic;
+        MemoryIngressAdmission admitted =
+            admit_memory_ingress(operation.address, operation.count, kind);
+        if (admitted.outcome != VmAccessOutcome::Complete) {
+          return map_outcome(admitted.outcome);
+        }
         const AtomicLoadResult loaded = access_->atomic_load(operation.address, operation.count);
-        if (loaded.outcome != VmAccessOutcome::Complete)
+        if (loaded.outcome != VmAccessOutcome::Complete) {
           return map_outcome(loaded.outcome);
+        }
         value = loaded.value;
       } else {
-        if (!callbacks_.read_register)
+        if (!callbacks_.read_register) {
           return SdmaPacketExecutionOutcome::Complete;
+        }
         const SdmaPacketRegisterReadResult loaded =
             callbacks_.read_register(static_cast<uint32_t>(operation.address));
-        if (loaded.outcome != VmAccessOutcome::Complete)
+        if (loaded.outcome != VmAccessOutcome::Complete) {
           return map_outcome(loaded.outcome);
+        }
         value = loaded.value;
       }
       return compare(operation.function, value & operation.mask,
@@ -943,11 +1357,24 @@ private:
     case Kind::Atomic:
       return execute_atomic(operation);
     case Kind::Fill:
+    case Kind::GeneratePtes:
       return execute_fill(operation);
     case Kind::Timestamp: {
-      if (operation.address <= 0x1000)
+      if (operation.address <= 0x1000) {
         return SdmaPacketExecutionOutcome::Complete;
-      cache_before_write(operation);
+      }
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.address, sizeof(uint64_t), VmAccessKind::Write);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
+      [[maybe_unused]] auto cache_lease = acquire_write_cache_maintenance();
+      if (cache_lease.failed()) {
+        return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+      }
+      if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+        return SdmaPacketExecutionOutcome::Unavailable;
+      }
       if (!operation.timestamp_captured) {
         operation.value = callbacks_.timestamp ? callbacks_.timestamp() : 0;
         operation.timestamp_captured = true;
@@ -956,24 +1383,34 @@ private:
       const VmAccessOutcome outcome = access_->write(
           operation.address, std::span<const std::byte>(operation.scratch).first(sizeof(uint64_t)),
           operation.io_progress);
-      if (operation.io_progress != 0)
+      if (operation.io_progress != 0) {
         state_->operation_committed = true;
+      }
       return map_outcome(outcome);
     }
     case Kind::Gcr: {
-      const bool gfx1250 = dialect_ == SdmaPacketDialect::Gfx1250;
-      const uint32_t wb = gfx1250 ? (1u << 15) : (1u << 31);
-      const uint32_t inv = gfx1250 ? ((1u << 14) | (1u << 13)) : ((1u << 30) | (1u << 29));
-      if ((operation.value32 & wb) != 0) {
+      if ((operation.value32 & format_.gcr.writeback) != 0) {
         if (callbacks_.acquire_cache_maintenance) {
-          [[maybe_unused]] SdmaCacheLease lease =
+          util::FailureOr<CacheMaintenanceResult> lease =
               callbacks_.acquire_cache_maintenance(SdmaCacheOperation::WritebackInvalidate);
+          if (lease.failed()) {
+            return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+          }
+          if (lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+            return SdmaPacketExecutionOutcome::Unavailable;
+          }
           state_->operation_committed = true;
         }
-      } else if ((operation.value32 & inv) != 0) {
+      } else if ((operation.value32 & format_.gcr.invalidate) != 0) {
         if (callbacks_.acquire_cache_maintenance) {
-          [[maybe_unused]] SdmaCacheLease lease =
+          util::FailureOr<CacheMaintenanceResult> lease =
               callbacks_.acquire_cache_maintenance(SdmaCacheOperation::Invalidate);
+          if (lease.failed()) {
+            return SdmaPacketExecutionOutcome::CacheMaintenanceFailed;
+          }
+          if (lease.value().outcome == CacheMaintenanceOutcome::Retry) {
+            return SdmaPacketExecutionOutcome::Unavailable;
+          }
           state_->operation_committed = true;
         }
       }
@@ -982,33 +1419,48 @@ private:
     case Kind::Write:
       return execute_write(operation);
     case Kind::Indirect: {
-      if (state_->frames.size() > kMaxIndirectDepth)
+      if (state_->frames.size() > kMaxIndirectDepth) {
         return SdmaPacketExecutionOutcome::Malformed;
+      }
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.address, operation.indirect.size(), VmAccessKind::Read);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
       const VmAccessOutcome outcome =
           access_->read(operation.address, operation.indirect, operation.io_progress);
-      if (outcome != VmAccessOutcome::Complete)
+      if (outcome != VmAccessOutcome::Complete) {
         return map_outcome(outcome);
+      }
       std::vector<uint32_t> words(operation.indirect.size() / sizeof(uint32_t));
-      if (!operation.indirect.empty())
+      if (!operation.indirect.empty()) {
         std::memcpy(words.data(), operation.indirect.data(), operation.indirect.size());
+      }
       frame.at += operation.dwords;
       state_->operation.reset();
       state_->frames.push_back({.words = std::move(words), .at = 0, .root = false});
       return SdmaPacketExecutionOutcome::Complete;
     }
     case Kind::Conditional: {
+      MemoryIngressAdmission admitted =
+          admit_memory_ingress(operation.address, sizeof(uint32_t), VmAccessKind::Read);
+      if (admitted.outcome != VmAccessOutcome::Complete) {
+        return map_outcome(admitted.outcome);
+      }
       const VmAccessOutcome outcome =
           access_->read(operation.address, std::span(operation.scratch).first(sizeof(uint32_t)),
                         operation.io_progress);
-      if (outcome != VmAccessOutcome::Complete)
+      if (outcome != VmAccessOutcome::Complete) {
         return map_outcome(outcome);
+      }
       uint32_t value = 0;
       std::memcpy(&value, operation.scratch.data(), sizeof(value));
       if (value != operation.reference) {
         const std::size_t next = frame.at + operation.dwords;
         if (frame.root) {
-          if (operation.skip_dwords > std::numeric_limits<std::size_t>::max() - operation.dwords)
+          if (operation.skip_dwords > std::numeric_limits<std::size_t>::max() - operation.dwords) {
             return SdmaPacketExecutionOutcome::Malformed;
+          }
           state_->root_dwords = operation.dwords + operation.skip_dwords;
           // The ring owns the skipped commands and validates the reported
           // retirement extent. Its continuation retains only the COND_EXE packet.
@@ -1022,12 +1474,14 @@ private:
       return SdmaPacketExecutionOutcome::Complete;
     }
     case Kind::RegisterWrite: {
-      if (!callbacks_.write_register)
+      if (!callbacks_.write_register) {
         return SdmaPacketExecutionOutcome::Faulted;
+      }
       const VmAccessOutcome outcome =
           callbacks_.write_register(static_cast<uint32_t>(operation.address), operation.value32);
-      if (outcome == VmAccessOutcome::Complete)
+      if (outcome == VmAccessOutcome::Complete) {
         state_->operation_committed = true;
+      }
       return map_outcome(outcome);
     }
     }
@@ -1040,37 +1494,52 @@ private:
       if (frame.at == frame.words.size()) {
         const bool root = frame.root;
         state_->frames.pop_back();
-        if (root)
+        if (root) {
           return finish(SdmaPacketExecutionOutcome::Complete);
+        }
         continue;
       }
-      if (frame.at > frame.words.size())
+      if (frame.at > frame.words.size()) {
         return finish(SdmaPacketExecutionOutcome::Malformed);
+      }
+      // An INDIRECT fetch can span disable. Check each nested packet
+      // before interpreting command bytes from a retired binding.
+      if (!frame.root && callbacks_.ring_stop.stop_requested()) {
+        return result(SdmaPacketExecutionOutcome::Unavailable);
+      }
       if (!state_->operation) {
         const SdmaPacketExecutionOutcome decoded = decode(frame);
-        if (decoded != SdmaPacketExecutionOutcome::Complete)
+        if (decoded != SdmaPacketExecutionOutcome::Complete) {
           return finish(decoded);
+        }
       }
       Operation *operation = &*state_->operation;
       const std::size_t dwords = operation->dwords;
       const Kind kind = operation->kind;
       const SdmaPacketExecutionOutcome outcome = execute(*operation, frame);
       if (outcome == SdmaPacketExecutionOutcome::Unavailable) {
-        operation->cache_lease.reset();
         return result(outcome);
       }
-      if (outcome != SdmaPacketExecutionOutcome::Complete)
+      if (outcome != SdmaPacketExecutionOutcome::Complete) {
         return finish(outcome);
-      if (kind == Kind::Indirect)
+      }
+      if (kind == Kind::Indirect) {
         continue;
+      }
       frame.at += dwords + operation->skip_dwords;
+      state_->committed_prefix |= state_->operation_committed;
+      state_->operation_committed = false;
       state_->operation.reset();
     }
     return finish(SdmaPacketExecutionOutcome::Complete);
   }
 
-  SdmaPacketDialect dialect_;
+  const SdmaPacketFormat &format_;
   SdmaPacketCallbacks callbacks_;
+  VmTransferMaintenance data_maintenance_;
+  bool data_maintenance_failed_ = false;
+  VmTransferIngress data_ingress_;
+  VmPrivateUcGttCopySource copy_source_;
   State *state_ = nullptr;
   const GpuVmAccess *access_ = nullptr;
 };
@@ -1086,6 +1555,10 @@ SdmaPacketContinuation::operator=(SdmaPacketContinuation &&other) noexcept = def
 
 bool SdmaPacketContinuation::pending() const noexcept { return impl_ != nullptr && impl_->pending; }
 
+bool SdmaPacketContinuation::has_partial_effects() const noexcept {
+  return pending() && impl_->operation_committed;
+}
+
 SdmaPacketProcessor::SdmaPacketProcessor(SdmaPacketDialect dialect, SdmaPacketCallbacks callbacks)
     : impl_(std::make_unique<Impl>(dialect, std::move(callbacks))) {}
 
@@ -1098,21 +1571,24 @@ SdmaPacketProcessor &SdmaPacketProcessor::operator=(SdmaPacketProcessor &&other)
 namespace {
 
 SdmaPacketProcessResult public_result(const SdmaPacketExecutionResult &result) {
-  return {.packet = {.status = result.outcome == SdmaPacketExecutionOutcome::Complete
-                                   ? PacketProcessStatus::Complete
-                               : result.outcome == SdmaPacketExecutionOutcome::NeedInput
-                                   ? PacketProcessStatus::NeedInput
-                               : result.outcome == SdmaPacketExecutionOutcome::Unavailable
-                                   ? PacketProcessStatus::Blocked
-                               : result.outcome == SdmaPacketExecutionOutcome::Faulted
-                                   ? PacketProcessStatus::Faulted
-                                   : PacketProcessStatus::Malformed,
-                     .retirement =
-                         result.retire_packet ? PacketRetirement::Retire : PacketRetirement::Hold,
-                     .retirement_bytes = result.packet_dwords * sizeof(uint32_t),
-                     .required_bytes = result.required_dwords * sizeof(uint32_t)},
-          .operation_committed = result.operation_committed,
-          .completion_published = result.completion_published};
+  return {
+      .packet = {.status = result.outcome == SdmaPacketExecutionOutcome::Complete
+                               ? PacketProcessStatus::Complete
+                           : result.outcome == SdmaPacketExecutionOutcome::NeedInput
+                               ? PacketProcessStatus::NeedInput
+                           : result.outcome == SdmaPacketExecutionOutcome::Unavailable
+                               ? PacketProcessStatus::Blocked
+                           : (result.outcome == SdmaPacketExecutionOutcome::Faulted ||
+                              result.outcome == SdmaPacketExecutionOutcome::CacheMaintenanceFailed)
+                               ? PacketProcessStatus::Faulted
+                               : PacketProcessStatus::Malformed,
+                 .retirement =
+                     result.retire_packet ? PacketRetirement::Retire : PacketRetirement::Hold,
+                 .retirement_bytes = result.packet_dwords * sizeof(uint32_t),
+                 .required_bytes = result.required_dwords * sizeof(uint32_t)},
+      .operation_committed = result.operation_committed,
+      .completion_published = result.completion_published,
+      .malformed_header = result.malformed_header};
 }
 
 } // namespace
@@ -1126,8 +1602,9 @@ SdmaPacketProcessResult SdmaPacketProcessor::process(Request request) {
 }
 
 void SdmaPacketProcessor::reset(SdmaPacketContinuation &continuation) noexcept {
-  if (impl_ != nullptr && continuation.impl_ != nullptr)
+  if (impl_ != nullptr && continuation.impl_ != nullptr) {
     impl_->clear(*continuation.impl_);
+  }
 }
 
 } // namespace rocjitsu::amdgpu

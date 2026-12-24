@@ -5,6 +5,9 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <mutex>
 #include <poll.h>
@@ -16,6 +19,7 @@
 #include "diagnostics_log.h"
 #include "diagnostics.h"
 #include "diagnostics_checks.h"
+#include "diagnostics_checks_common.h"
 #include "nccl.h"
 #include "param/param.h"
 #include "profiler.h"
@@ -74,6 +78,10 @@ struct ncclComm** ncclComms = nullptr;
 int nNcclComms = 0;
 bool ncclCommsSorted = false; // Whether the array is currently sorted. We sort by the comms' commHash and rank.
 
+// A communicator's wait deadline and completion flag are shared with the RAS thread.
+static std::mutex rasDiagInitMutex;
+static std::condition_variable rasDiagInitCond;
+
 static ncclResult_t rasLocalNotify(const struct rasNotification* msg);
 static ncclResult_t rasLocalHandle(bool* terminate);
 static void rasThreadCleanup();
@@ -119,6 +127,8 @@ ncclResult_t ncclRasCommInit(struct ncclComm* comm, struct rasRankInit* myRank) 
       NCCLCHECKGOTO(ncclOsSocketPairCreate(rasNotificationPipe), ret, fail);
 
       rasDiagnosticsInit();
+      if (ncclParamRasDiagnostics()) rasDiagnosticsGpuInit();
+
       rasThread = std::thread(rasThreadMain, nullptr);
       ncclSetThreadName(rasThread, "NCCL RAS");
 
@@ -192,6 +202,65 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
   msg.addRanks.nranks = nranks;
   NCCLCHECK(rasLocalNotify(&msg));
   return ncclSuccess;
+}
+
+// [RCCL] The request may already have reached this process while bootstrap was broadcasting its status.
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
+  std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+  if (!comm->rasInitDiagFinished) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto deadline = now + std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT);
+    comm->rasInitDiagDeliveryDeadline =
+      std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_DELIVERY_GRACE_MS)).time_since_epoch().count();
+    comm->rasInitDiagDeadline = deadline.time_since_epoch().count();
+  }
+}
+
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
+  using Clock = std::chrono::steady_clock;
+  std::unique_lock<std::mutex> lock(rasDiagInitMutex);
+  if (!comm->rasInitDiagDeadline) return;
+  while (!comm->rasInitDiagFinished) {
+    const auto deadline = Clock::time_point(
+      Clock::duration(comm->rasInitDiagReceived ? comm->rasInitDiagDeadline : comm->rasInitDiagDeliveryDeadline));
+    if (comm->abortFlag && COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) return;
+    auto now = Clock::now();
+    if (now >= deadline) {
+      INFO(NCCL_RAS, "RAS init-time diagnostics timed out %s for comm 0x%lx",
+           comm->rasInitDiagReceived ? "waiting for the diagnostics response or report" : "waiting for delivery",
+           (unsigned long)comm->commHash);
+      return;
+    }
+    rasDiagInitCond.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_ABORT_POLL_MS)));
+  }
+}
+
+static void rasDiagInitUpdate(const struct rasCommId& filter, uint32_t generation, bool finished) {
+  struct rasDiagnosticsContext ctx = {};
+  ctx.hasCommFilter = true;
+  ctx.commFilter = filter;
+  ctx.generation = generation;
+  {
+    std::lock_guard<std::mutex> commsLock(ncclCommsMutex);
+    std::lock_guard<std::mutex> lock(rasDiagInitMutex);
+    for (int i = 0; i < nNcclComms; ++i) {
+      auto* comm = ncclComms[i];
+      if (!comm || !COMPILER_ATOMIC_LOAD(&comm->peerInfoValid, std::memory_order_acquire)) continue;
+      if (rasDiagnosticsCommMatchesContext(&ctx, comm)) {
+        comm->rasInitDiagReceived = true;
+        if (finished) comm->rasInitDiagFinished = true;
+      }
+    }
+  }
+  rasDiagInitCond.notify_all();
+}
+
+void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation) {
+  rasDiagInitUpdate(filter, generation, false);
+}
+
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation) {
+  rasDiagInitUpdate(filter, generation, true);
 }
 
 // Requests the RAS thread to run RAS diagnostics for this communicator.
@@ -323,7 +392,7 @@ ncclResult_t rasMsgAlloc(struct rasMsg** msg, size_t msgLen) {
 // for received ones.
 void rasMsgFree(struct rasMsg* msg) {
   if (msg) {
-    struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+    struct rasMsgMeta* meta = rasMsgMetadata(msg);
     free(meta);
   }
 }
@@ -331,7 +400,7 @@ void rasMsgFree(struct rasMsg* msg) {
 // Enqueues a message for sending down a RAS connection.
 void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t msgLen, bool front) {
   // Get to the metadata of this message.
-  struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+  struct rasMsgMeta* meta = rasMsgMetadata(msg);
   bool ready = false;
 
   meta->enqueueTime = clockNano();
@@ -359,6 +428,20 @@ void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t ms
   }
 }
 
+// [RCCL] Sends whatever part of the queued messages the socket accepts now, without waiting for the next poll.
+// Errors and closed connections are left to the event loop, which still has POLLOUT armed and handles them as usual.
+void rasConnFlushMsgs(struct rasConnection* conn) {
+  bool closed = false;
+  bool allSent = false;
+  if (conn->sock == nullptr || conn->sock->status != RAS_SOCK_READY) return;
+  auto* head = ncclIntruQueueHead(&conn->sendQ);
+  const auto offset = head ? head->offset : 0;
+  if (rasConnSendMsg(conn, &closed, &allSent) != ncclSuccess || closed) return;
+  if (head && (ncclIntruQueueHead(&conn->sendQ) != head || head->offset != offset))
+    conn->sock->lastSendTime = clockNano();
+  if (allSent) rasPfds[conn->sock->pfd].events &= ~POLLOUT;
+}
+
 // Attempts to send the queued RAS messages to another RAS thread.
 ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent) {
   struct rasMsgMeta* meta;
@@ -382,11 +465,56 @@ ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allS
     if (*closed) return ncclSuccess;
     if (meta->offset < meta->length + sizeof(meta->length)) break;
     ncclIntruQueueDequeue(&conn->sendQ);
+    if (meta->initDiag.hasCommFilter) rasDiagInitFinished(meta->initDiag.commFilter, meta->initDiag.generation);
     free(meta);
   }
 
   *allSent = !meta;
 
+  return ncclSuccess;
+}
+
+// Extends wantLength by a variable-length tail of count elements, rejecting a negative count supplied by the peer
+// as well as any arithmetic overflow.
+static ncclResult_t rasMsgAddTailLength(size_t* wantLength, int count, size_t eleSize) {
+  if (count < 0) return ncclRemoteError;
+  if ((size_t)count > (SIZE_MAX - *wantLength) / eleSize) return ncclRemoteError;
+  *wantLength += (size_t)count * eleSize;
+  return ncclSuccess;
+}
+
+static ncclResult_t rasMsgCheckBodyLength(const struct rasMsg* msg, int recvLength) {
+  rasCollectiveType collType = RAS_MSG_NONE;
+  if (msg->type == RAS_MSG_COLLREQ) {
+    // The collective type determines the length, so it must itself be within what we received before we may read it.
+    if ((size_t)recvLength < offsetof(struct rasMsg, collReq) + offsetof(struct rasCollRequest, type) +
+                             sizeof(collType))
+      return ncclRemoteError;
+    collType = msg->collReq.type;
+  }
+  // A zero length means an unrecognized type; rasMsgHandle rejects those, so leave that diagnosis to it.
+  size_t wantLength = rasMsgLength(msg->type, collType);
+  if (wantLength == 0) return ncclSuccess;
+  if ((size_t)recvLength < wantLength) return ncclRemoteError;
+
+  // The fixed part is all there, so the element counts it holds can be read.  They are peer-supplied, so the
+  // variable-length tails they describe must fit in what we received before the handlers may index into them.
+  if (msg->type == RAS_MSG_PEERSUPDATE) {
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->peersUpdate.nPeers, sizeof(msg->peersUpdate.peers[0])));
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->peersUpdate.nDeadPeers, sizeof(union ncclSocketAddress)));
+  } else if (msg->type == RAS_MSG_COLLREQ && collType == RAS_COLL_COMMS) {
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->collReq.comms.nSkipMissingRanksComms,
+                                  sizeof(msg->collReq.comms.skipMissingRanksComms[0])));
+  } else if (msg->type == RAS_MSG_COLLRESP) {
+    NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->collResp.nPeers, sizeof(msg->collResp.peers[0])));
+    if (msg->collResp.nData < 0) return ncclRemoteError;
+    if (msg->collResp.nData > 0) {
+      // The sender aligns the data that follows the peers array (see rasConnSendCollResp).
+      ALIGN_SIZE(wantLength, alignof(int64_t));
+      NCCLCHECK(rasMsgAddTailLength(&wantLength, msg->collResp.nData, 1));
+    }
+  }
+  if ((size_t)recvLength < wantLength) return ncclRemoteError;
   return ncclSuccess;
 }
 
@@ -398,12 +526,27 @@ ncclResult_t rasMsgRecv(struct rasSocket* sock, struct rasMsg** msg, bool* close
     NCCLCHECK(ncclSocketProgress(NCCL_SOCKET_RECV, &sock->sock, &sock->recvLength, sizeof(sock->recvLength),
                                  &sock->recvOffset, closed));
     if (*closed || sock->recvOffset < sizeof(sock->recvLength)) return ncclSuccess;
+    if (sock->recvLength < RAS_MSG_MINLEN || sock->recvLength > RAS_MSG_MAXLEN) {
+      INFO(NCCL_RAS, "RAS received an out-of-range message length (%d) from %s", sock->recvLength,
+           ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)));
+      sock->recvOffset = sock->recvLength = 0;
+      return ncclRemoteError;
+    }
     NCCLCHECK(ncclCallocQuiet((char**)&sock->recvMsg, sock->recvLength));
   }
   // Receive the body of the message.
   NCCLCHECK(ncclSocketProgress(NCCL_SOCKET_RECV, &sock->sock, ((char*)sock->recvMsg) - sizeof(sock->recvLength),
                                sock->recvLength + sizeof(sock->recvLength), &sock->recvOffset, closed));
   if (*closed || sock->recvOffset < sock->recvLength + sizeof(sock->recvLength)) return ncclSuccess;
+
+  if (rasMsgCheckBodyLength(sock->recvMsg, sock->recvLength) != ncclSuccess) {
+    INFO(NCCL_RAS, "RAS received a message of type %d that is too short (%d) from %s", sock->recvMsg->type,
+         sock->recvLength, ncclSocketToString(&sock->sock.addr, rasLine, sizeof(rasLine)));
+    free(sock->recvMsg);
+    sock->recvMsg = nullptr;
+    sock->recvOffset = sock->recvLength = 0;
+    return ncclRemoteError;
+  }
 
   *msg = sock->recvMsg;
   sock->recvMsg = nullptr;

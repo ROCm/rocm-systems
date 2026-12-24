@@ -21,29 +21,6 @@ This dual-issue capability can be further investigated via:
 
 When ROCm Compute Profiler detects values exceeding their theoretical peaks, it displays a warning message indicating this behavior.
 
-What does "Counter variance corrected" mean?
-=============================================
-
-When profiling, you may see the following warning:
-
-.. code-block:: text
-
-   WARNING: Counter variance corrected: X value(s) adjusted (max Y% deviation from multi-pass collection).
-
-This indicates that ROCm Compute Profiler detected and corrected negative values in derived metrics. This is expected behavior, not an error.
-
-**Why does this happen?**
-
-Hardware performance counters are collected across multiple profiling passes. When calculating derived metrics that involve subtraction (such as ``A - B``), small run-to-run variance can occasionally produce negative results. Since negative event counts are physically impossible, these values are automatically clamped to zero.
-
-**When should I be concerned?**
-
-* **Deviation < 1%**: Normal hardware variance. No action needed.
-* **Deviation ≥ 1%**: The warning is displayed. Results are still valid, but variance was higher than typical.
-* **Deviation > 5%**: Consider investigating profiling conditions (system load, thermal throttling, non-deterministic application behavior, etc.).
-
-This correction primarily affects L2 cache metrics where counter subtraction is used to derive values like remote read/write traffic, but run-to-run variations may impact the accuracy of a number of derived metrics in ROCm Compute Profiler.
-
 How do compute and memory partition modes affect metrics?
 =========================================================
 
@@ -120,10 +97,12 @@ vLLM V1 runs GPU kernels in a worker process that it terminates with a signal
 on shutdown, and counter data is only written when a process exits normally.
 See :ref:`profile-vllm-workloads` for the workaround and where it applies.
 
+.. _faq-tcp-req-zero:
+
 Why are ``TCP_REQ`` and other PMC counters zero?
 ================================================
 
-On some RDNA GPUs, the default ``AUTO`` performance level can gate the
+On RDNA3.5 and RDNA4 GPUs, the default ``AUTO`` performance level can gate the
 perfmon clock. While that clock is gated, the hardware never increments
 the affected performance counters, so values such as ``TCP_REQ``,
 ``TCP_REQ_READ``, ``TCP_REQ_WRITE``, and ``TCP_REQ_MISS`` -- and the GL0
@@ -131,9 +110,31 @@ request metrics derived from them -- report zero even when the kernel
 issues global memory traffic.
 
 This is a hardware power-gating behavior rather than a counter-collection
-defect. It has been observed on gfx115x (RDNA 3.5); the same AUTO
-gating is documented for Navi3x and Navi4x.
+defect. It has been observed on gfx115x (RDNA3.5). The same AUTO
+gating is documented for RDNA4.
 
-For the workaround, see `Setting GPU performance level for PMC profiling
+A kernel driver (KFD) fix that turns this clock on automatically during
+profiling is in progress. Until then, set the performance level before
+profiling. ``STABLE_STD`` keeps the perfmon clock on and also fixes the GPU
+clocks.
+
+Setting the performance level requires sudo access. For example, if the target
+GPU is index 0:
+
+.. code-block:: bash
+
+   sudo /opt/rocm/bin/amd-smi set --gpu 0 --perf-level STABLE_STD
+
+Select the GPU index from ``amd-smi list``. Omitting ``--gpu`` changes the
+performance level of every GPU. Use the same performance state when comparing
+runs.
+
+To restore the default level after profiling, run:
+
+.. code-block:: bash
+
+   sudo /opt/rocm/bin/amd-smi set --gpu 0 --perf-level AUTO
+
+For more detail, see `Setting GPU performance level for PMC profiling
 <https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-rocprofv3.html#setting-gpu-performance-level-for-pmc-profiling>`_
 in the ROCprofiler-SDK documentation.

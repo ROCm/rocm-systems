@@ -1,28 +1,23 @@
 # Rocjitsu Arithmetic Library
 
-## Current implementation
-
-Both entry points accept modes 0–3 with default controls.
-Only FMA mode 3 accumulates FP status; WMMA has no FP-status output.
-CPU implementations are scalar; SIMD backends are planned.
-Compatibility and instruction modifiers are planned; mode 7 is currently rejected.
-
-Family headers state each entry point's supported controls.
+CDNA floating-point matrices include gfx942/gfx950 dense and sparse FP16/BF16 and FP8/BF8
+MFMA/SMFMAC, gfx942 XF32 MFMA, and gfx1250 FP16/BF16 and OCP FP8/BF8 WMMA/SWMMAC, including packed
+FP16/BF16 and mixed BF16F32 outputs. Loose use established approximate arithmetic. The 20 dense
+gfx942 MFMA forms (when CBSZ, ABID and BLGP are zero) and the 12 sparse gfx942 `V_SMFMAC_F32_*`
+forms also support strict bit-exact modes for both `FP16_OVFL` clear and set; the gfx950 and
+gfx1250 forms remain approximate.
 
 The Rocjitsu Arithmetic Library (`rj-arith`) provides a synchronous C interface to GPU arithmetic. Each call executes one GPU instruction for an entire wave on the
-calling CPU thread. The first entry points cover matrix
-multiply-accumulate and elementwise fused multiply-add using portable code.
+calling CPU thread. The library includes matrix instructions, floating-point arithmetic, dot products, conversions, math functions, comparisons, integer arithmetic, scalar arithmetic, dual-issue arithmetic, graphics arithmetic and register/lane routing, with portable code and x86 SIMD paths.
 
 [rocjitsu/docs/arith-design.md](../../docs/arith-design.md) describes the API,
 numerical semantics, implementation principles, and testing policy.
 
-The semantics field selects numerical requirements; this first implementation
-supports loose and empirical bit-exact arithmetic. rj-arith is not a GPU runtime or instruction decoder.
+Choose fast, approximate **loose** semantics or supported **bit-exact**
+semantics. Coverage varies by instruction and mode; rj-arith is not a GPU runtime or
+instruction decoder.
 
 See [coverage per architecture](COVERAGE.md) for instruction-family support.
-
-Only gfx12 Wave32 FP16 WMMA with FP32 output and FP16 FMA are implemented.
-Rocjitsu continues to use its existing instruction handlers.
 
 ## Build and run
 
@@ -34,11 +29,18 @@ public headers support C23 and C++17.
 cmake -S . -B ../rocjitsu-build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build ../rocjitsu-build --parallel
 ctest --test-dir ../rocjitsu-build --parallel --output-on-failure -R '^rj_arith\.'
-../rocjitsu-build/lib/arith/tests/cpuinfo/rj_arith_cpuinfo
+../rocjitsu-build/lib/cpu/tests/rj_cpuinfo
+../rocjitsu-build/lib/arith/tests/benchmark/rj_arith_benchmark > results.csv
 ```
 
-Build directories must be outside the source tree. Link the `rj_arith` CMake
-target to use the library and its public include path.
+The benchmark writes CSV to stdout. On a terminal, stderr shows an updating
+completion percentage, elapsed time and estimated remaining time; redirected
+stderr logs repetition indices. Defaults
+are `--min-ms 1` and `--repetitions 5`. See the [benchmarking method](../../docs/arith-design.md#benchmarking)
+for the workloads and how to interpret the results. Build directories must be
+outside the source tree. Link the `rj_arith` CMake target to use the library;
+it supplies the include path and a static, position-independent library with
+hidden symbols. Rocjitsu's `BUILD_TESTING` option controls tests and the benchmark.
 
 ## API example
 
@@ -46,7 +48,7 @@ Include [`rj_arith/rj_arith.h`](include/rj_arith/rj_arith.h). The example uses
 this [RDNA4 Wave32 WMMA entry point](include/rj_arith/detail/rj_arith_wmma.h):
 
 ```c
-int rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
+int rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
     uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
     const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c);
 ```
@@ -59,15 +61,19 @@ D may overlap the input registers. The call reads inputs and writes the whole
 output wave synchronously; WMMA ignores EXEC and has no execution-mask parameter
 or FP status output.
 
-`flags` combines CPU capabilities from `rj_arith_init_cpu_flags()` with the
+`flags` combines CPU capabilities from `rj_internal_cpu_init_flags(nullptr)` with the
 semantics selection. Cache the CPU flags when making repeated calls.
-`instruction_flags = 0` selects unmodified operands. This initial implementation
-accepts modes 0–3. WMMA has no FP-status side effects, so mode 3 has the same numeric contract as mode 2.
-The host FP environment must be in its default state; the library never explicitly
-changes it. The function returns `RJ_ARITH_SUCCESS` (zero) on success and leaves
-outputs unchanged on error.
+`instruction_flags = 0` selects unmodified operands. Choose
+`RJ_INTERNAL_ARITH_SEMANTICS_LOOSE` for approximate arithmetic or
+`RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT` to require the
+bit-exact path. The host FP environment must be in its default state; the
+library never explicitly changes it. The function returns `RJ_INTERNAL_ARITH_SUCCESS`
+(zero) on success and leaves outputs unchanged on error.
 
-The following C/C++ program uses loose semantics. It fills A and B with
+The following C/C++ program uses strict bit-exact semantics with FP status
+reporting required where applicable. This entry point has no FP-status output, so mode 3 has the same numeric contract
+as mode 2. No status
+output is needed. It fills A and B with
 FP16 ones and C with zeros, then prints the resulting 16×16 FP32 matrix (every element is 16):
 
 ```c
@@ -96,10 +102,10 @@ int main(void) {
     c[i] = c_words[i];
     d[i] = d_words[i];
   }
-  int error = rj_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
-      rj_arith_init_cpu_flags() | RJ_ARITH_SEMANTICS_LOOSE,
+  int error = rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(
+      rj_internal_cpu_init_flags(nullptr) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
       0, d, a, b, c);
-  if (error != RJ_ARITH_SUCCESS) {
+  if (error != RJ_INTERNAL_ARITH_SUCCESS) {
     fprintf(stderr, "WMMA failed: %d\n", error);
     return 1;
   }
@@ -122,6 +128,6 @@ suffix. See [API naming](../../docs/arith-design.md#c-interface-and-instruction-
 
 See the [WMMA declarations](include/rj_arith/detail/rj_arith_wmma.h)
 and [WMMA tests](tests/wmma/v_wmma_f32_16x16x16_f16_w32_gfx12_test.cpp)
-for the Wave32 operand layout and arithmetic examples.
+for layouts, modifiers, and nonzero examples.
 
 Licensed under the [MIT license](../../LICENSE.md).

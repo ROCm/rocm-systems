@@ -8,7 +8,7 @@
 # find libhipfile.so at runtime without LD_LIBRARY_PATH even from a non-standard
 # install location.
 
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.25.2)
 
 project(aiscp LANGUAGES CXX)
 
@@ -16,7 +16,10 @@ find_package(hip REQUIRED CONFIG)
 find_package(hipfile REQUIRED CONFIG)
 
 add_executable(aiscp aiscp.cpp)
-target_compile_features(aiscp PRIVATE cxx_std_17)
-set_target_properties(aiscp PROPERTIES CXX_EXTENSIONS OFF)
+set_target_properties(aiscp PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+    CXX_EXTENSIONS OFF
+)
 target_compile_options(aiscp PRIVATE -Wall -Wextra)
 target_link_libraries(aiscp PRIVATE hip::host hip::hipfile)

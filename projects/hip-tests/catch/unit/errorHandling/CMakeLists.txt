@@ -10,6 +10,7 @@ set(TEST_SRC
     hipDrvGetErrorName.cc
     hipDrvGetErrorString.cc
     hipGetLastError.cc
+    hipLastErrorReset.cc
     hipPeekAtLastError.cc
 )
 
@@ -30,6 +31,9 @@ if(HIP_PLATFORM MATCHES "amd")
       hipExtGetLastError.cc
     hipDynamicLogging.cc
   )
+  if(UNIX AND BUILD_SHARED_LIBS)
+    list(APPEND AMD_SRC hipOnError.cc)
+  endif()
   set(TEST_SRC ${TEST_SRC} ${AMD_SRC})
 endif()
 hip_add_exe_to_target(NAME ErrorHandlingTest

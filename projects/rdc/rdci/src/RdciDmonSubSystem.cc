@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include "common/rdc_utils.h"
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcException.h"
+#include "rdc_lib/rdc_common.h"
 
 namespace amd {
 namespace rdc {
@@ -61,21 +62,7 @@ void RdciDmonSubSystem::set_terminating(int sig) {
   }
 }
 
-std::string entity_to_string(uint32_t entity_index) {
-  rdc_entity_info_t info = rdc_get_info_from_entity_index(entity_index);
-
-  if (info.entity_role == RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
-    if (info.device_type == RDC_DEVICE_TYPE_CPU) {
-      return "c" + std::to_string(info.device_index) + "." + std::to_string(info.instance_index);
-    } else {
-      return "g" + std::to_string(info.device_index) + "." + std::to_string(info.instance_index);
-    }
-  }
-  return std::to_string(info.device_index);
-}
-
 void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
   const int LIST_ALL_FIELDS_OPT = 1001;
   const struct option long_options[] = {
       {"host", required_argument, nullptr, HOST_OPTIONS},
@@ -99,15 +86,9 @@ void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "hltuf:g:c:d:e:i:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
       case 'h':
         dmon_ops_ = DMON_HELP;
         return;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 't':
         show_timpstamps_ = true;
         break;
@@ -115,11 +96,8 @@ void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
         dmon_ops_ = DMON_LIST_FIELDS;
         break;
       case 'f':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field group id needs to be a number");
-        }
-        options_.insert({OPTIONS_FIELD_GROUP_ID, std::stoi(optarg)});
+        options_.insert(
+            {OPTIONS_FIELD_GROUP_ID, number_arg("The field group id needs to be a number")});
         break;
       case 'e':
         field_ids = optarg;
@@ -128,32 +106,19 @@ void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
         gpu_indexes = optarg;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        options_.insert({OPTIONS_GROUP_ID, std::stoi(optarg)});
+        options_.insert({OPTIONS_GROUP_ID, number_arg("The group id needs to be a number")});
         break;
       case 'c':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The count needs to be a number");
-        }
-        options_.insert({OPTIONS_COUNT, std::stoi(optarg)});
+        options_.insert({OPTIONS_COUNT, number_arg("The count needs to be a number")});
         break;
       case 'd':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The delay needs to be a number");
-        }
-        options_.insert({OPTIONS_DELAY, std::stoi(optarg)});
+        options_.insert({OPTIONS_DELAY, number_arg("The delay needs to be a number")});
         break;
       case LIST_ALL_FIELDS_OPT:
         dmon_ops_ = DMON_LIST_ALL_FIELDS;
         break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 
@@ -175,7 +140,12 @@ void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
           }
           field_ids_.push_back(field_id);
         } else {
-          field_ids_.push_back(static_cast<rdc_field_t>(std::stoi(vec_id)));
+          // Checked as a number: an ID that RDC does not know is not a value of rdc_field_t.
+          rdc_field_t field_id = RDC_FI_INVALID;
+          if (!amd::rdc::get_field_id_from_number(vec_id, &field_id)) {
+            throw RdcException(RDC_ST_BAD_PARAMETER, "Field " + vec_id + " is not supported");
+          }
+          field_ids_.push_back(field_id);
         }
       }
     }
@@ -364,9 +334,21 @@ void RdciDmonSubSystem::resolve_device_indexes() {
                                  std::to_string(partition) + " is invalid");
         }
       } else {
-        // GPU-specific validation: Check GPU partitioning
+        // GPU-specific validation: Check GPU partitioning. Partitions are numbered by
+        // physical GPU, so ask for the count of that GPU through its first partition
+        // instance (a GPU index can name one partition, whose count is 1).
+        rdc_entity_info_t first_instance = {};
+        first_instance.device_index = physicalDevice;
+        first_instance.instance_index = 0;
+        first_instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+        first_instance.device_type = RDC_DEVICE_TYPE_GPU;
         uint16_t num_partitions = 0;
-        rdc_status_t st = rdc_get_num_partition(rdc_handle_, physicalDevice, &num_partitions);
+        rdc_status_t st = rdc_get_num_partition(
+            rdc_handle_, rdc_get_entity_index_from_info(first_instance), &num_partitions);
+        if (st == RDC_ST_NOT_FOUND) {
+          throw RdcException(st, "Fail to find physical GPU " + std::to_string(physicalDevice) +
+                                     " of partition " + vec_id);
+        }
         if (st != RDC_ST_OK) {
           throw RdcException(
               st, "Failed to get partition info for GPU " + std::to_string(physicalDevice));
@@ -490,15 +472,17 @@ static void collect_new_notifs(rdc_handle_t h, const rdc_group_info_t& group_inf
 
   for (uint32_t gindex = 0; gindex < group_info.count; gindex++) {
     for (uint32_t findex = 0; findex < notif_fields.size(); findex++) {
+      // The time of this GPU's last event of this field
+      uint64_t& since = (*notif_ts)[gindex * notif_fields.size() + findex];
       // There may be multiple, repeated events; get all of them
       while (true) {
         ret = rdc_field_get_value_since(h, group_info.entity_ids[gindex], notif_fields[findex],
-                                        (*notif_ts)[findex], &next_ts, &value.val);
+                                        since, &next_ts, &value.val);
 
         if (ret == RDC_ST_NOT_FOUND) {
           break;
         } else if (ret == RDC_ST_OK) {
-          (*notif_ts)[findex] = next_ts;
+          since = next_ts;
           value.dev_ind = group_info.entity_ids[gindex];
           if (notif_pq != nullptr) {
             notif_pq->push(value);
@@ -540,7 +524,7 @@ static void print_and_clr_notif_pq(field_pq_t* notif_pq, bool ts) {
     }
 
     std::cout << std::left << "   **Event: " << field_id_to_descript.at(v.val.field_id).label;
-    std::cout << std::left << "\t\"" << v.val.value.str << "\"";
+    std::cout << std::left << "\t\"" << rdc_escape_text(v.val.value.str, false) << "\"";
 
     std::cout << std::endl;
   }
@@ -603,11 +587,20 @@ void RdciDmonSubSystem::process() {
 
   // keep extra 1 minute data
   double max_keep_age = options_[OPTIONS_DELAY] / 1000.0 + 60;
-  const int max_keep_samples = 10;  // keep only 10 samples
+  // A regular field is read for its latest sample, an event field for every event since the
+  // last read. RDC caches at most 64 events a second (one listen, then a 1 s pause), so the
+  // events of an interval, and of 2 s more, stay until dmon reads them.
+  const uint32_t max_keep_samples =
+      notif_fields.empty() ? 10 : 64 * (options_[OPTIONS_DELAY] / 1000 + 2);
   result = rdc_field_watch(
       rdc_handle_, options_[OPTIONS_GROUP_ID], options_[OPTIONS_FIELD_GROUP_ID],
       static_cast<uint64_t>(options_[OPTIONS_DELAY]) * 1000, max_keep_age, max_keep_samples);
   need_cleanup_ = true;
+  if (result != RDC_ST_OK) {
+    // The destructor's clean_up() removes the temporary groups
+    throw RdcException(result,
+                       std::string("Cannot watch the fields: ") + rdc_status_string(result));
+  }
 
   std::stringstream ss;
   amd::rdc::fld_id2name_map_t& field_id_to_descript = amd::rdc::get_field_id_description_from_id();
@@ -626,13 +619,14 @@ void RdciDmonSubSystem::process() {
     ss << "  ";
   }
   for (auto& reg_field : reg_fields) {
-    ss << std::left << std::setw(20) << field_id_string(reg_field);
+    ss << std::left << std::setw(20) << field_id_string(reg_field) << " ";
   }
   ss << std::endl;
 
   std::string header_line((std::istreambuf_iterator<char>(ss)), (std::istreambuf_iterator<char>()));
 
-  std::vector<uint64_t> notif_ts(notif_fields.size());
+  // One timestamp per GPU and event field
+  std::vector<uint64_t> notif_ts(group_info.count * notif_fields.size());
   field_pq_t notif_pq;
 
   // Call this once without printing out notifications to initialize
@@ -650,7 +644,8 @@ void RdciDmonSubSystem::process() {
 
     print_and_clr_notif_pq(&notif_pq, show_timpstamps_);
 
-    for (uint32_t gindex = 0; gindex < group_info.count; gindex++) {
+    // A row per GPU holds the regular fields' values; events print above
+    for (uint32_t gindex = 0; !reg_fields.empty() && gindex < group_info.count; gindex++) {
       std::cout << std::left << std::setw(10) << entity_to_string(group_info.entity_ids[gindex]);
       for (uint32_t findex = 0; findex < reg_fields.size(); findex++) {
         rdc_field_value value;
@@ -658,19 +653,20 @@ void RdciDmonSubSystem::process() {
         result = rdc_field_get_latest_value(rdc_handle_, group_info.entity_ids[gindex],
                                             reg_fields[findex], &value);
         if (result != RDC_ST_OK) {
-          std::cout << std::left << std::setw(20) << "N/A";
+          std::cout << std::left << std::setw(20) << "N/A" << " ";
         } else {
           if (show_timpstamps_ && findex == 0) {
             std::cout << std::left << std::setw(25) << ts_string(value.ts) << "  ";
           }
 
           if (value.type == INTEGER) {
-            std::cout << std::left << std::setw(20) << value.value.l_int;
+            std::cout << std::left << std::setw(20) << value.value.l_int << " ";
           } else if (value.type == DOUBLE) {
             std::cout << std::left << std::setw(20) << std::fixed << std::setprecision(3)
-                      << value.value.dbl;
+                      << value.value.dbl << " ";
           } else {
-            std::cout << std::left << std::setw(20) << value.value.str;
+            std::cout << std::left << std::setw(20) << rdc_escape_text(value.value.str, false)
+                      << " ";
           }
         }
 
@@ -679,9 +675,7 @@ void RdciDmonSubSystem::process() {
           return;
         }
       }
-      if (reg_fields.size()) {
-        std::cout << std::endl;
-      }
+      std::cout << std::endl;
     }
   }
 

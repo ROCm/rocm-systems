@@ -39,6 +39,9 @@ event:
   Unit_hipEventElapsedTime_Verify_Capture:
     <<: *level_default
     tags: [synchronization]
+  Unit_hipEventElapsedTime_ExtLaunch_NonNegative:
+    <<: *level_default
+    tags: [synchronization, P1]
   Unit_hipEventRecord:
     <<: *level_default
     disabled:
@@ -55,6 +58,9 @@ event:
       reason: "AIRUNTIME-2744 - fails on amd_windows (gfx1201). Needs re-triage."
     tags: [ipc, P1]
   Unit_hipEventIpc_DestroyNonBlocking:
+    <<: *level_default
+    tags: [ipc, lifecycle]
+  Unit_hipEventIpc_MultipleLiveEvents:
     <<: *level_default
     tags: [ipc, lifecycle]
   Unit_hipEventDestroy_Unfinished:
@@ -137,7 +143,16 @@ event:
     tags: [multigpu, P1]
   Unit_hipEventQuery_DifferentDevice:
     <<: *level_default
+    disabled:
+      targets: [amd_wsl]
+      reason: "AIRUNTIME-3125 - test takes too long on WSL (~185s). Skipping for now."
     tags: [synchronization, P0]
+  Unit_hipEventQuery_RecordingStreamDestroyed:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipEventQuery_RecordingStreamDestroyed_GlobalCapture:
+    <<: *level_default
+    tags: [synchronization, P1]
   Unit_hipEventIpc_shm_cleanup:
     <<: *level_default
     tags: [ipc]

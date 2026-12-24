@@ -7,6 +7,8 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/decoder.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/operand_types.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rdna_isa_base.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "util/bitfield.h"
 
@@ -56,8 +58,8 @@ public:
   auto HALT() const { return member<13, 13>(); }
   auto TRAP() { return member<14, 14>(); }
   auto TRAP() const { return member<14, 14>(); }
-  auto SKIP_EXPORT() { return member<15, 15>(); }
-  auto SKIP_EXPORT() const { return member<15, 15>(); }
+  auto SKIP_EXPORT() { return member<18, 18>(); }
+  auto SKIP_EXPORT() const { return member<18, 18>(); }
   auto VALID() { return member<16, 16>(); }
   auto VALID() const { return member<16, 16>(); }
   auto ECC_ERR() { return member<17, 17>(); }
@@ -76,22 +78,22 @@ public:
 struct Isa : amdgpu::RdnaIsaBase {
   static constexpr uint8_t WAITCNT_LGKMCNT_MASK = 0x3F; ///< lgkmcnt mask in S_WAITCNT [13:8].
 
+  // Reading NULL as a VALU source varies across identical gfx1010 launches.
+  static constexpr uint32_t NONDETERMINISTIC_VALU_SELECTOR = amdgpu::kGfx10NullSelector;
+
   using Decoder = rdna1::Decoder;
   using MachineInst = rdna1::MachineInst;
   using OperandType = rdna1::OperandType;
   using StatusReg = rdna1::StatusReg;
 
-  // SIMD fast-path traits — consumed by AmdgpuIsaOperand<Isa> in
-  // rocjitsu/isa/isa_operand_simd_inl.h. Definitions live in this arch's
-  // operand.cpp; bodies forward to the anonymous-namespace helpers.
+  // Classify decoded operands for direct VGPR and bulk lane access.
   static std::optional<uint32_t> resolved_vgpr_offset(OperandType opr_type, int ev);
-  static bool simd_capable_value(OperandType opr_type, int ev);
-  static uint32_t simd_broadcast_value(const amdgpu::Wavefront &wf, OperandType opr_type, int ev);
+  static bool supports_bulk_access_value(OperandType opr_type, int ev);
 };
 
 } // namespace rdna1
 
-template <> struct IsaTrait<ROCJITSU_CODE_ARCH_RDNA1> {
+template <> struct IsaTrait<rocjitsu::IsaFamily::Rdna1> {
   using type = rdna1::Isa;
 };
 
