@@ -56,7 +56,7 @@ on:
       - 'projects/rdc/rdc_libs/rdc/src/RdcTelemetryModule.cc'
       - 'projects/rdc/rdc_libs/rdc/src/SmiUtils.cc'
       - 'projects/rdc/rdc_libs/bootstrap/**'
-      - 'projects/rdc/rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc'
+      - 'projects/rdc/rdc_libs/rdc_modules/rdc_rocp/RdcRocpFields.cc'
       - 'projects/rdc/python_binding/rdc_bootstrap.py'
       - 'projects/rdc/tests/fake_amdsmi/**'
       - 'projects/rdc/tests/unit/CMakeLists.txt'

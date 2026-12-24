@@ -110,7 +110,7 @@ bool close_inherited_fds() {
 
 // A profiler call that never returns must not keep the GPUs once the module is gone, as when the
 // program that started this one is killed: a thread of its own ends this program when the
-// module's end of the socket closes. When the module stops it, the main thread ends it too.
+// module's end of the socket closes, or is shut down, which is how the module stops it.
 void end_with_the_module() {
   try {
     std::thread([] {

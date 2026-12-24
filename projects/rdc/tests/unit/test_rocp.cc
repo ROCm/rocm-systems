@@ -38,6 +38,8 @@ THE SOFTWARE.
 #include <fcntl.h>
 #include <gtest/gtest.h>
 #include <linux/capability.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -54,6 +56,7 @@ THE SOFTWARE.
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -602,6 +605,57 @@ bool gone(pid_t pid, milliseconds wait = scaled(10000)) {
   return true;
 }
 
+// Stops the helper with SIGSTOP and waits until all its threads have: until then, its thread that
+// watches the socket could still see the module's end close, and end it.
+void stop_helper(pid_t pid) {
+  ASSERT_EQ(kill(pid, SIGSTOP), 0) << strerror(errno);
+  int status = 0;
+  ASSERT_EQ(waitpid(pid, &status, WUNTRACED), pid) << strerror(errno);
+  ASSERT_TRUE(WIFSTOPPED(status)) << "wait status " << status;
+}
+
+// close_range(), from Linux 5.9, has this number on every architecture.
+#ifndef __NR_close_range
+#define __NR_close_range 436
+#endif
+
+// Makes this thread, and the programs that it starts, see the system calls of an older or smaller
+// system: close_range() fails with ENOSYS, as before Linux 5.9, and with `no_directories` the
+// opening of any directory fails with EACCES, as without /proc. False when the thread cannot
+// filter its system calls.
+bool filter_fd_calls(bool no_directories) {
+  std::vector<sock_filter> filter = {
+      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
+      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_close_range, 0, 1),
+      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+  };
+  if (no_directories) {
+    // The low 32 bits of openat()'s flags.
+    constexpr uint32_t kFlags = offsetof(seccomp_data, args) + 2 * sizeof(uint64_t) +
+                                (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 4 : 0);
+    filter.insert(filter.end(), {BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat, 0, 3),
+                                 BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kFlags),
+                                 BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_DIRECTORY, 0, 1),
+                                 BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES)});
+  }
+  filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+  const sock_fprog program = {static_cast<unsigned short>(filter.size()), filter.data()};
+  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+         prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == 0;
+}
+
+// Whether a process here can filter its system calls: a container's own filter may forbid it.
+bool can_filter_fd_calls() {
+  fflush(nullptr);
+  const pid_t pid = fork();
+  if (pid == 0) {
+    _exit(filter_fd_calls(true) ? 0 : 1);
+  }
+  int status = 0;
+  return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
+         WEXITSTATUS(status) == 0;
+}
+
 // The first watch starts the helper, which the reads of every GPU use, and the last unwatch stops
 // it: the helper exits, and with it the process that held the GPUs' compute driver.
 TEST(RocpHelper, AWatchStartsTheHelperAndTheLastUnwatchStopsIt) {
@@ -715,7 +769,7 @@ TEST(RocpHelper, AHelperThatDoesNotAnswerIsKilled) {
                std::this_thread::sleep_for(milliseconds(10));
              }
              EXPECT_EQ(logged("sample").size(), 1u);
-             EXPECT_EQ(kill(pid, SIGSTOP), 0) << strerror(errno);
+             ASSERT_NO_FATAL_FAILURE(stop_helper(pid));
              reader.join();
              EXPECT_EQ(status, RDC_ST_UNKNOWN_ERROR);
              EXPECT_LT(Clock::now() - start, scaled(15000));
@@ -893,7 +947,7 @@ TEST(RocpHelper, TheLastDestroyEndsAReadInFlightAndWaitsForItsHelper) {
                std::this_thread::sleep_for(milliseconds(10));
              }
              EXPECT_EQ(logged("sample").size(), 1u);
-             EXPECT_EQ(kill(pid, SIGSTOP), 0) << strerror(errno);
+             ASSERT_NO_FATAL_FAILURE(stop_helper(pid));
              const Clock::time_point start = Clock::now();
              EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
              EXPECT_GE(Clock::now() - start, milliseconds(500));
@@ -916,7 +970,7 @@ TEST(RocpHelper, TheLastDestroyWaitsForTheHelperThatTheLastUnwatchStopped) {
     ASSERT_EQ(read_status(), RDC_ST_OK);
     const pid_t pid = helper();
     ASSERT_GT(pid, 0);
-    ASSERT_EQ(kill(pid, SIGSTOP), 0);
+    ASSERT_NO_FATAL_FAILURE(stop_helper(pid));
     const Clock::time_point start = Clock::now();
     unwatch();
     EXPECT_LT(Clock::now() - start, scaled(500));
@@ -1357,9 +1411,13 @@ TEST(RocpHelper, AProfilerWithMoreAgentsThanAMessageHoldsFailsTheReads) {
 
 // The helper holds the standard streams, fd 0 on /dev/null, and its socket, and no descriptor
 // that the module's process leaves open across exec (an embedding program's file, say): it would
-// keep that file, or a socket's peer, open while the helper runs.
-TEST(RocpHelper, TheHelperHoldsOnlyItsSocketAndTheStandardStreams) {
-  in_child(1, {}, [] {
+// keep that file, or a socket's peer, open while the helper runs. Without close_range(), as
+// before Linux 5.9, it closes them through /proc/self/fd.
+void expect_only_its_socket_and_the_standard_streams(bool without_close_range) {
+  in_child(1, {}, [without_close_range] {
+    if (without_close_range) {
+      ASSERT_TRUE(filter_fd_calls(false)) << strerror(errno);
+    }
     const int file = open("/dev/null", O_RDONLY);
     int pipe_fds[2] = {-1, -1};
     ASSERT_GE(file, 0);
@@ -1384,6 +1442,39 @@ TEST(RocpHelper, TheHelperHoldsOnlyItsSocketAndTheStandardStreams) {
     close(file);
     close(pipe_fds[0]);
     close(pipe_fds[1]);
+  });
+}
+
+TEST(RocpHelper, TheHelperHoldsOnlyItsSocketAndTheStandardStreams) {
+  expect_only_its_socket_and_the_standard_streams(false);
+}
+
+TEST(RocpHelper, WithoutCloseRangeTheHelperHoldsOnlyItsSocketAndTheStandardStreams) {
+  if (!can_filter_fd_calls()) {
+    GTEST_SKIP() << "this process cannot filter its system calls";
+  }
+  expect_only_its_socket_and_the_standard_streams(true);
+}
+
+// A helper that can close the descriptors it inherited neither with close_range() nor through
+// /proc/self/fd starts no profiler, and the reads fail: those could be an embedding program's
+// files or sockets.
+TEST(RocpHelper, AHelperThatCannotCloseWhatItInheritedFailsTheReads) {
+  if (!can_filter_fd_calls()) {
+    GTEST_SKIP() << "this process cannot filter its system calls";
+  }
+  in_child(1, {}, [] {
+    ASSERT_TRUE(filter_fd_calls(true)) << strerror(errno);
+    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
+    watch();
+    const pid_t pid = helper();
+    ASSERT_GT(pid, 0);
+    EXPECT_EQ(read_status(), RDC_ST_FAIL_LOAD_MODULE);
+    EXPECT_TRUE(gone(pid));
+    EXPECT_EQ(logged("start").size(), 1u);
+    EXPECT_TRUE(logged("sample").empty());
+    unwatch();
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
   });
 }
 
@@ -1648,7 +1739,7 @@ TEST(RocpHelper, TheLastDestroyKillsAHelperThatDoesNotExit) {
     ASSERT_EQ(read_status(), RDC_ST_OK);
     const pid_t pid = helper();
     ASSERT_GT(pid, 0);
-    ASSERT_EQ(kill(pid, SIGSTOP), 0);
+    ASSERT_NO_FATAL_FAILURE(stop_helper(pid));
     const Clock::time_point start = Clock::now();
     EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
     EXPECT_GE(Clock::now() - start, milliseconds(500));
