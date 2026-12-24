@@ -480,6 +480,8 @@ struct VectorMemoryFields {
   std::optional<OrderedCount> ordered_count;
 
   bool ds_src2 = false; ///< Atomic operand read from ds2_per_lane_addr at issue.
+  /// DS_WRITE_SRC2 uses the swap implementation and writes only its LDS source value.
+  bool is_ds_write_src2() const { return ds_src2 && atomic_op == AtomicOp::SWAP; }
   bool ds2_active = false;
   uint32_t ds2_dst_reg_base = 0;
   /// RDNA2 FLAT, SCRATCH or indexed GDS lanes reporting MEM_VIOL on completion.

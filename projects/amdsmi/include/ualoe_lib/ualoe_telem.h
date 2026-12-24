@@ -22,6 +22,8 @@
 #ifndef UALOE_TELEM_H
 #define UALOE_TELEM_H
 
+#include <stdbool.h>
+
 #include "ualoe_lib.h"
 
 #ifdef __GNUC__
@@ -31,7 +33,9 @@
 #endif
 
 long ualoe_get_page_size(void);
+int ualoe_telem_snapshot_validate(const void* buf, size_t mapped_size, bool require_versioned,
+                                  bool full_map, size_t* valid_len);
 int ualoe_telem_parse(const void* mmap_buf, size_t buf_size, unsigned category_mask,
-                      ualoe_telemetry_t* telemetry);
+                      bool require_versioned, ualoe_telemetry_t* telemetry);
 
 #endif /* UALOE_TELEM_H */

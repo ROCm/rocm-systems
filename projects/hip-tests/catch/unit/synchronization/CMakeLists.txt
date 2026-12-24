@@ -5,6 +5,7 @@
 # Common Tests - Test independent of all platforms
 set(TEST_SRC
     copy_coherency.cc
+    device_wide_sync.cc
 )
 if (HIP_PLATFORM MATCHES "amd")
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/memcpyInt.hsaco
