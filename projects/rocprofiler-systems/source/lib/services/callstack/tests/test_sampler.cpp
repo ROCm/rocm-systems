@@ -18,8 +18,10 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <functional>
 #include <limits>
+#include <list>
 #include <new>
 #include <set>
 #include <span>
@@ -162,19 +164,58 @@ public:
 
     void add(sampler& recorder)
     {
-        m_threads.emplace_back([this, &recorder] { run(recorder); });
+        auto& progress = m_progress.emplace_back();
+        m_threads.emplace_back([this, &recorder, &progress] { run(recorder, progress); });
+    }
+
+    /// The ids of the threads. All of them must have been attached.
+    [[nodiscard]] std::vector<pid_t> tids() const
+    {
+        std::vector<pid_t> ids;
+        for(const auto& progress : m_progress)
+        {
+            ids.push_back(progress.tid.load());
+        }
+        return ids;
+    }
+
+    /// Waits until every thread has had @p duration more of CPU time.
+    [[nodiscard]] bool wait_until_each_has_run(std::chrono::nanoseconds duration) const
+    {
+        std::vector<std::int64_t> wanted;
+        for(const auto& progress : m_progress)
+        {
+            wanted.push_back(progress.cpu_ns.load() + duration.count());
+        }
+        return wait_until([this, &wanted] {
+            return std::ranges::equal(m_progress, wanted,
+                                      [](const auto& progress, std::int64_t target) {
+                                          return progress.cpu_ns.load() >= target;
+                                      });
+        });
     }
 
 private:
-    void run(sampler& recorder)
+    struct thread_progress
     {
+        std::atomic<pid_t>        tid{ 0 };
+        std::atomic<std::int64_t> cpu_ns{ 0 };
+    };
+
+    void run(sampler& recorder, thread_progress& progress)
+    {
+        progress.tid.store(current_tid());
         recorder.register_thread(current_tid());
-        spin_on_a_changing_stack(
-            [this] { return !m_done.load(std::memory_order_relaxed); });
+        spin_on_a_changing_stack([this, &progress] {
+            progress.cpu_ns.store(thread_cpu_time().count());
+            return !m_done.load(std::memory_order_relaxed);
+        });
     }
 
-    std::atomic<bool>        m_done{ false };
-    std::vector<std::thread> m_threads;
+    std::atomic<bool> m_done{ false };
+    // A list: a thread keeps a reference to its element.
+    std::list<thread_progress> m_progress;
+    std::vector<std::thread>   m_threads;
 };
 
 struct sink_error : std::runtime_error
@@ -258,6 +299,128 @@ run_until_stop_fails(sampler& recorder, failing_stop_sink& sink)
     for(int i = 0; i < k_attempts; ++i)
     {
         if(run_with_failing_stop(recorder, sink))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The POSIX timers of the process.
+[[nodiscard]] std::size_t
+timer_count()
+{
+    std::ifstream timers{ "/proc/self/timers" };
+    std::size_t   count = 0;
+    for(std::string line; std::getline(timers, line);)
+    {
+        count += line.starts_with("ID:") ? 1U : 0U;
+    }
+    return count;
+}
+
+/**
+ * @brief The sink of a sampler whose worker is to fail in a detach.
+ *
+ * With hold_next it stays in one call of the worker until release. After that it throws
+ * from a call of the worker that finds fewer than all_timers: the worker has then
+ * detached a thread. When it detaches all of them, only a detach can still call the sink.
+ */
+struct failing_detach_sink
+{
+    void operator()(std::span<const std::byte> /*unit*/)
+    {
+        if(failed.load())
+        {
+            ++calls_after_failure;
+        }
+        else if(std::this_thread::get_id() == test_thread)
+        {
+        }
+        else if(hold_next.exchange(false))
+        {
+            held.store(true);
+            EXPECT_TRUE(wait_until([this] { return release.load(); }));
+        }
+        else if(release.load() && timer_count() < all_timers)
+        {
+            failed.store(true);
+            throw sink_error{};
+        }
+    }
+
+    std::thread::id          test_thread = std::this_thread::get_id();
+    std::atomic<std::size_t> all_timers{ 0 };
+    std::atomic<bool>        hold_next{ false };
+    std::atomic<bool>        held{ false };
+    std::atomic<bool>        release{ false };
+    std::atomic<bool>        failed{ false };
+    std::atomic<int>         calls_after_failure{ 0 };
+};
+
+/// Detaches all threads of @p recorder in one batch of the worker, with full rings:
+/// they fill up while the sink holds the worker.
+void
+detach_all_with_full_rings(sampler& recorder, failing_detach_sink& sink,
+                           const busy_threads& threads)
+{
+    // So much CPU time is more periods of k_freq_hz than a ring holds samples.
+    constexpr auto k_fill_time = std::chrono::milliseconds{ 80 };
+
+    sink.held.store(false);
+    sink.release.store(false);
+    sink.all_timers.store(timer_count());
+    sink.hold_next.store(true);
+    EXPECT_TRUE(wait_until([&sink] { return sink.held.load(); }));
+    EXPECT_TRUE(threads.wait_until_each_has_run(k_fill_time));
+    // First the calling thread: every detach after it finds fewer timers.
+    recorder.unregister_thread(current_tid());
+    for(const pid_t tid : threads.tids())
+    {
+        recorder.unregister_thread(tid);
+    }
+    sink.release.store(true);
+}
+
+/// Waits until the worker has applied the detaches, or has failed in one.
+void
+expect_a_thrown_error_to_fail_the_worker(const sampler&             recorder,
+                                         const failing_detach_sink& sink)
+{
+    EXPECT_TRUE(wait_until([&] { return sink.failed.load() || timer_count() == 0; }));
+    if(sink.failed.load())
+    {
+        EXPECT_TRUE(wait_until([&] { return recorder.worker_failed(); }));
+    }
+}
+
+/// One run of @p recorder that detaches all its threads. True when @p sink threw.
+[[nodiscard]] bool
+run_with_failing_detach(sampler& recorder, failing_detach_sink& sink)
+{
+    constexpr std::size_t k_threads = 4;
+
+    recorder.start();
+    const busy_threads threads{ recorder, k_threads };
+    recorder.register_thread(current_tid());
+    EXPECT_TRUE(wait_until([&] { return recorder.attached_threads() == k_threads + 1; }));
+    detach_all_with_full_rings(recorder, sink, threads);
+    expect_a_thrown_error_to_fail_the_worker(recorder, sink);
+    recorder.stop();
+    return sink.failed.load();
+}
+
+/// Runs @p recorder until a detach throws what @p sink throws. Which rings are full
+/// depends on where the sink held the worker: in some runs no detach has enough for the
+/// sink. False when no run of several failed.
+[[nodiscard]] bool
+run_until_detach_fails(sampler& recorder, failing_detach_sink& sink)
+{
+    constexpr int k_attempts = 20;
+
+    for(int i = 0; i < k_attempts; ++i)
+    {
+        if(run_with_failing_detach(recorder, sink))
         {
             return true;
         }
@@ -455,6 +618,14 @@ run_shortly(sampler& recorder)
     recorder.unregister_thread(current_tid());
 }
 
+/// Waits until @p recorder, which has attached threads, has no timer left.
+void
+expect_every_thread_to_be_detached(const sampler& recorder)
+{
+    EXPECT_TRUE(
+        wait_until([&] { return recorder.attached_threads() > 0 && !has_timers(); }));
+}
+
 /// Snapshots taken from @p from to @p until.
 [[nodiscard]] std::size_t
 count_between(const std::vector<sampled_snapshot>& snapshots, std::uint64_t from,
@@ -590,6 +761,7 @@ TEST_F(signal_capture_test_interface, detach_writes_the_samples_still_in_the_rin
     const auto snapshots = detach_and_read();
 
     EXPECT_FALSE(m_capture.is_tracked(m_tid));
+    EXPECT_FALSE(has_timers());
     EXPECT_GE(snapshots, k_ring_wake_depth);
     EXPECT_EQ(snapshots, m_total.load());
     EXPECT_EQ(m_lost.load(), 0U);
@@ -603,6 +775,20 @@ TEST_F(signal_capture_test_interface, detach_writes_a_full_ring_and_its_lost_cou
 
     EXPECT_EQ(detach_and_read(), k_ring_capacity);
     EXPECT_GT(m_lost.load(), 0U);
+}
+
+TEST_F(signal_capture_test_interface, detach_after_a_drain_counts_no_lost_sample_twice)
+{
+    m_capture.attach_tid(m_tid, 0);
+    spin_until_the_ring_overflows();
+    m_capture.disable_all();
+    m_capture.drain_into(m_pipeline);
+    const auto lost = m_lost.load();
+    EXPECT_GT(lost, 0U);
+
+    m_capture.detach_tid(m_tid, m_pipeline);
+
+    EXPECT_EQ(m_lost.load(), lost);
 }
 
 TEST_F(signal_capture_test_interface, sink_error_in_detach_leaves_the_thread_attached)
@@ -651,6 +837,7 @@ TEST(callstack_sampler_test, frequency_without_a_period_is_rejected)
     {
         EXPECT_TRUE(is_rejected_frequency(freq_hz)) << freq_hz << " Hz";
     }
+    EXPECT_FALSE(is_rejected_frequency(k_min_sample_freq_hz));
 }
 
 TEST(callstack_sampler_test, short_stack_is_copied_up_to_its_end)
@@ -694,6 +881,8 @@ TEST(callstack_sampler_test, sink_error_in_stop_leaves_it_and_the_next_run_works
 
     ASSERT_TRUE(run_until_stop_fails(recorder, sink));
     EXPECT_FALSE(has_timers());
+    // The failed run has ended its stream too.
+    EXPECT_GT(recorder.final_stream_stats().full_snapshots, 0U);
 
     sink.recording = true;
     recorder.start();
@@ -757,7 +946,9 @@ TEST(callstack_sampler_test, paused_sampler_takes_no_samples_and_a_resumed_one_d
     const auto first = pause_with_a_new_thread(recorder, threads);
     EXPECT_TRUE(wait_for_more_samples(recorder));
     const auto second = pause_with_a_new_thread(recorder, threads);
-    EXPECT_TRUE(wait_for_more_samples(recorder));
+    // Each thread, not only their sum: one of them may not run for a while.
+    constexpr auto k_cpu_time = std::chrono::milliseconds{ 20 };
+    EXPECT_TRUE(threads.wait_until_each_has_run(k_cpu_time));
     recorder.stop();
 
     // A signal that was on its way at the pause may still arrive: one for each thread
@@ -766,6 +957,30 @@ TEST(callstack_sampler_test, paused_sampler_takes_no_samples_and_a_resumed_one_d
     EXPECT_LE(count_between(snapshots, first.from, first.until), 1U);
     EXPECT_LE(count_between(snapshots, second.from, second.until), 2U);
     EXPECT_EQ(threads_sampled_after(snapshots, second.until).size(), 3U);
+}
+
+TEST(callstack_sampler_test, sampler_stopped_while_paused_samples_and_pauses_again)
+{
+    test_sink sink;
+    sampler   recorder{ config_for(sink) };
+    recorder.start();
+    {
+        const busy_threads threads{ recorder, 1 };
+        EXPECT_TRUE(wait_for_more_samples(recorder));
+        recorder.pause();
+        recorder.stop();
+    }
+    sink.units.clear();
+
+    recorder.start();
+    EXPECT_FALSE(recorder.is_paused());
+    busy_threads threads{ recorder, 1 };
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+    const auto window = pause_with_a_new_thread(recorder, threads);
+    EXPECT_TRUE(wait_for_more_samples(recorder));
+    recorder.stop();
+
+    EXPECT_LE(count_between(snapshots_of(sink.units), window.from, window.until), 1U);
 }
 
 TEST(callstack_sampler_test, errno_of_the_sampled_thread_is_unchanged)
@@ -815,7 +1030,7 @@ TEST(callstack_sampler_test, thread_that_ended_before_its_attach_is_no_failure)
     EXPECT_FALSE(recorder.worker_failed());
 }
 
-TEST(callstack_sampler_test, samples_of_many_short_threads_are_all_in_the_stream)
+TEST(callstack_sampler_test, ended_threads_are_detached_and_drained_samples_are_written)
 {
     constexpr int         k_rounds  = 10;
     constexpr std::size_t k_at_once = 10;
@@ -831,6 +1046,8 @@ TEST(callstack_sampler_test, samples_of_many_short_threads_are_all_in_the_stream
             threads, [&] { return std::thread{ run_shortly, std::ref(recorder) }; });
         std::ranges::for_each(threads, &std::thread::join);
     }
+    // Before stop(), which deletes every timer that is left.
+    expect_every_thread_to_be_detached(recorder);
     recorder.stop();
 
     EXPECT_GT(recorder.total_samples(), 0U);
@@ -864,6 +1081,19 @@ TEST(callstack_sampler_test, sink_error_on_the_worker_ends_the_run)
     EXPECT_EQ(snapshots_of(sink.units).size(), recorder.total_samples());
 }
 
+TEST(callstack_sampler_test, sink_error_in_a_detach_on_the_worker_ends_the_run)
+{
+    failing_detach_sink sink;
+    sampler             recorder{ sampler::config{ .sample_freq_hz = k_freq_hz,
+                                                   .sink = [&sink](auto unit) { sink(unit); } } };
+
+    ASSERT_TRUE(run_until_detach_fails(recorder, sink));
+
+    EXPECT_TRUE(recorder.worker_failed());
+    EXPECT_FALSE(has_timers());
+    EXPECT_EQ(sink.calls_after_failure.load(), 0);
+}
+
 TEST(callstack_sampler_test, second_run_counts_from_zero_with_a_new_stream)
 {
     test_sink sink;
@@ -873,6 +1103,7 @@ TEST(callstack_sampler_test, second_run_counts_from_zero_with_a_new_stream)
     EXPECT_GT(recorder.lost_samples(), 0U);
     EXPECT_GT(recorder.attached_threads(), 0U);
     EXPECT_GT(recorder.failed_attaches(), 0U);
+    EXPECT_GT(recorder.final_stream_stats().full_snapshots, 0U);
     sink.units.clear();
 
     recorder.start();

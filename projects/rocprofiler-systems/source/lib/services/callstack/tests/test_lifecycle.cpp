@@ -215,7 +215,7 @@ setup_again()
     stop();
     const auto first_run_units = first_units.size();
 
-    // Another sink and frequency: only the first setup() takes its arguments.
+    // Another sink: only the first setup() takes its arguments.
     setup_into(unused_units);
     const auto second = run_listed_thread(threads::thread_kind::application);
     stop();

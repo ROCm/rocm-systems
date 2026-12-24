@@ -73,6 +73,10 @@ k_callstack_test_\name:
     .pushsection .text
     callstack_test_site call_register, call *%rax
     callstack_test_site call_extended_register, call *%r8
+    // The low bits of r12 and r13 are those of rsp and rbp, which in the memory forms
+    // announce a SIB byte and a displacement.
+    callstack_test_site call_register_r12, call *%r12
+    callstack_test_site call_register_r13, call *%r13
     callstack_test_site call_memory, call *(%rax)
     callstack_test_site call_memory_disp8, call *8(%rbx)
     callstack_test_site call_memory_sib, call *(%rsp)
@@ -95,6 +99,8 @@ k_callstack_test_\name:
 
 extern "C" const char k_callstack_test_call_register[];
 extern "C" const char k_callstack_test_call_extended_register[];
+extern "C" const char k_callstack_test_call_register_r12[];
+extern "C" const char k_callstack_test_call_register_r13[];
 extern "C" const char k_callstack_test_call_memory[];
 extern "C" const char k_callstack_test_call_memory_disp8[];
 extern "C" const char k_callstack_test_call_memory_sib[];
@@ -321,6 +327,8 @@ TEST_F(dwarf_unwinder_test_interface,
     const std::array k_sites{
         k_callstack_test_call_register,
         k_callstack_test_call_extended_register,
+        k_callstack_test_call_register_r12,
+        k_callstack_test_call_register_r13,
         k_callstack_test_call_memory,
         k_callstack_test_call_memory_disp8,
         k_callstack_test_call_memory_sib,
