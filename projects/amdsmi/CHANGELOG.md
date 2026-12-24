@@ -6,6 +6,17 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added the vPod-configured accelerator state to fabric info**.  
+  - `amd-smi fabric` and `amdsmi_get_gpu_fabric_info()` report `VPOD_CONFIGURED` for an accelerator that is in a vPod but has not finished configuration (driver 66.2.0 or later). `CONFIGURED` now means configured in a pPod only.
+
+### Upcoming Changes
+
+- **Deprecated the `CONFIGURED` fabric accelerator state**.  
+  - `CONFIGURED` is now an alias of `PPOD_CONFIGURED` and is slated for removal in a future ROCm release.
+    Use `PPOD_CONFIGURED` or `VPOD_CONFIGURED` in new code. Python and CLI output still show `CONFIGURED` for this state.
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
