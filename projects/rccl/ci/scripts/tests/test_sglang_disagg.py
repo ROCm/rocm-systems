@@ -419,6 +419,28 @@ class AllocationScriptTest(TempWork):
         self.assertIn("skipped: KV transfer failed", out)
         self.assertIn("===== cleanup", out)
 
+    def test_a_failed_cancel_is_tried_again(self):
+        def done(stdout=""):
+            return subprocess.CompletedProcess([], 0, stdout=stdout)
+
+        error = subprocess.CalledProcessError(1, "slurm")
+        answers = [error,                         # squeue fails
+                   done("77.batch\n77.extern\n"),  # no step to cancel yet
+                   done("77.extern\n77.3\n"), error,  # scancel fails
+                   subprocess.TimeoutExpired("squeue", 60),
+                   done("77.3\n"), done()]
+        failed = self.work / "failed"
+        with mock.patch.dict(os.environ, {"SLURM_JOB_ID": "77"}), \
+                mock.patch.object(tm, "kv_transfer_failure", return_value="decode_NODE3.log"), \
+                mock.patch.object(tm.time, "sleep") as sleep, \
+                mock.patch("sys.stdout"), \
+                mock.patch.object(tm.subprocess, "run", side_effect=answers) as run:
+            tm.watch_kv_transfer(self.work, failed, 60)
+        self.assertEqual(run.call_count, len(answers))
+        self.assertEqual(run.call_args.args[0], ["scancel", "77.3"])
+        self.assertEqual(sleep.call_count, 5)  # the first look, then one per failure
+        self.assertTrue(failed.exists())
+
     def test_a_log_this_run_did_not_write_stops_nothing(self):
         job_dir = self.work / "slurm_output" / "run_logs" / "77"
         job_dir.mkdir(parents=True)

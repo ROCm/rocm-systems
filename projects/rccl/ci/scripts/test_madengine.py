@@ -988,6 +988,22 @@ def kv_transfer_failure(run_dir: Path, slurm_job_id: str) -> str | None:
     return None
 
 
+def cancel_steps(job_id: str) -> bool:
+    """Cancel the job's running steps, not the job; whether that was done."""
+    try:
+        listed = subprocess.run(
+            ["squeue", "--steps", "--noheader", "--jobs", job_id, "--format", "%i"],
+            stdout=subprocess.PIPE, text=True, timeout=60, check=True).stdout.split()
+        steps = [step for step in listed if re.fullmatch(r"\d+\.\d+", step)]
+        if not steps:
+            return False
+        subprocess.run(["scancel", *steps], timeout=60, check=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.warning("Could not cancel the steps of job %s: %s", job_id, exc)
+        return False
+    return True
+
+
 def watch_kv_transfer(run_dir: Path, failed: Path, interval: float) -> None:
     """Stop the phase in *run_dir* once a KV transfer fails, and create *failed*.
 
@@ -996,7 +1012,8 @@ def watch_kv_transfer(run_dir: Path, failed: Path, interval: float) -> None:
     sweep runs into the allocation's limit with the servers still up. The
     passing phases checked do not log the error. Cancelling the step, not
     madengine, lets the launcher see srun fail and return as it does for any
-    failed step. run_phases.sh starts this in the background and kills it.
+    failed step, and is tried again until it works. run_phases.sh starts this in
+    the background and kills it when the phase ends.
     """
     job_id = os.environ["SLURM_JOB_ID"]
     while True:
@@ -1007,12 +1024,8 @@ def watch_kv_transfer(run_dir: Path, failed: Path, interval: float) -> None:
         print(f"::error::KV transfer failed ({KV_FAILURE.decode()} in {name}): "
               "stopping the phase", flush=True)
         failed.touch()
-        steps = subprocess.run(
-            ["squeue", "--steps", "--noheader", "--jobs", job_id, "--format", "%i"],
-            stdout=subprocess.PIPE, text=True).stdout.split()
-        steps = [step for step in steps if re.fullmatch(r"\d+\.\d+", step)]
-        if steps:
-            subprocess.run(["scancel", *steps])
+        while not cancel_steps(job_id):
+            time.sleep(interval)
         return
 
 
