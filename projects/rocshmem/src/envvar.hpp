@@ -559,6 +559,7 @@ using var = var<T, category::tag::REVERSE_OFFLOAD>;
 extern const var<bool> disable_ipc;
 extern const var<useconds_t> progress_delay;
 extern const var<bool> net_cpu_queue;
+extern const var<bool> host_coherent_flags;
 }  // namespace ro
 
 namespace gda {

@@ -110,31 +110,58 @@ using AttrId = amd::smi::details::AMDGpuMetricAttributeId_t;
 
 using AttrType = amd::smi::details::AMDGpuMetricAttributeType_t;
 
-// Serializes a dynamic (v1.9) gpu_metrics table, laid out as the driver emits
-// it: header, attribute count, then encoded id + values, all of one type.
-auto BuildDynamicBlob(const std::vector<std::pair<AttrId, std::vector<uint64_t>>>& attrs,
-                      AttrType type = AttrType::TYPE_UINT64) -> std::vector<std::byte> {
+using TypedAttr = std::tuple<AttrId, AttrType, std::vector<uint64_t>>;
+
+// Serializes a dynamic gpu_metrics (v1.9) or xcp_metrics (v1.1) table, laid out
+// as the driver emits it: header, attribute count, then each attribute's encoded
+// id and its values, each as wide as the attribute's type.
+auto BuildMixedTypeDynamicBlob(const std::vector<TypedAttr>& attrs, uint8_t content_revision = 9)
+    -> std::vector<std::byte> {
   std::vector<std::byte> blob;
   auto put = [&blob](const auto& v) {
     const auto* p = reinterpret_cast<const std::byte*>(&v);
     blob.insert(blob.end(), p, p + sizeof(v));
   };
-  put(amd::smi::details::AMDGpuDynamicMetricsHeader_v1_t{0, 1, 9});
+  put(amd::smi::details::AMDGpuDynamicMetricsHeader_v1_t{0, 1, content_revision});
   put(static_cast<uint32_t>(attrs.size()));
-  for (const auto& [id, values] : attrs) {
+  for (const auto& [id, type, values] : attrs) {
     put(amd::smi::details::amdgpu_metrics_encode_attr(0, static_cast<uint64_t>(type),
                                                       static_cast<uint64_t>(id), values.size()));
     for (const auto v : values) {
-      if (type == AttrType::TYPE_UINT32) {
-        put(static_cast<uint32_t>(v));
-      } else {
-        put(v);
+      switch (type) {
+        case AttrType::TYPE_UINT8:
+        case AttrType::TYPE_INT8:
+          put(static_cast<uint8_t>(v));
+          break;
+        case AttrType::TYPE_UINT16:
+        case AttrType::TYPE_INT16:
+          put(static_cast<uint16_t>(v));
+          break;
+        case AttrType::TYPE_UINT32:
+        case AttrType::TYPE_INT32:
+          put(static_cast<uint32_t>(v));
+          break;
+        case AttrType::TYPE_UINT64:
+        case AttrType::TYPE_INT64:
+          put(v);
+          break;
       }
     }
   }
   const auto size = static_cast<uint16_t>(blob.size());
   std::memcpy(blob.data(), &size, sizeof(size));
   return blob;
+}
+
+// The same, with every attribute of one type.
+auto BuildDynamicBlob(const std::vector<std::pair<AttrId, std::vector<uint64_t>>>& attrs,
+                      AttrType type = AttrType::TYPE_UINT64, uint8_t content_revision = 9)
+    -> std::vector<std::byte> {
+  std::vector<TypedAttr> typed;
+  for (const auto& [id, values] : attrs) {
+    typed.emplace_back(id, type, values);
+  }
+  return BuildMixedTypeDynamicBlob(typed, content_revision);
 }
 
 auto ToPublicMetrics(const std::vector<std::byte>& blob) -> amd::smi::AMGpuMetricsPublicLatest_t {
@@ -280,6 +307,54 @@ TEST(GpuUnit, DynamicMetricsXgmiSingleInstanceNarrowerUnsetStaysUnset) {
   EXPECT_EQ(out.xgmi_read_data_acc[0], UINT64_MAX);
 }
 
+// A row with one SOCCLK per MID fills the per-MID field whatever width the driver declares.
+TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfAnotherWidthFillsTheMidField) {
+  const auto out = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600}}}, AttrType::TYPE_UINT32));
+  EXPECT_EQ(out.current_socclks_mid[0], 500u);
+  EXPECT_EQ(out.current_socclks_mid[1], 600u);
+  EXPECT_EQ(out.current_socclks[0], UINT16_MAX);
+}
+
+// The same at the field's own width, uint16. A row of another length fills the other field.
+TEST(GpuUnit, DynamicMetricsPerMidSocclkRowOfTheFieldWidthFillsTheMidField) {
+  const auto mid = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(mid.current_socclks_mid[0], 500u);
+  EXPECT_EQ(mid.current_socclks_mid[1], 600u);
+  EXPECT_EQ(mid.current_socclks[0], UINT16_MAX);
+  const auto three = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500, 600, 700}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(three.current_socclks[2], 700u);
+  EXPECT_EQ(three.current_socclks_mid[0], UINT16_MAX);
+}
+
+// A one-value row parses as a scalar: it is the SOCCLK, not the first MID's.
+TEST(GpuUnit, DynamicMetricsSingleSocclkFillsTheSocclkField) {
+  const auto out =
+      ToPublicMetrics(BuildDynamicBlob({{AttrId::CURRENT_SOCCLK, {500}}}, AttrType::TYPE_UINT16));
+  EXPECT_EQ(out.current_socclk, 500u);
+  EXPECT_EQ(out.current_socclks_mid[0], UINT16_MAX);
+}
+
+// Signed rows stay not reported, with several values or one. The unsigned row after each still
+// arrives, so the signed row was read at its own width.
+TEST(GpuUnit, DynamicMetricsSignedRowsStayUnset) {
+  const auto several = ToPublicMetrics(BuildMixedTypeDynamicBlob({
+      {AttrId::XGMI_READ_DATA_ACC, AttrType::TYPE_INT32, {5, 6}},
+      {AttrId::XGMI_WRITE_DATA_ACC, AttrType::TYPE_UINT32, {7, 8}},
+  }));
+  EXPECT_EQ(several.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(several.xgmi_read_data_acc[1], UINT64_MAX);
+  EXPECT_EQ(several.xgmi_write_data_acc[1], 8u);
+  const auto one = ToPublicMetrics(BuildMixedTypeDynamicBlob({
+      {AttrId::XGMI_READ_DATA_ACC, AttrType::TYPE_INT32, {5}},
+      {AttrId::XGMI_WRITE_DATA_ACC, AttrType::TYPE_UINT32, {7}},
+  }));
+  EXPECT_EQ(one.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(one.xgmi_write_data_acc[0], 7u);
+}
+
 // A value wider than the public field must not be truncated into a
 // plausible-looking reading; a value that fits maps through.
 TEST(GpuUnit, DynamicMetricsSingleInstanceOutOfRangeStaysUnset) {
@@ -287,6 +362,175 @@ TEST(GpuUnit, DynamicMetricsSingleInstanceOutOfRangeStaysUnset) {
   EXPECT_EQ(wide.xgmi_link_status[0], UINT16_MAX);
   const auto fits = ToPublicMetrics(BuildDynamicBlob({{AttrId::XGMI_LINK_STATUS, {1}}}));
   EXPECT_EQ(fits.xgmi_link_status[0], 1u);
+}
+
+// The attribute enum mirrors the driver's numbering, which tables use on the wire.
+static_assert(static_cast<int>(AttrId::REVISION) == 106);
+
+// From amdgpu 7.2.4 on, MI450 publishes its CPU link's traffic as bandwidth accumulators (driver
+// IDs 104 and 105, GB/s added per 1 ms tick) and an ignored REVISION row (106). Link 0 gets KB.
+TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorsFillFirstLinkInKb) {
+  const auto out = ToPublicMetrics(BuildMixedTypeDynamicBlob({
+      {static_cast<AttrId>(104), AttrType::TYPE_UINT64, {13631}},
+      {static_cast<AttrId>(106), AttrType::TYPE_UINT16, {1}},
+      {static_cast<AttrId>(105), AttrType::TYPE_UINT64, {8080}},
+  }));
+  EXPECT_EQ(out.xgmi_read_data_acc[0], 13631000u);
+  EXPECT_EQ(out.xgmi_write_data_acc[0], 8080000u);
+  EXPECT_EQ(out.xgmi_read_data_acc[1], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_write_data_acc[1], UINT64_MAX);
+}
+
+// A direction with a data counter row keeps it, whichever row comes first and even when it is
+// unset; the other direction still converts its accumulator.
+TEST(GpuUnit, DynamicMetricsXgmiDataCountersWinOverBandwidthAccumulators) {
+  const auto bandwidth_first = ToPublicMetrics(BuildDynamicBlob({
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, {5}},
+      {AttrId::XGMI_READ_DATA_ACC, {449353}},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {7}},
+  }));
+  EXPECT_EQ(bandwidth_first.xgmi_read_data_acc[0], 449353u);
+  EXPECT_EQ(bandwidth_first.xgmi_write_data_acc[0], 7000u);
+  const auto data_first = ToPublicMetrics(BuildDynamicBlob({
+      {AttrId::XGMI_WRITE_DATA_ACC, {449353}},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {5}},
+  }));
+  EXPECT_EQ(data_first.xgmi_write_data_acc[0], 449353u);
+  const auto unset_data = ToPublicMetrics(BuildDynamicBlob({
+      {AttrId::XGMI_READ_DATA_ACC, {UINT64_MAX}},
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, {5}},
+  }));
+  EXPECT_EQ(unset_data.xgmi_read_data_acc[0], UINT64_MAX);
+}
+
+// An accumulator row with one value per link converts link by link, as the data counter rows map.
+TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorPerLinkConvertsEachLink) {
+  const auto out = ToPublicMetrics(BuildDynamicBlob({
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, {1, 2}},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {3, 4}},
+  }));
+  EXPECT_EQ(out.xgmi_read_data_acc[0], 1000u);
+  EXPECT_EQ(out.xgmi_read_data_acc[1], 2000u);
+  EXPECT_EQ(out.xgmi_read_data_acc[2], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_write_data_acc[0], 3000u);
+  EXPECT_EQ(out.xgmi_write_data_acc[1], 4000u);
+  EXPECT_EQ(out.xgmi_write_data_acc[2], UINT64_MAX);
+}
+
+// The largest convertible count converts exactly; a larger one, including the all-ones
+// "not reported" value, stays unavailable.
+TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorRangeLimits) {
+  const auto limits = ToPublicMetrics(BuildDynamicBlob({
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, {UINT64_MAX / 1000}},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {UINT64_MAX / 1000 + 1}},
+  }));
+  EXPECT_EQ(limits.xgmi_read_data_acc[0], UINT64_MAX / 1000 * 1000);
+  EXPECT_EQ(limits.xgmi_write_data_acc[0], UINT64_MAX);
+  const auto unset =
+      ToPublicMetrics(BuildDynamicBlob({{AttrId::XGMI_READ_BANDWIDTH_ACC, {UINT64_MAX}}}));
+  EXPECT_EQ(unset.xgmi_read_data_acc[0], UINT64_MAX);
+}
+
+// A driver may declare the accumulator narrower; a real value converts, all-ones stays unset.
+TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorNarrowerTypeConverts) {
+  const auto narrow = ToPublicMetrics(BuildDynamicBlob(
+      {{AttrId::XGMI_READ_BANDWIDTH_ACC, {1234}}, {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {UINT32_MAX}}},
+      AttrType::TYPE_UINT32));
+  EXPECT_EQ(narrow.xgmi_read_data_acc[0], 1234000u);
+  EXPECT_EQ(narrow.xgmi_write_data_acc[0], UINT64_MAX);
+}
+
+// A per-link row declared narrower converts link by link, the accumulators to KB.
+TEST(GpuUnit, DynamicMetricsXgmiPerLinkNarrowerTypeConvertsEachLink) {
+  const auto narrow =
+      ToPublicMetrics(BuildDynamicBlob({{AttrId::XGMI_READ_BANDWIDTH_ACC, {1, 2}},
+                                        {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {UINT32_MAX, 4}},
+                                        {AttrId::XGMI_LINK_STATUS, {1, 0, 1}}},
+                                       AttrType::TYPE_UINT32));
+  EXPECT_EQ(narrow.xgmi_read_data_acc[0], 1000u);
+  EXPECT_EQ(narrow.xgmi_read_data_acc[1], 2000u);
+  EXPECT_EQ(narrow.xgmi_read_data_acc[2], UINT64_MAX);
+  EXPECT_EQ(narrow.xgmi_write_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(narrow.xgmi_write_data_acc[1], 4000u);
+  EXPECT_EQ(narrow.xgmi_link_status[0], 1u);
+  EXPECT_EQ(narrow.xgmi_link_status[1], 0u);
+  EXPECT_EQ(narrow.xgmi_link_status[2], 1u);
+}
+
+// A per-link value too large for the field stays unset; the next one still converts.
+TEST(GpuUnit, DynamicMetricsPerLinkValueTooLargeForTheFieldStaysUnset) {
+  const auto out = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::XGMI_LINK_STATUS, {70000, 1}}}, AttrType::TYPE_UINT32));
+  EXPECT_EQ(out.xgmi_link_status[0], UINT16_MAX);
+  EXPECT_EQ(out.xgmi_link_status[1], 1u);
+}
+
+// A uint8 row converts element by element too; its all-ones stays unset.
+TEST(GpuUnit, DynamicMetricsXgmiPerLinkUint8RowConverts) {
+  const auto out = ToPublicMetrics(
+      BuildDynamicBlob({{AttrId::XGMI_READ_DATA_ACC, {UINT8_MAX, 7}}}, AttrType::TYPE_UINT8));
+  EXPECT_EQ(out.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_read_data_acc[1], 7u);
+}
+
+// A data counter row that cannot be read, here a signed one, still takes precedence over the
+// bandwidth accumulator, in both directions.
+TEST(GpuUnit, DynamicMetricsXgmiUnreadableDataRowStillWinsOverTheAccumulator) {
+  const auto out = ToPublicMetrics(BuildMixedTypeDynamicBlob({
+      {AttrId::XGMI_READ_DATA_ACC, AttrType::TYPE_INT64, {5}},
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, AttrType::TYPE_UINT64, {7}},
+      {AttrId::XGMI_WRITE_DATA_ACC, AttrType::TYPE_INT32, {5}},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, AttrType::TYPE_UINT64, {7}},
+  }));
+  EXPECT_EQ(out.xgmi_read_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_write_data_acc[0], UINT64_MAX);
+}
+
+// A per-link row longer than the field fills the field and stops there.
+TEST(GpuUnit, DynamicMetricsPerLinkRowLongerThanTheFieldStopsAtTheField) {
+  const auto out = ToPublicMetrics(BuildDynamicBlob(
+      {{AttrId::XGMI_READ_DATA_ACC, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}}, AttrType::TYPE_UINT32));
+  ASSERT_EQ(std::size(out.xgmi_read_data_acc), 8u);
+  EXPECT_EQ(out.xgmi_read_data_acc[0], 1u);
+  EXPECT_EQ(out.xgmi_read_data_acc[7], 8u);
+  // The field after it in the struct is untouched.
+  EXPECT_EQ(out.xgmi_write_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(out.xgmi_write_data_acc[1], UINT64_MAX);
+}
+
+// Rows of the field's own width, uint64, are copied without conversion and stop at the field's end.
+// An overflow of the accumulators' local arrays shows only under ASan or as a crash.
+TEST(GpuUnit, DynamicMetricsPerLinkRowOfTheFieldWidthStopsAtTheField) {
+  const std::vector<uint64_t> ten{1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+  const auto data = ToPublicMetrics(BuildDynamicBlob({{AttrId::XGMI_READ_DATA_ACC, ten}}));
+  EXPECT_EQ(data.xgmi_read_data_acc[7], 8u);
+  // The field after it in the struct is untouched.
+  EXPECT_EQ(data.xgmi_write_data_acc[0], UINT64_MAX);
+  EXPECT_EQ(data.xgmi_write_data_acc[1], UINT64_MAX);
+  const auto accumulators = ToPublicMetrics(BuildDynamicBlob({
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, ten},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, ten},
+  }));
+  EXPECT_EQ(accumulators.xgmi_read_data_acc[7], 8000u);
+  EXPECT_EQ(accumulators.xgmi_write_data_acc[7], 8000u);
+}
+
+// The per-attribute metrics table keeps the driver's raw counts.
+TEST(GpuUnit, DynamicMetricsXgmiBandwidthAccumulatorsStayRawInTheMetricsTable) {
+  const auto blob = BuildDynamicBlob({
+      {AttrId::XGMI_READ_BANDWIDTH_ACC, {13631}},
+      {AttrId::XGMI_WRITE_BANDWIDTH_ACC, {8080}},
+  });
+  amd::smi::AMDGpuDynamicMetrics_t dyn;
+  ASSERT_EQ(dyn.parse_from_buffer(blob.data(), blob.size()), RSMI_STATUS_SUCCESS);
+  amd::smi::GpuMetricsBaseDynamic_t metrics;
+  metrics.set_parsed_dynamic(std::move(dyn));
+  ASSERT_EQ(metrics.populate_metrics_dynamic_tbl(), RSMI_STATUS_SUCCESS);
+  using Unit = amd::smi::AMDGpuMetricsUnitType_t;
+  const auto tbl = metrics.get_metrics_dynamic_tbl();
+  const auto& links = tbl.at(amd::smi::AMDGpuMetricsClassId_t::kGpuMetricLinkWidthSpeed);
+  EXPECT_EQ(links.at(Unit::kMetricXgmiReadBandwidthAccumulator).at(0).m_value, 13631u);
+  EXPECT_EQ(links.at(Unit::kMetricXgmiWriteBandwidthAccumulator).at(0).m_value, 8080u);
 }
 
 // gpu_metrics versions we can model must build an object; versions we cannot
@@ -898,6 +1142,89 @@ TEST(GpuUnit, PublicPartitionMetricsEntryReportsUnsupportedRevision) {
 
   EXPECT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
             rsmi_status_t::RSMI_STATUS_NOT_SUPPORTED);
+}
+
+// MI450 declares the partition table's busy rows u8, narrower than the public
+// fields. They must still arrive, and the XCC slots the partition does not own
+// (all-ones) must stay not-applicable instead of reading back as 255 %.
+TEST(GpuUnit, PartitionMetricsNarrowerBusyRowsReachThePublicFields) {
+  PRINT_VERBOSITY();
+
+  const auto blob = BuildDynamicBlob({{AttrId::GFX_BUSY_INST, {100, 0, 37, UINT8_MAX}},
+                                      {AttrId::JPEG_BUSY, {5, UINT8_MAX}},
+                                      {AttrId::VCN_BUSY, {7, UINT8_MAX}}},
+                                     AttrType::TYPE_UINT8, 1);
+  FakeMetricsDevice fake_device("partition_u8_busy");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
+  fake_device.WritePartitionMetrics(std::vector<uint8_t>(bytes, bytes + blob.size()));
+
+  const ScopedRocmSmiDevice library_device(fake_device.path());
+  rsmi_gpu_metrics_t metrics{};
+  ASSERT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
+            rsmi_status_t::RSMI_STATUS_SUCCESS);
+
+  const auto& xcp = metrics.xcp_stats[0];
+  EXPECT_EQ(xcp.gfx_busy_inst[0], 100u);
+  EXPECT_EQ(xcp.gfx_busy_inst[1], 0u);
+  EXPECT_EQ(xcp.gfx_busy_inst[2], 37u);
+  EXPECT_EQ(xcp.gfx_busy_inst[3], UINT32_MAX);
+  EXPECT_EQ(xcp.jpeg_busy[0], 5u);
+  EXPECT_EQ(xcp.jpeg_busy[1], UINT16_MAX);
+  EXPECT_EQ(xcp.vcn_busy[0], 7u);
+  EXPECT_EQ(xcp.vcn_busy[1], UINT16_MAX);
+}
+
+// A row wider than the public field converts value by value: what fits arrives,
+// and a value too large for the field, like the row's own all-ones, stays
+// not-applicable instead of being truncated.
+TEST(GpuUnit, PartitionMetricsWiderBusyRowsKeepValuesThatDoNotFitUnset) {
+  PRINT_VERBOSITY();
+
+  const auto blob =
+      BuildDynamicBlob({{AttrId::GFX_BUSY_INST, {100, uint64_t{UINT32_MAX} + 1, UINT64_MAX}},
+                        {AttrId::JPEG_BUSY, {7, 70000, UINT64_MAX}},
+                        {AttrId::VCN_BUSY, {9, UINT16_MAX - 1}}},
+                       AttrType::TYPE_UINT64, 1);
+  FakeMetricsDevice fake_device("partition_u64_busy");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
+  fake_device.WritePartitionMetrics(std::vector<uint8_t>(bytes, bytes + blob.size()));
+
+  const ScopedRocmSmiDevice library_device(fake_device.path());
+  rsmi_gpu_metrics_t metrics{};
+  ASSERT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
+            rsmi_status_t::RSMI_STATUS_SUCCESS);
+
+  const auto& xcp = metrics.xcp_stats[0];
+  EXPECT_EQ(xcp.gfx_busy_inst[0], 100u);
+  EXPECT_EQ(xcp.gfx_busy_inst[1], UINT32_MAX);
+  EXPECT_EQ(xcp.gfx_busy_inst[2], UINT32_MAX);
+  EXPECT_EQ(xcp.jpeg_busy[0], 7u);
+  EXPECT_EQ(xcp.jpeg_busy[1], UINT16_MAX);
+  EXPECT_EQ(xcp.jpeg_busy[2], UINT16_MAX);
+  EXPECT_EQ(xcp.vcn_busy[0], 9u);
+  EXPECT_EQ(xcp.vcn_busy[1], UINT16_MAX - 1);
+}
+
+// A row longer than the field stops at the field's end, so a fifth VCN value cannot spill into
+// gfx_busy_acc, the field after vcn_busy.
+TEST(GpuUnit, PartitionMetricsBusyRowLongerThanTheFieldStopsAtTheField) {
+  PRINT_VERBOSITY();
+
+  const auto blob =
+      BuildDynamicBlob({{AttrId::VCN_BUSY, {1, 2, 3, 4, 5}}}, AttrType::TYPE_UINT8, 1);
+  FakeMetricsDevice fake_device("partition_u8_long_vcn");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
+  fake_device.WritePartitionMetrics(std::vector<uint8_t>(bytes, bytes + blob.size()));
+
+  const ScopedRocmSmiDevice library_device(fake_device.path());
+  rsmi_gpu_metrics_t metrics{};
+  ASSERT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
+            rsmi_status_t::RSMI_STATUS_SUCCESS);
+
+  const auto& xcp = metrics.xcp_stats[0];
+  ASSERT_EQ(std::size(xcp.vcn_busy), 4u);
+  EXPECT_EQ(xcp.vcn_busy[3], 4u);
+  EXPECT_EQ(xcp.gfx_busy_acc[0], UINT64_MAX);
 }
 
 // The PLX reading comes out of gpu_metrics, so drive it from a device whose

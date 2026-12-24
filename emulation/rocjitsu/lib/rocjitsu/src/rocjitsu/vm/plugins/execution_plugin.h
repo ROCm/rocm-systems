@@ -91,11 +91,44 @@ public:
   virtual void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
 };
 
+/// @brief Observes a load into LDS (buffer or global with LDS destination, an
+/// async load, or a tensor load) right after it has written its bytes to the
+/// wave's LDS.
+/// @details Requires memory-routing observation and a matching wave hot-hook
+/// subscription. If the plugin also observes issue, both callbacks name the
+/// same instruction. Writeback is reported before the load's wait counters
+/// complete and before any tensor DMA barrier arrival. Cluster multicast
+/// writes through the multicast engine bypass this callback. The instruction
+/// and wavefront are borrowed for the duration of the callback.
+class AmdgpuLdsDestinationWriteObserver {
+public:
+  virtual ~AmdgpuLdsDestinationWriteObserver() = default;
+  virtual void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
+};
+
 /// Observes conditional image returns after translation succeeds, before shader execution resumes.
 class AmdgpuImageFeedbackObserver {
 public:
   virtual ~AmdgpuImageFeedbackObserver() = default;
   virtual void onAmdgpuImageFeedbackQualified(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
+};
+
+/// Changes to the threshold of a named barrier, independent of its signal count.
+enum class NamedBarrierThresholdChange {
+  Replace,     ///< INIT or SIGNAL assigns a nonzero threshold, even if unchanged.
+  Decrement,   ///< LEAVE lowers the threshold.
+  LeaveAtZero, ///< LEAVE can still complete a round when the threshold is zero.
+};
+
+/// @brief Observes the threshold changes that can affect later named barrier waits.
+class AmdgpuNamedBarrierThresholdObserver {
+public:
+  virtual ~AmdgpuNamedBarrierThresholdObserver() = default;
+  /// @brief The wave updated named barrier `id` or left it at threshold zero.
+  /// @details Fires before the instruction can signal or complete a round. Uses the
+  /// same threading and subscription rules as ExecutionPlugin::onAmdgpuBarrierSignaled().
+  virtual void onAmdgpuNamedBarrierThreshold(const amdgpu::Wavefront &wf, uint32_t id,
+                                             NamedBarrierThresholdChange change) = 0;
 };
 
 /// One round of one barrier: the signals counted between two completions.

@@ -8,14 +8,15 @@
 #include <cstddef>
 #include <signal.h>
 #include <sys/poll.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 namespace rocprofsys::backends::posix
 {
-/// Backend for read_dynamic_dependencies that makes the real system calls. Every POSIX
-/// type, constant and macro the listing needs stays behind this struct.
+/// Backend that makes the real system calls. Every POSIX type, constant and macro its
+/// users need stays behind this struct.
 struct backend
 {
     // Define pid_type as pid_t; "pid_type = pid_t" triggers clang-tidy
@@ -23,6 +24,10 @@ struct backend
 
     static int      pipe(int* fds) { return ::pipe(fds); }
     static pid_type fork() { return ::fork(); }
+    /// Kernel thread id of the calling thread
+    static pid_type current_tid() { return static_cast<pid_type>(::syscall(SYS_gettid)); }
+    /// Process id; also the thread id of the main thread
+    static pid_type current_pid() { return ::getpid(); }
     static int      close(int descriptor) { return ::close(descriptor); }
     /// Make descriptor this process's stdout. Returns <0 on error.
     static int redirect_stdout(int descriptor)

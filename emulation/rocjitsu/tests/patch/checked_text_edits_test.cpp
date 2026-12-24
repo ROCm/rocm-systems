@@ -6,6 +6,7 @@
 
 #include "../dbi_test_util.h"
 #include "../elf_test_support.h"
+#include "../rewritable_test_util.h"
 #include "replacement_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
@@ -35,6 +36,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -250,13 +252,22 @@ std::vector<uint8_t> make_branch_to_other_section_elf(uint32_t branch,
   return image;
 }
 
+// @p image with the helper's section header cleared, so .text is the only executable section. The
+// helper's bytes stay loaded but no section covers them.
+std::vector<uint8_t> without_helper_section(std::vector<uint8_t> image) {
+  const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  test_support::write_elf_struct_for_test(image, header.e_shoff + sizeof(Elf64_Shdr), Elf64_Shdr{});
+  return image;
+}
+
 // Keep the kernel descriptor intact and put a symbol-less pointer in separate
 // loaded data. No text symbol or direct branch names its target. nullopt names
 // the data slot itself instead; nonallocated metadata retains the same r_offset.
 std::vector<uint8_t> with_relative64_reference(std::vector<uint8_t> image,
                                                std::optional<uint64_t> text_offset,
                                                bool nonallocated_metadata = false,
-                                               bool trailing_partial_record = false) {
+                                               bool trailing_partial_record = false,
+                                               uint32_t relocation_symbol = 0) {
   const AmdGpuCodeObject original(image.data(), image.size());
   const Section &text = *original.text_sections().front();
   std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
@@ -294,7 +305,7 @@ std::vector<uint8_t> with_relative64_reference(std::vector<uint8_t> image,
   std::memcpy(image.data() + data_offset, &slot, sizeof(slot));
   const Elf64_Rela relocation = {
       .r_offset = data_vaddr,
-      .r_info = R_AMDGPU_RELATIVE64,
+      .r_info = (static_cast<uint64_t>(relocation_symbol) << 32) | R_AMDGPU_RELATIVE64,
       .r_addend = static_cast<int64_t>(text_offset ? text.vaddr() + *text_offset : data_vaddr)};
   std::memcpy(image.data() + rela_offset, &relocation, sizeof(relocation));
   sections.push_back({.sh_name = 0,
@@ -466,7 +477,7 @@ TEST(CheckedTextEdits, ThreeNonadjacentCompleteExtentsPreserveOtherTextAndDescri
   EXPECT_EQ(kernels.size(), 1u);
   ASSERT_LE(text.size(), emitted_text.size());
   ASSERT_EQ(result.value().sites.size(), requests.size());
-  uint64_t cave_offset = text.size();
+  uint64_t cave_offset = text.size() + test::kTextEndGuardBytes;
   for (size_t index = 0; index < requests.size(); ++index) {
     const InstrumentedSite &site = result.value().sites[index];
     EXPECT_EQ(site.kind, InstrumentationKind::ReplaceWithInst);
@@ -549,7 +560,8 @@ TEST(CheckedTextEdits, TrampolinePayloadLengthIsIndependentOfCompleteSourceExten
             result, original.offset, static_cast<uint32_t>(original.expected.size()), body,
             test_case.arch, false));
         EXPECT_FALSE(result.edit_error);
-        EXPECT_EQ(result.sites.front().guest_offset, source.text_sections().front()->size());
+        EXPECT_EQ(result.sites.front().guest_offset,
+                  source.text_sections().front()->size() + test::kTextEndGuardBytes);
         EXPECT_TRUE(matches_checked_output(source, std::span(&edit, 1), result.elf_bytes));
         EXPECT_TRUE(test::source_image_matches(source, test_case.image));
       }
@@ -586,7 +598,8 @@ TEST(CheckedTextEdits, TerminalReplacementHasNoReturnBranchOrOriginalReplay) {
     ASSERT_TRUE(candidate.is_valid());
     EXPECT_EQ(
         test::code_end_offset(test::section_words(candidate, ".text"), source_architecture(source)),
-        source.text_sections().front()->size() + edit.replacement.size());
+        source.text_sections().front()->size() + test::kTextEndGuardBytes +
+            edit.replacement.size());
     EXPECT_EQ(result.sites.front().guest_size, edit.replacement.size());
   }
   EXPECT_TRUE(test::source_image_matches(source, image));
@@ -883,14 +896,21 @@ TEST(CheckedTextEdits, ReplacementGrowthChecksFinalFileBackedDynamicWrites) {
          .replacement = InstructionReplacement{
              .expected_bytes = make_instruction_bytes({nop.value()}), .replacement_bytes = {}}});
     const Instrumentor::ValidationResult validation = batch.validate_points();
-    ASSERT_TRUE(validation.errors.empty()) << validation.errors.front();
     const InstrumentedCodeObjectDebug result = batch.patch_with_debug_summaries();
     if (collides) {
+      // ElfAssumption::LoaderWritesInData refuses the write no section covers before growth
+      // could put appended code under it.
+      EXPECT_TRUE(validation.sites.empty());
+      test_support::expect_elf_assumption_refusal(validation.edit_error,
+                                                  ElfAssumption::LoaderWritesInData);
       EXPECT_FALSE(result.errors.empty());
       EXPECT_TRUE(result.elf_bytes.empty());
       EXPECT_TRUE(result.sites.empty());
       EXPECT_TRUE(result.patches.empty());
+      test_support::expect_elf_assumption_refusal(result.edit_error,
+                                                  ElfAssumption::LoaderWritesInData);
     } else {
+      ASSERT_TRUE(validation.errors.empty()) << validation.errors.front();
       ASSERT_TRUE(result.errors.empty()) << result.errors.front();
       const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
       ASSERT_TRUE(candidate.is_valid());
@@ -1107,26 +1127,31 @@ TEST(CheckedTextEdits, RejectsRelocationWritesAndInteriorSymbolEndpoints) {
         continue;
       }
       if (mode == 0) {
-        // Reuse the allocated descriptor storage for a relocation table.
-        const std::vector<Elf64_Shdr>::const_iterator data =
-            std::ranges::find_if(sections, [](const Elf64_Shdr &candidate) {
-              return candidate.sh_type == SHT_PROGBITS && (candidate.sh_flags & SHF_ALLOC) != 0 &&
-                     (candidate.sh_flags & SHF_EXECINSTR) == 0;
-            });
-        ASSERT_NE(data, sections.end());
-        const size_t data_index = static_cast<size_t>(data - sections.begin());
-        Elf64_Shdr relocation = *data;
-        relocation.sh_type = SHT_RELA;
-        relocation.sh_info = *text.sectionHeaderIndex();
-        relocation.sh_link = index;
-        relocation.sh_entsize = sizeof(Elf64_Rela);
-        relocation.sh_size = sizeof(Elf64_Rela);
+        // Append a relocation table that writes into .text, after the section header table,
+        // leaving the descriptor's section as it is.
+        const uint64_t table_offset = image.size();
         Elf64_Rela record = {};
         record.r_offset = text.vaddr() + 20;
         record.r_info = R_AMDGPU_ABS64;
-        std::memcpy(image.data() + relocation.sh_offset, &record, sizeof(record));
-        std::memcpy(image.data() + header.e_shoff + data_index * header.e_shentsize, &relocation,
-                    sizeof(relocation));
+        const Elf64_Shdr relocation = {.sh_name = 0,
+                                       .sh_type = SHT_RELA,
+                                       .sh_flags = 0,
+                                       .sh_addr = 0,
+                                       .sh_offset = table_offset,
+                                       .sh_size = sizeof(Elf64_Rela),
+                                       .sh_link = static_cast<uint32_t>(index),
+                                       .sh_info = static_cast<uint32_t>(*text.sectionHeaderIndex()),
+                                       .sh_addralign = alignof(Elf64_Rela),
+                                       .sh_entsize = sizeof(Elf64_Rela)};
+        std::vector<Elf64_Shdr> grown = sections;
+        grown.push_back(relocation);
+        header.e_shoff = table_offset + sizeof(record);
+        header.e_shnum = static_cast<uint16_t>(grown.size());
+        image.resize(header.e_shoff + grown.size() * sizeof(Elf64_Shdr));
+        std::memcpy(image.data() + table_offset, &record, sizeof(record));
+        std::memcpy(image.data(), &header, sizeof(header));
+        std::memcpy(image.data() + header.e_shoff, grown.data(), grown.size() * sizeof(Elf64_Shdr));
+        break;
       } else {
         Elf64_Sym symbol = {};
         std::memcpy(&symbol, image.data() + section.sh_offset + sizeof(symbol), sizeof(symbol));
@@ -1151,11 +1176,15 @@ TEST(CheckedTextEdits, RejectsRelocationWritesAndInteriorSymbolEndpoints) {
   }
 }
 
+// ROCr writes load bias plus addend for RELATIVE64 whatever symbol the record names, so a record
+// with a symbol is the same code pointer.
 TEST(CheckedTextEdits, RejectsRelativeReferencesInsideInstructionsAtomically) {
-  for (const uint64_t target_offset : {12u, 13u, 24u, 28u}) {
+  for (const auto &[target_offset, symbol] :
+       {std::pair<uint64_t, uint32_t>{12, 0}, {13, 0}, {24, 0}, {28, 0}, {12, 1}, {28, 1}}) {
     SCOPED_TRACE(target_offset);
-    const std::vector<uint8_t> image =
-        with_relative64_reference(make_mixed_width_kernel_elf(), target_offset);
+    SCOPED_TRACE(symbol);
+    const std::vector<uint8_t> image = with_relative64_reference(
+        make_mixed_width_kernel_elf(), target_offset, false, false, symbol);
     const AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
     const CodeObjectPatcher patcher(object);
@@ -1205,43 +1234,24 @@ TEST(CheckedTextEdits, RejectsRelativeReferenceBeforePartialRelocationTail) {
 
 // Replace the descriptor symbol with a text label. These probe-free edits do not
 // need a descriptor; keeping its old name would make this label look like one.
-std::vector<uint8_t> with_text_symbol(uint64_t start, uint64_t size, bool relocatable) {
+std::vector<uint8_t> with_text_symbol(uint64_t start, uint64_t size) {
   std::vector<uint8_t> image = make_mixed_width_kernel_elf();
   const AmdGpuCodeObject original(image.data(), image.size());
   const Section &text = *original.text_sections().front();
-  std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
-  const std::vector<Elf64_Shdr>::iterator symbols =
+  const std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
+  const std::vector<Elf64_Shdr>::const_iterator symbols =
       std::ranges::find(sections, SHT_SYMTAB, &Elf64_Shdr::sh_type);
   EXPECT_NE(symbols, sections.end());
   if (symbols == sections.end()) {
     return {};
   }
-  Elf64_Ehdr header = {};
-  std::memcpy(&header, image.data(), sizeof(header));
-  if (relocatable) {
-    header.e_type = ET_REL;
-    header.e_phoff = 0;
-    header.e_phnum = 0;
-    // Drop linked addresses along with the load segments. Otherwise growing
-    // .text shifts .rodata without a segment alignment to preserve its layout.
-    for (Elf64_Shdr &section : sections) {
-      if ((section.sh_flags & SHF_ALLOC) != 0) {
-        section.sh_addr = 0;
-      }
-    }
-    // A nonzero section address makes erroneous subtraction observable: the
-    // interior label at section offset 12 must not be normalized to offset 4.
-    sections[*text.sectionHeaderIndex()].sh_addr = 8;
-  }
   const Elf64_Sym symbol = {.st_name = 0,
                             .st_info = elf_symbol_info(kElfSymbolBindGlobal, kElfSymbolTypeNone),
                             .st_other = 0,
                             .st_shndx = static_cast<uint16_t>(*text.sectionHeaderIndex()),
-                            .st_value = relocatable ? start : text.vaddr() + start,
+                            .st_value = text.vaddr() + start,
                             .st_size = size};
   std::memcpy(image.data() + symbols->sh_offset + sizeof(Elf64_Sym), &symbol, sizeof(symbol));
-  std::memcpy(image.data(), &header, sizeof(header));
-  std::memcpy(image.data() + header.e_shoff, sections.data(), sections.size() * sizeof(Elf64_Shdr));
   return image;
 }
 
@@ -1325,69 +1335,59 @@ TEST(CheckedTextEdits, AllowsSupportedSymbolReferencesBeforePartialRelocationTai
   }
 }
 
+// A relocation section that names its target section is not dynamic. Its RELATIVE64 references
+// follow the same allocation policy as a dynamic section's.
 TEST(CheckedTextEdits, NonDynamicRelativeReferencesFollowSharedAllocationPolicy) {
-  constexpr Elf_Half kEtExec = 2;
-  for (const Elf_Half elf_type : {ET_REL, kEtExec}) {
-    SCOPED_TRACE(elf_type);
-    for (const bool nonallocated_metadata : {false, true}) {
-      SCOPED_TRACE(nonallocated_metadata);
-      std::vector<uint8_t> image =
-          with_relative64_reference(make_mixed_width_kernel_elf(), 12, nonallocated_metadata);
-      const AmdGpuCodeObject original(image.data(), image.size());
-      ASSERT_TRUE(original.is_valid());
-      std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
-      Elf64_Shdr &relocs = sections.back();
-      Elf64_Rela relocation = {};
-      std::memcpy(&relocation, image.data() + relocs.sh_offset, sizeof(relocation));
-      if (!nonallocated_metadata) {
-        const std::vector<Elf64_Shdr>::const_iterator data =
-            std::ranges::find_if(sections, [&](const Elf64_Shdr &section) {
-              return (section.sh_flags & SHF_ALLOC) != 0 &&
-                     relocation.r_offset >= section.sh_addr &&
-                     relocation.r_offset - section.sh_addr < section.sh_size;
-            });
-        ASSERT_NE(data, sections.end());
-        relocs.sh_info = static_cast<uint32_t>(data - sections.begin());
-      }
-      // ET_REL places are relative to sh_info; ET_EXEC keeps the virtual place.
-      if (elf_type == ET_REL) {
-        relocation.r_offset = 0;
-      }
-      Elf64_Ehdr header = {};
-      std::memcpy(&header, image.data(), sizeof(header));
-      header.e_type = elf_type;
-      std::memcpy(image.data(), &header, sizeof(header));
-      std::memcpy(image.data() + header.e_shoff, sections.data(),
-                  sections.size() * sizeof(Elf64_Shdr));
-      std::memcpy(image.data() + relocs.sh_offset, &relocation, sizeof(relocation));
-
-      const AmdGpuCodeObject object(image.data(), image.size());
-      ASSERT_TRUE(object.is_valid());
-      const CodeObjectPatcher patcher(object);
-      ASSERT_FALSE(patcher.has_relocations_within_text());
-      ASSERT_FALSE(patcher.has_unsupported_relocation_to_text());
-      TextEditError error;
-      Instrumentor facts(object, source_architecture(object));
-      const InstructionBoundaries *context = facts.instruction_boundaries(error);
-      ASSERT_NE(context, nullptr) << error.message;
-      const std::vector<uint8_t> original_image = image;
-      const std::vector<ReplacementEdit> edits = make_mixed_width_nop_edits();
-      const FailureOr<InstrumentedCodeObject> result = apply_replacements(object, edits, error);
-      if (nonallocated_metadata) {
-        ASSERT_TRUE(result.succeeded()) << error.message;
-        EXPECT_TRUE(matches_checked_output(object, edits, result.value().elf_bytes));
-      } else {
-        EXPECT_TRUE(result.failed());
-        EXPECT_EQ(error.code, TextEditErrorCode::UnsupportedReferences) << error.message;
-        EXPECT_EQ(error.offset, 12u);
-      }
-      EXPECT_TRUE(test::source_image_matches(object, original_image));
-      // An interior reference does not prohibit unrelated edits to the same source.
-      const std::span<const ReplacementEdit> first(edits.data(), 1);
-      const FailureOr<InstrumentedCodeObject> unrelated = apply_replacements(object, first, error);
-      ASSERT_TRUE(unrelated.succeeded()) << error.message;
-      EXPECT_TRUE(matches_checked_output(object, first, unrelated.value().elf_bytes));
+  for (const bool nonallocated_metadata : {false, true}) {
+    SCOPED_TRACE(nonallocated_metadata);
+    std::vector<uint8_t> image =
+        with_relative64_reference(make_mixed_width_kernel_elf(), 12, nonallocated_metadata);
+    const AmdGpuCodeObject original(image.data(), image.size());
+    ASSERT_TRUE(original.is_valid());
+    std::vector<Elf64_Shdr> sections = CodeObjectPatcher(original).section_headers();
+    Elf64_Shdr &relocs = sections.back();
+    // Nonallocated metadata already names .shstrtab as its target.
+    if (!nonallocated_metadata) {
+      const Elf64_Rela relocation =
+          test_support::read_elf_struct_for_test<Elf64_Rela>(image, relocs.sh_offset);
+      const std::vector<Elf64_Shdr>::const_iterator data =
+          std::ranges::find_if(sections, [&](const Elf64_Shdr &section) {
+            return (section.sh_flags & SHF_ALLOC) != 0 && relocation.r_offset >= section.sh_addr &&
+                   relocation.r_offset - section.sh_addr < section.sh_size;
+          });
+      ASSERT_NE(data, sections.end());
+      relocs.sh_info = static_cast<uint32_t>(data - sections.begin());
     }
+    const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+    std::memcpy(image.data() + header.e_shoff, sections.data(),
+                sections.size() * sizeof(Elf64_Shdr));
+
+    const AmdGpuCodeObject object(image.data(), image.size());
+    ASSERT_TRUE(object.is_valid());
+    const CodeObjectPatcher patcher(object);
+    ASSERT_FALSE(patcher.has_relocations_within_text());
+    ASSERT_FALSE(patcher.has_unsupported_relocation_to_text());
+    TextEditError error;
+    Instrumentor facts(object, source_architecture(object));
+    const InstructionBoundaries *context = facts.instruction_boundaries(error);
+    ASSERT_NE(context, nullptr) << error.message;
+    const std::vector<uint8_t> original_image = image;
+    const std::vector<ReplacementEdit> edits = make_mixed_width_nop_edits();
+    const FailureOr<InstrumentedCodeObject> result = apply_replacements(object, edits, error);
+    if (nonallocated_metadata) {
+      ASSERT_TRUE(result.succeeded()) << error.message;
+      EXPECT_TRUE(matches_checked_output(object, edits, result.value().elf_bytes));
+    } else {
+      EXPECT_TRUE(result.failed());
+      EXPECT_EQ(error.code, TextEditErrorCode::UnsupportedReferences) << error.message;
+      EXPECT_EQ(error.offset, 12u);
+    }
+    EXPECT_TRUE(test::source_image_matches(object, original_image));
+    // An interior reference does not prohibit unrelated edits to the same source.
+    const std::span<const ReplacementEdit> first(edits.data(), 1);
+    const FailureOr<InstrumentedCodeObject> unrelated = apply_replacements(object, first, error);
+    ASSERT_TRUE(unrelated.succeeded()) << error.message;
+    EXPECT_TRUE(matches_checked_output(object, first, unrelated.value().elf_bytes));
   }
 }
 
@@ -1401,6 +1401,12 @@ TEST(CheckedTextEdits, PreservesRelativeReferencesAtRetainedBoundaries) {
     TextEditError error;
     const std::vector<ReplacementEdit> edits = make_mixed_width_nop_edits();
     const FailureOr<InstrumentedCodeObject> result = apply_replacements(object, edits, error);
+    if (target_offset == 36) {
+      // A pointer to the end of .text would name the first appended byte after growth.
+      EXPECT_TRUE(result.failed());
+      EXPECT_TRUE(test::source_image_matches(object, image));
+      continue;
+    }
     ASSERT_TRUE(result.succeeded()) << error.message;
     EXPECT_TRUE(matches_checked_output(object, edits, result.value().elf_bytes));
   }
@@ -1445,7 +1451,9 @@ TEST(CheckedTextEdits, InstrumentorRejectsRelativeReferenceInsideAnchor) {
   EXPECT_TRUE(test::source_image_matches(object, original_image));
 }
 
-TEST(CheckedTextEdits, PreservesAdditionalExecutableSection) {
+// ElfAssumption::OneExecutableText refuses a second executable section on every route to a
+// replacement batch: a cold batch when it validates, a query or fork before it publishes facts.
+TEST(CheckedTextEdits, RefusesAdditionalExecutableSection) {
   std::vector<uint8_t> image = make_mixed_width_kernel_elf();
   const AmdGpuCodeObject original(image.data(), image.size());
   ASSERT_TRUE(original.is_valid());
@@ -1456,7 +1464,6 @@ TEST(CheckedTextEdits, PreservesAdditionalExecutableSection) {
                (candidate.sh_flags & SHF_EXECINSTR) == 0;
       });
   ASSERT_NE(data, sections.end());
-  const size_t data_index = static_cast<size_t>(data - sections.begin());
   Elf64_Ehdr header = {};
   std::memcpy(&header, image.data(), sizeof(header));
   const Elf64_Shdr section = *data;
@@ -1482,7 +1489,6 @@ TEST(CheckedTextEdits, PreservesAdditionalExecutableSection) {
       shifted.sh_offset += sizeof(sibling_words);
     }
   }
-  const size_t sibling_index = sections.size();
   sections.push_back(sibling);
   header.e_shoff += sizeof(sibling_words);
   header.e_shnum = static_cast<uint16_t>(sections.size());
@@ -1506,68 +1512,23 @@ TEST(CheckedTextEdits, PreservesAdditionalExecutableSection) {
   const AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_EQ(object.text_sections().size(), 1u);
   ASSERT_EQ(object.allocated_executable_sections().size(), 2u);
-  const Section &source_text = *object.text_sections().front();
-  const std::vector<KernelDescriptorInfo> source_kernels = scan_kernel_descriptors(
-      image, source_text.sectionOffset(), source_text.size(), source_text.sectionHeaderIndex());
-  ASSERT_EQ(source_kernels.size(), 1u);
-  ASSERT_GE(source_kernels.front().descriptor_file_offset, section.sh_offset);
-  const uint64_t descriptor_within_section =
-      source_kernels.front().descriptor_file_offset - section.sh_offset;
-  ASSERT_LE(descriptor_within_section + sizeof(amdhsa::kernel_descriptor_t), section.sh_size);
-  TextEditError error;
-  const std::vector<ReplacementEdit> requests = make_mixed_width_nop_edits();
-  const FailureOr<InstrumentedCodeObject> result = apply_replacements(object, requests, error);
-  ASSERT_TRUE(result.succeeded()) << error.message;
-  std::vector<uint8_t> expected = result.value().elf_bytes;
-  EXPECT_TRUE(matches_checked_output(object, requests, expected));
-  // Both later sections move in the output: executable bytes remain exact,
-  // while the descriptor's relative entry field tracks its new address.
-  const AmdGpuCodeObject output(expected.data(), expected.size());
-  const std::vector<Elf64_Shdr> output_sections = CodeObjectPatcher(output).section_headers();
-  ASSERT_LT(sibling_index, output_sections.size());
-  const Elf64_Shdr &output_executable = output_sections[sibling_index];
-  EXPECT_EQ(output_executable.sh_flags, sibling.sh_flags);
-  ASSERT_EQ(output_executable.sh_size, sibling.sh_size);
-  ASSERT_GT(output_executable.sh_offset, sibling.sh_offset);
-  ASSERT_LE(output_executable.sh_offset + output_executable.sh_size, expected.size());
-  EXPECT_EQ(std::memcmp(expected.data() + output_executable.sh_offset, sibling_words.data(),
-                        sizeof(sibling_words)),
-            0);
-  ASSERT_LT(data_index, output_sections.size());
-  const Elf64_Shdr &output_sibling = output_sections[data_index];
-  ASSERT_EQ(output_sibling.sh_size, section.sh_size);
-  ASSERT_LE(output_sibling.sh_offset + output_sibling.sh_size, expected.size());
-  EXPECT_EQ(output_sibling.sh_flags, section.sh_flags);
-  // The allocated data sibling retains the kernel descriptor. Only its
-  // entry displacement changes within that section.
-  std::vector<uint8_t> expected_sibling(image.begin() + section.sh_offset,
-                                        image.begin() + section.sh_offset + section.sh_size);
-  const Section &output_text = *output.text_sections().front();
-  const uint64_t output_descriptor_address = output_sibling.sh_addr + descriptor_within_section;
-  ASSERT_LE(output_text.vaddr(), static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) -
-                                     source_kernels.front().entry_text_offset);
-  ASSERT_LE(output_descriptor_address, static_cast<uint64_t>(std::numeric_limits<int64_t>::max()));
-  const int64_t entry_displacement =
-      static_cast<int64_t>(output_text.vaddr() + source_kernels.front().entry_text_offset) -
-      static_cast<int64_t>(output_descriptor_address);
-  std::memcpy(expected_sibling.data() + descriptor_within_section +
-                  offsetof(amdhsa::kernel_descriptor_t, kernel_code_entry_byte_offset),
-              &entry_displacement, sizeof(entry_displacement));
-  EXPECT_EQ(std::memcmp(expected.data() + output_sibling.sh_offset, expected_sibling.data(),
-                        expected_sibling.size()),
-            0);
-  const std::vector<KernelDescriptorInfo> output_kernels = scan_kernel_descriptors(
-      expected, output_text.sectionOffset(), output_text.size(), output_text.sectionHeaderIndex());
-  ASSERT_EQ(output_kernels.size(), source_kernels.size());
-  EXPECT_EQ(output_kernels.front().entry_text_offset, source_kernels.front().entry_text_offset);
-  EXPECT_EQ(output_kernels.front().descriptor_file_offset,
-            output_sibling.sh_offset + descriptor_within_section);
+  const std::string_view refusal = elf_assumption_message(ElfAssumption::OneExecutableText);
+  for (test::FactsRoute route : kFactsRoutes) {
+    SCOPED_TRACE(test::facts_route_name(route));
+    test::FactsRouteFixture fixture(object, kArch);
+    const testing::AssertionResult prepared = fixture.prepare(route);
+    if (route != test::FactsRoute::Cold) {
+      ASSERT_FALSE(prepared);
+      EXPECT_EQ(std::string_view(prepared.message()), refusal);
+      continue;
+    }
+    ASSERT_TRUE(prepared);
+    TextEditError error;
+    EXPECT_TRUE(apply_replacements(fixture.batch(), make_mixed_width_nop_edits(), error).failed());
+    EXPECT_EQ(error.code, TextEditErrorCode::InvalidImage);
+    EXPECT_EQ(error.message, refusal);
+  }
   EXPECT_TRUE(test::source_image_matches(object, pristine));
-  expected[output_executable.sh_offset] ^= 1;
-  EXPECT_FALSE(matches_checked_output(object, requests, expected));
-  expected[output_executable.sh_offset] ^= 1;
-  expected[output_sibling.sh_offset] ^= 1;
-  EXPECT_FALSE(matches_checked_output(object, requests, expected));
 }
 
 TEST(CheckedTextEdits, RejectsAliasedSections) {
@@ -1584,15 +1545,30 @@ TEST(CheckedTextEdits, RejectsAliasedSections) {
     ASSERT_NE(data, sections.end());
     const size_t data_index = static_cast<size_t>(data - sections.begin());
     Elf64_Shdr section = *data;
-    section.sh_flags |= SHF_EXECINSTR;
+    Elf64_Ehdr header = {};
+    std::memcpy(&header, image.data(), sizeof(header));
+    // The aliased section's descriptor would read .text's bytes or name a moved entry, which
+    // ElfAssumption::ScannableKernelDescriptors refuses first; its symbol is left undefined so
+    // only the alias reaches the checks below.
     if (file_alias) {
       section.sh_offset = original.text_sections().front()->sectionOffset();
-      section.sh_size = original.text_sections().front()->size();
     } else {
       section.sh_addr = original.text_sections().front()->vaddr();
     }
-    Elf64_Ehdr header = {};
-    std::memcpy(&header, image.data(), sizeof(header));
+    for (const Elf64_Shdr &symtab : sections) {
+      if (symtab.sh_type != SHT_SYMTAB) {
+        continue;
+      }
+      for (uint64_t offset = symtab.sh_offset; offset < symtab.sh_offset + symtab.sh_size;
+           offset += sizeof(Elf64_Sym)) {
+        Elf64_Sym symbol = test_support::read_elf_struct_for_test<Elf64_Sym>(image, offset);
+        if (symbol.st_shndx == data_index) {
+          symbol.st_shndx = SHN_UNDEF;
+          symbol.st_value = 0;
+          test_support::write_elf_struct_for_test(image, offset, symbol);
+        }
+      }
+    }
     std::memcpy(image.data() + header.e_shoff + data_index * header.e_shentsize, &section,
                 sizeof(section));
     const AmdGpuCodeObject object(image.data(), image.size());
@@ -1660,9 +1636,10 @@ std::optional<LoadAliasFixture> make_load_alias_fixture(std::optional<uint64_t> 
   EXPECT_EQ(owner.p_offset, text.sectionOffset());
   EXPECT_EQ(owner.p_vaddr, text.vaddr());
   EXPECT_GE(owner.p_filesz, text.size());
+  // A divergent alias maps the same file bytes at a disjoint address in a page below .text's
+  // LOAD, which growth leaves in place.
   constexpr uint64_t kAlignment = 0x1000;
-  const uint64_t address =
-      same_mapping ? text.vaddr() + *text_offset : 0x9000 + file_offset % kAlignment;
+  const uint64_t address = same_mapping ? text.vaddr() + *text_offset : file_offset % kAlignment;
   const Elf64_Phdr alias = {.p_type = PT_LOAD,
                             .p_flags = 0x4, // PF_R
                             .p_offset = file_offset,
@@ -1673,7 +1650,7 @@ std::optional<LoadAliasFixture> make_load_alias_fixture(std::optional<uint64_t> 
                             .p_align = kAlignment};
   EXPECT_EQ(alias.p_offset % alias.p_align, alias.p_vaddr % alias.p_align);
   if (!same_mapping) {
-    EXPECT_GE(alias.p_vaddr, text.vaddr() + text.size());
+    EXPECT_LE(alias.p_vaddr + alias.p_memsz, owner.p_vaddr - owner.p_vaddr % kAlignment);
   }
   if (text_offset && file_size != 0) {
     EXPECT_LE(*text_offset, text.size());
@@ -2063,456 +2040,8 @@ std::vector<uint8_t> make_external_branch_elf(uint64_t origin, uint64_t destinat
   return image;
 }
 
-// Keep the existing two-kernel symbols/descriptors, but give the second kernel
-// independent loaded code. Only .text contains an edited instruction.
-std::vector<uint8_t> make_foreign_kernel_entry_elf(bool entry_moves, bool descriptor_moves) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  const util::FailureOr<uint32_t> end = build_s_endpgm(arch);
-  if (nop.failed() || end.failed()) {
-    return {};
-  }
-  const std::vector<uint8_t> original =
-      test::make_gfx950_two_kernel_elf({nop.value(), end.value()}, 0);
-  const AmdGpuCodeObject object(original.data(), original.size());
-  if (!object.is_valid()) {
-    return {};
-  }
-  std::vector<Elf64_Shdr> sections = CodeObjectPatcher(object).section_headers();
-  Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(original, 0);
-  std::vector<std::vector<uint8_t>> contents(sections.size());
-  for (size_t index = 1; index < sections.size(); ++index) {
-    const Elf64_Shdr &section = sections[index];
-    contents[index].assign(original.begin() + section.sh_offset,
-                           original.begin() + section.sh_offset + section.sh_size);
-  }
-  // The shared builder puts .text, .rodata and .symtab at indices 1, 2 and 3.
-  sections[2].sh_offset = descriptor_moves ? 0x600 : 0x300;
-  sections[2].sh_addr = descriptor_moves ? 0x1600 : 0x300;
-  Elf64_Shdr sibling = sections[1];
-  sibling.sh_name =
-      test::add_elf_name(contents[header.e_shstrndx], entry_moves ? ".late" : ".early");
-  sibling.sh_addr = entry_moves ? 0x1500 : 0x200;
-  sibling.sh_offset = entry_moves ? 0x500 : 0x200;
-  sibling.sh_size = sizeof(uint32_t);
-  sections.push_back(sibling);
-  contents.push_back(make_instruction_bytes({end.value()}));
-  for (size_t index = 0; index < 2; ++index) {
-    const uint64_t descriptor_address =
-        sections[2].sh_addr + index * sizeof(amdhsa::kernel_descriptor_t);
-    amdhsa::kernel_descriptor_t descriptor =
-        test_support::read_elf_struct_for_test<amdhsa::kernel_descriptor_t>(
-            contents[2], index * sizeof(amdhsa::kernel_descriptor_t));
-    descriptor.kernel_code_entry_byte_offset =
-        static_cast<int64_t>(index == 0 ? sections[1].sh_addr : sibling.sh_addr) -
-        static_cast<int64_t>(descriptor_address);
-    test_support::write_elf_struct_for_test(contents[2], index * sizeof(descriptor), descriptor);
-    Elf64_Sym symbol = test_support::read_elf_struct_for_test<Elf64_Sym>(
-        contents[3], (index + 1) * sizeof(Elf64_Sym));
-    symbol.st_value = descriptor_address;
-    test_support::write_elf_struct_for_test(contents[3], (index + 1) * sizeof(symbol), symbol);
-  }
-  uint64_t metadata_offset =
-      std::max(sections[2].sh_offset + sections[2].sh_size, sibling.sh_offset + sibling.sh_size);
-  for (size_t index = 1; index < sections.size(); ++index) {
-    sections[index].sh_size = contents[index].size();
-    if ((sections[index].sh_flags & SHF_ALLOC) == 0) {
-      metadata_offset = test::align_up_for_test(metadata_offset, sections[index].sh_addralign);
-      sections[index].sh_offset = metadata_offset;
-      metadata_offset += contents[index].size();
-    }
-  }
-  header.e_phnum = 3;
-  header.e_shnum = sections.size();
-  header.e_shoff = test::align_up_for_test(metadata_offset, alignof(Elf64_Shdr));
-  std::vector<uint8_t> image(header.e_shoff + sections.size() * sizeof(Elf64_Shdr), 0);
-  test_support::write_elf_struct_for_test(image, 0, header);
-  std::array<size_t, 3> loaded_sections = {1, 2, sections.size() - 1};
-  // ROCr derives the allocation bounds from the first and last LOAD entries.
-  std::ranges::sort(loaded_sections, [&](size_t left, size_t right) {
-    return sections[left].sh_addr < sections[right].sh_addr;
-  });
-  for (size_t index = 0; index < loaded_sections.size(); ++index) {
-    const Elf64_Shdr &section = sections[loaded_sections[index]];
-    const Elf64_Phdr load = {
-        .p_type = PT_LOAD,
-        .p_flags = 0x4u | ((section.sh_flags & SHF_EXECINSTR) != 0 ? PF_X : 0u), // PF_R
-        .p_offset = section.sh_offset,
-        .p_vaddr = section.sh_addr,
-        .p_paddr = section.sh_addr,
-        .p_filesz = section.sh_size,
-        .p_memsz = section.sh_size,
-        .p_align = loaded_sections[index] == 2 ? 64u : 0x1000u};
-    test_support::write_elf_struct_for_test(image, header.e_phoff + index * sizeof(load), load);
-  }
-  for (size_t index = 1; index < sections.size(); ++index) {
-    std::memcpy(image.data() + sections[index].sh_offset, contents[index].data(),
-                contents[index].size());
-  }
-  std::memcpy(image.data() + header.e_shoff, sections.data(), sections.size() * sizeof(Elf64_Shdr));
-  return image;
-}
-
-TEST(CheckedTextEdits, ReplacementGrowthRejectsMovedForeignKernelEntries) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  const util::FailureOr<uint32_t> end = build_s_endpgm(arch);
-  ASSERT_TRUE(nop.succeeded() && end.succeeded());
-  for (const bool entry_moves : {false, true}) {
-    for (const bool descriptor_moves : {false, true}) {
-      SCOPED_TRACE(entry_moves);
-      SCOPED_TRACE(descriptor_moves);
-      const std::vector<uint8_t> image =
-          make_foreign_kernel_entry_elf(entry_moves, descriptor_moves);
-      const std::vector<uint8_t> pristine = image;
-      const AmdGpuCodeObject source(image.data(), image.size());
-      ASSERT_TRUE(source.is_valid());
-      ASSERT_EQ(source.text_sections().size(), 1u);
-      ASSERT_EQ(source.allocated_executable_sections().size(), 2u);
-      const Section &text = *source.text_sections().front();
-      const Section *sibling = test_support::find_section(source, entry_moves ? ".late" : ".early");
-      ASSERT_NE(sibling, nullptr);
-      ASSERT_EQ(text.vaddr(), 0x1100u);
-      ASSERT_EQ(sibling->vaddr(), entry_moves ? 0x1500u : 0x200u);
-      ASSERT_EQ(sibling->size(), sizeof(uint32_t));
-      EXPECT_EQ(test_support::read_elf_struct_for_test<uint32_t>(image, sibling->sectionOffset()),
-                end.value());
-      const std::optional<Elf64_Sym> symbol =
-          test_support::find_elf_symbol_for_test(image, "test_kernel1.kd");
-      ASSERT_TRUE(symbol);
-      const std::optional<uint64_t> descriptor_offset =
-          test_support::loaded_vaddr_to_file_offset(image, symbol->st_value);
-      ASSERT_TRUE(descriptor_offset);
-      const amdhsa::kernel_descriptor_t descriptor =
-          test_support::read_elf_struct_for_test<amdhsa::kernel_descriptor_t>(image,
-                                                                              *descriptor_offset);
-      const std::optional<uint64_t> entry =
-          add_signed_offset(symbol->st_value, descriptor.kernel_code_entry_byte_offset);
-      ASSERT_TRUE(entry);
-      ASSERT_EQ(*entry, sibling->vaddr());
-      if (entry_moves && !descriptor_moves) {
-        EXPECT_EQ(symbol->st_value, 0x340u);
-        EXPECT_EQ(descriptor.kernel_code_entry_byte_offset, 0x11c0);
-      }
-      for (const Section *section : source.allocated_executable_sections()) {
-        EXPECT_EQ(test_support::loaded_vaddr_to_file_offset(image, section->vaddr()),
-                  section->sectionOffset());
-      }
-      ASSERT_EQ(scan_kernel_descriptors(image, text.sectionOffset(), text.size(),
-                                        text.sectionHeaderIndex())
-                    .size(),
-                1u);
-      ASSERT_EQ(scan_kernel_descriptors(image, sibling->sectionOffset(), sibling->size(),
-                                        sibling->sectionHeaderIndex())
-                    .size(),
-                1u);
-      const size_t route_count = entry_moves ? kFactsRoutes.size() : 1;
-      for (test::FactsRoute route : std::span(kFactsRoutes).first(route_count)) {
-        SCOPED_TRACE(test::facts_route_name(route));
-        test::FactsRouteFixture fixture(source, arch);
-        ASSERT_TRUE(fixture.prepare(route));
-        Instrumentor *batch = &fixture.batch();
-        batch->add_point({.anchor_offset = 0,
-                          .kind = InstrumentationKind::ReplaceWithInst,
-                          .probe_symbol = {},
-                          .probe_args = {},
-                          .replacement = InstructionReplacement{
-                              .expected_bytes = make_instruction_bytes({nop.value()}),
-                              .replacement_bytes = {}}});
-        const Instrumentor::ValidationResult validated = batch->validate_points();
-        const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-        if (entry_moves) {
-          EXPECT_FALSE(validated.errors.empty());
-          EXPECT_TRUE(validated.sites.empty());
-          EXPECT_FALSE(result.errors.empty());
-          EXPECT_TRUE(result.elf_bytes.empty());
-          EXPECT_TRUE(result.sites.empty());
-          EXPECT_TRUE(result.patches.empty());
-          EXPECT_TRUE(result.edit_error);
-          if (result.edit_error) {
-            EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-            EXPECT_NE(result.edit_error->message.find("kernel entry"), std::string::npos);
-          }
-        } else {
-          ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-          ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-          ASSERT_EQ(result.sites.size(), 1u);
-          const AmdGpuCodeObject output(result.elf_bytes.data(), result.elf_bytes.size());
-          ASSERT_TRUE(output.is_valid());
-          const Section *output_sibling = test_support::find_section(output, ".early");
-          ASSERT_NE(output_sibling, nullptr);
-          EXPECT_EQ(output_sibling->vaddr(), sibling->vaddr());
-          const std::vector<KernelDescriptorInfo> kernels =
-              scan_kernel_descriptors(result.elf_bytes, output_sibling->sectionOffset(),
-                                      output_sibling->size(), output_sibling->sectionHeaderIndex());
-          ASSERT_EQ(kernels.size(), 1u);
-          EXPECT_EQ(kernels.front().kernel_name, "test_kernel1");
-          EXPECT_EQ(kernels.front().entry_text_offset, 0u);
-          const std::optional<Elf64_Sym> output_symbol =
-              test_support::find_elf_symbol_for_test(result.elf_bytes, "test_kernel1.kd");
-          ASSERT_TRUE(output_symbol);
-          EXPECT_EQ(output_symbol->st_value > symbol->st_value, descriptor_moves);
-        }
-        EXPECT_TRUE(test::source_image_matches(source, pristine));
-      }
-    }
-  }
-}
-
-TEST(CheckedTextEdits, ReplacementGrowthChecksCrossSectionFallthrough) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  const util::FailureOr<uint32_t> move = build_s_mov_b32(0, 0, arch);
-  const util::FailureOr<uint32_t> end = build_s_endpgm(arch);
-  const std::optional<uint32_t> branch = test::expected_replacement_branch(0x304, 0x200, arch);
-  const util::FailureOr<uint32_t> conditional =
-      build_sopp_encoding(arch, cdna4::kSCbranchScc0Sopp, static_cast<uint16_t>(-66));
-  ASSERT_TRUE(nop.succeeded());
-  ASSERT_TRUE(move.succeeded());
-  ASSERT_TRUE(end.succeeded());
-  ASSERT_TRUE(branch);
-  ASSERT_TRUE(conditional.succeeded());
-  struct FallthroughCase {
-    const char *name;
-    uint32_t text_tail;
-    bool rejects;
-    bool replace_tail = false;
-    bool moving_foreign = false;
-  };
-  const std::array<FallthroughCase, 6> cases = {{
-      {.name = "ordinary text tail falls into moved section",
-       .text_tail = move.value(),
-       .rejects = true},
-      {.name = "conditional branch retains a moved fallthrough",
-       .text_tail = conditional.value(),
-       .rejects = true},
-      {.name = "program terminator has no fallthrough", .text_tail = end.value(), .rejects = false},
-      {.name = "unconditional branch to fixed section has no fallthrough",
-       .text_tail = *branch,
-       .rejects = false},
-      {.name = "terminal replacement removes the original fallthrough",
-       .text_tail = move.value(),
-       .rejects = false,
-       .replace_tail = true},
-      {.name = "foreign fallthrough source and destination move together",
-       .text_tail = end.value(),
-       .rejects = false,
-       .moving_foreign = true},
-  }};
-  for (const FallthroughCase &test_case : cases) {
-    SCOPED_TRACE(test_case.name);
-    const uint64_t foreign_origin = test_case.moving_foreign ? 0x400 : 0x200;
-    const uint64_t foreign_target = test_case.moving_foreign ? 0x404 : 0x308;
-    std::vector<uint8_t> image = make_external_branch_elf(foreign_origin, foreign_target, true);
-    const AmdGpuCodeObject initial(image.data(), image.size());
-    ASSERT_TRUE(initial.is_valid());
-    std::vector<Elf64_Shdr> sections = CodeObjectPatcher(initial).section_headers();
-    const Section &initial_text = *initial.text_sections().front();
-    ASSERT_TRUE(initial_text.sectionHeaderIndex());
-    sections[*initial_text.sectionHeaderIndex()].sh_size = 8;
-    test_support::write_elf_struct_for_test(image, 0x304, test_case.text_tail);
-    test_support::write_elf_struct_for_test(image, foreign_origin,
-                                            test_case.moving_foreign ? move.value() : end.value());
-    const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-    std::memcpy(image.data() + header.e_shoff, sections.data(),
-                sections.size() * sizeof(Elf64_Shdr));
-    const std::vector<uint8_t> pristine = image;
-    const AmdGpuCodeObject source(image.data(), image.size());
-    ASSERT_TRUE(source.is_valid());
-    ASSERT_EQ(source.text_sections().size(), 1u);
-    ASSERT_EQ(source.allocated_executable_sections().size(), 3u);
-    const Section &text = *source.text_sections().front();
-    ASSERT_EQ(text.vaddr(), 0x300u);
-    ASSERT_EQ(text.size(), 8u);
-    ASSERT_EQ(header.e_phnum, 1u);
-    const Elf64_Phdr load =
-        test_support::read_elf_struct_for_test<Elf64_Phdr>(image, header.e_phoff);
-    ASSERT_EQ(load.p_type, PT_LOAD);
-    ASSERT_NE(load.p_flags & PF_X, 0u);
-    for (const Section *section : source.allocated_executable_sections()) {
-      ASSERT_GE(section->vaddr(), load.p_vaddr);
-      ASSERT_LE(section->vaddr() + section->size(), load.p_vaddr + load.p_filesz);
-      ASSERT_EQ(section->sectionOffset() - load.p_offset, section->vaddr() - load.p_vaddr);
-    }
-    const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
-    ASSERT_NE(decoder, nullptr);
-    const std::span<const uint32_t> tail_words(reinterpret_cast<const uint32_t *>(text.data() + 4),
-                                               1);
-    const DecodeResult decoded = decoder->decode_window(tail_words, 4);
-    ASSERT_TRUE(decoded.succeeded());
-    if (test_case.text_tail == move.value()) {
-      // This reproducer has no explicit branch or getpc to enter the old guard.
-      EXPECT_EQ(decoded.value()->mnemonic(), "s_mov_b32");
-      EXPECT_FALSE(decoded.value()->branch_offset_bytes());
-    }
-    const size_t route_count =
-        test_case.rejects || test_case.replace_tail ? kFactsRoutes.size() : 1;
-    for (test::FactsRoute route : std::span(kFactsRoutes).first(route_count)) {
-      SCOPED_TRACE(test::facts_route_name(route));
-      test::FactsRouteFixture fixture(source, arch);
-      ASSERT_TRUE(fixture.prepare(route));
-      Instrumentor *batch = &fixture.batch();
-      batch->add_point(
-          {.anchor_offset = test_case.replace_tail ? 4u : 0u,
-           .kind = InstrumentationKind::ReplaceWithInst,
-           .probe_symbol = {},
-           .probe_args = {},
-           .replacement = InstructionReplacement{
-               .expected_bytes =
-                   make_instruction_bytes({test_case.replace_tail ? move.value() : nop.value()}),
-               .replacement_bytes = test_case.replace_tail ? make_instruction_bytes({end.value()})
-                                                           : std::vector<uint8_t>{}}});
-      const Instrumentor::ValidationResult validated = batch->validate_points();
-      const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-      if (test_case.rejects) {
-        EXPECT_FALSE(validated.errors.empty());
-        EXPECT_TRUE(validated.sites.empty());
-        EXPECT_FALSE(result.errors.empty());
-        EXPECT_TRUE(result.elf_bytes.empty());
-        EXPECT_TRUE(result.sites.empty());
-        EXPECT_TRUE(result.patches.empty());
-        EXPECT_TRUE(result.edit_error);
-        if (result.edit_error) {
-          EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-          EXPECT_NE(result.edit_error->message.find("fallthrough"), std::string::npos);
-          EXPECT_EQ(result.edit_error->offset, 4u);
-        }
-      } else {
-        ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-        ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-        ASSERT_EQ(result.sites.size(), 1u);
-        const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
-        ASSERT_TRUE(candidate.is_valid());
-        const Section *target = test_support::find_section(candidate, ".other.target");
-        ASSERT_NE(target, nullptr);
-        EXPECT_GT(target->vaddr(), foreign_target);
-        EXPECT_EQ(test_support::read_elf_struct_for_test<uint32_t>(result.elf_bytes,
-                                                                   target->sectionOffset()),
-                  end.value());
-        if (test_case.moving_foreign) {
-          const Section *origin = test_support::find_section(candidate, ".other.branch");
-          ASSERT_NE(origin, nullptr);
-          EXPECT_EQ(origin->vaddr() + origin->size(), target->vaddr());
-          EXPECT_EQ(test_support::read_elf_struct_for_test<uint32_t>(result.elf_bytes,
-                                                                     origin->sectionOffset()),
-                    move.value());
-        }
-      }
-      EXPECT_TRUE(test::source_image_matches(source, pristine));
-    }
-  }
-}
-
-TEST(CheckedTextEdits, ReplacementGrowthChecksBranchesOriginatingOutsideText) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  ASSERT_TRUE(nop.succeeded());
-  struct ExternalBranchCase {
-    const char *name;
-    uint64_t origin;
-    uint64_t destination;
-    bool terminal_text;
-    bool rejects;
-  };
-  const std::array<ExternalBranchCase, 4> cases = {{
-      {.name = "fixed source to moved target",
-       .origin = 0x200,
-       .destination = 0x30c,
-       .terminal_text = false,
-       .rejects = true},
-      {.name = "moved source to fixed target",
-       .origin = 0x400,
-       .destination = 0x200,
-       .terminal_text = true,
-       .rejects = true},
-      {.name = "source and target move together",
-       .origin = 0x400,
-       .destination = 0x404,
-       .terminal_text = true,
-       .rejects = false},
-      {.name = "source and target remain fixed",
-       .origin = 0x200,
-       .destination = 0x204,
-       .terminal_text = false,
-       .rejects = false},
-  }};
-  for (const ExternalBranchCase &test_case : cases) {
-    SCOPED_TRACE(test_case.name);
-    const std::vector<uint8_t> image =
-        make_external_branch_elf(test_case.origin, test_case.destination, test_case.terminal_text);
-    const std::vector<uint8_t> original_image = image;
-    const AmdGpuCodeObject source(image.data(), image.size());
-    ASSERT_TRUE(source.is_valid());
-    ASSERT_EQ(source.text_sections().size(), 1u);
-    ASSERT_EQ(source.allocated_executable_sections().size(), 3u);
-    const Section *origin = test_support::find_section(source, ".other.branch");
-    const Section *target = test_support::find_section(source, ".other.target");
-    ASSERT_NE(origin, nullptr);
-    ASSERT_NE(target, nullptr);
-    const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-    ASSERT_EQ(header.e_phnum, 1u);
-    const Elf64_Phdr load =
-        test_support::read_elf_struct_for_test<Elf64_Phdr>(image, header.e_phoff);
-    ASSERT_EQ(load.p_type, PT_LOAD);
-    ASSERT_LE(load.p_vaddr, std::min(origin->vaddr(), target->vaddr()));
-    ASSERT_GE(load.p_vaddr + load.p_filesz,
-              std::max(origin->vaddr() + origin->size(), target->vaddr() + target->size()));
-    for (test::FactsRoute route : kFactsRoutes) {
-      SCOPED_TRACE(test::facts_route_name(route));
-      test::FactsRouteFixture fixture(source, arch);
-      ASSERT_TRUE(fixture.prepare(route));
-      Instrumentor *batch = &fixture.batch();
-      batch->add_point(
-          {.anchor_offset = 0,
-           .kind = InstrumentationKind::ReplaceWithInst,
-           .probe_symbol = {},
-           .probe_args = {},
-           .replacement = InstructionReplacement{
-               .expected_bytes = make_instruction_bytes({nop.value()}), .replacement_bytes = {}}});
-      const Instrumentor::ValidationResult validated = batch->validate_points();
-      const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-      if (test_case.rejects) {
-        EXPECT_FALSE(validated.errors.empty());
-        EXPECT_TRUE(validated.sites.empty());
-        EXPECT_FALSE(result.errors.empty());
-        EXPECT_TRUE(result.elf_bytes.empty());
-        EXPECT_TRUE(result.sites.empty());
-        EXPECT_TRUE(result.patches.empty());
-        ASSERT_TRUE(result.edit_error);
-        EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-        // Require the new branch-displacement guard, not an unrelated ELF gate.
-        EXPECT_NE(result.edit_error->message.find("branch"), std::string::npos);
-      } else {
-        ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-        ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-        ASSERT_EQ(result.sites.size(), 1u);
-        const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
-        ASSERT_TRUE(candidate.is_valid());
-        const Section *moved_origin = test_support::find_section(candidate, ".other.branch");
-        const Section *moved_target = test_support::find_section(candidate, ".other.target");
-        ASSERT_NE(moved_origin, nullptr);
-        ASSERT_NE(moved_target, nullptr);
-        EXPECT_EQ(moved_origin->vaddr() - origin->vaddr(), moved_target->vaddr() - target->vaddr());
-        EXPECT_EQ(moved_origin->vaddr() > origin->vaddr(), test_case.terminal_text);
-        EXPECT_EQ(std::memcmp(moved_origin->data(), origin->data(), origin->size()), 0);
-        const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
-        ASSERT_NE(decoder, nullptr);
-        const std::span<const uint32_t> words(
-            reinterpret_cast<const uint32_t *>(moved_origin->data()), 1);
-        const DecodeResult decoded = decoder->decode_window(words, moved_origin->vaddr());
-        ASSERT_TRUE(decoded.succeeded());
-        ASSERT_TRUE(decoded.value()->branch_offset_bytes());
-        const std::optional<uint64_t> actual_target =
-            add_signed_offset(moved_origin->vaddr() + decoded.value()->size(),
-                              *decoded.value()->branch_offset_bytes());
-        ASSERT_TRUE(actual_target);
-        EXPECT_EQ(*actual_target, moved_target->vaddr());
-      }
-      EXPECT_TRUE(test::source_image_matches(source, original_image));
-    }
-  }
-}
-
+// The undecodable word sits in a second executable section, so admission refuses the object
+// before decoding: only one executable section, `.text`, is rewritable (OneExecutableText).
 TEST(CheckedTextEdits, ReplacementRejectsUndecodableExternalExecutableSection) {
   constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
   const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
@@ -2537,15 +2066,13 @@ TEST(CheckedTextEdits, ReplacementRejectsUndecodableExternalExecutableSection) {
     TextEditError error;
     if (route == 1) {
       if (!seed.instruction_boundaries(error)) {
-        EXPECT_NE(error.code, TextEditErrorCode::None);
-        EXPECT_FALSE(error.message.empty());
+        test_support::expect_elf_assumption_refusal(error, ElfAssumption::OneExecutableText);
         continue;
       }
     } else if (route == 2) {
       FailureOr<std::unique_ptr<Instrumentor>> fork = seed.fork(error);
       if (fork.failed()) {
-        EXPECT_NE(error.code, TextEditErrorCode::None);
-        EXPECT_FALSE(error.message.empty());
+        test_support::expect_elf_assumption_refusal(error, ElfAssumption::OneExecutableText);
         continue;
       }
       child = std::move(fork).value();
@@ -2566,574 +2093,140 @@ TEST(CheckedTextEdits, ReplacementRejectsUndecodableExternalExecutableSection) {
     EXPECT_TRUE(result.elf_bytes.empty());
     EXPECT_TRUE(result.sites.empty());
     EXPECT_TRUE(result.patches.empty());
-    ASSERT_TRUE(result.edit_error);
-    EXPECT_NE(result.edit_error->code, TextEditErrorCode::None);
-    EXPECT_FALSE(result.edit_error->message.empty());
+    test_support::expect_elf_assumption_refusal(result.edit_error,
+                                                ElfAssumption::OneExecutableText);
   }
   EXPECT_TRUE(test::source_image_matches(source, original_image));
 }
 
-TEST(CheckedTextEdits, ReplacementChecksIncomingBranchesFromExternalSections) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
+// The fixture's helper section is cleared so .text is the only executable section; a retained
+// branch to code no section covers must still keep its target.
+TEST(CheckedTextEdits, ReplacementGrowthRejectsRetainedBranchesToMovedTargets) {
+  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna2;
   const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  const util::FailureOr<uint32_t> end = build_s_endpgm(arch);
   ASSERT_TRUE(nop.succeeded());
-  ASSERT_TRUE(end.succeeded());
-  for (const uint64_t destination : {0x304u, 0x308u}) {
-    SCOPED_TRACE(destination);
-    std::vector<uint8_t> image = make_external_branch_elf(0x200, 0x400, true);
-    const std::optional<uint32_t> incoming =
-        test::expected_replacement_branch(0x200, destination, arch);
-    ASSERT_TRUE(incoming);
-    test_support::write_elf_struct_for_test(image, 0x200, *incoming);
-    // Keep an eight-byte instruction in .text and enter either its anchor or
-    // its interior literal from the separate executable section.
-    test_support::write_elf_struct_for_test(image, 0x304, uint32_t{0xbe8000ffu});
-    test_support::write_elf_struct_for_test(image, 0x308, uint32_t{0x12345678u});
-    const std::vector<uint8_t> original_image = image;
+  // Cases: sectionless shifted LOAD, containing LOAD file tail, containing LOAD zero-fill tail.
+  for (int scenario = 0; scenario < 3; ++scenario) {
+    SCOPED_TRACE(scenario);
+    const uint64_t target = scenario == 0 ? 0x1400 : 0x400;
+    const int64_t displacement = static_cast<int64_t>(target) - 0x308;
+    const util::FailureOr<uint32_t> branch = build_s_branch(displacement / 4, arch);
+    ASSERT_TRUE(branch.succeeded());
+    std::vector<uint8_t> image = without_helper_section(
+        make_branch_to_other_section_elf(branch.value(), /*helper_after_text=*/true));
+    if (scenario != 0) {
+      const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+      Elf64_Phdr segment =
+          test_support::read_elf_struct_for_test<Elf64_Phdr>(image, header.e_phoff);
+      segment.p_filesz = scenario == 2 ? 12 : 0x104;
+      segment.p_memsz = 0x104;
+      const Elf64_Phdr unused = {};
+      test_support::write_elf_struct_for_test(image, header.e_phoff, segment);
+      test_support::write_elf_struct_for_test(image, header.e_phoff + sizeof(segment), unused);
+    }
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    for (test::FactsRoute route : kFactsRoutes) {
-      SCOPED_TRACE(test::facts_route_name(route));
-      test::FactsRouteFixture fixture(source, arch);
-      ASSERT_TRUE(fixture.prepare(route));
-      Instrumentor *batch = &fixture.batch();
-      batch->add_point(
-          {.anchor_offset = 4,
-           .kind = InstrumentationKind::ReplaceWithInst,
-           .probe_symbol = {},
-           .probe_args = {},
-           .replacement = InstructionReplacement{
-               .expected_bytes = make_instruction_bytes({0xbe8000ffu, 0x12345678u}),
-               .replacement_bytes = make_instruction_bytes({nop.value(), end.value()})}});
-      const Instrumentor::ValidationResult validated = batch->validate_points();
-      const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-      if (destination == 0x308) {
-        EXPECT_FALSE(validated.errors.empty());
-        EXPECT_TRUE(validated.sites.empty());
-        EXPECT_FALSE(result.errors.empty());
-        EXPECT_TRUE(result.elf_bytes.empty());
-        EXPECT_TRUE(result.sites.empty());
-        EXPECT_TRUE(result.patches.empty());
-        ASSERT_TRUE(result.edit_error);
-        EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-        EXPECT_EQ(result.edit_error->offset, 8u);
-      } else {
-        ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-        ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-        EXPECT_EQ(result.sites.size(), 1u);
-      }
-      EXPECT_TRUE(test::source_image_matches(source, original_image));
-    }
-  }
-}
-
-TEST(CheckedTextEdits, RelocatableForeignBranchesKeepSectionRelativeCoordinates) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  const util::FailureOr<uint32_t> end = build_s_endpgm(arch);
-  const std::optional<uint32_t> branch = test::expected_replacement_branch(0, 8, arch);
-  ASSERT_TRUE(nop.succeeded());
-  ASSERT_TRUE(end.succeeded());
-  ASSERT_TRUE(branch);
-  std::vector<uint8_t> image = make_external_branch_elf(0x200, 0x400, true);
-  const AmdGpuCodeObject linked(image.data(), image.size());
-  ASSERT_TRUE(linked.is_valid());
-  std::vector<Elf64_Shdr> sections = CodeObjectPatcher(linked).section_headers();
-  const Section *foreign = test_support::find_section(linked, ".other.branch");
-  ASSERT_NE(foreign, nullptr);
-  ASSERT_TRUE(foreign->sectionHeaderIndex());
-  Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-  header.e_type = ET_REL;
-  header.e_phoff = 0;
-  header.e_phnum = 0;
-  for (Elf64_Shdr &section : sections) {
-    if ((section.sh_flags & SHF_ALLOC) != 0) {
-      section.sh_addr = 0;
-    }
-  }
-  sections[*foreign->sectionHeaderIndex()].sh_size = 12;
-  test_support::write_elf_struct_for_test(image, 0x200, *branch);
-  test_support::write_elf_struct_for_test(image, 0x204, nop.value());
-  test_support::write_elf_struct_for_test(image, 0x208, end.value());
-  // The foreign branch targets its own section's instruction at offset 8.
-  // That coordinate is unrelated to the literal at .text+8 in an ET_REL image.
-  test_support::write_elf_struct_for_test(image, 0x304, uint32_t{0xbe8000ffu});
-  test_support::write_elf_struct_for_test(image, 0x308, uint32_t{0x12345678u});
-  test_support::write_elf_struct_for_test(image, 0, header);
-  std::memcpy(image.data() + header.e_shoff, sections.data(), sections.size() * sizeof(Elf64_Shdr));
-  const std::vector<uint8_t> original_image = image;
-  const AmdGpuCodeObject source(image.data(), image.size());
-  ASSERT_TRUE(source.is_valid());
-  ASSERT_EQ(source.allocated_executable_sections().size(), 3u);
-  for (const Section *section : source.allocated_executable_sections()) {
-    ASSERT_EQ(section->vaddr(), 0u);
-  }
-  for (test::FactsRoute route : kFactsRoutes) {
-    SCOPED_TRACE(test::facts_route_name(route));
-    test::FactsRouteFixture fixture(source, arch);
-    ASSERT_TRUE(fixture.prepare(route));
-    Instrumentor *batch = &fixture.batch();
-    if (route == test::FactsRoute::Queried) {
-      const InstructionBoundaries *boundaries = fixture.queried_facts();
-      ASSERT_NE(boundaries, nullptr);
-      EXPECT_EQ(boundaries->entries().size(), 2u);
-      EXPECT_EQ(boundaries->find(8), nullptr);
-    }
-    batch->add_point(
-        {.anchor_offset = 4,
+    ASSERT_EQ(source.allocated_executable_sections().size(), 1u);
+    Instrumentor batch(source, arch);
+    batch.add_point(
+        {.anchor_offset = 0,
          .kind = InstrumentationKind::ReplaceWithInst,
          .probe_symbol = {},
          .probe_args = {},
          .replacement = InstructionReplacement{
-             .expected_bytes = make_instruction_bytes({0xbe8000ffu, 0x12345678u}),
-             .replacement_bytes = make_instruction_bytes({nop.value(), end.value()})}});
-    const Instrumentor::ValidationResult validated = batch->validate_points();
-    ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-    ASSERT_EQ(validated.sites.size(), 1u);
-    const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-    ASSERT_EQ(result.sites.size(), 1u);
-    const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
-    ASSERT_TRUE(candidate.is_valid());
-    const Section *retained = test_support::find_section(candidate, ".other.branch");
-    ASSERT_NE(retained, nullptr);
-    EXPECT_EQ(retained->vaddr(), 0u);
-    EXPECT_EQ(retained->size(), 12u);
-    EXPECT_EQ(std::memcmp(retained->data(), original_image.data() + 0x200, 12), 0);
-    EXPECT_TRUE(test::source_image_matches(source, original_image));
-  }
-}
-
-TEST(CheckedTextEdits, ReplacementRetainsPcReadsOriginatingOutsideText) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  const util::FailureOr<uint32_t> getpc = build_s_getpc_b64(0, arch);
-  ASSERT_TRUE(nop.succeeded());
-  ASSERT_TRUE(getpc.succeeded());
-  // A foreign PC read at section offset zero is retained when .text+0 is
-  // replaced. Cover both a fixed origin and one moving with later storage.
-  for (const uint64_t origin : {0x200u, 0x400u}) {
-    SCOPED_TRACE(origin);
-    std::vector<uint8_t> image = make_external_branch_elf(origin, 0x404, true);
-    test_support::write_elf_struct_for_test(image, origin, getpc.value());
-    const std::vector<uint8_t> original_image = image;
-    const AmdGpuCodeObject source(image.data(), image.size());
-    ASSERT_TRUE(source.is_valid());
-    for (test::FactsRoute route : kFactsRoutes) {
-      SCOPED_TRACE(test::facts_route_name(route));
-      test::FactsRouteFixture fixture(source, arch);
-      ASSERT_TRUE(fixture.prepare(route));
-      Instrumentor *batch = &fixture.batch();
-      batch->add_point(
-          {.anchor_offset = 0,
-           .kind = InstrumentationKind::ReplaceWithInst,
-           .probe_symbol = {},
-           .probe_args = {},
-           .replacement = InstructionReplacement{
-               .expected_bytes = make_instruction_bytes({nop.value()}), .replacement_bytes = {}}});
-      const Instrumentor::ValidationResult validated = batch->validate_points();
-      const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-      EXPECT_FALSE(validated.errors.empty());
-      EXPECT_TRUE(validated.sites.empty());
-      EXPECT_FALSE(result.errors.empty());
-      EXPECT_TRUE(result.elf_bytes.empty());
-      EXPECT_TRUE(result.sites.empty());
-      EXPECT_TRUE(result.patches.empty());
-      ASSERT_TRUE(result.edit_error);
+             .expected_bytes = make_instruction_bytes({nop.value()}), .replacement_bytes = {}}});
+    const Instrumentor::ValidationResult validated = batch.validate_points();
+    const InstrumentedCodeObject result = batch.patch();
+    EXPECT_FALSE(validated.errors.empty());
+    EXPECT_TRUE(validated.sites.empty());
+    EXPECT_FALSE(result.errors.empty());
+    if (!validated.errors.empty()) {
+      EXPECT_NE(validated.errors.front().find("retained direct branch"), std::string::npos);
+    }
+    if (!result.errors.empty()) {
+      EXPECT_NE(result.errors.front().find("retained direct branch"), std::string::npos);
+    }
+    EXPECT_TRUE(result.elf_bytes.empty());
+    EXPECT_TRUE(result.sites.empty());
+    EXPECT_TRUE(result.edit_error.has_value());
+    if (result.edit_error) {
       EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-      EXPECT_NE(result.edit_error->message.find("PC-relative"), std::string::npos);
-      EXPECT_TRUE(test::source_image_matches(source, original_image));
+      EXPECT_EQ(result.edit_error->offset, 4u);
     }
+    EXPECT_TRUE(test::source_image_matches(source, image));
   }
 }
 
-// Append a file-backed relocation and its null dynamic symbol using the same
-// old-section-table placement as with_relative64_reference.
-std::vector<uint8_t> with_foreign_instruction_relocation(std::vector<uint8_t> image, uint64_t place,
-                                                         uint32_t type, int64_t addend,
-                                                         bool dynamic) {
-  Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-  std::vector<Elf64_Shdr> sections =
-      test_support::read_elf_array_for_test<Elf64_Shdr>(image, header.e_shoff, header.e_shnum);
-  Elf64_Phdr load = test_support::read_elf_struct_for_test<Elf64_Phdr>(image, header.e_phoff);
-  const uint64_t symbol_offset = header.e_shoff;
-  const uint64_t relocation_offset = symbol_offset + sizeof(Elf64_Sym);
-  const uint32_t symbol_index = static_cast<uint32_t>(sections.size());
-  sections.push_back({.sh_name = 0,
-                      .sh_type = SHT_DYNSYM,
-                      .sh_flags = SHF_ALLOC,
-                      .sh_addr = symbol_offset,
-                      .sh_offset = symbol_offset,
-                      .sh_size = sizeof(Elf64_Sym),
-                      .sh_link = header.e_shstrndx,
-                      .sh_info = 1,
-                      .sh_addralign = alignof(Elf64_Sym),
-                      .sh_entsize = sizeof(Elf64_Sym)});
-  sections.push_back({.sh_name = 0,
-                      .sh_type = SHT_RELA,
-                      .sh_flags = SHF_ALLOC,
-                      .sh_addr = relocation_offset,
-                      .sh_offset = relocation_offset,
-                      .sh_size = sizeof(Elf64_Rela),
-                      .sh_link = symbol_index,
-                      .sh_info = dynamic ? SHN_UNDEF : 1u,
-                      .sh_addralign = alignof(Elf64_Rela),
-                      .sh_entsize = sizeof(Elf64_Rela)});
-  const Elf64_Rela relocation = {.r_offset = place, .r_info = type, .r_addend = addend};
-  header.e_ident[EI_VERSION] = 1;
-  header.e_ident[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
-  header.e_shoff = relocation_offset + sizeof(relocation);
-  header.e_shnum = static_cast<uint16_t>(sections.size());
-  load.p_flags |= 0x2u; // PF_W
-  load.p_filesz = header.e_shoff - load.p_offset;
-  load.p_memsz = load.p_filesz;
-  image.resize(header.e_shoff + sections.size() * sizeof(Elf64_Shdr));
-  test_support::write_elf_struct_for_test(image, 0, header);
-  test_support::write_elf_struct_for_test(image, header.e_phoff, load);
-  test_support::write_elf_struct_for_test(image, symbol_offset, Elf64_Sym{});
-  test_support::write_elf_struct_for_test(image, relocation_offset, relocation);
-  std::memcpy(image.data() + header.e_shoff, sections.data(), sections.size() * sizeof(Elf64_Shdr));
-  return image;
-}
-
-TEST(CheckedTextEdits, ReplacementRejectsLoaderWritesIntoForeignInstructionFacts) {
-  constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
-  constexpr uint64_t origin = 0x200;
-  constexpr uint64_t destination = 0x400;
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
-  const std::optional<uint32_t> branch =
-      test::expected_replacement_branch(origin, destination, arch);
-  ASSERT_TRUE(nop.succeeded());
-  ASSERT_TRUE(branch);
-  struct ForeignRelocationCase {
-    const char *name;
-    uint64_t place;
-    uint32_t type;
-    bool dynamic;
-    bool rejects;
-  };
-  const std::array<ForeignRelocationCase, 5> cases = {{
-      {.name = "dynamic write changes foreign instruction",
-       .place = origin,
-       .type = R_AMDGPU_ABS32_LO,
-       .dynamic = true,
-       .rejects = true},
-      {.name = "dynamic write touches foreign section end",
-       .place = origin + 4,
-       .type = R_AMDGPU_ABS32_LO,
-       .dynamic = true,
-       .rejects = false},
-      {.name = "explicit-target write retains static dispatch",
-       .place = origin,
-       .type = R_AMDGPU_ABS32_LO,
-       .dynamic = false,
-       .rejects = false},
-      {.name = "explicit-target NONE remains inert",
-       .place = origin,
-       .type = R_AMDGPU_NONE,
-       .dynamic = false,
-       .rejects = false},
-      {.name = "dynamic NONE retains rejection",
-       .place = origin,
-       .type = R_AMDGPU_NONE,
-       .dynamic = true,
-       .rejects = true},
-  }};
-  for (const ForeignRelocationCase &test_case : cases) {
-    SCOPED_TRACE(test_case.name);
-    std::vector<uint8_t> image = make_external_branch_elf(origin, destination, true);
-    // On disk the instruction has no branch reference. The loader's ABS32_LO
-    // write can replace that instruction with the linked branch encoding.
-    test_support::write_elf_struct_for_test(image, origin, nop.value());
-    image = with_foreign_instruction_relocation(std::move(image), test_case.place, test_case.type,
-                                                *branch, test_case.dynamic);
-    const std::vector<uint8_t> original_image = image;
-    const AmdGpuCodeObject source(image.data(), image.size());
-    ASSERT_TRUE(source.is_valid());
-    const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-    const std::vector<Elf64_Shdr> sections =
-        test_support::read_elf_array_for_test<Elf64_Shdr>(image, header.e_shoff, header.e_shnum);
-    ASSERT_EQ(classify_rocr_relocation_section(header, sections, sections.back()),
-              test_case.dynamic ? RocrRelocationSectionMode::Dynamic
-                                : RocrRelocationSectionMode::ExplicitTarget);
-    const CodeObjectPatcher patcher(source);
-    ASSERT_FALSE(patcher.has_relocations_within_text());
-    ASSERT_FALSE(patcher.has_malformed_rocr_relocation_section());
-    ASSERT_EQ(patcher.has_rocr_rejected_none_relocation(),
-              test_case.dynamic && test_case.type == R_AMDGPU_NONE);
-    const std::optional<uint32_t> loaded_word =
-        test_support::read_loaded_value<uint32_t>(image, origin);
-    ASSERT_TRUE(loaded_word);
-    ASSERT_EQ(*loaded_word, nop.value());
-    for (int route = 0; route < 4; ++route) {
-      SCOPED_TRACE(route);
-      Instrumentor seed(source, arch);
-      Instrumentor *batch = &seed;
-      std::unique_ptr<Instrumentor> child;
-      TextEditError error;
-      if (route == 1) {
-        const InstructionBoundaries *facts = seed.instruction_boundaries(error);
-        if (!facts) {
-          EXPECT_TRUE(test_case.rejects);
-          EXPECT_EQ(error.code, TextEditErrorCode::UnsupportedReferences);
-          EXPECT_FALSE(error.message.empty());
-          continue;
-        }
-        EXPECT_FALSE(test_case.rejects) << "query published untrustworthy instruction facts";
-      } else if (route >= 2) {
-        if (route == 3) {
-          seed.add_point_by_offset(0);
-          const Instrumentor::ValidationResult warmed = seed.validate_points();
-          if (!warmed.errors.empty()) {
-            EXPECT_TRUE(test_case.rejects);
-            EXPECT_TRUE(warmed.sites.empty());
-            ASSERT_TRUE(warmed.edit_error);
-            EXPECT_EQ(warmed.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-            continue;
-          }
-          EXPECT_EQ(warmed.sites.size(), 1u);
-        }
-        FailureOr<std::unique_ptr<Instrumentor>> fork = seed.fork(error);
-        if (fork.failed()) {
-          EXPECT_TRUE(test_case.rejects);
-          EXPECT_EQ(error.code, TextEditErrorCode::UnsupportedReferences);
-          EXPECT_FALSE(error.message.empty());
-          continue;
-        }
-        EXPECT_FALSE(test_case.rejects) << "fork published untrustworthy instruction facts";
-        child = std::move(fork).value();
-        batch = child.get();
-      }
-      batch->add_point(
-          {.anchor_offset = 0,
-           .kind = InstrumentationKind::ReplaceWithInst,
-           .probe_symbol = {},
-           .probe_args = {},
-           .replacement = InstructionReplacement{
-               .expected_bytes = make_instruction_bytes({nop.value()}), .replacement_bytes = {}}});
-      const Instrumentor::ValidationResult validated = batch->validate_points();
-      const InstrumentedCodeObjectDebug result = batch->patch_with_debug_summaries();
-      if (test_case.rejects) {
-        EXPECT_FALSE(validated.errors.empty());
-        EXPECT_TRUE(validated.sites.empty());
-        EXPECT_FALSE(result.errors.empty());
-        EXPECT_TRUE(result.elf_bytes.empty());
-        EXPECT_TRUE(result.sites.empty());
-        EXPECT_TRUE(result.patches.empty());
-        EXPECT_TRUE(result.edit_error);
-        if (result.edit_error) {
-          EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-          EXPECT_NE(result.edit_error->message.find("relocation"), std::string::npos);
-        }
-      } else {
-        ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-        ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-        EXPECT_EQ(result.sites.size(), 1u);
-        EXPECT_FALSE(result.elf_bytes.empty());
-      }
-    }
-    EXPECT_TRUE(test::source_image_matches(source, original_image));
-  }
-}
-
-TEST(CheckedTextEdits, ReplacementGrowthRejectsRetainedBranchesToMovedTargets) {
+// Controls for ReplacementGrowthRejectsRetainedBranchesToMovedTargets on the same fixture: growth
+// keeps a retained branch to .text on its target, and a replaced branch to the moved helper no
+// longer needs one.
+TEST(CheckedTextEdits, ReplacementGrowthKeepsBranchesToTextAndDropsReplacedBranches) {
   constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna2;
   const util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
   const util::FailureOr<uint32_t> endpgm = build_s_endpgm(arch);
   ASSERT_TRUE(nop.succeeded() && endpgm.succeeded());
-  // Cases: later, same-text, removed, earlier, sectionless shifted LOAD,
-  // containing LOAD file tail, containing LOAD zero-fill tail.
-  for (int scenario = 0; scenario < 7; ++scenario) {
-    SCOPED_TRACE(scenario);
-    const bool later = scenario != 3;
-    const uint64_t target = scenario == 1 ? 0x308 : scenario >= 5 ? 0x400 : later ? 0x1400 : 0x200;
+  for (const bool replace_branch : {false, true}) {
+    SCOPED_TRACE(replace_branch ? "branch to the helper, replaced" : "branch to .text, retained");
+    const uint64_t target = replace_branch ? 0x1400 : 0x308;
     const int64_t displacement = static_cast<int64_t>(target) - 0x308;
     const util::FailureOr<uint32_t> branch = build_s_branch(displacement / 4, arch);
     ASSERT_TRUE(branch.succeeded());
-    std::vector<uint8_t> image = make_branch_to_other_section_elf(branch.value(), later);
-    if (scenario >= 4) {
-      const Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-      const Elf64_Shdr unsectioned = {};
-      test_support::write_elf_struct_for_test(image, header.e_shoff + sizeof(Elf64_Shdr),
-                                              unsectioned);
-      if (scenario >= 5) {
-        Elf64_Phdr segment =
-            test_support::read_elf_struct_for_test<Elf64_Phdr>(image, header.e_phoff);
-        segment.p_filesz = scenario == 6 ? 12 : 0x104;
-        segment.p_memsz = 0x104;
-        const Elf64_Phdr unused = {};
-        test_support::write_elf_struct_for_test(image, header.e_phoff, segment);
-        test_support::write_elf_struct_for_test(image, header.e_phoff + sizeof(segment), unused);
-      }
-    }
+    const std::vector<uint8_t> image = without_helper_section(
+        make_branch_to_other_section_elf(branch.value(), /*helper_after_text=*/true));
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    const Section *helper =
-        test_support::find_section(source, later ? ".text.late" : ".text.early");
-    if (scenario < 4) {
-      ASSERT_NE(helper, nullptr);
-    }
-    // The three sectionless negatives exercise the mapping predicates directly.
-    for (test::FactsRoute route :
-         std::span(kFactsRoutes).first(scenario < 4 ? kFactsRoutes.size() : 1)) {
+    ASSERT_EQ(source.allocated_executable_sections().size(), 1u);
+    for (test::FactsRoute route : kFactsRoutes) {
       SCOPED_TRACE(test::facts_route_name(route));
       test::FactsRouteFixture fixture(source, arch);
       ASSERT_TRUE(fixture.prepare(route));
-      Instrumentor *batch = &fixture.batch();
-      InstrumentationPoint point = {
-          .anchor_offset = scenario == 2 ? 4u : 0u,
-          .kind = InstrumentationKind::ReplaceWithInst,
-          .probe_symbol = {},
-          .probe_args = {},
-          .replacement = InstructionReplacement{
-              .expected_bytes =
-                  make_instruction_bytes({scenario == 2 ? branch.value() : nop.value()}),
-              .replacement_bytes = scenario == 2 ? make_instruction_bytes({endpgm.value()})
-                                                 : std::vector<uint8_t>{}}};
-      batch->add_point(std::move(point));
-      const Instrumentor::ValidationResult validated = batch->validate_points();
-      const InstrumentedCodeObject result = batch->patch();
-      if (scenario == 0 || scenario >= 4) {
-        EXPECT_FALSE(validated.errors.empty());
-        EXPECT_TRUE(validated.sites.empty());
-        EXPECT_FALSE(result.errors.empty());
-        if (!validated.errors.empty()) {
-          EXPECT_NE(validated.errors.front().find("retained direct branch"), std::string::npos);
-        }
-        if (!result.errors.empty()) {
-          EXPECT_NE(result.errors.front().find("retained direct branch"), std::string::npos);
-        }
-        EXPECT_TRUE(result.elf_bytes.empty());
-        EXPECT_TRUE(result.sites.empty());
-        EXPECT_TRUE(result.edit_error.has_value());
-        if (result.edit_error) {
-          EXPECT_EQ(result.edit_error->code, TextEditErrorCode::UnsupportedReferences);
-          EXPECT_EQ(result.edit_error->offset, 4u);
-        }
-      } else {
-        ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-        ASSERT_EQ(validated.sites.size(), 1u);
-        ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-        ASSERT_EQ(result.sites.size(), 1u);
-        const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
-        ASSERT_TRUE(candidate.is_valid());
-        const Section *text = test_support::find_section(candidate, ".text");
-        const Section *moved_helper =
-            test_support::find_section(candidate, later ? ".text.late" : ".text.early");
-        ASSERT_NE(text, nullptr);
-        ASSERT_NE(moved_helper, nullptr);
-        EXPECT_EQ(moved_helper->vaddr(), helper->vaddr() + (later ? 4096 : 0));
-        const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
-        ASSERT_NE(decoder, nullptr);
-        uint32_t word = 0;
-        std::memcpy(&word, text->data() + 4, sizeof(word));
-        const DecodeResult decoded = decoder->decode_window(std::span(&word, 1), 4);
-        ASSERT_TRUE(decoded.succeeded());
-        ASSERT_TRUE(decoded.value()->branch_offset_bytes());
-        const std::optional<uint64_t> destination = add_signed_offset(
-            text->vaddr() + 4 + decoded.value()->size(), *decoded.value()->branch_offset_bytes());
-        const uint64_t expected =
-            scenario == 2 ? text->vaddr() + result.sites.front().guest_offset : target;
-        EXPECT_EQ(destination, expected);
-      }
+      Instrumentor &batch = fixture.batch();
+      batch.add_point(
+          {.anchor_offset = replace_branch ? 4u : 0u,
+           .kind = InstrumentationKind::ReplaceWithInst,
+           .probe_symbol = {},
+           .probe_args = {},
+           .replacement = InstructionReplacement{
+               .expected_bytes =
+                   make_instruction_bytes({replace_branch ? branch.value() : nop.value()}),
+               .replacement_bytes = replace_branch ? make_instruction_bytes({endpgm.value()})
+                                                   : std::vector<uint8_t>{}}});
+      const Instrumentor::ValidationResult validated = batch.validate_points();
+      const InstrumentedCodeObject result = batch.patch();
+      ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
+      ASSERT_EQ(validated.sites.size(), 1u);
+      ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+      ASSERT_EQ(result.sites.size(), 1u);
+      const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
+      ASSERT_TRUE(candidate.is_valid());
+      const Section *text = test_support::find_section(candidate, ".text");
+      ASSERT_NE(text, nullptr);
+      // The word at .text + 4 is the retained branch, or the branch to the replaced site's
+      // trampoline.
+      const std::unique_ptr<Decoder> decoder = Decoder::create(arch);
+      ASSERT_NE(decoder, nullptr);
+      uint32_t word = 0;
+      std::memcpy(&word, text->data() + 4, sizeof(word));
+      const DecodeResult decoded = decoder->decode_window(std::span(&word, 1), 4);
+      ASSERT_TRUE(decoded.succeeded());
+      ASSERT_TRUE(decoded.value()->branch_offset_bytes());
+      const std::optional<uint64_t> destination = add_signed_offset(
+          text->vaddr() + 4 + decoded.value()->size(), *decoded.value()->branch_offset_bytes());
+      const uint64_t expected =
+          replace_branch ? text->vaddr() + result.sites.front().guest_offset : target;
+      EXPECT_EQ(destination, expected);
       EXPECT_TRUE(test::source_image_matches(source, image));
     }
   }
-}
-
-TEST(CheckedTextEdits, PreservesBranchToEarlierExecutableSection) {
-  constexpr rocjitsu::IsaFamily kRdna2 = rocjitsu::IsaFamily::Rdna2;
-  // The branch at 0x304 uses next PC 0x308: (0x200 - 0x308) / 4 = -66.
-  const util::FailureOr<uint32_t> branch = build_s_branch(-66, kRdna2);
-  ASSERT_TRUE(branch.succeeded());
-  const std::vector<uint8_t> image = make_branch_to_other_section_elf(branch.value());
-  const std::vector<uint8_t> pristine = image;
-  const AmdGpuCodeObject object(image.data(), image.size());
-  ASSERT_TRUE(object.is_valid());
-  ASSERT_EQ(object.text_sections().size(), 1u);
-  ASSERT_EQ(object.allocated_executable_sections().size(), 2u);
-  const Section &text = *object.text_sections().front();
-  ASSERT_EQ(text.vaddr(), 0x300u);
-  const Section *early = test_support::find_section(object, ".text.early");
-  ASSERT_NE(early, nullptr);
-  ASSERT_EQ(early->vaddr(), 0x200u);
-  ASSERT_EQ(early->flags() & (SHF_ALLOC | SHF_EXECINSTR), SHF_ALLOC | SHF_EXECINSTR);
-  Instrumentor instrumentor(object, kRdna2);
-  instrumentor.add_point_by_offset(0);
-  const Instrumentor::ValidationResult validated = instrumentor.validate_points();
-  ASSERT_TRUE(validated.errors.empty()) << validated.errors.front();
-  ASSERT_EQ(validated.sites.size(), 1u);
-  ASSERT_EQ(validated.sites.front().anchor_offset, 0u);
-  const InstrumentedCodeObject result = instrumentor.patch();
-  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-  ASSERT_FALSE(result.elf_bytes.empty());
-  ASSERT_EQ(result.sites.size(), 1u);
-  const AmdGpuCodeObject patched(result.elf_bytes.data(), result.elf_bytes.size());
-  ASSERT_TRUE(patched.is_valid());
-  ASSERT_EQ(patched.text_sections().size(), 1u);
-  ASSERT_EQ(patched.allocated_executable_sections().size(), 2u);
-  const Section &patched_text = *patched.text_sections().front();
-  EXPECT_EQ(patched_text.vaddr(), text.vaddr());
-  ASSERT_GE(patched_text.size(), text.size());
-  EXPECT_EQ(std::memcmp(patched_text.data() + 4, text.data() + 4, sizeof(uint32_t)), 0);
-  const Section *patched_early = test_support::find_section(patched, ".text.early");
-  ASSERT_NE(patched_early, nullptr);
-  EXPECT_EQ(patched_early->vaddr(), early->vaddr());
-  ASSERT_EQ(patched_early->size(), early->size());
-  EXPECT_EQ(std::memcmp(patched_early->data(), early->data(), early->size()), 0);
-  const std::unique_ptr<Decoder> decoder = Decoder::create(kRdna2);
-  ASSERT_NE(decoder, nullptr);
-  uint32_t patched_branch = 0;
-  std::memcpy(&patched_branch, patched_text.data() + 4, sizeof(patched_branch));
-  DecodeResult decoded = decoder->decode_window(std::span(&patched_branch, 1), 0x304);
-  ASSERT_TRUE(decoded.succeeded());
-  EXPECT_EQ(decoded.value()->mnemonic(), "s_branch");
-  ASSERT_TRUE(decoded.value()->branch_offset_bytes());
-  const std::optional<uint64_t> destination =
-      add_signed_offset(decoded.value()->src_loc() + decoded.value()->size(),
-                        *decoded.value()->branch_offset_bytes());
-  ASSERT_TRUE(destination);
-  EXPECT_EQ(*destination, 0x200u);
-  EXPECT_TRUE(test::source_image_matches(object, pristine));
 }
 
 TEST(CheckedTextEdits, RejectsBranchWhoseVirtualAddressUnderflows) {
   // Unlike an address before .text, (0x308 + -195 * 4) = -4 cannot be a VA.
   const util::FailureOr<uint32_t> branch = build_s_branch(-195, rocjitsu::IsaFamily::Rdna2);
   ASSERT_TRUE(branch.succeeded());
-  const std::vector<uint8_t> image = make_branch_to_other_section_elf(branch.value());
+  const std::vector<uint8_t> image =
+      without_helper_section(make_branch_to_other_section_elf(branch.value()));
   expect_reference_result(image, 0, 0, rocjitsu::IsaFamily::Rdna2);
-}
-
-TEST(CheckedTextEdits, ReplacementFactsRetainEarlierSectionAddressesAcrossForks) {
-  constexpr rocjitsu::IsaFamily kRdna2 = rocjitsu::IsaFamily::Rdna2;
-  const util::FailureOr<uint32_t> branch = build_s_branch(-66, kRdna2);
-  const util::FailureOr<uint32_t> nop = build_s_nop(0, kRdna2);
-  const util::FailureOr<uint32_t> replacement = build_s_nop(1, kRdna2);
-  ASSERT_TRUE(branch.succeeded() && nop.succeeded() && replacement.succeeded());
-  const std::vector<uint8_t> image = make_branch_to_other_section_elf(branch.value());
-  const AmdGpuCodeObject source(image.data(), image.size());
-  Instrumentor seed(source, kRdna2);
-  TextEditError error;
-  const InstructionBoundaries *facts = seed.instruction_boundaries(error);
-  ASSERT_NE(facts, nullptr) << error.message;
-  ASSERT_EQ(facts->reference_addresses().size(), 1u);
-  EXPECT_EQ(facts->reference_addresses().front(), 0x200u);
-  FailureOr<std::unique_ptr<Instrumentor>> fork = seed.fork(error);
-  ASSERT_TRUE(fork.succeeded()) << error.message;
-  EXPECT_EQ(fork.value()->instruction_boundaries(error), facts);
-  Instrumentor direct(source, kRdna2);
-  const ReplacementEdit edit = {.offset = 0,
-                                .expected = make_instruction_bytes({nop.value()}),
-                                .replacement = make_instruction_bytes({replacement.value()})};
-  for (Instrumentor *batch : std::array<Instrumentor *, 2>{&direct, fork.value().get()}) {
-    const FailureOr<InstrumentedCodeObject> result =
-        apply_replacements(*batch, std::span(&edit, 1), error);
-    ASSERT_TRUE(result.succeeded()) << error.message;
-    EXPECT_TRUE(matches_checked_output(source, std::span(&edit, 1), result.value().elf_bytes));
-  }
-  EXPECT_TRUE(test::source_image_matches(source, image));
 }
 
 TEST(CheckedTextEdits, BranchReferencesCheckEachVirtualAddressAddition) {
@@ -3259,24 +2352,32 @@ TEST(CheckedTextEdits, InstrumentorChecksSymbolStartAndEndReferences) {
     for (const uint64_t endpoint : {8u, 12u, 16u}) {
       SCOPED_TRACE(endpoint);
       const std::vector<uint8_t> image =
-          with_text_symbol(end_reference ? 0 : endpoint, end_reference ? endpoint : 0, false);
+          with_text_symbol(end_reference ? 0 : endpoint, end_reference ? endpoint : 0);
       expect_reference_result(image, 8,
                               endpoint == 12 ? std::optional<uint64_t>(12) : std::nullopt);
     }
   }
 }
 
-TEST(CheckedTextEdits, RelocatableSymbolsKeepSectionOffsetsWithNonzeroSectionAddress) {
-  for (const bool end_reference : {false, true}) {
-    SCOPED_TRACE(end_reference);
-    for (const uint64_t endpoint : {8u, 12u, 16u}) {
-      SCOPED_TRACE(endpoint);
-      const std::vector<uint8_t> image =
-          with_text_symbol(end_reference ? 0 : endpoint, end_reference ? endpoint : 0, true);
-      expect_reference_result(image, 8,
-                              endpoint == 12 ? std::optional<uint64_t>(12) : std::nullopt);
-    }
-  }
+// A relocatable object is refused because only linked shared objects are rewritten.
+TEST(CheckedTextEdits, InstrumentorRefusesARelocatableObject) {
+  std::vector<uint8_t> image = make_mixed_width_kernel_elf();
+  Elf64_Ehdr header = test_support::read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  header.e_type = ET_REL;
+  test_support::write_elf_struct_for_test(image, 0, header);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  ASSERT_TRUE(object.is_valid());
+  Instrumentor instrumentor(object, kArch);
+  instrumentor.add_point_by_offset(8);
+  const Instrumentor::ValidationResult validated = instrumentor.validate_points();
+  EXPECT_TRUE(validated.sites.empty());
+  test_support::expect_elf_assumption_refusal(validated.edit_error,
+                                              ElfAssumption::LinkedSharedObject);
+  const InstrumentedCodeObject result = instrumentor.patch();
+  EXPECT_TRUE(result.elf_bytes.empty());
+  EXPECT_TRUE(result.sites.empty());
+  test_support::expect_elf_assumption_refusal(result.edit_error, ElfAssumption::LinkedSharedObject);
+  EXPECT_TRUE(test::source_image_matches(object, image));
 }
 
 TEST(CheckedTextEdits, InstrumentorChecksDescriptorEntryInsideAnchor) {

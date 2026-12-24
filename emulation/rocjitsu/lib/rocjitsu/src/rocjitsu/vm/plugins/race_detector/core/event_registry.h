@@ -77,10 +77,26 @@ public:
   };
   using RoutedChanges = std::vector<Distance>;
 
-  void restoreRoutedChanges(const RoutedChanges &changes) {
+  template <typename OnRestored>
+  void restoreRoutedChanges(const RoutedChanges &changes, OnRestored &&onRestored) {
     for (const auto &change : changes | std::views::reverse) {
       if (contains(change.id) && status(change.id) == EventStatus::ACTIVE) {
-        get(change.id).followingUnits[change.slot] = change.previous;
+        auto &event = get(change.id);
+        const int delta =
+            static_cast<int>(event.followingUnits[change.slot]) - static_cast<int>(change.previous);
+        if ((event.satisfiedCounterMask & (uint8_t{1} << change.slot)) == 0 && delta != 0) {
+          onRestored(event.counterObligations[change.slot], delta);
+        }
+        event.followingUnits[change.slot] = change.previous;
+      }
+    }
+  }
+
+  template <typename Fn> void forEachUnsatisfiedObligation(EventId id, Fn &&fn) const {
+    const auto &event = get(id);
+    for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
+      if ((event.satisfiedCounterMask & (uint8_t{1} << i)) == 0) {
+        fn(event.counterObligations[i], event.followingUnits[i]);
       }
     }
   }
@@ -174,10 +190,11 @@ public:
     }
     return std::nullopt;
   }
-  // No identity is needed for a younger issue that accesses no LDS
-  // bytes. Its distance still establishes when a partial wait covers this event.
-  bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
-                         RoutedChanges *changes = nullptr) {
+  /// Fold a younger issue that has no LDS bytes into its older FIFO event.
+  /// Return the increase in the stored distance (zero at saturation), or
+  /// nullopt when this event has no matching pending obligation.
+  std::optional<uint8_t> appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
+                                           RoutedChanges *changes = nullptr) {
     auto &event = get(id);
     for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
       const auto prior = event.counterObligations[i];
@@ -185,15 +202,16 @@ public:
           prior.wait_counter_type() == issue.wait_counter_type() &&
           prior.completion_class() == issue.completion_class()) {
         auto &distance = event.followingUnits[i];
-        if (changes) {
-          changes->push_back({id, i, distance});
-        }
+        const uint8_t previous = distance;
         distance = static_cast<uint8_t>(std::min<int>(std::numeric_limits<uint8_t>::max(),
-                                                      distance + issue.counter_increment()));
-        return true;
+                                                      previous + issue.counter_increment()));
+        if (changes && distance != previous) {
+          changes->push_back({id, i, previous});
+        }
+        return static_cast<uint8_t>(distance - previous);
       }
     }
-    return false;
+    return std::nullopt;
   }
   int pendingCounterIncrement(EventId id, amdgpu::WaitCounterType waitType) const {
     const auto &event = get(id);
@@ -206,10 +224,16 @@ public:
     return 0;
   }
   bool satisfyWaitCounter(EventId id, amdgpu::WaitCounterType waitType) {
+    return satisfyWaitCounter(id, waitType, [](amdgpu::MemoryCounterObligation, uint8_t) {});
+  }
+  template <typename OnSatisfied>
+  bool satisfyWaitCounter(EventId id, amdgpu::WaitCounterType waitType, OnSatisfied &&onSatisfied) {
     auto &event = get(id);
     assert(event.status == EventStatus::ACTIVE);
     for (uint8_t i = 0; i < event.numCounterObligations; ++i) {
-      if (amdgpu::wait_counter_covers(waitType, event.counterObligations[i].wait_counter_type())) {
+      if ((event.satisfiedCounterMask & (uint8_t{1} << i)) == 0 &&
+          amdgpu::wait_counter_covers(waitType, event.counterObligations[i].wait_counter_type())) {
+        onSatisfied(event.counterObligations[i], event.followingUnits[i]);
         event.satisfiedCounterMask |= uint8_t{1} << i;
       }
     }

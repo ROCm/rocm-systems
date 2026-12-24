@@ -24,6 +24,7 @@
 #include "../../../common/LogCapture.hpp"
 #include "../../../common/ProcessIsolatedTestRunner.hpp"
 #include "AsanCheck.h"
+#include "HostAllocLedger.h"
 #include "fakes/gdr_peermem_fakes.h"
 #include "fakes/gdr_probe_fakes.h"
 #include "fakes/hip_fakes.h"
@@ -32,7 +33,18 @@
 #include "net-ib-cast-test-common.h"
 #include "fakes/param_redirect.h"
 
+// gin.cc's ncclCalloc/ncclIbMalloc/free go through g_hostAllocs, so a test can see what a failure exit leaves behind.
+#pragma push_macro("ncclCalloc")
+#pragma push_macro("ncclIbMalloc")
+#undef ncclCalloc
+#undef ncclIbMalloc
+#define ncclCalloc(...) g_hostAllocs.Calloc(__VA_ARGS__, __FILE__, __LINE__, __func__)
+#define ncclIbMalloc(...) g_hostAllocs.Malloc(__VA_ARGS__, __FILE__, __LINE__, __func__)
+#define free(ptr) g_hostAllocs.Free(ptr)
 #include NET_IB_CAST_GIN_CC_PATH
+#undef free
+#pragma pop_macro("ncclIbMalloc")
+#pragma pop_macro("ncclCalloc")
 // gin.cc brings the devices up through init.cc; compiled here so TearDown can reset its netRefCount.
 #include "transport/net_ib_cast/NetIbCastInit.h"
 
@@ -40,6 +52,16 @@ namespace {
 
 using RcclUnitTesting::CaptureLog;
 using RcclUnitTesting::LogHas;
+
+// Checks the exact count a known gin.cc failure exit leaks (AICOMRCCL-3094), then frees it so TearDown's Clean() check
+// still catches any other leak. A fix changes the count, so the pinning test fails.
+void ReleaseKnownLeaks(size_t expected) {
+  EXPECT_EQ(g_hostAllocs.live.size(), expected) << g_hostAllocs.Summary();
+  for (const auto& allocation : g_hostAllocs.live) {
+    std::free(allocation.first);
+  }
+  g_hostAllocs.live.clear();
+}
 
 // One rank's side of the proxy: a send and a recv comm on device 0, a CQ, a QP and a flush QP,
 // all on a fake context; requests come from the comms' own pools the way p2p.cc hands them out.
@@ -93,6 +115,11 @@ class NetIbCastGinMicrotest : public ::testing::Test {
     ResetSocketFakes();
     ResetGdrPeermemFakes();
     ResetGdrProbeFakes();
+    EXPECT_TRUE(g_hostAllocs.Clean()) << "IB-CAST GIN unit: " << g_hostAllocs.Summary();
+    for (const auto& allocation : g_hostAllocs.live) {
+      std::free(allocation.first);
+    }
+    g_hostAllocs.Reset();
   }
 
   // An MR per registration, so lkey/rkey tell the registrations apart.
@@ -448,9 +475,15 @@ TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_IsAnAllGatherOfOneIntPerRank) {
   ASSERT_EQ(IbCastGinIbP2PBarrier(&cComm_), ncclSuccess);
   ASSERT_EQ(sends_.size(), 2u);
   EXPECT_EQ(sends_[0].size, sizeof(int));
+}
+
+// A failed all-gather returns before the barrier frees its buffer.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinRingMicrotest, P2PBarrier_KnownBug_FailedAllGatherLeaksItsBuffer) {
   if (kAsan) GTEST_SKIP() << "the failed barrier leaks its buffer";
   ScopedHook isend(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
   EXPECT_EQ(IbCastGinIbP2PBarrier(&cComm_), ncclSystemError);
+  ReleaseKnownLeaks(1);
 }
 
 
@@ -484,9 +517,12 @@ TEST_F(NetIbCastGinConnectMicrotest, Connect_RetriesUntilBothSidesAreUpAndFillsT
   int h0, h1;
   void* handles[2] = {&h0, &h1};
   void* collComm = nullptr;
-  ASSERT_EQ(IbCastRmaIbProxy.connect(&netConfig_, handles, 2, 1, &lComm_, &collComm, nullptr), ncclSuccess);
+  volatile uint32_t abortFlag = 0;
+  ASSERT_EQ(IbCastRmaIbProxy.connect(&netConfig_, handles, 2, 1, &lComm_, &collComm, &abortFlag), ncclSuccess);
   auto* c = static_cast<struct CastIbGinCollComm*>(collComm);
   ASSERT_NE(c, nullptr);
+  // Kept so the all-gather and the context build can stop on abort.
+  EXPECT_EQ(c->abortFlag, &abortFlag);
   EXPECT_EQ(c->rank, 1);
   EXPECT_EQ(c->nranks, 2);
   EXPECT_EQ(c->ctx, &netConfig_);
@@ -537,10 +573,10 @@ TEST_F(NetIbCastGinConnectMicrotest, Connect_GinTrafficClassWinsOverTheIbOne) {
   void* collComm = nullptr;
   params_.Set("IB_TC", 40);
   ASSERT_EQ(IbCastGinIbConnect(&netConfig_, handles, 2, 0, &lComm_, &collComm, nullptr), ncclSuccess);
-  free(collComm);
+  g_hostAllocs.Free(collComm);
   params_.Set("GIN_IB_TC", 104);
   ASSERT_EQ(IbCastGinIbConnect(&netConfig_, handles, 2, 0, &lComm_, &collComm, nullptr), ncclSuccess);
-  free(collComm);
+  g_hostAllocs.Free(collComm);
   EXPECT_EQ(connectTcs_, (std::vector<int>{40, 104}));
 }
 
@@ -574,7 +610,8 @@ TEST_F(NetIbCastGinConnectMicrotest, Connect_AcceptFailure_ClosesTheSendComm) {
 
 TEST_F(NetIbCastGinMicrotest, CloseColl_NullIsANoOpAndCloseErrorsArePassedUp) {
   EXPECT_EQ(IbCastGinIbCloseColl(nullptr), ncclSuccess);
-  auto* c = static_cast<struct CastIbGinCollComm*>(calloc(1, sizeof(struct CastIbGinCollComm)));
+  struct CastIbGinCollComm* c = nullptr;
+  ASSERT_EQ(g_hostAllocs.Calloc(&c, 1), ncclSuccess);
   c->recvComm = recv_.get();
   c->sendComm = send_.get();
   {
@@ -584,16 +621,18 @@ TEST_F(NetIbCastGinMicrotest, CloseColl_NullIsANoOpAndCloseErrorsArePassedUp) {
   c->recvComm = nullptr;
   ScopedHook closeSend(g_ibCastCloseSend, [](void*) { return ncclSystemError; });
   EXPECT_EQ(IbCastGinIbCloseColl(c), ncclSystemError);
-  free(c);
+  g_hostAllocs.Free(c);
   // With neither comm there is nothing to close.
-  c = static_cast<struct CastIbGinCollComm*>(calloc(1, sizeof(struct CastIbGinCollComm)));
+  ASSERT_EQ(g_hostAllocs.Calloc(&c, 1), ncclSuccess);
   EXPECT_EQ(IbCastGinIbCloseColl(c), ncclSuccess);
   EXPECT_EQ(closeSend.calls, 1);
 }
 
 TEST_F(NetIbCastGinMicrotest, RmaProxyCloseColl_FreesTheCollComm) {
-  void* c = calloc(1, sizeof(struct CastIbGinCollComm));
+  struct CastIbGinCollComm* c = nullptr;
+  ASSERT_EQ(g_hostAllocs.Calloc(&c, 1), ncclSuccess);
   EXPECT_EQ(IbCastRmaIbProxyCloseColl(c), ncclSuccess);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 
 // The context: every rank's handle is exchanged, then one send and one recv comm per peer per
@@ -614,10 +653,10 @@ class NetIbCastGinContextMicrotest : public NetIbCastGinRingMicrotest {
     for (struct IbCastRmaIbProxyCtx* c : contexts_) {
       for (int i = 0; i < c[0].nContexts; i++) {
         IbCastRmaTeardownWriteOnly(&c[i]);
-        free(c[i].fullSendComm);
-        free(c[i].fullRecvComm);
+        g_hostAllocs.Free(c[i].fullSendComm);
+        g_hostAllocs.Free(c[i].fullRecvComm);
       }
-      free(c);
+      g_hostAllocs.Free(c);
     }
     NetIbCastGinRingMicrotest::TearDown();
   }
@@ -819,12 +858,22 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_AnyStepFails_ReturnsNoContext
     EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);
   }
   EXPECT_EQ(ctx, nullptr);
+}
+
+// A failed barrier fails the create, and the barrier leaks its buffer on the way out.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_KnownBug_FailedBarrierLeaksItsBuffer) {
   if (kAsan) GTEST_SKIP() << "the failed barrier leaks its buffer";
-  {
-    ScopedHook fails(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
-    EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);  // the barrier
-  }
+  cComm_.allGather = HandleAllGather;
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  ScopedHook closeSend(g_ibCastCloseSend, [](void*) { return ncclSuccess; });
+  ScopedHook closeRecv(g_ibCastCloseRecv, [](void*) { return ncclSuccess; });
+  ScopedHook fails(g_ibCastIsend, [](void*, void*, size_t, int, void*, void*, void**) { return ncclSystemError; });
+  void* ctx = reinterpret_cast<void*>(0x1);
+  EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclSystemError);
   EXPECT_EQ(ctx, nullptr);
+  ReleaseKnownLeaks(1);
 }
 
 // A failure partway through closes the comms already connected, in both directions, and frees the context
@@ -885,6 +934,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_Aborted_StopsWaitingForAPeer)
   EXPECT_EQ(ctx, nullptr);
   EXPECT_EQ(accepts, 1);
   EXPECT_EQ(closeListen_.calls, 1);
+  EXPECT_TRUE(g_hostAllocs.live.empty());
 }
 
 TEST_F(NetIbCastGinContextMicrotest, DestroyContext_ClosesEveryPeerCommOfEveryContext) {
@@ -969,7 +1019,9 @@ TEST_F(NetIbCastGinMicrotest, RegMrSymDmaBuf_PassesTheFdThrough) {
   ASSERT_EQ(IbCastRmaIbProxyDeregMrSym(&cComm_, mhandle), ncclSuccess);
 }
 
-TEST_F(NetIbCastGinMicrotest, RegMrSym_RegistrationOrExchangeFails_ReturnsTheError) {
+// A failed registration returns without freeing the handle it allocated.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedRegistrationLeaksTheHandle) {
   if (kAsan) GTEST_SKIP() << "the failed registration leaks the MR handle";
   char data[64];
   void* mhandle = nullptr;
@@ -977,6 +1029,7 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_RegistrationOrExchangeFails_ReturnsTheErr
     ScopedHook reg(g_ibvRegMr, [](struct ibv_mr**, struct ibv_pd*, void*, size_t, int) { return ncclSystemError; });
     EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSystemError);
   }
+  ReleaseKnownLeaks(1);
 }
 
 // A failed exchange returns without deregistering, so the MR stays in the device's cache.
@@ -989,9 +1042,12 @@ TEST_F(NetIbCastGinMicrotest, RegMrSym_KnownBug_FailedExchangeLeavesTheMrRegiste
   EXPECT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclRemoteError);
   EXPECT_EQ(mhandle, nullptr);
   EXPECT_EQ(IbCastDevs[0].mrCache.population, 1);
+  ReleaseKnownLeaks(4);  // the handle and its base_vas, rkeys and lkeys
 }
 
-TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
+// A failed deregistration returns before freeing the handle and its arrays.
+// Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinMicrotest, DeregMrSym_KnownBug_FailedDeregistrationLeaksTheHandle) {
   if (kAsan) GTEST_SKIP() << "the failed deregistration leaks the MR handle";
   cComm_.allGather = MrAllGather;
   char data[64];
@@ -999,6 +1055,7 @@ TEST_F(NetIbCastGinMicrotest, DeregMrSym_DeregFails_ReturnsTheError) {
   ASSERT_EQ(IbCastRmaIbProxyRegMrSym(&cComm_, data, sizeof(data), NCCL_PTR_HOST, 0, &mhandle), ncclSuccess);
   ScopedHook dereg(g_ibvDeregMr, [](struct ibv_mr*) { return ncclSystemError; });
   EXPECT_EQ(IbCastRmaIbProxyDeregMrSym(&cComm_, mhandle), ncclSystemError);
+  ReleaseKnownLeaks(4);  // the handle and its base_vas, rkeys and lkeys
 }
 
 
@@ -1531,7 +1588,7 @@ class NetIbCastGinWriteOnlyMicrotest : public NetIbCastGinDataMicrotest {
     pollCalls_ = 0;
   }
   void TearDown() override {
-    for (auto& peer : peers_) free(peer.queue);
+    for (auto& peer : peers_) g_hostAllocs.Free(peer.queue);
     proxyCtx_[0].peers = nullptr;
     IbCastRmaBindNative();
     NetIbCastGinDataMicrotest::TearDown();
@@ -2968,7 +3025,8 @@ TEST_F(NetIbCastGinContextMicrotest, DestroyContext_WriteOnly_DeregistersEveryRe
 }
 
 // Setup fails part-way: every registration that did succeed is released, and the ones that did not are not.
-TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMidway_ReleasesTheOnesThatSucceeded) {
+// The failed create also leaks a P2P barrier's buffer. Pins AICOMRCCL-3094; a fix flips this pin.
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_KnownBug_RegistrationFailsMidway_LeaksABarrierBuffer) {
   params_.Set("RCCL_IB_WRITE_ONLY", 1);
   cComm_.allGather = HandleAllGather;
   cComm_.allToAll = FakeAllToAll;
@@ -3002,6 +3060,7 @@ TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_RegistrationFailsMi
     return v;
   };
   EXPECT_EQ(sorted(released), sorted(issued));
+  ReleaseKnownLeaks(1);  // the barrier's buffer
 }
 
 }  // namespace

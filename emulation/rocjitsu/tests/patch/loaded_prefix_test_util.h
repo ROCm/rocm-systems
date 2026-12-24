@@ -96,7 +96,8 @@ inline void make_loaded_prefix_relocation(uint64_t bytes_before_text, bool overl
   text_load->p_flags |= 0x2u; // PF_W
   std::fill_n(image.data() + text_load->p_offset, kLoadedPrefixSize, uint8_t{0x5a});
 
-  // This is actual loaded, file-backed padding, not an address before the LOAD.
+  // This is actual loaded, file-backed padding, not an address before the LOAD. A data section
+  // covers it, so a write that stays in the prefix is a loader write into data.
   // ABS64 writes eight bytes even when only its tail reaches the first instruction.
   const uint64_t relocation_offset = header.e_shoff;
   const uint64_t relocation_vaddr = data_load->p_vaddr + relocation_offset - data_load->p_offset;
@@ -108,6 +109,7 @@ inline void make_loaded_prefix_relocation(uint64_t bytes_before_text, bool overl
   header.e_shoff += sizeof(relocation);
   data_load->p_filesz = header.e_shoff - data_load->p_offset;
   data_load->p_memsz = data_load->p_filesz;
+  const size_t relocation_index = sections.size();
   sections.push_back({.sh_name = 0,
                       .sh_type = SHT_RELA,
                       .sh_flags = SHF_ALLOC,
@@ -118,6 +120,17 @@ inline void make_loaded_prefix_relocation(uint64_t bytes_before_text, bool overl
                       .sh_info = SHN_UNDEF,
                       .sh_addralign = alignof(Elf64_Rela),
                       .sh_entsize = sizeof(relocation)});
+  const Elf64_Shdr prefix = {.sh_name = 0,
+                             .sh_type = SHT_PROGBITS,
+                             .sh_flags = SHF_ALLOC | SHF_WRITE,
+                             .sh_addr = text_load->p_vaddr,
+                             .sh_offset = text_load->p_offset,
+                             .sh_size = kLoadedPrefixSize,
+                             .sh_link = 0,
+                             .sh_info = 0,
+                             .sh_addralign = 1,
+                             .sh_entsize = 0};
+  sections.push_back(prefix);
   header.e_shnum = static_cast<uint16_t>(sections.size());
   image.resize(header.e_shoff + sections.size() * sizeof(Elf64_Shdr));
   std::memcpy(image.data() + relocation_offset, &relocation, sizeof(relocation));
@@ -132,7 +145,7 @@ inline void make_loaded_prefix_relocation(uint64_t bytes_before_text, bool overl
   ASSERT_EQ(source.text_sections().size(), 1u);
   const Section &text = *source.text_sections().front();
   ASSERT_EQ(text.vaddr(), original_text.vaddr());
-  ASSERT_EQ(classify_rocr_relocation_section(header, sections, sections.back()),
+  ASSERT_EQ(classify_rocr_relocation_section(header, sections, sections[relocation_index]),
             RocrRelocationSectionMode::Dynamic);
   ASSERT_EQ(sections[symbol_table_index].sh_type, SHT_DYNSYM);
   const Elf64_Sym symbol = test_support::read_elf_struct_for_test<Elf64_Sym>(
@@ -150,10 +163,8 @@ inline void make_loaded_prefix_relocation(uint64_t bytes_before_text, bool overl
   ASSERT_GE(relocation.r_offset, text_load->p_vaddr);
   ASSERT_LE(relocation.r_offset + sizeof(uint64_t), text_load->p_vaddr + text_load->p_filesz);
   ASSERT_EQ(relocation.r_offset + sizeof(uint64_t) > text.vaddr(), overlaps_text);
-  ASSERT_TRUE(std::ranges::none_of(sections, [&](const Elf64_Shdr &section) {
-    return (section.sh_flags & SHF_ALLOC) != 0 && relocation.r_offset >= section.sh_addr &&
-           relocation.r_offset - section.sh_addr < section.sh_size;
-  }));
+  ASSERT_GE(relocation.r_offset, prefix.sh_addr);
+  ASSERT_EQ(prefix.sh_addr + prefix.sh_size, text.vaddr());
   const uint64_t write_file_offset = text_load->p_offset + relocation.r_offset - text_load->p_vaddr;
   ASSERT_LT(write_file_offset, text.sectionOffset());
   ASSERT_LE(write_file_offset + sizeof(uint64_t), image.size());

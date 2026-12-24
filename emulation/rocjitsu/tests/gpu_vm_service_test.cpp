@@ -3,6 +3,7 @@
 
 #include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
@@ -1572,6 +1573,78 @@ TEST(GpuVmService, SharedPinnedSnapshotRetainsBackingAndPreservesValueCopies) {
   EXPECT_TRUE(backing_lifetime.expired());
 }
 
+TEST(GpuVmService, LegacyPinGenerationRequiresItsOriginalVmAndBothLiveStates) {
+  std::optional<GpuVm> vm(std::in_place);
+  auto backing = std::make_shared<ByteAddressSpace>(0x11);
+  const auto bind = [&]() { return vm->register_address_space(7, backing, backing, {}, true); };
+  const auto handle = bind();
+  ASSERT_TRUE(handle);
+  const auto live = vm->snapshot(handle);
+  const auto first = vm->snapshot_pinned(handle);
+  const auto second = vm->snapshot_pinned(handle);
+  ASSERT_TRUE(live && first && second);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*live), 0u);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*first), live->cache_identity());
+  EXPECT_EQ(vm->current_legacy_pin_generation(second->share_for_worker()), live->cache_identity());
+  // Hold an ordinary effect so invalidation retires its generation before
+  // reaching either pin. Neither pin can still validate the old binding.
+  auto effect = live->retain_effect_gate()->try_acquire();
+  ASSERT_TRUE(effect);
+  auto invalidate = std::async(std::launch::async, [&] { return vm->invalidate(handle); });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!live->revoked() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  EXPECT_TRUE(live->revoked());
+  EXPECT_FALSE(first->revoked());
+  EXPECT_EQ(vm->current_legacy_pin_generation(*first), 0u);
+  effect.reset();
+  ASSERT_TRUE(invalidate.get());
+  EXPECT_TRUE(first->revoked());
+  EXPECT_EQ(vm->current_legacy_pin_generation(*first), 0u);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*second), 0u);
+  const auto next = vm->snapshot_pinned(handle);
+  ASSERT_TRUE(next);
+  EXPECT_NE(vm->current_legacy_pin_generation(*next), 0u);
+  EXPECT_NE(vm->current_legacy_pin_generation(*next), live->cache_identity());
+  vm.emplace();
+  const auto replacement = bind();
+  ASSERT_EQ(handle, replacement);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*next), 0u);
+  const auto last = vm->snapshot_pinned(replacement);
+  ASSERT_TRUE(last);
+  ASSERT_TRUE(vm->unregister_address_space(replacement));
+  EXPECT_EQ(vm->current_legacy_pin_generation(*last), 0u);
+}
+
+TEST(GpuVmService, LegacyPinDoesNotRetainRevokedOrdinaryState) {
+  GpuVm vm;
+  auto backing = std::make_shared<ByteAddressSpace>(0x11);
+  const auto handle = vm.register_address_space(7, backing, backing, {}, true);
+  ASSERT_TRUE(handle);
+  auto ordinary = vm.snapshot(handle);
+  const auto pin = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(ordinary && pin);
+  std::weak_ptr old_gate = ordinary->retain_effect_gate();
+  ordinary.reset();
+  ASSERT_TRUE(vm.invalidate(handle));
+  EXPECT_TRUE(old_gate.expired());
+  EXPECT_EQ(vm.current_legacy_pin_generation(*pin), 0u);
+}
+
+TEST(GpuVmService, NonLegacyPinsNeverIdentifyALegacyGeneration) {
+  GpuVm vm;
+  auto backing = std::make_shared<ByteAddressSpace>(0x11);
+  const auto handle = vm.register_address_space(7, backing, backing);
+  ASSERT_TRUE(handle);
+  const auto pin = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(pin);
+  EXPECT_EQ(vm.current_legacy_pin_generation(*pin), 0u);
+  ASSERT_TRUE(vm.replace_translated(handle, backing, backing));
+  EXPECT_TRUE(pin->is_current());
+  EXPECT_EQ(vm.current_legacy_pin_generation(*pin), 0u);
+}
+
 TEST(GpuVmService, AccessSnapshotIsRevokedAndNamespacesItsTranslationEpoch) {
   GpuMemory memory("memory");
   GpuVm gpu_vm;
@@ -1992,6 +2065,36 @@ TEST(GpuVmService, FaultReporterAllowsNestedFaultsAndReleasesAfterReturn) {
   EXPECT_EQ(calls, 4u);
 }
 
+TEST(GpuVmService, ConcurrentInvalidationRevokesOlderPins) {
+  GpuVm gpu_vm;
+  const auto handle = register_byte_address_space(gpu_vm, 7, 1);
+  ASSERT_TRUE(handle);
+  constexpr unsigned kReaders = 8;
+  std::barrier start(kReaders + 1);
+  std::array<std::optional<GpuVmAccess>, kReaders> pinned;
+  std::vector<std::jthread> readers;
+  for (unsigned i = 0; i < kReaders; ++i) {
+    readers.emplace_back([&, i] {
+      start.arrive_and_wait();
+      pinned[i] = gpu_vm.snapshot_pinned(handle);
+    });
+  }
+  start.arrive_and_wait();
+  EXPECT_TRUE(gpu_vm.invalidate(handle));
+  readers.clear();
+
+  auto current = gpu_vm.snapshot(handle);
+  ASSERT_TRUE(current);
+  for (const auto &access : pinned) {
+    ASSERT_TRUE(access);
+    EXPECT_EQ(access->revoked(), access->cache_namespace() != current->cache_namespace());
+  }
+  ASSERT_TRUE(gpu_vm.invalidate(handle));
+  for (const auto &access : pinned) {
+    EXPECT_TRUE(access->revoked());
+  }
+}
+
 TEST(GpuVmService, ConcurrentSnapshotsPreserveRootEpochAndRetirement) {
   GpuVm gpu_vm;
   const auto handle = register_byte_address_space(gpu_vm, 7, 1);
@@ -2052,7 +2155,7 @@ TEST(GpuVmService, ConcurrentSnapshotsPreserveRootEpochAndRetirement) {
 
 TEST(GpuVmService, ClearingGartPreservesItsIdentityAndUnrelatedAddressSpaces) {
   GpuMemory memory("memory");
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   const AddressSpaceHandle gart = gpu_vm.initialize_gart_address_space();
   const AddressSpaceHandle process = register_byte_address_space(gpu_vm, 7, 0x11);
   ASSERT_TRUE(gart);
@@ -2545,6 +2648,49 @@ TEST(SoCAssembly, RejectsArchitectureReplacementWhileCopyQueueIsActive) {
   EXPECT_EQ(soc.arch(), rocjitsu::IsaFamily::Rdna4);
   EXPECT_EQ(soc.sdma_queue_scheduler().packet_dialect(), SdmaPacketDialect::Rdna4);
   EXPECT_EQ(soc.internal_address_space(), internal);
+}
+
+TEST(SoCAssembly, OnlyModeledFamiliesCanPublishHardwarePageTables) {
+  GpuMemory memory("memory");
+  auto backing = std::make_shared<GpuMemoryPhysicalAccess>(memory);
+  rocjitsu::SoC soc("soc", &memory, IsaFamily::Rdna3);
+  auto &vm = soc.gpu_vm();
+  ASSERT_TRUE(vm.lookup(soc.internal_address_space()));
+  EXPECT_FALSE(vm.register_gfx_address_space(7, 0x1000, backing));
+  ASSERT_TRUE(vm.initialize_gart_address_space());
+  EXPECT_FALSE(vm.publish_gart({0x1000, 0, 0xfff}, backing));
+
+  ASSERT_TRUE(vm.reset());
+  ASSERT_TRUE(soc.set_arch(IsaFamily::Rdna4).succeeded());
+  ASSERT_TRUE(vm.initialize_gart_address_space());
+  EXPECT_FALSE(vm.publish_gart({1ull << 48, 0, 0xfff}, backing));
+  EXPECT_TRUE(vm.publish_gart({0x1000, 0, 0xfff}, backing));
+}
+
+TEST(SoCAssembly, ArchitectureSelectsVmFormatUntilGuestAddressSpacesExist) {
+  GpuMemory memory("memory");
+  rocjitsu::SoC soc("soc", &memory, rocjitsu::IsaFamily::Cdna4);
+  const AddressSpaceHandle internal = soc.internal_address_space();
+  ASSERT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna5).succeeded());
+  EXPECT_EQ(soc.internal_address_space(), internal);
+
+  // Bit 48 of a physical page-table address is valid on GC 12.1 only.
+  const GartConfig config{
+      .page_table_base = 1ull << 48, .aperture_start = 0, .aperture_end = 0xfff};
+  auto backing = std::make_shared<GpuMemoryPhysicalAccess>(memory);
+  const AddressSpaceHandle gart = soc.gpu_vm().initialize_gart_address_space();
+  ASSERT_TRUE(gart);
+  EXPECT_TRUE(soc.gpu_vm().publish_gart(config, backing));
+  EXPECT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna4).failed());
+  EXPECT_EQ(soc.arch(), rocjitsu::IsaFamily::Cdna5);
+  EXPECT_EQ(soc.sdma_queue_scheduler().packet_dialect(), SdmaPacketDialect::Gfx1250);
+  EXPECT_EQ(soc.internal_address_space(), internal);
+  EXPECT_TRUE(soc.gpu_vm().publish_gart(config, backing));
+
+  ASSERT_TRUE(soc.gpu_vm().reset());
+  ASSERT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna4).succeeded());
+  ASSERT_TRUE(soc.gpu_vm().initialize_gart_address_space());
+  EXPECT_FALSE(soc.gpu_vm().publish_gart(config, backing));
 }
 
 TEST(SoCInternalAddressSpace, RefusesBackingReplacementWhileAnotherAddressSpaceExists) {

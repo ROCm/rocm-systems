@@ -29,13 +29,6 @@ GpuAliasIngressGate::SlotLocks GpuAliasIngressGate::lock_local_slots() const {
   return locks;
 }
 
-class GpuAliasIngressGate::LocalCache::Owner {
-public:
-  explicit Owner(std::shared_ptr<GpuAliasIngressGate> gate) : gate(std::move(gate)) {}
-  // Keeps the slot storage alive until the last admitted permit is released.
-  std::shared_ptr<GpuAliasIngressGate> gate;
-};
-
 std::optional<amdgpu::MemoryIngressPermit>
 GpuAliasIngressGate::try_acquire_local(Key key, LocalCache &cache) noexcept {
   static std::atomic<size_t> next_slot{0};
@@ -48,31 +41,33 @@ GpuAliasIngressGate::try_acquire_local(Key key, LocalCache &cache) noexcept {
     auto &worker = cache.owner_;
     auto &slot = local_slots_[index];
     std::lock_guard lock(slot.mutex);
-    if (!slot.key && !maintenance_active_.load(std::memory_order_acquire)) {
-      if (!worker || worker->gate.get() != this) {
-        worker = std::make_shared<LocalCache::Owner>(shared_from_this());
+    if (!slot.owner && !maintenance_active_.load(std::memory_order_acquire)) {
+      if (!worker || worker->value.get() != this) {
+        worker = LocalCache::Owner::make(shared_from_this());
       }
-      std::function<void()> done = [&slot] { release_local(slot); };
-      slot.owner = {worker, this};
+      slot.owner = worker;
       slot.key = key;
-      return amdgpu::MemoryIngressPermit(std::move(done));
+      return std::optional<amdgpu::MemoryIngressPermit>(std::in_place,
+                                                        [&slot] { release_local(slot); });
     }
   }
   return try_acquire(std::span(&key, 1));
 }
 
 void GpuAliasIngressGate::release_local(LocalSlot &slot) noexcept {
-  std::shared_ptr<GpuAliasIngressGate> owner;
+  LocalCache::Owner anchor;
   Key key;
   bool transferred;
   {
     std::lock_guard lock(slot.mutex);
-    assert(slot.key && slot.owner);
-    owner = std::move(slot.owner);
-    key = *slot.key;
-    slot.key.reset();
+    assert(slot.owner);
+    anchor = std::move(slot.owner);
     transferred = std::exchange(slot.transferred, false);
+    if (transferred) {
+      key = slot.key;
+    }
   }
+  const auto &owner = anchor->value;
   if (transferred) {
     owner->release(std::span(&key, 1));
   } else if (owner->quiescence_waiters_.load(std::memory_order_acquire)) {
@@ -83,7 +78,7 @@ void GpuAliasIngressGate::release_local(LocalSlot &slot) noexcept {
 
 void GpuAliasIngressGate::transfer_local_key(const Key &key, Entry &entry) {
   for (auto &slot : local_slots_) {
-    if (slot.key == key && !slot.transferred) {
+    if (slot.contains(key) && !slot.transferred) {
       ++entry.active;
       slot.transferred = true;
     }
@@ -96,9 +91,9 @@ size_t GpuAliasIngressGate::tracked_generation_count() const {
   size_t count = entries_.size();
   for (size_t i = 0; i < local_slots_.size(); ++i) {
     const auto &key = local_slots_[i].key;
-    if (key && !entries_.contains(*key) &&
+    if (local_slots_[i].owner && !entries_.contains(key) &&
         std::none_of(local_slots_.begin(), local_slots_.begin() + i,
-                     [&](const auto &slot) { return slot.key == key; })) {
+                     [&](const auto &slot) { return slot.contains(key); })) {
       ++count;
     }
   }
@@ -136,7 +131,7 @@ GpuAliasIngressGate::try_freeze_for_effect(std::span<const Key> aliases) noexcep
     }
     auto slots = lock_local_slots();
     for (const auto &slot : local_slots_) {
-      if (slot.key && std::binary_search(state->keys.begin(), state->keys.end(), *slot.key)) {
+      if (slot.owner && std::binary_search(state->keys.begin(), state->keys.end(), slot.key)) {
         return std::nullopt;
       }
     }
@@ -698,7 +693,7 @@ void GpuAliasIngressGate::wait_for_process_quiescent(uint64_t process_incarnatio
   quiescent_.wait(lock, [&] {
     auto slots = lock_local_slots();
     for (const auto &slot : local_slots_) {
-      if (slot.key && slot.key->process_incarnation == process_incarnation) {
+      if (slot.owner && slot.key.process_incarnation == process_incarnation) {
         return false;
       }
     }

@@ -2137,12 +2137,33 @@ typedef struct hipMemcpyNodeParams {
   hipMemcpy3DParms copyParams;  ///< Params set for the memory copy.
 } hipMemcpyNodeParams;
 
+/** 
+ * Child graph node ownership
+ */
+typedef enum hipGraphChildGraphNodeOwnership {
+  hipGraphChildGraphOwnershipClone = 0,     ///< Default. The child graph is cloned into
+                                            ///< the node.
+  hipGraphChildGraphOwnershipMove = 1,      ///< The child graph is moved into the parent.
+                                            ///< The handle is owned by the parent and is
+                                            ///< destroyed with it. A moved graph cannot be
+                                            ///< independently instantiated or destroyed,
+                                            ///< added to a second parent, or passed to
+                                            ///< hipGraphExecUpdate. A graph that an active
+                                            ///< stream capture records into cannot be moved,
+                                            ///< and a moved graph cannot be passed to
+                                            ///< hipStreamBeginCaptureToGraph.
+  hipGraphChildGraphOwnershipInvalid = -1   ///< Returned by hipGraphNodeGetParams so the
+                                            ///< node's graph can't be reused by accident;
+                                            ///< not accepted on creation.
+} hipGraphChildGraphNodeOwnership;
 /**
  * Child graph node params
  */
 typedef struct hipChildGraphNodeParams {
   hipGraph_t graph;  ///< Either the child graph to clone into the node, or
                      ///< a handle to the graph possesed by the node used during query
+  hipGraphChildGraphNodeOwnership ownership;  ///< Clone (default) or move the child graph
+                                              ///< into the parent.
 } hipChildGraphNodeParams;
 
 /**
@@ -6031,10 +6052,11 @@ hipError_t hipMemsetD2D8Async(hipDeviceptr_t dst, size_t dstPitch, unsigned char
  *  @brief Fills 2D memory range of 'width' 16-bit values synchronously to the specified short
  * value. Height specifies numbers of rows to set and dstPitch speicifies the number of bytes
  * between each row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 2 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 2 * width for a nonempty fill.
+ *                       Must be a multiple of 2 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 16-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @returns #hipSuccess, #hipErrorInvalidValue
  */
@@ -6044,10 +6066,11 @@ hipError_t hipMemsetD2D16(hipDeviceptr_t dst, size_t dstPitch, unsigned short va
  *  @brief Fills 2D memory range of 'width' 16-bit values asynchronously to the specified short
  * value. Height specifies numbers of rows to set and dstPitch speicifies the number of bytes
  * between each row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 2 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 2 * width for a nonempty fill.
+ *                       Must be a multiple of 2 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 16-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @param[in] stream    Stream Identifier
  *  @returns #hipSuccess, #hipErrorInvalidValue
@@ -6058,10 +6081,11 @@ hipError_t hipMemsetD2D16Async(hipDeviceptr_t dst, size_t dstPitch, unsigned sho
  *  @brief Fills 2D memory range of 'width' 32-bit values synchronously to the specified int value.
  * Height specifies numbers of rows to set and dstPitch speicifies the number of bytes between each
  * row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 4 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 4 * width for a nonempty fill.
+ *                       Must be a multiple of 4 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 32-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @returns #hipSuccess, #hipErrorInvalidValue
  */
@@ -6071,10 +6095,11 @@ hipError_t hipMemsetD2D32(hipDeviceptr_t dst, size_t dstPitch, unsigned int valu
  *  @brief Fills 2D memory range of 'width' 32-bit values asynchronously to the specified int
  * value. Height specifies numbers of rows to set and dstPitch speicifies the number of bytes
  * between each row.
- *  @param[in] dst       Pointer to device memory
- *  @param[in] dstPitch  Pitch of dst device pointer
+ *  @param[in] dst       Pointer to device memory, aligned to 4 bytes except for one row on AMD
+ *  @param[in] dstPitch  Pitch in bytes, at least 4 * width for a nonempty fill.
+ *                       Must be a multiple of 4 except for one row on AMD.
  *  @param[in] value     value to set
- *  @param[in] width     Width of row
+ *  @param[in] width     Number of 32-bit elements to set in each row
  *  @param[in] height    Number of rows
  *  @param[in] stream    Stream Identifier
  *  @returns #hipSuccess, #hipErrorInvalidValue
@@ -9652,6 +9677,11 @@ hipError_t hipGraphUpload(hipGraphExec_t graphExec, hipStream_t stream);
  * @param [in] numDependencies - Number of dependencies.
  * @param [in] nodeParams - Pointer to the node parameters.
  * @returns #hipSuccess, #hipErrorInvalidValue.
+ *
+ * @note @p nodeParams must be zero-initialized by the caller. Fields that are left
+ * uninitialized are still read, so stale stack contents can select unintended behavior
+ * or be rejected with #hipErrorInvalidValue. In particular #hipChildGraphNodeParams::ownership
+ * must be zeroed to get the default #hipGraphChildGraphOwnershipClone.
  *
  */
 hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,

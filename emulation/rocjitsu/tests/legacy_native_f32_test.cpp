@@ -312,5 +312,111 @@ TEST(LegacyNativeF32, Gfx10RcpIflagBestEffortUsesRdnaModel) {
     }
   }
 }
+
+// Decoded CDNA1/CDNA2 FP32 SFUs route through _gfx908 in Loose and BitExactBestEffort:
+// - v_rcp_iflag_f32_e64 mul:2 at MODE=0xf0 ignores OMOD (2.0 -> 0.5) and quiets sNaN
+//   (0x7f800123 -> 0x7fc00123).
+// - v_sin_f32_sdwa mul:2 at MODE=0x00 quiets sNaN (0x7f800001 -> 0x7fc00001) in both modes.
+// - v_rcp/sqrt/exp/log_f32_sdwa mul:4 at MODE=0x00 uses the exact core before scaling in
+//   BitExactBestEffort (3.0 -> 0x3faaaaaa for RCP) rather than falling back to Loose.
+TEST(LegacyNativeF32, OlderCdnaPreservesInheritedBestEffortAndSdwaPolicy) {
+  const struct {
+    rocjitsu::IsaFamily arch;
+    const IsaExecutionBackend *backend;
+    uint16_t rcp_iflag_vop3;
+    uint16_t sin_vop1, rcp_vop1, sqrt_vop1, exp_vop1, log_vop1;
+  } families[] = {
+      {rocjitsu::IsaFamily::Cdna1, &cdna1::execution_backend(), cdna1::kVRcpIflagF32Vop3,
+       cdna1::kVSinF32Vop1, cdna1::kVRcpF32Vop1, cdna1::kVSqrtF32Vop1, cdna1::kVExpF32Vop1,
+       cdna1::kVLogF32Vop1},
+      {rocjitsu::IsaFamily::Cdna2, &cdna2::execution_backend(), cdna2::kVRcpIflagF32Vop3,
+       cdna2::kVSinF32Vop1, cdna2::kVRcpF32Vop1, cdna2::kVSqrtF32Vop1, cdna2::kVExpF32Vop1,
+       cdna2::kVLogF32Vop1},
+  };
+  for (const auto &family : families) {
+    ScopedIsaExecutionBackend backend(family.backend);
+    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort}) {
+      SCOPED_TRACE(::testing::Message() << family.arch << ':' << int(semantics));
+      ComputeUnitCore::Config config{};
+      config.arch = family.arch;
+      config.arithmetic = {semantics};
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 104;
+      config.vgprs_per_wf = 8;
+      config.lds_size_kb = 64;
+      GpuMemory memory("older_cdna_sfu_memory");
+      L2Cache cache("older_cdna_sfu_cache");
+      auto cu = ComputeUnitCore::create("older_cdna_sfu", config, &memory, &cache);
+      auto *wave = cu->dispatch_wf(0, 0, 104, 8, 64);
+      ASSERT_NE(wave, nullptr);
+      auto decoder = Decoder::create(family.arch);
+      const auto base = wave->vgpr_alloc().base;
+
+      // 1. v_rcp_iflag_f32_e64 v1, v0 mul:2 at MODE=0xf0 (output denormals preserved).
+      wave->set_exec(3ULL);
+      wave->set_mode_raw(0x0f0U);
+      wave->set_trapsts(0x100U);
+      cu->write_vgpr(base, 0, 0x40000000U);
+      cu->write_vgpr(base, 1, 0x7f800123U);
+      const std::array<uint32_t, 2> iflag_words{
+          0xd0000001U | (uint32_t(family.rcp_iflag_vop3) << 16), 256U | (1U << 27)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, iflag_words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+      EXPECT_EQ(cu->read_vgpr(base + 1, 0), 0x3f000000U);
+      EXPECT_EQ(cu->read_vgpr(base + 1, 1), 0x7fc00123U);
+      EXPECT_EQ(wave->trapsts(), 0x100U);
+
+      // 2. v_sin_f32_sdwa v1, v0 mul:2 at MODE=0x00 quiets sNaN in both modes.
+      wave->set_exec(1ULL);
+      wave->set_mode_raw(0x000U);
+      cu->write_vgpr(base, 0, 0x7f800001U);
+      const std::array<uint32_t, 2> sin_sdwa{0x7e000000U | (1U << 17) |
+                                                 (uint32_t(family.sin_vop1) << 9) | SRC_SDWA,
+                                             (sdwa::DWORD << 8) | (1U << 14) | (sdwa::DWORD << 16)};
+      inst.reset(decode_valid(*decoder, sin_sdwa.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+      EXPECT_EQ(cu->read_vgpr(base + 1, 0), 0x7fc00001U);
+
+      // 3. v_{rcp,sqrt,exp,log}_f32_sdwa v1, v0 mul:4 at MODE=0x00 in BitExactBestEffort.
+      if (semantics == ArithmeticSemantics::BitExactBestEffort) {
+        const struct {
+          uint16_t vop1;
+          rocjitsu::test::Unary32 api;
+          uint32_t input;
+          uint32_t exact_pin;
+        } sdwa_mul4[] = {
+            {family.rcp_vop1, rj_internal_arith_v_rcp_f32_w32_gfx908, 0x40400000U, 0x3faaaaaaU},
+            {family.sqrt_vop1, rj_internal_arith_v_sqrt_f32_w32_gfx908, 0x40400000U, 0U},
+            {family.exp_vop1, rj_internal_arith_v_exp_f32_w32_gfx908, 0x3fc00000U, 0U},
+            {family.log_vop1, rj_internal_arith_v_log_f32_w32_gfx908, 0x40400000U, 0U},
+        };
+        const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+                               RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                               RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+        const uint64_t mods = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_4;
+        for (const auto &c : sdwa_mul4) {
+          cu->write_vgpr(base, 0, c.input);
+          cu->write_vgpr(base + 1, 0, 0xdeadbeefU);
+          const std::array<uint32_t, 2> words{
+              0x7e000000U | (1U << 17) | (uint32_t(c.vop1) << 9) | SRC_SDWA,
+              (sdwa::DWORD << 8) | (2U << 14) | (sdwa::DWORD << 16)};
+          inst.reset(decode_valid(*decoder, words.data()));
+          ASSERT_NE(inst, nullptr);
+          ASSERT_TRUE(cu->execute_instruction(inst.get(), *wave).succeeded());
+          const uint32_t want =
+              uint32_t(rocjitsu::test::evaluate_unary32(c.api, flags, mods, c.input));
+          if (c.exact_pin) {
+            EXPECT_EQ(want, c.exact_pin);
+          }
+          EXPECT_EQ(cu->read_vgpr(base + 1, 0), want);
+        }
+      }
+      wave->halt();
+    }
+  }
+}
 } // namespace
 } // namespace rocjitsu::amdgpu

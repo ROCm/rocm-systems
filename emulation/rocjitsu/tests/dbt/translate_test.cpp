@@ -11,7 +11,9 @@
 /// verify correctness on real DBT host GPUs.
 
 #include "../amdgpu_elf_test_support.h"
+#include "../data_only_code_object.h"
 #include "../elf_test_support.h"
+#include "../rewritable_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
 #include "rocjitsu/code/basic_block.h"
@@ -33,35 +35,14 @@
 #include "rocjitsu/code/relocation_function_table.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/code/rj_code_internal.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
-#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
-#include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "util/data_types.h"
-
-#include "rocjitsu/base/rj_compiler.h"
-RJ_DIAGNOSTIC_PUSH
-RJ_DIAGNOSTIC_IGNORE_PEDANTIC
-#include "hsa/hsa.h"
-RJ_DIAGNOSTIC_POP
 
 #include <gtest/gtest.h>
 
@@ -107,6 +88,11 @@ using test_support::write_kernel_descriptor_entry_offset;
 using test_support::write_kernel_descriptor_for_test;
 using test_support::write_value_for_test;
 
+// The Legalization diagnostic translation gives for a code object that breaks @p assumption.
+std::string not_rewritable(ElfAssumption assumption) {
+  return "code object is not rewritable: " + std::string(elf_assumption_message(assumption));
+}
+
 uint32_t add_elf_name(std::vector<uint8_t> &names, std::string_view name) {
   const uint32_t offset = static_cast<uint32_t>(names.size());
   names.resize(names.size() + name.size() + 1);
@@ -130,6 +116,8 @@ void write_bytes_for_test(std::vector<uint8_t> &image, uint64_t offset, const vo
 
 constexpr uint64_t kKernargPreloadSkipBytes = 256;
 
+// A linked (ET_DYN) object without program headers whose allocated sections sit at addresses
+// equal to their file offsets.
 std::vector<uint8_t>
 make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes) {
   constexpr uint64_t text_offset = 0x100;
@@ -152,7 +140,7 @@ make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
-  ehdr.e_type = ET_REL;
+  ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
   ehdr.e_shoff = shoff;
@@ -175,6 +163,7 @@ make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes
   shdrs[1].sh_name = text_name;
   shdrs[1].sh_type = SHT_PROGBITS;
   shdrs[1].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[1].sh_addr = text_offset;
   shdrs[1].sh_offset = text_offset;
   shdrs[1].sh_size = text_size;
   shdrs[1].sh_addralign = sizeof(uint32_t);
@@ -182,6 +171,7 @@ make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes
   shdrs[2].sh_name = rodata_name;
   shdrs[2].sh_type = SHT_PROGBITS;
   shdrs[2].sh_flags = SHF_ALLOC;
+  shdrs[2].sh_addr = rodata_offset;
   shdrs[2].sh_offset = rodata_offset;
   shdrs[2].sh_size = rodata_size;
   shdrs[2].sh_addralign = sizeof(uint32_t);
@@ -893,6 +883,43 @@ TEST(BinaryTranslatorE2E, EmptyTextSameArchIsSuccessfulNoOp) {
             "unchanged");
 }
 
+// A module that holds only device globals has no code, with .text empty or, under lld
+// --gc-sections, absent. Same-target translation passes it through unchanged and says so.
+TEST(BinaryTranslatorE2E, PassesADataOnlyObjectThroughUnchanged) {
+  BinaryTranslatorOptions options;
+  options.input_revision = ProcessorRevision::Gfx1250B0;
+  options.output_revision = ProcessorRevision::Gfx1250A0;
+  options.verify_rewrite_discharge = true;
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> image =
+        test_support::make_data_only_code_object(EF_AMDGPU_MACH_AMDGCN_GFX1250, empty_text);
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    EXPECT_EQ(test_support::broken_elf_assumption(source), ElfAssumption::ContainsCode);
+
+    BinaryTranslator same_target(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0,
+                                 options);
+    const auto result = same_target.translate(source);
+    EXPECT_TRUE(result.ok());
+    EXPECT_TRUE(result.dispatchable());
+    EXPECT_TRUE(result.rewrite_discharge_checked);
+    EXPECT_TRUE(result.rewrite_discharge_verified);
+    EXPECT_EQ(result.elf_bytes, image);
+    EXPECT_TRUE(std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+      return diagnostic.kind == DiagnosticKind::DataOnly &&
+             diagnostic.severity == DiagnosticSeverity::Warning;
+    }));
+
+    BinaryTranslator cross_target(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna4);
+    const auto refused = cross_target.translate(source);
+    EXPECT_FALSE(refused.ok());
+    EXPECT_EQ(refused.elf_bytes, image);
+    EXPECT_TRUE(has_error_containing(refused, DiagnosticKind::ResourceLimit,
+                                     "does not expose a non-empty .text section"));
+  }
+}
+
 TEST(BinaryTranslatorE2E, RejectsUnsupportedCrossTargetCdna5TranslationInBothDirections) {
   constexpr std::array<std::pair<uint32_t, uint32_t>, 2> kDirections{{
       {EF_AMDGPU_MACH_AMDGCN_GFX1251, EF_AMDGPU_MACH_AMDGCN_GFX1250},
@@ -1309,7 +1336,7 @@ TEST(CodeObjectPatcher, ReplaceTextRejectsCodeRelocationTargetPastEndOfText) {
     auto image = make_minimal_amdgpu_elf_with_text_and_rodata();
     AmdGpuCodeObject co(image.data(), image.size());
     EXPECT_TRUE(co.is_valid());
-    CodeObjectPatcher patcher(co);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
     const std::array<PcRelativeTextRelocation, 1> code_relocations = {
         PcRelativeTextRelocation{.target_getpc_offset = 0,
                                  .target_literal_offset = 4,
@@ -1812,49 +1839,17 @@ TEST(BinaryTranslatorE2E, RewriteDischargeHonorsRelocationBackedLocalTextEntry) 
   }
 }
 
-TEST(BinaryTranslatorE2E, PreservesEtRelNotypeAbs64EntryPolicy) {
+// A relocatable object is refused because only linked shared objects are rewritten.
+TEST(BinaryTranslatorE2E, RefusesARelocatableObject) {
   auto image = make_amdgpu_elf_with_symbol_relocation(kElfSymbolTypeNone, /*defined_in_text=*/true,
                                                       /*addend=*/0, R_AMDGPU_ABS64);
   auto ehdr = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-  auto shdrs = read_elf_array_for_test<Elf64_Shdr>(image, ehdr.e_shoff, ehdr.e_shnum);
-  const auto text_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return (section.sh_flags & SHF_EXECINSTR) != 0; });
-  const auto data_it = std::ranges::find_if(shdrs, [](const Elf64_Shdr &section) {
-    return (section.sh_flags & SHF_ALLOC) != 0 && (section.sh_flags & SHF_EXECINSTR) == 0;
-  });
-  const auto symtab_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_SYMTAB; });
-  const auto rela_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_RELA; });
-  ASSERT_NE(text_it, shdrs.end());
-  ASSERT_NE(data_it, shdrs.end());
-  ASSERT_NE(symtab_it, shdrs.end());
-  ASSERT_NE(rela_it, shdrs.end());
-
   ehdr.e_type = ET_REL;
   ehdr.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1250;
-  auto symbols = read_elf_array_for_test<Elf64_Sym>(image, symtab_it->sh_offset,
-                                                    symtab_it->sh_size / sizeof(Elf64_Sym));
-  ASSERT_EQ(symbols.size(), 2u);
-  symbols[1].st_value = sizeof(uint32_t);
-  auto rela = read_elf_struct_for_test<Elf64_Rela>(image, rela_it->sh_offset);
-  rela.r_offset = 0;
-  rela_it->sh_info = static_cast<uint32_t>(data_it - shdrs.begin());
-
-  constexpr auto compound = cdna5::build_vop3p(cdna5::kVWmmaF3216x16x128F8f6f4Vop3p,
-                                               {.vdst = 8, .src0 = 256, .src1 = 264, .src2 = 272});
-  write_bytes_for_test(image, text_it->sh_offset, compound.data(), sizeof(compound));
   write_elf_struct_for_test(image, 0, ehdr);
-  write_bytes_for_test(image, symtab_it->sh_offset, symbols.data(),
-                       symbols.size() * sizeof(Elf64_Sym));
-  write_elf_struct_for_test(image, rela_it->sh_offset, rela);
-  write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
 
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
-  CodeObjectPatcher patcher(source);
-  EXPECT_FALSE(patcher.has_unsupported_relocation_to_text());
-
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
@@ -1862,10 +1857,50 @@ TEST(BinaryTranslatorE2E, PreservesEtRelNotypeAbs64EntryPolicy) {
   BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
-  EXPECT_FALSE(has_error_containing(result, DiagnosticKind::Legalization,
-                                    "unsupported relocation referencing .text"));
-  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ResidualRewrite,
-                                   "invalid final executable entry"));
+  EXPECT_FALSE(result.ok());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_FALSE(result.rewrite_discharge_checked);
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
+                                   not_rewritable(ElfAssumption::LinkedSharedObject)));
+}
+
+// ROCr loads a kernel through its `.kd` symbol even when the descriptor scan would skip it, so DBT
+// would translate the other kernel and leave this one naming its old entry. Kernel 1's entry
+// offset of zero names its own descriptor in .rodata, outside .text, and refuses the object
+// before translation; with both entries in .text the same object translates.
+TEST(BinaryTranslatorE2E, RefusesAKernelDescriptorTheScanWouldSkip) {
+  constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
+  for (const bool entry_outside_text : {false, true}) {
+    SCOPED_TRACE(entry_outside_text ? "kernel 1 entry outside .text" : "both entries in .text");
+    auto image =
+        make_minimal_amdgpu_elf_with_two_kernel_descriptors({kGfx1250SEndpgm, kGfx1250SEndpgm});
+    write_value_for_test<uint32_t>(image, offsetof(Elf64_Ehdr, e_flags),
+                                   EF_AMDGPU_MACH_AMDGCN_GFX1250);
+    if (entry_outside_text) {
+      AmdGpuCodeObject layout(image.data(), image.size());
+      const Section *rodata = find_section(layout, ".rodata");
+      ASSERT_NE(rodata, nullptr);
+      write_kernel_descriptor_entry_offset(
+          image.data() + rodata->sectionOffset() + kKernelDescriptorSize, 0);
+    }
+
+    AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    BinaryTranslatorOptions options;
+    options.input_revision = ProcessorRevision::Gfx1250B0;
+    options.output_revision = ProcessorRevision::Gfx1250A0;
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
+    const auto result = translator.translate(source);
+    if (!entry_outside_text) {
+      EXPECT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                              : result.diagnostics.front().message);
+      continue;
+    }
+    EXPECT_FALSE(result.ok());
+    EXPECT_EQ(result.elf_bytes, image);
+    EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
+                                     not_rewritable(ElfAssumption::ScannableKernelDescriptors)));
+  }
 }
 
 TEST(BinaryTranslatorE2E, PreservesExplicitTargetStaticRelocationPolicy) {
@@ -2022,8 +2057,10 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeResolvingSymbolMetadata) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::RelocationsRocrAccepts refuses the NONE record by its type; reading its place
+  // inside .text first would have given ElfAssumption::LoaderWritesInData.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   "R_AMDGPU_NONE outside a valid explicit-target"));
+                                   not_rewritable(ElfAssumption::RelocationsRocrAccepts)));
   EXPECT_FALSE(has_error_containing(result, DiagnosticKind::ResourceLimit,
                                     "could not recover relocation-backed executable entries"));
 }
@@ -2058,8 +2095,10 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeInspectingInvalidPlace) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::RelocationsRocrAccepts refuses the NONE record by its type; inspecting its place
+  // first would have given ElfAssumption::LoaderWritesInData.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   "R_AMDGPU_NONE outside a valid explicit-target"));
+                                   not_rewritable(ElfAssumption::RelocationsRocrAccepts)));
 }
 
 TEST(BinaryTranslatorE2E, IgnoresTargetlessShtRelNoneLikeRocr) {
@@ -2108,62 +2147,81 @@ TEST(BinaryTranslatorE2E, IgnoresExplicitTargetNoneRelocationToTextSymbol) {
                                                {.vdst = 8, .src0 = 256, .src1 = 264, .src2 = 272});
   static_assert(compound.size() == 2);
   constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
-  auto image = make_minimal_amdgpu_elf_with_two_kernel_descriptors(
-      {compound[0], compound[1], kGfx1250SEndpgm},
-      TestRuntimeTextReference{
-          .relocation = TestRuntimeTextRelocation::Abs64,
-          .relocation_type = R_AMDGPU_NONE,
-          .target_text_offset = sizeof(uint32_t),
-      });
-  const auto ehdr = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
-  write_value_for_test<uint32_t>(image, offsetof(Elf64_Ehdr, e_flags),
-                                 EF_AMDGPU_MACH_AMDGCN_GFX1250);
-  auto shdrs = read_elf_array_for_test<Elf64_Shdr>(image, ehdr.e_shoff, ehdr.e_shnum);
-  const auto text_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return (section.sh_flags & SHF_EXECINSTR) != 0; });
-  const auto rodata_it = std::ranges::find_if(shdrs, [](const Elf64_Shdr &section) {
-    return (section.sh_flags & SHF_ALLOC) != 0 && (section.sh_flags & SHF_EXECINSTR) == 0;
-  });
-  const auto rela_it = std::ranges::find_if(
-      shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_RELA; });
-  ASSERT_NE(text_it, shdrs.end());
-  ASSERT_NE(rodata_it, shdrs.end());
-  ASSERT_NE(rela_it, shdrs.end());
+  for (const bool offset_past_every_load : {false, true}) {
+    SCOPED_TRACE(offset_past_every_load ? "offset past every LOAD" : "offset at the .text start");
+    auto image = make_minimal_amdgpu_elf_with_two_kernel_descriptors(
+        {compound[0], compound[1], kGfx1250SEndpgm},
+        TestRuntimeTextReference{
+            .relocation = TestRuntimeTextRelocation::Abs64,
+            .relocation_type = R_AMDGPU_NONE,
+            .target_text_offset = sizeof(uint32_t),
+        });
+    const auto ehdr = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+    write_value_for_test<uint32_t>(image, offsetof(Elf64_Ehdr, e_flags),
+                                   EF_AMDGPU_MACH_AMDGCN_GFX1250);
+    auto shdrs = read_elf_array_for_test<Elf64_Shdr>(image, ehdr.e_shoff, ehdr.e_shnum);
+    const auto text_it = std::ranges::find_if(
+        shdrs, [](const Elf64_Shdr &section) { return (section.sh_flags & SHF_EXECINSTR) != 0; });
+    const auto rodata_it = std::ranges::find_if(shdrs, [](const Elf64_Shdr &section) {
+      return (section.sh_flags & SHF_ALLOC) != 0 && (section.sh_flags & SHF_EXECINSTR) == 0;
+    });
+    const auto rela_it = std::ranges::find_if(
+        shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_RELA; });
+    ASSERT_NE(text_it, shdrs.end());
+    ASSERT_NE(rodata_it, shdrs.end());
+    ASSERT_NE(rela_it, shdrs.end());
 
-  // ROCr skips explicit-target/static relocation sections for supported code objects.
-  // Point this record at allocated data and make its symbol-table link unusable. NONE must be
-  // ignored before entry recovery resolves that metadata, so it neither creates the otherwise
-  // invalid entry at the compound instruction's second dword nor requires symbol remapping.
-  rela_it->sh_info = static_cast<uint32_t>(rodata_it - shdrs.begin());
-  rela_it->sh_link = static_cast<uint32_t>(shdrs.size());
-  write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
-  write_kernel_descriptor_entry_offset(
-      image.data() + rodata_it->sh_offset + kKernelDescriptorSize,
-      static_cast<int64_t>(text_it->sh_addr + sizeof(compound)) -
-          static_cast<int64_t>(rodata_it->sh_addr + kKernelDescriptorSize));
-  auto rela = read_elf_struct_for_test<Elf64_Rela>(image, rela_it->sh_offset);
-  rela.r_offset = text_it->sh_addr;
-  rela.r_addend = 17;
-  write_elf_struct_for_test(image, rela_it->sh_offset, rela);
+    // ROCr skips explicit-target/static relocation sections for supported code objects.
+    // Point this record at allocated data and make its symbol-table link unusable. NONE must be
+    // ignored before entry recovery resolves that metadata, so it neither creates the otherwise
+    // invalid entry at the compound instruction's second dword nor requires symbol remapping.
+    rela_it->sh_info = static_cast<uint32_t>(rodata_it - shdrs.begin());
+    rela_it->sh_link = static_cast<uint32_t>(shdrs.size());
+    write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
+    write_kernel_descriptor_entry_offset(
+        image.data() + rodata_it->sh_offset + kKernelDescriptorSize,
+        static_cast<int64_t>(text_it->sh_addr + sizeof(compound)) -
+            static_cast<int64_t>(rodata_it->sh_addr + kKernelDescriptorSize));
+    // The ignored record's offset names no address, so .text must grow even when no address
+    // could hold the offset.
+    auto rela = read_elf_struct_for_test<Elf64_Rela>(image, rela_it->sh_offset);
+    rela.r_offset =
+        offset_past_every_load ? std::numeric_limits<uint64_t>::max() : text_it->sh_addr;
+    rela.r_addend = 17;
+    write_elf_struct_for_test(image, rela_it->sh_offset, rela);
+    const size_t rela_index = static_cast<size_t>(rela_it - shdrs.begin());
 
-  AmdGpuCodeObject source(image.data(), image.size());
-  ASSERT_TRUE(source.is_valid());
-  CodeObjectPatcher patcher(source);
-  EXPECT_FALSE(patcher.has_relocations_within_text());
-  EXPECT_FALSE(patcher.has_rocr_rejected_none_relocation());
-  EXPECT_FALSE(patcher.has_unsupported_relocation_to_text());
+    AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    CodeObjectPatcher patcher(source);
+    EXPECT_FALSE(patcher.has_relocations_within_text());
+    EXPECT_FALSE(patcher.has_rocr_rejected_none_relocation());
+    EXPECT_FALSE(patcher.has_unsupported_relocation_to_text());
 
-  BinaryTranslatorOptions options;
-  options.input_revision = ProcessorRevision::Gfx1250B0;
-  options.output_revision = ProcessorRevision::Gfx1250A0;
-  options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
-  const auto result = translator.translate(source);
+    BinaryTranslatorOptions options;
+    options.input_revision = ProcessorRevision::Gfx1250B0;
+    options.output_revision = ProcessorRevision::Gfx1250A0;
+    options.verify_rewrite_discharge = true;
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
+    const auto result = translator.translate(source);
 
-  ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
-                                                          : result.diagnostics.front().message);
-  EXPECT_TRUE(result.rewrite_discharge_checked);
-  EXPECT_TRUE(result.rewrite_discharge_verified);
+    ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                            : result.diagnostics.front().message);
+    EXPECT_TRUE(result.rewrite_discharge_checked);
+    EXPECT_TRUE(result.rewrite_discharge_verified);
+    AmdGpuCodeObject translated(result.elf_bytes.data(), result.elf_bytes.size());
+    ASSERT_TRUE(translated.is_valid());
+    ASSERT_EQ(translated.text_sections().size(), 1u);
+    EXPECT_GT(translated.text_sections().front()->size(), text_it->sh_size);
+    const auto output_header = read_elf_struct_for_test<Elf64_Ehdr>(result.elf_bytes, 0);
+    const auto output_sections = read_elf_array_for_test<Elf64_Shdr>(
+        result.elf_bytes, output_header.e_shoff, output_header.e_shnum);
+    ASSERT_LT(rela_index, output_sections.size());
+    EXPECT_EQ(read_elf_struct_for_test<Elf64_Rela>(result.elf_bytes,
+                                                   output_sections[rela_index].sh_offset)
+                  .r_offset,
+              rela.r_offset);
+  }
 }
 
 TEST(BinaryTranslatorE2E, RejectsUnsupportedSymbolRelocationsToText) {
@@ -2183,8 +2241,9 @@ TEST(BinaryTranslatorE2E, RejectsUnsupportedSymbolRelocationsToText) {
 
     EXPECT_FALSE(result.ok());
     EXPECT_EQ(result.elf_bytes, image);
+    // ElfAssumption::LoaderWritesInData refuses a target-less record whose write width is unknown.
     EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                     "unsupported relocation referencing .text"));
+                                     not_rewritable(ElfAssumption::LoaderWritesInData)));
   }
 }
 
@@ -2445,8 +2504,9 @@ TEST(BinaryTranslatorE2E, TranslationFailsClosedOnMalformedAllocatedRelocation) 
     return candidate.kind == DiagnosticKind::Legalization;
   });
   ASSERT_NE(diagnostic, result.diagnostics.end());
-  EXPECT_EQ(diagnostic->message,
-            "translation could not recover relocation-backed executable entries");
+  // ElfAssumption::WellFormedTables refuses the relocation section's symbol table link before
+  // entry recovery reads it.
+  EXPECT_EQ(diagnostic->message, not_rewritable(ElfAssumption::WellFormedTables));
 }
 
 TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresUnreferencedVisibleSymbolMetadata) {
@@ -2538,8 +2598,7 @@ TEST(BinaryTranslatorE2E, TranslationFailsClosedOnMultipleExecutableSections) {
   EXPECT_EQ(diagnostic->guest_offset, std::nullopt);
   EXPECT_EQ(diagnostic->output_offset, std::nullopt);
   EXPECT_TRUE(diagnostic->mnemonic.empty());
-  EXPECT_EQ(diagnostic->message,
-            "translation requires exactly one allocated executable section named .text");
+  EXPECT_EQ(diagnostic->message, not_rewritable(ElfAssumption::OneExecutableText));
 }
 
 TEST(BinaryTranslatorE2E, TranslationRejectsSoleExecutableSectionNotNamedText) {
@@ -2567,9 +2626,8 @@ TEST(BinaryTranslatorE2E, TranslationRejectsSoleExecutableSectionNotNamedText) {
   EXPECT_EQ(result.elf_bytes, image);
   EXPECT_FALSE(result.rewrite_discharge_checked);
   EXPECT_FALSE(result.rewrite_discharge_verified);
-  EXPECT_TRUE(has_error_containing(
-      result, DiagnosticKind::Legalization,
-      "translation requires exactly one allocated executable section named .text"));
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
+                                   not_rewritable(ElfAssumption::OneExecutableText)));
 }
 
 TEST(BinaryTranslatorE2E, TranslationRejectsMalformedNameOnAdditionalExecutableSection) {
@@ -2808,7 +2866,7 @@ TEST(CodeObjectPatcher, ReplaceTextGrowsTextAndShiftsFollowingSections) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::array<uint32_t, 4> text_words = {0xBF800000u, 0xBF800000u, 0xDEADBEEFu, 0xCAFEBABEu};
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3324,7 +3382,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesSectionAlignmentWithOrWithoutLoads) 
       ASSERT_EQ(original_sections[2].sh_addr % original_sections[2].sh_addralign, 0u);
       const AmdGpuCodeObject source(image.data(), image.size());
       ASSERT_TRUE(source.is_valid());
-      CodeObjectPatcher patcher(source);
+      CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
       std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
       replacement.resize(replacement.size() + growth, 0);
       ASSERT_TRUE(patcher.replace_text(replacement));
@@ -3376,7 +3434,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesIndependentFileAndVirtualSectionAlig
                          original_sections.size() * sizeof(Elf64_Shdr));
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
     replacement.resize(replacement.size() + 4, 0);
     ASSERT_TRUE(patcher.replace_text(replacement));
@@ -3416,7 +3474,7 @@ TEST(CodeObjectPatcher, ReplaceTextRejectsUnrepresentableSectionShiftWithoutMuta
                          sections.size() * sizeof(Elf64_Shdr));
     const AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
     replacement.resize(replacement.size() + 4, 0);
     EXPECT_FALSE(patcher.replace_text(replacement));
@@ -3434,7 +3492,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesLoadSegmentAlignment) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3492,7 +3550,7 @@ TEST(CodeObjectPatcher, ReplaceTextRelocatesTextSymbolsWithExactOffsetMap) {
   AmdGpuCodeObject co(image.data(), image.size());
   ASSERT_TRUE(co.is_valid());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::array<uint32_t, 4> text_words = {0xBF800000u, 0xBF800000u, 0xBF800000u, 0xBF800000u};
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   constexpr std::array<TextOffsetRelocation, 2> relocations = {
@@ -3565,7 +3623,7 @@ TEST(CodeObjectPatcher, ReplaceTextPreservesMovedKernelDescriptorEntryAddress) {
   const int64_t original_entry_offset =
       read_kernel_descriptor_entry_offset(original_rodata->data());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3594,7 +3652,7 @@ TEST(CodeObjectPatcher, ReplaceTextUpdatesRelocationOffsetsIntoMovedSections) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3632,7 +3690,7 @@ TEST(CodeObjectPatcher, ReplaceTextShiftsRelativeAddendsIntoMovedSections) {
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  CodeObjectPatcher patcher(co);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(co);
   const std::vector<uint32_t> text_words(load_align / sizeof(uint32_t) + 3, 0xDEADBEEFu);
   const auto *text_bytes = reinterpret_cast<const uint8_t *>(text_words.data());
   ASSERT_TRUE(patcher.replace_text({text_bytes, text_words.size() * sizeof(uint32_t)}));
@@ -3733,12 +3791,16 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
     write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
     return image;
   };
+  // Verification also refuses the NONE record by its type (ElfAssumption::RelocationsRocrAccepts)
+  // before reading its place (ElfAssumption::LoaderWritesInData) or its symbol.
   const auto expect_rejected = [](std::string_view name, const std::vector<uint8_t> &image) {
     SCOPED_TRACE(name);
     AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
     CodeObjectPatcher patcher(object);
     EXPECT_TRUE(patcher.has_rocr_rejected_none_relocation());
+    EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(object),
+              ElfAssumption::RelocationsRocrAccepts);
   };
   const auto expect_malformed = [](std::string_view name, const std::vector<uint8_t> &image) {
     SCOPED_TRACE(name);
@@ -3806,6 +3868,8 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
       << "ROCr does not materialize SHT_REL as a relocation section";
   EXPECT_FALSE(rel_patcher.has_unsupported_relocation_to_text());
 
+  // The dynamic NONE record breaks ElfAssumption::RelocationsRocrAccepts, so a patcher for the
+  // image is not rewritable and refuses to replace .text.
   AmdGpuCodeObject direct_object(base.data(), base.size());
   ASSERT_TRUE(direct_object.is_valid());
   CodeObjectPatcher direct_patcher(direct_object);
@@ -3823,6 +3887,32 @@ TEST(BinaryTranslatorE2E, RejectsRelocationTargetingText) {
   // relocates instructions, so translation must fail closed and leave the code
   // object unchanged rather than apply the relocation to the wrong bytes.
   auto image = make_minimal_amdgpu_elf_with_relocation_after_text(/*place_reloc_in_text=*/true);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+  auto result = translator.translate(source);
+
+  EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::LoaderWritesInData refuses a loader write into .text.
+  EXPECT_TRUE(rocjitsu::has_error_containing(result, rocjitsu::DiagnosticKind::Legalization,
+                                             not_rewritable(ElfAssumption::LoaderWritesInData)));
+}
+
+// ROCr skips a relocation section that names a target section, so admission accepts one that
+// targets .text. Translation still refuses: it cannot move the place along with its instruction.
+TEST(BinaryTranslatorE2E, RejectsExplicitTargetRelocationPlaceInsideText) {
+  auto image = make_minimal_amdgpu_elf_with_relocation_after_text(/*place_reloc_in_text=*/true);
+  const auto ehdr = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  auto shdrs = read_elf_array_for_test<Elf64_Shdr>(image, ehdr.e_shoff, ehdr.e_shnum);
+  const auto text = std::ranges::find_if(
+      shdrs, [](const Elf64_Shdr &section) { return (section.sh_flags & SHF_EXECINSTR) != 0; });
+  const auto rela = std::ranges::find_if(
+      shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_RELA; });
+  ASSERT_NE(text, shdrs.end());
+  ASSERT_NE(rela, shdrs.end());
+  rela->sh_info = static_cast<uint32_t>(text - shdrs.begin());
+  write_bytes_for_test(image, ehdr.e_shoff, shdrs.data(), shdrs.size() * sizeof(Elf64_Shdr));
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
@@ -4009,8 +4099,9 @@ TEST(BinaryTranslatorE2E, RejectsMalformedRelocationWithNonzeroNullTarget) {
 
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
+  // ElfAssumption::RelocationsRocrAccepts requires every relocation section to name a valid target.
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
-                                   "malformed ROCr relocation-section metadata"));
+                                   not_rewritable(ElfAssumption::RelocationsRocrAccepts)));
 }
 
 TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
@@ -4032,6 +4123,10 @@ TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
 
     AmdGpuCodeObject object(image.data(), image.size());
     ASSERT_TRUE(object.is_valid());
+    // ElfAssumption::RelocationsRocrAccepts refuses the section metadata before the record's place,
+    // so a patcher for the image is not rewritable and refuses to replace .text.
+    EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(object),
+              ElfAssumption::RelocationsRocrAccepts);
     CodeObjectPatcher patcher(object);
     EXPECT_TRUE(patcher.has_malformed_rocr_relocation_section());
     EXPECT_FALSE(patcher.has_rocr_rejected_none_relocation())
@@ -4057,6 +4152,8 @@ TEST(CodeObjectPatcher, RejectsLoaderInvalidRocrRelocationsWithoutTextMap) {
       kElfSymbolTypeFunc, /*defined_in_text=*/true, /*addend=*/0, R_AMDGPU_NONE);
   AmdGpuCodeObject dynamic_none_object(dynamic_none.data(), dynamic_none.size());
   ASSERT_TRUE(dynamic_none_object.is_valid());
+  EXPECT_EQ(rocjitsu::test_support::broken_elf_assumption(dynamic_none_object),
+            ElfAssumption::RelocationsRocrAccepts);
   CodeObjectPatcher dynamic_none_patcher(dynamic_none_object);
   EXPECT_FALSE(dynamic_none_patcher.has_malformed_rocr_relocation_section());
   EXPECT_TRUE(dynamic_none_patcher.has_rocr_rejected_none_relocation());
@@ -4072,7 +4169,7 @@ TEST(CodeObjectPatcher, AllowsAppendOnlyGrowthWithoutTextMapForMappingIncompatib
                                                       /*addend=*/4, R_AMDGPU_ABS64);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
   ASSERT_FALSE(patcher.has_malformed_rocr_relocation_section());
   ASSERT_FALSE(patcher.has_rocr_rejected_none_relocation());
   ASSERT_TRUE(patcher.has_unsupported_relocation_to_text());
@@ -4086,7 +4183,7 @@ TEST(CodeObjectPatcher, RelocatesReferencedTextSymbolWithExactOffsetMap) {
   auto image = make_amdgpu_elf_with_symbol_relocation(kElfSymbolTypeFunc, /*defined_in_text=*/true);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 4> expanded_text = {0xBF800000u, 0xBF800000u, 0xBF800000u,
                                                  0xBF800000u};
@@ -4115,7 +4212,7 @@ TEST(CodeObjectPatcher, RejectsReferencedTextSymbolWithoutExactOffsetMap) {
   auto image = make_amdgpu_elf_with_symbol_relocation(kElfSymbolTypeFunc, /*defined_in_text=*/true);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 3> expanded_text = {0xBF800000u, 0xBF800000u, 0xBF800000u};
   constexpr std::array<TextOffsetRelocation, 1> incomplete_mapping = {
@@ -4131,7 +4228,7 @@ TEST(CodeObjectPatcher, RejectsConflictingReferencedTextSymbolPlacements) {
                                                       /*defined_in_text=*/true);
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  CodeObjectPatcher patcher(object);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
 
   const std::array<uint32_t, 4> expanded_text = {0xBF800000u, 0xBF800000u, 0xBF800000u,
                                                  0xBF800000u};

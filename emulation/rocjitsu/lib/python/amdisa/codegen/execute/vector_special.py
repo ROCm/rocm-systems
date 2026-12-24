@@ -45,7 +45,7 @@ def gen_vector_movrel(
     inactive_uses_bound_ctrl: bool = False,
     is_vop3: bool = False,
     stage_after_destination: bool = False,
-    apply_dpp_source_modifiers: bool = True,
+    apply_source_modifiers: bool = True,
 ) -> str:
     """Generate M0-relative VGPR move bodies."""
     if op not in ('src', 'dst', 'srcdst', 'srcdst2'):
@@ -73,7 +73,7 @@ def gen_vector_movrel(
             supports_dpp8,
             supports_sdwa,
             inactive_uses_bound_ctrl,
-            not is_vop3 and apply_dpp_source_modifiers,
+            not is_vop3 and apply_source_modifiers,
         )
         L.append(_move_lanes(dst[0], 'rel_src', is_vop3))
         return '\n'.join(L)
@@ -119,7 +119,7 @@ def gen_vector_movrel(
             supports_dpp8,
             supports_sdwa,
             inactive_uses_bound_ctrl,
-            not is_vop3 and apply_dpp_source_modifiers,
+            not is_vop3 and apply_source_modifiers,
         )
         L.append(_move_lanes('rel_dst', 'rel_src', is_vop3))
         return '\n'.join(L)
@@ -147,7 +147,7 @@ def gen_vector_movrel(
             supports_dpp8,
             supports_sdwa,
             inactive_uses_bound_ctrl,
-            not is_vop3 and apply_dpp_source_modifiers,
+            not is_vop3 and apply_source_modifiers,
         )
         source = 'rel_src'
     L.append(_move_lanes('rel_dst', source, is_vop3))
@@ -189,12 +189,13 @@ def _stage_movrel_source(
             ]
         )
     if supports_sdwa:
+        fmt = 'F32' if apply_source_modifiers else 'NONE'
         lines.extend(
             [
                 '  if (inst_.src0 == amdgpu::SRC_SDWA)',
                 '    amdgpu::sdwa::stage_source(rel_src, sdwa_src0_sel_, sdwa_src0_sext_,',
                 '                               sdwa_src0_neg_, sdwa_src0_abs_,',
-                '                               amdgpu::sdwa::SourceModifierFormat::NONE,',
+                f'                               amdgpu::sdwa::SourceModifierFormat::{fmt},',
                 '                               rel_staged_src, wf);',
             ]
         )

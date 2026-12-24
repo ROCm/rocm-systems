@@ -3,16 +3,22 @@
 
 #include "cdna5_sim_test_common.h"
 #include "decode_test_util.h"
+#include "legacy_gpu_memory_fixture.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vds.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vimage.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_barrier_cell.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <sys/mman.h>
@@ -168,6 +174,17 @@ TEST(TensorDmaMemoryAccessObservationTest, PreservesLegacyPositionalInitializati
   EXPECT_EQ(access.operation, amdgpu::Operation::Unknown);
 }
 
+TEST(TensorDmaStateTest, RetirementReleasesOversizedTileStorage) {
+  using namespace amdgpu::tensor_dma_detail;
+  TensorDmaState state({}, false);
+  state.elements.resize(amdgpu::kMaxRetainedMemoryBufferBytes / sizeof(TensorDmaTransferElement) +
+                        1);
+  state.payload.resize(TensorDmaState::kMaxRetainedTileBytes + 1);
+  ASSERT_TRUE(state.retire_for_reuse());
+  EXPECT_EQ(state.elements.capacity(), 0u);
+  EXPECT_EQ(state.payload.capacity(), 0u);
+}
+
 TEST(TensorDmaDescriptorTest, BitFieldsCrossWordsAndTruncateAtTheGroupEnd) {
   using amdgpu::tensor_dma_detail::read_bits;
   constexpr std::array<uint32_t, 4> words{0x1234abcdu, 0xf809082du, 0x982375beu, 0xdead1234u};
@@ -182,6 +199,7 @@ TEST(TensorDmaDescriptorTest, BitFieldsCrossWordsAndTruncateAtTheGroupEnd) {
       }
       ASSERT_EQ(read_bits(words, offset, bit + 1), expected) << offset << ", " << bit + 1;
     }
+    EXPECT_EQ(read_bits(words, offset, UINT32_MAX), expected) << offset;
   }
 }
 
@@ -781,20 +799,28 @@ TEST(Gfx1250ExecutionTest, TensorDmaAllowsSafeTileInLargerUnaddressableTensor) {
   desc.global_base = 0x200000;
   TensorDmaState state(desc, false);
   ASSERT_TRUE(prepare_tensor(state, *wf).succeeded());
-  ASSERT_EQ(state.elements.size(), 1u);
-  EXPECT_TRUE(state.elements[0].in_bounds);
-  EXPECT_EQ(state.elements[0].global_address, desc.global_base);
+  ASSERT_TRUE(state.dense_lds_base);
+  EXPECT_EQ(state.dense_valid_run(0), 1u);
+  EXPECT_EQ(state.dense_global_address(0), desc.global_base);
 }
 
 TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile) {
   using namespace amdgpu::tensor_dma_detail;
   constexpr uint64_t kMapping = 0x200000;
   constexpr uint32_t kPid = 81253;
+  constexpr bool kBatch = amdgpu::LegacyAddressSpaceTestAccess::kBatchesRows;
   alignas(4096) std::array<uint8_t, 3 * 4096> backing{};
   KfdProcess process(kPid);
+  const std::array<uint32_t, 3> words = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decode_gfx1250(words, "tensor_load_to_lds");
+  ASSERT_NE(load, nullptr);
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
   TensorDmaIssuePlugin &issue_observer = install_tensor_dma_issue_observer(sim);
+  issue_observer.inspect = [&](const amdgpu::TensorDmaIssueObservation &issue,
+                               const amdgpu::Wavefront &) {
+    EXPECT_EQ(issue.instruction, load.get());
+  };
   auto *cu = sim.cu();
   auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
   ASSERT_NE(wf, nullptr);
@@ -829,7 +855,9 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
       desc.tensor_dims = {kWidth, kHeight};
       desc.tile_dims = desc.tensor_dims;
       desc.lds_base = 7;
-      const uint32_t start = size == 4 && stride == 13 ? 64 : 4092;
+      const bool contiguous_tile = size == 4 && stride == kWidth;
+      const bool strided_tile = size == 4 && stride == 13;
+      const uint32_t start = contiguous_tile || strided_tile ? 128 : 4092;
       desc.global_base = kMapping + start;
       desc.global_strides[0] = stride;
       TensorDmaState state(desc, false);
@@ -841,7 +869,7 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
       const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, bytes}};
       EXPECT_EQ(tensor_dma_lds_ranges(state), ranges);
       issue_observer.issues.clear();
-      report_issued_tensor_dma(*wf, state);
+      report_issued_tensor_dma(*load, *wf, state);
       ASSERT_EQ(issue_observer.issues.size(), 1u);
       EXPECT_TRUE(issue_observer.issues.front().is_load);
       EXPECT_EQ(issue_observer.issues.front().lds_ranges, ranges);
@@ -853,11 +881,15 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
       cu->lds().write8(lds - 1, 0xfa);
       cu->lds().write8(lds, 0xfc);
       cu->lds().write8(lds + bytes, 0xfb);
-      if (start == 64) {
-        // A translator may decline bulk reads (for example under ASan).
-        // On a row-capable binding the first batch stops at the row limit.
+      if (contiguous_tile || strided_tile) {
+        // A contiguous batch can span the whole tile. Disjoint rows stop at
+        // the row limit. ASan checks the backing one contiguous span at a time.
         const size_t copied = try_coalesced_transfer(state, *wf);
-        ASSERT_TRUE(copied == kWidth || copied == amdgpu::GpuVmAccess::kMaxReadRows * kWidth);
+        if (contiguous_tile) {
+          ASSERT_EQ(copied * size, kBatch ? bytes : amdgpu::GpuVmAccess::kMaxContiguousBytes);
+        } else {
+          ASSERT_EQ(copied, kBatch ? amdgpu::GpuVmAccess::kMaxReadRows * kWidth : kWidth);
+        }
         state.next_element += copied;
         EXPECT_EQ(cu->lds().read8(lds), 0xfc);
       }
@@ -878,6 +910,28 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
     }
   }
 
+  // Adjacent gather rows share the same contiguous read as the element
+  // walker. Skipping indices can still yield adjacent rows at a short stride.
+  for (uint32_t stride : {1u, 2u}) {
+    TensorDmaDescriptor desc;
+    desc.count = 1;
+    desc.elem_size = 4;
+    desc.tensor_rank = 2;
+    desc.tensor_dims = {2, 5};
+    desc.tile_dims = {2, 0};
+    desc.global_base = kMapping;
+    desc.global_strides[0] = stride;
+    desc.gather = true;
+    desc.valid_indices = 4;
+    desc.gather_indices = {0, 2 / stride, 4 / stride, 2 / stride};
+    TensorDmaState gathered(desc, false);
+    ASSERT_TRUE(prepare_tensor(gathered, *wf).succeeded());
+    ASSERT_TRUE(gathered.dense_lds_base);
+    EXPECT_EQ(try_coalesced_transfer(gathered, *wf), 6u);
+    gathered.next_element = 6;
+    EXPECT_EQ(try_coalesced_transfer(gathered, *wf), 2u);
+  }
+
   // The local grant also admits strided row batches. Back the third
   // row with nonzero data so reading past the tensor bounds is visible.
   TensorDmaDescriptor desc;
@@ -888,6 +942,18 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
   desc.tile_dims = {3, 3};
   desc.global_base = kMapping;
   desc.global_strides[0] = 5;
+  {
+    TensorDmaState unpadded(desc, false);
+    ASSERT_TRUE(prepare_tensor(unpadded, *wf).succeeded());
+    ASSERT_TRUE(unpadded.dense_lds_base);
+    issue_observer.issues.clear();
+    report_issued_tensor_dma(*load, *wf, unpadded);
+    ASSERT_EQ(issue_observer.issues.size(), 1u);
+    EXPECT_EQ(issue_observer.issues.front().lds_ranges,
+              (std::vector<amdgpu::TensorDmaLdsRange>{
+                  {.address = wf->lds_base(), .bytes = 24},
+                  {.address = wf->lds_base() + 24, .bytes = 12, .zero_fill = true}}));
+  }
   desc.pad = true;
   desc.pad_interval = 4;
   desc.pad_amount = 2;
@@ -900,14 +966,141 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
   ASSERT_TRUE(prepare_tensor(masked, *wf).succeeded());
   ASSERT_TRUE(masked.dense_lds_base);
   const size_t copied = try_coalesced_transfer(masked, *wf);
-  // A backend may decline row batching and copy only one row.
-  EXPECT_TRUE(copied == 3 || copied == 6);
+  ASSERT_EQ(copied, kBatch ? 6u : 3u);
   masked.next_element += copied;
   ASSERT_EQ(resume_tensor_dma_state(masked, *wf), amdgpu::VmAccessOutcome::Complete);
   const std::array<uint32_t, 13> expected = {100, 101, 102, 105, 99, 99, 106, 107, 0, 0, 99, 99, 0};
   for (uint32_t i = 0; i < expected.size(); ++i) {
     EXPECT_EQ(cu->lds().read32(wf->lds_base() + 4 * i), expected[i]) << i;
   }
+
+  // Exercise a masked column suffix and a masked final row. The first
+  // batch stops at a page boundary, either before a row or within it.
+  struct MaskedTile {
+    uint32_t size, pitch, valid_bytes, stride, rows, start, host_shift, first_batch_bytes;
+  };
+  const MaskedTile tiles[] = {
+      // The third narrow row straddles a GPU page. Enough rows remain to
+      // exceed the row limit after falling back for that row.
+      {.size = 4,
+       .pitch = 20,
+       .valid_bytes = 16,
+       .stride = 24,
+       .rows = 69,
+       .start = 4096 - 56,
+       .host_shift = 0,
+       .first_batch_bytes = 2 * 20},
+      // The third wide row starts at GPU byte 3584. Its second 256-byte
+      // span straddles a host page and must be left to ordinary reads.
+      {.size = 2,
+       .pitch = 1024,
+       .valid_bytes = 768,
+       .stride = 1280,
+       .rows = 3,
+       .start = 1024,
+       .host_shift = 128,
+       .first_batch_bytes = 2 * 1024 + 256},
+  };
+  for (const auto &t : tiles) {
+    SCOPED_TRACE(t.pitch);
+    auto host = std::span(backing).subspan(t.host_shift);
+    process.unmap_pages(kMapping, backing.size());
+    process.map_pages(kMapping, host.data(), host.size());
+    const auto pattern = [](size_t i) { return static_cast<uint8_t>(i * 37 + (i >> 6) + 1); };
+    for (size_t i = 0; i < host.size(); ++i) {
+      host[i] = pattern(i);
+    }
+    desc.elem_size = t.size;
+    desc.tensor_dims = {t.valid_bytes / t.size, t.rows};
+    desc.tile_dims = {t.pitch / t.size, t.rows + 1};
+    desc.global_base = kMapping + t.start;
+    desc.global_strides[0] = t.stride / t.size;
+    desc.pad = true;
+    desc.pad_interval = 64;
+    desc.pad_amount = 4;
+    cu->lds().write8(wf->lds_base(), 0xfa);
+    TensorDmaState pitched(desc, false);
+    ASSERT_TRUE(prepare_tensor(pitched, *wf).succeeded());
+    const size_t prefix = try_coalesced_transfer(pitched, *wf);
+    ASSERT_EQ(prefix * t.size, kBatch ? t.first_batch_bytes : std::min(t.valid_bytes, 256u));
+    EXPECT_EQ(cu->lds().read8(wf->lds_base()), 0xfa);
+    pitched.next_element += prefix;
+    const auto source = [&](size_t i) { return t.start + i / t.pitch * t.stride + i % t.pitch; };
+    for (size_t i = 0; i < prefix * t.size; ++i) {
+      if (i % t.pitch < t.valid_bytes) {
+        host[source(i)] = 0; // A resumed transfer must not resample the prefix.
+      }
+    }
+    ASSERT_EQ(resume_tensor_dma_state(pitched, *wf), amdgpu::VmAccessOutcome::Complete);
+    const uint32_t bytes = (t.rows + 1) * t.pitch;
+    EXPECT_EQ(pitched.next_element, bytes / t.size);
+    for (uint32_t i = 0; i < bytes; ++i) {
+      const bool valid = i / t.pitch < t.rows && i % t.pitch < t.valid_bytes;
+      EXPECT_EQ(cu->lds().read8(wf->lds_base() + i + i / 256 * 16), valid ? pattern(source(i)) : 0u)
+          << i;
+    }
+  }
+}
+
+TEST(TensorDmaStateTest, PaddedResidentCopyPreservesGapsAndClearsMaskedIntervals) {
+  using namespace amdgpu::tensor_dma_detail;
+  amdgpu::Lds lds(8);
+  TensorDmaDescriptor desc;
+  desc.elem_size = 1;
+  desc.tensor_rank = 2;
+  desc.tile_dims = {128, 6};
+  desc.pad = true;
+  desc.pad_interval = 64;
+  desc.pad_amount = 4;
+  const uint32_t bytes = 768 + 2 * 16;
+  for (uint32_t rows : {0u, 2u, 6u}) {
+    SCOPED_TRACE(rows);
+    desc.tensor_dims = {128, rows};
+    TensorDmaState state(desc, false);
+    state.dense_lds_base = 4096 - bytes;
+    state.payload.resize(128 * rows);
+    for (size_t i = 0; i < state.payload.size(); ++i) {
+      state.payload[i] = static_cast<uint8_t>(i + i / 256);
+    }
+    for (uint32_t i = 0; i < bytes; ++i) {
+      lds.write8(*state.dense_lds_base + i, 99);
+    }
+    // Crossing the resident prefix must decline even when logical LDS fits.
+    ++*state.dense_lds_base;
+    EXPECT_FALSE(try_copy_padded_lds(state, lds));
+    --*state.dense_lds_base;
+    ASSERT_TRUE(try_copy_padded_lds(state, lds));
+    for (uint32_t i = 0; i < bytes; ++i) {
+      const uint32_t block = i / 272;
+      const uint32_t column = i % 272;
+      const uint8_t expected = column >= 256 ? 99 : block * 2 < rows ? column + block : 0;
+      EXPECT_EQ(lds.read8(*state.dense_lds_base + i), expected) << i;
+    }
+  }
+}
+
+TEST(TensorDmaStateTest, WideMaskedIntervalsClearNonzeroFirstAndLastBytes) {
+  using namespace amdgpu::tensor_dma_detail;
+  amdgpu::Lds lds(4);
+  TensorDmaDescriptor desc;
+  desc.elem_size = 1;
+  desc.tensor_rank = 2;
+  desc.tile_dims = {1024, 3};
+  desc.tensor_dims = {1024, 0};
+  desc.pad = true;
+  desc.pad_interval = 256;
+  desc.pad_amount = 4;
+  TensorDmaState state(desc, false);
+  state.dense_lds_base = 1;
+  lds.write8(1024, 1); // Last byte of the first interval.
+  lds.write8(1025, 2); // Gap.
+  lds.write8(2081, 3); // First byte of the last interval.
+  lds.write8(3105, 4); // One past the tile.
+  ASSERT_TRUE(try_copy_padded_lds(state, lds));
+  EXPECT_EQ(lds.read8(1024), 0);
+  EXPECT_EQ(lds.read8(1025), 2);
+  EXPECT_EQ(lds.read8(2081), 0);
+  EXPECT_EQ(lds.read8(3105), 4);
 }
 
 TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) {
@@ -935,7 +1128,15 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
   desc.pad_amount = 2;
   desc.lds_base = 256 - 52; // Nine dwords of payload and two gaps fit exactly.
   const uint32_t lds = wf->lds_base() + desc.lds_base;
-  const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, 16}, {lds + 24, 16}, {lds + 48, 4}};
+  struct Case {
+    uint32_t rows;
+    std::vector<amdgpu::TensorDmaLdsRange> ranges;
+  };
+  const Case cases[] = {
+      {0, {{lds, 16, true}, {lds + 24, 16, true}, {lds + 48, 4, true}}},
+      {2, {{lds, 16}, {lds + 24, 8}, {lds + 32, 8, true}, {lds + 48, 4, true}}},
+      {3, {{lds, 16}, {lds + 24, 16}, {lds + 48, 4}}},
+  };
   for (uint32_t i = 0; i < 13; ++i) {
     write_global_u32(*sim.memory, desc.global_base + i * 4, i + 1);
   }
@@ -944,7 +1145,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
   for (uint32_t stride : {3u, 5u}) {
     SCOPED_TRACE(stride);
     desc.global_strides[0] = stride;
-    for (uint32_t rows : {0u, 2u, 3u}) {
+    for (const auto &[rows, ranges] : cases) {
       SCOPED_TRACE(rows);
       desc.tensor_dims = {3, rows};
       observer.accesses.clear();
@@ -955,6 +1156,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) 
       ASSERT_TRUE(prepare_tensor(state, *wf).succeeded());
       ASSERT_TRUE(state.dense_lds_base);
       EXPECT_TRUE(state.elements.empty());
+      EXPECT_EQ(state.payload.size(), rows * 3 * sizeof(uint32_t));
       EXPECT_EQ(tensor_dma_lds_ranges(state), ranges);
       ASSERT_EQ(resume_tensor_dma_state(state, *wf), amdgpu::VmAccessOutcome::Complete);
       EXPECT_EQ(state.next_element, 9u);
@@ -1037,8 +1239,8 @@ TEST(Gfx1250ExecutionTest, TensorDmaMaskedGatherSkipsGlobalAddressArithmetic) {
   desc.global_base = 0x200000;
   TensorDmaState state(desc, false);
   ASSERT_TRUE(prepare_tensor(state, *wf).succeeded());
-  ASSERT_EQ(state.elements.size(), 1u);
-  EXPECT_FALSE(state.elements[0].in_bounds);
+  ASSERT_TRUE(state.dense_lds_base);
+  EXPECT_EQ(state.dense_valid_run(0), 0u);
   EXPECT_EQ(resume_tensor_dma_state(state, *wf), amdgpu::VmAccessOutcome::Complete);
   EXPECT_EQ(cu->lds().read8(wf->lds_base()), 0u);
 }
@@ -1606,6 +1808,8 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   ASSERT_NE(load, nullptr);
   ASSERT_NE(store, nullptr);
   const amdgpu::TensorDmaLdsRange first_element{.address = wf->lds_base(), .bytes = 4};
+  const amdgpu::TensorDmaLdsRange zero_filled_first_element{
+      .address = wf->lds_base(), .bytes = 4, .zero_fill = true};
 
   struct Case {
     const char *name;
@@ -1620,7 +1824,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
       {"in-bounds load", 1, 1, false, {first_element}},
       {"in-bounds store", 1, 1, true, {first_element}},
       // A load wholly outside the tensor still zero-fills its tile.
-      {"load outside the tensor", 1, 0, false, {first_element}},
+      {"load outside the tensor", 1, 0, false, {zero_filled_first_element}},
       {"store outside the tensor", 1, 0, true, {}},
       {"NULL load", 0, 1, false, {}},
       {"NULL store", 0, 1, true, {}},
@@ -1653,9 +1857,83 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueReportsEveryIssuedInstruction) {
   EXPECT_TRUE(observer.issues.empty());
 }
 
+/// Records tensor DMA issues and snapshots LDS and TENSORcnt at writeback.
+class TensorDmaLdsWritePlugin final : public ExecutionPlugin,
+                                      public AmdgpuLdsDestinationWriteObserver {
+public:
+  TensorDmaLdsWritePlugin() : ExecutionPlugin("tensor_dma_lds_write") {}
+  bool observes_tensor_dma_issue() const override { return true; }
+  bool observes_memory_routing() const override { return true; }
+
+  void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
+                               const amdgpu::Wavefront &) override {
+    issued.push_back(issue.instruction);
+  }
+  void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+    written.push_back(
+        {&inst, std::as_const(wf.lds()).read64(wf.lds_base()), wf.wait_counters().tensorcnt});
+  }
+
+  struct Write {
+    const Instruction *instruction;
+    uint64_t lds_value;
+    uint8_t tensorcnt;
+  };
+  std::vector<const Instruction *> issued;
+  std::vector<Write> written;
+};
+
+// The tensor load's barrier arrival overwrites the same LDS bytes as the tile.
+// The observer must see the tile while it still contains the load's bytes.
+TEST(Gfx1250ExecutionTest, TensorDmaLoadReportsLdsWrittenAfterWritingItsTile) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<TensorDmaLdsWritePlugin>();
+  auto &observer = *plugin;
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  sim.plugin_group = group;
+  sim.soc->set_plugin_group(sim.plugin_group);
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_lds_base(cu->allocate_lds(256));
+  wf->set_lds_size(256);
+  cu->lds().write64(wf->lds_base(), 0xdeadbeefdeadbeefull);
+  write_tensor_dma_d0(*cu, *wf, 0, 0x188000);
+  write_wave_sgpr(*cu, *wf, 12, (3u << 16) | (1u << 18)); // 64-bit element with barrier.
+  write_wave_sgpr(*cu, *wf, 13, 0); // Zero-filled tile and barrier cell both at LDS offset 0.
+  write_wave_sgpr(*cu, *wf, 14, 0);
+  write_wave_sgpr(*cu, *wf, 15, 1u << 16); // tile dim0.
+  for (uint32_t reg = 16; reg < 20; ++reg) {
+    write_wave_sgpr(*cu, *wf, reg, 0);
+  }
+  const std::array<uint32_t, 3> load_words = {0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
+  const std::array<uint32_t, 3> store_words = {0xd0714001u, 0x7c000000u, 0x7c7c0c00u};
+  auto load = decode_gfx1250(load_words, "tensor_load_to_lds");
+  auto store = decode_gfx1250(store_words, "tensor_store_from_lds");
+  ASSERT_NE(load, nullptr);
+  ASSERT_NE(store, nullptr);
+
+  EXPECT_TRUE(cu->execute_instruction(load.get(), *wf).succeeded());
+  ASSERT_EQ(observer.issued, std::vector<const Instruction *>{load.get()});
+  ASSERT_EQ(observer.written.size(), 1u);
+  EXPECT_EQ(observer.written[0].instruction, load.get());
+  EXPECT_EQ(observer.written[0].lds_value, 0u);
+  EXPECT_EQ(observer.written[0].tensorcnt, 1u);
+  EXPECT_EQ(wf->wait_counters().tensorcnt, 0u);
+  EXPECT_EQ(cu->lds().read64(wf->lds_base()), amdgpu::lds_barrier_cell_update_arrive(0));
+
+  write_wave_sgpr(*cu, *wf, 12, 3u << 16); // Disable the barrier for the store.
+  write_wave_sgpr(*cu, *wf, 13, 1u << 16); // The store reads one in-bounds element.
+  EXPECT_TRUE(cu->execute_instruction(store.get(), *wf).succeeded());
+  EXPECT_EQ(observer.issued, (std::vector<const Instruction *>{load.get(), store.get()}));
+  EXPECT_EQ(observer.written.size(), 1u);
+}
+
 // A load covers every element of its tile, zero-filling those outside the
-// tensor; a store covers only in-bounds elements. Here a 3x2 tile overhangs a
-// 2x2 tensor by one column.
+// tensor in runs of their own; a store covers only in-bounds elements. Here a
+// 3x2 tile overhangs a 2x2 tensor by one column.
 TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsStoreElements) {
   Gfx1250Sim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize());
@@ -1683,7 +1961,11 @@ TEST(Gfx1250ExecutionTest, TensorDmaIssueCoversTheWholeLoadTileButOnlyInBoundsSt
   }
   ASSERT_EQ(observer.issues.size(), 2u);
   EXPECT_EQ(observer.issues[0].lds_ranges,
-            (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 24}}));
+            (std::vector<amdgpu::TensorDmaLdsRange>{
+                {.address = wf->lds_base(), .bytes = 8},
+                {.address = wf->lds_base() + 8, .bytes = 4, .zero_fill = true},
+                {.address = wf->lds_base() + 12, .bytes = 8},
+                {.address = wf->lds_base() + 20, .bytes = 4, .zero_fill = true}}));
   EXPECT_EQ(observer.issues[1].lds_ranges,
             (std::vector<amdgpu::TensorDmaLdsRange>{{.address = wf->lds_base(), .bytes = 8},
                                                     {.address = wf->lds_base() + 12, .bytes = 8}}));
@@ -3029,6 +3311,23 @@ TEST(Gfx1250ExecutionTest, TensorDmaGatherAcceptsUnusedAliasedD3) {
   ASSERT_TRUE(cu->execute_instruction(&load, *wf).succeeded());
   for (uint32_t i = 0; i < 4; ++i) {
     EXPECT_EQ(cu->lds().read32(wf->lds_base() + i * 4), 0x44000000u + i + 1);
+  }
+  EXPECT_TRUE(wf->wait_counters().empty());
+
+  // With the same encoding and retired storage, dense mode interprets the
+  // index count as a row count and treats aliased D3 as absent.
+  const auto *state = load.data();
+  ASSERT_NE(state, nullptr);
+  load.retire_data();
+  write_wave_sgpr(*cu, *wf, 0, 1);
+  ASSERT_TRUE(cu->execute_instruction(&load, *wf).succeeded());
+  ASSERT_EQ(load.data(), state);
+  const auto &desc = load.data_as<amdgpu::tensor_dma_detail::TensorDmaState>()->desc;
+  EXPECT_EQ(desc.valid_indices, 0u);
+  EXPECT_EQ(desc.gather_indices[0], 0u);
+  EXPECT_EQ(desc.tensor_dims[4], 0u);
+  for (uint32_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu->lds().read32(wf->lds_base() + i * 4), 0x44000000u + i);
   }
   EXPECT_TRUE(wf->wait_counters().empty());
 }
@@ -4666,7 +4965,7 @@ TEST(Gfx1250ExecutionTest, TensorDmaCoalescingMatchesElementCopiesAtBoundaries) 
   wf->set_address_space(address_space);
 
   for (uint32_t element_size : {1u, 2u, 4u, 8u}) {
-    for (uint32_t shape = 0; shape < 4; ++shape) {
+    for (uint32_t shape = 0; shape < 8; ++shape) {
       for (bool padded : {false, true}) {
         for (bool store : {false, true}) {
           SCOPED_TRACE(::testing::Message() << "element_size=" << element_size << " shape=" << shape
@@ -4694,6 +4993,22 @@ TEST(Gfx1250ExecutionTest, TensorDmaCoalescingMatchesElementCopiesAtBoundaries) 
             // Whole, overlapping source rows followed by a masked row.
             desc.tensor_dims = {130, 2};
             desc.global_strides[0] = 127;
+          } else if (shape == 4) {
+            // Both axes are masked. A contiguous global stride must not
+            // coalesce through the masked columns between valid rows.
+            desc.tensor_dims = {51, 2};
+            desc.global_strides[0] = 130;
+          } else if (shape == 5) {
+            desc.tensor_dims[0] = 0;
+          } else if (shape >= 6) {
+            // Consecutive masked rows, out-of-order and repeated indices,
+            // with whole columns or a masked suffix.
+            desc.gather = true;
+            desc.tile_dims[1] = 0;
+            desc.tensor_dims = {shape == 6 ? 130u : 51u, 2};
+            desc.global_strides[0] = 130;
+            desc.valid_indices = 6;
+            desc.gather_indices = {1, 0, 2, 3, 1, 2};
           }
           const TensorDmaLayout layout(desc);
           ASSERT_TRUE(validate_supported_descriptor(desc, layout).succeeded());
@@ -4705,7 +5020,8 @@ TEST(Gfx1250ExecutionTest, TensorDmaCoalescingMatchesElementCopiesAtBoundaries) 
           };
           reset();
           TensorDmaState reference(desc, store);
-          if (shape == 3) {
+          const bool dense_load = !store && !desc.iterate;
+          if (dense_load) {
             // One iteration has the same addresses but uses the element walker.
             reference.desc.iterate = true;
             reference.desc.iteration_count = 1;
@@ -4721,9 +5037,13 @@ TEST(Gfx1250ExecutionTest, TensorDmaCoalescingMatchesElementCopiesAtBoundaries) 
           reset();
           TensorDmaState batched(desc, store);
           ASSERT_TRUE(prepare_tensor(batched, *wf).succeeded());
-          if (shape == 3 && !store) {
+          if (dense_load) {
             ASSERT_TRUE(batched.dense_lds_base);
+            EXPECT_TRUE(batched.elements.empty());
             ASSERT_FALSE(reference.dense_lds_base);
+            EXPECT_EQ(
+                batched.dense_in_bounds_count(),
+                std::ranges::count_if(reference.elements, &TensorDmaTransferElement::in_bounds));
             EXPECT_EQ(tensor_dma_lds_ranges(batched), tensor_dma_lds_ranges(reference));
           }
           ASSERT_EQ(resume_tensor_dma_state(batched, *wf), amdgpu::VmAccessOutcome::Complete);

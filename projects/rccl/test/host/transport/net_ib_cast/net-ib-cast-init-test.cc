@@ -22,6 +22,7 @@
 
 #include "../../../common/LogCapture.hpp"
 #include "../../../common/ProcessIsolatedTestRunner.hpp"
+#include "ScopedDir.h"
 #include "fakes/env_fakes.h"
 #include "fakes/gdr_peermem_fakes.h"
 #include "fakes/gdr_probe_fakes.h"
@@ -456,20 +457,45 @@ TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_MergeNicsOff_RefusesToFuse) {
   ASSERT_EQ(Make({0}, &d), ncclSuccess);  // a single device is not a fusion
 }
 
-TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsNotOne_RefusesToFuse) {
+// Fusion is on by default on every fabric, as in the vanilla IB plugin; any non-zero value enables it.
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicByDefault_Fuses) {
+  g_rcclUseAinicValue = true;
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_AinicWithMergeNicsNotOne_Fuses) {
   g_rcclUseAinicValue = true;
   params_.Set("IB_MERGE_NICS", 2);
   int d = -1;
-  EXPECT_EQ(Make({0, 1}, &d), ncclInvalidUsage);
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
 }
 
-// AINIC is meant to fuse NICs only on an explicit NCCL_IB_MERGE_NICS=1, but 1 is the default.
-// Pins AICOMRCCL-3088; a fix flips this pin.
-TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_KnownBug_AinicFusesNicsByDefault) {
+// The 32-byte CTS Inline Data entry carries one rkey, so it cannot address a fused NIC's other
+// members; the full entry used with IB Use Inline carries one per member.
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_Fusion_DisablesCtsInlineDataButKeepsIbInline) {
   g_rcclUseAinicValue = true;
+  IbCastOffloadEnabled = IbCastUseInline = IbCastAinicCtsInlineData = true;
   int d = -1;
-  EXPECT_EQ(Make({0, 1}, &d), ncclSuccess);
-  EXPECT_EQ(IbCastMergedDevs[d].vProps.ndevs, 2);
+  ASSERT_EQ(Make({0}, &d), ncclSuccess);
+  EXPECT_TRUE(IbCastOffloadEnabled);  // a single device is not a fusion
+  EXPECT_TRUE(IbCastAinicCtsInlineData);
+
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(Make({0, 1}, &d), ncclSuccess); });
+  EXPECT_FALSE(IbCastOffloadEnabled);
+  EXPECT_FALSE(IbCastAinicCtsInlineData);
+  EXPECT_TRUE(IbCastUseInline);
+  EXPECT_TRUE(LogHas(log, "disabling CTS Offload and CTS Inline Data")) << log;
+}
+
+TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_Fusion_DisablesCtsInlineDataWithOffloadAlreadyOff) {
+  IbCastAinicCtsInlineData = true;
+  int d = -1;
+  ASSERT_EQ(Make({0, 1}, &d), ncclSuccess);
+  EXPECT_FALSE(IbCastAinicCtsInlineData);
 }
 
 TEST_F(NetIbCastInitVDeviceMicrotest, MakeVDevice_BadDeviceCounts_AreRejected) {
@@ -870,6 +896,27 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_AsyncThreadsStartOnTheSortedDe
   ASSERT_EQ(IbCastNDevs, 2);
   EXPECT_STREQ(IbCastDevs[0].devName, "ionic_1");
   EXPECT_EQ(atStart, (std::vector<std::string>{IbCastDevs[0].devName, IbCastDevs[1].devName}));
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SharedSystemGuidPublishesEachHfiAdapterGuid) {
+  ScopedDir sysfs("rccl-ib-cast-hfi");
+  for (int i = 0; i < 2; ++i) {
+    const std::string name = "hfi1_" + std::to_string(i);
+    FakeHca& hca = World().AddHca(name.c_str());
+    hca.attr.sys_image_guid = 0xabc;
+    hca.attr.node_guid = 0x100 + i;
+    hca.ports[0] = FakeIbWorld::ActivePort(IBV_LINK_LAYER_INFINIBAND);
+    const auto path = std::filesystem::path(sysfs.path()) / name;
+    ASSERT_LT(path.string().size(), sizeof(hca.device.ibdev_path));
+    std::strcpy(hca.device.ibdev_path, path.c_str());
+    std::filesystem::create_directories(path / "device");
+    std::filesystem::create_symlink("/sys/bus/pci/drivers/hfi1", path / "device/driver");
+  }
+  PciPaths({{"hfi1_0", "/sys/devices/pci0000:00/0000:01:00.0"}, {"hfi1_1", "/sys/devices/pci0000:80/0000:81:00.0"}});
+  ASSERT_EQ(Init(), ncclSuccess);
+  ASSERT_EQ(IbCastNDevs, 2);
+  EXPECT_EQ(IbCastDevs[0].guid, 0x100u);
+  EXPECT_EQ(IbCastDevs[1].guid, 0x101u);
 }
 
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_TwoPortsOfOneNic_GetDistinctRealPorts) {

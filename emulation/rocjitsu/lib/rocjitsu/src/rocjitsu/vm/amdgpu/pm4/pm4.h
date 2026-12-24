@@ -73,6 +73,8 @@ enum class Pm4Opcode : uint32_t {
   LoadContextReg = 0x61,
   LoadShRegIndex = 0x63,
   LoadContextRegIndex = 0x9f,
+  InvalidateTlbs = 0x98,
+  SetResources = 0xa0,
   SetShReg = 0x76,
   SetShRegIndex = 0x9b,
   SetUconfigReg = 0x79,
