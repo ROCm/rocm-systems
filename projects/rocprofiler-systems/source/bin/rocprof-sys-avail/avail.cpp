@@ -21,6 +21,7 @@
 
 #include "backends/papi/types.hpp"
 #include "backends/papi/wrapper.hpp"
+#include "backends/posix/backend.hpp"
 #include "core/amd_smi.hpp"
 #include "core/config.hpp"
 #include "core/gpu.hpp"
@@ -1393,7 +1394,7 @@ query_cpu_hw_counters()
     try
     {
         const rocprofsys::services::cpu_hw_counter::papi_service<
-            rocprofsys::backends::papi::wrapper>
+            rocprofsys::backends::papi::wrapper, rocprofsys::backends::posix::backend>
                    service;
         const auto events = service.probe();
         report_unavailable_components(service, events);

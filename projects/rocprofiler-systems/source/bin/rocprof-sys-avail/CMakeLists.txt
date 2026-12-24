@@ -41,6 +41,7 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-cpu-hw-counter-service
         rocprofiler-systems::rocprofiler-systems-bin-common
         rocprofiler-systems::rocprofiler-systems-json
+        rocprofiler-systems::rocprofiler-systems-posix-backend
 )
 set_target_properties(
     rocprofiler-systems-avail
