@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
 #include <optional>
 #include <string_view>
 
@@ -34,7 +35,7 @@ has_text(const std::optional<std::string_view>& text) noexcept
 std::string
 dump(const json_t& json)
 {
-    constexpr int one_line = -1;
+    constexpr std::int32_t one_line = -1;
     return json.dump(one_line, ' ', false, json_t::error_handler_t::replace);
 }
 

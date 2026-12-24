@@ -5,6 +5,8 @@
 
 #include "writer/storage/v1/storage.hpp"
 
+#include <cstdint>
+
 namespace profiler_hub::writer
 {
 
@@ -18,7 +20,7 @@ struct version_entry_t
 };
 
 constexpr version_entry_t version_table[] = {
-    { api_version::v1, &v1::make_storage },
+    { .api = api_version::v1, .make_storage = &v1::make_storage },
 };
 
 }  // namespace
@@ -39,7 +41,7 @@ namespace profiler_hub
 {
 
 bool
-is_writer_api_supported(int version) noexcept
+is_writer_api_supported(std::int32_t version) noexcept
 {
     return writer::find_make_storage(static_cast<writer::api_version>(version)) !=
            nullptr;

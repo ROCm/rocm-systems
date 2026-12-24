@@ -53,15 +53,15 @@ static_assert(sizeof(writer_t) == sizeof(void*));
 static_assert(!std::is_copy_constructible_v<writer_t>);
 static_assert(!std::is_move_constructible_v<writer_t>);
 
-constexpr std::size_t node_id    = 11;
-constexpr std::size_t pid        = 22;
-constexpr std::size_t tid        = 33;
-constexpr std::size_t stream_id  = 44;
-constexpr std::size_t queue_id   = 55;
-constexpr std::size_t object_id  = 66;
-constexpr std::size_t symbol_id  = 77;
-constexpr auto        gpu_0      = types::agent_unique_id_t{ "GPU", 0 };
-constexpr auto        track_name = std::string_view{ "track" };
+constexpr std::size_t node_id   = 11;
+constexpr std::size_t pid       = 22;
+constexpr std::size_t tid       = 33;
+constexpr std::size_t stream_id = 44;
+constexpr std::size_t queue_id  = 55;
+constexpr std::size_t object_id = 66;
+constexpr std::size_t symbol_id = 77;
+constexpr auto gpu_0 = types::agent_unique_id_t{ .agent_type = "GPU", .type_index = 0 };
+constexpr auto track_name = std::string_view{ "track" };
 
 const value_t null{};
 
@@ -114,24 +114,28 @@ struct environment_id_t
 };
 
 const std::vector<environment_id_t> environment_ids{
-    { "node",
-      [](auto& env) { env.node_id.reset(); },
-      [](auto& env) { env.node_id = unknown; } },
-    { "process",
-      [](auto& env) { env.process_id.reset(); },
-      [](auto& env) { env.process_id = unknown; } },
-    { "thread",
-      [](auto& env) { env.thread_id.reset(); },
-      [](auto& env) { env.thread_id = unknown; } },
-    { "agent",
-      [](auto& env) { env.agent_id.reset(); },
-      [](auto& env) { env.agent_id = types::agent_unique_id_t{ "GPU", unknown }; } },
-    { "queue",
-      [](auto& env) { env.queue_id.reset(); },
-      [](auto& env) { env.queue_id = unknown; } },
-    { "stream",
-      [](auto& env) { env.stream_id.reset(); },
-      [](auto& env) { env.stream_id = unknown; } },
+    { .name  = "node",
+      .unset = [](auto& env) { env.node_id.reset(); },
+      .make_unknown = [](auto& env) { env.node_id = unknown; } },
+    { .name  = "process",
+      .unset = [](auto& env) { env.process_id.reset(); },
+      .make_unknown = [](auto& env) { env.process_id = unknown; } },
+    { .name  = "thread",
+      .unset = [](auto& env) { env.thread_id.reset(); },
+      .make_unknown = [](auto& env) { env.thread_id = unknown; } },
+    { .name  = "agent",
+      .unset = [](auto& env) { env.agent_id.reset(); },
+      .make_unknown =
+          [](auto& env) {
+              env.agent_id =
+                  types::agent_unique_id_t{ .agent_type = "GPU", .type_index = unknown };
+          } },
+    { .name  = "queue",
+      .unset = [](auto& env) { env.queue_id.reset(); },
+      .make_unknown = [](auto& env) { env.queue_id = unknown; } },
+    { .name  = "stream",
+      .unset = [](auto& env) { env.stream_id.reset(); },
+      .make_unknown = [](auto& env) { env.stream_id = unknown; } },
 };
 
 /** A writer on a mock database whose construction is already behind it. */
@@ -194,7 +198,7 @@ protected:
                                                 .node_id     = node_id,
                                                 .process_id  = pid,
                                                 .code_obj_id = object_id });
-        m_writer->register_pmc_info({ .unique_id  = { "pmc", gpu_0 },
+        m_writer->register_pmc_info({ .unique_id  = { .name = "pmc", .agent_id = gpu_0 },
                                       .symbol     = "pmc",
                                       .node_id    = node_id,
                                       .process_id = pid });
@@ -298,7 +302,7 @@ protected:
 TEST(writer_v1_api_test, only_version_1_is_supported)
 {
     EXPECT_TRUE(profiler_hub::is_writer_api_supported(1));
-    for(const int version : { -1, 0, 2, 99 })
+    for(const std::int32_t version : { -1, 0, 2, 99 })
     {
         EXPECT_FALSE(profiler_hub::is_writer_api_supported(version)) << version;
     }
@@ -450,35 +454,42 @@ TEST_F(writer_v1_test, unregistered_references_are_rejected_on_every_register)
     auto& writer = *m_writer;
 
     std::vector<call_t> calls{
-        { "process: node",
-          [&] { writer.register_process_info({ .pid = 1, .node_id = unknown }); } },
-        { "track: node",
-          [&] { writer.register_track_info({ .name = "t", .node_id = unknown }); } },
-        { "track: process",
-          [&] {
-              writer.register_track_info(
-                  { .name = "t", .node_id = node_id, .process_id = unknown });
-          } },
-        { "track: thread",
-          [&] {
-              writer.register_track_info(
-                  { .name = "t", .node_id = node_id, .thread_id = unknown });
-          } },
-        { "code object: agent",
-          [&] {
-              writer.register_code_object_info(
-                  { .id         = 1,
-                    .node_id    = node_id,
-                    .process_id = pid,
-                    .agent_id   = types::agent_unique_id_t{ "GPU", unknown } });
-          } },
-        { "kernel symbol: code object",
-          [&] {
-              writer.register_kernel_symbol_info({ .id          = 1,
-                                                   .node_id     = node_id,
-                                                   .process_id  = pid,
-                                                   .code_obj_id = unknown });
-          } },
+        { .name = "process: node",
+          .run =
+              [&] { writer.register_process_info({ .pid = 1, .node_id = unknown }); } },
+        { .name = "track: node",
+          .run =
+              [&] { writer.register_track_info({ .name = "t", .node_id = unknown }); } },
+        { .name = "track: process",
+          .run =
+              [&] {
+                  writer.register_track_info(
+                      { .name = "t", .node_id = node_id, .process_id = unknown });
+              } },
+        { .name = "track: thread",
+          .run =
+              [&] {
+                  writer.register_track_info(
+                      { .name = "t", .node_id = node_id, .thread_id = unknown });
+              } },
+        { .name = "code object: agent",
+          .run =
+              [&] {
+                  writer.register_code_object_info(
+                      { .id         = 1,
+                        .node_id    = node_id,
+                        .process_id = pid,
+                        .agent_id   = types::agent_unique_id_t{ .agent_type = "GPU",
+                                                                .type_index = unknown } });
+              } },
+        { .name = "kernel symbol: code object",
+          .run =
+              [&] {
+                  writer.register_kernel_symbol_info({ .id          = 1,
+                                                       .node_id     = node_id,
+                                                       .process_id  = pid,
+                                                       .code_obj_id = unknown });
+              } },
     };
     struct owner_t
     {
@@ -487,42 +498,46 @@ TEST_F(writer_v1_test, unregistered_references_are_rejected_on_every_register)
         std::size_t process;
     };
     for(const auto& owner :
-        { owner_t{ "node", unknown, pid }, owner_t{ "process", node_id, unknown } })
+        { owner_t{ .name = "node", .node = unknown, .process = pid },
+          owner_t{ .name = "process", .node = node_id, .process = unknown } })
     {
         const auto node    = owner.node;
         const auto process = owner.process;
-        calls.push_back({ "thread: " + owner.name, [&writer, node, process] {
-                             writer.register_thread_info({ .thread_id  = 1,
-                                                           .node_id    = node,
-                                                           .process_id = process });
-                         } });
-        calls.push_back({ "agent: " + owner.name, [&writer, node, process] {
-                             writer.register_agent_info({ .unique_id  = { "GPU", 1 },
-                                                          .node_id    = node,
-                                                          .process_id = process });
-                         } });
-        calls.push_back({ "stream: " + owner.name, [&writer, node, process] {
-                             writer.register_stream_info({ .stream_id  = 1,
-                                                           .node_id    = node,
-                                                           .process_id = process });
-                         } });
-        calls.push_back({ "queue: " + owner.name, [&writer, node, process] {
-                             writer.register_queue_info({ .queue_id   = 1,
-                                                          .node_id    = node,
-                                                          .process_id = process });
-                         } });
-        calls.push_back({ "code object: " + owner.name, [&writer, node, process] {
-                             writer.register_code_object_info(
-                                 { .id = 1, .node_id = node, .process_id = process });
-                         } });
-        calls.push_back({ "kernel symbol: " + owner.name, [&writer, node, process] {
-                             writer.register_kernel_symbol_info(
-                                 { .id          = 1,
-                                   .node_id     = node,
-                                   .process_id  = process,
-                                   .code_obj_id = object_id });
-                         } });
-        calls.push_back({ "pmc: " + owner.name, [&writer, node, process] {
+        calls.push_back(
+            { .name = "thread: " + owner.name, .run = [&writer, node, process] {
+                 writer.register_thread_info(
+                     { .thread_id = 1, .node_id = node, .process_id = process });
+             } });
+        calls.push_back(
+            { .name = "agent: " + owner.name, .run = [&writer, node, process] {
+                 writer.register_agent_info(
+                     { .unique_id  = { .agent_type = "GPU", .type_index = 1 },
+                       .node_id    = node,
+                       .process_id = process });
+             } });
+        calls.push_back(
+            { .name = "stream: " + owner.name, .run = [&writer, node, process] {
+                 writer.register_stream_info(
+                     { .stream_id = 1, .node_id = node, .process_id = process });
+             } });
+        calls.push_back(
+            { .name = "queue: " + owner.name, .run = [&writer, node, process] {
+                 writer.register_queue_info(
+                     { .queue_id = 1, .node_id = node, .process_id = process });
+             } });
+        calls.push_back(
+            { .name = "code object: " + owner.name, .run = [&writer, node, process] {
+                 writer.register_code_object_info(
+                     { .id = 1, .node_id = node, .process_id = process });
+             } });
+        calls.push_back(
+            { .name = "kernel symbol: " + owner.name, .run = [&writer, node, process] {
+                 writer.register_kernel_symbol_info({ .id          = 1,
+                                                      .node_id     = node,
+                                                      .process_id  = process,
+                                                      .code_obj_id = object_id });
+             } });
+        calls.push_back({ .name = "pmc: " + owner.name, .run = [&writer, node, process] {
                              writer.register_pmc_info({ .unique_id  = { .name = "other" },
                                                         .symbol     = "other",
                                                         .node_id    = node,
@@ -537,7 +552,7 @@ TEST_F(writer_v1_test, tracks_differ_by_name_process_and_thread)
     register_everything();  // has the track with this name, process and thread
     EXPECT_CALL(m_db, run_row(stmt("rocpd_string"), _)).Times(1);  // only for "other"
     EXPECT_CALL(m_db, run_row(stmt("rocpd_track"), _)).Times(3);
-    for(int repeat = 0; repeat < 2; ++repeat)
+    for(std::uint32_t repeat = 0; repeat < 2; ++repeat)
     {
         m_writer->register_track_info({ .name = track_name, .node_id = node_id });
         m_writer->register_track_info(
@@ -629,12 +644,15 @@ TEST_F(writer_v1_test, register_with_unregistered_reference_writes_nothing)
         m_writer->register_kernel_symbol_info(
             { .id = 1, .node_id = node_id, .process_id = pid, .code_obj_id = 999 }),
         std::runtime_error);
-    EXPECT_THROW(m_writer->register_pmc_info(
-                     { .unique_id  = { "p", types::agent_unique_id_t{ "CPU", 9 } },
-                       .symbol     = "p",
-                       .node_id    = node_id,
-                       .process_id = pid }),
-                 std::runtime_error);
+    EXPECT_THROW(
+        m_writer->register_pmc_info(
+            { .unique_id  = { .name     = "p",
+                              .agent_id = types::agent_unique_id_t{ .agent_type = "CPU",
+                                                                    .type_index = 9 } },
+              .symbol     = "p",
+              .node_id    = node_id,
+              .process_id = pid }),
+        std::runtime_error);
 }
 
 TEST_F(writer_v1_test, refused_register_can_be_repeated)
@@ -651,13 +669,14 @@ TEST_F(writer_v1_test, values_outside_the_check_sets_are_rejected_on_register)
 {
     register_everything();
 
-    EXPECT_THROW(
-        m_writer->register_agent_info(
-            { .unique_id = { "FPGA", 1 }, .node_id = node_id, .process_id = pid }),
-        std::invalid_argument);
+    EXPECT_THROW(m_writer->register_agent_info(
+                     { .unique_id  = { .agent_type = "FPGA", .type_index = 1 },
+                       .node_id    = node_id,
+                       .process_id = pid }),
+                 std::invalid_argument);
 
     types::pmc_info_t pmc;
-    pmc.unique_id  = { "other", gpu_0 };
+    pmc.unique_id  = { .name = "other", .agent_id = gpu_0 };
     pmc.symbol     = "other";
     pmc.node_id    = node_id;
     pmc.process_id = pid;
@@ -684,7 +703,9 @@ TEST_F(writer_v1_test, allowed_agent_types_are_accepted)
         { std::optional<std::string_view>{}, { "CPU" }, { "GPU" }, { "NIC" } })
     {
         m_writer->register_agent_info(
-            { .unique_id = { type, 5 }, .node_id = node_id, .process_id = pid });
+            { .unique_id  = { .agent_type = type, .type_index = 5 },
+              .node_id    = node_id,
+              .process_id = pid });
     }
 }
 
@@ -693,20 +714,24 @@ TEST_F(writer_v1_test, pmcs_of_different_agents_are_different)
     register_everything();
     EXPECT_CALL(m_db, run_row(stmt("rocpd_info_pmc"), _)).Times(1);
     // "pmc" exists for gpu_0. Without agent it is another counter.
-    const types::pmc_info_t pmc{ .unique_id  = { "pmc", std::nullopt },
-                                 .symbol     = "pmc",
-                                 .node_id    = node_id,
+    const types::pmc_info_t pmc{ .unique_id = { .name = "pmc", .agent_id = std::nullopt },
+                                 .symbol    = "pmc",
+                                 .node_id   = node_id,
                                  .process_id = pid };
 
-    const types::pmc_info_unique_id_t on_gpu{ "pmc", gpu_0 };
+    const types::pmc_info_unique_id_t on_gpu{ .name = "pmc", .agent_id = gpu_0 };
     EXPECT_NE(pmc.unique_id, on_gpu);
     EXPECT_NE(on_gpu, pmc.unique_id);
-    EXPECT_EQ(pmc.unique_id, (types::pmc_info_unique_id_t{ "pmc", std::nullopt }));
-    EXPECT_EQ(on_gpu, (types::pmc_info_unique_id_t{ "pmc", gpu_0 }));
-    EXPECT_NE(on_gpu, (types::pmc_info_unique_id_t{ "other", gpu_0 }));
+    EXPECT_EQ(pmc.unique_id,
+              (types::pmc_info_unique_id_t{ .name = "pmc", .agent_id = std::nullopt }));
+    EXPECT_EQ(on_gpu, (types::pmc_info_unique_id_t{ .name = "pmc", .agent_id = gpu_0 }));
+    EXPECT_NE(on_gpu,
+              (types::pmc_info_unique_id_t{ .name = "other", .agent_id = gpu_0 }));
     EXPECT_NE(
         on_gpu,
-        (types::pmc_info_unique_id_t{ "pmc", types::agent_unique_id_t{ "GPU", 1 } }));
+        (types::pmc_info_unique_id_t{ .name     = "pmc",
+                                      .agent_id = types::agent_unique_id_t{
+                                          .agent_type = "GPU", .type_index = 1 } }));
     m_writer->register_pmc_info(pmc);
     m_writer->register_pmc_info(pmc);
 }
@@ -829,7 +854,8 @@ TEST_F(writer_v1_test, call_stack_and_line_info_are_stored_as_json)
     location.filename    = "bad\xFFname.c";  // not valid UTF-8
     event.call_stack.push_back(
         { .program_counter = location,
-          .address_range   = types::address_range_info_t{ 1, 2, 3 } });
+          .address_range   = types::address_range_info_t{
+                .address_base = 1, .address_low = 2, .address_high = 3 } });
     types::source_code_info_t source;
     source.source_code_lines = { "int x;", "" };
     event.line_info_list.push_back({ .source_code = source });
@@ -989,19 +1015,21 @@ TEST_F(writer_v1_test, pmc_event_with_event_writes_the_sample_of_the_client)
                 ElementsAre(
                     number(0), number(0), number(500), number(0), text("{\"a\":1}"))));
     EXPECT_CALL(m_db, run_row(stmt("COMMIT"), IsEmpty()));
-    m_writer->insert_pmc_event_data(pmc_event, { "pmc", gpu_0 });
+    m_writer->insert_pmc_event_data(pmc_event, { .name = "pmc", .agent_id = gpu_0 });
 }
 
 TEST_F(writer_v1_test, pmc_event_with_unregistered_reference_is_rejected)
 {
     register_everything();
     types::pmc_event_data_t pmc_event;
-    EXPECT_THROW(m_writer->insert_pmc_event_data(pmc_event, { "other", gpu_0 }),
+    EXPECT_THROW(m_writer->insert_pmc_event_data(pmc_event,
+                                                 { .name = "other", .agent_id = gpu_0 }),
                  std::runtime_error);
     pmc_event.event             = make_event("category");
     pmc_event.sample.track.name = "not registered";
-    EXPECT_THROW(m_writer->insert_pmc_event_data(pmc_event, { "pmc", gpu_0 }),
-                 std::runtime_error);
+    EXPECT_THROW(
+        m_writer->insert_pmc_event_data(pmc_event, { .name = "pmc", .agent_id = gpu_0 }),
+        std::runtime_error);
 }
 
 TEST_F(writer_v1_test, bad_pmc_event_is_rejected_before_the_transaction)
@@ -1010,8 +1038,9 @@ TEST_F(writer_v1_test, bad_pmc_event_is_rejected_before_the_transaction)
     types::pmc_event_data_t event;
     event.value = 1.0;
     event.event = make_event("");
-    EXPECT_THROW(m_writer->insert_pmc_event_data(event, { "pmc", gpu_0 }),
-                 std::invalid_argument);
+    EXPECT_THROW(
+        m_writer->insert_pmc_event_data(event, { .name = "pmc", .agent_id = gpu_0 }),
+        std::invalid_argument);
 }
 
 TEST_F(writer_v1_test, kernel_dispatch_binds_every_column)
@@ -1195,11 +1224,11 @@ TEST_F(writer_v1_test, memory_copy_with_unregistered_agent_is_rejected)
 {
     register_everything();
     auto source         = make_copy();
-    source.src_agent_id = { "GPU", unknown };
+    source.src_agent_id = { .agent_type = "GPU", .type_index = unknown };
     EXPECT_THROW(m_writer->insert_memory_copy_data(source, make_environment()),
                  std::runtime_error);
     auto target         = make_copy();
-    target.dst_agent_id = { "GPU", unknown };
+    target.dst_agent_id = { .agent_type = "GPU", .type_index = unknown };
     EXPECT_THROW(m_writer->insert_memory_copy_data(target, make_environment()),
                  std::runtime_error);
 }
@@ -1225,7 +1254,7 @@ TEST_F(writer_v1_test, empty_required_texts_are_rejected_on_every_insert)
                                   .process_id = pid,
                                   .thread_id  = tid };
             change(data);
-            m_writer->insert_pmc_event_data(data, { "pmc", gpu_0 });
+            m_writer->insert_pmc_event_data(data, { .name = "pmc", .agent_id = gpu_0 });
         };
     };
     const auto dispatch = [&](const auto& change) {
@@ -1258,17 +1287,18 @@ TEST_F(writer_v1_test, empty_required_texts_are_rejected_on_every_insert)
     };
 
     expect_each_throws<std::invalid_argument>({
-        { "region name", region([](auto& data) { data.name = ""; }) },
-        { "region event category", region(bad_event) },
-        { "arg type", region(with_arg({ .type = "", .name = "n" })) },
-        { "arg name", region(with_arg({ .type = "int", .name = "" })) },
-        { "pmc event category", pmc_event(bad_event) },
-        { "dispatch name", dispatch([](auto& data) { data.name = ""; }) },
-        { "dispatch event category", dispatch(bad_event) },
-        { "copy name", copy([](auto& data) { data.name = ""; }) },
-        { "copy region name", copy([](auto& data) { data.region_name = ""; }) },
-        { "copy event category", copy(bad_event) },
-        { "alloc event category", alloc(bad_event) },
+        { .name = "region name", .run = region([](auto& data) { data.name = ""; }) },
+        { .name = "region event category", .run = region(bad_event) },
+        { .name = "arg type", .run = region(with_arg({ .type = "", .name = "n" })) },
+        { .name = "arg name", .run = region(with_arg({ .type = "int", .name = "" })) },
+        { .name = "pmc event category", .run = pmc_event(bad_event) },
+        { .name = "dispatch name", .run = dispatch([](auto& data) { data.name = ""; }) },
+        { .name = "dispatch event category", .run = dispatch(bad_event) },
+        { .name = "copy name", .run = copy([](auto& data) { data.name = ""; }) },
+        { .name = "copy region name",
+          .run  = copy([](auto& data) { data.region_name = ""; }) },
+        { .name = "copy event category", .run = copy(bad_event) },
+        { .name = "alloc event category", .run = alloc(bad_event) },
     });
 }
 
@@ -1306,8 +1336,8 @@ TEST_F(writer_v1_test, insert_failing_at_any_row_is_rolled_back_and_can_be_repea
     environment.track_name = track_name;
 
     // Two strings, event, region, arg, sample.
-    constexpr int row_count = 6;
-    for(int failing_row = 1; failing_row <= row_count; ++failing_row)
+    constexpr std::int32_t row_count = 6;
+    for(std::int32_t failing_row = 1; failing_row <= row_count; ++failing_row)
     {
         const InSequence sequence;
         EXPECT_CALL(m_db, run_row(stmt("BEGIN"), IsEmpty()));
@@ -1352,7 +1382,9 @@ TEST_F(writer_v1_test, line_info_json_preserves_source_line_positions)
     event.line_info_list = {
         { .source_code     = source,
           .program_counter = location,
-          .address_range   = types::address_range_info_t{ 1, 2, 3 } },
+          .address_range   = types::address_range_info_t{ .address_base = 1,
+                                                          .address_low  = 2,
+                                                          .address_high = 3 } },
         { .source_code = all_empty },
     };
 
@@ -1399,35 +1431,53 @@ TEST_F(writer_v1_test, every_call_after_the_flush_throws)
     auto&      writer      = *m_writer;
     const auto environment = make_environment();
     expect_each_throws<std::runtime_error>({
-        { "node", [&] { writer.register_node_info({ .machine_id = "m" }); } },
-        { "process", [&] { writer.register_process_info({ .node_id = node_id }); } },
+        { .name = "node",
+          .run  = [&] { writer.register_node_info({ .machine_id = "m" }); } },
+        { .name = "process",
+          .run  = [&] { writer.register_process_info({ .node_id = node_id }); } },
         // Already registered: without the check these would return silently.
-        { "agent", [&] { writer.register_agent_info({ .unique_id = gpu_0 }); } },
-        { "pmc",
-          [&] {
-              writer.register_pmc_info(
-                  { .unique_id = { "pmc", gpu_0 }, .symbol = "pmc" });
-          } },
-        { "thread", [&] { writer.register_thread_info({ .thread_id = tid }); } },
-        { "stream", [&] { writer.register_stream_info({ .stream_id = stream_id }); } },
-        { "queue", [&] { writer.register_queue_info({ .queue_id = queue_id }); } },
-        { "code object", [&] { writer.register_code_object_info({ .id = object_id }); } },
-        { "kernel symbol",
-          [&] { writer.register_kernel_symbol_info({ .id = symbol_id }); } },
-        { "track",
-          [&] {
-              writer.register_track_info({ .name       = track_name,
-                                           .node_id    = node_id,
-                                           .process_id = pid,
-                                           .thread_id  = tid });
-          } },
-        { "string", [&] { writer.register_string(track_name); } },
-        { "region", [&] { writer.insert_region_data(make_region(), environment); } },
-        { "pmc event", [&] { writer.insert_pmc_event_data({}, { "pmc", gpu_0 }); } },
-        { "dispatch",
-          [&] { writer.insert_kernel_dispatch_data(make_dispatch(), environment); } },
-        { "copy", [&] { writer.insert_memory_copy_data(make_copy(), environment); } },
-        { "alloc", [&] { writer.insert_memory_alloc_data(make_alloc(), environment); } },
+        { .name = "agent",
+          .run  = [&] { writer.register_agent_info({ .unique_id = gpu_0 }); } },
+        { .name = "pmc",
+          .run =
+              [&] {
+                  writer.register_pmc_info(
+                      { .unique_id = { .name = "pmc", .agent_id = gpu_0 },
+                        .symbol    = "pmc" });
+              } },
+        { .name = "thread",
+          .run  = [&] { writer.register_thread_info({ .thread_id = tid }); } },
+        { .name = "stream",
+          .run  = [&] { writer.register_stream_info({ .stream_id = stream_id }); } },
+        { .name = "queue",
+          .run  = [&] { writer.register_queue_info({ .queue_id = queue_id }); } },
+        { .name = "code object",
+          .run  = [&] { writer.register_code_object_info({ .id = object_id }); } },
+        { .name = "kernel symbol",
+          .run  = [&] { writer.register_kernel_symbol_info({ .id = symbol_id }); } },
+        { .name = "track",
+          .run =
+              [&] {
+                  writer.register_track_info({ .name       = track_name,
+                                               .node_id    = node_id,
+                                               .process_id = pid,
+                                               .thread_id  = tid });
+              } },
+        { .name = "string", .run = [&] { writer.register_string(track_name); } },
+        { .name = "region",
+          .run  = [&] { writer.insert_region_data(make_region(), environment); } },
+        { .name = "pmc event",
+          .run =
+              [&] {
+                  writer.insert_pmc_event_data({}, { .name = "pmc", .agent_id = gpu_0 });
+              } },
+        { .name = "dispatch",
+          .run =
+              [&] { writer.insert_kernel_dispatch_data(make_dispatch(), environment); } },
+        { .name = "copy",
+          .run  = [&] { writer.insert_memory_copy_data(make_copy(), environment); } },
+        { .name = "alloc",
+          .run  = [&] { writer.insert_memory_alloc_data(make_alloc(), environment); } },
     });
 }
 

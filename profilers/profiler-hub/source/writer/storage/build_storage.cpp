@@ -10,6 +10,7 @@
 
 #include <fmt/format.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <utility>
@@ -25,8 +26,8 @@ build_storage(const std::string&          path,
     const auto make_storage = find_make_storage(api);
     if(make_storage == nullptr)
     {
-        throw std::runtime_error(
-            fmt::format("Write API version {} is not supported", static_cast<int>(api)));
+        throw std::runtime_error(fmt::format("Write API version {} is not supported",
+                                             static_cast<std::int32_t>(api)));
     }
 
     if(path.empty()) throw std::runtime_error("The path of the trace file is empty");

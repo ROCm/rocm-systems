@@ -70,8 +70,7 @@ require_if_set(const entity_map_t<Key>&  entities,
                const std::optional<Key>& key,
                std::string_view          name)
 {
-    if(!key.has_value()) return std::nullopt;
-    return require(entities, *key, name);
+    return key ? std::optional{ require(entities, *key, name) } : std::nullopt;
 }
 
 }  // namespace profiler_hub::writer

@@ -10,8 +10,7 @@ std::optional<row_id_t>
 string_cache_t::find(std::string_view text) const
 {
     const auto entry = m_ids.find(text);
-    if(entry == m_ids.end()) return std::nullopt;
-    return entry->second;
+    return entry != m_ids.end() ? std::optional{ entry->second } : std::nullopt;
 }
 
 void
