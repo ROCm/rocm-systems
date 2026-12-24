@@ -941,7 +941,7 @@ bool amd::Os::FindFileNameFromAddress(const void* image, std::string* fname_ptr,
 }
 
 bool Os::MemoryMapFileDesc(FileDesc fdesc, size_t fsize, size_t foffset, const void** mmap_ptr) {
-  if (fdesc <= 0) {
+  if (fdesc < 0) {
     return false;
   }
 
