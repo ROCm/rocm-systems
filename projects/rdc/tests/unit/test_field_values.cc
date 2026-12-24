@@ -45,6 +45,7 @@ THE SOFTWARE.
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1667,7 +1668,8 @@ TEST(FieldStatus, AFieldNoModuleReadsGetsADefinedRecord) {
 TEST(FieldStatus, AnInstanceProfileNamesItsResource) {
   with_fake({{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "2"}}, [](RdcMetricFetcherImpl&) {
     amd::rdc::RdcPartitionImpl partitions;
-    for (rdc_instance_resource_type_t type : {RDC_ACCELERATOR_XCC, RDC_ACCELERATOR_DECODER}) {
+    for (rdc_instance_resource_type_t type : {RDC_ACCELERATOR_XCC, RDC_ACCELERATOR_DECODER,
+                                              RDC_ACCELERATOR_DMA, RDC_ACCELERATOR_JPEG}) {
       for (uint32_t entity : {0u, partition(0, 1)}) {
         SCOPED_TRACE("resource " + std::to_string(type) + " of " + std::to_string(entity));
         rdc_resource_profile_t profile;
@@ -1675,6 +1677,55 @@ TEST(FieldStatus, AnInstanceProfileNamesItsResource) {
         ASSERT_EQ(partitions.rdc_instance_profile_get_impl(entity, type, &profile), RDC_ST_OK);
         EXPECT_EQ(profile.resource_type, type);
       }
+    }
+  });
+}
+
+// rdc_instance_profile_get_impl() with a resource type as a C caller can pass it: the value is
+// copied into the enum's bytes. Loading a value outside the enum is undefined, here as in such a
+// caller, so UBSan's enum check is off for this call.
+__attribute__((no_sanitize("enum"))) rdc_status_t profile_of_type(
+    amd::rdc::RdcPartitionImpl& partitions, int32_t value, rdc_resource_profile_t* profile) {
+  rdc_instance_resource_type_t type;
+  static_assert(sizeof(type) == sizeof(value), "a 32-bit enum");
+  memcpy(&type, &value, sizeof(type));
+  return partitions.rdc_instance_profile_get_impl(0, type, profile);
+}
+
+// The DMA and JPEG engines of a GPU and of a partition, as AMD SMI's partition profiles list
+// them: RDC returned RDC_ST_NOT_SUPPORTED for both. The fake GPU has no video encoder, a
+// resource type RDC does not define is a bad parameter.
+TEST(FieldStatus, AnInstanceProfileCountsDmaAndJpegEngines) {
+  with_fake({{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "2"}}, [](RdcMetricFetcherImpl&) {
+    amd::rdc::RdcPartitionImpl partitions;
+    // The GPU (profile 0: SPX) and a partition of the active profile (2 partitions).
+    for (const auto& want : {std::make_tuple(0u, RDC_ACCELERATOR_DMA, 16u),
+                             std::make_tuple(0u, RDC_ACCELERATOR_JPEG, 32u),
+                             std::make_tuple(partition(0, 1), RDC_ACCELERATOR_DMA, 8u),
+                             std::make_tuple(partition(0, 1), RDC_ACCELERATOR_JPEG, 16u)}) {
+      SCOPED_TRACE("resource " + std::to_string(std::get<1>(want)) + " of " +
+                   std::to_string(std::get<0>(want)));
+      rdc_resource_profile_t profile;
+      memset(&profile, 0xA5, sizeof(profile));
+      ASSERT_EQ(
+          partitions.rdc_instance_profile_get_impl(std::get<0>(want), std::get<1>(want), &profile),
+          RDC_ST_OK);
+      EXPECT_EQ(profile.resource_type, std::get<1>(want));
+      EXPECT_EQ(profile.partition_resource, std::get<2>(want));
+      EXPECT_EQ(profile.num_partitions_share_resource, 1u);
+    }
+    rdc_resource_profile_t profile;
+    memset(&profile, 0xA5, sizeof(profile));
+    EXPECT_EQ(partitions.rdc_instance_profile_get_impl(0, RDC_ACCELERATOR_ENCODER, &profile),
+              RDC_ST_NOT_SUPPORTED);
+    EXPECT_EQ(profile.partition_resource, 0u);
+    for (int32_t undefined : {-1, static_cast<int32_t>(RDC_ACCELERATOR_RESOURCE_MAX), 1000}) {
+      rdc_resource_profile_t untouched;
+      memset(&profile, 0xA5, sizeof(profile));
+      memset(&untouched, 0xA5, sizeof(untouched));
+      EXPECT_EQ(profile_of_type(partitions, undefined, &profile), RDC_ST_BAD_PARAMETER)
+          << undefined;
+      EXPECT_EQ(memcmp(&profile, &untouched, sizeof(profile)), 0) << undefined;
     }
   });
 }
