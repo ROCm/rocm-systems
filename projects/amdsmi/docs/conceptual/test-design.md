@@ -81,7 +81,6 @@ tests/amd_smi_test/
 │   │   ├── nic_type_test.cc         # NIC type enum values and the amdsmi_nic_asic_info_t layout pins
 │   │   ├── rdma_status_test.cc      # Which getter statuses drop a NIC and which are tolerated
 │   │   ├── nic_socket_test.cc       # A socket frees the NIC processors it holds
-│   │   ├── nic_rdma_resolver_test.cc # Flat RDMA port index to (port, IB device, RDMA port)
 │   │   ├── nic_stats_copy_test.cc   # Statistics array copy, two-call protocol and scope mapping
 │   │   └── nic_driver_stats_test.cc # ethtool -S read: retry on a changing count, headroom, errno
 │   └── system/

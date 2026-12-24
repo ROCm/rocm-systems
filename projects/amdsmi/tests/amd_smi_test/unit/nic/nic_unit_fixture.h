@@ -29,7 +29,32 @@ constexpr size_t kKind = 6;
 constexpr size_t kCapability = 7;
 constexpr size_t kRdmaMtu = 8;
 constexpr size_t kCreateContext = 9;
-constexpr size_t kGetterCount = 10;
+constexpr size_t kRdmaPortStatsCount = 10;
+constexpr size_t kRdmaPortStatsList = 11;
+constexpr size_t kGetterCount = 12;
+static_assert(sizeof(amd::smi::nic_info_getters_t) == kGetterCount * sizeof(void (*)()),
+              "a getter was added or removed: update the positions above");
+constexpr bool IsGetterAt(size_t offset, size_t position) {
+  return offset == position * sizeof(void (*)());
+}
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, bus), kBus), "kBus");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, driver), kDriver), "kDriver");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, asic), kAsic), "kAsic");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, numa), kNuma), "kNuma");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, port), kPort), "kPort");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, rdma), kRdma), "kRdma");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, kind), kKind), "kKind");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, capability), kCapability),
+              "kCapability");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, rdma_mtu), kRdmaMtu), "kRdmaMtu");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, create_context), kCreateContext),
+              "kCreateContext");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, rdma_port_stats_count),
+                         kRdmaPortStatsCount),
+              "kRdmaPortStatsCount");
+static_assert(IsGetterAt(offsetof(amd::smi::nic_info_getters_t, rdma_port_stats_list),
+                         kRdmaPortStatsList),
+              "kRdmaPortStatsList");
 
 // inline (not anonymous-namespace): NicUnit's SetUp/Populate are defined in
 // this header and included by multiple .cc files, so the linker folds their
@@ -57,6 +82,18 @@ inline smi_nic_status_t NoMtuStub(smi_nic_ctx_t, uint64_t, smi_nic_rdma_devices_
   return g_status[kRdmaMtu];
 }
 
+// The RDMA port statistics answer no counters unless a test installs its own.
+inline smi_nic_status_t RdmaPortStatsCountStub(smi_nic_ctx_t, uint64_t, uint32_t, uint32_t* count) {
+  *count = 0;
+  return g_status[kRdmaPortStatsCount];
+}
+
+inline smi_nic_status_t RdmaPortStatsListStub(smi_nic_ctx_t, uint64_t, uint32_t,
+                                              smi_nic_stat_info_t* stats) {
+  stats->count = 0;
+  return g_status[kRdmaPortStatsList];
+}
+
 // The RDMA stub fills like the rest rather than writing nothing: a non-zero fill
 // is what the real getter leaves behind when it takes its ports.empty() early
 // return without its own `*info = {}`, so the zeroing the tolerated path is
@@ -72,6 +109,8 @@ inline const amd::smi::nic_info_getters_t kStubGetters = {
     Stub<kCapability, uint32_t>,
     NoMtuStub,
     smi_nic_create_context,
+    RdmaPortStatsCountStub,
+    RdmaPortStatsListStub,
 };
 
 class NicUnit : public ::testing::Test {

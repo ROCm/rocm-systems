@@ -478,13 +478,13 @@ smi_nic_status_t smi_get_nic_vendor_statistics_list(smi_nic_ctx_t ctx, uint64_t 
  * @param device BDF of the network device.
  * @param port_index Index of the NIC port (0-based).
  * @param ib_index Index of the InfiniBand device (0-based).
- * @param rdma_port_index Index of the RDMA port (0-based).
+ * @param ib_port_index Index of the port on that InfiniBand device (0-based).
  * @param count Pointer to uint32_t to store the number of available counters.
  * @return ::smi_nic_status_t | ::SMI_NIC_STATUS_SUCCESS on success, non-zero on failure.
  */
 smi_nic_status_t smi_get_nic_rdma_port_statistics_count(smi_nic_ctx_t ctx, uint64_t device,
                                                         uint32_t port_index, uint32_t ib_index,
-                                                        uint32_t rdma_port_index, uint32_t* count);
+                                                        uint32_t ib_port_index, uint32_t* count);
 
 /**
  * @brief Retrieve RDMA hardware counters list for a specified InfiniBand port.
@@ -493,14 +493,51 @@ smi_nic_status_t smi_get_nic_rdma_port_statistics_count(smi_nic_ctx_t ctx, uint6
  * @param device BDF of the network device.
  * @param port_index Index of the NIC port (0-based).
  * @param ib_index Index of the InfiniBand device (0-based).
- * @param rdma_port_index Index of the RDMA port (0-based).
+ * @param ib_port_index Index of the port on that InfiniBand device (0-based).
  * @param stats Pointer to smi_nic_stat_info_t structure to be filled.
  * @return ::smi_nic_status_t | ::SMI_NIC_STATUS_SUCCESS on success, non-zero on failure.
  */
 smi_nic_status_t smi_get_nic_rdma_port_statistics_list(smi_nic_ctx_t ctx, uint64_t device,
                                                        uint32_t port_index, uint32_t ib_index,
-                                                       uint32_t rdma_port_index,
+                                                       uint32_t ib_port_index,
                                                        smi_nic_stat_info_t* stats);
+
+/**
+ * @brief Get the count of available RDMA hardware counters for the RDMA port at a NIC-wide index.
+ *
+ * The index counts the RDMA ports in the order smi_get_nic_rdma_dev_info() lists them when called:
+ * each listed device's ports in turn. The port lookup and the counter read happen under one hold
+ * of the context lock.
+ *
+ * @param ctx Context handle
+ * @param device BDF of the network device.
+ * @param rdma_port_index Index of the RDMA port across the listed RDMA devices (0-based).
+ * @param count Pointer to uint32_t to store the number of available counters.
+ * @return ::smi_nic_status_t | ::SMI_NIC_STATUS_SUCCESS on success, non-zero on failure.
+ *   ::SMI_NIC_STATUS_NOT_FOUND for an unknown device or an index past the last listed RDMA port;
+ *   ::SMI_NIC_STATUS_NO_DATA or ::SMI_NIC_STATUS_DRIVER_NOT_LOADED when no RDMA device is listed.
+ *   A port without counters is ::SMI_NIC_STATUS_SUCCESS with a count of 0.
+ */
+smi_nic_status_t smi_get_nic_rdma_port_statistics_count_by_index(smi_nic_ctx_t ctx, uint64_t device,
+                                                                 uint32_t rdma_port_index,
+                                                                 uint32_t* count);
+
+/**
+ * @brief Retrieve the RDMA hardware counters of the RDMA port at a NIC-wide index.
+ *
+ * The index is the one smi_get_nic_rdma_port_statistics_count_by_index() takes.
+ *
+ * @param ctx Context handle
+ * @param device BDF of the network device.
+ * @param rdma_port_index Index of the RDMA port across the listed RDMA devices (0-based).
+ * @param stats Pointer to smi_nic_stat_info_t structure to be filled.
+ * @return ::smi_nic_status_t | ::SMI_NIC_STATUS_SUCCESS on success, non-zero on failure, as for
+ *   smi_get_nic_rdma_port_statistics_count_by_index(). A port without counters is
+ *   ::SMI_NIC_STATUS_SUCCESS with stats->count 0.
+ */
+smi_nic_status_t smi_get_nic_rdma_port_statistics_list_by_index(smi_nic_ctx_t ctx, uint64_t device,
+                                                                uint32_t rdma_port_index,
+                                                                smi_nic_stat_info_t* stats);
 
 #ifdef __cplusplus
 }  // extern "C"
