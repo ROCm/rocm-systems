@@ -61,12 +61,20 @@ On gfx1250, where `s_barrier_signal` and `s_barrier_wait` are separate
 instructions, plugins that track inter-wave synchronization update a wave's
 ordering at two hooks:
 
-- At `onAmdgpuBarrierWaitPassed`, the wave acquires the completed round:
-  it is ordered after every signal that round counted.
+- At `onAmdgpuBarrierWaitPassed`, the wave acquires the completed round,
+  including its counted signals and the departures that lowered its
+  threshold.
 - At `onAmdgpuBarrierStateRead`, the wave acquires only the signals counted
   so far. The hook reports an `s_get_barrier_state` that reads a nonzero
   signal count of a workgroup or named barrier, with the round in progress
   that counted those signals.
+
+Implement `AmdgpuNamedBarrierThresholdObserver` to track those departures.
+Its `onAmdgpuNamedBarrierThreshold` hook runs before a signal or completion
+from the same instruction. The race detector tracks releases from LEAVE
+separately so that reading the signal count acquires only signals. A wait
+acquires the round that armed it in this execution. Different wave orders
+can give that wait different producers.
 
 A plugin that updates ordering only at the wait reports a false race when a
 wave polls the count and then reads LDS that a signalling wave wrote before

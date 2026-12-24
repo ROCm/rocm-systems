@@ -5,6 +5,7 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include <array>
 #include <cstddef>
@@ -150,9 +151,8 @@ class ScopedProcessorRegistration {
 // exist when constructed. Construct BEFORE locking a file down (e.g. via
 // FakeSysfsTree::SetPermissions()), not after, to keep IsAvailable() true
 // regardless of which privilege level the test binary runs under. See
-// docs/design/faking-external-interfaces.md's "Monitoring file operations
-// in tests" section for the full design, constraints, and alternatives
-// considered.
+// docs/design/faking-external-interfaces.md's "Counting file opens in tests"
+// section for its limits and the alternatives considered.
 class ScopedFileWatch {
  public:
   // event_mask is a bitwise-OR of IN_* flags (<sys/inotify.h>), e.g.
@@ -275,8 +275,10 @@ class ScopedAmdsmiInit {
 // nonzero location_id per node (a bdfid of 0 counts as unset), its render node, and an io_links
 // directory, which discovery requires even when the node has no links. As in sysfs, card<C> links
 // to the render node's directory, so a file written under either name is one file, and amd-smi
-// reads it through renderD<128 + C>. Call it before writing files under card<C>.
-void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id);
+// reads it through renderD<128 + C>. Call it before writing files under card<C>. A nonzero
+// hive_id puts the node in an XGMI hive.
+void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id,
+                  uint64_t hive_id = 0);
 
 // A CPU node: discovery reads its links like any other node's, so it needs an io_links directory.
 void WriteCpuNode(FakeSysfsTree& tree, uint32_t node_idx);
@@ -305,3 +307,18 @@ class FakeKfdTopology {
   amd::smi::testing::ScopedOverride<std::string> tmp_dir_guard_;
   std::map<uint32_t, amdsmi_processor_handle> handles_;
 };
+
+// The WSL backend ignores the fake KFD and DRM trees, so tests built on FakeKfdTopology cannot run
+// there: amdsmi_init() picks that backend whenever /dev/dxg exists.
+#ifdef ENABLE_WSL_BACKEND
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED()                                             \
+  do {                                                                             \
+    if (access("/dev/dxg", F_OK) == 0) {                                           \
+      GTEST_SKIP() << "Skipped on WSL: the WSL backend ignores the fake KFD tree"; \
+    }                                                                              \
+  } while (0)
+#else
+#define SKIP_IF_FAKE_KFD_UNSUPPORTED() \
+  do {                                 \
+  } while (0)
+#endif

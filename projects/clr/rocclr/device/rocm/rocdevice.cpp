@@ -1997,7 +1997,7 @@ void Device::ResolveCpFirmwareCaps() {
       // The only write to settings after init. Its readers are VirtualGPUs, which call_once orders
       // after it.
       static_cast<Settings*>(settings_)->ext_dispatch_packet_ =
-          hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_EXT_DISPATCH);
+          amd::IS_HIP && hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_EXT_DISPATCH);
       // CP firmware without hint support takes a hinted handle as the signal address. Left false
       // by a runtime that does not report the AQL extension. A profiler tool hands packet
       // completion signals to ROCr, which rejects a hinted handle.
@@ -3692,9 +3692,11 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
     return;
   }
   // The caller waited for the event. Cached, the timing is not read across the bus again when
-  // the signal's Timestamp is processed.
+  // the signal's Timestamp is processed. refresh: the use is translated again on every call (see
+  // CacheTimingData for when it reads the signal), so Event::elapsedTime, which reads the stop end
+  // first, can translate both ends with one ROCr clock pair.
   auto* signal = reinterpret_cast<ProfilingSignal*>(hw_event);
-  signal->CacheTimingData(getBackendDevice(), /*completed=*/true);
+  signal->CacheTimingData(getBackendDevice(), /*completed=*/true, /*refresh=*/true);
   signal->GetCachedTiming(*start, *end);
 }
 
@@ -4019,6 +4021,10 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
     QueueExtras extras;
     extras.deviceMemRingBuf = (desc.flags & HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF) != 0;
     extras.largestAqlBarrierBitSlot = std::make_shared<std::atomic<uint64_t>>(kInvalidAqlSlot);
+    if (DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH) {
+      extras.serializeAqlHeaderPublish =
+          std::make_shared<std::atomic<uint64_t>>(Hsa::queue_load_write_index_relaxed(queue));
+    }
     // Leaving the ring base null makes MetaDataPreloader::HasMetadataQueue() false,
     // which is the single gate every metadata path already checks.
     if (DEBUG_CLR_ENABLE_KDQ) {
@@ -4779,10 +4785,15 @@ bool Device::IsValidAllocation(const void* dev_ptr, size_t size, hsa_amd_pointer
   }
 
   if (ptr_info->type != HSA_EXT_POINTER_TYPE_UNKNOWN) {
-    if ((size != 0) &&
-        (static_cast<size_t>(reinterpret_cast<const_address>(dev_ptr) -
-                             reinterpret_cast<const_address>(ptr_info->agentBaseAddress)) > size)) {
-      return false;
+    if (size != 0) {
+      const auto addr = reinterpret_cast<uintptr_t>(dev_ptr);
+      // ROCr can report only a host base for SVM allocations.
+      const auto base = reinterpret_cast<uintptr_t>(
+          ptr_info->agentBaseAddress ? ptr_info->agentBaseAddress : ptr_info->hostBaseAddress);
+      if (base == 0 || addr < base || addr - base > ptr_info->sizeInBytes ||
+          size > ptr_info->sizeInBytes - (addr - base)) {
+        return false;
+      }
     }
     return true;
   }

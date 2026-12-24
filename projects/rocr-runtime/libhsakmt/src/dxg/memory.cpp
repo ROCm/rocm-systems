@@ -78,6 +78,10 @@ struct UserptrReuse {
 };
 static std::multimap<const void *, UserptrReuse>* userptr_reuse_map_ =
     new std::multimap<const void *, UserptrReuse>();
+
+// Mappings displaced by a larger pin at the same address; released newest-first, one per unmap.
+static std::map<const void *, std::vector<Allocation>>* shadowed_userptr_map_ =
+    new std::map<const void *, std::vector<Allocation>>();
 static rocr::SimpleHeap<BlockAllocator>* fragment_allocator_ = new rocr::SimpleHeap<BlockAllocator>();
 
 // ================================================================================================
@@ -106,6 +110,8 @@ void clear_allocation_map(void) {
   allocation_map_ = new std::map<const void *, Allocation>();
   delete userptr_reuse_map_;
   userptr_reuse_map_ = new std::multimap<const void *, UserptrReuse>();
+  delete shadowed_userptr_map_;
+  shadowed_userptr_map_ = new std::map<const void *, std::vector<Allocation>>();
 }
 
 // ================================================================================================
@@ -956,7 +962,9 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMapMemoryToGPUNodes(
         mapped->IncMappingCount();
         // The allocation's own address is a key in allocation_map_; any other address is not,
         // so remember the owner for the matching unmap.
-        if (MemoryAddress != allocation->user_data) {
+        // A shadowed key's own unmap pops shadowed_userptr_map_; a reuse reference must not.
+        if (MemoryAddress != allocation->user_data ||
+            shadowed_userptr_map_->count(MemoryAddress) != 0) {
           userptr_reuse_map_->emplace(MemoryAddress,
                                       UserptrReuse{allocation->handle, allocation->user_data});
         }
@@ -997,6 +1005,10 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMapMemoryToGPUNodes(
 
   {
     std::lock_guard<std::mutex> guard(*allocation_map_lock_);
+    // Keep any entry being replaced: its own unmap is still owed, and it must not resolve here.
+    auto prev = allocation_map_->find(MemoryAddress);
+    if (prev != allocation_map_->end())
+      (*shadowed_userptr_map_)[MemoryAddress].push_back(prev->second);
     (*allocation_map_)[MemoryAddress] =
         Allocation(handle, aligned_ptr, addr, aligned_size, true, MemoryAddress,
                    MemorySizeInBytes);
@@ -1046,6 +1058,20 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
         auto cpu_it = allocation_map_->find(owner.cpu_key);
         if (cpu_it != allocation_map_->end() && cpu_it->second.handle == owner.handle)
           allocation_map_->erase(cpu_it);
+        // This mapping may have been displaced since; it must not stay on the stack to be
+        // restored after the free.
+        auto shadowed = shadowed_userptr_map_->find(owner.cpu_key);
+        if (shadowed != shadowed_userptr_map_->end()) {
+          auto& stack = shadowed->second;
+          for (auto entry = stack.begin(); entry != stack.end(); ) {
+            if (entry->handle == owner.handle)
+              entry = stack.erase(entry);
+            else
+              ++entry;
+          }
+          if (stack.empty())
+            shadowed_userptr_map_->erase(shadowed);
+        }
         delete gpu_mem;
       }
       return HSAKMT_STATUS_SUCCESS;
@@ -1076,9 +1102,21 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
     }
 
     if (it->second.userptr) {
+      // Releases this key's own reference; restore the entry it displaced instead of erasing.
+      const void* gpu_key = (void*)it->second.gpu_addr;
+      bool restored = false;
+      auto shadowed = shadowed_userptr_map_->find(MemoryAddress);
+      if (shadowed != shadowed_userptr_map_->end()) {
+        it->second = shadowed->second.back();
+        shadowed->second.pop_back();
+        if (shadowed->second.empty())
+          shadowed_userptr_map_->erase(shadowed);
+        restored = true;
+      }
       if (gpu_mem->DecMappingCount() == 0) {
-        allocation_map_->erase((void*)it->second.gpu_addr);
-        allocation_map_->erase(it);
+        allocation_map_->erase(gpu_key);
+        if (!restored)
+          allocation_map_->erase(it);
         delete gpu_mem;
       }
       return HSAKMT_STATUS_SUCCESS;

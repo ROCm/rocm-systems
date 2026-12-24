@@ -275,8 +275,8 @@ TEST(FpTransF64Gfx11, CapturedLanes) {
   check_captured(gfx11_w64, gfx11_lanes);
 }
 
-// MI350X (gfx950) matches the captured TRANS-unit lanes and guards uncaptured active OMOD in
-// mode 2.
+// MI350X (gfx950) matches the captured TRANS-unit lanes, qualifies bit_exact_strict and
+// bit_exact_strict_with_fp_status (including active mul:2 and div:2), and guards uncaptured mul:4.
 TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
   constexpr Calls<32> gfx950_w32{rj_internal_arith_v_rcp_f64_w32_gfx950,
                                  rj_internal_arith_v_rsq_f64_w32_gfx950,
@@ -288,8 +288,12 @@ TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
       {"RcpSignalingNan", Trans::Rcp, 0, 0x7ff4000012345678, 0x7ff4000012345678, 0x00},
       {"RcpSubnormalSourceF0", Trans::Rcp, 0, 0x000fffffffffffff, 0x7fd000000af80000, 0xf0},
       {"RcpSubnormalSource00", Trans::Rcp, 0, 0x000fffffffffffff, 0x7ff0000000000000, 0x00},
+      {"RcpDiv2Active", Trans::Rcp, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, 0xd4e86ac4255b6895,
+       0xaae4f80d140c0000, 0x00},
       {"RcpDiv2KeptDenormals", Trans::Rcp, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, 0xd4e86ac4255b6895,
        0xaaf4f80d140c0000, 0xf0},
+      {"RcpMul2Active", Trans::Rcp, RJ_INTERNAL_ARITH_ALU_OMOD_2, 0x4000000000000000,
+       0x3ff0000000000000, 0x00},
       {"RsqSubnormalSourceF0", Trans::Rsq, 0, 0x000fffffffffffff, 0x5fe00000019e0000, 0xf0},
       {"RsqSubnormalSource00", Trans::Rsq, 0, 0x000fffffffffffff, 0x7ff0000000000000, 0x00},
       {"RsqNegative", Trans::Rsq, 0, 0xbff0000000000000, 0xfff8000000000000, 0xc0},
@@ -300,57 +304,157 @@ TEST(FpTransF64Gfx950, CapturedLanesAndQualification) {
   check_captured(gfx950_w32, mi350x_lanes);
   check_captured(gfx950_w64, mi350x_lanes);
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    Registers<4, 32> r;
-    rocjitsu::arith::test::write_fp(r.v, 0, 64, 0x3ff0000000000000ULL);
+    const uint64_t m3 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                        RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    Registers<4, 64> r;
+    // RCP_F64(0.0) -> +Inf, DIV0 (0x04), muted by DX10_CLAMP, CLAMP, OMOD_2, and OMOD_HALF.
+    rocjitsu::arith::test::write_fp(r.v, 0, 64, 0ULL);
+    uint32_t status = 0x80U;
+    ASSERT_EQ(rj_internal_arith_v_rcp_f64_w64_gfx950(m3, 1ULL, 0, r.v + 2, r.v, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(rocjitsu::arith::test::read_fp(r.v + 2, 0, 64), 0x7ff0000000000000ULL);
+    EXPECT_EQ(status, 0x84U);
+
+    status = 0x80U;
+    ASSERT_EQ(
+        rj_internal_arith_v_rcp_f64_w64_gfx950(m3 & ~uint64_t(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF),
+                                               1ULL, 0, r.v + 2, r.v, &status),
+        RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(rocjitsu::arith::test::read_fp(r.v + 2, 0, 64), 0x7ff0000000000000ULL);
+    EXPECT_EQ(status, 0x80U);
+
+    for (uint64_t mod :
+         {uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2),
+          uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_HALF)}) {
+      status = 0x80U;
+      ASSERT_EQ(
+          rj_internal_arith_v_rcp_f64_w32_gfx950(m3 | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                                 1U, mod, r.v + 2, r.v, &status),
+          RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U);
+    }
+
+    // RSQ_F64(-1.0) and SQRT_F64(-1.0) raise INVALID (0x01); exact subnormal 2^-1024 raises
+    // INPUT_DENORM (0x02 -> 0x83), while max subnormal also raises INEXACT (0x22 -> 0xa3).
+    rocjitsu::arith::test::write_fp(r.v, 0, 64, 0xbff0000000000000ULL);
+    rocjitsu::arith::test::write_fp(r.v, 1, 64, 0x0004000000000000ULL);
+    rocjitsu::arith::test::write_fp(r.v, 2, 64, 0x000fffffffffffffULL);
+    status = 0x80U;
+    ASSERT_EQ(rj_internal_arith_v_rsq_f64_w64_gfx950(m3, 3ULL, 0, r.v + 2, r.v, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x83U);
+    status = 0x80U;
+    ASSERT_EQ(rj_internal_arith_v_sqrt_f64_w32_gfx950(m3, 3U, 0, r.v + 2, r.v, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x83U);
+    status = 0x80U;
+    ASSERT_EQ(rj_internal_arith_v_rsq_f64_w64_gfx950(m3, 5ULL, 0, r.v + 2, r.v, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0xa3U);
+    status = 0x80U;
+    ASSERT_EQ(rj_internal_arith_v_sqrt_f64_w32_gfx950(m3, 5U, 0, r.v + 2, r.v, &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0xa3U);
+
+    // Null trapsts is rejected on active lanes in mode 3; uncaptured OMOD_4 rejects active strict
+    // modes and mode 3 when gated off.
+    EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx950(m3, 1U, 0, r.v + 2, r.v, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx950(
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                  1U, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2, r.v, nullptr),
+                  1U, RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v + 2, r.v, nullptr),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U, 0, r.v + 2,
-                  r.v, nullptr),
+    EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx950(m3 | RJ_INTERNAL_ARITH_FP_IEEE_MODE, 1U,
+                                                     RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v + 2, r.v,
+                                                     &status),
               RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+
+    // Active FP64 mul:2 and div:2 are restricted in both strict modes to RNE (e.g. MODE=0x050) or
+    // input-flushed RTZ (MODE=0x00f). MODE=0x05a (RDN, inputs preserved) and MODE=0x05f (RTZ,
+    // inputs preserved) reject active scaling without modifying destination or TRAPSTS, while
+    // inactive modifiers under directed rounding (MODE=0x0da or 0x25a) still succeed and suppress
+    // TRAPSTS in mode 3.
+    rocjitsu::arith::test::write_fp(r.v, 0, 64, 0x0008000000000000ULL);
+    for (uint32_t uncaptured_mode : {0x05aU, 0x05fU}) {
+      for (uint64_t mod :
+           {uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_HALF)}) {
+        for (uint64_t sem :
+             {uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT),
+              uint64_t(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)}) {
+          rocjitsu::arith::test::write_fp(r.v + 2, 0, 64, 0xdeadbeefdeadbeefULL);
+          status = 0x80U;
+          EXPECT_EQ(rj_internal_arith_v_rcp_f64_w64_gfx950(cpu | sem | guest_flags(uncaptured_mode),
+                                                           1ULL, mod, r.v + 2, r.v, &status),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          EXPECT_EQ(rocjitsu::arith::test::read_fp(r.v + 2, 0, 64), 0xdeadbeefdeadbeefULL);
+          EXPECT_EQ(status, 0x80U);
+        }
+      }
+    }
+    for (uint32_t captured_mode : {0x00fU, 0x050U}) {
+      status = 0x80U;
+      ASSERT_EQ(rj_internal_arith_v_rcp_f64_w64_gfx950(m3 | guest_flags(captured_mode), 1ULL,
+                                                       RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2, r.v,
+                                                       &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(rocjitsu::arith::test::read_fp(r.v + 2, 0, 64), 0x7ff0000000000000ULL);
+      EXPECT_EQ(status, 0x80U);
+    }
+    for (uint32_t inactive_mode : {0x0daU, 0x25aU}) {
+      status = 0x80U;
+      ASSERT_EQ(rj_internal_arith_v_rcp_f64_w64_gfx950(m3 | guest_flags(inactive_mode), 1ULL,
+                                                       RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2, r.v,
+                                                       &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(rocjitsu::arith::test::read_fp(r.v + 2, 0, 64), 0x7fe0000000000000ULL);
+      EXPECT_EQ(status, 0x80U);
+    }
+    rocjitsu::arith::test::write_fp(r.v, 0, 64, 0ULL);
+    status = 0x80U;
+    ASSERT_EQ(rj_internal_arith_v_rcp_f64_w64_gfx950(m3 | guest_flags(0x25aU), 1ULL,
+                                                     RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 2, r.v,
+                                                     &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(status, 0x80U);
+
+    // Passing non-null trapsts in Loose (and modes 1-2) must not bypass SIMD or touch trapsts.
+    Registers<6, 64> simd_r;
+    for (int lane = 0; lane < 64; ++lane) {
+      rocjitsu::arith::test::write_fp(simd_r.v, lane, 64, 0x4008000000000000ULL);
+    }
+    for (Trans op : {Trans::Rcp, Trans::Rsq, Trans::Sqrt}) {
+      uint32_t loose_status = 0xa5a55a5aU;
+      ASSERT_EQ(gfx950_w64[op](cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~uint64_t{0}, 0,
+                               simd_r.v + 2, simd_r.v, nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(gfx950_w64[op](cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~uint64_t{0}, 0,
+                               simd_r.v + 4, simd_r.v, &loose_status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(loose_status, 0xa5a55a5aU);
+      for (int lane = 0; lane < 64; ++lane) {
+        EXPECT_EQ(rocjitsu::arith::test::read_fp(simd_r.v + 4, lane, 64),
+                  rocjitsu::arith::test::read_fp(simd_r.v + 2, lane, 64));
+      }
+    }
   }
 }
 
 TEST(FpNativeMathCdna, Arithmetic) {
   using namespace rocjitsu::arith::test;
-  for (auto call :
-       {rj_internal_arith_v_rcp_f64_w32_gfx942, rj_internal_arith_v_rcp_f64_w32_gfx1250}) {
-    check_loose_unary_f64<32>(
-        call, [](double x) { return 1.0 / x; }, call == rj_internal_arith_v_rcp_f64_w32_gfx1250,
-        false,
-        /*accepts_exact=*/false);
-  }
-  for (auto call :
-       {rj_internal_arith_v_rsq_f64_w32_gfx942, rj_internal_arith_v_rsq_f64_w32_gfx1250}) {
-    check_loose_unary_f64<32>(
-        call, [](double x) { return 1.0 / std::sqrt(x); },
-        call == rj_internal_arith_v_rsq_f64_w32_gfx1250, false, /*accepts_exact=*/false);
-  }
-  for (auto call :
-       {rj_internal_arith_v_sqrt_f64_w32_gfx942, rj_internal_arith_v_sqrt_f64_w32_gfx1250}) {
-    check_loose_unary_f64<32>(
-        call, [](double x) { return std::sqrt(x); },
-        call == rj_internal_arith_v_sqrt_f64_w32_gfx1250, false,
-        /*accepts_exact=*/false);
-  }
-  check_loose_unary_f64<64>(
-      rj_internal_arith_v_rcp_f64_w64_gfx942, [](double x) { return 1.0 / x; }, false, false,
+  check_loose_unary_f64<32>(
+      rj_internal_arith_v_rcp_f64_w32_gfx1250, [](double x) { return 1.0 / x; }, true, false,
       /*accepts_exact=*/false);
-  check_loose_unary_f64<64>(
-      rj_internal_arith_v_rsq_f64_w64_gfx942, [](double x) { return 1.0 / std::sqrt(x); }, false,
-      false,
-      /*accepts_exact=*/false);
-  check_loose_unary_f64<64>(
-      rj_internal_arith_v_sqrt_f64_w64_gfx942, [](double x) { return std::sqrt(x); }, false, false,
+  check_loose_unary_f64<32>(
+      rj_internal_arith_v_rsq_f64_w32_gfx1250, [](double x) { return 1.0 / std::sqrt(x); }, true,
+      false, /*accepts_exact=*/false);
+  check_loose_unary_f64<32>(
+      rj_internal_arith_v_sqrt_f64_w32_gfx1250, [](double x) { return std::sqrt(x); }, true, false,
       /*accepts_exact=*/false);
   // OMOD uses the inherited scale-then-flush order, including a subnormal
   // reciprocal promoted to a normal value. Guest rounding does not alter this core.
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (auto call :
-         {rj_internal_arith_v_rcp_f64_w32_gfx942, rj_internal_arith_v_rcp_f64_w32_gfx1250}) {
+    for (auto call : {rj_internal_arith_v_rcp_f64_w32_gfx1250}) {
       for (double x : {0x1.8p1022, -0x1.8p1022, 0x1.8p1023, -0x1.8p1023, -0.0}) {
         Registers<4, 32> r;
         write_fp(r.v, 0, 64, fp_bits(x, 64));
@@ -410,9 +514,8 @@ TEST(FpNativeMathCdna, CpuPaths) {
                              0x7ff0000000000000ULL, 0x7ff0000000001234ULL,
                              0xc010000000000000ULL};
   for (auto call :
-       {rj_internal_arith_v_rcp_f64_w32_gfx942, rj_internal_arith_v_rcp_f64_w32_gfx1250,
-        rj_internal_arith_v_rsq_f64_w32_gfx942, rj_internal_arith_v_rsq_f64_w32_gfx1250,
-        rj_internal_arith_v_sqrt_f64_w32_gfx942, rj_internal_arith_v_sqrt_f64_w32_gfx1250}) {
+       {rj_internal_arith_v_rcp_f64_w32_gfx1250, rj_internal_arith_v_rsq_f64_w32_gfx1250,
+        rj_internal_arith_v_sqrt_f64_w32_gfx1250}) {
     const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2,
                               RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_HALF |
                                   RJ_INTERNAL_ARITH_ALU_CLAMP};
@@ -474,14 +577,84 @@ TEST(FpNativeF64Cdna, OutputDenormalsAndSignalingNan) {
       Registers<4, 32> r;
       r.v[0][0] = 0;
       r.v[1][0] = 0x7fe00000U; // 2^1023, whose reciprocal is subnormal.
-      for (auto call :
-           {rj_internal_arith_v_rcp_f64_w32_gfx942, rj_internal_arith_v_rcp_f64_w32_gfx1250}) {
+      for (auto call : {rj_internal_arith_v_rcp_f64_w32_gfx1250}) {
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                            (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0),
                        1, 0, r.v + 2, r.v, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][0], 0U);
         EXPECT_EQ(r.v[3][0], flush ? 0U : 0x00080000U);
+      }
+    }
+  }
+}
+
+// MI300X-calibrated gfx942 FP64 TRANS entry points qualify bit_exact_strict and
+// bit_exact_strict_with_fp_status across plain, clamp, mul:2, mul:4, and div:2 under RNE and
+// input-flushed RTZ, rejecting uncaptured active FP64 roundings in strict modes.
+TEST(FpTransF64Gfx942, CapturedLanesAndQualification) {
+  using namespace rocjitsu::arith::test;
+  constexpr Calls<32> gfx942_w32{rj_internal_arith_v_rcp_f64_w32_gfx942,
+                                 rj_internal_arith_v_rsq_f64_w32_gfx942,
+                                 rj_internal_arith_v_sqrt_f64_w32_gfx942};
+  constexpr Calls<64> gfx942_w64{rj_internal_arith_v_rcp_f64_w64_gfx942,
+                                 rj_internal_arith_v_rsq_f64_w64_gfx942,
+                                 rj_internal_arith_v_sqrt_f64_w64_gfx942};
+  const Captured mi300x_lanes[] = {
+      {"RcpSignalingNan", Trans::Rcp, 0, 0x7ff4000012345678, 0x7ff4000012345678, 0x00},
+      {"RcpSubnormalSourceF0", Trans::Rcp, 0, 0x000fffffffffffff, 0x7fd000000af80000, 0xf0},
+      {"RcpSubnormalSource00", Trans::Rcp, 0, 0x000fffffffffffff, 0x7ff0000000000000, 0x00},
+      // MI300X w6_p2_sfu_cvt_fp8 lanes 9 (+DBL_MAX) and 10 (-DBL_MAX): 1/(+-DBL_MAX) is subnormal
+      // +-0x0004000000000001 when preserved (MODE=0xf0) and flushes BEFORE mul:4 scaling to +0.0
+      // (rather than scaling to normal +-0x0010000000000004) when output denormals flush (0x00).
+      {"RcpMaxFiniteF0", Trans::Rcp, 0, 0x7fefffffffffffff, 0x0004000000000001, 0xf0},
+      {"RcpNegMaxFiniteF0", Trans::Rcp, 0, 0xffefffffffffffff, 0x8004000000000001, 0xf0},
+      {"RcpMaxFiniteMul4FlushesBeforeScale", Trans::Rcp, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+       0x7fefffffffffffff, 0x0000000000000000, 0x00},
+      {"RcpNegMaxFiniteMul4FlushesBeforeScale", Trans::Rcp, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+       0xffefffffffffffff, 0x0000000000000000, 0x00},
+      {"RcpMul4Active", Trans::Rcp, RJ_INTERNAL_ARITH_ALU_OMOD_4, 0x4000000000000000,
+       0x4000000000000000, 0x00},
+      {"RsqSubnormalSourceF0", Trans::Rsq, 0, 0x000fffffffffffff, 0x5fe00000019e0000, 0xf0},
+      {"SqrtSignalingNan", Trans::Sqrt, 0, 0x7ff4000012345678, 0x7ff4000012345678, 0xf0},
+      {"SqrtClampNan", Trans::Sqrt, RJ_INTERNAL_ARITH_ALU_CLAMP, 0x7ff0000000000001, 0, 0x00},
+  };
+  check_captured(gfx942_w32, mi300x_lanes);
+  check_captured(gfx942_w64, mi300x_lanes);
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t omod :
+         {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_2},
+          uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_4}, uint64_t{RJ_INTERNAL_ARITH_ALU_OMOD_HALF}}) {
+      for (uint64_t extra_fp : {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                                      RJ_INTERNAL_ARITH_FP_ROUND_ZERO}}) {
+        uint32_t lo[64]{}, hi[64]{}, dlo[64]{}, dhi[64]{}, rlo[64]{}, rhi[64]{};
+        lo[0] = 1U;
+        hi[0] = 0U;
+        lo[1] = 0U;
+        hi[1] = 0x40100000U; // 4.0
+        const uint32_t *a[] = {lo, hi};
+        uint32_t *d[] = {dlo, dhi};
+        uint32_t *ref[] = {rlo, rhi};
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                               RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | extra_fp;
+        uint32_t ts = 0x80U, ref_ts = 0x80U;
+        ASSERT_EQ(rj_internal_arith_v_rcp_f64_w64_gfx942(flags, 3ULL, omod, d, a, &ts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_rcp_f64_w64(flags, 3ULL, omod, ref, a, &ref_ts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(ts, ref_ts);
+        EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], (uint64_t(rhi[0]) << 32) | rlo[0]);
+        EXPECT_EQ((uint64_t(dhi[1]) << 32) | dlo[1], (uint64_t(rhi[1]) << 32) | rlo[1]);
+        if (omod != 0 && extra_fp == 0) {
+          dlo[1] = 0xdeadbeefU;
+          uint32_t uncaptured_ts = 0x80U;
+          EXPECT_EQ(rj_internal_arith_v_rcp_f64_w32_gfx942(flags | RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                                                           2U, omod, d, a, &uncaptured_ts),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          EXPECT_EQ(dlo[1], 0xdeadbeefU);
+          EXPECT_EQ(uncaptured_ts, 0x80U);
+        }
       }
     }
   }

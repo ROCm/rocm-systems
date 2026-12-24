@@ -4,6 +4,31 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ***All information listed below is for reference and subject to change.***
 
+## amd_smi_lib for ROCm 10.4.0
+
+### Resolved Issues
+
+- **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
+  - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
+
+- **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
+  - Documentation only; returned values and CLI output are unchanged.
+
+- **Fixed per-partition GFX, VCN and JPEG busy values showing `N/A` on MI450 GPUs**.  
+  - `amdsmi_get_gpu_partition_metrics_info()` and `amd-smi metric --partition` now report the busy values of each compute partition's XCCs and media engines.
+
+- **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
+  - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
+
+- **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2.4 and later drivers**.  
+  - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With drivers before 7.2.4, MI450 still reports the driver's raw counts in these fields, not KB.
+
+- **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
+  - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
+
+- **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
+  - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
@@ -170,6 +195,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
 
+- **`amd-smi static --ampp` adds value legends for mode fields and relabels three fields for clarity**.  
+  - `BOOST_MODE`, `NODE_POWER_MANAGEMENT_BOOST_MODE` (was `NODE_POWER_BOOST_MODE`), `NODE_POWER_MANAGEMENT_BALANCING_MODE` (was `NODE_POWER_BALANCING_MODE`), `MAX_UCIE_DPM_LEVEL`, and `MIN_UCIE_DPM_LEVEL` now show a decoded legend (e.g. `2 (1=Power, 2=Frequency)`), and `NODE_POWER_LIMIT` is renamed to `NODE_POWER_MANAGEMENT_LIMIT`. Human-readable display only. `--json` is unchanged. `--ampp-configure` accepts either the renamed or raw driver name as KEY.
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  
@@ -324,6 +352,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
   - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
+
+- **Fixed `PHYSICAL_ACC_ID` reporting `N/A` on GPUs with no UALink fabric**.  
+  - `amd-smi static --asic`, `amd-smi list --enumeration`, `amdsmi_get_gpu_asic_info()` and `amdsmi_get_gpu_enumeration_info()` now fall back to `oam_id` for `physical_acc_id` when a GPU has no UALink fabric, so it reports the same physical identifier as UALink-equipped hardware. A UALink-equipped GPU with no active UALoE session still reports `N/A`. GPUs without OAM numbering can report the same `physical_acc_id` as each other.
 
 - **Fixed `amdsmi_get_power_info()` reporting a power of exactly 255 W as N/A in the Python library**.  
   - `amd-smi metric --power` showed `N/A` for a socket or UBB power of exactly 255 W.

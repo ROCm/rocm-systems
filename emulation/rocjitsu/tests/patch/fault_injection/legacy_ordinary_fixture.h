@@ -42,33 +42,31 @@ inline std::vector<uint8_t> make_cdna34_ordinary_elf(const OrdinaryTargetCase &f
   return make_ordinary_words_elf(fixture, cdna34_ordinary_words(offset, modifiers));
 }
 
-inline std::vector<uint8_t>
-make_cdna34_ordinary_address_fallthrough_elf(const OrdinaryTargetCase &fixture,
-                                             bool split_functions, bool explicit_branch) {
-  const std::array<uint32_t, 2> load = cdna34_ordinary_load(-4, true);
+inline std::vector<uint8_t> make_legacy_ordinary_address_fallthrough_elf(
+    const OrdinaryTargetCase &fixture, std::span<const uint32_t> first,
+    std::span<const uint32_t> later, bool split_functions, bool explicit_branch) {
   const uint32_t nop = build_s_nop(0, fixture.arch).value();
   const uint32_t bookkeeping = explicit_branch ? build_s_branch(0, fixture.arch).value() : nop;
   // The entry's bypass makes offset 20 a block leader in both symbol layouts.
-  // Load 4 falls through to cache 24; the independent later load starts at 32.
-  std::vector<uint32_t> words = {ordinary_vccz_branch(4, fixture.arch),
-                                 load[0],
-                                 load[1],
-                                 kCdna34OrdinaryWait,
-                                 bookkeeping,
-                                 nop,
-                                 kCdna34OrdinaryCache[0],
-                                 kCdna34OrdinaryCache[1]};
-  const std::vector<uint32_t> later = cdna34_ordinary_words(4, true);
+  // Place the split after the load and wait, before the first cache instruction.
+  if (first.size() < 3) {
+    return {};
+  }
+  std::vector<uint32_t> words = {
+      ordinary_vccz_branch(4, fixture.arch), first[0], first[1], first[2], bookkeeping, nop};
+  words.insert(words.end(), first.begin() + 3, first.end());
   words.insert(words.end(), later.begin(), later.end());
   words.push_back(build_s_endpgm(fixture.arch).value());
-  std::vector<uint8_t> image =
-      make_amdgpu_kernel_elf(words, 0, 3, fixture.machine, 3, 0, false, false, false, false, false);
+  std::vector<uint8_t> image = make_amdgpu_kernel_elf(words, 0, 3, fixture.machine, 3, 0, false,
+                                                      false, false, false, fixture.wave == 32);
   image[EI_DATA] = ELFDATA2LSB;
   image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   const uint64_t text_size = words.size() * sizeof(uint32_t);
   if (!add_ordinary_function_symbol(image, 0, split_functions ? 20 : text_size, "test_kernel") ||
-      (split_functions && !add_ordinary_function_symbol(image, 20, text_size - 20, "cache_helper")))
+      (split_functions &&
+       !add_ordinary_function_symbol(image, 20, text_size - 20, "cache_helper"))) {
     return {};
+  }
   return image;
 }
 
@@ -78,8 +76,9 @@ inline bool mark_legacy_ordinary_wave32(std::vector<uint8_t> &image, std::string
   const std::vector<KernelDescriptorInfo> descriptors =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
   for (const KernelDescriptorInfo &kernel : descriptors) {
-    if (kernel.kernel_name != owner)
+    if (kernel.kernel_name != owner) {
       continue;
+    }
     amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
     RJ_AMDHSA_BITS_SET(descriptor.kernel_code_properties,
                        amdhsa::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
@@ -116,24 +115,27 @@ inline std::vector<uint8_t> make_legacy_ordinary_shared_elf(const OrdinaryTarget
   const Section &text = *source.text_sections().front();
   const std::vector<KernelDescriptorInfo> descriptors =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
-  for (const KernelDescriptorInfo &kernel : descriptors)
+  for (const KernelDescriptorInfo &kernel : descriptors) {
     if (kernel.kernel_name == "test_kernel1") {
       amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
       descriptor.kernel_code_entry_byte_offset += 256;
       std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
     }
+  }
   if (!add_ordinary_function_symbol(image, 0, 8, "test_kernel0") ||
       !add_ordinary_function_symbol(image, 256, second_owner ? 8 : 4, "test_kernel1") ||
-      !add_ordinary_function_symbol(image, 512, body.size_bytes() + 4, "legacy_acquire_helper"))
+      !add_ordinary_function_symbol(image, 512, body.size_bytes() + 4, "legacy_acquire_helper")) {
     return {};
+  }
   return image;
 }
 
 inline std::vector<uint8_t>
 make_legacy_ordinary_split_container_elf(const OrdinaryTargetCase &fixture,
                                          std::vector<uint32_t> body, uint64_t split) {
-  if (split == 0 || split % sizeof(uint32_t) != 0 || split >= body.size() * sizeof(uint32_t))
+  if (split == 0 || split % sizeof(uint32_t) != 0 || split >= body.size() * sizeof(uint32_t)) {
     return {};
+  }
   // A FUNC symbol does not create a CFG block leader. Preserve a real closed
   // kernel flow while making the second container's entry a branch target.
   body.insert(body.begin(), ordinary_vccz_branch(static_cast<int16_t>(split / 4), fixture.arch));
@@ -144,8 +146,9 @@ make_legacy_ordinary_split_container_elf(const OrdinaryTargetCase &fixture,
   image[EI_DATA] = ELFDATA2LSB;
   image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   if (!add_ordinary_function_symbol(image, 0, split, "test_kernel") ||
-      !add_ordinary_function_symbol(image, split, body.size() * 4 - split, "cache_helper"))
+      !add_ordinary_function_symbol(image, split, body.size() * 4 - split, "cache_helper")) {
     return {};
+  }
   return image;
 }
 

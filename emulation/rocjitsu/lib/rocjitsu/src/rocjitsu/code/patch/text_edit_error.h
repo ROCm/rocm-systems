@@ -10,6 +10,8 @@ namespace rocjitsu {
 
 enum class TextEditErrorCode {
   None,
+  /// The code object contains no code (ElfAssumption::ContainsCode).
+  NothingToRewrite,
   InvalidImage,
   UnsupportedTarget,
   UnsupportedReferences,

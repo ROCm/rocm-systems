@@ -18,9 +18,10 @@
 namespace rocjitsu::plugins::race_detector {
 
 util::Result RaceDetector::validate_wave_count(size_t waves, util::DiagnosticEmitter diagnostic) {
-  if (waves > kMaxWaves)
+  if (waves > kMaxWaves) {
     return diagnostic.emit() << "race detector supports at most " << kMaxWaves
                              << " waves in a workgroup, got " << waves;
+  }
   return util::Result::success();
 }
 
@@ -210,14 +211,39 @@ void RaceDetector::closeRound(BarrierRoundState &state) {
   --openRounds_;
 }
 
-void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {
-  BarrierRoundState &state = roundState(round);
-  joinReleased(state.clock, wave);
-  state.signalled |= uint64_t{1} << wave.value;
-  // Events the wave completes from now on wait for its next signal, and so do
-  // the LDS operands it reads from now on.
+void RaceDetector::releaseToBarrier(WaveId wave, std::span<uint32_t> clock) {
+  joinReleased(clock, wave);
+  // Later completions and operand reads need a new release.
   ++acquired(wave, wave);
   waveRaceStates[wave.value].forgetLdsOperandReads();
+}
+
+void RaceDetector::barrierSignaled(WaveId wave, BarrierRoundId round) {
+  BarrierRoundState &state = roundState(round);
+  releaseToBarrier(wave, state.clock);
+  state.signalled |= uint64_t{1} << wave.value;
+}
+
+void RaceDetector::replaceNamedThreshold(uint32_t id) {
+  assert(id != 0);
+  if (id <= departureClocks_.size()) {
+    departureClocks_[id - 1].clear();
+  }
+}
+
+void RaceDetector::namedBarrierLeft(WaveId wave, uint32_t id, bool alreadyZero) {
+  assert(id != 0);
+  if (id > departureClocks_.size()) {
+    departureClocks_.resize(id);
+  }
+  auto &clock = departureClocks_[id - 1];
+  // At zero each further LEAVE can notify on its own. It carries only
+  // that wave's release, even if nobody consumed the previous notification.
+  if (alreadyZero) {
+    clock.clear();
+  }
+  clock.resize(clockSize(), 0);
+  releaseToBarrier(wave, clock);
 }
 
 void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const WaveId> armed,
@@ -239,6 +265,13 @@ void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const W
         joinReleased(state.clock, WaveId{wave});
       }
     }
+  } else if (round.namedId != 0 && round.namedId <= departureClocks_.size()) {
+    // Snapshot at completion. Earlier count reads see signals alone and a
+    // later replacement cannot change an unread notification.
+    const auto &clock = departureClocks_[round.namedId - 1];
+    if (!clock.empty()) {
+      joinClock(state.clock, clock);
+    }
   }
   state.completed = true;
   state.awaiting = 0;
@@ -249,10 +282,9 @@ void RaceDetector::barrierRoundCompleted(BarrierRoundId round, std::span<const W
   }
   // The round set these waves' completion bit, so the bit was clear: a wave it
   // arms no longer waits for an older round of this barrier's bit. It passed
-  // that wait, or S_BARRIER_JOIN or S_BARRIER_LEAVE cleared
-  // the bit without one, which is not reported. Its next wait passes for this
-  // round, so the older round's clock is not acquired. Waves this round did
-  // not arm keep their older waits.
+  // that wait, or S_BARRIER_JOIN or S_BARRIER_LEAVE cleared the bit
+  // without a wait. Its next wait acquires this round's clock. Waves this
+  // round did not arm keep their older waits.
   if (state.awaiting != 0) {
     for (BarrierRoundState &older : rounds_) {
       if (&older == &state || !older.open || !older.completed ||
@@ -390,6 +422,16 @@ bool RaceDetector::ordered(WaveId accessor, EventId eventId) const {
   // An event has a release epoch once its LDS access has completed.
   const uint32_t releaseEpoch = events_.releaseEpoch(eventId);
   return releaseEpoch != 0 && acquired(accessor, events_.waveId(eventId)) >= releaseEpoch;
+}
+
+bool RaceDetector::ldsAccessOrderedBefore(WaveId accessor, EventId eventId) const {
+  if (!events_.contains(eventId) || events_.status(eventId) == EventStatus::RETIRED) {
+    return true;
+  }
+  if (events_.waveId(eventId) == accessor) {
+    return events_.ldsAccessComplete(eventId);
+  }
+  return ordered(accessor, eventId) || handedOffTo(accessor, eventId);
 }
 
 bool RaceDetector::handedOffTo(WaveId accessor, EventId eventId) const {
@@ -638,7 +680,11 @@ bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool is
 
 bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
                                    MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
-  // Fast path: no live event has bytes in any 16-byte chunk the access touches.
+  if (pendingWrites ? liveLdsWriteEvents_ == 0
+                    : (liveLdsReadEvents_ == 0 && attachedLdsReads.empty())) {
+    return false;
+  }
+  // Fast path: no live event has bytes in any chunk the access touches.
   const std::vector<LdsChunkCounts> &counts = pendingWrites ? byteWriteCounts : byteReadCounts;
   if (!std::ranges::any_of(accessed, [&](const Interval &interval) {
         return hasPotentialLdsConflict(interval.start, interval.end - interval.start, counts, wave,
@@ -691,6 +737,21 @@ bool RaceDetector::hasPotentialLdsConflict(int addr, int nBytes,
 
 void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunkCounts> &counts,
                                     int delta, WaveId orderedWave) {
+  const auto adjust = [&](LdsChunkCounts &chunk, int nBytes) {
+    if (delta > 0) {
+      if (chunk.bytes == 0) {
+        chunk.orderedWave = orderedWave;
+      } else if (chunk.orderedWave != orderedWave) {
+        chunk.orderedWave = WaveId{-1};
+      }
+    }
+    chunk.bytes += static_cast<int64_t>(delta) * nBytes;
+  };
+  const auto adjustPartial = [&](int c, const Interval &iv) {
+    int byteStart = std::max(iv.start, c * kCountGranularity);
+    int nBytes = std::min(iv.end - byteStart, kCountGranularity - byteStart % kCountGranularity);
+    adjust(counts[c], nBytes);
+  };
   for (const auto &iv : ivs) {
     if (iv.start < 0 || iv.end <= iv.start ||
         !validLdsRange(iv.start, static_cast<uint64_t>(iv.end) - iv.start)) {
@@ -701,18 +762,18 @@ void RaceDetector::adjustByteCounts(const IntervalSet &ivs, std::vector<LdsChunk
     if (cEnd > static_cast<int>(counts.size())) {
       counts.resize(cEnd);
     }
-    for (int c = cStart; c < cEnd; ++c) {
-      int byteStart = std::max(iv.start, c * kCountGranularity);
-      int nBytes = std::min(iv.end - byteStart, kCountGranularity - byteStart % kCountGranularity);
-      auto &chunk = counts[c];
-      if (delta > 0) {
-        if (chunk.bytes == 0) {
-          chunk.orderedWave = orderedWave;
-        } else if (chunk.orderedWave != orderedWave) {
-          chunk.orderedWave = WaveId{-1};
-        }
-      }
-      chunk.bytes += delta * nBytes;
+    // Chunks wholly inside the interval count all of their bytes; only the
+    // first and last chunk can be partial.
+    const int fullStart = cStart + (iv.start % kCountGranularity != 0);
+    const int fullEnd = std::max(fullStart, iv.end / kCountGranularity);
+    for (int c = cStart; c < fullStart; ++c) {
+      adjustPartial(c, iv);
+    }
+    for (int c = fullStart; c < fullEnd; ++c) {
+      adjust(counts[c], kCountGranularity);
+    }
+    for (int c = fullEnd; c < cEnd; ++c) {
+      adjustPartial(c, iv);
     }
   }
 }

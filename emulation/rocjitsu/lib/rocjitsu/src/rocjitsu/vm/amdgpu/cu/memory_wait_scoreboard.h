@@ -14,6 +14,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
@@ -80,6 +81,23 @@ public:
     if (width == 1) {
       return bytes_[index] != 0;
     }
+    // Probe the first and last words entirely inside each tuple. Together
+    // they cover all bytes, and any overlap is harmless for a nonzero test.
+    const auto nonzero = [&]<typename Word>() {
+      Word first, last;
+      std::memcpy(&first, bytes_.data() + index, sizeof(Word));
+      std::memcpy(&last, bytes_.data() + index + width - sizeof(Word), sizeof(Word));
+      return (first | last) != 0;
+    };
+    if (width >= 2 && width <= 3) {
+      return nonzero.operator()<uint16_t>();
+    }
+    if (width >= 4 && width <= 8) {
+      return nonzero.operator()<uint32_t>();
+    }
+    if (width >= 9 && width <= 16) {
+      return nonzero.operator()<uint64_t>();
+    }
     for (unsigned i = 0; i < width; ++i) {
       if (bytes_[index + i]) {
         return true;
@@ -101,6 +119,20 @@ public:
   }
   void set(size_t i, uint8_t bits = kResult) { bytes_[i] |= bits; }
   void clear(size_t i) { bytes_[i] = 0; }
+
+  void fill_vgprs(uint16_t first, uint8_t width, uint8_t bits) {
+    assert(first + width <= REGISTER_SET_MAX_VGPRS);
+    auto *begin = bytes_.data() + first;
+    if (width == 4) {
+      std::memset(begin, bits, 4);
+    } else if (width == 2) {
+      std::memset(begin, bits, 2);
+    } else if (width == 1) {
+      *begin = bits;
+    } else {
+      std::memset(begin, bits, width);
+    }
+  }
 
   // Result ranges are normally contiguous physical VGPRs. Resolve their file
   // once and combine the overlap probe with marking the same shadow bytes.
@@ -126,12 +158,10 @@ public:
     return overlap;
   }
   void clear(RegisterRef reg) {
-    reg = canonical(reg);
     if (reg.cls == RegClass::VGPR && reg.index + reg.width <= REGISTER_SET_MAX_VGPRS) {
-      for (unsigned r = 0; r < reg.width; ++r) {
-        bytes_[reg.index + r] = 0;
-      }
+      fill_vgprs(reg.index, reg.width, 0);
     } else {
+      reg = canonical(reg);
       for (unsigned r = 0; r < reg.width; ++r) {
         auto element = reg;
         element.index += r;
@@ -239,6 +269,10 @@ public:
   /// Return whether address preparation can change which lanes supply VDATA.
   static bool needs_prepared_payload_lanes(const Instruction &inst, rocjitsu::IsaFamily arch);
   void check_instruction(const Instruction &inst, Wavefront &wf);
+  /// Combine the dependency check and counter update for an independent LDS result.
+  /// The caller has applied backpressure and bound an unobserved memory check without
+  /// replay diagnostics. A refusal leaves the scoreboard unchanged.
+  bool try_issue_disjoint_lds_load(const Instruction &inst, const Wavefront &wf);
   /// Check the GFX11/12 image store's payload after addressing has selected the requested lanes.
   void check_image_store_payload(const Instruction &inst, const Wavefront &wf);
   struct MemoryLanes {
@@ -265,6 +299,23 @@ public:
                  uint32_t units = 1, bool backpressure_ordered = true);
   uint64_t issue(const waitcheck_detail::ClassifiedEvent &event, rocjitsu::IsaFamily arch,
                  uint32_t units = 1);
+  struct NativeEvent {
+    WaitCounterKind counter;
+    waitcheck_detail::WaitEventKind kind;
+  };
+  static constexpr NativeEvent kLdsEvent{WaitCounterKind::Ds, waitcheck_detail::WaitEventKind::Ds};
+  /// Advance the FIFO of a declared load or store with one obligation.
+  uint64_t issue_native(NativeEvent event, WaitcntModel model, uint32_t units) {
+    const auto [counter, kind] = event;
+    const bool scalar = kind == waitcheck_detail::WaitEventKind::Smem;
+    // Legacy VM stores share the load FIFO. Split VM stores have a dedicated
+    // FIFO even when their memory effects are unordered. SMEM stays unordered.
+    const uint32_t order =
+        scalar || (model == WaitcntModel::LegacyNoVscnt && counter == WaitCounterKind::Load)
+            ? 0
+            : uint32_t{1} << static_cast<unsigned>(kind);
+    return issue(counter, scalar, order, units);
+  }
   /// Use the same decoded counter units for admission and issue accounting.
   static uint32_t issue_units(const Instruction &inst,
                               const waitcheck_detail::ClassifiedEvent &event,
@@ -275,6 +326,9 @@ public:
   /// Admission can force completion before the incoming instruction reads its operands.
   void backpressure(WaitCounterKind counter, uint32_t capacity, uint32_t incoming_units = 1);
   void add(Event event, bool ordered_native_result = false);
+  /// Record a full-DWORD load or DS result at its producer PC.
+  void add_result(uint64_t sequence, uint64_t pc, uint64_t lanes, const RegisterRef &dst,
+                  WaitCounterKind counter, bool ordered_native_result);
   /// Capture older overwrite thresholds before the conditional result occupies a counter position.
   std::unique_ptr<DeferredWrite> defer_write(RegisterRef reg) const;
   void complete_deferred_write(DeferredWrite &write, uint64_t lanes, const Wavefront &wave);
@@ -334,10 +388,14 @@ private:
                                   const Wavefront &wf, uint64_t lanes);
   void retire_completed();
   void supersede_flat_result(const Event &replacement);
-  bool apply_wait(WaitCounterKind counter, uint32_t threshold);
+  inline bool apply_wait(WaitCounterKind counter, uint32_t threshold);
+  bool apply_general_wait(WaitCounterKind counter, uint32_t threshold);
   bool completed(WaitCounterKind counter, uint64_t sequence, uint16_t order,
                  uint64_t order_sequence) const;
-  void stamp_order(Event &event) const;
+  bool stamp_order(Event &event) const;
+  inline void update_ordered_suffix(bool eligible);
+  inline void add_independent_result(uint64_t sequence, uint64_t pc, uint64_t lanes,
+                                     RegisterRef reg, WaitCounterKind counter);
   uint32_t required_wait(const Event &event) const;
 
   // Bind and the common dependency checks touch these fields every instruction.
@@ -353,6 +411,19 @@ private:
   // entries until the wave has no pending events. Lane/byte disjointness does
   // not make their shared register byte independently clearable.
   bool may_overlap_ = false;
+  // A counter and its sole FIFO advance together until issue uses a
+  // different class or lacks an ordered position. Keep that history across
+  // zero waits and debugger replay until clear().
+  static_assert(kCounters <= 16);
+  // KM and X always need translation handling, even when empty.
+  static constexpr uint16_t kTranslationCounters =
+      (1u << static_cast<unsigned>(WaitCounterKind::Km)) |
+      (1u << static_cast<unsigned>(WaitCounterKind::X));
+  uint16_t general_wait_counters_ = kTranslationCounters;
+  // Disjoint VGPR records at the end of events_ from one ordered class.
+  // Each owns at least one distinct byte of the shadow.
+  static_assert(REGISTER_SET_MAX_VGPRS <= UINT16_MAX);
+  uint16_t ordered_vgpr_events_ = 0;
   MemoryWaitShadow &pending_;
   const Wavefront *wave_;
   std::array<uint64_t, kCounters> issued_{};
