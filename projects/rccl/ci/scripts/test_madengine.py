@@ -2359,15 +2359,31 @@ else
 fi
 """
 
+# A phase stopped early can leave its containers up, holding the GPUs. The images
+# are this run's own, so no other job's container matches.
+REMOVE_CONTAINERS = """\
+remove_containers() {
+    local image d
+    for image in "$@"; do
+        for d in docker "sudo -n docker"; do
+            $d ps -aq --filter "ancestor=$image" 2>/dev/null | xargs -r $d rm -f >/dev/null 2>&1
+        done
+    done
+}
+"""
+
 # sglang's nixl backend registers every KV-cache buffer with every RDMA NIC,
 # and each bnxt_re registration needs physically contiguous host memory (an
 # order-9 allocation). On a node whose RAM is nearly all page cache those fail
 # -- "bnxt_re3: Failed to register user MR - rc = -12" in dmesg -- and the
 # server that hits one dies at startup with NIXL_ERR_BACKEND. The nodes are
 # held exclusively, so drop the clean page cache and compact before each phase.
-# Best effort: without passwordless sudo the phase runs as before.
-RELEASE_HOST_MEMORY = """\
+# Best effort: without passwordless sudo the phase runs as before. Containers
+# the phase before left up ($@ is this run's images) go first.
+RELEASE_NODE = """\
 #!/bin/bash
+""" + REMOVE_CONTAINERS + """\
+remove_containers "$@"
 if sudo -n sh -c 'sync; echo 1 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory'; then
     echo "  ok   $(hostname -s) free=$(free -g | awk '/^Mem:/ {print $4}')G"
 else
@@ -2392,6 +2408,7 @@ SGLANG_SRUN_WAIT_SECONDS = 900
 # workspace is removed from inside a local image (never pulled); $1 is kept.
 CLEANUP_IMAGES = """\
 #!/bin/bash
+""" + REMOVE_CONTAINERS + """\
 helper="$1"; shift
 if [ -n "${SLURM_JOB_ID}" ]; then
     for ws in "${SLURM_TMPDIR:-/tmp}"/madengine_job_"${SLURM_JOB_ID}"_* \\
@@ -2414,11 +2431,7 @@ if [ -n "${SLURM_JOB_ID}" ]; then
     done
 fi
 for image in "$@"; do
-    # A phase stopped early can leave its container up, holding the GPUs. The
-    # images are this run's own, so no other job's container matches.
-    for d in docker "sudo -n docker"; do
-        $d ps -aq --filter "ancestor=$image" 2>/dev/null | xargs -r $d rm -f >/dev/null 2>&1
-    done
+    remove_containers "$image"
     if docker image rm -f "$image" >/dev/null 2>&1 \\
         || sudo -n docker image rm -f "$image" >/dev/null 2>&1; then
         echo "  removed $(hostname -s) $image"
@@ -2503,8 +2516,8 @@ def run_ab_in_one_allocation(
             "  exit 3",
             "}",
         ]
-        release_memory = work_dir / "ab" / "release_host_memory.sh"
-        release_memory.write_text(RELEASE_HOST_MEMORY)
+        release_node = work_dir / "ab" / "release_node.sh"
+        release_node.write_text(RELEASE_NODE)
         kv_failed = work_dir / "ab" / "kv_transfer_failed"
         kv_failed.unlink(missing_ok=True)
         script_lines.append(f"export SLURM_WAIT={SGLANG_SRUN_WAIT_SECONDS}")
@@ -2522,7 +2535,7 @@ def run_ab_in_one_allocation(
                 '  echo "skipped: KV transfer failed in the phase before"',
                 "else",
                 'srun --ntasks="${SLURM_JOB_NUM_NODES}" --ntasks-per-node=1 '
-                f"--overlap bash {shlex.quote(str(release_memory))}",
+                f"--overlap bash {shlex.join([str(release_node), *(built_images or [])])}",
                 shlex.join([sys.executable, "-c", WATCH_KV_TRANSFER,
                             str(Path(__file__).resolve().parent), str(run_dir),
                             str(kv_failed)]) + " &",

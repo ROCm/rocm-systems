@@ -362,13 +362,34 @@ class AllocationScriptTest(TempWork):
     def test_host_memory_released_before_each_sglang_phase(self):
         _, script = self.run_allocation(WORKLOAD, {})
         lines = script.splitlines()
-        release = next(i for i, line in enumerate(lines) if "release_host_memory.sh" in line)
+        release = next(i for i, line in enumerate(lines) if "release_node.sh" in line)
         self.assertLess(release, next(i for i, line in enumerate(lines)
                                       if line.startswith("madengine run")))
         self.assertIn('--ntasks="${SLURM_JOB_NUM_NODES}" --ntasks-per-node=1', lines[release])
-        self.assertTrue((self.work / "ab" / "release_host_memory.sh").is_file())
+        self.assertTrue((self.work / "ab" / "release_node.sh").is_file())
         _, script = self.run_allocation("llama-3.1-405b-maxtext", {})
-        self.assertNotIn("release_host_memory.sh", script)
+        self.assertNotIn("release_node.sh", script)
+
+    def test_leftover_containers_removed_before_each_phase_and_at_the_end(self):
+        images = ["ours:1", "ours:2"]
+        _, script = self.run_allocation(WORKLOAD, {}, built_images=images)
+        release = next(line for line in script.splitlines() if "release_node.sh" in line)
+        self.assertTrue(release.endswith("release_node.sh ours:1 ours:2"))
+        stubs, calls = self.work / "bin", self.work / "calls"
+        stubs.mkdir()
+        for name, body in {
+            "docker": f'echo "$@" >> {calls}\n[ "$1" = ps ] && echo "c-${{4#ancestor=}}"; exit 0',
+            "sudo": "exit 1",
+        }.items():
+            (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
+            (stubs / name).chmod(0o755)
+        env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "SLURM_JOB_ID": ""}
+        for name, args in (("release_node.sh", images), ("cleanup_images.sh", ["base:1", *images])):
+            calls.write_text("")
+            subprocess.run(["bash", str(self.work / "ab" / name), *args], env=env, check=True,
+                           stdout=subprocess.DEVNULL, timeout=60)
+            removed = [c for c in calls.read_text().splitlines() if c.startswith("rm ")]
+            self.assertEqual(removed, ["rm -f c-ours:1", "rm -f c-ours:2"], name)
 
     def run_script(self, server_log_line: str) -> tuple[str, dict[str, str]]:
         """Run the generated script on stub commands: (output, phase exit codes).
