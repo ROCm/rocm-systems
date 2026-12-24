@@ -50,7 +50,7 @@ namespace rocprofsys::services::callstack
 struct snapshot
 {
     /** Sample timestamp in nanoseconds of the timeline clock. */
-    std::uint64_t ts_ns = 0;
+    std::uint64_t timestamp_ns = 0;
     /** Base address (interrupted RSP) of the captured stack slab in the thread VAS. */
     std::uint64_t stack_base_addr = 0;
     /** Number of valid bytes in @ref stack. */

@@ -43,7 +43,7 @@ constexpr std::uint64_t k_stack_addr = 0x7000'0000;
 struct test_snapshot
 {
     std::array<std::uint8_t, k_stack_size> stack{};
-    snapshot                               value{ .ts_ns           = 1,
+    snapshot                               value{ .timestamp_ns    = 1,
                                                   .stack_base_addr = k_stack_addr,
                                                   .stack_size      = k_stack_size };
 

@@ -105,7 +105,7 @@ struct simulated_stack
     [[nodiscard]] owned_snapshot make_snapshot(std::uint64_t timestamp_ns) const
     {
         owned_snapshot made;
-        made.ts_ns           = timestamp_ns;
+        made.timestamp_ns    = timestamp_ns;
         made.stack_base_addr = k_stack + offset;
         // Shorter at the top of the stack, as process_vm_readv() returns it.
         made.stack_size = static_cast<std::uint32_t>(
@@ -207,7 +207,7 @@ protected:
     static void expect_same_header(const rebuilt_snapshot& rebuilt,
                                    const snapshot&         original)
     {
-        EXPECT_EQ(rebuilt.timestamp_ns, original.ts_ns);
+        EXPECT_EQ(rebuilt.timestamp_ns, original.timestamp_ns);
         EXPECT_EQ(rebuilt.tid, k_tid);
         EXPECT_EQ(rebuilt.regs, original.regs);
         EXPECT_EQ(rebuilt.stack_addr, original.stack_base_addr);

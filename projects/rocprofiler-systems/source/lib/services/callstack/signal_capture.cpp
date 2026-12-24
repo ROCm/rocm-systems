@@ -154,7 +154,7 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
         return;
     }
 
-    slot->ts_ns = clocks::timeline::now_ns();
+    slot->timestamp_ns = clocks::timeline::now_ns();
 
     const auto* context = static_cast<const ucontext_t*>(ucontext);
     pack_regs(context, slot->regs);
@@ -572,7 +572,7 @@ signal_capture::drain_ring(pid_t tid, thread_state& thread, streaming_pipeline& 
     }
     for(const snapshot* snap = ring.pop(); snap != nullptr; snap = ring.pop())
     {
-        if(snap->ts_ns > modules_known_at)
+        if(snap->timestamp_ns > modules_known_at)
         {
             // The reader unwinds this snapshot with the modules it has read so far.
             modules_known_at = pipeline.poll_modules();

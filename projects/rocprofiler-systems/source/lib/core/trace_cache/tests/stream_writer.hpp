@@ -79,7 +79,7 @@ public:
             std::span{ captured.stack }.first(size), stack.begin(),
             [](std::byte value) { return static_cast<std::uint8_t>(value); });
 
-        const services::callstack::snapshot now{ .ts_ns           = timestamp_ns,
+        const services::callstack::snapshot now{ .timestamp_ns    = timestamp_ns,
                                                  .stack_base_addr = captured.stack_addr,
                                                  .stack_size =
                                                      static_cast<std::uint32_t>(size),

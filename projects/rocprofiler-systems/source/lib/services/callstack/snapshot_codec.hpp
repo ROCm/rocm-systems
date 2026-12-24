@@ -163,7 +163,7 @@ public:
             return encode_full(previous, tid, now, words);
         }
 
-        begin_body(now.ts_ns, tid);
+        begin_body(now.timestamp_ns, tid);
         put(now.stack_size);
         std::uint32_t reg_mask = 0;
         for(std::size_t i = 0; i < now.regs.size(); ++i)
@@ -220,7 +220,7 @@ private:
                        word_range words) noexcept
     {
         const auto* stack = reinterpret_cast<const std::byte*>(now.stack);
-        begin_body(now.ts_ns, tid);
+        begin_body(now.timestamp_ns, tid);
         put(now.stack_size);
         put_bytes(reinterpret_cast<const std::byte*>(now.regs.data()),
                   sizeof(now.regs[0]) * now.regs.size());

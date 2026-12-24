@@ -38,8 +38,8 @@ protected:
         snapshot* const slot = m_ring.acquire();
         if(slot != nullptr)
         {
-            slot->ts_ns      = number;
-            slot->stack_size = k_stack_bytes;
+            slot->timestamp_ns = number;
+            slot->stack_size   = k_stack_bytes;
             std::memset(slot->stack, fill_of(number), k_stack_bytes);
             m_ring.commit();
         }
@@ -51,7 +51,7 @@ protected:
     {
         const snapshot* const oldest = m_ring.pop();
         ASSERT_NE(oldest, nullptr);
-        EXPECT_EQ(oldest->ts_ns, number);
+        EXPECT_EQ(oldest->timestamp_ns, number);
         EXPECT_EQ(std::count(oldest->stack, oldest->stack + oldest->stack_size,
                              fill_of(number)),
                   k_stack_bytes)
@@ -159,7 +159,7 @@ TEST_F(snapshot_ring_test_interface, slot_that_is_never_committed_is_taken_again
     produce(0);
     snapshot* const abandoned = m_ring.acquire();
     ASSERT_NE(abandoned, nullptr);
-    abandoned->ts_ns = 1;
+    abandoned->timestamp_ns = 1;
 
     EXPECT_EQ(produce(2), abandoned);
     expect_next(0);
