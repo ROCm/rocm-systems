@@ -195,6 +195,155 @@ TEST_P(FaultDropBarrierFamily, GroupDropsTwoExactBarriersAndPreservesSibling) {
   EXPECT_TRUE(select_drop_barrier_group(first, {}, error).failed());
 }
 
+void expect_nop_trampoline(const FaultMutationContext &context, const std::vector<uint8_t> &image,
+                           uint64_t offset, size_t index) {
+  const AmdGpuCodeObject mutant(image.data(), image.size());
+  ASSERT_TRUE(mutant.is_valid());
+  ASSERT_EQ(mutant.text_sections().size(), 1u);
+  const Section &text = *mutant.text_sections().front();
+  const uint64_t cave = context.source().text_sections().front()->size() + index * 8;
+  ASSERT_GE(text.size(), cave + 8);
+  std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), context.source().target_id());
+  ASSERT_TRUE(decoder);
+  EXPECT_TRUE(branch_reaches(*decoder, text, offset, cave));
+  EXPECT_TRUE(branch_reaches(*decoder, text, cave + 4, offset + 4));
+  uint32_t word = 0;
+  std::memcpy(&word, reinterpret_cast<const uint8_t *>(text.data()) + cave, sizeof(word));
+  const DecodeResult instruction = decoder->decode_window(std::span(&word, 1), cave);
+  ASSERT_TRUE(instruction.succeeded());
+  EXPECT_EQ(instruction.value()->mnemonic(), "s_nop");
+  ASSERT_EQ(instruction.value()->num_src_operands(), 1u);
+  EXPECT_EQ(instruction.value()->src_operand(0)->encoding_value(), 0u);
+}
+
+TEST(FaultDropBarrier, NamedDropRetainsProofAndChangesOnlyCompletingPair) {
+  // Two runs with distinct IDs and join counts. Derive neither edit from the selection.
+  const std::vector<uint32_t> words = {
+      0xbe805181u, 0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u, kMov, 0xbe805190u,
+      0xbe805290u, 0xbe805290u, 0xbe804e90u, 0xbf940010u, 0xbf950000u, kEnd};
+  const std::vector<uint8_t> image = make_gfx1250_two_kernel_barrier_elf(words, words);
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  EXPECT_TRUE(discover_drop_barriers(context, "test_kernel0", error).failed());
+  EXPECT_TRUE(
+      discover_drop_barriers(context, "test_kernel0", error, DropProfile::Physical).failed());
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel0", error, DropProfile::Named);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  ASSERT_EQ(inventory.value().named_lifecycles().size(), 2u);
+  EXPECT_TRUE(inventory.value().barriers().empty());
+  EXPECT_TRUE(inventory.value().physical_sites().empty());
+  const DropBarrierSelection first = select_barrier_for_test(inventory.value());
+  const DropBarrierSelection second = select_barrier_for_test(inventory.value(), 1);
+  EXPECT_TRUE(select_drop_barrier_group(first, second, error).failed());
+  EXPECT_TRUE(select_drop_barrier(inventory.value(), {.exact = std::nullopt, .ordinal = 2}, error)
+                  .failed());
+  const FailureOr<FaultBarrierInventory> sibling =
+      discover_drop_barriers(context, "test_kernel1", error, DropProfile::Named);
+  ASSERT_TRUE(sibling.succeeded());
+  EXPECT_TRUE(select_drop_barrier(sibling.value(), {.exact = second}, error).failed());
+  const FaultMutationContext other(image);
+  const FailureOr<FaultBarrierInventory> foreign =
+      discover_drop_barriers(other, "test_kernel0", error, DropProfile::Named);
+  ASSERT_TRUE(foreign.succeeded());
+  EXPECT_TRUE(select_drop_barrier(foreign.value(), {.exact = second}, error).failed());
+  EXPECT_TRUE(apply_drop_barrier(other, second, error).failed());
+  const FailureOr<DropBarrierSelection> replay =
+      select_drop_barrier(inventory.value(), {.exact = second, .ordinal = 0}, error);
+  ASSERT_TRUE(replay.succeeded());
+  const std::array<test::ExpectedReplacement, 2> edits = {
+      {{.offset = 36, .expected = {0x90, 0x4e, 0x80, 0xbe}, .replacement = {0, 0, 0x80, 0xbf}},
+       {.offset = 40, .expected = {0x10, 0, 0x94, 0xbf}, .replacement = {0, 0, 0x80, 0xbf}}}};
+  const std::optional<std::vector<uint8_t>> expected =
+      test::expected_replacement_image(context.source(), edits, kArch);
+  ASSERT_TRUE(expected);
+  const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, replay.value(), error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  ASSERT_TRUE(result.value().selection.lifecycle());
+  EXPECT_TRUE(std::ranges::any_of(result.value().assumptions, [](const std::string &message) {
+    return message.find("does not verify") != std::string::npos &&
+           message.find("descriptor allocates the selected ID") != std::string::npos &&
+           message.find("multi-wave workgroups") != std::string::npos &&
+           message.find("M0 holds a valid participant count") != std::string::npos;
+  }));
+  EXPECT_TRUE(std::ranges::any_of(result.value().assumptions, [](const std::string &message) {
+    return message.find("all participating waves finish init before the first required signal") !=
+               std::string::npos &&
+           message.find("resets the shared signal count") != std::string::npos &&
+           message.find("original kernel can hang") != std::string::npos;
+  }));
+  const NamedBarrierLifecycle &proof = *result.value().selection.lifecycle();
+  EXPECT_EQ(proof.init.offset, 24u);
+  ASSERT_EQ(proof.joins.size(), 2u);
+  EXPECT_EQ(proof.joins[0].offset, 28u);
+  EXPECT_EQ(proof.joins[1].offset, 32u);
+  EXPECT_EQ(proof.leave.offset, 44u);
+  EXPECT_EQ(proof.pair, second.barrier());
+  EXPECT_EQ(proof.pair.barrier_id, 16);
+  EXPECT_EQ(result.value().logical_mutation_count, 1u);
+  EXPECT_EQ(result.value().physical_edit_count, 2u);
+  EXPECT_EQ(result.value().image, *expected);
+  expect_nop_trampoline(context, result.value().image, 36, 0);
+  expect_nop_trampoline(context, result.value().image, 40, 1);
+  EXPECT_TRUE(std::ranges::equal(context.image(), image));
+}
+
+TEST(FaultDropBarrier, NamedRejectsMissingAliasedMismatchedOrInterruptedMembers) {
+  const std::vector<uint32_t> run = {0xbe805181u, 0xbe805281u, 0xbe804e81u,
+                                     0xbf940001u, 0xbf950000u, kEnd};
+  auto reject = [](const std::vector<uint32_t> &words) {
+    const std::vector<uint8_t> image = make_gfx1250_barrier_elf(words);
+    const FaultMutationContext context(image);
+    FaultMutationError error;
+    EXPECT_TRUE(discover_drop_barriers(context, "test_kernel", error, DropProfile::Named).failed());
+    EXPECT_TRUE(std::ranges::equal(context.image(), image));
+  };
+  for (size_t i = 0; i < 5; ++i) {
+    SCOPED_TRACE(i);
+    std::vector<uint32_t> words = run;
+    words.erase(words.begin() + i);
+    reject(words);
+    words = run;
+    ++words[i];
+    reject(words);
+    if (i < 3) {
+      words = run;
+      words[i] |= 0x10000u;
+      reject(words);
+    }
+  }
+  for (uint32_t init : {0xbe805180u, 0xbe805191u, 0xbe80517du, 0xbe805100u}) {
+    std::vector<uint32_t> words = run;
+    words[0] = init;
+    reject(words);
+  }
+  std::vector<uint32_t> mixed = run;
+  mixed.insert(mixed.end() - 1, {kSignal, kWait});
+  reject(mixed);
+  std::vector<uint32_t> gap = run;
+  gap.insert(gap.begin() + 3, kMov);
+  reject(gap);
+  std::vector<uint32_t> split = run;
+  split.insert(split.begin(), 0xbfa10002u); // s_cbranch_scc0 to signal
+  reject(split);
+}
+
+TEST(FaultDropBarrier, NamedEmissionFailurePreservesPristineLifecycle) {
+  std::vector<uint32_t> words = {0xbe805181u, 0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u};
+  words.resize(32769, 0xbf800000u); // Only the second trampoline return is out of range.
+  words.back() = kEnd;
+  const std::vector<uint8_t> image = make_gfx1250_barrier_elf(words);
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error, DropProfile::Named);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  EXPECT_TRUE(
+      apply_drop_barrier(context, select_barrier_for_test(inventory.value()), error).failed());
+  EXPECT_TRUE(std::ranges::equal(context.image(), image));
+}
+
 // The fixture supplies both the offset and the original word. Do not derive
 // either from selection, and use the ISA encoding of s_nop 0 directly.
 void expect_physical_drop(const FaultMutationContext &context, const DropBarrierSelection &selected,
@@ -221,24 +370,7 @@ void expect_physical_drop(const FaultMutationContext &context, const DropBarrier
                                 }),
             original == kWaitZero);
   EXPECT_EQ(result.value().image, *expected);
-  const AmdGpuCodeObject mutant(result.value().image.data(), result.value().image.size());
-  ASSERT_TRUE(mutant.is_valid());
-  ASSERT_EQ(mutant.text_sections().size(), 1u);
-  const Section &text = *mutant.text_sections().front();
-  const uint64_t cave = context.source().text_sections().front()->size();
-  ASSERT_GE(text.size(), cave + 8);
-  std::unique_ptr<Decoder> decoder =
-      Decoder::create(default_isa_target_registry(), context.source().target_id());
-  ASSERT_TRUE(decoder);
-  EXPECT_TRUE(branch_reaches(*decoder, text, offset, cave));
-  EXPECT_TRUE(branch_reaches(*decoder, text, cave + 4, offset + 4));
-  uint32_t word = 0;
-  std::memcpy(&word, reinterpret_cast<const uint8_t *>(text.data()) + cave, sizeof(word));
-  const DecodeResult instruction = decoder->decode_window(std::span(&word, 1), cave);
-  ASSERT_TRUE(instruction.succeeded());
-  EXPECT_EQ(instruction.value()->mnemonic(), "s_nop");
-  ASSERT_EQ(instruction.value()->num_src_operands(), 1u);
-  EXPECT_EQ(instruction.value()->src_operand(0)->encoding_value(), 0u);
+  expect_nop_trampoline(context, result.value().image, offset, 0);
 }
 
 TEST(FaultDropBarrier, PhysicalWaitZeroUsesIndependentSourceOrderAndExactPrecedence) {
