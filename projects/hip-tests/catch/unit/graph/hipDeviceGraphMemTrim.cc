@@ -165,6 +165,12 @@ HIP_TEST_CASE(Unit_hipDeviceGraphMemTrim_Positive_AfterChildGraphDestroy) {
 HIP_TEST_CASE(Unit_hipDeviceGraphMemTrim_Positive_RepeatedAllocFreeNoLeak) {
   int device = 0;
   HIP_CHECK(hipGetDevice(&device));
+  int mem_pool_support = 0;
+  HIP_CHECK(
+      hipDeviceGetAttribute(&mem_pool_support, hipDeviceAttributeMemoryPoolsSupported, device));
+  if (!mem_pool_support) {
+    HIP_SKIP_TEST("Runtime doesn't support Memory Pool. Skip the test case.");
+  }
   size_t free_mem = 0, total_mem = 0;
   HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
 

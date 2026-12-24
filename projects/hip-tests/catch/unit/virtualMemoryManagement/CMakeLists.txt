@@ -28,7 +28,8 @@ endif()
 if(HIP_PLATFORM MATCHES "amd")
   set(TEST_SRC
       ${TEST_SRC}
-      hipGetProcAddressVmmApis.cc)
+      hipGetProcAddressVmmApis.cc
+      hipMemShareableHandleLifetime.cc)
 endif()
 
 set(TEST_SRC
