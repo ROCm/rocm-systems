@@ -33,6 +33,7 @@ namespace hip {
 class Graph;
 class GraphNode;
 class GraphExecBase;
+struct GraphLaunchCleanup;
 class GraphExecClassic;
 class GraphExecSegmented;
 class ChildGraphNode;
@@ -1270,6 +1271,10 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   }
 
  protected:
+  //! Creates the state OnLaunchComplete needs for a launch of this exec, and counts the launch
+  //! as in flight on the devices deleting the exec uses.
+  GraphLaunchCleanup* NewLaunchCleanup();
+
   uint64_t flags_ = 0;
   bool repeatLaunch_ = false;
   //! MemAlloc nodes of topoOrder_, in order. Filled by TopologicalOrder() at Init time.

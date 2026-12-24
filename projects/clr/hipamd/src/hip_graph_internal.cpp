@@ -1981,8 +1981,30 @@ bool GraphExecSegmented::ShouldCollapseToSingleStream() const {
 // whose refcount to drop and all root/child signal sets to recycle.
 struct GraphLaunchCleanup {
   GraphExecBase* exec;
+  //! The devices whose graph memory pool or streams deleting exec uses. They count the launch
+  //! as in flight until OnLaunchComplete returns, because it can delete the exec.
+  hip::Device* devices[2] = {};
   std::vector<GraphLaunchSignalSet> signal_sets;
 };
+
+// ================================================================================================
+GraphLaunchCleanup* GraphExecBase::NewLaunchCleanup() {
+  auto* cleanup = new GraphLaunchCleanup();
+  cleanup->exec = this;
+  cleanup->devices[0] = Device();
+  // The internal streams are on the capture device, which is another device if the graph was
+  // captured on one device and instantiated on another.
+  if (captureDeviceId_ >= 0 && static_cast<size_t>(captureDeviceId_) < g_devices.size() &&
+      g_devices[captureDeviceId_] != Device()) {
+    cleanup->devices[1] = g_devices[captureDeviceId_];
+  }
+  for (auto* device : cleanup->devices) {
+    if (device != nullptr) {
+      device->BeginGraphLaunch();
+    }
+  }
+  return cleanup;
+}
 
 // ================================================================================================
 // GraphExecClassic — PAL/Windows path: classic topological enqueue, no AQL capture.
@@ -2120,8 +2142,7 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   marker->setCommandEntryScope(amd::Device::kCacheStateIgnore);
   amd::Event& event = marker->event();
   constexpr bool kBlocking = false;
-  auto* cleanup = new GraphLaunchCleanup();
-  cleanup->exec = this;
+  auto* cleanup = NewLaunchCleanup();
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     launch_stream->finish();
     GraphExecBase::OnLaunchComplete(nullptr, CL_COMPLETE, cleanup);
@@ -3127,8 +3148,15 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
   for (auto& signal_set : cleanup->signal_sets) {
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
+  hip::Device* devices[2] = {cleanup->devices[0], cleanup->devices[1]};
   delete cleanup;
+  // This is the last reference if hipGraphExecDestroy was called while the launch was in flight.
   execBase->release();
+  for (auto* device : devices) {
+    if (device != nullptr) {
+      device->EndGraphLaunch();
+    }
+  }
 }
 
 // ================================================================================================
@@ -4052,8 +4080,7 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   }
   amd::Event& event = CallbackCommand->event();
   constexpr bool kBlocking = false;
-  auto* cleanup = new GraphLaunchCleanup();
-  cleanup->exec = this;
+  auto* cleanup = NewLaunchCleanup();
   cleanup->signal_sets = std::move(launch_signal_sets);
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     // setCallback essentially never fails, but if it does the launch's GPU work
