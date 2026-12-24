@@ -743,6 +743,19 @@ TEST_F(rocpd_processor_test_interface, scratch_memory_maps_to_scratch_alloc)
     EXPECT_EQ(nlohmann::json::parse(alloc.extdata).at("flags"), "100");
 }
 
+// The rocpd schema names this operation RECLAIM. The writer refuses any other name, and
+// that ends the processing of every later sample.
+TEST_F(rocpd_processor_test_interface, scratch_async_reclaim_maps_to_scratch_reclaim)
+{
+    prepare({ rocpd_processor_harness::gpu_agent() }, seed_queue_stream);
+
+    processor().handle(make_scratch_memory("SCRATCH_MEMORY_ASYNC_RECLAIM"));
+
+    ASSERT_EQ(writer().memory_allocs().size(), 1U);
+    EXPECT_EQ(writer().memory_allocs().front().type, "RECLAIM");
+    EXPECT_EQ(writer().memory_allocs().front().level, "SCRATCH");
+}
+
 #if(ROCPROFILER_VERSION >= 600)
 TEST_F(rocpd_processor_test_interface, memory_allocate_maps_to_real_alloc)
 {
