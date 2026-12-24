@@ -21,4 +21,7 @@ tree, and `tests/test_categories.yaml` keeps them out of CI.
 | `validate_membw_tree_spec.py` | Checks the metric names of the memory bandwidth analysis tree. | `membw-tree-spec-check` |
 | `validate_metric_library.py` | Checks the metric library files, and that the metric views show each metric. | `metric-library-check` |
 | `validate_workload_versions.py` | Checks that each stored test workload holds the version in `VERSION`. | `workload-version-check` |
+| `vllm_sglang_common.py` | Profiles a vLLM or SGLang sample and analyzes the workload, for the scripts in `vllm_framework/` and `sglang_framework/`. | |
 | `config_management/` | Writes the metric description files and their hashes, and checks the hashes. See its [README](config_management/README.md). | `hash-check` |
+| `sglang_framework/` | Profiles the SGLang samples, offline and online. See its [README](sglang_framework/README.md). | |
+| `vllm_framework/` | Profiles the vLLM samples, offline and online. See its [README](vllm_framework/README.md). | |

@@ -1,0 +1,20 @@
+# Pick a tag from https://hub.docker.com/r/rocm/vllm/tags, for example
+# rocm10.2.0_ubuntu24.04_py3.14-pytorch_2.14.0_vllm-0.32.0.
+# Each tag supports only the GPUs and the ROCm version inside that image.
+FROM rocm/vllm:<tag>
+
+# Install the rocprofiler-compute dependencies.
+COPY projects/rocprofiler-compute/requirements.txt /app/projects/rocprofiler-compute/requirements.txt
+COPY projects/rocprofiler-compute/requirements-test.txt /app/projects/rocprofiler-compute/requirements-test.txt
+COPY projects/rocprofiler-compute/requirements-development.txt /app/projects/rocprofiler-compute/requirements-development.txt
+RUN pip install --no-cache-dir \
+        -r /app/projects/rocprofiler-compute/requirements.txt \
+        -r /app/projects/rocprofiler-compute/requirements-test.txt \
+        -r /app/projects/rocprofiler-compute/requirements-development.txt
+
+WORKDIR /app/projects/rocprofiler-compute
+
+# Allow git commands in the mounted repository at /app.
+RUN git config --global --add safe.directory /app
+
+CMD ["/bin/bash"]

@@ -1,0 +1,30 @@
+# Pick a tag from https://hub.docker.com/r/rocm/sgl-dev/tags, for example
+# v1.0.1-rocm10-mi35x-20261221.
+# Each tag is a daily build of SGLang and AITER for one GPU family, for example
+# mi30x for gfx942 and mi35x for gfx950.
+# The ROCm in the image is a stable release, not the nightly ROCm. The rocm10
+# part of the tag means ROCm 10.0.0, and rocm101 means ROCm 10.1.0.
+FROM rocm/sgl-dev:<tag>
+
+# The image ships _rocm_sdk_devel as copies of the _rocm_sdk_core files, not as the
+# hard links that `rocm-sdk init` makes. A profiled process then loads two copies of
+# libLLVM, one from each tree, and aborts with "Option ... registered more than once".
+# Hard-link the identical files again, so that each library loads once.
+RUN SITE_PACKAGES="$(/opt/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" && \
+    hardlink --content "${SITE_PACKAGES}/_rocm_sdk_core" "${SITE_PACKAGES}/_rocm_sdk_devel"
+
+# Install the rocprofiler-compute dependencies.
+COPY projects/rocprofiler-compute/requirements.txt /app/projects/rocprofiler-compute/requirements.txt
+COPY projects/rocprofiler-compute/requirements-test.txt /app/projects/rocprofiler-compute/requirements-test.txt
+COPY projects/rocprofiler-compute/requirements-development.txt /app/projects/rocprofiler-compute/requirements-development.txt
+RUN /opt/venv/bin/pip install --no-cache-dir \
+        -r /app/projects/rocprofiler-compute/requirements.txt \
+        -r /app/projects/rocprofiler-compute/requirements-test.txt \
+        -r /app/projects/rocprofiler-compute/requirements-development.txt
+
+WORKDIR /app/projects/rocprofiler-compute
+
+# Allow git commands in the mounted repository at /app.
+RUN git config --global --add safe.directory /app
+
+CMD ["/bin/bash"]
