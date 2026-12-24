@@ -55,6 +55,12 @@ THE SOFTWARE.
 #include "rdc_modules/rdc_rocp/RdcRocpBase.h"
 #include "rdc_modules/rdc_rocp/RdcRocpProtocol.h"
 
+// close_range(), from Linux 5.9, has this number on every architecture: a build against older
+// kernel headers still calls it, and a kernel without it answers ENOSYS.
+#ifndef SYS_close_range
+#define SYS_close_range 436
+#endif
+
 // RdcRocpCounterSampler.cc: the profiler's registration with rocprofiler-sdk.
 extern "C" rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t version,
                                                                       const char* runtime_version,
@@ -81,27 +87,33 @@ void open_standard_fds() {
 
 // Closes the descriptors above the socket that the parent did not mark close-on-exec (an
 // embedding process's files and sockets, for example): the program must hold none of them.
-// False when it cannot: no close_range() (Linux before 5.9) and no /proc/self/fd.
+// False when it cannot: no close_range() (Linux before 5.9) and no whole listing of
+// /proc/self/fd.
 bool close_inherited_fds() {
-#ifdef SYS_close_range
   if (syscall(SYS_close_range, ipc::kHelperFd + 1, ~0U, 0) == 0) {
     return true;
   }
-#endif
   DIR* dir = opendir("/proc/self/fd");
   if (dir == nullptr) {
     return false;
   }
   std::vector<int> open_fds;
   const int dir_fd = dirfd(dir);
+  errno = 0;
   while (const dirent* entry = readdir(dir)) {
     char* end = nullptr;
     const long fd = strtol(entry->d_name, &end, 10);
     if (end != entry->d_name && *end == '\0' && fd > ipc::kHelperFd && fd != dir_fd) {
       open_fds.push_back(static_cast<int>(fd));
     }
+    errno = 0;
   }
+  // readdir() sets errno when it fails, and leaves it as it was at the end of the listing.
+  const bool listed = errno == 0;
   closedir(dir);
+  if (!listed) {
+    return false;
+  }
   for (const int fd : open_fds) {
     close(fd);
   }
@@ -110,21 +122,24 @@ bool close_inherited_fds() {
 
 // A profiler call that never returns must not keep the GPUs once the module is gone, as when the
 // program that started this one is killed: a thread of its own ends this program when the
-// module's end of the socket closes, or is shut down, which is how the module stops it.
-void end_with_the_module() {
+// module's end of the socket closes, or is shut down, which is how the module stops it. False
+// when that thread cannot start; when it cannot watch the socket, it ends the program.
+bool end_with_the_module() {
   try {
     std::thread([] {
       pollfd module = {ipc::kHelperFd, POLLRDHUP, 0};
       int ready = 0;
       while ((ready = poll(&module, 1, -1)) < 0 && errno == EINTR) {
       }
-      if (ready > 0) {
-        _exit(0);
+      if (ready <= 0) {
+        RDC_LOG(RDC_ERROR, "The profiler helper cannot watch its socket: " << strerror(errno));
       }
-      RDC_LOG(RDC_ERROR, "The profiler helper cannot watch its socket: " << strerror(errno));
+      _exit(ready > 0 ? 0 : 1);
     }).detach();
+    return true;
   } catch (const std::system_error& e) {
     RDC_LOG(RDC_ERROR, "The profiler helper cannot watch its socket: " << e.what());
+    return false;
   }
 }
 
@@ -205,7 +220,10 @@ ipc::Hello start(amd::rdc::RdcRocpBase& profiler, const char* device) {
     return hello;
   }
   // After the drop, so that this thread does not keep the capability either.
-  end_with_the_module();
+  if (!end_with_the_module()) {
+    hello.status = RDC_ST_FAIL_LOAD_MODULE;
+    return hello;
+  }
   // rocprofiler-sdk ends the process when it cannot open the compute driver: its permissions, a
   // device cgroup or a security module can refuse it.
   const int driver = open(device, O_RDWR | O_CLOEXEC | O_NOCTTY);

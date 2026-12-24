@@ -753,7 +753,9 @@ TEST(RocpHelper, AHelperThatDiesFailsTheReadAndIsNotStartedAgainAtOnce) {
 TEST(RocpHelper, AHelperThatDoesNotAnswerIsKilled) {
   in_child(1, {},
            [] {
-             g_timeouts.reply = milliseconds(1000);
+             // Longer than the stop below takes: a read that timed out first would stop the
+             // helper, and its socket-watch thread would end it.
+             g_timeouts.reply = scaled(2000);
              g_timeouts.exit = milliseconds(1000);
              ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
              watch();
@@ -769,7 +771,7 @@ TEST(RocpHelper, AHelperThatDoesNotAnswerIsKilled) {
                std::this_thread::sleep_for(milliseconds(10));
              }
              EXPECT_EQ(logged("sample").size(), 1u);
-             ASSERT_NO_FATAL_FAILURE(stop_helper(pid));
+             EXPECT_NO_FATAL_FAILURE(stop_helper(pid));  // the reader must still be joined
              reader.join();
              EXPECT_EQ(status, RDC_ST_UNKNOWN_ERROR);
              EXPECT_LT(Clock::now() - start, scaled(15000));
@@ -947,7 +949,7 @@ TEST(RocpHelper, TheLastDestroyEndsAReadInFlightAndWaitsForItsHelper) {
                std::this_thread::sleep_for(milliseconds(10));
              }
              EXPECT_EQ(logged("sample").size(), 1u);
-             ASSERT_NO_FATAL_FAILURE(stop_helper(pid));
+             EXPECT_NO_FATAL_FAILURE(stop_helper(pid));  // the reader must still be joined
              const Clock::time_point start = Clock::now();
              EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
              EXPECT_GE(Clock::now() - start, milliseconds(500));

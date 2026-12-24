@@ -57,17 +57,17 @@ Some `RDC_FI_PROF_*` fields are not raw counters — they are computed in `apply
 `map_entity_to_profiler()` bridges RDC's entity model (socket_index, processor_index) to rocprofiler-sdk's agent index using KFD node ID as the correlation key. Both `RDC_DEVICE_ROLE_PHYSICAL` and `RDC_DEVICE_ROLE_PARTITION_INSTANCE` (XCP partitions) are mapped. Bugs here cause metrics to be fetched from the wrong GPU.
 
 ### HSA Lifecycle
-`RdcRocpBase` calls `hsa_init()` in `init_rocp_if_not()` and `hsa_shut_down()` in the destructor. HSA does not support multiple init/shutdown cycles in a process, which is why `RDC_DISABLE_ROCP=1` is required when running under GTest (GTest spawns multiple instances). Any change that moves the HSA lifecycle outside `RdcRocpBase` is ❌ BLOCKING.
+In the profiler helper program, `RdcRocpBase` calls `hsa_init()` in `init_rocp_if_not()` and `hsa_shut_down()` in the destructor. HSA does not support multiple init/shutdown cycles in a process, which is why `RDC_DISABLE_ROCP=1` is required when running under GTest (GTest spawns multiple instances). Any change that moves the HSA lifecycle outside `RdcRocpBase` is ❌ BLOCKING.
 
 ### ROCPROFILER_ONDEMAND_QUEUE
-Set at module init: `setenv("ROCPROFILER_ONDEMAND_QUEUE", "1", 0)`. This avoids persistent GPU queues that cause runlist oversubscription and inference performance degradation. It must not be removed.
+Set by the helper before `hsa_init()` (`prepare_environment()` in `rdc_rocp_helper.cc`): `setenv("ROCPROFILER_ONDEMAND_QUEUE", "1", 0)`. This avoids persistent GPU queues that cause runlist oversubscription and inference performance degradation. It must not be removed.
 
 ### ROCPROFILER_METRICS_PATH Discovery
-`rdc_module_init()` auto-discovers `share/rocprofiler-sdk/` via two strategies:
+The helper's `prepare_environment()` discovers `share/rocprofiler-sdk/` via two strategies:
 1. `dlsym(RTLD_DEFAULT, "rocprofiler_is_initialized")` → resolve `.so` path → `../../share/rocprofiler-sdk`
-2. Fallback: resolve `librdc_rocp.so` path → `../../share/rocprofiler-sdk`
+2. Fallback: the helper's own path `libexec/rdc/rdc_rocp_helper` → `../../share/rocprofiler-sdk`
 
-Changes to install paths of either `librdc_rocp.so` or `rocprofiler-sdk` break this discovery. Flag path changes that could affect it.
+Changes to install paths of either the helper or `rocprofiler-sdk` break this discovery. Flag path changes that could affect it.
 
 ## Key Source Files
 
@@ -112,7 +112,7 @@ Changes to install paths of either `librdc_rocp.so` or `rocprofiler-sdk` break t
 
 5. **rocprofiler-sdk API changes**: Changes to CounterSampler:
    - Verify rocprofiler-sdk API version compatibility (CMakeLists requires 1.1.0)
-   - Check that `rocprofiler_configure` (the tool init callback) is still registered correctly — this is the entry point for HSA-integrated profiling
+   - Check that `rocprofiler_configure` (the tool init callback, in `RdcRocpCounterSampler.cc`) is still registered correctly — the helper registers it with `rocprofiler_force_configure()` before `hsa_init()`; it is the entry point for HSA-integrated profiling
    - Verify `ROCPROFILER_ONDEMAND_QUEUE` is still set before `RdcRocpBase` construction
    - Check that `rocprofiler_start_context` / `rocprofiler_stop_context` pairs are never broken
 
