@@ -36,6 +36,8 @@ You are an automated code review orchestrator for the **RDC** project (ROCm Data
 - Any `RDC_FI_PROF_*` field ID additions or changes
 - `projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml` (cross-repo)
 - `rdc_libs/rdc_modules/rdc_rocp/CMakeLists.txt`
+- `rdc_libs/rdc/src/RdcRocpLib.cc` (librdc's loader of the module)
+- `tests/unit/test_rocp.cc`, `tests/unit/test_rocp_fields.cc`, `tests/unit/fake_rocprofiler*` (the module's and the helper's tests)
 
 **Comprehensive reviews (default — includes rebuttal):**
 1. **Build & Install** — Load the `rdc-build-install` skill and execute it. Clean build, package, uninstall previous, install, verify. If the build fails, stop the review immediately and report the build failure as ❌ BLOCKING (no subagents are dispatched). Capture build warnings even on success — pass them to the build and tests subagents.

@@ -285,7 +285,7 @@ void in_child(uint32_t gpus, const rdc_fake_rocp::Config& config, const std::fun
   EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << "child wait status " << status;
 }
 
-// The lines of the helper's log of one kind ("start" or "sample"), without the kind.
+// The lines of the helper's log of one kind ("start", "hsa_init" or "sample"), without the kind.
 std::vector<std::string> logged(const std::string& kind) {
   std::vector<std::string> lines;
   std::ifstream log(g_log);
@@ -1485,7 +1485,7 @@ TEST(RocpHelper, WithoutCloseRangeTheHelperHoldsOnlyItsSocketAndTheStandardStrea
 }
 
 // A helper that its system-call filter keeps from starting a profiler: the first read fails, the
-// helper exits, and it takes no sample.
+// helper exits, and its profiler neither starts the runtime (hsa_init()) nor takes a sample.
 void expect_a_helper_that_starts_no_profiler() {
   ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
   watch();
@@ -1494,6 +1494,7 @@ void expect_a_helper_that_starts_no_profiler() {
   EXPECT_EQ(read_status(), RDC_ST_FAIL_LOAD_MODULE);
   EXPECT_TRUE(gone(pid));
   EXPECT_EQ(logged("start").size(), 1u);
+  EXPECT_TRUE(logged("hsa_init").empty());
   EXPECT_TRUE(logged("sample").empty());
   unwatch();
   EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);

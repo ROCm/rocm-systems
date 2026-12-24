@@ -47,6 +47,7 @@ THE SOFTWARE.
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -55,9 +56,11 @@ THE SOFTWARE.
 #include "rdc_modules/rdc_rocp/RdcRocpBase.h"
 #include "rdc_modules/rdc_rocp/RdcRocpProtocol.h"
 
-// close_range(), from Linux 5.9, is 436 on x86-64, aarch64 and ppc64le: a build against older
-// kernel headers still calls it, and a kernel without it answers ENOSYS.
-#ifndef SYS_close_range
+// close_range(), from Linux 5.9, is 436 on x86-64, aarch64 and ppc64le: a build there against older
+// kernel headers still calls it, and a kernel without it answers ENOSYS. Elsewhere, without the
+// headers' number, the helper lists /proc/self/fd.
+#if !defined(SYS_close_range) && \
+    (defined(__x86_64__) || defined(__aarch64__) || defined(__powerpc64__))
 #define SYS_close_range 436
 #endif
 
@@ -90,9 +93,11 @@ void open_standard_fds() {
 // False when it cannot: no close_range() (Linux before 5.9) and no whole listing of
 // /proc/self/fd.
 bool close_inherited_fds() {
+#ifdef SYS_close_range
   if (syscall(SYS_close_range, ipc::kHelperFd + 1, ~0U, 0) == 0) {
     return true;
   }
+#endif
   DIR* dir = opendir("/proc/self/fd");
   if (dir == nullptr) {
     return false;

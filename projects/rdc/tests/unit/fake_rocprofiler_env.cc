@@ -33,7 +33,8 @@ THE SOFTWARE.
 //                                "kill-first:N": only the first helper to start is;
 //                                "hang:N": that sample never returns
 //   RDC_FAKE_ROCP_LOG            a file to which the helper adds "start <pid>" when it starts,
-//                                and "sample <pid> <env>" with what its profiler ran with at its
+//                                "hsa_init <pid>" when its profiler's hsa_init() succeeds, and
+//                                "sample <pid> <env>" with what its profiler ran with at its
 //                                first sample
 #include <fcntl.h>
 #include <signal.h>
@@ -94,13 +95,15 @@ std::string env(const char* name) {
     config.failures.push_back({rdc_fake_rocp::Call::HsaInit});
   }
   rdc_fake_rocp::configure(config);
-  if (getenv("RDC_FAKE_ROCP_INIT_THREAD") != nullptr) {
-    rdc_fake_rocp::on_hsa_init([] {
+  const bool init_thread = getenv("RDC_FAKE_ROCP_INIT_THREAD") != nullptr;
+  rdc_fake_rocp::on_hsa_init([init_thread] {
+    log_line("hsa_init " + std::to_string(getpid()));
+    if (init_thread) {
       std::thread([] {
         for (;;) pause();
       }).detach();
-    });
-  }
+    }
+  });
 
   std::string action;
   uint32_t at = 0;
