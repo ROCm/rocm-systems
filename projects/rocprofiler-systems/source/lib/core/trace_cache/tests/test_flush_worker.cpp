@@ -5,9 +5,16 @@
 
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <stdexcept>
+#include <string>
 #include <thread>
+
+#include <sys/stat.h>
+#include <sys/types.h>
 
 class flush_worker_test : public ::testing::Test
 {
@@ -138,6 +145,85 @@ TEST_F(flush_worker_test, worker_handles_invalid_path)
 
     EXPECT_FALSE(worker_sync->exit_finished);
     EXPECT_FALSE(worker_sync->is_running);
+}
+
+namespace
+{
+constexpr mode_t k_owner_only = S_IRUSR | S_IWUSR;
+
+mode_t
+permissions_of(const std::string& path)
+{
+    struct stat status
+    {};
+    return ::stat(path.c_str(), &status) == 0 ? status.st_mode & ALLPERMS : 0;
+}
+
+std::string
+content_of(const std::string& path)
+{
+    std::ifstream file{ path };
+    return { std::istreambuf_iterator<char>{ file }, std::istreambuf_iterator<char>{} };
+}
+
+void
+write_file(const std::string& path, const std::string& content, mode_t permissions)
+{
+    std::ofstream{ path } << content;
+    ::chmod(path.c_str(), permissions);
+}
+
+/// Runs a worker on @p path that writes "new" when it stops.
+void
+run_worker(const rocprofsys::trace_cache::worker_synchronization_ptr_t& worker_sync,
+           const std::string&                                           path)
+{
+    rocprofsys::trace_cache::flush_worker_t worker(
+        [](rocprofsys::trace_cache::ofs_t& ofs, bool force) {
+            if(force)
+            {
+                ofs << "new";
+            }
+        },
+        worker_sync, path);
+    // No umask: the worker alone decides who may read the file.
+    const mode_t previous_mask = ::umask(0);
+    worker.start(getpid());
+    ::umask(previous_mask);
+    worker.stop(getpid());
+}
+}  // namespace
+
+TEST_F(flush_worker_test, cache_file_is_for_its_owner_only)
+{
+    run_worker(worker_sync, test_file_path);
+
+    EXPECT_EQ(permissions_of(test_file_path), k_owner_only);
+    EXPECT_EQ(content_of(test_file_path), "new");
+}
+
+TEST_F(flush_worker_test, file_or_link_left_at_the_path_is_replaced)
+{
+    constexpr mode_t  k_open_to_all = DEFFILEMODE;
+    const std::string target        = test_file_path + ".target";
+
+    write_file(test_file_path, "left by an earlier run", k_open_to_all);
+    run_worker(worker_sync, test_file_path);
+    EXPECT_EQ(permissions_of(test_file_path), k_owner_only);
+    EXPECT_EQ(content_of(test_file_path), "new");
+
+    std::filesystem::remove(test_file_path);
+    write_file(target, "somebody else's", k_open_to_all);
+    std::filesystem::create_symlink(target, test_file_path);
+    run_worker(worker_sync, test_file_path);
+    EXPECT_FALSE(std::filesystem::is_symlink(test_file_path));
+    EXPECT_EQ(permissions_of(test_file_path), k_owner_only);
+    EXPECT_EQ(content_of(test_file_path), "new");
+    // The link's target is untouched.
+    EXPECT_EQ(content_of(target), "somebody else's");
+    EXPECT_EQ(permissions_of(target), k_open_to_all);
+
+    std::filesystem::remove(target);
 }
 
 TEST_F(flush_worker_test, different_pid_start_stop)

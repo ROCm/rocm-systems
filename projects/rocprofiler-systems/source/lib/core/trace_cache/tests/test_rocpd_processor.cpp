@@ -17,6 +17,7 @@
 
 #include "fake_profiler_hub_writer.hpp"
 #include "rocpd_processor_harness.hpp"
+#include "stream_writer.hpp"
 
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/callback_tracing.h>
@@ -353,6 +354,15 @@ protected:
             metadata_setup(*metadata);
         }
         m_harness.prepare(std::move(metadata), agents, k_db_path);
+    }
+
+    /// Gives the processor what @p stream holds since the last call.
+    void process(rocprofsys::trace_cache::testing::stream_writer& stream) const
+    {
+        for(const auto& chunk : stream.take_chunks())
+        {
+            processor().handle(chunk);
+        }
     }
 
     [[nodiscard]] const fake_writer&         writer() const { return m_harness.writer(); }
@@ -889,6 +899,90 @@ TEST_F(rocpd_processor_test_interface, mixed_event_types_in_one_run)
     EXPECT_EQ(writer().memory_copies().size(), 1U);
     EXPECT_EQ(writer().memory_allocs().size(), 1U);
     EXPECT_EQ(writer().flush_count(), 1U);
+}
+
+// ---- call-stack sampler ---------------------------------------------------------
+
+constexpr std::uint64_t k_sampled_address  = 0x1234'abcd;
+constexpr std::uint32_t k_unknown_thread   = 999;
+constexpr std::uint64_t k_sample_period_ns = 1000;
+
+/// The time of the sample with this @p number.
+constexpr std::uint64_t
+sample_time(std::uint64_t number)
+{
+    return number * k_sample_period_ns;
+}
+
+/// Thread and time of each region.
+std::vector<std::array<std::uint64_t, 3>>
+region_times(const fake_writer& writer)
+{
+    std::vector<std::array<std::uint64_t, 3>> times;
+    times.reserve(writer.regions().size());
+    for(const auto& region : writer.regions())
+    {
+        times.push_back(
+            { region.thread_id, region.start_timestamp, region.end_timestamp });
+    }
+    return times;
+}
+
+/// What every region of a sample at k_sampled_address on the known thread holds.
+void
+expect_sampled_region(const region_record& region)
+{
+    EXPECT_EQ(region.name, "0x1234abcd");
+    EXPECT_EQ(region.category, "timer_sampling");
+    EXPECT_EQ(region.track_name, "Thread 300");
+    EXPECT_EQ(nlohmann::json::parse(region.event_extdata).at("pc"), "1234ABCD");
+}
+
+TEST_F(rocpd_processor_test_interface,
+       sampled_thread_gets_its_track_once_and_every_region)
+{
+    prepare({});
+    rocprofsys::trace_cache::testing::stream_writer stream;
+
+    // The first sample draws no region, so it registers no track.
+    stream.snapshot(k_thread_id, sample_time(1), k_sampled_address);
+    process(stream);
+    EXPECT_EQ(writer().track_registrations("Thread 300"), 0U);
+
+    stream.snapshot(k_thread_id, sample_time(2), k_sampled_address);
+    stream.snapshot(k_thread_id, sample_time(3), k_sampled_address);
+    process(stream);
+    stream.snapshot(k_thread_id, sample_time(4), k_sampled_address);
+    process(stream);
+
+    EXPECT_EQ(writer().track_registrations("Thread 300"), 1U);
+    EXPECT_THAT(region_times(writer()),
+                ElementsAre(std::array{ k_thread_id, sample_time(1), sample_time(2) },
+                            std::array{ k_thread_id, sample_time(2), sample_time(3) },
+                            std::array{ k_thread_id, sample_time(3), sample_time(4) }));
+    for(const auto& region : writer().regions())
+    {
+        expect_sampled_region(region);
+    }
+}
+
+TEST_F(rocpd_processor_test_interface,
+       slices_of_an_unknown_thread_are_dropped_and_the_others_stay)
+{
+    prepare({});
+    rocprofsys::trace_cache::testing::stream_writer stream;
+
+    for(const std::uint64_t number : { 1, 2, 3 })
+    {
+        stream.snapshot(k_unknown_thread, sample_time(number), k_sampled_address);
+        stream.snapshot(k_thread_id, sample_time(number), k_sampled_address);
+    }
+    process(stream);
+
+    EXPECT_EQ(writer().track_registrations("Thread 999"), 0U);
+    EXPECT_THAT(region_times(writer()),
+                ElementsAre(std::array{ k_thread_id, sample_time(1), sample_time(2) },
+                            std::array{ k_thread_id, sample_time(2), sample_time(3) }));
 }
 
 TEST_F(rocpd_processor_test_interface, finalize_flushes_writer_once)
