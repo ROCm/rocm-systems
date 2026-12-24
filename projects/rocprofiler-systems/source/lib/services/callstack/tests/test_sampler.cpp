@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -35,10 +36,12 @@
 #include <cerrno>
 #include <pthread.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -719,6 +722,101 @@ is_rejected_frequency(double freq_hz)
     }
     return false;
 }
+/// In the forked child: registers and unregisters its only thread.
+[[noreturn]] void
+register_in_forked_child(sampler& instance)
+{
+    constexpr unsigned k_limit_s = 10;
+
+    limit_the_time(k_limit_s);
+    instance.on_child_fork();
+    instance.register_thread(current_tid());
+    instance.unregister_thread(current_tid());
+    // Not std::exit(): the exit handlers belong to the parent.
+    ::_exit(EXIT_SUCCESS);
+}
+
+/// Whether a child that is forked now gets through a registration.
+[[nodiscard]] bool
+forked_child_registers(sampler& instance)
+{
+    const auto child = ::fork();
+    if(child == 0)
+    {
+        register_in_forked_child(instance);
+    }
+    int status = 0;
+    return child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+           WEXITSTATUS(status) == EXIT_SUCCESS;
+}
+
+/// Threads that queue requests for @p instance all the time, as long as the object lives.
+class queueing_threads
+{
+public:
+    explicit queueing_threads(sampler& instance)
+    {
+        std::ranges::generate(m_threads, [this, &instance] {
+            return std::thread{ [this, &instance] { run(instance); } };
+        });
+    }
+    queueing_threads(const queueing_threads&)            = delete;
+    queueing_threads& operator=(const queueing_threads&) = delete;
+    queueing_threads(queueing_threads&&)                 = delete;
+    queueing_threads& operator=(queueing_threads&&)      = delete;
+    ~queueing_threads()
+    {
+        m_done.store(true);
+        std::ranges::for_each(m_threads, &std::thread::join);
+    }
+
+private:
+    void run(sampler& instance) const
+    {
+        // A detach of an unknown thread: the worker finds nothing to do.
+        while(!m_done.load(std::memory_order_relaxed))
+        {
+            instance.unregister_thread(0);
+        }
+    }
+
+    static constexpr std::size_t k_count = 8;
+
+    std::atomic<bool>                m_done{ false };
+    std::array<std::thread, k_count> m_threads;
+};
+
+/// The forks, up to @p wanted, whose child got through before the first one that did not.
+[[nodiscard]] int
+count_forked_children_that_register(sampler& instance, int wanted)
+{
+    const queueing_threads threads{ instance };
+    int                    forks = 0;
+    while(forks < wanted && forked_child_registers(instance))
+    {
+        ++forks;
+    }
+    return forks;
+}
+
+/// Forks while other threads queue requests all the time, and ends the process: with 0
+/// when every child got through.
+[[noreturn]] void
+fork_while_threads_queue_requests()
+{
+    constexpr int k_forks = 200;
+
+    limit_the_time();
+    test_sink sink;
+    sampler   instance{ config_for(sink) };
+    instance.start();
+
+    EXPECT_EQ(count_forked_children_that_register(instance, k_forks), k_forks);
+    instance.stop();
+
+    std::exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+}
+
 /// A signal_capture that samples the calling thread, and a pipeline for its samples.
 class signal_capture_test_interface : public ::testing::Test
 {
@@ -1093,6 +1191,16 @@ TEST(callstack_sampler_test, sink_error_in_a_detach_on_the_worker_ends_the_run)
     EXPECT_TRUE(instance.worker_failed());
     EXPECT_FALSE(has_timers());
     EXPECT_EQ(sink.calls_after_failure.load(), 0);
+}
+
+TEST(callstack_sampler_test, forked_child_registers_while_other_threads_queue_requests)
+{
+    // The test binary has threads when the test starts: a child that is only forked
+    // could wait forever for a lock of one of them.
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+    EXPECT_EXIT(fork_while_threads_queue_requests(),
+                ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST(callstack_sampler_test, second_run_counts_from_zero_with_a_new_stream)

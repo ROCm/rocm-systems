@@ -91,12 +91,10 @@ sampler::~sampler()
 void
 sampler::on_child_fork() noexcept
 {
-    // Worker thread does not exist in the child (fork copies only
-    // the calling thread). Detach to avoid std::terminate at dtor.
-    if(m_worker.joinable())
-    {
-        m_worker.detach();
-    }
+    // The worker thread does not exist in the child (fork copies only the calling
+    // thread), so pthread_detach() on its handle is undefined. A new object takes its
+    // place without destroying it, which would call std::terminate.
+    std::construct_at(&m_worker);
     m_capture.on_child_fork();
     if(m_streaming)
     {
@@ -105,6 +103,10 @@ sampler::on_child_fork() noexcept
     m_streaming.reset();
     // The worker may have held the mutex at fork time; it can never unlock it here.
     std::construct_at(&m_state_mutex);
+    // Another thread may have held the spin lock or been inside push_back(). The old
+    // queue is leaked, its state is not known.
+    std::construct_at(&m_requests_mutex);
+    std::construct_at(&m_requests);
     m_running.store(false, std::memory_order_release);
     m_paused.store(false, std::memory_order_release);
 }

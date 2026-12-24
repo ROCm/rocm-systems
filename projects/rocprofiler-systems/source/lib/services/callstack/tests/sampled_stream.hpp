@@ -77,6 +77,15 @@ current_tid()
     return static_cast<pid_t>(::syscall(SYS_gettid));
 }
 
+inline constexpr unsigned k_child_time_limit_s = 60;
+
+/// Ends a child process that hangs, for example in a deadlock: SIGALRM kills it.
+inline void
+limit_the_time(unsigned seconds = k_child_time_limit_s)
+{
+    ::alarm(seconds);
+}
+
 /// Waits until @p condition holds. False after a timeout.
 template <typename Condition>
 [[nodiscard]] bool

@@ -40,14 +40,6 @@ constexpr double k_freq_hz = 1'000.0;
 // Some tens of periods, and more than one even when the machine is busy.
 constexpr auto k_run_time = std::chrono::milliseconds{ 100 };
 
-/// Ends a child process that hangs, for example in a deadlock: SIGALRM kills it.
-void
-limit_the_time()
-{
-    constexpr unsigned k_limit_s = 60;
-    ::alarm(k_limit_s);
-}
-
 /// The times that lifecycle passed to on_resume.
 std::vector<std::uint64_t>&
 resume_times()

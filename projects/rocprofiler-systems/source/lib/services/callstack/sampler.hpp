@@ -111,8 +111,9 @@ public:
      *
      * To be called in the forked child, whether the sampler runs or not.
      *
-     * @note Drops the inherited timers and rings and detaches the (gone) worker
-     *       thread handle. Safe to call only from the child of a fork().
+     * @note Drops the inherited timers and rings, the queued thread requests and the
+     *       handle of the (gone) worker thread. Safe to call only from the child of a
+     *       fork().
      */
     void on_child_fork() noexcept;
 
