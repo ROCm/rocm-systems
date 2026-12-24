@@ -86,9 +86,26 @@ def _format_unmatched_kernel_message(
     kernel_names: List[str],
     total_duration_ns: float,
     percent_of_gpu: float,
+    category: str,
 ) -> str:
     """Summarize unmatched dispatches with duration, percent, and kernel names."""
     duration_ms = total_duration_ns * NS_TO_MS
+    if category == "jax_worker":
+        lines = [
+            (
+                f"{count} dispatches launched from JAX worker threads were not "
+                "attributed to an operator; total duration "
+                f"{duration_ms:.2f} ms; {percent_of_gpu:.1f}% of GPU kernel time."
+            ),
+            (
+                "This is a known JAX attribution gap; no immediate user action "
+                "is required. Other unattributed-kernel warnings signal a "
+                "probable defect requiring investigation or a bug report."
+            ),
+        ]
+        if kernel_names:
+            lines.extend(kernel_names)
+        return "\n\t".join(lines)
     text = (
         f"{count} unmatched dispatches; total duration {duration_ms:.2f} ms; "
         f"{percent_of_gpu:.1f}% of GPU kernel time"
@@ -149,17 +166,20 @@ class UnaccountedKernelError(MlApiTraceError):
         kernel_names: List[str],
         total_duration_ns: float = 0.0,
         percent_of_gpu: float = 0.0,
+        category: str = "unmatched",
     ) -> None:
         self.unmatched_count = unmatched_count
         self.kernel_names = kernel_names
         self.total_duration_ns = total_duration_ns
         self.percent_of_gpu = percent_of_gpu
+        self.category = category
         super().__init__(
             _exception_detail(
                 unmatched_count=unmatched_count,
                 kernel_names=kernel_names,
                 total_duration_ns=total_duration_ns,
                 percent_of_gpu=percent_of_gpu,
+                category=category,
             )
         )
 
@@ -383,6 +403,7 @@ def analysis_message(error: MlApiTraceError) -> str:
             error.kernel_names,
             error.total_duration_ns,
             error.percent_of_gpu,
+            error.category,
         )
     if isinstance(error, LauncherThreadNotFoundError):
         return (
@@ -424,6 +445,12 @@ def analysis_cli_summary(error: MlApiTraceError) -> str:
         return "An operator marker is missing from the call tree."
     if isinstance(error, UnaccountedKernelError):
         duration_ms = error.total_duration_ns * NS_TO_MS
+        if error.category == "jax_worker":
+            return (
+                f"{error.unmatched_count} kernel dispatches from JAX worker "
+                "threads are a known attribution gap "
+                f"({duration_ms:.2f} ms, {error.percent_of_gpu:.1f}% of GPU time)."
+            )
         return (
             f"{error.unmatched_count} kernel dispatches have no operator "
             f"marker ({duration_ms:.2f} ms, {error.percent_of_gpu:.1f}% of GPU time)."
