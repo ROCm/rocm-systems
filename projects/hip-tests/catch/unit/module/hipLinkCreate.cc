@@ -5,6 +5,7 @@
  */
 
 #include <hip_test_common.hh>
+#include <hip_test_temp_path.hh>
 #include <hip/hip_runtime_api.h>
 
 #include <cstdint>
@@ -30,6 +31,14 @@ static std::vector<char> SpirvWords(std::initializer_list<uint32_t> words) {
   std::memcpy(bytes.data(), words.begin(), bytes.size());
   return bytes;
 }
+
+namespace {
+// Removes the file even when an assertion fails
+struct TempFile {
+  const std::string path;
+  ~TempFile() { std::remove(path.c_str()); }
+};
+}  // namespace
 
 static inline bool load_co_from_file(const char *filename, std::vector<char> &co_source) {
     std::ifstream file_stream{filename, std::ios_base::in | std::ios_base::binary};
@@ -276,16 +285,15 @@ HIP_TEST_CASE(Unit_hipLinkAddFile_Negative) {
                                                                     hipErrorInvalidConfiguration);
     }
     SECTION("Input File not SPIR-V") {
-        const char* filename = "hipLinkAddFile_not_spirv.spv";
+        const TempFile temp{hip_test::TempPath("hipLinkAddFile-not-spirv", ".spv")};
         const std::vector<char> image = SpirvWords({0x07230204, kSpirvVersion10, 0, 1, 0});
-        {
-            std::ofstream file(filename, std::ios::binary);
-            REQUIRE(file.write(image.data(), image.size()).good());
-        }
-        const hipError_t status =
-                hipLinkAddFile(linkstate, hipJitInputSpirv, filename, 0, nullptr, nullptr);
-        std::remove(filename);
-        HIP_CHECK_ERROR(status, hipErrorInvalidConfiguration);
+        std::ofstream file(temp.path, std::ios::binary);
+        file.write(image.data(), image.size());
+        file.close();
+        REQUIRE(file.good());
+        HIP_CHECK_ERROR(hipLinkAddFile(linkstate, hipJitInputSpirv, temp.path.c_str(), 0, nullptr,
+                                       nullptr),
+                        hipErrorInvalidConfiguration);
     }
     (void)hipGetLastError();
     HIP_CHECK(hipLinkDestroy(linkstate));

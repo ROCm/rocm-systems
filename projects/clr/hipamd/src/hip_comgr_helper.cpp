@@ -246,7 +246,8 @@ bool CheckIfBundled(std::string_view llvm_bitcode) {
 }
 
 bool IsSpirvModule(std::string_view image) {
-  // Header words: magic, version (0 | major | minor | 0), generator, id bound, schema (0)
+  // Header words: magic, version (0 | major | minor | 0), generator, id bound, schema (0).
+  // The translator reads native byte order only, so a byte-swapped module is rejected too.
   constexpr uint32_t kSpirvMagic = 0x07230203;
   uint32_t header[5];
   if (image.size() < sizeof(header)) {
