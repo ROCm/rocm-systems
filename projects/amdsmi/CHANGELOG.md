@@ -29,6 +29,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
+- **Fixed `amdsmi_get_gpu_vram_vendor()`, `amdsmi_get_socket_info()` and `amdsmi_get_processor_info()` returning success for a zero-length buffer**.  
+  - `len` 0 now returns `AMDSMI_STATUS_INSUFFICIENT_SIZE` instead of `AMDSMI_STATUS_SUCCESS`, because nothing, not even the terminating NUL, is written. A shorter `len` still returns `AMDSMI_STATUS_SUCCESS` with the string truncated to `len - 1` characters.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
