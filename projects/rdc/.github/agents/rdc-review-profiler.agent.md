@@ -24,7 +24,7 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
       map_gpus_to_agents()                        ← RDC GPU index → profiler agent, by KFD id
       RdcRocpHelperClient::read()                 ← one request per GPU over the helper's socket (RdcRocpProtocol.h)
   → rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc (in the helper program, libexec/rdc/rdc_rocp_helper)
-      init_rocp_if_not()                          ← intersects temp_field_map_k with agent's actual supported counters
+      init_rocp_if_not()                          ← intersects temp_field_map_k with the first GPU agent's supported counters
       field_to_metric (live map, after filtering) ← silently drops unsupported fields — no error to caller
       rocp_lookup_bulk()                          ← one GPU's fields, calls CounterSampler
       apply_field_transformation()                ← per-field math: division by time, normalization, derived fields
@@ -32,7 +32,7 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
       CounterSampler::sample_counters_with_packing()  ← greedy bin-packing across HW counter slots
       rocprofiler_create_counter_config()              ← rocprofiler-sdk call — fails with EXCEEDS_HW_LIMIT
       rocprofiler_start_context() / usleep() / sample  ← sampling window: collection_duration_us_k (100ms)
-                                                        SIMD_UTILIZATION uses simd_utilization_duration_us_k (500ms) on a GPU that can count it
+                                                        a batch with SIMD_UTILIZATION: simd_utilization_duration_us_k (500ms) per pass, unless the GPU cannot count it
   → rocprofiler-sdk (projects/rocprofiler-sdk)
       source/share/rocprofiler-sdk/config.yaml    ← derived metric expressions + per-arch availability
       raw hardware perf counters (SQ, GRBM, etc.)
@@ -41,7 +41,7 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
 ## Critical Known Behaviors You Must Understand
 
 ### Silent Counter Dropping
-`init_rocp_if_not()` calls `get_supported_counters(agent)` and intersects with `temp_field_map_k`. Any metric not supported on the current GPU arch is silently removed from `field_to_metric`. The caller never gets an error — `rdc_telemetry_fields_query()` will still advertise the field, but every read of it gets the field status `RDC_ST_BAD_PARAMETER` (and logs an error). **This is the most common source of silent failures in the profiler module.**
+`init_rocp_if_not()` calls `get_supported_counters()` for the first GPU agent and intersects the list with `temp_field_map_k`; the one `field_to_metric` it builds serves every GPU. A metric that agent does not support is silently removed: `rdc_telemetry_fields_query()` still advertises the field, but every read of it gets the field status `RDC_ST_BAD_PARAMETER` (and logs an error), never a value. **This is the most common source of silent failures in the profiler module.**
 
 ### Architecture-Gated Metrics
 **`SIMD_UTILIZATION` (`RDC_FI_PROF_SIMD_UTILIZATION`) is only defined in rocprofiler-sdk for gfx90a, gfx940, gfx941, gfx942, gfx950 (MI-series datacenter GPUs).** It does not exist for RDNA (gfx11xx) or other consumer GPUs. Check `projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml` to verify arch support before adding or modifying any `RDC_FI_PROF_*` field.
@@ -49,12 +49,12 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
 ### Derived Fields
 Some `RDC_FI_PROF_*` fields are not raw counters — they are computed in `apply_field_transformation()`:
 - **`RDC_FI_PROF_OCC_ELAPSED`** — `MeanOccupancyPerActiveCU` × `GRBM_GUI_ACTIVE` (active cycles) / `GRBM_COUNT` (elapsed cycles) (needs three counters)
-- **`RDC_FI_PROF_EVAL_*`** — divided by elapsed time (ms) to produce bandwidth/FLOPS rate metrics, except the `_PERCENT` ones below
+- **`RDC_FI_PROF_EVAL_*`** — divided by the batch's sampling window (ms, not wall-clock time) to produce bandwidth/FLOPS rate metrics, except the `_PERCENT` ones below
 - **`RDC_FI_PROF_GPU_UTIL_PERCENT`** — raw `GPU_UTIL` counter divided by 100.0
 - **`RDC_FI_PROF_EVAL_FLOPS_*_PERCENT`** — `RDC_OPS_*_PER_SIMDCYCLE` is already per cycle, so these are never divided by time: ops per SIMD per cycle / (peak ops per CU per cycle / SIMDs per CU), a ratio where 1.0 is the peak. The fp16 peak is arch-branched: 1024 for gfx90a (MI200), 2048 for every other GPU, gfx950 too although its peaks differ; fp32 and fp64 use 256
 
 ### SIMD_UTILIZATION Sampling Window
-`SIMD_UTILIZATION` uses `simd_utilization_duration_us_k` (500ms) instead of the standard `collection_duration_us_k` (100ms) because short windows produce oscillating readings for multi-second compute/idle cycles. Changes to sampling duration must account for this.
+`SIMD_UTILIZATION` uses `simd_utilization_duration_us_k` (500ms) instead of the standard `collection_duration_us_k` (100ms) because short windows produce oscillating readings for multi-second compute/idle cycles. When a GPU's batch asks for `SIMD_UTILIZATION`, every pass of that batch uses the 500ms window, unless the GPU's counter list was read without it. Changes to sampling duration must account for this.
 
 ### Greedy Counter Packing
 `sample_counters_with_packing()` implements greedy bin-packing: it tries to fit as many counters as possible into a single rocprofiler config, spawning multiple passes when `ROCPROFILER_STATUS_ERROR_EXCEEDS_HW_LIMIT` is returned. Each pass is a separate `usleep(duration)` window. **Adding many new `RDC_FI_PROF_*` fields can multiply the sampling time** if they can't fit into a single HW counter slot set.
@@ -69,7 +69,7 @@ In the profiler helper program, `RdcRocpBase` calls `hsa_init()` in `init_rocp_i
 Set by the helper before `hsa_init()` (`prepare_environment()` in `rdc_rocp_helper.cc`): `setenv("ROCPROFILER_ONDEMAND_QUEUE", "1", 0)`. This avoids persistent GPU queues that cause runlist oversubscription and inference performance degradation. It must not be removed.
 
 ### ROCPROFILER_METRICS_PATH Discovery
-The helper's `prepare_environment()` discovers `share/rocprofiler-sdk/` via two strategies:
+A `ROCPROFILER_METRICS_PATH` that is already set wins; otherwise the helper's `prepare_environment()` discovers `share/rocprofiler-sdk/` via two strategies:
 1. `dlsym(RTLD_DEFAULT, "rocprofiler_is_initialized")` → resolve `.so` path → `../../share/rocprofiler-sdk`
 2. Fallback: next to the helper: `<prefix>/libexec/rdc/rdc_rocp_helper` → `<prefix>/share/rocprofiler-sdk`
 
@@ -112,10 +112,11 @@ Changes to install paths of either the helper or `rocprofiler-sdk` break this di
    - Short windows (<10ms) risk empty reads for bursty workloads
    - Long windows (>500ms) block the RDC polling thread, starving other field updates
    - SIMD_UTILIZATION's 500ms exception is intentional — any reduction requires justification
+   - The module waits at most 30 s (`Timeouts::reply`, `RdcRocpHelperClient.h`) for a GPU's reply: passes × window must stay well below it, or the helper is stopped, the read fails, and a new helper starts only after the retry delay (5 s, doubling to 5 min)
 
 4. **Entity mapping**: Changes to `map_gpus_to_agents()` (`RdcRocpHelperClient.cc`):
    - Verify KFD ID matching still works for partitioned GPUs (XCP)
-   - Verify both `RDC_DEVICE_ROLE_PHYSICAL` and `RDC_DEVICE_ROLE_PARTITION_INSTANCE` are handled
+   - Verify both keys map to the agent: the flat GPU index (a physical GPU) and the partition instance's entity index (`RDC_DEVICE_ROLE_PARTITION_INSTANCE`)
    - Flag changes that assume a fixed relationship between socket/processor index and profiler agent index
 
 5. **rocprofiler-sdk API changes**: Changes to CounterSampler:

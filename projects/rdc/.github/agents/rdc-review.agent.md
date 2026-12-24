@@ -36,7 +36,7 @@ You are an automated code review orchestrator for the **RDC** project (ROCm Data
 - Any `RDC_FI_PROF_*` field ID additions or changes
 - `projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml` (cross-repo)
 - `rdc_libs/rdc_modules/rdc_rocp/CMakeLists.txt`
-- `rdc_libs/rdc/src/RdcRocpLib.cc` (librdc's loader of the module)
+- `rdc_libs/rdc/src/RdcRocpLib.cc`, `include/rdc_lib/impl/RdcRocpLib.h` (librdc's loader of the module)
 - `tests/unit/test_rocp.cc`, `tests/unit/test_rocp_fields.cc`, `tests/unit/fake_rocprofiler*` (the module's and the helper's tests)
 
 **Comprehensive reviews (default — includes rebuttal):**
