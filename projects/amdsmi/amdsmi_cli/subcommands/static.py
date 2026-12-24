@@ -864,6 +864,20 @@ class StaticCommands:
                     e.get_error_info(),
                 )
             try:
+                memory_partition_config = amdsmi_interface.amdsmi_get_gpu_memory_partition_config(
+                    args.gpu
+                )
+                pending_partition = memory_partition_config["pending_mp_mode"]
+                pending_action = memory_partition_config["pending_action"]
+            except amdsmi_exception.AmdSmiLibraryException as e:
+                pending_partition = "N/A"
+                pending_action = "N/A"
+                logging.debug(
+                    "Failed to get pending memory partition info for gpu %s | %s",
+                    gpu_id,
+                    e.get_error_info(),
+                )
+            try:
                 mem_alloc_mode = (
                     amdsmi_interface.amdsmi_get_gpu_accelerator_partition_mem_alloc_mode(args.gpu)
                 )
@@ -885,6 +899,8 @@ class StaticCommands:
             static_dict["partition"] = {
                 "accelerator_partition": accel_partition,
                 "memory_partition": memory_partition,
+                "pending_partition": pending_partition,
+                "pending_action": pending_action,
                 "partition_id": partition_id,
                 "compute_partition_mem_alloc_mode": mem_alloc_mode,
             }

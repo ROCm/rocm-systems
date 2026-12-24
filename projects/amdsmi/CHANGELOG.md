@@ -6,6 +6,16 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added a pending memory partition (NPS) mode indicator**.  
+  - `amd-smi partition --memory`, `amd-smi static --partition`, and `amd-smi set --memory-partition` show whether a pending change needs a driver reload or a system reboot, on amdgpu drivers that report it (on older drivers, `amd-smi set --memory-partition` assumes a driver reload, and the other two show `NONE`). `amdsmi_get_gpu_memory_partition_config()` gains `pending_mp_mode` and `pending_action` fields (Python: same dict keys).
+
+### Changed
+
+- **`amd-smi set --memory-partition`'s `--json`/`--csv` output shape changed**.  
+  - `memory_partition` now holds the bare mode (for example `NPS2`) instead of a sentence, and a new `pending_action` key (and CSV column) was added; scripts matching the old sentence need updating.
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  

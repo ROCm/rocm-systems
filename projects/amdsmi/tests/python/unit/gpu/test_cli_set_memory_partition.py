@@ -10,6 +10,8 @@ stub the C library so they run without GPU hardware, and check that the CLI tell
 the user to reload only when the requested mode differs from the current one.
 """
 
+import contextlib
+import io
 import os
 import types
 import unittest
@@ -90,9 +92,18 @@ class _Args(types.SimpleNamespace):
 class _RecordingLogger:
     """Minimal ``self.logger`` stub capturing ``store_output`` payloads."""
 
-    def __init__(self):
-        self.format = "human"
+    def __init__(self, format="human_readable"):
+        self.format = format
         self.outputs = []
+
+    def is_json_format(self):
+        return self.format == "json"
+
+    def is_csv_format(self):
+        return self.format == "csv"
+
+    def is_human_readable_format(self):
+        return self.format == "human_readable"
 
     def store_output(self, device, key, value):
         self.outputs.append((device, key, value))
@@ -156,13 +167,31 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
             "set_value_memory_partition_under_test", SET_VALUE_PATH, sys_path_dir=_CLI_DIR
         )
 
-    def _set(self, requested, current_mode=None):
+    def _set(
+        self,
+        requested,
+        current_mode=None,
+        post_set_pending_action="NONE",
+        post_set_pending_mode="NONE",
+        logger_format="human_readable",
+        cmd=None,
+    ):
         # current_mode=None makes the current-mode query fail, as on a GPU that
-        # cannot report it.
+        # cannot report it. post_set_pending_action/post_set_pending_mode simulate
+        # what the driver reports (via the second current_memory_partition sysfs
+        # line) after the set call; "NONE" simulates every driver today, which
+        # doesn't report one. Pass an existing `cmd` to reuse its per-device-run
+        # state (e.g. which apply-instructions have already been printed) across
+        # multiple calls, as happens in a real `-g all` loop.
         def _config(_handle):
             if current_mode is None:
                 raise _FakeLibraryException()
-            return {"partition_caps": ["NPS1", "NPS4"], "mp_mode": current_mode}
+            return {
+                "partition_caps": ["NPS1", "NPS4"],
+                "mp_mode": current_mode,
+                "pending_mp_mode": post_set_pending_mode,
+                "pending_action": post_set_pending_action,
+            }
 
         set_calls = []
         self.interface.amdsmi_get_gpu_memory_partition_config = _config
@@ -170,31 +199,131 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
             mode
         )
 
-        logger = _RecordingLogger()
-        cmd = self.module.SetValueCommands()
+        logger = _RecordingLogger(format=logger_format)
+        if cmd is None:
+            cmd = self.module.SetValueCommands()
+            cmd.helpers = _StubHelpers()
+            cmd.group_check_printed = True
+            cmd.device_handles = ["gpu0"]
+            cmd._printed_memory_partition_actions = set()
         cmd.logger = logger
-        cmd.helpers = _StubHelpers()
-        cmd.group_check_printed = True
-        cmd.device_handles = ["gpu0"]
-        cmd.set_gpu(_Args(gpu="gpu0", memory_partition=requested))
-        return set_calls, logger.last_output("memory_partition")
+        captured_stdout = io.StringIO()
+        with contextlib.redirect_stdout(captured_stdout):
+            cmd.set_gpu(_Args(gpu="gpu0", memory_partition=requested))
+        return set_calls, logger.last_output("values"), captured_stdout.getvalue(), cmd
 
     def test_current_mode_reports_cancel_without_reload_advice(self):
         # The request cancels a pending change, so there is nothing to reload.
-        set_calls, message = self._set("NPS1", "NPS1")
+        set_calls, values, stdout, _ = self._set("NPS1", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
-        self.assertIn("already NPS1", message)
-        self.assertIn("cancels any pending memory partition change", message)
-        self.assertNotIn("reload", message)
-        self.assertNotIn("modprobe", message)
+        self.assertEqual(values["memory_partition"], "NPS1")
+        self.assertEqual(values["pending_action"], "NONE")
+        self.assertEqual(stdout, "")
 
-    def test_different_mode_reports_reload_advice(self):
-        set_calls, message = self._set("NPS4", "NPS1")
+    def test_current_mode_with_stale_pending_reports_it_honestly(self):
+        # Older amdgpu drivers ignore a same-mode "cancel" request instead of
+        # cancelling an earlier, different pending change (fixed upstream by
+        # cda597b4) -- the earlier request is still the one pending, and amdsmi
+        # must say so instead of claiming NONE just because the request matched
+        # the active mode.
+        set_calls, values, stdout, _ = self._set(
+            "NPS1", "NPS1", post_set_pending_action="DRIVER_RELOAD", post_set_pending_mode="NPS2"
+        )
+        self.assertEqual(set_calls, [_MODES["NPS1"]])
+        self.assertEqual(values["memory_partition"], "NPS2 (pending)")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
+        # The driver reported this one for real; it isn't amdsmi's own fallback
+        # assumption, so the text must not hedge as if it might be wrong.
+        self.assertNotIn("assumed", stdout)
+
+    def test_different_mode_defaults_to_reload_advice(self):
+        # The driver doesn't report real pending state (true today) -- amdsmi
+        # falls back to the historically correct assumption that a reload
+        # is needed, and says so since the assumption can be wrong (some
+        # platforms need a reboot instead).
+        set_calls, values, stdout, _ = self._set("NPS4", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS4"]])
-        self.assertIn("Successfully set memory partition to NPS4", message)
-        self.assertIn("modprobe -r amdgpu", message)
+        self.assertEqual(values["memory_partition"], "NPS4 (pending)")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
+        self.assertIn("assumed", stdout)
+        self.assertNotIn("Reboot the system", stdout)
+
+    def test_different_mode_uses_real_pending_action_when_driver_reports_one(self):
+        set_calls, values, stdout, _ = self._set(
+            "NPS4", "NPS1", post_set_pending_action="SYSTEM_REBOOT", post_set_pending_mode="NPS4"
+        )
+        self.assertEqual(set_calls, [_MODES["NPS4"]])
+        self.assertEqual(values["memory_partition"], "NPS4 (pending)")
+        self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
+        self.assertIn("Reboot the system to apply this change.", stdout)
+        self.assertNotIn("modprobe", stdout)
+        self.assertNotIn("assumed", stdout)
 
     def test_unreadable_current_mode_keeps_reload_advice(self):
-        set_calls, message = self._set("NPS1")
+        set_calls, values, stdout, _ = self._set("NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
-        self.assertIn("Successfully set memory partition to NPS1", message)
+        self.assertEqual(values["memory_partition"], "NPS1 (pending)")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
+
+    def test_second_set_with_same_action_prints_instructions_only_once(self):
+        # A `-g all` run reuses the same SetValueCommands instance across
+        # devices; one hive-wide change reports the same pending_action on
+        # every GPU, so the apply instructions should print only once, not
+        # once per device (previously printed 8 times on an 8x MI350X hive).
+        _, _, first_stdout, cmd = self._set("NPS4", "NPS1")
+        self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", first_stdout)
+        _, _, second_stdout, _ = self._set("NPS4", "NPS1", cmd=cmd)
+        self.assertEqual(second_stdout, "")
+
+    def test_second_set_with_different_action_still_prints(self):
+        _, _, first_stdout, cmd = self._set("NPS4", "NPS1")
+        self.assertIn("modprobe", first_stdout)
+        _, _, second_stdout, _ = self._set(
+            "NPS8",
+            "NPS1",
+            post_set_pending_action="SYSTEM_REBOOT",
+            post_set_pending_mode="NPS8",
+            cmd=cmd,
+        )
+        self.assertIn("Reboot the system to apply this change.", second_stdout)
+
+    def test_json_format_mode_string_has_no_pending_suffix(self):
+        # The "(pending)" annotation is a human-readable-table convenience;
+        # json/csv must report a plain, machine-parseable mode string.
+        _, values, stdout, _ = self._set("NPS4", "NPS1", logger_format="json")
+        self.assertEqual(values["memory_partition"], "NPS4")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertEqual(stdout, "")
+
+    def test_csv_format_mode_string_has_no_pending_suffix(self):
+        _, values, stdout, _ = self._set("NPS4", "NPS1", logger_format="csv")
+        self.assertEqual(values["memory_partition"], "NPS4")
+        self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertEqual(stdout, "")
+
+    def test_json_format_system_reboot_has_no_extra_stdout(self):
+        # The apply-instructions print is a human-readable convenience; a script
+        # parsing --json must not see it mixed into stdout alongside the JSON.
+        _, values, stdout, _ = self._set(
+            "NPS4",
+            "NPS1",
+            post_set_pending_action="SYSTEM_REBOOT",
+            post_set_pending_mode="NPS4",
+            logger_format="json",
+        )
+        self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
+        self.assertEqual(stdout, "")
+
+    def test_csv_format_system_reboot_has_no_extra_stdout(self):
+        _, values, stdout, _ = self._set(
+            "NPS4",
+            "NPS1",
+            post_set_pending_action="SYSTEM_REBOOT",
+            post_set_pending_mode="NPS4",
+            logger_format="csv",
+        )
+        self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
+        self.assertEqual(stdout, "")

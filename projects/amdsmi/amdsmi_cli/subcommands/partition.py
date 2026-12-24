@@ -136,6 +136,8 @@ class PartitionCommands:
                 "GPU_ID".ljust(8)
                 + "MEMORY_PARTITION_CAPS".ljust(23)
                 + "CURRENT_MEMORY_PARTITION".ljust(26)
+                + "PENDING_PARTITION".ljust(19)
+                + "PENDING_ACTION".ljust(15)
             )
             self.logger.table_header = current_header + self.logger.table_header.strip()
 
@@ -143,6 +145,8 @@ class PartitionCommands:
                 gpu_id = self.helpers.get_gpu_id_from_device_handle(gpu)
                 mem_caps_str = "N/A"
                 current_memory_partition = "N/A"
+                pending_partition = "N/A"
+                pending_action = "N/A"
                 try:
                     memory_partition_config = (
                         amdsmi_interface.amdsmi_get_gpu_memory_partition_config(gpu)
@@ -155,6 +159,8 @@ class PartitionCommands:
                         .replace(" ", "")
                     )
                     current_memory_partition = memory_partition_config["mp_mode"]
+                    pending_partition = memory_partition_config["pending_mp_mode"]
+                    pending_action = memory_partition_config["pending_action"]
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     logging.debug(
                         "Failed to get current memory partition for GPU %s | %s",
@@ -166,6 +172,8 @@ class PartitionCommands:
                     "gpu_id": gpu_id,
                     "memory_partition_caps": mem_caps_str,
                     "current_memory_partition": current_memory_partition,
+                    "pending_partition": pending_partition,
+                    "pending_action": pending_action,
                 }
                 tabular_output.append(tabular_output_dict)
 
