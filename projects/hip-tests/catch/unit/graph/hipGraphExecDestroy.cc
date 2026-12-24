@@ -381,9 +381,9 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
   HIP_CHECK(hipGetDevice(&device));
   int device_count = 0;
   HIP_CHECK(hipGetDeviceCount(&device_count));
-  if (c.then == kOtherDevice && device_count < 2) {
-    std::printf("skipped: needs 2 devices\n");
-    return;
+  if (c.then == kOtherDevice) {
+    // The parent test skips the row with fewer devices.
+    REQUIRE(device_count >= 2);
   }
 
   int* release = nullptr;
@@ -494,7 +494,10 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
                        timeout_ticks);
     HIP_CHECK(hipGetLastError());
     last_releaser.join();
-    // Give the completion callback time to hand the exec over.
+    // Give the completion callback time to hand the exec to device 0's worker. No HIP call
+    // reports the hand-off, so this is best effort: if the callback is later than this, the
+    // calls below still check that device 1 doesn't wait for an exec whose launch is in flight
+    // on device 0, but not that it doesn't wait for device 0's worker.
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     REQUIRE(!reclaimed.load());
     const int other = (device + 1) % device_count;
@@ -599,6 +602,30 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
   HIP_CHECK(hipHostFree(release));
 }
 
+// Runs each row of kInFlightDestroyCases that needs two devices, or each row that doesn't, in a
+// child process running test_name.
+void RunInFlightDestroyRows(const char* test_name, bool two_devices) {
+  for (size_t i = 0; i < std::size(kInFlightDestroyCases); ++i) {
+    if ((kInFlightDestroyCases[i].then == kOtherDevice) != two_devices) {
+      continue;
+    }
+    INFO(kInFlightDestroyCases[i].description);
+    hip::SpawnProc proc(getSelfExePath());
+    proc.setEnv(kInFlightDestroyRowEnv, std::to_string(i));
+    bool timed_out = false;
+    const auto start = std::chrono::steady_clock::now();
+    const int exit_code =
+        RunInFlightDestroyChild(proc, test_name, kInFlightDestroyDeadlineSeconds, timed_out);
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+    std::printf("row %zu: %.3f s exit %d: %s\n", i, elapsed.count(), exit_code,
+                kInFlightDestroyCases[i].description);
+    INFO("Exit code " << exit_code);
+    INFO("Killed after " << kInFlightDestroyDeadlineSeconds << " s (deadlock): " << timed_out);
+    CHECK(!timed_out);
+    CHECK(exit_code == 0);
+  }
+}
+
 }  // namespace
 
 /**
@@ -617,8 +644,6 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
  *      hipGraphLaunch returns while the null stream waits for the host.
  *    - Corner rows: hipDeviceReset after an in-flight destroy, and while the launch is still in
  *      flight, then a new graph launch.
- *    - With 2 devices: while destroying an exec waits on device 0, hipDeviceGraphMemTrim and
- *      hipDeviceReset on device 1 return.
  *    - Synchronizing before the destroy doesn't avoid it: the launch completion callback can
  *      still hold the last reference after hipStreamSynchronize returns.
  *    - Each row runs in a child process that is killed after a deadline, so a deadlock fails
@@ -635,23 +660,32 @@ HIP_TEST_CASE(Unit_hipGraphExecDestroy_Positive_InFlight) {
     RunInFlightDestroyCase(kInFlightDestroyCases[std::atoi(row)]);
     return;
   }
-  for (size_t i = 0; i < std::size(kInFlightDestroyCases); ++i) {
-    INFO(kInFlightDestroyCases[i].description);
-    hip::SpawnProc proc(getSelfExePath());
-    proc.setEnv(kInFlightDestroyRowEnv, std::to_string(i));
-    bool timed_out = false;
-    const auto start = std::chrono::steady_clock::now();
-    const int exit_code =
-        RunInFlightDestroyChild(proc, "Unit_hipGraphExecDestroy_Positive_InFlight",
-                                kInFlightDestroyDeadlineSeconds, timed_out);
-    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-    std::printf("row %zu: %.3f s exit %d: %s\n", i, elapsed.count(), exit_code,
-                kInFlightDestroyCases[i].description);
-    INFO("Exit code " << exit_code);
-    INFO("Killed after " << kInFlightDestroyDeadlineSeconds << " s (deadlock): " << timed_out);
-    CHECK(!timed_out);
-    CHECK(exit_code == 0);
+  RunInFlightDestroyRows("Unit_hipGraphExecDestroy_Positive_InFlight", false);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - While destroying an exec that was destroyed in flight waits on device 0,
+ *      hipDeviceGraphMemTrim and hipDeviceReset on device 1 return.
+ *    - The row runs in a child process that is killed after a deadline.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphExecDestroy.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.18
+ *    - Two devices
+ */
+HIP_TEST_CASE(Unit_hipGraphExecDestroy_Positive_InFlight_TwoDevices) {
+  if (const char* row = std::getenv(kInFlightDestroyRowEnv)) {
+    RunInFlightDestroyCase(kInFlightDestroyCases[std::atoi(row)]);
+    return;
   }
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  RunInFlightDestroyRows("Unit_hipGraphExecDestroy_Positive_InFlight_TwoDevices", true);
 }
 
 /**
