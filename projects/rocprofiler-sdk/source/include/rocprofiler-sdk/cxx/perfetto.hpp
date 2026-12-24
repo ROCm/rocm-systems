@@ -92,6 +92,7 @@ struct perfetto_category;
 
 ROCPROFILER_DEFINE_CATEGORY(category, hsa_api, "HSA API function")
 ROCPROFILER_DEFINE_CATEGORY(category, hip_api, "HIP API function")
+ROCPROFILER_DEFINE_CATEGORY(category, sqtt_marker, "SQTT device marker")
 ROCPROFILER_DEFINE_CATEGORY(category, marker_api, "Marker API region")
 ROCPROFILER_DEFINE_CATEGORY(category, rccl_api, "RCCL API function")
 ROCPROFILER_DEFINE_CATEGORY(category, openmp, "OpenMP")
@@ -112,6 +113,7 @@ ROCPROFILER_DEFINE_CATEGORY(category, none, "Unknown category")
     ROCPROFILER_PERFETTO_CATEGORY(category::hsa_api),                                              \
         ROCPROFILER_PERFETTO_CATEGORY(category::hip_api),                                          \
         ROCPROFILER_PERFETTO_CATEGORY(category::marker_api),                                       \
+        ROCPROFILER_PERFETTO_CATEGORY(category::sqtt_marker),                                      \
         ROCPROFILER_PERFETTO_CATEGORY(category::rccl_api),                                         \
         ROCPROFILER_PERFETTO_CATEGORY(category::openmp),                                           \
         ROCPROFILER_PERFETTO_CATEGORY(category::kernel_dispatch),                                  \

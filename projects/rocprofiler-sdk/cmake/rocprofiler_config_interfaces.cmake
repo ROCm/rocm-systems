@@ -142,6 +142,14 @@ rocprofiler_config_nolink_target(rocprofiler-sdk-hip-nolink hip::host)
 
 find_package(rocprof-trace-decoder 0.2.1 CONFIG)
 
+set(ROCPROFILER_HAS_ATT_MARKERS OFF)
+if(rocprof-trace-decoder_FOUND AND rocprof-trace-decoder_VERSION VERSION_GREATER_EQUAL "0.3.0")
+    option(ROCPROFILER_BUILD_ATT_MARKERS "Build rocprofv3 continuous SQTT device marker capture" ON)
+    if(ROCPROFILER_BUILD_ATT_MARKERS)
+        set(ROCPROFILER_HAS_ATT_MARKERS ON)
+    endif()
+endif()
+
 # The decoder is a runtime dlopen dependency and ships no version.h, so forward its SONAME
 # version from the CMake package to consumers that dlopen it (thread_trace/dl.cpp).
 if(rocprof-trace-decoder_FOUND AND DEFINED rocprof-trace-decoder_VERSION_MAJOR)

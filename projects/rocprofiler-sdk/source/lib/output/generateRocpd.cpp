@@ -1725,7 +1725,8 @@ write_rocpd(
     const generator<rocprofiler_buffer_tracing_hipfile_api_ext_record_t>&   hipfile_api_gen,
     const generator<tool_buffer_tracing_hip_event_ext_record_t>&            hip_event_gen,
     const generator<rocprofiler_tool_pc_sampling_host_trap_record_t>&  pc_sampling_host_trap_gen,
-    const generator<rocprofiler_tool_pc_sampling_stochastic_record_t>& pc_sampling_stochastic_gen)
+    const generator<rocprofiler_tool_pc_sampling_stochastic_record_t>& pc_sampling_stochastic_gen,
+    const std::function<void(sqlite3*, const std::string&, const std::string&)>& extra_output)
 {
     static auto get_simple_timer = [](std::string_view label) {
         return common::simple_timer{fmt::format("SQLite3 generation :: {:24}", label)};
@@ -3521,6 +3522,7 @@ write_rocpd(
             execute_raw_sql_statements(conn, indexes_schema);
         }
     }
+    if(extra_output) extra_output(conn, db.guid, db.uuid);
 }
 }  // namespace tool
 }  // namespace rocprofiler

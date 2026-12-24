@@ -32,6 +32,9 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
+
+struct sqlite3;
 
 namespace rocprofiler
 {
@@ -60,7 +63,8 @@ write_rocpd(
     const generator<rocprofiler_buffer_tracing_hipfile_api_ext_record_t>&   hipfile_api_gen,
     const generator<tool_buffer_tracing_hip_event_ext_record_t>&            hip_event_gen,
     const generator<rocprofiler_tool_pc_sampling_host_trap_record_t>&  pc_sampling_host_trap_gen,
-    const generator<rocprofiler_tool_pc_sampling_stochastic_record_t>& pc_sampling_stochastic_gen);
+    const generator<rocprofiler_tool_pc_sampling_stochastic_record_t>& pc_sampling_stochastic_gen,
+    const std::function<void(sqlite3*, const std::string&, const std::string&)>& extra_output = {});
 
 // used in schema generation
 struct argument_info

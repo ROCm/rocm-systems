@@ -40,9 +40,12 @@
 
 #include <fmt/format.h>
 
+#include <array>
 #include <atomic>
+#include <cstring>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -74,6 +77,165 @@ get_hash_id(Tp&& _val)
         return get_hash_id(std::string_view{_val});
     else
         return get_hash_id(*_val);
+}
+
+// Iterate the optional SQTT views on the converter's connection. This also respects
+// the union views for multi-process inputs and time-window filtering.
+template <typename F>
+void
+sqtt_rows(sqlite3* conn, const char* query, const std::string& key, F&& consume)
+{
+    sqlite3_stmt* raw = nullptr;
+    SQLITE3_CHECK(sqlite3_prepare_v2(conn, query, -1, &raw, nullptr));
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> stmt{raw, sqlite3_finalize};
+    SQLITE3_CHECK(sqlite3_bind_text(raw, 1, key.c_str(), -1, SQLITE_STATIC));
+    int rc;
+    while((rc = sqlite3_step(raw)) == SQLITE_ROW)
+        consume(raw);
+    SQLITE3_CHECK2(rc, SQLITE_DONE);
+}
+
+template <typename AgentLabel>
+void
+write_sqtt_tracks(const PerfettoSession& session,
+                  const std::string&     guid,
+                  ::perfetto::Track      parent,
+                  AgentLabel             agent_label)
+{
+    namespace sdk           = ::rocprofiler::sdk;
+    constexpr auto category = sdk::perfetto_category<sdk::category::sqtt_marker>::name;
+    auto*          conn     = session.connection;
+    bool           present  = false;
+    sqtt_rows(conn,
+              "SELECT name FROM sqlite_temp_master WHERE name=?1 UNION ALL "
+              "SELECT name FROM sqlite_master WHERE name=?1 LIMIT 1",
+              "rocpd_sqtt_counter",
+              [&](auto*) { present = true; });
+    if(!present) return;
+
+    std::optional<::perfetto::CounterTrack> counter;
+    // Group by track so its name and descriptor are constructed only once.
+    sqtt_rows(conn,
+              "SELECT agent_id,name,timestamp,waves FROM rocpd_sqtt_counter WHERE guid=? "
+              "ORDER BY agent_id,name,timestamp,id",
+              guid,
+              [&, agent = int64_t{-1}, scope = std::string{}](sqlite3_stmt* row) mutable {
+                  const auto gpu  = sqlite3_column_int64(row, 0);
+                  const auto name = reinterpret_cast<const char*>(sqlite3_column_text(row, 1));
+                  if(!counter || agent != gpu || scope != name)
+                  {
+                      agent      = gpu;
+                      scope      = name;
+                      auto label = session.get_static_event_name(
+                          fmt::format("{} waves in {}", agent_label(gpu), name));
+                      counter.emplace(label.value, parent);
+                  }
+                  TRACE_COUNTER(category,
+                                *counter,
+                                static_cast<uint64_t>(sqlite3_column_int64(row, 2)),
+                                sqlite3_column_int64(row, 3));
+              });
+
+    if(!session.config.sqtt_wave_tracks) return;
+
+    // Perfetto sorts named process tracks alphabetically. Keep the overview tracks above
+    // the expandable wave group, even when a capture has thousands of wave slots.
+    constexpr auto wave_group_name = "Wave slots (SQTT)";
+    const auto     wave_group      = ::perfetto::Track{get_hash_id(wave_group_name), parent};
+    auto           group_desc      = wave_group.Serialize();
+    group_desc.set_name(wave_group_name);
+    ::perfetto::TrackEvent::SetTrackDescriptor(wave_group, group_desc);
+
+    // These flags are persisted from rocprofiler_thread_trace_decoder_marker_flags_t.
+    constexpr int                         exit_previous = 1, enter = 2, new_wave = 4, invalid = 8;
+    std::optional<std::array<int64_t, 5>> previous_slot;
+    std::optional<::perfetto::Track>      track;
+    int64_t                               segment      = -1;
+    uint64_t                              last         = 0;
+    size_t                                depth        = 0;
+    auto                                  close_scopes = [&](uint64_t ns) {
+        while(depth)
+        {
+            TRACE_EVENT_END(category, *track, ns);
+            --depth;
+        }
+    };
+
+    sqtt_rows(conn,
+              "SELECT agent_id,se,cu,simd,wave,segment,timestamp,flags,name,marker_id,payload,"
+              "payload_dropped FROM rocpd_sqtt_marker WHERE guid=? AND timestamp IS NOT NULL "
+              "ORDER BY agent_id,se,cu,simd,wave,segment,id",
+              guid,
+              [&](sqlite3_stmt* row) {
+                  std::array<int64_t, 5> slot{};
+                  for(size_t i = 0; i < slot.size(); ++i)
+                      slot[i] = sqlite3_column_int64(row, i);
+                  auto current_segment = sqlite3_column_int64(row, 5);
+                  auto flags           = sqlite3_column_int(row, 7);
+                  if(slot != previous_slot || current_segment != segment || (flags & new_wave))
+                      close_scopes(last);
+                  if(slot != previous_slot)
+                  {
+                      auto label = fmt::format("{} SE {} CU {} SIMD {} wave {}",
+                                               agent_label(slot[0]),
+                                               slot[1],
+                                               slot[2],
+                                               slot[3],
+                                               slot[4]);
+                      track.emplace(get_hash_id(label), wave_group);
+                      auto desc = track->Serialize();
+                      desc.set_name(label);
+                      ::perfetto::TrackEvent::SetTrackDescriptor(*track, desc);
+                      previous_slot = slot;
+                      last          = 0;
+                  }
+                  segment = current_segment;
+                  last    = std::max(last, static_cast<uint64_t>(sqlite3_column_int64(row, 6)));
+                  if(flags & invalid) close_scopes(last);
+                  if(flags & exit_previous)
+                  {
+                      if(depth)
+                      {
+                          TRACE_EVENT_END(category, *track, last);
+                          --depth;
+                      }
+                      if(!(flags & enter)) return;
+                  }
+
+                  const auto* name  = reinterpret_cast<const char*>(sqlite3_column_text(row, 8));
+                  auto        id    = sqlite3_column_int64(row, 9);
+                  auto        label = session.get_static_event_name(
+                      (flags & invalid)
+                                 ? "invalid marker data"
+                                 : (name && *name ? std::string{name} : fmt::format("marker#{}", id)));
+                  auto annotate = [&](::perfetto::EventContext ctx) {
+                      sdk::add_perfetto_annotation(ctx, "marker_id", id);
+                      const auto  bytes   = sqlite3_column_bytes(row, 10);
+                      const auto* payload = static_cast<const char*>(sqlite3_column_blob(row, 10));
+                      std::string words;
+                      for(int offset = 0; offset + 4 <= bytes; offset += 4)
+                      {
+                          uint32_t word;
+                          std::memcpy(&word, payload + offset, sizeof(word));
+                          if(bytes == 4)
+                              sdk::add_perfetto_annotation(ctx, "payload", word);
+                          else
+                              fmt::format_to(
+                                  std::back_inserter(words), "{}{:08x}", offset ? " " : "", word);
+                      }
+                      if(!words.empty()) sdk::add_perfetto_annotation(ctx, "payload", words);
+                      if(auto dropped = sqlite3_column_int64(row, 11); dropped)
+                          sdk::add_perfetto_annotation(ctx, "payload_dropped", dropped);
+                  };
+                  if(flags & enter)
+                  {
+                      TRACE_EVENT_BEGIN(category, label, *track, last, annotate);
+                      ++depth;
+                  }
+                  else
+                      TRACE_EVENT_INSTANT(category, label, *track, last, annotate);
+              });
+    close_scopes(last);
 }
 
 }  // namespace
@@ -1387,6 +1549,10 @@ write_perfetto(
             tracing_session->FlushBlocking();
         }
     }
+
+    write_sqtt_tracks(perfetto_session, process.guid, this_pid_track, [&](uint64_t node) {
+        return agent_data.at(node).second.as_string();
+    });
 
     ::perfetto::TrackEvent::Flush();
     tracing_session->FlushBlocking();
