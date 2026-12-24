@@ -5,10 +5,13 @@
 
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/analysis/instruction_boundaries.h"
+#include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/isa/decoder.h"
+#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
@@ -27,6 +30,8 @@ struct FaultBarrierRecord {
   FaultMutationSection section;
   FaultMutationOwner owner;
   std::vector<StaticBarrier> barriers;
+  std::vector<PhysicalDropSite> sites;
+  FaultMutationError physical_error;
   std::weak_ptr<const AmdGpuCodeObject> source;
   FaultMutationError error; // Kernel-local qualification failure; siblings may still be usable.
 };
@@ -37,21 +42,66 @@ bool DropBarrierSelection::belongs_to(const FaultMutationContext &context) const
 
 const FaultMutationSection &FaultBarrierInventory::section() const { return record_->section; }
 const FaultMutationOwner &FaultBarrierInventory::owner() const { return record_->owner; }
-std::span<const StaticBarrier> FaultBarrierInventory::barriers() const { return record_->barriers; }
+std::span<const StaticBarrier> FaultBarrierInventory::barriers() const {
+  if (profile_ != DropProfile::Logical) {
+    return {};
+  }
+  return record_->barriers;
+}
+
+std::span<const PhysicalDropSite> FaultBarrierInventory::physical_sites() const {
+  if (profile_ != DropProfile::Physical) {
+    return {};
+  }
+  return record_->sites;
+}
+
+FailureOr<DropBarrierSelection> select_physical_drop(const FaultBarrierInventory &inventory,
+                                                     const PhysicalDropSelector &selector,
+                                                     FaultMutationError &error) {
+  error = {};
+  const std::shared_ptr<const FaultBarrierRecord> &record = inventory.record_;
+  if (!record || record->source.expired() || inventory.profile_ != DropProfile::Physical ||
+      (selector.exact &&
+       (!selector.exact->physical_site_ || selector.exact->record_.lock() != record))) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                 "requires a live matching physical Drop inventory");
+  }
+  const size_t ordinal = selector.exact ? selector.exact->ordinal_ : selector.ordinal;
+  if (ordinal >= record->sites.size()) {
+    return reject_fault_mutation(error,
+                                 record->sites.empty() ? FaultMutationErrorCode::NoCandidates
+                                                       : FaultMutationErrorCode::OrdinalOutOfRange,
+                                 "physical Drop ordinal out of range");
+  }
+  const PhysicalDropSite &site = record->sites[ordinal];
+  if (site.peer_offset && !selector.allow_destructive) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
+                                 "dropping one half of a barrier pair requires destructive opt-in",
+                                 site.member.offset);
+  }
+  DropBarrierSelection selection;
+  selection.owner_ = record->owner;
+  selection.physical_site_ = site;
+  selection.source_ = record->source;
+  selection.record_ = record;
+  selection.ordinal_ = ordinal;
+  return selection;
+}
 
 FailureOr<DropBarrierSelection> select_drop_barrier(const FaultBarrierInventory &inventory,
                                                     const DropBarrierSelector &selector,
                                                     FaultMutationError &error) {
   error = {};
   const std::shared_ptr<const FaultBarrierRecord> &record = inventory.record_;
-  if (!record || record->source.expired()) {
+  if (!record || record->source.expired() || inventory.profile_ != DropProfile::Logical) {
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "expired or unbound inventory");
   }
   // TODO(hanchung): Add a better barrier-selection heuristic while preserving explicit selection
   // and reproducibility.
   if (selector.exact) {
-    if (selector.exact->record_.lock() != record) {
+    if (selector.exact->physical_site_ || selector.exact->record_.lock() != record) {
       return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                    "exact selector belongs to another source or kernel");
     }
@@ -84,7 +134,8 @@ FailureOr<DropBarrierSelection> select_drop_barrier_group(const DropBarrierSelec
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "both barriers must belong to the same live kernel inventory");
   }
-  if (primary.companion_ordinal_ || companion.companion_ordinal_) {
+  if (primary.physical_site_ || companion.physical_site_ || primary.companion_ordinal_ ||
+      companion.companion_ordinal_) {
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "a Drop group requires two individual barriers");
   }
@@ -111,6 +162,12 @@ std::vector<FaultMutationCapability> fault_mutation_capabilities() {
         continue;
       }
       for (const uint32_t wave : policy->wave_sizes) {
+        std::string_view physical;
+        if (family.family == IsaFamily::Rdna4) {
+          physical = "standalone-wait-0,destructive-pair-member";
+        } else if (family.family == IsaFamily::Cdna5) {
+          physical = "destructive-pair-member";
+        }
         capabilities.push_back(
             {.kind = FaultMutationKind::DropBarrier,
              .form = policy->form,
@@ -119,12 +176,81 @@ std::vector<FaultMutationCapability> fault_mutation_capabilities() {
              .wave_size = wave,
              .admission = "shared DBI ELF admission; file-backed text/descriptors; exact kernel; "
                           "independent siblings; closed direct CFG; complete builtin barrier or "
-                          "ordered exact group of two"});
+                          "ordered exact group of two",
+             .physical_forms = physical});
       }
     }
   }
   return capabilities;
 }
+
+namespace {
+// This is a separate RDNA4 profile. Every barrier-like instruction in the
+// kernel must be a canonical wait 0 outside a clause, including unselected sites.
+bool standalone_waits(const FaultSourceFacts &facts, std::vector<PhysicalDropSite> &sites) {
+  for (BasicBlock *block : facts.blocks) {
+    for (const Instruction &instruction : block->instructions()) {
+      const std::string_view name = instruction.mnemonic();
+      if (!instruction.is_barrier() && name.find("barrier") == std::string_view::npos) {
+        continue;
+      }
+      const uint64_t offset = instruction.src_loc();
+      const InstructionBoundaries::Entry *boundary = facts.boundaries->find(offset);
+      if (name != "s_barrier_wait" || !boundary || boundary->size != 4 || instruction.size() != 4 ||
+          boundary->clause || boundary->clause_member ||
+          instruction.raw_encoding()[0] != 0xbf940000u) {
+        return false;
+      }
+      StaticBarrierMember member{.offset = offset, .bytes = std::vector<uint8_t>(4)};
+      std::memcpy(member.bytes.data(), instruction.raw_encoding(), 4);
+      sites.push_back({.member = std::move(member),
+                       .form = PhysicalDropForm::StandaloneWait,
+                       .barrier_id = 0,
+                       .peer_offset = std::nullopt});
+    }
+  }
+  std::ranges::sort(sites, {}, [](const PhysicalDropSite &site) { return site.member.offset; });
+  return !sites.empty();
+}
+
+void qualify_physical(const FaultSourceFacts &facts, IsaFamily family, FaultBarrierRecord &record) {
+  if (facts.owner.entry.starts_with("__amd_rocclr_") ||
+      (family != IsaFamily::Rdna4 && family != IsaFamily::Cdna5)) {
+    record.physical_error = {
+        .code = FaultMutationErrorCode::UnsupportedForm,
+        .offset = 0,
+        .message = "physical Drop excludes ROCclr helpers and requires RDNA4 or CDNA5"};
+    return;
+  }
+  if (record.error.code != FaultMutationErrorCode::None) {
+    if (family != IsaFamily::Rdna4 || !standalone_waits(facts, record.sites)) {
+      record.physical_error = record.error;
+    }
+    return;
+  }
+  for (const StaticBarrier &pair : record.barriers) {
+    const StaticBarrierMember &signal = pair.members.front();
+    const StaticBarrierMember &wait = pair.members.back();
+    // SOP1 signal has no destination. Reject aliases with nonzero SDST.
+    uint32_t word = 0;
+    std::memcpy(&word, signal.bytes.data(), sizeof(word));
+    if ((word & 0x007f0000u) != 0) {
+      record.physical_error = {.code = FaultMutationErrorCode::UnsupportedForm,
+                               .offset = signal.offset,
+                               .message = "noncanonical barrier signal"};
+      return;
+    }
+    record.sites.push_back({.member = signal,
+                            .form = PhysicalDropForm::Signal,
+                            .barrier_id = pair.barrier_id,
+                            .peer_offset = wait.offset});
+    record.sites.push_back({.member = wait,
+                            .form = PhysicalDropForm::Wait,
+                            .barrier_id = pair.barrier_id,
+                            .peer_offset = signal.offset});
+  }
+}
+} // namespace
 
 void FaultMutationContext::qualify_drop() const {
   const rj_code_target_id_t target = source().target_id();
@@ -149,6 +275,7 @@ void FaultMutationContext::qualify_drop() const {
       record->error = {.code = FaultMutationErrorCode::UnsupportedForm,
                        .offset = 0,
                        .message = "descriptor wave mode is not admitted by this barrier family"};
+      record->physical_error = record->error;
     } else {
       StaticBarrierError barrier_error;
       FailureOr<std::vector<StaticBarrier>> barriers =
@@ -165,6 +292,7 @@ void FaultMutationContext::qualify_drop() const {
           return barrier.members.front().offset;
         });
       }
+      qualify_physical(facts, target_facts->family, *record);
     }
     state_->kernels.push_back(std::move(record));
   }
@@ -172,8 +300,13 @@ void FaultMutationContext::qualify_drop() const {
 
 FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationContext &context,
                                                         std::string_view entry,
-                                                        FaultMutationError &error) {
+                                                        FaultMutationError &error,
+                                                        DropProfile profile) {
   error = {};
+  if (profile != DropProfile::Logical && profile != DropProfile::Physical) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
+                                 "unknown Drop profile");
+  }
   // Preserve header and recipe-policy error precedence before structural analysis.
   const std::span<const uint8_t> image = context.image();
   Elf64_Ehdr header = {};
@@ -218,12 +351,13 @@ FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationConte
       kernels, [&](const std::shared_ptr<const FaultBarrierRecord> &candidate) {
         return candidate->owner.entry == entry;
       });
-  if (record->error.code != FaultMutationErrorCode::None) {
-    error = record->error;
+  error = profile == DropProfile::Physical ? record->physical_error : record->error;
+  if (error.code != FaultMutationErrorCode::None) {
     return Result::failure();
   }
   FaultBarrierInventory inventory;
   inventory.record_ = record;
+  inventory.profile_ = profile;
   return inventory;
 }
 
@@ -238,8 +372,10 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
   const std::shared_ptr<const FaultBarrierRecord> record = selection.record_.lock();
   // Only selection can bind the private record and validated ordinal. The matching
   // live context retains that immutable record throughout apply.
-  assert(record && selection.ordinal_ < record->barriers.size());
-  const StaticBarrier &barrier = record->barriers[selection.ordinal_];
+  assert(record);
+  const PhysicalDropSite *site =
+      selection.physical_site_ ? &record->sites[selection.ordinal_] : nullptr;
+  const StaticBarrier *barrier = site ? nullptr : &record->barriers[selection.ordinal_];
   const IsaTargetDescriptor *target =
       default_isa_target_registry().find(context.source().target_id());
   // Only successful analyze/discover can produce a bound selection. That path
@@ -259,8 +395,8 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
   const StaticBarrier *companion =
       selection.companion_ordinal_ ? &record->barriers[*selection.companion_ordinal_] : nullptr;
   std::vector<uint64_t> offsets;
-  auto queue_barrier = [&](const StaticBarrier &selected) {
-    for (const StaticBarrierMember &member : selected.members) {
+  auto queue_barrier = [&](std::span<const StaticBarrierMember> members) {
+    for (const StaticBarrierMember &member : members) {
       offsets.push_back(member.offset);
       InstructionReplacement replacement = {.expected_bytes = member.bytes,
                                             .replacement_bytes =
@@ -274,9 +410,13 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
       instrumentor->add_point(std::move(point));
     }
   };
-  queue_barrier(barrier);
+  if (site) {
+    queue_barrier({&site->member, 1});
+  } else {
+    queue_barrier(barrier->members);
+  }
   if (companion) {
-    queue_barrier(*companion);
+    queue_barrier(companion->members);
   }
   InstrumentedCodeObject applied = instrumentor->patch();
   if (applied.edit_error) {
@@ -311,13 +451,19 @@ FailureOr<DropBarrierResult> apply_drop_barrier(const FaultMutationContext &cont
           "Static mutation affects every executed occurrence of each selected logical barrier.",
           "Same-block membership does not prove barrier convergence.",
           "Execution and detector qualification have not been performed."}};
-  if (barrier.scope == StaticBarrierScope::Cluster ||
+  if (site) {
+    result.assumptions.front() =
+        "Static mutation affects every executed occurrence of the selected instruction.";
+  }
+  if (site && site->peer_offset) {
+    result.assumptions.emplace_back(kDestructiveDropWarning);
+  } else if (site && site->form == PhysicalDropForm::StandaloneWait) {
+    result.assumptions.emplace_back(kStandaloneWaitAssumption);
+  }
+  if ((site && site->barrier_id == -3) ||
+      (barrier && barrier->scope == StaticBarrierScope::Cluster) ||
       (companion && companion->scope == StaticBarrierScope::Cluster)) {
-    result.assumptions.emplace_back(
-        "Cluster barrier -3 assumes a clustered dispatch with multiple workgroups per cluster; "
-        "it is inert otherwise. A valid pristine barrier requires exactly one signal per workgroup "
-        "after workgroup synchronization, with every wave waiting. Static qualification does not "
-        "verify workgroup size or this protocol.");
+    result.assumptions.emplace_back(kClusterBarrierAssumption);
   }
   return result;
 }

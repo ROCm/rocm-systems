@@ -74,6 +74,7 @@ struct FaultSourceFacts {
   const InstructionBoundaries *boundaries = nullptr;
 };
 
+enum class DropProfile;
 class FaultBarrierInventory;
 class DropBarrierSelection;
 class LdsInventory;
@@ -134,8 +135,9 @@ private:
   friend FailureOr<struct DropBarrierResult> apply_drop_barrier(const FaultMutationContext &,
                                                                 const DropBarrierSelection &,
                                                                 FaultMutationError &);
-  friend FailureOr<FaultBarrierInventory>
-  discover_drop_barriers(const FaultMutationContext &, std::string_view, FaultMutationError &);
+  friend FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationContext &,
+                                                                 std::string_view,
+                                                                 FaultMutationError &, DropProfile);
   friend FailureOr<LdsInventory> discover_lds_wrong_address(const FaultMutationContext &,
                                                             std::string_view, FaultMutationError &);
   friend FailureOr<struct LdsResult> apply_lds_wrong_address(const FaultMutationContext &,

@@ -52,6 +52,7 @@ using test::kSignal;
 using test::kWait;
 using test::kWaitDscnt;
 constexpr uint32_t kEnd = 0xbfb00000u;
+constexpr uint32_t kWaitZero = 0xbf940000u;
 
 using test::checked_encoding;
 
@@ -192,6 +193,219 @@ TEST_P(FaultDropBarrierFamily, GroupDropsTwoExactBarriersAndPreservesSibling) {
   EXPECT_TRUE(select_drop_barrier_group(first, group.value(), error).failed());
   EXPECT_TRUE(select_drop_barrier_group(group.value(), second, error).failed());
   EXPECT_TRUE(select_drop_barrier_group(first, {}, error).failed());
+}
+
+// The fixture supplies both the offset and the original word. Do not derive
+// either from selection, and use the ISA encoding of s_nop 0 directly.
+void expect_physical_drop(const FaultMutationContext &context, const DropBarrierSelection &selected,
+                          uint64_t offset, uint32_t original, IsaFamily family) {
+  ASSERT_TRUE(selected.physical_site());
+  EXPECT_EQ(selected.physical_site()->member.offset, offset);
+  test::ExpectedReplacement edit{.offset = offset,
+                                 .expected = std::vector<uint8_t>(4),
+                                 .replacement = {0x00, 0x00, 0x80, 0xbf}};
+  std::memcpy(edit.expected.data(), &original, sizeof(original));
+  EXPECT_EQ(selected.physical_site()->member.bytes, edit.expected);
+  const std::optional<std::vector<uint8_t>> expected =
+      test::expected_replacement_image(context.source(), {&edit, 1}, family);
+  ASSERT_TRUE(expected);
+  FaultMutationError error;
+  const FailureOr<DropBarrierResult> result = apply_drop_barrier(context, selected, error);
+  ASSERT_TRUE(result.succeeded()) << error.message;
+  EXPECT_EQ(result.value().logical_mutation_count, 1u);
+  EXPECT_EQ(result.value().physical_edit_count, 1u);
+  EXPECT_EQ(std::ranges::any_of(result.value().assumptions,
+                                [](const std::string &message) {
+                                  return message.find("removes no workgroup synchronization") !=
+                                         std::string::npos;
+                                }),
+            original == kWaitZero);
+  EXPECT_EQ(result.value().image, *expected);
+  const AmdGpuCodeObject mutant(result.value().image.data(), result.value().image.size());
+  ASSERT_TRUE(mutant.is_valid());
+  ASSERT_EQ(mutant.text_sections().size(), 1u);
+  const Section &text = *mutant.text_sections().front();
+  const uint64_t cave = context.source().text_sections().front()->size();
+  ASSERT_GE(text.size(), cave + 8);
+  std::unique_ptr<Decoder> decoder =
+      Decoder::create(default_isa_target_registry(), context.source().target_id());
+  ASSERT_TRUE(decoder);
+  EXPECT_TRUE(branch_reaches(*decoder, text, offset, cave));
+  EXPECT_TRUE(branch_reaches(*decoder, text, cave + 4, offset + 4));
+  uint32_t word = 0;
+  std::memcpy(&word, reinterpret_cast<const uint8_t *>(text.data()) + cave, sizeof(word));
+  const DecodeResult instruction = decoder->decode_window(std::span(&word, 1), cave);
+  ASSERT_TRUE(instruction.succeeded());
+  EXPECT_EQ(instruction.value()->mnemonic(), "s_nop");
+  ASSERT_EQ(instruction.value()->num_src_operands(), 1u);
+  EXPECT_EQ(instruction.value()->src_operand(0)->encoding_value(), 0u);
+}
+
+TEST(FaultDropBarrier, PhysicalWaitZeroUsesIndependentSourceOrderAndExactPrecedence) {
+  const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+      test::kDropRows[2], {kWaitZero, 0xd8340000u, 0, kWaitZero, kEnd});
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  EXPECT_TRUE(discover_drop_barriers(context, "test_kernel", error).failed());
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error, DropProfile::Physical);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  EXPECT_TRUE(inventory.value().barriers().empty());
+  ASSERT_EQ(inventory.value().physical_sites().size(), 2u);
+  EXPECT_TRUE(select_drop_barrier(inventory.value(), {}, error).failed());
+  const FailureOr<DropBarrierSelection> second =
+      select_physical_drop(inventory.value(), {.exact = std::nullopt, .ordinal = 1}, error);
+  ASSERT_TRUE(second.succeeded()) << error.message;
+  const FailureOr<DropBarrierSelection> exact =
+      select_physical_drop(inventory.value(), {.exact = second.value(), .ordinal = 0}, error);
+  ASSERT_TRUE(exact.succeeded());
+  expect_physical_drop(context, exact.value(), 12, kWaitZero, IsaFamily::Rdna4);
+  EXPECT_TRUE(select_physical_drop(inventory.value(), {.exact = std::nullopt, .ordinal = 2}, error)
+                  .failed());
+  EXPECT_TRUE(
+      select_physical_drop(inventory.value(), {.exact = DropBarrierSelection{}}, error).failed());
+  EXPECT_TRUE(std::ranges::equal(context.image(), image));
+}
+
+TEST(FaultDropBarrier, BothPhysicalHalvesRequireOptInEvenForExactSelection) {
+  for (const test::DropTargetRow &row : test::kDropRows) {
+    if (!row.split) {
+      continue;
+    }
+    SCOPED_TRACE(row.name);
+    const std::vector<uint8_t> image =
+        test::make_barrier_elf_for_target(row, {kSignal, kWait, kEnd}, true);
+    const FaultMutationContext context(image);
+    const FaultMutationContext foreign(image);
+    FaultMutationError error;
+    const FailureOr<FaultBarrierInventory> inventory =
+        discover_drop_barriers(context, "test_kernel0", error, DropProfile::Physical);
+    const FailureOr<FaultBarrierInventory> sibling =
+        discover_drop_barriers(context, "test_kernel1", error, DropProfile::Physical);
+    const FailureOr<FaultBarrierInventory> logical =
+        discover_drop_barriers(context, "test_kernel0", error);
+    ASSERT_TRUE(inventory.succeeded() && sibling.succeeded() && logical.succeeded())
+        << error.message;
+    ASSERT_EQ(inventory.value().physical_sites().size(), 2u);
+    const DropBarrierSelection whole = select_barrier_for_test(logical.value());
+    EXPECT_TRUE(
+        select_physical_drop(inventory.value(), {.exact = whole, .allow_destructive = true}, error)
+            .failed());
+    for (size_t index = 0; index < 2; ++index) {
+      PhysicalDropSelector request{.exact = std::nullopt, .ordinal = index};
+      EXPECT_TRUE(select_physical_drop(inventory.value(), request, error).failed());
+      EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+      request.allow_destructive = true;
+      const FailureOr<DropBarrierSelection> selected =
+          select_physical_drop(inventory.value(), request, error);
+      ASSERT_TRUE(selected.succeeded()) << error.message;
+      const DropBarrierSelection &half = selected.value();
+      ASSERT_TRUE(half.physical_site());
+      EXPECT_EQ(half.physical_site()->peer_offset, 4 * (1 - index));
+      EXPECT_TRUE(select_physical_drop(inventory.value(), {.exact = half}, error).failed());
+      EXPECT_TRUE(select_drop_barrier(logical.value(), {.exact = half}, error).failed());
+      EXPECT_TRUE(select_drop_barrier_group(whole, half, error).failed());
+      EXPECT_TRUE(select_drop_barrier_group(half, whole, error).failed());
+      request.exact = half;
+      request.ordinal = 1 - index;
+      EXPECT_TRUE(select_physical_drop(sibling.value(), request, error).failed());
+      EXPECT_TRUE(apply_drop_barrier(foreign, half, error).failed());
+      const FailureOr<DropBarrierSelection> replay =
+          select_physical_drop(inventory.value(), request, error);
+      ASSERT_TRUE(replay.succeeded());
+      expect_physical_drop(context, replay.value(), 4 * index, index ? kWait : kSignal, row.arch);
+    }
+    EXPECT_TRUE(std::ranges::equal(context.image(), image));
+  }
+}
+
+TEST(FaultDropBarrier, PhysicalClusterRequiresSameBlockEvenWithConditionalSignalArm) {
+  constexpr uint32_t signal = 0xbe804ec3u;
+  constexpr uint32_t wait = 0xbf94fffdu;
+  FaultMutationError error;
+  for (const std::vector<uint32_t> &words : std::vector<std::vector<uint32_t>>{
+           {0xbfa20001u, signal, 0x3600009fu, 0xbf048475u, wait, kEnd},
+           {0xbfa20002u, 0xbf800000u, signal, 0x3600009fu, 0xbf048475u, wait, kEnd}}) {
+    const FaultMutationContext context(make_gfx1250_barrier_elf(words));
+    EXPECT_TRUE(
+        discover_drop_barriers(context, "test_kernel", error, DropProfile::Physical).failed());
+    EXPECT_EQ(error.code, FaultMutationErrorCode::IncompleteSelection);
+  }
+  const FaultMutationContext context(make_gfx1250_barrier_elf({signal, kMov, wait, kEnd}));
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error, DropProfile::Physical);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  const FailureOr<DropBarrierSelection> selected = select_physical_drop(
+      inventory.value(), {.exact = std::nullopt, .ordinal = 1, .allow_destructive = true}, error);
+  ASSERT_TRUE(selected.succeeded());
+  expect_physical_drop(context, selected.value(), 8, wait, kArch);
+}
+
+TEST(FaultDropBarrier, PhysicalEmissionFailureLeavesSourceAvailableForPeer) {
+  // The signal's trampoline return exceeds simm16 by one word. The wait fits.
+  std::vector<uint32_t> words(32768, 0xbf800000u);
+  words[0] = kSignal;
+  words[1] = kWait;
+  words.back() = kEnd;
+  const std::vector<uint8_t> image = make_gfx1250_barrier_elf(words);
+  const FaultMutationContext context(image);
+  FaultMutationError error;
+  const FailureOr<FaultBarrierInventory> inventory =
+      discover_drop_barriers(context, "test_kernel", error, DropProfile::Physical);
+  ASSERT_TRUE(inventory.succeeded()) << error.message;
+  PhysicalDropSelector request{.exact = std::nullopt, .allow_destructive = true};
+  const FailureOr<DropBarrierSelection> signal =
+      select_physical_drop(inventory.value(), request, error);
+  ASSERT_TRUE(signal.succeeded());
+  EXPECT_TRUE(apply_drop_barrier(context, signal.value(), error).failed());
+  EXPECT_TRUE(std::ranges::equal(context.image(), image));
+  request.ordinal = 1;
+  const FailureOr<DropBarrierSelection> wait =
+      select_physical_drop(inventory.value(), request, error);
+  ASSERT_TRUE(wait.succeeded());
+  expect_physical_drop(context, wait.value(), 4, kWait, kArch);
+}
+
+TEST(FaultDropBarrier, PhysicalRejectsUnqualifiedBarriersAndRuntimeKernels) {
+  FaultMutationError error;
+  for (const std::vector<uint32_t> &words :
+       std::vector<std::vector<uint32_t>>{{kSignal, kEnd},
+                                          {kWait, kEnd},
+                                          {kSignal, kWaitZero, kEnd},
+                                          {0xbf850000u, kWaitZero, kEnd},
+                                          {kWaitZero, kSignal, kWait, kEnd},
+                                          {0xbe814ec1u, kWait, kEnd},
+                                          {0xbe804e81u, 0xbf940001u, kEnd},
+                                          {0xbe804e7du, kWait, kEnd},
+                                          {0xbe804ec2u, 0xbf94fffeu, kEnd},
+                                          {kSignal, kSignal, kWait, kEnd}}) {
+    const std::vector<uint8_t> image = test::make_barrier_elf_for_target(test::kDropRows[2], words);
+    const FaultMutationContext context(image);
+    EXPECT_TRUE(
+        discover_drop_barriers(context, "test_kernel", error, DropProfile::Physical).failed())
+        << std::hex << words[0];
+  }
+  const FaultMutationContext cdna(make_gfx1250_barrier_elf({kWaitZero, kEnd}));
+  EXPECT_TRUE(discover_drop_barriers(cdna, "test_kernel", error, DropProfile::Physical).failed());
+
+  std::vector<uint8_t> image =
+      test::make_barrier_elf_for_target(test::kDropRows[2], {kWaitZero, kEnd});
+  constexpr char name[] = "\0__amd_rocclr_fillBufferAligned.kd";
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  const size_t offset = header.e_shoff + 4 * sizeof(Elf64_Shdr);
+  Elf64_Shdr strings{};
+  std::memcpy(&strings, image.data() + offset, sizeof(strings));
+  ASSERT_EQ(strings.sh_type, SHT_STRTAB);
+  strings.sh_offset = image.size();
+  strings.sh_size = sizeof(name);
+  std::memcpy(image.data() + offset, &strings, sizeof(strings));
+  image.insert(image.end(), std::begin(name), std::end(name));
+  const FaultMutationContext helper(image);
+  EXPECT_TRUE(
+      discover_drop_barriers(helper, "__amd_rocclr_fillBufferAligned", error, DropProfile::Physical)
+          .failed());
+  EXPECT_NE(error.message.find("ROCclr"), std::string::npos) << error.message;
 }
 
 TEST(FaultDropBarrier, GroupPreservesInterveningBarrierAndReportsCompanionScope) {
