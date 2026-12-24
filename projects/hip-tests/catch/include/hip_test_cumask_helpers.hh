@@ -200,6 +200,9 @@ inline int CheckCuMaskEnvironment() {
 // =================================================================================================
 /// Accept only architectures and execution modes with a known HIP mask mapping.
 inline Configuration CheckCuMaskSupport(const std::string& arch) {
+  if (HT_WIN && arch != "gfx1201") {
+    HIP_SKIP_TEST("Windows ROCr CU mask ordering has only been verified on gfx1201");
+  }
   // Match CLR's default and boolean flag parser. Native WGP targets have their own mapping.
   const char* flag = std::getenv("GPU_ENABLE_WGP_MODE");
   const bool clr_wgp = !flag || std::string_view(flag) == "true" || std::atoi(flag) != 0;
