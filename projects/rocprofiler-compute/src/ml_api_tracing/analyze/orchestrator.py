@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import pandas as pd
 
 from ml_api_tracing.analyze.call_tree import (
+    attach_unattributed_dispatches,
     attach_unlocated_trees_by_launcher_thread,
     nest_marker_intervals,
     prune_cpu_only_call_trees,
@@ -120,7 +121,7 @@ def _build_ml_api_call_trees(
     joined_passes = [
         join_marker_counter_pass(pair.marker_df, pair.counter_df) for pair in pairs
     ]
-    _warn_unmatched_kernels(joined_passes, diagnostics)
+    unmatched_rows = _warn_unmatched_kernels(joined_passes, diagnostics)
     workload.ml_api_trace_df = apply_parsed_function_columns(
         collapse_matching_markers_across_passes([
             group_marker_pass(joined) for joined in joined_passes
@@ -135,20 +136,22 @@ def _build_ml_api_call_trees(
         for node in roots:
             rollup_node_stats(node)
     _warn_about(forest, record_missing_source_location_errors, diagnostics)
+    attach_unattributed_dispatches(forest, unmatched_rows)
 
 
 def _warn_unmatched_kernels(
     joined_passes: List[pd.DataFrame],
     diagnostics: _MlApiTraceDiagnostics,
-) -> None:
-    """Warn once about dispatches with no marker in any pass."""
+) -> pd.DataFrame:
+    """Warn about dispatches with no operator marker."""
     unmatched = [unmatched_kernel_rows(joined) for joined in joined_passes]
     unmatched = [rows for rows in unmatched if not rows.empty]
     if not unmatched:
-        return
+        return pd.DataFrame()
     rows = pd.concat(unmatched, ignore_index=True)
     names = list(dict.fromkeys(str(name) for name in rows["Kernel_Name"]))
     diagnostics.report(UnaccountedKernelError(len(rows), names))
+    return rows
 
 
 def _group_ml_api_issues_by_type(
