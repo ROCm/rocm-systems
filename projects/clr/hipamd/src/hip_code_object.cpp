@@ -230,8 +230,16 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar) {
             status, managedVar.c_str());
     return status;
   }
+  // The device variable is a slot that holds exactly one pointer to the
+  // managed memory. Any other size means the code object is malformed.
+  if (mem->getSize() != sizeof(pointer)) {
+    ClPrint(amd::LOG_ERROR, amd::LOG_API,
+            "Managed variable %s has invalid size %zu, expected %zu", managedVar.c_str(),
+            mem->getSize(), sizeof(pointer));
+    return hipErrorInvalidImage;
+  }
   // copy managed memory pointer to the managed device variable
-  status = ihipMemcpy(reinterpret_cast<address>(memDevPtr(mem)), &pointer, mem->getSize(),
+  status = ihipMemcpy(reinterpret_cast<address>(memDevPtr(mem)), &pointer, sizeof(pointer),
                       hipMemcpyHostToDevice, *stream);
   if (status != hipSuccess) {
     ClPrint(amd::LOG_ERROR, amd::LOG_API, "Status %d, failed to copy device ptr:%s", status,
