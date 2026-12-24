@@ -18,10 +18,26 @@ from pc_sampling.code_object_analysis import (
     CodeObjectDisassembly,
     load_code_object_disassemblies,
 )
+from pc_sampling.instruction_types import ExecutionPipeline
 from utils.file_io import load_pc_sampling_results, read_profiling_csv
 from utils.logger import console_warning
 from utils.utils_analysis import find_native_artifacts, number_gpus_by_node
 from utils.utils_common import NATIVE_PC_SAMPLING_FBASE
+
+# The SDK names every instruction type and stall reason with these prefixes.
+SDK_INSTRUCTION_TYPE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_TYPE_"
+STALL_REASON_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
+
+# The issue and stall bits of each execution pipeline of the SIMD of a
+# stochastic sample. The columns are named after the fields of the SDK snapshot.
+ISSUE_BIT_COLUMNS = {
+    pipeline.value: f"arb_state_issue_{pipeline.value.lower()}"
+    for pipeline in ExecutionPipeline
+}
+STALL_BIT_COLUMNS = {
+    pipeline.value: f"arb_state_stall_{pipeline.value.lower()}"
+    for pipeline in ExecutionPipeline
+}
 
 SAMPLE_COLUMNS = [
     "code_object_id",
@@ -30,10 +46,28 @@ SAMPLE_COLUMNS = [
     "kernel_id",
     "wave_issued",
     "exec_mask",
-    "wave_cnt",
+    "wave_count",
     "stall_reason",
-    "inst_type",
+    "sdk_instruction_type",
+    *ISSUE_BIT_COLUMNS.values(),
+    *STALL_BIT_COLUMNS.values(),
 ]
+
+# A host trap sample leaves the stochastic columns empty, so they need types
+# that hold a missing value. exec_mask uses all 64 bits.
+SAMPLE_DTYPES = {
+    "exec_mask": "UInt64",
+    "wave_issued": "Int64",
+    "wave_count": "Float64",
+    "stall_reason": "string",
+    "sdk_instruction_type": "string",
+    **{column: "boolean" for column in ISSUE_BIT_COLUMNS.values()},
+    **{column: "boolean" for column in STALL_BIT_COLUMNS.values()},
+}
+
+# The native tool names the SDK instruction type inst_type, after the field of
+# the SDK record.
+NATIVE_TOOL_SDK_INSTRUCTION_TYPE_COLUMN = "inst_type"
 
 NATIVE_TOOL_SAMPLE_COLUMNS = [
     "dispatch_id",
@@ -41,19 +75,20 @@ NATIVE_TOOL_SAMPLE_COLUMNS = [
     "code_object_offset",
     "exec_mask",
     "wave_issued",
-    "inst_type",
+    NATIVE_TOOL_SDK_INSTRUCTION_TYPE_COLUMN,
     "stall_reason",
     "wave_count",
+    *ISSUE_BIT_COLUMNS.values(),
+    *STALL_BIT_COLUMNS.values(),
 ]
 
-# A host trap sample leaves the stochastic columns empty, so they need types
-# that hold a missing value. exec_mask uses all 64 bits.
 NATIVE_TOOL_SAMPLE_DTYPES = {
-    "exec_mask": "UInt64",
-    "wave_issued": "Int64",
-    "wave_count": "Float64",
-    "inst_type": "string",
-    "stall_reason": "string",
+    (
+        NATIVE_TOOL_SDK_INSTRUCTION_TYPE_COLUMN
+        if column == "sdk_instruction_type"
+        else column
+    ): dtype
+    for column, dtype in SAMPLE_DTYPES.items()
 }
 
 DISPATCH_COLUMNS = [
@@ -102,7 +137,15 @@ class PcSamples:
     disassemblies: List[CodeObjectDisassembly]
 
 
-def load_pc_samples(workload_path: str) -> List[PcSamples]:
+@dataclass(frozen=True)
+class WorkloadPcSamples:
+    """The PC samples of every process of a workload, and the GPU they ran on."""
+
+    gpu_arch: str
+    processes: List[PcSamples]
+
+
+def load_pc_samples(workload_path: str, gpu_arch: str) -> WorkloadPcSamples:
     """Load the PC samples of every process in a workload.
 
     The files of the native tool are read when they hold samples. Otherwise the
@@ -115,12 +158,16 @@ def load_pc_samples(workload_path: str) -> List[PcSamples]:
         if artifact.fbase == NATIVE_PC_SAMPLING_FBASE
     ]
     if not any(artifact.pc_samples is not None for artifact in artifacts):
-        return [
-            pc_samples_from_sdk_json(
-                tool_data, disassemblies.get(int(tool_data["metadata"]["pid"]), [])
-            )
-            for tool_data in load_pc_sampling_results(workload_path)
-        ]
+        return WorkloadPcSamples(
+            gpu_arch=gpu_arch,
+            processes=[
+                pc_samples_from_sdk_json(
+                    tool_data,
+                    disassemblies.get(int(tool_data["metadata"]["pid"]), []),
+                )
+                for tool_data in load_pc_sampling_results(workload_path)
+            ],
+        )
 
     # Number the GPUs over the agents of every process, so a GPU keeps one id.
     gpu_by_node = number_gpus_by_node(
@@ -129,15 +176,17 @@ def load_pc_samples(workload_path: str) -> List[PcSamples]:
             ignore_index=True,
         )
     )
-    pc_samples = []
+    processes = []
     for artifact in artifacts:
         # A process whose kernels caught no samples writes no samples file.
         samples = (
             read_profiling_csv(artifact.pc_samples, dtype=NATIVE_TOOL_SAMPLE_DTYPES)
             if artifact.pc_samples is not None
-            else pd.DataFrame(columns=NATIVE_TOOL_SAMPLE_COLUMNS)
+            else pd.DataFrame(columns=NATIVE_TOOL_SAMPLE_COLUMNS).astype(
+                NATIVE_TOOL_SAMPLE_DTYPES
+            )
         )
-        pc_samples.append(
+        processes.append(
             pc_samples_from_native_tool(
                 artifact.pid,
                 samples,
@@ -147,7 +196,7 @@ def load_pc_samples(workload_path: str) -> List[PcSamples]:
                 disassemblies.get(artifact.pid, []),
             )
         )
-    return pc_samples
+    return WorkloadPcSamples(gpu_arch=gpu_arch, processes=processes)
 
 
 def pc_samples_from_native_tool(
@@ -168,13 +217,9 @@ def pc_samples_from_native_tool(
         .reset_index(drop=True)
     )
     kernel_by_dispatch = dict(zip(dispatches["dispatch_id"], dispatches["kernel_id"]))
-    samples = samples.rename(columns={"wave_count": "wave_cnt"})
-    samples["kernel_id"] = (
-        samples["dispatch_id"].map(kernel_by_dispatch).astype("Int64")
-    )
-    # A stall reason is valid only for a wave that did not issue.
-    issued = samples["wave_issued"].eq(1).fillna(False).astype(bool)
-    samples["stall_reason"] = samples["stall_reason"].mask(issued)
+    samples = samples.rename(
+        columns={NATIVE_TOOL_SDK_INSTRUCTION_TYPE_COLUMN: "sdk_instruction_type"}
+    ).assign(kernel_id=samples["dispatch_id"].map(kernel_by_dispatch))
     # A sample holds an offset from the load address of its code object. The
     # disassembly holds load addresses.
     instructions = {
@@ -189,7 +234,7 @@ def pc_samples_from_native_tool(
     }
     return PcSamples(
         pid=pid,
-        samples=samples[SAMPLE_COLUMNS],
+        samples=_to_sample_frame(samples)[SAMPLE_COLUMNS],
         dispatches=dispatches,
         kernels=kernels[KERNEL_COLUMNS],
         load_bases={
@@ -224,6 +269,7 @@ def load_pc_sample_records(tool_data: Dict[str, Any]) -> pd.DataFrame:
     """Flatten the PC sample arrays of the SDK JSON into one row per sample.
 
     inst_index points into the instruction and comment strings of the record.
+    The SDK JSON has no issue and stall bits, so those columns stay empty.
     """
     buffer_records = tool_data["buffer_records"]
     samples = (
@@ -254,24 +300,16 @@ def load_pc_sample_records(tool_data: Dict[str, Any]) -> pd.DataFrame:
             "kernel_id": dispatch_to_kernel_id.get(dispatch_id),
             "wave_issued": record.get("wave_issued"),
             "exec_mask": record.get("exec_mask"),
-            "wave_cnt": record.get("wave_cnt"),
-            # A stall reason is valid only for a wave that did not issue.
-            "stall_reason": (
-                None
-                if record.get("wave_issued")
-                else record.get("snapshot", {}).get("stall_reason")
-            ),
-            "inst_type": record.get("inst_type"),
+            "wave_count": record.get("wave_cnt"),
+            "stall_reason": record.get("snapshot", {}).get("stall_reason"),
+            "sdk_instruction_type": record.get("inst_type"),
         })
 
-    df = pd.DataFrame(rows, columns=["inst_index", *SAMPLE_COLUMNS])
+    records = pd.DataFrame(rows, columns=["inst_index", *SAMPLE_COLUMNS])
     # A column of integers and missing values becomes float64, which cannot
     # hold a 64-bit mask exactly. UInt64 keeps every bit.
-    df["exec_mask"] = pd.array([row["exec_mask"] for row in rows], dtype="UInt64")
-    # Float64 keeps a missing wave_cnt missing. With object dtype, np.minimum
-    # replaces it with the bound of 100.
-    df["wave_cnt"] = df["wave_cnt"].astype("Float64")
-    return df
+    records["exec_mask"] = pd.array([row["exec_mask"] for row in rows], dtype="UInt64")
+    return _to_sample_frame(records)
 
 
 def build_agent_to_gpu_map_from_json(
@@ -300,6 +338,24 @@ def process_pc_sampling_kernel_traces(
     # Dispatch ids restart in every process. Number them over all processes.
     combined_trace["Dispatch_Id"] = range(1, len(combined_trace) + 1)
     return combined_trace
+
+
+def _to_sample_frame(samples: pd.DataFrame) -> pd.DataFrame:
+    """Give the samples of both producers the same types and values.
+
+    Instruction types and stall reasons lose their SDK prefix. A stall reason is
+    kept only for a wave that did not issue.
+    """
+    samples = samples.astype({**SAMPLE_DTYPES, "kernel_id": "Int64"})
+    issued = samples["wave_issued"].eq(1).fillna(False)
+    return samples.assign(
+        sdk_instruction_type=samples["sdk_instruction_type"].str.removeprefix(
+            SDK_INSTRUCTION_TYPE_PREFIX
+        ),
+        stall_reason=samples["stall_reason"]
+        .str.removeprefix(STALL_REASON_PREFIX)
+        .mask(issued),
+    )
 
 
 def _sdk_json_instructions(

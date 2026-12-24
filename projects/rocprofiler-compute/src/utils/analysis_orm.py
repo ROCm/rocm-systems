@@ -39,7 +39,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, declarative_base, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
 from sqlalchemy.sql import Select
-from sqlalchemy.sql.expression import ColumnElement, Subquery
+from sqlalchemy.sql.expression import Subquery
 
 from pc_sampling.source_snapshot_analysis import (
     SOURCE_FRAME_SEPARATOR,
@@ -48,7 +48,7 @@ from pc_sampling.source_snapshot_analysis import (
 from utils.logger import console_debug, console_error, console_warning
 
 PREFIX = "compute_"
-SCHEMA_VERSION = "2.5.2"
+SCHEMA_VERSION = "2.6.0"
 
 
 Base = declarative_base()
@@ -171,6 +171,10 @@ class Kernel(Base):
     roofline_data_points = relationship("KernelRooflineData", back_populates="kernel")
     # Kernel is compiled into one symbol per code object that holds it
     kernel_symbols = relationship("KernelSymbol", back_populates="kernel")
+    # Kernel has at most one sample state, which aggregates its instruction lines
+    pc_sample_state = relationship(
+        "PCSampleState", back_populates="kernel", uselist=False
+    )
 
 
 class CodeObjectStore(Base):
@@ -225,7 +229,7 @@ class InstructionTypeLookup(Base):
     __tablename__ = f"{PREFIX}instruction_type_lookup"
 
     instruction_type_lookup_uuid = Column(Integer, primary_key=True)
-    # Deduplicated: one row per distinct static instruction-type string.
+    # One row per instruction type that the compiler assigns, such as VALU or VMEM
     text = Column(String, unique=True)
 
     instruction_lines = relationship(
@@ -244,9 +248,9 @@ class InstructionLine(Base):
         ForeignKey(f"{PREFIX}kernel_symbol.kernel_symbol_uuid"),
         nullable=False,
     )
-    # The execution pipeline that runs the instruction at this offset (VALU /
-    # MATRIX / SCALAR / ...), one value per line. Distinct from
-    # InstructionSample, which counts the issue state seen at each sample.
+    # The instruction type that the compiler assigns to the instruction at this
+    # offset, such as VALU or VMEM. InstructionSample instead counts the
+    # instruction types that the SDK reported in the samples.
     instruction_type_uuid = Column(
         Integer,
         ForeignKey(f"{PREFIX}instruction_type_lookup.instruction_type_lookup_uuid"),
@@ -358,16 +362,18 @@ class InstructionSourceLine(Base):
 
 
 class PCSampleState(Base):
-    """Holds the PC sampling counts of one instruction line or one source line.
+    """Holds the PC sampling counts of one instruction line, one source line or
+    one kernel.
 
-    The counts of a source line are the sums over all instructions whose inline
-    stack includes that source line.
+    The counts of a source line aggregate all instructions whose inline stack
+    includes that source line. The counts of a kernel aggregate its instructions.
     """
 
     __tablename__ = f"{PREFIX}pc_sample_state"
     __table_args__ = (
         CheckConstraint(
-            "(instruction_uuid IS NULL) != (source_line_uuid IS NULL)",
+            "(instruction_uuid IS NOT NULL) + (source_line_uuid IS NOT NULL)"
+            " + (kernel_uuid IS NOT NULL) = 1",
             name="pc_sample_state_one_owner",
         ),
     )
@@ -383,24 +389,42 @@ class PCSampleState(Base):
         ForeignKey(f"{PREFIX}source_line.source_line_uuid"),
         nullable=True,
     )
+    kernel_uuid = Column(
+        Integer, ForeignKey(f"{PREFIX}kernel.kernel_uuid"), nullable=True, unique=True
+    )
+    # The execution pipeline reported by the hardware for an instruction line.
+    # Null on source lines and kernels, and when no sample of the instruction
+    # line reported one.
+    hardware_instruction_type_uuid = Column(
+        Integer,
+        ForeignKey(
+            f"{PREFIX}hardware_instruction_type_lookup"
+            ".hardware_instruction_type_lookup_uuid"
+        ),
+        nullable=True,
+    )
     total_count = Column(Integer)
     issue_count = Column(Integer, nullable=True)
     stall_count = Column(Integer, nullable=True)
     active_thread_percent = Column(Float, nullable=True)
     wave_occupancy_percent = Column(Float, nullable=True)
-    # TODO: populate from record.dispatch_id, resolved to its dispatch row.
-    # Blocked: this table aggregates samples grouped by
-    # (code_object_id, code_object_offset, kernel_id), a key that spans
-    # dispatches, so no single dispatch describes a row. Meaningful only once
-    # dispatch joins that group key, which multiplies row count by
-    # dispatches-per-kernel. Until then this stays null and never resolves.
-    dispatch_uuid = Column(
-        Integer, ForeignKey(f"{PREFIX}dispatch.dispatch_uuid"), nullable=True
-    )
+    # Percents of the waves of all samples of the workload: the waves that were
+    # lost (hole), that issued (active), all of them (hotspot), and those that
+    # issued on the VALU and MATRIX execution pipelines.
+    hole_percent = Column(Float, nullable=True)
+    active_percent = Column(Float, nullable=True)
+    hotspot_percent = Column(Float, nullable=True)
+    valu_active_percent = Column(Float, nullable=True)
+    matrix_active_percent = Column(Float, nullable=True)
 
-    # State belongs to one instruction line or one source line
+    # State belongs to one instruction line, one source line or one kernel
     instruction_line = relationship("InstructionLine", back_populates="pc_sample_state")
     source_line = relationship("SourceLine", back_populates="pc_sample_state")
+    kernel = relationship("Kernel", back_populates="pc_sample_state")
+    # State of an instruction line has at most one hardware instruction type
+    hardware_instruction_type_lookup = relationship(
+        "HardwareInstructionTypeLookup", back_populates="pc_sample_states"
+    )
     # State has many stall-reason counts
     stall_reasons = relationship(
         "PCSampleStallReason", back_populates="pc_sample_state"
@@ -408,6 +432,18 @@ class PCSampleState(Base):
     # State has many issue-state counts
     instruction_samples = relationship(
         "InstructionSample", back_populates="pc_sample_state"
+    )
+
+
+class HardwareInstructionTypeLookup(Base):
+    __tablename__ = f"{PREFIX}hardware_instruction_type_lookup"
+
+    hardware_instruction_type_lookup_uuid = Column(Integer, primary_key=True)
+    # One row per execution pipeline, such as VALU or MATRIX
+    text = Column(String, unique=True)
+
+    pc_sample_states = relationship(
+        "PCSampleState", back_populates="hardware_instruction_type_lookup"
     )
 
 
@@ -877,11 +913,15 @@ class Database:
                 InstructionLine.code_object_offset.label("offset"),
                 InstructionLine.instruction,
                 InstructionTypeLookup.text.label("instruction_type"),
+                HardwareInstructionTypeLookup.text.label("hardware_instruction_type"),
                 PCSampleState.total_count.label("count"),
                 PCSampleState.issue_count,
                 PCSampleState.stall_count,
                 PCSampleState.wave_occupancy_percent,
                 PCSampleState.active_thread_percent,
+                PCSampleState.hole_percent,
+                PCSampleState.active_percent,
+                PCSampleState.hotspot_percent,
                 *Database._stall_reason_columns(stall_reasons),
                 source_chain_subquery.c.source.label("source"),
                 CodeObjectStore.code_object_id.label("code_object_id_cell"),
@@ -908,6 +948,11 @@ class Database:
             .outerjoin(
                 PCSampleState,
                 InstructionLine.instruction_uuid == PCSampleState.instruction_uuid,
+            )
+            .outerjoin(
+                HardwareInstructionTypeLookup,
+                PCSampleState.hardware_instruction_type_uuid
+                == HardwareInstructionTypeLookup.hardware_instruction_type_lookup_uuid,
             )
             .outerjoin(
                 PCSampleStallReason,
@@ -957,6 +1002,9 @@ class Database:
                 PCSampleState.stall_count,
                 PCSampleState.wave_occupancy_percent,
                 PCSampleState.active_thread_percent,
+                PCSampleState.hole_percent,
+                PCSampleState.active_percent,
+                PCSampleState.hotspot_percent,
                 *Database._stall_reason_columns(stall_reasons),
                 # DISTINCT removes the repeats that the stall-reason join adds.
                 # A source line without instructions gets an empty string.
@@ -1016,17 +1064,6 @@ class Database:
         ]
 
     @staticmethod
-    def _sample_weighted_average(percent: ColumnElement[Any]) -> ColumnElement[Any]:
-        """Average a percentage over sample states, weighted by sample count.
-
-        A state without the percentage adds no weight. The average is null when
-        no state has it.
-        """
-        return func.sum(percent * PCSampleState.total_count) / func.sum(
-            case((percent.is_not(None), PCSampleState.total_count))
-        )
-
-    @staticmethod
     def _compile_view_sql() -> dict[str, str]:
         """Build and compile the analysis views to SQLite SQL strings."""
         median_sort_subquery = (
@@ -1062,50 +1099,28 @@ class Database:
             .group_by(median_sort_subquery.c.kernel_uuid)
         ).subquery()
 
-        # Each kernel's count of each stall reason, summed over its instructions.
-        # The join through InstructionLine leaves out the source line states.
+        # The stall reason counts of each kernel as one JSON object
         kernel_stall_reason_subquery = (
             select(
-                KernelSymbol.kernel_uuid,
-                PCSampleStallReason.pc_sample_stall_reason_lookup_uuid,
-                func.sum(PCSampleStallReason.count).label("count"),
+                PCSampleStallReason.pc_sample_state_uuid,
+                func.json_group_object(
+                    PCSampleStallReasonLookup.text,
+                    PCSampleStallReason.count,
+                ).label("stall_reason"),
             )
             .select_from(PCSampleStallReason)
+            .join(
+                PCSampleStallReasonLookup,
+                PCSampleStallReason.pc_sample_stall_reason_lookup_uuid
+                == PCSampleStallReasonLookup.pc_sample_stall_reason_lookup_uuid,
+            )
             .join(
                 PCSampleState,
                 PCSampleStallReason.pc_sample_state_uuid
                 == PCSampleState.pc_sample_state_uuid,
             )
-            .join(
-                InstructionLine,
-                PCSampleState.instruction_uuid == InstructionLine.instruction_uuid,
-            )
-            .join(
-                KernelSymbol,
-                InstructionLine.kernel_symbol_uuid == KernelSymbol.kernel_symbol_uuid,
-            )
-            .group_by(
-                KernelSymbol.kernel_uuid,
-                PCSampleStallReason.pc_sample_stall_reason_lookup_uuid,
-            )
-        ).subquery()
-
-        # Each kernel's stall reason counts as one JSON object.
-        stall_reason_json_subquery = (
-            select(
-                kernel_stall_reason_subquery.c.kernel_uuid,
-                func.json_group_object(
-                    PCSampleStallReasonLookup.text,
-                    kernel_stall_reason_subquery.c.count,
-                ).label("stall_reason"),
-            )
-            .select_from(kernel_stall_reason_subquery)
-            .join(
-                PCSampleStallReasonLookup,
-                kernel_stall_reason_subquery.c.pc_sample_stall_reason_lookup_uuid
-                == PCSampleStallReasonLookup.pc_sample_stall_reason_lookup_uuid,
-            )
-            .group_by(kernel_stall_reason_subquery.c.kernel_uuid)
+            .where(PCSampleState.kernel_uuid.is_not(None))
+            .group_by(PCSampleStallReason.pc_sample_state_uuid)
         ).subquery()
 
         definitions: dict[str, Select[Any]] = {
@@ -1195,33 +1210,26 @@ class Database:
                 Kernel.workload_id.label("workload_id"),
                 Kernel.kernel_uuid.label("kernel_uuid"),
                 Kernel.kernel_name,
-                func.sum(PCSampleState.total_count).label("count"),
-                func.sum(PCSampleState.issue_count).label("issue_count"),
-                func.sum(PCSampleState.stall_count).label("stall_count"),
-                Database._sample_weighted_average(
-                    PCSampleState.wave_occupancy_percent
-                ).label("wave_occupancy_percent"),
-                Database._sample_weighted_average(
-                    PCSampleState.active_thread_percent
-                ).label("active_thread_percent"),
-                stall_reason_json_subquery.c.stall_reason,
+                PCSampleState.total_count.label("count"),
+                PCSampleState.issue_count,
+                PCSampleState.stall_count,
+                PCSampleState.wave_occupancy_percent,
+                PCSampleState.active_thread_percent,
+                PCSampleState.hole_percent,
+                PCSampleState.active_percent,
+                PCSampleState.hotspot_percent,
+                PCSampleState.valu_active_percent,
+                PCSampleState.matrix_active_percent,
+                kernel_stall_reason_subquery.c.stall_reason,
             )
             .select_from(PCSampleState)
-            .join(
-                InstructionLine,
-                PCSampleState.instruction_uuid == InstructionLine.instruction_uuid,
-            )
-            .join(
-                KernelSymbol,
-                InstructionLine.kernel_symbol_uuid == KernelSymbol.kernel_symbol_uuid,
-            )
-            .join(Kernel, KernelSymbol.kernel_uuid == Kernel.kernel_uuid)
+            .join(Kernel, PCSampleState.kernel_uuid == Kernel.kernel_uuid)
             # host_trap samples have no stall reasons, so the subquery is empty.
             .outerjoin(
-                stall_reason_json_subquery,
-                Kernel.kernel_uuid == stall_reason_json_subquery.c.kernel_uuid,
-            )
-            .group_by(Kernel.kernel_uuid),
+                kernel_stall_reason_subquery,
+                PCSampleState.pc_sample_state_uuid
+                == kernel_stall_reason_subquery.c.pc_sample_state_uuid,
+            ),
             "source_lines": select(
                 SourceFile.workload_id.label("workload_id"),
                 SourceFile.file_path,

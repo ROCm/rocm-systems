@@ -13,7 +13,9 @@ import common
 import pandas as pd
 import pytest
 
+from pc_sampling.pc_sampling_csv_export import INSTRUCTION_TYPE_COMPARISON_FILE_NAME
 from rocprof_compute_analyze.analysis_base import OmniAnalyze_Base
+from utils import schema
 
 MODULE = "rocprof_compute_analyze.analysis_base"
 
@@ -103,6 +105,57 @@ def test_pre_processing_stdout_creates_no_file(tmp_path, monkeypatch) -> None:
 
     assert analyzer._output is sys.stdout
     assert list(tmp_path.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------
+# analyze_output_name and PC sampling debug files
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_output_name_returns_the_output_name_option() -> None:
+    analyzer = OmniAnalyze_Base(argparse.Namespace(output_name="my_report"))
+
+    assert analyzer.analyze_output_name() == "my_report"
+
+
+def test_analyze_output_name_generates_one_name_per_run(monkeypatch) -> None:
+    """Every call returns the name chosen by the first call."""
+    uuids = iter(["first", "second"])
+    monkeypatch.setattr(f"{MODULE}.get_uuid", lambda: next(uuids))
+    analyzer = OmniAnalyze_Base(argparse.Namespace(output_name=None))
+
+    assert analyzer.analyze_output_name() == "rocprof_compute_first"
+    assert analyzer.analyze_output_name() == "rocprof_compute_first"
+
+
+def test_write_pc_sampling_debug_files_writes_into_the_output_name_folder(
+    tmp_path, monkeypatch
+) -> None:
+    mocks = common.patch_console(monkeypatch, MODULE, "warning")
+    monkeypatch.setattr(
+        f"{MODULE}.compare_instruction_types",
+        lambda workload, process_records, gpu_arch: pd.DataFrame({
+            "workload": [workload],
+            "gpu_arch": [gpu_arch],
+        }),
+    )
+    output_folder = tmp_path / "report"
+    analyzer = OmniAnalyze_Base(
+        argparse.Namespace(
+            output_name=str(output_folder), debug_pc_sampling_instruction_types=True
+        )
+    )
+    analyzer._runs = {
+        "/w1": schema.Workload(sys_info=pd.DataFrame([{"gpu_arch": "gfx942"}]))
+    }
+
+    analyzer.write_pc_sampling_debug_files({"/w1": []})
+
+    comparison_path = output_folder / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    assert pd.read_csv(comparison_path).to_dict("records") == [
+        {"workload": "/w1", "gpu_arch": "gfx942"}
+    ]
+    assert str(comparison_path) in mocks["warning"].call_args.args[1]
 
 
 # ---------------------------------------------------------------------------

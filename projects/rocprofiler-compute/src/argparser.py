@@ -115,7 +115,8 @@ def add_general_group(
         help=(
             "Show the debug options in --help:\n"
             "   Top level and profile: --debug-list-metrics-gfx-id\n"
-            "   Analyze: --debug-metric-expression, --debug-table-decimal,\n"
+            "   Analyze: --debug-metric-expression,\n"
+            "      --debug-pc-sampling-instruction-types, --debug-table-decimal,\n"
             "      --debug-table-view, --debug-verify-deps\n"
         ),
     )
@@ -718,7 +719,8 @@ Examples:
         help=(
             "Override the default output file name rocprof_compute_<uuid> "
             "with the specified name.\n"
-            "This is only applicable when --output-format txt/csv/db is used."
+            "This is only applicable when --output-format txt/csv/db or a debug\n"
+            "option that writes files is used."
         ),
     )
     analyze_group.add_argument(
@@ -756,6 +758,18 @@ Examples:
         base_action="store_true",
         debug_enabled=debug_enabled,
         help="Print the counter data, and each metric's expression and inputs.",
+    )
+    analyze_debug_group.add_argument(
+        "--debug-pc-sampling-instruction-types",
+        action=DebugAction,
+        base_action="store_true",
+        debug_enabled=debug_enabled,
+        help=(
+            "Write debug_pc_sampling_instruction_types.csv into the <name> folder of\n"
+            "--output-name. It compares the instruction type that the compiler\n"
+            "assigns to each sampled instruction with the execution pipeline\n"
+            "reported by the hardware."
+        ),
     )
     analyze_debug_group.add_argument(
         "--debug-table-decimal",
