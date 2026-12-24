@@ -52,6 +52,8 @@ public:
         std::uint64_t file_offset = 0;
         /** Absolute filesystem path of the backing ELF. */
         std::string path;
+
+        [[nodiscard]] bool operator==(const module_ref&) const = default;
     };
 
     /** @brief Seed the map with the full module list observed at session start. */

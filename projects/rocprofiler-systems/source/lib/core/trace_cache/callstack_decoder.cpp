@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <span>
 #include <string>
@@ -49,11 +50,10 @@ struct frame_strings
     std::string name;
     std::string call_stack;
     bool        skipped = false;
-    // The module that held the address when the strings were made (empty path: none),
-    // and the set of loaded modules for which this was last checked.
-    std::string                             module_path;
-    std::uint64_t                           module_base = 0;
-    services::callstack::module_map::set_id checked_for;
+    // The module that held the address when the strings were made, and the set of
+    // loaded modules for which this was last checked.
+    std::optional<services::callstack::module_map::module_ref> module;
+    services::callstack::module_map::set_id                    checked_for;
 };
 }  // namespace
 
@@ -149,12 +149,9 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
             {
                 continue;
             }
-            auto const module      = modules.resolve(address, timestamp_ns);
-            auto const module_path = module ? module->path : std::string{};
-            auto const module_base = module ? module->base_va : std::uint64_t{ 0 };
-            frame.checked_for      = modules_now;
-            if(!is_new && frame.module_path == module_path &&
-               frame.module_base == module_base)
+            auto const module = modules.resolve(address, timestamp_ns);
+            frame.checked_for = modules_now;
+            if(!is_new && frame.module == module)
             {
                 continue;
             }
@@ -163,6 +160,7 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
             {
                 name = fmt::format("0x{:x}", address);
             }
+            auto const     module_path = module ? module->path : std::string{};
             nlohmann::json call_stack;
             call_stack["name"] = name;
             call_stack["pc"]   = fmt::format("{:X}", address);
@@ -171,10 +169,9 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
             // throw.
             frame.call_stack =
                 call_stack.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-            frame.name        = std::move(name);
-            frame.skipped     = module && is_skipped_module(module_path);
-            frame.module_path = module_path;
-            frame.module_base = module_base;
+            frame.name    = std::move(name);
+            frame.skipped = module && is_skipped_module(module_path);
+            frame.module  = module;
         }
     }
 

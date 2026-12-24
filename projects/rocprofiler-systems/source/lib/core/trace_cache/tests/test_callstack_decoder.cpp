@@ -436,6 +436,31 @@ TEST_F(callstack_decoder_test_interface,
 }
 
 TEST_F(callstack_decoder_test_interface,
+       module_at_the_same_base_with_another_file_offset_gets_its_own_name)
+{
+    constexpr std::uint64_t k_shift = 0x100;
+
+    const elf_file library{
+        { { .name = "before", .address = k_function, .size = 0x10 },
+          { .name = "after", .address = k_function + k_shift, .size = 0x10 } }
+    };
+    auto shifted = loaded_at_base(library.path());
+    shifted.file_offset += k_shift;
+    build();
+    m_stream.modules(
+        { .timestamp_ns = 1, .modules = { loaded_at_base(library.path()) } });
+    m_stream.snapshot(k_tid, k_t1000, k_base + k_offset);
+    m_stream.snapshot(k_tid, k_t2000, k_base + k_offset);
+    ASSERT_THAT(names_of(decode()), ElementsAre("before"));
+
+    m_stream.unload(k_t3000, loaded_at_base(library.path()));
+    m_stream.load(k_t4000, shifted);
+    m_stream.snapshot(k_tid, k_t5000, k_base + k_offset);
+
+    EXPECT_THAT(names_of(decode()), ElementsAre("after"));
+}
+
+TEST_F(callstack_decoder_test_interface,
        library_loaded_where_a_skipped_one_was_is_not_skipped)
 {
     const elf_file first{ { { .name = "before", .address = k_function, .size = 0x10 } } };
