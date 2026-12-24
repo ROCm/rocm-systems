@@ -40,8 +40,6 @@ struct ArmedChannelHost {
   std::unique_ptr<sdma_anvil::SdmaQueue> queue;
   ncclGinAnvilArmedChannel* dev = nullptr;  // device copy of the channel struct
   uint64_t* trigger = nullptr;              // coherent host memory
-  uint64_t* postSeq = nullptr;
-  uint64_t* sendSeq = nullptr;
   uint64_t* endWptr = nullptr;
   uint32_t depth = 0;
 };
@@ -100,8 +98,6 @@ int localDeviceOfBusId(int64_t busId) {
 void freeChannel(ArmedChannelHost* c) {
   if (c->dev) (void)hipFree(c->dev);
   if (c->endWptr) (void)hipFree(c->endWptr);
-  if (c->sendSeq) (void)hipFree(c->sendSeq);
-  if (c->postSeq) (void)hipFree(c->postSeq);
   if (c->trigger) (void)hipHostFree(c->trigger);
   c->queue.reset();
   delete c;
@@ -195,11 +191,7 @@ ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth
                 ret, fail);
   c->trigger = static_cast<uint64_t*>(t);
   *c->trigger = 0;
-  CUDACHECKGOTO(hipMalloc(&c->postSeq, sizeof(uint64_t)), ret, fail);
-  CUDACHECKGOTO(hipMalloc(&c->sendSeq, sizeof(uint64_t)), ret, fail);
   CUDACHECKGOTO(hipMalloc(&c->endWptr, c->depth * sizeof(uint64_t)), ret, fail);
-  CUDACHECKGOTO(hipMemset(c->postSeq, 0, sizeof(uint64_t)), ret, fail);
-  CUDACHECKGOTO(hipMemset(c->sendSeq, 0, sizeof(uint64_t)), ret, fail);
   CUDACHECKGOTO(hipMemset(c->endWptr, 0, c->depth * sizeof(uint64_t)), ret, fail);
 
   host.magic = NCCL_GIN_ANVIL_ARMED_MAGIC;
@@ -207,9 +199,7 @@ ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth
   host.depth = c->depth;
   host.queue = c->queue->deviceHandle();
   host.trigger = c->trigger;  // unified addressing: the host pointer is the device-mapped one
-  host.postSeq = c->postSeq;
-  host.sendSeq = c->sendSeq;
-  host.endWptr = c->endWptr;
+  host.endWptr = c->endWptr;  // the counters start at 0, as `host` does
   CUDACHECKGOTO(hipMalloc(&c->dev, sizeof(host)), ret, fail);
   CUDACHECKGOTO(hipMemcpy(c->dev, &host, sizeof(host), hipMemcpyHostToDevice), ret, fail);
 
@@ -251,7 +241,7 @@ ncclResult_t ncclGinAnvilArmedChannelDestroy(ncclComm_t comm, ncclGinAnvilArmedC
   // queue's read index is only reliably visible there) until the engine has consumed the last one.
   uint64_t posted = 0;
   ncclResult_t ret = ncclSuccess;
-  if (hipMemcpy(&posted, c->postSeq, sizeof(posted), hipMemcpyDeviceToHost) == hipSuccess && posted != 0) {
+  if (hipMemcpy(&posted, &c->dev->postSeq, sizeof(posted), hipMemcpyDeviceToHost) == hipSuccess && posted != 0) {
     __atomic_store_n(c->trigger, posted, __ATOMIC_RELEASE);
     uint64_t end = 0;
     if (hipMemcpy(&end, c->endWptr + posted % c->depth, sizeof(end), hipMemcpyDeviceToHost) != hipSuccess ||
