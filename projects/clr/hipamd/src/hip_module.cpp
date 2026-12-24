@@ -110,8 +110,7 @@ hipError_t hipModuleGetFunction(hipFunction_t* hfunc, hipModule_t hmod, const ch
 
   if (hipSuccess != PlatformState::Instance().GetDynFunc(hfunc, hmod, name)) {
     LogPrintfInfo("Cannot find the function: %s for module: 0x%x", name, hmod);
-    hip::tls.last_command_error_ = hipErrorNotFound;
-    return hipErrorNotFound;
+    HIP_RETURN(hipErrorNotFound);
   }
 
   HIP_RETURN(hipSuccess);
