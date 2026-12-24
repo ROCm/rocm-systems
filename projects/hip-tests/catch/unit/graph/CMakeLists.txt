@@ -171,31 +171,34 @@ add_test(NAME Unit_hipGraph_CollapseSmallKernels_MultiStream_Mode2
     $<TARGET_FILE:GraphsCollapseTest>
     "Unit_hipGraph_CollapseSmallKernels_MultiStream_Mode2")
 
-# The limit of HW queues is read at HIP init. Same wiring as GraphsCollapseTest.
-set_source_files_properties(hipGraphQueueSelection.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
-add_executable(GraphsQueueSelectionTest EXCLUDE_FROM_ALL
-  hipGraphQueueSelection.cc
-  $<TARGET_OBJECTS:Main_Object>
-  $<TARGET_OBJECTS:KERNELS>)
-set_target_properties(GraphsQueueSelectionTest PROPERTIES LINKER_LANGUAGE ${GPGPU_LANGUAGE})
-target_link_libraries(GraphsQueueSelectionTest Catch2::Catch2 ${GPGPU_LINKER_LIBRARIES})
-if(UNIX)
-  target_link_libraries(GraphsQueueSelectionTest stdc++fs -ldl pthread rt)
-endif()
-add_dependencies(build_tests GraphsQueueSelectionTest)
-add_dependencies(GraphsQueueSelectionTest hip_tests_config)
-set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS GraphsQueueSelectionTest)
+# Queue placement of the AMD runtime. The limit of HW queues is read at HIP init. Same wiring as
+# GraphsCollapseTest.
+if(HIP_PLATFORM MATCHES "amd")
+  set_source_files_properties(hipGraphQueueSelection.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
+  add_executable(GraphsQueueSelectionTest EXCLUDE_FROM_ALL
+    hipGraphQueueSelection.cc
+    $<TARGET_OBJECTS:Main_Object>
+    $<TARGET_OBJECTS:KERNELS>)
+  set_target_properties(GraphsQueueSelectionTest PROPERTIES LINKER_LANGUAGE ${GPGPU_LANGUAGE})
+  target_link_libraries(GraphsQueueSelectionTest Catch2::Catch2 ${GPGPU_LINKER_LIBRARIES})
+  if(UNIX)
+    target_link_libraries(GraphsQueueSelectionTest stdc++fs -ldl pthread rt)
+  endif()
+  add_dependencies(build_tests GraphsQueueSelectionTest)
+  add_dependencies(GraphsQueueSelectionTest hip_tests_config)
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS GraphsQueueSelectionTest)
 
-foreach(queues 2 3 4)
-  foreach(test NotBlockedByUnrelatedStream BranchesOverlapAfterWait ReplayOrderAcrossQueues)
-    add_test(NAME Unit_hipGraphLaunch_${test}_${queues}
-      COMMAND ${CMAKE_COMMAND} -E env
-        "GPU_MAX_HW_QUEUES=${queues}"
-        "DEBUG_HIP_GRAPH_MIN_OVERLAP=0"
-        $<TARGET_FILE:GraphsQueueSelectionTest>
-        "Unit_hipGraphLaunch_${test}")
+  foreach(queues 2 3 4)
+    foreach(test NotBlockedByUnrelatedStream BranchesOverlapAfterWait ReplayOrderAcrossQueues)
+      add_test(NAME Unit_hipGraphLaunch_${test}_${queues}
+        COMMAND ${CMAKE_COMMAND} -E env
+          "GPU_MAX_HW_QUEUES=${queues}"
+          "DEBUG_HIP_GRAPH_MIN_OVERLAP=0"
+          $<TARGET_FILE:GraphsQueueSelectionTest>
+          "Unit_hipGraphLaunch_${test}")
+    endforeach()
   endforeach()
-endforeach()
+endif()
 
 # Multi-stream launch tests: each runs with DEBUG_CLR_GRAPH_FAST_LAUNCH=0 and =1, which, like the
 # graph scheduling flags, are read at HIP init. Same wiring as GraphsCollapseTest.
