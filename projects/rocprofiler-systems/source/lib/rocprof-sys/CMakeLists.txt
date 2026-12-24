@@ -35,7 +35,9 @@ target_link_libraries(
 
 target_link_libraries(
     rocprofiler-systems-object-library
-    PRIVATE rocprofiler-systems::rocprofiler-systems-papi-counter-service
+    PRIVATE
+        rocprofiler-systems::rocprofiler-systems-papi-counter-service
+        rocprofiler-systems::rocprofiler-systems-posix-backend
 )
 
 # Preserve frame pointers so that libunwind can reliably unwind through

@@ -14,6 +14,7 @@
 #include "api.hpp"
 #include "backends/papi/types.hpp"
 #include "backends/papi/wrapper.hpp"
+#include "backends/posix/backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -163,8 +164,8 @@ setup_cpu_hw_counters()
                                                       : backends::papi::multiplexing::off;
     try
     {
-        auto service = std::make_shared<
-            services::papi_counter::papi_service<backends::papi::wrapper>>();
+        auto service = std::make_shared<services::papi_counter::papi_service<
+            backends::papi::wrapper, backends::posix::backend>>();
         service->configure(events, mode);
         // register_thread() throws when no event is counted per thread
         if(!service->thread_events().empty())
