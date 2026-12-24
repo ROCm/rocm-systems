@@ -42,6 +42,14 @@ struct ArmedChannelHost {
   uint64_t* trigger = nullptr;              // coherent host memory
   uint64_t* endWptr = nullptr;
   uint32_t depth = 0;
+  bool grouped = false;                     // a group member: the group owns the trigger
+};
+
+struct ArmedGroupHost {
+  int device = -1;
+  std::vector<ArmedChannelHost*> members;
+  uint64_t* trigger = nullptr;              // coherent host memory, shared by the members
+  ncclGinAnvilArmedGroup* dev = nullptr;    // device copy of the group struct
 };
 
 std::mutex armedMutex;
@@ -49,6 +57,7 @@ std::map<ncclGinAnvilArmedChannel*, ArmedChannelHost*> armedChannels;
 std::map<int, int> armedQueuesByDevice;
 // Armed queues per (device, engine), to spread channels: an engine has a few queue slots only.
 std::map<std::pair<int, uint32_t>, int> armedQueuesByEngine;
+std::map<ncclGinAnvilArmedGroup*, ArmedGroupHost*> armedGroups;
 
 bool isGfx1250(int dev) {
   hipDeviceProp_t prop{};
@@ -98,36 +107,41 @@ int localDeviceOfBusId(int64_t busId) {
 void freeChannel(ArmedChannelHost* c) {
   if (c->dev) (void)hipFree(c->dev);
   if (c->endWptr) (void)hipFree(c->endWptr);
-  if (c->trigger) (void)hipHostFree(c->trigger);
+  if (c->trigger && !c->grouped) (void)hipHostFree(c->trigger);
   c->queue.reset();
   delete c;
 }
 
-}  // namespace
+uint64_t* allocTrigger() {
+  void* t = nullptr;
+  if (hipHostMalloc(&t, sizeof(uint64_t), hipHostMallocCoherent | hipHostMallocPortable | hipHostMallocMapped) !=
+      hipSuccess)
+    return nullptr;
+  *static_cast<uint64_t*>(t) = 0;
+  return static_cast<uint64_t*>(t);
+}
 
-NCCL_API(ncclResult_t, ncclGinAnvilArmedChannelCreate, ncclComm_t comm, int peer, int depth,
-         ncclGinAnvilArmedChannel_t* channel);
-ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth,
-                                            ncclGinAnvilArmedChannel_t* channel) {
-  if (comm == nullptr || channel == nullptr || peer < 0 || peer >= comm->nRanks || depth < 0) {
-    WARN("GIN armed: invalid argument (comm %p, peer %d, depth %d, channel %p)", comm, peer, depth, channel);
-    return ncclInvalidArgument;
-  }
-  *channel = nullptr;
-  const int myDev = comm->cudaDev;
-  if (!isGfx1250(myDev)) {
-    WARN("GIN armed: needs a gfx1250 GPU");
-    return ncclInvalidUsage;
-  }
+// Checks shared by single channels and group members. Returns ncclSuccess with the peer's HIP device.
+ncclResult_t checkPeer(ncclComm_t comm, int peer, int* peerDev) {
   if (comm->peerInfo[peer].hostHash != comm->peerInfo[comm->rank].hostHash) {
     WARN("GIN armed: rank %d is on another host; armed channels reach peers on this host only", peer);
     return ncclInvalidUsage;
   }
-  const int peerDev = localDeviceOfBusId(comm->peerInfo[peer].busId);
-  if (peerDev < 0) {
+  *peerDev = localDeviceOfBusId(comm->peerInfo[peer].busId);
+  if (*peerDev < 0) {
     WARN("GIN armed: rank %d's GPU is not visible to this process", peer);
     return ncclInvalidUsage;
   }
+  return ncclSuccess;
+}
+
+// Creates and registers a channel to `peer`. With `sharedTrigger`, the channel is a group member that
+// waits on that word (owned by the group); otherwise it gets a trigger of its own.
+ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* sharedTrigger, ArmedChannelHost** out) {
+  *out = nullptr;
+  const int myDev = comm->cudaDev;
+  int peerDev = -1;
+  NCCLCHECK(checkPeer(comm, peer, &peerDev));
   // The GIN Anvil SDMA backend made a queue to every peer it connected; the armed queue shares its engine.
   sdma_anvil::SdmaQueue* base = sdma_anvil::anvil.getSdmaQueue(myDev, peerDev, 0);
   if (base == nullptr) {
@@ -157,8 +171,8 @@ ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth
   c->peer = peer;
   c->depth = depth == 0 ? NCCL_GIN_ANVIL_ARMED_DEPTH_DEFAULT
                         : (uint32_t)std::min(depth, NCCL_GIN_ANVIL_ARMED_DEPTH_MAX);
+  c->grouped = sharedTrigger != nullptr;
   ncclResult_t ret = ncclSuccess;
-  void* t = nullptr;
   ncclGinAnvilArmedChannel host{};
   {
     // Usable (even) engines, those with the fewest armed queues of this GPU first, the peer's own
@@ -187,16 +201,19 @@ ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth
     ret = ncclSystemError;
     goto fail;
   }
-  CUDACHECKGOTO(hipHostMalloc(&t, sizeof(uint64_t), hipHostMallocCoherent | hipHostMallocPortable | hipHostMallocMapped),
-                ret, fail);
-  c->trigger = static_cast<uint64_t*>(t);
-  *c->trigger = 0;
+  c->trigger = c->grouped ? sharedTrigger : allocTrigger();
+  if (c->trigger == nullptr) {
+    WARN("GIN armed: could not allocate the trigger word");
+    ret = ncclSystemError;
+    goto fail;
+  }
   CUDACHECKGOTO(hipMalloc(&c->endWptr, c->depth * sizeof(uint64_t)), ret, fail);
   CUDACHECKGOTO(hipMemset(c->endWptr, 0, c->depth * sizeof(uint64_t)), ret, fail);
 
   host.magic = NCCL_GIN_ANVIL_ARMED_MAGIC;
   host.peer = peer;
   host.depth = c->depth;
+  host.flags = c->grouped ? NCCL_GIN_ANVIL_ARMED_FLAG_GROUPED : 0;
   host.queue = c->queue->deviceHandle();
   host.trigger = c->trigger;  // unified addressing: the host pointer is the device-mapped one
   host.endWptr = c->endWptr;  // the counters start at 0, as `host` does
@@ -206,9 +223,9 @@ ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth
   armedChannels[c->dev] = c;
   armedQueuesByDevice[myDev]++;
   armedQueuesByEngine[{myDev, c->engine}]++;
-  *channel = c->dev;
-  INFO(NCCL_INIT, "GIN armed: channel to rank %d (GPU %d -> %d) on SDMA engine %u, depth %u, %d of %d on this GPU",
-       peer, myDev, peerDev, c->engine, c->depth, armedQueuesByDevice[myDev], maxQueues);
+  *out = c;
+  INFO(NCCL_INIT, "GIN armed: %schannel to rank %d (GPU %d -> %d) on SDMA engine %u, depth %u, %d of %d on this GPU",
+       c->grouped ? "group " : "", peer, myDev, peerDev, c->engine, c->depth, armedQueuesByDevice[myDev], maxQueues);
   (void)hipSetDevice(oldDev);
   return ncclSuccess;
 
@@ -216,6 +233,55 @@ fail:
   freeChannel(c);
   (void)hipSetDevice(oldDev);
   return ret;
+}
+
+// Forgets a channel (map and queue counts); the caller drains and frees it.
+void unregisterChannel(ArmedChannelHost* c) {
+  std::lock_guard<std::mutex> lock(armedMutex);
+  armedChannels.erase(c->dev);
+  armedQueuesByDevice[c->device]--;
+  armedQueuesByEngine[{c->device, c->engine}]--;
+}
+
+// The channel's last posted sequence number (0 if none, or on a read failure).
+uint64_t postedOf(ArmedChannelHost* c) {
+  uint64_t posted = 0;
+  if (hipMemcpy(&posted, &c->dev->postSeq, sizeof(posted), hipMemcpyDeviceToHost) != hipSuccess) return 0;
+  return posted;
+}
+
+// Waits (bounded, on the GPU: the queue's read index is only reliably visible there) until the engine
+// has consumed put `posted`, which must already be released.
+ncclResult_t waitDrained(ArmedChannelHost* c, uint64_t posted) {
+  if (posted == 0) return ncclSuccess;
+  uint64_t end = 0;
+  if (hipMemcpy(&end, c->endWptr + posted % c->depth, sizeof(end), hipMemcpyDeviceToHost) != hipSuccess ||
+      gin_anvil::armed::waitQueueDrained(c->queue->deviceHandle(), end) != 1) {
+    WARN("GIN armed: queue to rank %d did not drain; destroying it anyway", c->peer);
+    return ncclSystemError;
+  }
+  return ncclSuccess;
+}
+
+}  // namespace
+
+NCCL_API(ncclResult_t, ncclGinAnvilArmedChannelCreate, ncclComm_t comm, int peer, int depth,
+         ncclGinAnvilArmedChannel_t* channel);
+ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth,
+                                            ncclGinAnvilArmedChannel_t* channel) {
+  if (comm == nullptr || channel == nullptr || peer < 0 || peer >= comm->nRanks || depth < 0) {
+    WARN("GIN armed: invalid argument (comm %p, peer %d, depth %d, channel %p)", comm, peer, depth, channel);
+    return ncclInvalidArgument;
+  }
+  *channel = nullptr;
+  if (!isGfx1250(comm->cudaDev)) {
+    WARN("GIN armed: needs a gfx1250 GPU");
+    return ncclInvalidUsage;
+  }
+  ArmedChannelHost* c = nullptr;
+  NCCLCHECK(createChannel(comm, peer, depth, /*sharedTrigger=*/nullptr, &c));
+  *channel = c->dev;
+  return ncclSuccess;
 }
 
 NCCL_API(ncclResult_t, ncclGinAnvilArmedChannelDestroy, ncclComm_t comm, ncclGinAnvilArmedChannel_t channel);
@@ -229,28 +295,138 @@ ncclResult_t ncclGinAnvilArmedChannelDestroy(ncclComm_t comm, ncclGinAnvilArmedC
       WARN("GIN armed: %p is not an armed channel", channel);
       return ncclInvalidArgument;
     }
+    if (it->second->grouped) {
+      WARN("GIN armed: channel %p belongs to a group; destroy the group instead", channel);
+      return ncclInvalidUsage;
+    }
     c = it->second;
-    armedChannels.erase(it);
-    armedQueuesByDevice[c->device]--;
-    armedQueuesByEngine[{c->device, c->engine}]--;
   }
+  unregisterChannel(c);
   int oldDev = 0;
   CUDACHECK(hipGetDevice(&oldDev));
   CUDACHECK(hipSetDevice(c->device));
-  // Release every posted put so the queue is not left parked, then wait (bounded, on the GPU: the
-  // queue's read index is only reliably visible there) until the engine has consumed the last one.
-  uint64_t posted = 0;
-  ncclResult_t ret = ncclSuccess;
-  if (hipMemcpy(&posted, &c->dev->postSeq, sizeof(posted), hipMemcpyDeviceToHost) == hipSuccess && posted != 0) {
-    __atomic_store_n(c->trigger, posted, __ATOMIC_RELEASE);
-    uint64_t end = 0;
-    if (hipMemcpy(&end, c->endWptr + posted % c->depth, sizeof(end), hipMemcpyDeviceToHost) != hipSuccess ||
-        gin_anvil::armed::waitQueueDrained(c->queue->deviceHandle(), end) != 1) {
-      WARN("GIN armed: queue to rank %d did not drain; destroying it anyway", c->peer);
-      ret = ncclSystemError;
+  // Release every posted put so the queue is not left parked, then wait until it has drained.
+  const uint64_t posted = postedOf(c);
+  if (posted != 0) __atomic_store_n(c->trigger, posted, __ATOMIC_RELEASE);
+  const ncclResult_t ret = waitDrained(c, posted);
+  freeChannel(c);
+  (void)hipSetDevice(oldDev);
+  return ret;
+}
+
+NCCL_API(ncclResult_t, ncclGinAnvilArmedGroupCreate, ncclComm_t comm, int nPeers, const int* peers, int depth,
+         ncclGinAnvilArmedGroup_t* group);
+ncclResult_t ncclGinAnvilArmedGroupCreate(ncclComm_t comm, int nPeers, const int* peers, int depth,
+                                          ncclGinAnvilArmedGroup_t* group) {
+  if (comm == nullptr || group == nullptr || peers == nullptr || nPeers < 1 ||
+      nPeers > NCCL_GIN_ANVIL_ARMED_GROUP_MAX || depth < 0) {
+    WARN("GIN armed: invalid group argument (comm %p, nPeers %d, peers %p, depth %d, group %p)", comm, nPeers, peers,
+         depth, group);
+    return ncclInvalidArgument;
+  }
+  *group = nullptr;
+  for (int i = 0; i < nPeers; ++i) {
+    bool bad = peers[i] < 0 || peers[i] >= comm->nRanks || peers[i] == comm->rank;
+    for (int k = 0; k < i; ++k) bad |= peers[k] == peers[i];
+    if (bad) {
+      WARN("GIN armed: group peer %d (rank %d) is out of range, this rank, or repeated", i, peers[i]);
+      return ncclInvalidArgument;
     }
   }
-  freeChannel(c);
+  if (!isGfx1250(comm->cudaDev)) {
+    WARN("GIN armed: needs a gfx1250 GPU");
+    return ncclInvalidUsage;
+  }
+  {
+    std::lock_guard<std::mutex> lock(armedMutex);
+    const int maxQueues = (int)rcclParamGinArmedMaxQueues();
+    if (armedQueuesByDevice[comm->cudaDev] + nPeers > maxQueues) {
+      WARN("GIN armed: a group of %d would exceed RCCL_GIN_ARMED_MAX_QUEUES=%d on GPU %d (%d in use)", nPeers,
+           maxQueues, comm->cudaDev, armedQueuesByDevice[comm->cudaDev]);
+      return ncclInvalidUsage;
+    }
+  }
+
+  int oldDev = 0;
+  CUDACHECK(hipGetDevice(&oldDev));
+  CUDACHECK(hipSetDevice(comm->cudaDev));
+  auto* g = new ArmedGroupHost{};
+  g->device = comm->cudaDev;
+  ncclResult_t ret = ncclSuccess;
+  ncclGinAnvilArmedGroup host{};
+  g->trigger = allocTrigger();
+  if (g->trigger == nullptr) {
+    WARN("GIN armed: could not allocate the group trigger word");
+    ret = ncclSystemError;
+    goto fail;
+  }
+  for (int i = 0; i < nPeers; ++i) {
+    ArmedChannelHost* c = nullptr;
+    NCCLCHECKGOTO(createChannel(comm, peers[i], depth, g->trigger, &c), ret, fail);
+    g->members.push_back(c);
+  }
+  host.magic = NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC;
+  host.n = nPeers;
+  host.trigger = g->trigger;
+  for (int i = 0; i < nPeers; ++i) host.chans[i] = g->members[i]->dev;
+  CUDACHECKGOTO(hipMalloc(&g->dev, sizeof(host)), ret, fail);
+  CUDACHECKGOTO(hipMemcpy(g->dev, &host, sizeof(host), hipMemcpyHostToDevice), ret, fail);
+  {
+    std::lock_guard<std::mutex> lock(armedMutex);
+    armedGroups[g->dev] = g;
+  }
+  *group = g->dev;
+  (void)hipSetDevice(oldDev);
+  return ncclSuccess;
+
+fail:
+  // Nothing has been posted on the members yet.
+  for (ArmedChannelHost* c : g->members) {
+    unregisterChannel(c);
+    freeChannel(c);
+  }
+  if (g->dev) (void)hipFree(g->dev);
+  if (g->trigger) (void)hipHostFree(g->trigger);
+  delete g;
+  (void)hipSetDevice(oldDev);
+  return ret;
+}
+
+NCCL_API(ncclResult_t, ncclGinAnvilArmedGroupDestroy, ncclComm_t comm, ncclGinAnvilArmedGroup_t group);
+ncclResult_t ncclGinAnvilArmedGroupDestroy(ncclComm_t comm, ncclGinAnvilArmedGroup_t group) {
+  (void)comm;
+  ArmedGroupHost* g = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(armedMutex);
+    auto it = armedGroups.find(group);
+    if (it == armedGroups.end()) {
+      WARN("GIN armed: %p is not an armed group", group);
+      return ncclInvalidArgument;
+    }
+    g = it->second;
+    armedGroups.erase(it);
+  }
+  int oldDev = 0;
+  CUDACHECK(hipGetDevice(&oldDev));
+  CUDACHECK(hipSetDevice(g->device));
+  // One store releases every member's posted puts: raise the shared trigger to the highest one.
+  std::vector<uint64_t> posted;
+  uint64_t highest = 0;
+  for (ArmedChannelHost* c : g->members) {
+    posted.push_back(postedOf(c));
+    highest = std::max(highest, posted.back());
+  }
+  if (highest != 0) __atomic_store_n(g->trigger, highest, __ATOMIC_RELEASE);
+  ncclResult_t ret = ncclSuccess;
+  for (size_t i = 0; i < g->members.size(); ++i) {
+    ArmedChannelHost* c = g->members[i];
+    if (waitDrained(c, posted[i]) != ncclSuccess) ret = ncclSystemError;
+    unregisterChannel(c);
+    freeChannel(c);
+  }
+  if (g->dev) (void)hipFree(g->dev);
+  (void)hipHostFree(g->trigger);
+  delete g;
   (void)hipSetDevice(oldDev);
   return ret;
 }
