@@ -129,3 +129,5 @@ gtest_discover_tests(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     PROPERTIES LABELS "unit"
 )
+
+add_subdirectory(writer/v1)
