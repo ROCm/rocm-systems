@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <pthread.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -688,4 +689,28 @@ TEST_F(logger_test, concurrent_logging_stress_with_fork)
 
     // Parent logger should still work
     EXPECT_NO_THROW(logger.info("Parent done after stress fork"));
+}
+
+TEST_F(logger_test, logging_with_a_pending_cancel_is_not_a_cancellation_point)
+{
+    bool      returned = false;
+    pthread_t thread{};
+    ASSERT_EQ(pthread_create(
+                  &thread, nullptr,
+                  [](void* flag) -> void* {
+                      auto& logger = rocprofsys::logger_t::instance();
+                      pthread_cancel(pthread_self());
+                      logger.critical("logged with a cancel pending");
+                      logger.flush();
+                      *static_cast<bool*>(flag) = true;
+                      pthread_testcancel();
+                      return nullptr;
+                  },
+                  &returned),
+              0);
+    void* result = nullptr;
+    ASSERT_EQ(pthread_join(thread, &result), 0);
+    ASSERT_TRUE(returned);  // first: a leaked sink lock would hang the next log
+    EXPECT_EQ(result, PTHREAD_CANCELED);  // the cancel stays pending
+    rocprofsys::logger_t::instance().critical("sink lock was released");
 }
