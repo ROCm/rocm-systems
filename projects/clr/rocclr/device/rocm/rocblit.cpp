@@ -3262,13 +3262,17 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
     CopyBufferBatchDescriptor* descriptors =
         static_cast<CopyBufferBatchDescriptor*>(descriptor_buffer);
     uint64_t max_aligned_element_count = 0;
-    bool needs_system_scope = false;
+    // One release covers the whole dispatch, so system-scope stores are redundant with it
+    const auto first_operation = copy_operations.begin() + operation_offset;
+    const bool needs_system_scope =
+        std::any_of(first_operation, first_operation + operation_count, [](const auto& operation) {
+          return operation.needs_system_scope || !operation.metadata.isAsync_;
+        });
 
     for (size_t descriptor_index = 0; descriptor_index < operation_count; ++descriptor_index) {
       const BatchRawCopyOp& copy_operation = copy_operations[operation_offset + descriptor_index];
       const uint64_t source_address = reinterpret_cast<uint64_t>(copy_operation.src);
       const uint64_t destination_address = reinterpret_cast<uint64_t>(copy_operation.dst);
-      needs_system_scope |= copy_operation.needs_system_scope || !copy_operation.metadata.isAsync_;
       attach_signal |= copy_operation.attach_signal || !copy_operation.metadata.isAsync_;
       const bool addresses_aligned =
           ((source_address % kMaxAlignment) == 0) && ((destination_address % kMaxAlignment) == 0);
@@ -3277,8 +3281,10 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
       const uint32_t trailing_byte_count = copy_operation.size % aligned_element_size;
       max_aligned_element_count = std::max(max_aligned_element_count, aligned_element_count);
 
+      const bool system_scope_stores = copy_operation.system_scope_stores && !needs_system_scope;
+
       descriptors[descriptor_index] = {source_address, destination_address, aligned_element_count,
-                                       aligned_element_size, copy_operation.system_scope_stores,
+                                       aligned_element_size, system_scope_stores,
                                        trailing_byte_count};
     }
 
@@ -3779,11 +3785,13 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
       // An agent-scope release can leave plain stores in a single-L2 GPU's cache, so a host
       // destination takes system-scope stores or, for a large copy, a system-scope release.
       const bool hostDestination = dstMemory.isHostMemDirectAccess();
-      const bool systemScopeStores = hostDestination && (sizeIn[0] <= kSystemScopeStoreMaxSize);
-      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_) ||
-          (hostDestination && !systemScopeStores)) {
-        // A coarse-grained host source may have stale lines in the GPU caches. A blocking copy
-        // and a host destination without system-scope stores need the release.
+      // A coarse-grained host source may have stale lines in the GPU caches, and a blocking copy
+      // needs the release. Either one also publishes a host destination.
+      const bool needsSystemScope =
+          (!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || !copyMetadata.isAsync_;
+      const bool systemScopeStores =
+          hostDestination && !needsSystemScope && (sizeIn[0] <= kSystemScopeStoreMaxSize);
+      if (needsSystemScope || (hostDestination && !systemScopeStores)) {
         gpu().addSystemScope();
       }
       const uint64_t localAgent = dev().getBackendDevice().handle;

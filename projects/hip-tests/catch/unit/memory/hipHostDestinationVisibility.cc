@@ -117,6 +117,9 @@ class VisibilityChecker {
         HIP_CHECK(hipGraphLaunch(graph_exec, stream));
       } else {
         Enqueue(stream, transfer);
+        // Submits dispatches whose doorbell was batched (Windows, WSL), without a system release
+        const hipError_t status = hipStreamQuery(stream);
+        REQUIRE((status == hipSuccess || status == hipErrorNotReady));
       }
       ++flag_value_;
       while (__atomic_load_n(flag_.host_ptr(), __ATOMIC_ACQUIRE) != flag_value_) {
