@@ -103,9 +103,10 @@ void reap(pid_t pid, std::chrono::milliseconds grace) {
             --g_unended_helpers;
           }).detach();
         } catch (...) {
-          --g_unended_helpers;
-          RDC_LOG(RDC_ERROR,
-                  "No thread can wait for the profiler helper " << pid << ", which stays unreaped");
+          // It stays counted: another helper could get stuck in the driver the same way.
+          RDC_LOG(RDC_ERROR, "No thread can wait for the profiler helper "
+                                 << pid << ", which stays unreaped: no profiler helper starts "
+                                 << "again until this program restarts");
         }
         return;
       }

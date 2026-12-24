@@ -104,11 +104,12 @@ jobs:
           fi
           # RDC build deps mirror rdc-ci.yml, minus gRPC's autotools submodules.
           # ninja-build is for the dynolog shim's CMake project; glog is not
-          # installable here and is built from source below.
+          # installable here and is built from source below. libdw1: the
+          # profiler helper links rocprofiler-sdk, which needs libdw.so.1.
           apt-get install -y --no-install-recommends \
             build-essential ccache clang cmake curl git gzip \
             hip-dev hip-runtime-amd hipcc hsa-rocr-dev \
-            libcap-dev libc++-dev libdrm-dev libgflags-dev \
+            libcap-dev libc++-dev libdrm-dev libdw1 libgflags-dev \
             libmnl-dev libnl-3-dev libnl-genl-3-dev \
             ninja-build pkg-config python3 \
             rocm-core rocm-developer-tools rocm-device-libs rocm-smi-lib \

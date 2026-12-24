@@ -16,7 +16,7 @@ Every `RDC_FI_PROF_*` metric traverses this exact path. Changes at any layer mus
 
 ```
 include/rdc/rdc.h                                ← rdc_field_t enum value (e.g. RDC_FI_PROF_SIMD_UTILIZATION)
-  → rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc
+  → rdc_libs/rdc_modules/rdc_rocp/RdcRocpFields.cc
       temp_field_map_k[]                          ← maps rdc_field_t → rocprofiler metric string name
       init_rocp_if_not()                          ← intersects temp_field_map_k with agent's actual supported counters
       field_to_metric (live map, after filtering) ← silently drops unsupported fields — no error to caller
@@ -73,7 +73,10 @@ Changes to install paths of either `librdc_rocp.so` or `rocprofiler-sdk` break t
 
 | File | Purpose |
 |------|---------|
-| `rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc` | Field map, entity mapping, lookup, field transformation math |
+| `rdc_libs/rdc_modules/rdc_rocp/RdcRocpFields.cc` | Field map (`temp_field_map_k`): `rdc_field_t` to rocprofiler metric |
+| `rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc` | Entity mapping, lookup, field transformation math (runs in `rdc_rocp_helper`) |
+| `rdc_libs/rdc_modules/rdc_rocp/rdc_rocp_helper.cc` | The helper program that runs the profiler while profiling fields are watched |
+| `rdc_libs/rdc_modules/rdc_rocp/RdcRocpHelperClient.cc` | The module's side: starts, talks to and stops the helper |
 | `rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc` | rocprofiler-sdk API calls, counter packing, sampling |
 | `rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc` | Module entry points (`rdc_module_init`, `rdc_telemetry_fields_*`), env var handling |
 | `rdc_libs/rdc_modules/rdc_rocp/CMakeLists.txt` | `BUILD_PROFILER` guard, `find_package(rocprofiler-sdk 1.1.0)`, HSA linkage |

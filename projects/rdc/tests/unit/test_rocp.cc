@@ -706,7 +706,18 @@ TEST(RocpHelper, AHelperThatDoesNotAnswerIsKilled) {
              const pid_t pid = helper();
              ASSERT_GT(pid, 0);
              const Clock::time_point start = Clock::now();
-             EXPECT_EQ(read_status(), RDC_ST_UNKNOWN_ERROR);
+             rdc_status_t status = RDC_ST_OK;
+             std::thread reader([&] { status = read_status(); });
+             // It hangs in its first sample, which it logs first; stopped there, it cannot end
+             // when the module closes its socket either.
+             const Clock::time_point deadline = Clock::now() + scaled(10000);
+             while (logged("sample").empty() && Clock::now() < deadline) {
+               std::this_thread::sleep_for(milliseconds(10));
+             }
+             EXPECT_EQ(logged("sample").size(), 1u);
+             EXPECT_EQ(kill(pid, SIGSTOP), 0) << strerror(errno);
+             reader.join();
+             EXPECT_EQ(status, RDC_ST_UNKNOWN_ERROR);
              EXPECT_LT(Clock::now() - start, scaled(15000));
              EXPECT_EQ(helper(), -1);
              EXPECT_TRUE(gone(pid));
@@ -792,7 +803,7 @@ TEST(RocpHelper, TheDelayDoublesUpToItsLongest) {
 TEST(RocpHelper, TheLastUnwatchEndsAReadInFlight) {
   in_child(1, {},
            [] {
-             g_timeouts.exit = milliseconds(1000);  // the hung helper is killed after it
+             g_timeouts.exit = milliseconds(1000);  // a helper that does not end is killed after it
              ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
              watch();
              const pid_t first = helper();
@@ -864,8 +875,9 @@ TEST(RocpHelper, TheDelayStartsAgainAfterAGoodReadAndAfterTheLastUnwatch) {
 }
 
 // The last destroy while a read waits on the helper ends the read at once, and waits for the
-// helper: one that does not exit (it hangs in its sample here) is killed after Timeouts::exit, and
-// is gone when the destroy returns.
+// helper: one that does not exit (it hangs in its sample, stopped there by SIGSTOP so that the end
+// of its socket cannot end it) is killed after Timeouts::exit, and is gone when the destroy
+// returns.
 TEST(RocpHelper, TheLastDestroyEndsAReadInFlightAndWaitsForItsHelper) {
   in_child(1, {},
            [] {
@@ -881,6 +893,7 @@ TEST(RocpHelper, TheLastDestroyEndsAReadInFlightAndWaitsForItsHelper) {
                std::this_thread::sleep_for(milliseconds(10));
              }
              EXPECT_EQ(logged("sample").size(), 1u);
+             EXPECT_EQ(kill(pid, SIGSTOP), 0) << strerror(errno);
              const Clock::time_point start = Clock::now();
              EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
              EXPECT_GE(Clock::now() - start, milliseconds(500));
@@ -980,11 +993,68 @@ TEST(RocpHelper, TheHelperRunsWithoutDacOverride) {
             << task.path() << " " << set;
       }
     }
-    // Its main thread, and the one that the fake runtime started.
-    EXPECT_GE(threads, 2);
+    // Its main thread, its watch of the socket and the thread that the fake runtime started.
+    EXPECT_GE(threads, 3);
     unwatch();
     EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
   });
+}
+
+// A helper whose module's program ends without stopping it, as when rdcd is killed, ends too, also
+// when its profiler hangs in a call that never returns (its first sample here). The program that
+// ran the module is a child of this one, which, a subreaper, gets the helper when it is killed.
+TEST(RocpHelper, AHelperEndsWhenTheProgramThatStartedItIsKilled) {
+  in_child(1, {},
+           [] {
+             ASSERT_EQ(prctl(PR_SET_CHILD_SUBREAPER, 1), 0) << strerror(errno);
+             int fds[2];
+             ASSERT_EQ(pipe2(fds, O_CLOEXEC), 0) << strerror(errno);
+             fflush(nullptr);
+             const pid_t program = fork();
+             ASSERT_NE(program, -1) << strerror(errno);
+             if (program == 0) {
+               // No gtest assertion here: this process's results are not the test's.
+               pid_t pid = -1;
+               rdc_gpu_field_t field[] = {kElapsed[0]};
+               if (rdc_module_init(0) == RDC_ST_OK &&
+                   rdc_telemetry_fields_watch(field, 1) == RDC_ST_OK) {
+                 pid = helper();
+                 std::thread([] {
+                   rdc_gpu_field_t read_field[] = {kElapsed[0]};
+                   std::vector<rdc_gpu_field_value_t> got;
+                   rdc_telemetry_fields_value_get(read_field, 1, collect, &got);
+                 }).detach();
+                 const Clock::time_point deadline = Clock::now() + scaled(10000);
+                 while (logged("sample").empty() && Clock::now() < deadline) {
+                   std::this_thread::sleep_for(milliseconds(10));
+                 }
+                 if (logged("sample").empty()) pid = -1;
+               }
+               if (::write(fds[1], &pid, sizeof(pid)) != sizeof(pid)) _exit(1);
+               raise(SIGKILL);
+             }
+             close(fds[1]);
+             pid_t pid = -1;
+             EXPECT_EQ(::read(fds[0], &pid, sizeof(pid)), static_cast<ssize_t>(sizeof(pid)));
+             close(fds[0]);
+             int status = 0;
+             ASSERT_EQ(waitpid(program, &status, 0), program) << strerror(errno);
+             EXPECT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL) << status;
+             ASSERT_GT(pid, 0) << "the program did not get its helper to hang in a sample";
+             pid_t reaped = 0;
+             const Clock::time_point deadline = Clock::now() + scaled(5000);
+             while ((reaped = waitpid(pid, &status, WNOHANG)) == 0 && Clock::now() < deadline) {
+               std::this_thread::sleep_for(milliseconds(10));
+             }
+             EXPECT_EQ(reaped, pid) << "the helper " << pid << " still runs";
+             if (reaped == pid) {
+               EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << status;
+             } else {
+               kill(pid, SIGKILL);
+               waitpid(pid, nullptr, 0);
+             }
+           },
+           {{"RDC_FAKE_ROCP_SAMPLE", "hang:1"}});
 }
 
 // A process that ignores SIGCHLD has its children reaped for it: the module's wait for its

@@ -32,6 +32,7 @@ THE SOFTWARE.
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <linux/capability.h>
+#include <poll.h>
 #include <rocprofiler-sdk/registration.h>
 #include <rocprofiler-sdk/rocprofiler.h>
 #include <sys/socket.h>
@@ -45,6 +46,8 @@ THE SOFTWARE.
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "rdc/rdc.h"
@@ -78,27 +81,50 @@ void open_standard_fds() {
 
 // Closes the descriptors above the socket that the parent did not mark close-on-exec (an
 // embedding process's files and sockets, for example): the program must hold none of them.
-void close_inherited_fds() {
-  std::vector<int> open_fds;
+// False when it cannot: no close_range() (Linux before 5.9) and no /proc/self/fd.
+bool close_inherited_fds() {
+#ifdef SYS_close_range
+  if (syscall(SYS_close_range, ipc::kHelperFd + 1, ~0U, 0) == 0) {
+    return true;
+  }
+#endif
   DIR* dir = opendir("/proc/self/fd");
-  if (dir != nullptr) {
-    const int dir_fd = dirfd(dir);
-    while (const dirent* entry = readdir(dir)) {
-      char* end = nullptr;
-      const long fd = strtol(entry->d_name, &end, 10);
-      if (end != entry->d_name && *end == '\0' && fd > ipc::kHelperFd && fd != dir_fd) {
-        open_fds.push_back(static_cast<int>(fd));
-      }
-    }
-    closedir(dir);
-  } else {
-    const long max_fd = sysconf(_SC_OPEN_MAX);
-    for (long fd = ipc::kHelperFd + 1; fd < max_fd && fd < 65536; ++fd) {
+  if (dir == nullptr) {
+    return false;
+  }
+  std::vector<int> open_fds;
+  const int dir_fd = dirfd(dir);
+  while (const dirent* entry = readdir(dir)) {
+    char* end = nullptr;
+    const long fd = strtol(entry->d_name, &end, 10);
+    if (end != entry->d_name && *end == '\0' && fd > ipc::kHelperFd && fd != dir_fd) {
       open_fds.push_back(static_cast<int>(fd));
     }
   }
+  closedir(dir);
   for (const int fd : open_fds) {
     close(fd);
+  }
+  return true;
+}
+
+// A profiler call that never returns must not keep the GPUs once the module is gone, as when the
+// program that started this one is killed: a thread of its own ends this program when the
+// module's end of the socket closes. When the module stops it, the main thread ends it too.
+void end_with_the_module() {
+  try {
+    std::thread([] {
+      pollfd module = {ipc::kHelperFd, POLLRDHUP, 0};
+      int ready = 0;
+      while ((ready = poll(&module, 1, -1)) < 0 && errno == EINTR) {
+      }
+      if (ready > 0) {
+        _exit(0);
+      }
+      RDC_LOG(RDC_ERROR, "The profiler helper cannot watch its socket: " << strerror(errno));
+    }).detach();
+  } catch (const std::system_error& e) {
+    RDC_LOG(RDC_ERROR, "The profiler helper cannot watch its socket: " << e.what());
   }
 }
 
@@ -178,6 +204,8 @@ ipc::Hello start(amd::rdc::RdcRocpBase& profiler, const char* device) {
     hello.status = RDC_ST_FAIL_LOAD_MODULE;
     return hello;
   }
+  // After the drop, so that this thread does not keep the capability either.
+  end_with_the_module();
   // rocprofiler-sdk ends the process when it cannot open the compute driver: its permissions, a
   // device cgroup or a security module can refuse it.
   const int driver = open(device, O_RDWR | O_CLOEXEC | O_NOCTTY);
@@ -256,7 +284,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   open_standard_fds();
-  close_inherited_fds();
+  const bool closed = close_inherited_fds();
   // A module that went away fails the send of a reply, which must not kill the program first.
   signal(SIGPIPE, SIG_IGN);
   // Holds no directory of the parent's.
@@ -265,7 +293,14 @@ int main(int argc, char** argv) {
   }
 
   amd::rdc::RdcRocpBase profiler;
-  const ipc::Hello hello = start(profiler, argc > 1 ? argv[1] : "/dev/kfd");
+  ipc::Hello hello;
+  if (closed) {
+    hello = start(profiler, argc > 1 ? argv[1] : "/dev/kfd");
+  } else {
+    RDC_LOG(RDC_ERROR, "The profiler helper cannot close the descriptors it inherited: no "
+                           << "close_range() and no /proc/self/fd");
+    hello.status = RDC_ST_FAIL_LOAD_MODULE;
+  }
   if (!ipc::send_packet(ipc::kHelperFd, ipc::encode(hello))) {
     // EPIPE: the module stopped the helper before it started, as when the last watch ends first.
     RDC_LOG(errno == EPIPE ? RDC_DEBUG : RDC_ERROR,
