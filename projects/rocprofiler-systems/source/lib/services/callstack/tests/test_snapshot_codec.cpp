@@ -217,8 +217,11 @@ protected:
                                   const snapshot&         original)
     {
         ASSERT_EQ(rebuilt.stack.size(), original.stack_size);
-        EXPECT_EQ(std::memcmp(rebuilt.stack.data(), original.stack, original.stack_size),
-                  0);
+        // Not memcmp(): a snapshot without a stack copy has a null pointer.
+        const auto copied =
+            std::as_bytes(std::span{ original.stack, original.stack_size });
+        EXPECT_TRUE(
+            std::ranges::equal(std::as_bytes(std::span{ rebuilt.stack }), copied));
     }
 
     /// Reads back and compares with @p written, the snapshots written since the last
@@ -421,6 +424,22 @@ TEST_F(snapshot_codec_test_interface, empty_stack_round_trips)
     ASSERT_EQ(rebuilt.size(), 2U);
     expect_same(rebuilt[0], first);
     expect_same(rebuilt[1], second);
+}
+
+TEST_F(snapshot_codec_test_interface, snapshot_without_a_stack_copy_round_trips)
+{
+    const simulated_stack stack;
+    const auto            before = stack.make_snapshot(1);
+    auto                  empty  = stack.make_snapshot(2);
+    empty.stack_size             = 0;
+    empty.stack                  = nullptr;
+    const auto after             = stack.make_snapshot(3);
+
+    write(before);
+    write(empty);
+    write(after);
+
+    expect_read_back({ before, empty, after });
 }
 
 TEST_F(snapshot_codec_test_interface, reader_rejects_malformed_snapshots)

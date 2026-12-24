@@ -100,6 +100,12 @@ public:
     /// Keeps the @p count bytes at @p src as those from address @p addr on.
     void put(std::uint64_t addr, const std::byte* src, std::size_t count) noexcept
     {
+        // A snapshot without a stack copy: @p src may then be null, which memcpy does
+        // not allow even for 0 bytes.
+        if(count == 0)
+        {
+            return;
+        }
         const std::size_t first = until_wrap(addr, count);
         std::memcpy(at(addr), src, first);
         std::memcpy(m_bytes->data(), src + first, count - first);
@@ -108,6 +114,11 @@ public:
     /// Copies the @p count bytes from address @p addr on to @p dst.
     void get(std::uint64_t addr, std::byte* dst, std::size_t count) noexcept
     {
+        // As in put(): @p dst may be null.
+        if(count == 0)
+        {
+            return;
+        }
         const std::size_t first = until_wrap(addr, count);
         std::memcpy(dst, at(addr), first);
         std::memcpy(dst + first, m_bytes->data(), count - first);
