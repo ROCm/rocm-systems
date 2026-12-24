@@ -508,7 +508,7 @@ private:
     {
         Dwfl_Callbacks callbacks{};
         callbacks.find_elf        = &dwfl_linux_proc_find_elf;
-        callbacks.find_debuginfo  = &dwfl_standard_find_debuginfo;
+        callbacks.find_debuginfo  = &dwfl_build_id_find_debuginfo;
         callbacks.section_address = &dwfl_offline_section_address;
         callbacks.debuginfo_path  = nullptr;
         return callbacks;
