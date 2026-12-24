@@ -872,6 +872,33 @@ TEST(BinaryTranslatorE2E, EmptyTextSameArchIsSuccessfulNoOp) {
             "unchanged");
 }
 
+TEST(BinaryTranslatorE2E, Rdna1DotRequiresHostInstructionFeatures) {
+  const std::vector<uint32_t> code{0x04000501u,
+                                   0xbf810000u}; // v_dot2c_f32_f16 v0, v1, v2; s_endpgm
+  auto image = make_minimal_amdgpu_elf_with_descriptor_after_text(code);
+  auto header = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1011;
+  write_elf_struct_for_test(image, 0, header);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  for (const uint32_t host : {EF_AMDGPU_MACH_AMDGCN_GFX1010, EF_AMDGPU_MACH_AMDGCN_GFX1012}) {
+    BinaryTranslator translator(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna1, host);
+    const auto result = translator.translate(source);
+    if (host == EF_AMDGPU_MACH_AMDGCN_GFX1010) {
+      EXPECT_FALSE(result.ok());
+      EXPECT_TRUE(std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+        return diagnostic.message.find("RDNA1 host lacks instruction features") !=
+               std::string::npos;
+      }));
+    } else {
+      ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                              : result.diagnostics.front().message);
+      EXPECT_EQ(read_elf_struct_for_test<Elf64_Ehdr>(result.elf_bytes, 0).e_flags & EF_AMDGPU_MACH,
+                host);
+    }
+  }
+}
+
 TEST(BinaryTranslatorE2E, RejectsUnsupportedCrossTargetCdna5TranslationInBothDirections) {
   constexpr std::array<std::pair<uint32_t, uint32_t>, 2> kDirections{{
       {EF_AMDGPU_MACH_AMDGCN_GFX1251, EF_AMDGPU_MACH_AMDGCN_GFX1250},

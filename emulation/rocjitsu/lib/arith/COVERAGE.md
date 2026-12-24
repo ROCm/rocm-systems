@@ -782,17 +782,22 @@ independent.
 ## Older-profile integer dot products
 
 rocjitsu routes the integer DOT2/DOT4/DOT8 forms present on gfx908, gfx90a,
-gfx1030 and gfx1150 through the existing scalar, AVX2 and AVX-512-v4 backends.
+gfx1011, gfx1012, gfx1030 and gfx1150 through the existing scalar, AVX2 and
+AVX-512-v4 backends.
 This includes the old-destination DOTC forms where present, half selectors,
 signedness and saturation. Gfx1010 has no such integer-dot instructions.
 Floating-point DOT2 forms migrate as described below.
 
 ## Older host-model floating dots
 
-gfx908 and gfx90a FP16-input FP32-output DOT2/DOT2C use the same pair-sum-then-accumulate model as
+gfx908, gfx90a, gfx1011 and gfx1012 FP16-input FP32-output DOT2/DOT2C use the same pair-sum-then-accumulate model as
 gfx942, including packed source selectors, modifiers, destination overlap and partial EXEC. Loose
 uses the existing scalar, AVX2 and AVX-512-v4 implementations; strict bit-exact modes remain
 unsupported. This transfers the inherited software model without new empirical qualification.
+For gfx1011 and gfx1012, Loose models DOT2C inline FP32 constants and DPP16 sign
+modifiers using the gfx1030 operand rules. The arithmetic uses the inherited gfx942 model.
+Neither has been qualified on Navi 12 or Navi 14 hardware.
+
 gfx1030 `v_dot2_f32_f16` and `v_dot2c_f32_f16` (`_gfx1030`, Wave32/Wave64) retain the pair-sum host
 model in Loose and use the RX 6800 XT empirical exact model in modes 1-3 without FP status
 (infinite-precision single-rounded IEEE-754 RNE with full sticky bit, FP16 subnormals preserved,

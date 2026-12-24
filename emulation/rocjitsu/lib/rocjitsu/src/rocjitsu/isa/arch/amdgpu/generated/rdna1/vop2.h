@@ -622,6 +622,30 @@ private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
+class VDot2cF32F16Vop2 : public Vop2 {
+public:
+  VDot2cF32F16Vop2(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+  Operand vdst;
+  Operand src0;
+  Operand vsrc1;
+
+private:
+  void execute_modifier_impl(amdgpu::Wavefront &wf);
+};
+
+class VDot4cI32I8Vop2 : public Vop2 {
+public:
+  VDot4cI32I8Vop2(const MachineInst *inst);
+  void execute_impl(amdgpu::Wavefront &wf);
+  Operand vdst;
+  Operand src0;
+  Operand vsrc1;
+
+private:
+  void execute_modifier_impl(amdgpu::Wavefront &wf);
+};
+
 } // namespace rdna1
 } // namespace rocjitsu
 

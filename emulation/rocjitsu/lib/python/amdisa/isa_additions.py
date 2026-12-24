@@ -66,13 +66,10 @@ class _EncodingDefinition:
     identifiers_node: elem_tree.Element
     bit_width: int
     radix: int
-    flat_encoding_slice: tuple[int, int]
     opcode_slice: tuple[int, int]
-    dont_care_bits: int
     opcode_bit_count: int
     opcode_modifier_bit_count: int
     base_layout_signatures: frozenset[str]
-    base_encoding_values: frozenset[int]
     identifier_texts: frozenset[str]
     decoded_opcodes: frozenset[int]
     condition_ids: dict[str, frozenset[str]]
@@ -529,17 +526,9 @@ def _layout_signature(text: str, opcode_slice: tuple[int, int]) -> str:
     return f'{text[:start]}{"0" * (end - start)}{text[end:]}'
 
 
-def _decode_identifier(
-    text: str,
-    encoding_slice: tuple[int, int],
-    opcode_slice: tuple[int, int],
-    dont_care_bits: int,
-) -> tuple[int, int]:
-    encoding_value = int(text[encoding_slice[0] : encoding_slice[1]], 2)
-    encoding_value <<= dont_care_bits
-    opcode_text = text[opcode_slice[0] : opcode_slice[1]]
-    opcode = int(opcode_text, 2) if opcode_text else 0
-    return encoding_value, opcode
+def _decode_opcode(text: str, opcode_slice: tuple[int, int]) -> int:
+    start, end = opcode_slice
+    return int(text[start:end], 2) if start != end else 0
 
 
 def _base_metadata(
@@ -608,10 +597,8 @@ def _base_definitions(root: elem_tree.Element, profile: IsaProfile) -> tuple[
         )
         condition_ids = _condition_ids(encoding, f'base encoding {name!r}')
         try:
-            encoding_slice, opcode_slice, dont_care_bits = (
-                parse_encoding_identifier_mask(
-                    mask, profile.max_enc_bits, enc_bits, op_bits
-                )
+            encoding_slice, opcode_slice, _ = parse_encoding_identifier_mask(
+                mask, profile.max_enc_bits, enc_bits, op_bits
             )
         except IsaAdditionError as error:
             raise IsaAdditionError(f'base encoding {name!r}: {error}') from error
@@ -623,18 +610,14 @@ def _base_definitions(root: elem_tree.Element, profile: IsaProfile) -> tuple[
 
         texts: set[str] = set()
         layout_signatures: set[str] = set()
-        encoding_values: set[int] = set()
         decoded_opcodes: set[int] = set()
         for identifier in identifiers_node:
             text = _binary_text(
                 identifier, bit_width, f'base encoding {name!r} identifier'
             )
-            encoding_value, opcode = _decode_identifier(
-                text, encoding_slice, opcode_slice, dont_care_bits
-            )
+            opcode = _decode_opcode(text, opcode_slice)
             texts.add(text)
             layout_signatures.add(_layout_signature(text, opcode_slice))
-            encoding_values.add(encoding_value)
             decoded_opcodes.add(opcode)
 
         parent_name: str | None = None
@@ -660,13 +643,10 @@ def _base_definitions(root: elem_tree.Element, profile: IsaProfile) -> tuple[
             identifiers_node=identifiers_node,
             bit_width=bit_width,
             radix=2,
-            flat_encoding_slice=encoding_slice,
             opcode_slice=opcode_slice,
-            dont_care_bits=dont_care_bits,
             opcode_bit_count=op_bits,
             opcode_modifier_bit_count=opm_bits,
             base_layout_signatures=frozenset(layout_signatures),
-            base_encoding_values=frozenset(encoding_values),
             identifier_texts=frozenset(texts),
             decoded_opcodes=frozenset(decoded_opcodes),
             condition_ids=condition_ids,
@@ -1176,20 +1156,16 @@ def _validate_identifier_addition(
             f'radix {encoding.radix}'
         )
     text = _binary_text(identifier_node, encoding.bit_width, context)
-    encoding_value, decoded_opcode = _decode_identifier(
-        text,
-        encoding.flat_encoding_slice,
-        encoding.opcode_slice,
-        encoding.dont_care_bits,
-    )
+    decoded_opcode = _decode_opcode(text, encoding.opcode_slice)
     if decoded_opcode != opcode:
         raise IsaAdditionError(
             f'{context}: identifier decodes opcode {decoded_opcode}, not declared '
             f'opcode {opcode} for encoding {encoding_name!r}'
         )
+    # A primary decode key can overlap the opcode, for example in VOP2.
+    # Compare all fixed bits without requiring the new opcode in the base keys.
     if (
-        encoding_value not in encoding.base_encoding_values
-        or _layout_signature(text, encoding.opcode_slice)
+        _layout_signature(text, encoding.opcode_slice)
         not in encoding.base_layout_signatures
     ):
         raise IsaAdditionError(

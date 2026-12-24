@@ -22,9 +22,11 @@ from amdisa.isa_profile import (
     Cdna4Profile,
     CdnaProfile,
     Cdna5Profile,
+    Rdna1Profile,
     Rdna4Profile,
 )
 from amdisa.parser import Parser
+from amdisa.isa_variants import load_isa_variants
 
 _BASE_XML = '''\
 <Spec>
@@ -1563,3 +1565,51 @@ def test_legacy_math_additions_match_llvm_encodings(arch, profile):
             inst = next(i for i in spec.encoding_map[encoding].insts if i.name == name)
             assert inst.opcode == opcode + offset
             assert spec.encoding_map[encoding].primary_dt_ptrs[inst.opcode] != -1
+
+
+def test_rdna1_dot_additions_preserve_encoding_forms_and_target_requirements():
+    isa_dir = (
+        Path(__file__).resolve().parents[6] / 'shared' / 'machine-readable-isa' / 'isa'
+    )
+    spec = Parser(
+        str(isa_dir / 'amdgpu_isa_rdna1.xml'),
+        Rdna1Profile(),
+        [str(isa_dir / 'amdgpu_isa_rdna1_dot_product.xml')],
+    ).parse()
+    load_isa_variants(spec, str(isa_dir / 'amdgpu_isa_rdna1_variants.json'))
+    expected = {
+        'V_DOT2C_F32_F16': ('ENC_VOP2', 2),
+        'V_DOT4C_I32_I8': ('ENC_VOP2', 13),
+        'V_DOT2_F32_F16': ('ENC_VOP3P', 19),
+        'V_DOT2_I32_I16': ('ENC_VOP3P', 20),
+        'V_DOT2_U32_U16': ('ENC_VOP3P', 21),
+        'V_DOT4_I32_I8': ('ENC_VOP3P', 22),
+        'V_DOT4_U32_U8': ('ENC_VOP3P', 23),
+        'V_DOT8_I32_I4': ('ENC_VOP3P', 24),
+        'V_DOT8_U32_U4': ('ENC_VOP3P', 25),
+    }
+    added = {
+        instruction.name: instruction
+        for encoding in spec.inst_encodings
+        for instruction in encoding.insts
+        if instruction.source_addition is not None
+    }
+    assert added.keys() == expected.keys()
+    for name, (encoding_name, opcode) in expected.items():
+        instruction = added[name]
+        assert instruction.enc_name == encoding_name
+        assert instruction.opcode == opcode
+        assert spec.encoding_map[encoding_name].primary_dt_ptrs[opcode] != -1
+        assert instruction.source_addition.identifier == 'rdna1-dot-product'
+        assert instruction.required_feature_mask == 1
+        assert not instruction.model_only
+        if encoding_name == 'ENC_VOP2':
+            assert instruction.available_encodings == frozenset(
+                {'ENC_VOP2', 'VOP2_INST_LITERAL', 'VOP2_VOP_DPP8', 'VOP2_VOP_DPP16'}
+            )
+        else:
+            assert instruction.available_encodings == frozenset(
+                {'ENC_VOP3P', 'VOP3P_INST_LITERAL'}
+            )
+    assert spec.isa_features == ('dot_product',)
+    assert spec.isa_variants == {'gfx1010': 0, 'gfx1011': 1, 'gfx1012': 1, 'gfx1013': 0}

@@ -2137,6 +2137,7 @@ add_executable(
     rdna2_memory_test.cpp
     rdna4_dot_dpp_test.cpp
     rdna1_valu_test.cpp
+    rdna1_dot_variant_test.cpp
     rdna4_memory_test.cpp
     legacy_memory_displacement_encoded_fields_test.cpp
     memory_displacement_encoded_fields_test.cpp
@@ -5028,6 +5029,13 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
 endif()
 rj_add_interposer_test_suite(InterposerDupTest ${_rj_interposer_dup_tests})
 rj_add_interposer_test_suite(InterposerDrmTest ${_rj_interposer_drm_tests})
+foreach(_config IN ITEMS gfx1011_v520 gfx1012_rx5500xt)
+    rj_add_interposer_test_suite(
+        InterposerDrmTest
+        Rdna1MinorComputeDiscovery
+        CONFIG "${PROJECT_SOURCE_DIR}/configs/${_config}.json"
+    )
+endforeach()
 rj_add_interposer_test_suite(
     InterposerDrmTest
     PrimeReexportPreservesVramOwner
