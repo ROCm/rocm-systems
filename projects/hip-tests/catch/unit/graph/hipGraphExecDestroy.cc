@@ -127,6 +127,16 @@ enum class CopyAfterDestroy {
   kPageableDeviceToHost,  // kLargeCopyBytes to malloc'd memory: staged SDMA copies
 };
 
+// The call the row makes right after hipGraphExecDestroy.
+enum class UseAfterDestroy {
+  kNone,
+  kLaunch,  // hipGraphLaunch with the destroyed handle
+  kUpload,  // hipGraphUpload with the destroyed handle
+  // hipGraphInstantiate of the same graph. If it succeeds, the new exec is launched on the same
+  // stream, so the destroyed exec is deleted while that launch is queued or running.
+  kInstantiate,
+};
+
 // What the row checks after hipGraphExecDestroy. kResetInFlight and kOtherDevice run while the
 // launch is in flight; the others after it completes and the stream is synchronized.
 enum class AfterComplete {
@@ -136,15 +146,28 @@ enum class AfterComplete {
   // A kernel on the null stream waits for the host. hipGraphLaunch of another graph on a
   // non-blocking stream must return before the host releases it.
   kLaunchBehindGatedNullStream,
-  // hipDeviceReset, then a graph instantiate, launch and synchronize work.
+  // hipDeviceReset, then a graph with the row's parallel branches is instantiated, launched and
+  // synchronized.
   kDeviceReset,
-  // hipDeviceReset while the launch is in flight, and a null-stream kernel that waits for the
-  // host holds back destroying the exec after the launch completes. hipDeviceReset returns only
-  // after the exec is destroyed (its user object is released), then a new graph launch works.
+  // hipDeviceReset while the launch is in flight. hipDeviceReset returns only after the exec is
+  // destroyed (its user object is released), then a new graph launch works.
   kResetInFlight,
-  // A null-stream kernel waits for the host, so destroying the exec waits for it on device 0.
-  // hipDeviceGraphMemTrim and hipDeviceReset on device 1 must return meanwhile. Needs 2 devices.
+  // hipDeviceGraphMemTrim and hipDeviceReset on device 1 return while the launch on device 0 is
+  // still in flight and its exec not destroyed. Needs 2 devices.
   kOtherDevice,
+  // As kReclaimed, then another exec with the same nodes is launched and destroyed in flight.
+  // It can take the internal streams the destroyed exec left.
+  kReuseStreams,
+  // As kReuseStreams, with 1 parallel branch: it needs fewer streams than a 3-branch exec left.
+  kReuseNarrower,
+  // As kReuseStreams, with kMaxSideBranches parallel branches: it needs more streams than a
+  // 1-branch exec left.
+  kReuseWider,
+  // As kReuseStreams, kReuseCycleCount times in turn.
+  kReuseCycles,
+  // As kReclaimed, then hipDeviceGraphMemTrim leaves no graph memory reserved: the destroyed exec
+  // returned its memory to the pool.
+  kTrimToZero,
 };
 
 // Larger than the staging buffer, so the copy waits for its own earlier SDMA chunks while the
@@ -152,25 +175,61 @@ enum class AfterComplete {
 // dependencies to its async events thread, which is where the exec is destroyed.
 constexpr size_t kLargeCopyBytes = 64 << 20;
 
-struct InFlightDestroyCase {
-  const char* description;
-  bool mem_alloc;            // the graph allocates its buffer with a MemAlloc node
-  bool mem_free;             // ... and frees it with a MemFree node; otherwise hipFreeAsync after
-  bool in_child_graph;       // the nodes are in a child graph of the launched graph
-  int launches;              // launches queued before hipGraphExecDestroy
-  bool sync_first;           // release and synchronize before hipGraphExecDestroy
-  bool graph_destroy_first;  // hipGraphDestroy before hipGraphExecDestroy
-  bool trim_after;           // hipDeviceGraphMemTrim right after hipGraphExecDestroy
-  CopyAfterDestroy copy;     // null-stream hipMemcpy right after hipGraphExecDestroy
-  AfterComplete then;        // checked after the launch completes
-  // Expected outcome: the child finishes before the deadline, hipGraphExecDestroy returns
-  // expected_destroy, and the output holds expected_value.
-  hipError_t expected_destroy;
-  int expected_value;
+// Row options, combined with |.
+enum InFlightDestroyOption : unsigned {
+  kNoOptions = 0,
+  kMemAlloc = 1u << 0,           // the graph allocates its buffer with a MemAlloc node
+  kMemFree = 1u << 1,            // ... and frees it with a MemFree node; otherwise hipFreeAsync
+  kChildGraph = 1u << 2,         // the nodes are in a child graph of the launched graph
+  kSyncFirst = 1u << 3,          // release and synchronize before hipGraphExecDestroy
+  kGraphDestroyFirst = 1u << 4,  // hipGraphDestroy before hipGraphExecDestroy
+  kTrimAfter = 1u << 5,          // hipDeviceGraphMemTrim right after hipGraphExecDestroy
+  // Right after hipGraphExecDestroy, another stream queues a kernel that waits for the host and
+  // a hipLaunchHostFunc. The row runs with GPU_MAX_HW_QUEUES=1, so the host function's barrier
+  // sits on the HW queue every stream uses until the runtime's completion thread, where the exec
+  // is destroyed, runs the host function.
+  kHostFunc = 1u << 6,
+  kMemAllocFree = kMemAlloc | kMemFree,
 };
 
 constexpr int kStoredValue = 42;
-constexpr auto kNone = CopyAfterDestroy::kNone;
+// The most independent kernel nodes a row adds besides its chain. With the chain they fill the
+// runtime's default of 4 streams for one exec.
+constexpr int kMaxSideBranches = 3;
+constexpr int kReuseCycleCount = 8;
+
+// The expected outcome of a row. In every row the child process also exits before the deadline.
+struct Expected {
+  hipError_t destroy;  // returned by hipGraphExecDestroy
+  hipError_t use;      // returned by the row's UseAfterDestroy call; hipSuccess without one
+  int value;           // in the output buffers after the launches queued before the destroy
+};
+// Every launch queued before the destroy runs to the end.
+constexpr Expected kRuns = {hipSuccess, hipSuccess, kStoredValue};
+// As kRuns, and the call with the destroyed handle is rejected.
+constexpr Expected kHandleRejected = {hipSuccess, hipErrorInvalidValue, kStoredValue};
+// As kRuns, and the graph can't be instantiated again: a graph with MemAlloc nodes has one exec.
+constexpr Expected kInstantiateRefused = {hipSuccess, hipErrorNotSupported, kStoredValue};
+// Nothing was launched, so nothing is stored.
+constexpr Expected kNothingStored = {hipSuccess, hipSuccess, 0};
+
+struct InFlightDestroyCase {
+  const char* description;
+  unsigned options;       // InFlightDestroyOption bits
+  int side_branches;      // independent kernel nodes besides the chain: the exec then has
+                          // internal streams
+  int launches;           // launches queued before hipGraphExecDestroy
+  UseAfterDestroy use;    // call right after hipGraphExecDestroy
+  CopyAfterDestroy copy;  // null-stream hipMemcpy right after hipGraphExecDestroy
+  AfterComplete then;     // checked after the launch completes
+  Expected expected;
+};
+
+constexpr auto kNoUse = UseAfterDestroy::kNone;
+constexpr auto kUseLaunch = UseAfterDestroy::kLaunch;
+constexpr auto kUseUpload = UseAfterDestroy::kUpload;
+constexpr auto kUseInstantiate = UseAfterDestroy::kInstantiate;
+constexpr auto kNoCopy = CopyAfterDestroy::kNone;
 constexpr auto kSmallD2H = CopyAfterDestroy::kSmallDeviceToHost;
 constexpr auto kPageableH2D = CopyAfterDestroy::kPageableHostToDevice;
 constexpr auto kPageableD2H = CopyAfterDestroy::kPageableDeviceToHost;
@@ -180,48 +239,93 @@ constexpr auto kGatedLaunch = AfterComplete::kLaunchBehindGatedNullStream;
 constexpr auto kDeviceReset = AfterComplete::kDeviceReset;
 constexpr auto kResetInFlight = AfterComplete::kResetInFlight;
 constexpr auto kOtherDevice = AfterComplete::kOtherDevice;
+constexpr auto kReuseStreams = AfterComplete::kReuseStreams;
+constexpr auto kReuseNarrower = AfterComplete::kReuseNarrower;
+constexpr auto kReuseWider = AfterComplete::kReuseWider;
+constexpr auto kReuseCycles = AfterComplete::kReuseCycles;
+constexpr auto kTrimToZero = AfterComplete::kTrimToZero;
 
-// Columns: description, mem_alloc, mem_free, in_child_graph, launches, sync_first,
-// graph_destroy_first, trim_after, copy, then, expected_destroy, expected_value.
+// Columns: description, options, side_branches, launches, use, copy, then, expected.
 const InFlightDestroyCase kInFlightDestroyCases[] = {
-    {"positive: MemAlloc and MemFree nodes, destroyed while the launch is in flight", true, true,
-     false, 1, false, false, false, kNone, kNothing, hipSuccess, kStoredValue},
-    {"baseline: MemAlloc and MemFree nodes, synchronized before destroy", true, true, false, 1,
-     true, false, false, kNone, kNothing, hipSuccess, kStoredValue},
-    {"positive: no MemAlloc node, destroyed while the launch is in flight", false, false, false, 1,
-     false, false, false, kNone, kNothing, hipSuccess, kStoredValue},
-    {"corner: MemAlloc node without MemFree, freed with hipFreeAsync after destroy", true, false,
-     false, 1, false, false, false, kNone, kNothing, hipSuccess, kStoredValue},
-    {"corner: hipGraphDestroy before hipGraphExecDestroy, both while in flight", true, true, false,
-     1, false, true, false, kNone, kNothing, hipSuccess, kStoredValue},
-    {"corner: hipDeviceGraphMemTrim right after destroying an in-flight exec", true, true, false, 1,
-     false, false, true, kNone, kNothing, hipSuccess, kStoredValue},
-    {"corner: 4-byte null-stream hipMemcpy right after destroying an in-flight exec", true, true,
-     false, 1, false, false, false, kSmallD2H, kNothing, hipSuccess, kStoredValue},
-    {"regression: 64 MiB pageable H2D hipMemcpy right after destroying an in-flight exec", true,
-     true, false, 1, false, false, false, kPageableH2D, kNothing, hipSuccess, kStoredValue},
-    {"regression: 64 MiB pageable D2H hipMemcpy right after destroying an in-flight exec", true,
-     true, false, 1, false, false, false, kPageableD2H, kNothing, hipSuccess, kStoredValue},
-    {"regression: MemAlloc and MemFree in a child graph, 64 MiB pageable H2D after destroy", true,
-     true, true, 1, false, false, false, kPageableH2D, kNothing, hipSuccess, kStoredValue},
-    {"corner: synchronized before destroy, then 64 MiB pageable H2D hipMemcpy", true, true, false,
-     1, true, false, false, kPageableH2D, kNothing, hipSuccess, kStoredValue},
-    {"control: no MemAlloc node, 64 MiB pageable H2D hipMemcpy right after destroy", false, false,
-     false, 1, false, false, false, kPageableH2D, kNothing, hipSuccess, kStoredValue},
-    {"boundary: 8 launches, destroyed while the last is in flight", true, true, false, 8, false,
-     false, false, kNone, kNothing, hipSuccess, kStoredValue},
-    {"boundary: 8 launches, destroyed in flight, then 64 MiB pageable H2D hipMemcpy", true, true,
-     false, 8, false, false, false, kPageableH2D, kNothing, hipSuccess, kStoredValue},
+    {"positive: MemAlloc and MemFree nodes, destroyed while the launch is in flight", kMemAllocFree,
+     0, 1, kNoUse, kNoCopy, kNothing, kRuns},
+    {"baseline: MemAlloc and MemFree nodes, synchronized before destroy",
+     kMemAllocFree | kSyncFirst, 0, 1, kNoUse, kNoCopy, kNothing, kRuns},
+    {"positive: no MemAlloc node, destroyed while the launch is in flight", kNoOptions, 0, 1,
+     kNoUse, kNoCopy, kNothing, kRuns},
+    {"corner: MemAlloc node without MemFree, freed with hipFreeAsync after destroy", kMemAlloc, 0,
+     1, kNoUse, kNoCopy, kNothing, kRuns},
+    {"corner: hipGraphDestroy before hipGraphExecDestroy, both while in flight",
+     kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kNothing, kRuns},
+    {"corner: hipDeviceGraphMemTrim right after destroying an in-flight exec",
+     kMemAllocFree | kTrimAfter, 0, 1, kNoUse, kNoCopy, kNothing, kRuns},
+    {"corner: 4-byte null-stream hipMemcpy right after destroying an in-flight exec", kMemAllocFree,
+     0, 1, kNoUse, kSmallD2H, kNothing, kRuns},
+    {"regression: 64 MiB pageable H2D hipMemcpy right after destroying an in-flight exec",
+     kMemAllocFree, 0, 1, kNoUse, kPageableH2D, kNothing, kRuns},
+    {"regression: 64 MiB pageable D2H hipMemcpy right after destroying an in-flight exec",
+     kMemAllocFree, 0, 1, kNoUse, kPageableD2H, kNothing, kRuns},
+    {"regression: MemAlloc and MemFree in a child graph, 64 MiB pageable H2D after destroy",
+     kMemAllocFree | kChildGraph, 0, 1, kNoUse, kPageableH2D, kNothing, kRuns},
+    {"corner: synchronized before destroy, then 64 MiB pageable H2D hipMemcpy",
+     kMemAllocFree | kSyncFirst, 0, 1, kNoUse, kPageableH2D, kNothing, kRuns},
+    {"control: no MemAlloc node, 64 MiB pageable H2D hipMemcpy right after destroy", kNoOptions, 0,
+     1, kNoUse, kPageableH2D, kNothing, kRuns},
+    {"boundary: 8 launches, destroyed while the last is in flight", kMemAllocFree, 0, 8, kNoUse,
+     kNoCopy, kNothing, kRuns},
+    {"boundary: 8 launches, destroyed in flight, then 64 MiB pageable H2D hipMemcpy", kMemAllocFree,
+     0, 8, kNoUse, kPageableH2D, kNothing, kRuns},
     {"positive: destroyed in flight, exec reclaimed after completion without another graph call",
-     true, true, false, 1, false, true, false, kNone, kReclaimed, hipSuccess, kStoredValue},
+     kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kReclaimed, kRuns},
     {"positive: destroyed in flight, then hipGraphLaunch behind a host-gated null-stream kernel",
-     true, true, false, 1, false, false, false, kNone, kGatedLaunch, hipSuccess, kStoredValue},
-    {"corner: destroyed in flight, then hipDeviceReset and a new graph launch", true, true, false,
-     1, false, false, false, kNone, kDeviceReset, hipSuccess, kStoredValue},
-    {"corner: hipDeviceReset while the destroyed exec's launch is in flight", true, true, false, 1,
-     false, true, false, kNone, kResetInFlight, hipSuccess, kStoredValue},
-    {"positive: trim and reset on device 1 while destroying an exec waits on device 0", true, true,
-     false, 1, false, true, false, kNone, kOtherDevice, hipSuccess, kStoredValue},
+     kMemAllocFree, 0, 1, kNoUse, kNoCopy, kGatedLaunch, kRuns},
+    {"corner: destroyed in flight, then hipDeviceReset and a new graph launch", kMemAllocFree, 0, 1,
+     kNoUse, kNoCopy, kDeviceReset, kRuns},
+    {"corner: hipDeviceReset while the destroyed exec's launch is in flight",
+     kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kResetInFlight, kRuns},
+    {"regression: no MemAlloc node, parallel branch, host function pending on a shared HW queue",
+     kGraphDestroyFirst | kHostFunc, 1, 1, kNoUse, kNoCopy, kReclaimed, kRuns},
+    {"regression: MemAlloc and MemFree nodes, host function pending on a shared HW queue",
+     kMemAllocFree | kGraphDestroyFirst | kHostFunc, 0, 1, kNoUse, kNoCopy, kReclaimed, kRuns},
+    {"regression: MemAlloc nodes in a child graph, parallel branch, host function pending",
+     kMemAllocFree | kChildGraph | kGraphDestroyFirst | kHostFunc, 1, 1, kNoUse, kNoCopy,
+     kReclaimed, kRuns},
+    {"control: no MemAlloc node, no parallel branch, host function pending on a shared HW queue",
+     kGraphDestroyFirst | kHostFunc, 0, 1, kNoUse, kNoCopy, kReclaimed, kRuns},
+    {"positive: parallel branch, destroyed in flight, then a new exec reuses its streams",
+     kGraphDestroyFirst, 1, 1, kNoUse, kNoCopy, kReuseStreams, kRuns},
+    {"boundary: parallel branch and MemAlloc nodes, 8 launches, destroyed in flight",
+     kMemAllocFree | kGraphDestroyFirst, 1, 8, kNoUse, kNoCopy, kReclaimed, kRuns},
+    {"negative: hipGraphLaunch with the destroyed handle while its launch is in flight",
+     kMemAllocFree, 0, 1, kUseLaunch, kNoCopy, kNothing, kHandleRejected},
+    {"negative: hipGraphUpload with the destroyed handle while its launch is in flight", kNoOptions,
+     1, 1, kUseUpload, kNoCopy, kNothing, kHandleRejected},
+    {"negative: hipGraphLaunch with the destroyed handle after its launch completed",
+     kMemAllocFree | kSyncFirst, 0, 1, kUseLaunch, kNoCopy, kNothing, kHandleRejected},
+    {"boundary: no launch, destroyed right after instantiate", kMemAllocFree | kGraphDestroyFirst,
+     1, 0, kNoUse, kNoCopy, kReclaimed, kNothingStored},
+    {"boundary: 3 parallel branches destroyed in flight, then an exec with 1 reuses a stream",
+     kGraphDestroyFirst, 3, 1, kNoUse, kNoCopy, kReuseNarrower, kRuns},
+    {"boundary: 1 parallel branch destroyed in flight, then an exec with 3 needs more streams",
+     kGraphDestroyFirst, 1, 1, kNoUse, kNoCopy, kReuseWider, kRuns},
+    {"boundary: 8 more execs with MemAlloc nodes and a parallel branch, each destroyed in flight",
+     kMemAllocFree | kGraphDestroyFirst, 1, 1, kNoUse, kNoCopy, kReuseCycles, kRuns},
+    {"regression: 3 parallel branches, host function pending on a shared HW queue",
+     kGraphDestroyFirst | kHostFunc, 3, 1, kNoUse, kNoCopy, kReclaimed, kRuns},
+    {"corner: parallel branch, destroyed in flight, then hipDeviceReset and a new parallel graph",
+     kGraphDestroyFirst, 1, 1, kNoUse, kNoCopy, kDeviceReset, kRuns},
+    {"corner: parallel branch and MemAlloc nodes, hipDeviceReset while the launch is in flight",
+     kMemAllocFree | kGraphDestroyFirst, 1, 1, kNoUse, kNoCopy, kResetInFlight, kRuns},
+    {"positive: MemAlloc exec destroyed in flight, then trim leaves no graph memory reserved",
+     kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kTrimToZero, kRuns},
+    {"baseline: MemAlloc exec synchronized before destroy, then trim leaves no graph memory",
+     kMemAllocFree | kSyncFirst | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kTrimToZero, kRuns},
+    {"negative: MemAlloc graph instantiated again while its destroyed exec is in flight",
+     kMemAllocFree, 0, 1, kUseInstantiate, kNoCopy, kNothing, kInstantiateRefused},
+    {"corner: parallel graph instantiated and launched again while its destroyed exec is in flight",
+     kNoOptions, 1, 1, kUseInstantiate, kNoCopy, kNothing, kRuns},
+    {"positive: trim and reset on device 1 while an exec destroyed on device 0 is in flight",
+     kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kOtherDevice, kRuns},
 };
 
 // A deadlocked child is killed after this long. A row takes well under a second.
@@ -267,12 +371,34 @@ int RunInFlightDestroyChild(hip::SpawnProc& child, const std::string& args, int 
 }
 
 // User object destructor: records that the exec holding the object was destroyed.
-void SetReclaimed(void* reclaimed) {
-  static_cast<std::atomic<bool>*>(reclaimed)->store(true);
+void SetReclaimed(void* reclaimed) { static_cast<std::atomic<bool>*>(reclaimed)->store(true); }
+
+// Moves a user object to graph that sets *reclaimed when it is released. An exec of the graph
+// retains it, so that is when the graph and the exec are both destroyed.
+void RetainReclaimFlag(hipGraph_t graph, std::atomic<bool>* reclaimed) {
+  hipUserObject_t object = nullptr;
+  HIP_CHECK(
+      hipUserObjectCreate(&object, reclaimed, SetReclaimed, 1, hipUserObjectNoDestructorSync));
+  HIP_CHECK(hipGraphRetainUserObject(graph, object, 1, hipGraphUserObjectMove));
 }
 
-// How long kResetInFlight holds the null stream.
-constexpr auto kNullStreamHold = std::chrono::seconds(1);
+// What the host function of kHostFunc rows saw when it ran.
+struct HostFuncState {
+  const std::atomic<bool>* reclaimed = nullptr;
+  std::atomic<bool> ran{false};
+  std::atomic<bool> ran_after_reclaim{false};
+};
+
+// Host function of kHostFunc rows: records that it ran, and whether the exec was already
+// destroyed.
+void SetHostFuncRan(void* state) {
+  auto* s = static_cast<HostFuncState*>(state);
+  s->ran_after_reclaim.store(s->reclaimed->load());
+  s->ran.store(true);
+}
+
+// How long kHostFunc rows hold the host function's stream.
+constexpr auto kHostFuncHold = std::chrono::seconds(1);
 
 // Waits up to kReclaimDeadline for reclaimed, without HIP calls.
 bool WaitReclaimed(const std::atomic<bool>& reclaimed) {
@@ -283,18 +409,22 @@ bool WaitReclaimed(const std::atomic<bool>& reclaimed) {
   return reclaimed.load();
 }
 
-// Instantiates a graph with one kernel that stores kStoredValue to out.
-void InstantiateStoreGraph(int* out, hipGraph_t* graph, hipGraphExec_t* exec) {
+// Instantiates a graph of count independent kernels. Kernel i stores kStoredValue to out[i].
+void InstantiateStoreGraph(int* out, int count, hipGraph_t* graph, hipGraphExec_t* exec) {
   int value = kStoredValue;
-  void* args[] = {&out, &value};
-  hipKernelNodeParams params{};
-  params.func = reinterpret_cast<void*>(InFlightDestroyStore);
-  params.gridDim = dim3(1);
-  params.blockDim = dim3(1);
-  params.kernelParams = args;
   HIP_CHECK(hipGraphCreate(graph, 0));
-  hipGraphNode_t node = nullptr;
-  HIP_CHECK(hipGraphAddKernelNode(&node, *graph, nullptr, 0, &params));
+  std::vector<int*> targets(count);
+  for (int i = 0; i < count; ++i) {
+    targets[i] = out + i;
+    void* args[] = {&targets[i], &value};
+    hipKernelNodeParams params{};
+    params.func = reinterpret_cast<void*>(InFlightDestroyStore);
+    params.gridDim = dim3(1);
+    params.blockDim = dim3(1);
+    params.kernelParams = args;
+    hipGraphNode_t node = nullptr;
+    HIP_CHECK(hipGraphAddKernelNode(&node, *graph, nullptr, 0, &params));
+  }
   HIP_CHECK(hipGraphInstantiate(exec, *graph, nullptr, nullptr, 0));
 }
 
@@ -306,14 +436,23 @@ void ReleaseOneLaunch(int* release) {
   }
 }
 
-// Adds the alloc -> wait -> store -> copy -> free chain of a row to graph. Sets *target to the
-// buffer the graph stores to. The other pointers are the kernel arguments.
-void AddInFlightDestroyNodes(const InFlightDestroyCase& c, hipGraph_t graph, int device,
-                             int* output, int** release, long long* timeout_ticks, int* value,
-                             int** target) {
+// The buffers of a row and the kernel arguments that point to them. The graphs of the row read
+// the arguments from here, so it outlives them.
+struct RowBuffers {
+  int* release = nullptr;            // host memory the wait kernel polls
+  int* output = nullptr;             // device memory the chain stores to
+  int* side[kMaxSideBranches] = {};  // device memory, one int for each parallel branch
+  long long timeout_ticks = 0;       // of the wait kernel
+  int value = kStoredValue;
+};
+
+// Adds the alloc -> wait -> store -> copy -> free chain of a row to graph, and side_branches
+// kernels beside it that store to b->side. Sets *target to the buffer the chain stores to.
+void AddInFlightDestroyNodes(unsigned options, int side_branches, hipGraph_t graph, int device,
+                             RowBuffers* b, int** target) {
   hipGraphNode_t last = nullptr;
-  *target = output;
-  if (c.mem_alloc) {
+  *target = b->output;
+  if (options & kMemAlloc) {
     hipMemAllocNodeParams alloc_params{};
     alloc_params.poolProps.allocType = hipMemAllocationTypePinned;
     alloc_params.poolProps.location.type = hipMemLocationTypeDevice;
@@ -324,7 +463,7 @@ void AddInFlightDestroyNodes(const InFlightDestroyCase& c, hipGraph_t graph, int
   }
 
   // Keeps the launch in flight until the host releases it.
-  void* wait_args[] = {release, timeout_ticks};
+  void* wait_args[] = {&b->release, &b->timeout_ticks};
   hipKernelNodeParams wait_params{};
   wait_params.func = reinterpret_cast<void*>(InFlightDestroyWait);
   wait_params.gridDim = dim3(1);
@@ -335,7 +474,7 @@ void AddInFlightDestroyNodes(const InFlightDestroyCase& c, hipGraph_t graph, int
       hipGraphAddKernelNode(&wait_node, graph, last ? &last : nullptr, last ? 1 : 0, &wait_params));
   last = wait_node;
 
-  void* store_args[] = {target, value};
+  void* store_args[] = {target, &b->value};
   hipKernelNodeParams store_params{};
   store_params.func = reinterpret_cast<void*>(InFlightDestroyStore);
   store_params.gridDim = dim3(1);
@@ -345,31 +484,104 @@ void AddInFlightDestroyNodes(const InFlightDestroyCase& c, hipGraph_t graph, int
   HIP_CHECK(hipGraphAddKernelNode(&store_node, graph, &last, 1, &store_params));
   last = store_node;
 
-  if (c.mem_alloc) {
+  for (int i = 0; i < side_branches; ++i) {
+    void* side_args[] = {&b->side[i], &b->value};
+    hipKernelNodeParams side_params = store_params;
+    side_params.kernelParams = side_args;
+    hipGraphNode_t side_node = nullptr;
+    HIP_CHECK(hipGraphAddKernelNode(&side_node, graph, nullptr, 0, &side_params));
+  }
+
+  if (options & kMemAlloc) {
     hipGraphNode_t copy_node = nullptr;
-    HIP_CHECK(hipGraphAddMemcpyNode1D(&copy_node, graph, &last, 1, output, *target, sizeof(int),
+    HIP_CHECK(hipGraphAddMemcpyNode1D(&copy_node, graph, &last, 1, b->output, *target, sizeof(int),
                                       hipMemcpyDeviceToDevice));
     last = copy_node;
-    if (c.mem_free) {
+    if (options & kMemFree) {
       hipGraphNode_t free_node = nullptr;
       HIP_CHECK(hipGraphAddMemFreeNode(&free_node, graph, &last, 1, *target));
     }
   }
 }
 
-// Checks that a graph instantiated after hipDeviceReset runs.
-void CheckStoreGraphAfterReset() {
+// Creates the graph of a row: its nodes, in a child graph with kChildGraph.
+hipGraph_t CreateInFlightDestroyGraph(unsigned options, int side_branches, int device,
+                                      RowBuffers* b, int** target) {
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  if (options & kChildGraph) {
+    hipGraph_t child = nullptr;
+    HIP_CHECK(hipGraphCreate(&child, 0));
+    AddInFlightDestroyNodes(options, side_branches, child, device, b, target);
+    hipGraphNode_t child_node = nullptr;
+    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, graph, nullptr, 0, child));
+    HIP_CHECK(hipGraphDestroy(child));
+  } else {
+    AddInFlightDestroyNodes(options, side_branches, graph, device, b, target);
+  }
+  return graph;
+}
+
+// Zeroes the output buffer and the first side_branches side buffers.
+void ClearOutputs(const RowBuffers& b, int side_branches) {
+  HIP_CHECK(hipMemset(b.output, 0, sizeof(int)));
+  for (int i = 0; i < side_branches; ++i) {
+    HIP_CHECK(hipMemset(b.side[i], 0, sizeof(int)));
+  }
+}
+
+// Checks that the output buffer and the first side_branches side buffers hold expected.
+void CheckOutputs(const RowBuffers& b, int side_branches, int expected) {
+  int result = ~expected;
+  HIP_CHECK(hipMemcpy(&result, b.output, sizeof(int), hipMemcpyDeviceToHost));
+  REQUIRE(result == expected);
+  for (int i = 0; i < side_branches; ++i) {
+    INFO("Side branch " << i);
+    result = ~expected;
+    HIP_CHECK(hipMemcpy(&result, b.side[i], sizeof(int), hipMemcpyDeviceToHost));
+    REQUIRE(result == expected);
+  }
+}
+
+// Runs cycles graphs with the row's nodes and side_branches parallel branches, one after
+// another. Each exec is destroyed while its launch is in flight and reclaimed before the next is
+// instantiated, so the next can take the internal streams it left.
+void RunReuseCycles(const InFlightDestroyCase& c, int side_branches, int cycles, int device,
+                    hipStream_t stream, RowBuffers* b) {
+  for (int i = 0; i < cycles; ++i) {
+    INFO("Reuse cycle " << i);
+    ClearOutputs(*b, side_branches);
+    int* target = nullptr;
+    hipGraph_t graph = CreateInFlightDestroyGraph(c.options, side_branches, device, b, &target);
+    std::atomic<bool> reclaimed{false};
+    RetainReclaimFlag(graph, &reclaimed);
+    hipGraphExec_t graph_exec = nullptr;
+    HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    HIP_CHECK(hipGraphDestroy(graph));
+    HIP_CHECK(hipGraphExecDestroy(graph_exec));
+    ReleaseOneLaunch(b->release);
+    HIP_CHECK(hipStreamSynchronize(stream));
+    CheckOutputs(*b, side_branches, kStoredValue);
+    REQUIRE(WaitReclaimed(reclaimed));
+  }
+}
+
+// Checks that a graph with side_branches + 1 independent kernels, instantiated after
+// hipDeviceReset, runs.
+void CheckStoreGraphAfterReset(int side_branches) {
+  const int count = side_branches + 1;
   int* out = nullptr;
-  HIP_CHECK(hipMalloc(&out, sizeof(int)));
-  HIP_CHECK(hipMemset(out, 0, sizeof(int)));
+  HIP_CHECK(hipMalloc(&out, count * sizeof(int)));
+  HIP_CHECK(hipMemset(out, 0, count * sizeof(int)));
   hipGraph_t store_graph = nullptr;
   hipGraphExec_t store_exec = nullptr;
-  InstantiateStoreGraph(out, &store_graph, &store_exec);
+  InstantiateStoreGraph(out, count, &store_graph, &store_exec);
   HIP_CHECK(hipGraphLaunch(store_exec, nullptr));
   HIP_CHECK(hipStreamSynchronize(nullptr));
-  int result = 0;
-  HIP_CHECK(hipMemcpy(&result, out, sizeof(int), hipMemcpyDeviceToHost));
-  REQUIRE(result == kStoredValue);
+  std::vector<int> result(count, 0);
+  HIP_CHECK(hipMemcpy(result.data(), out, count * sizeof(int), hipMemcpyDeviceToHost));
+  REQUIRE(result == std::vector<int>(count, kStoredValue));
   HIP_CHECK(hipGraphExecDestroy(store_exec));
   HIP_CHECK(hipGraphDestroy(store_graph));
   HIP_CHECK(hipFree(out));
@@ -377,6 +589,7 @@ void CheckStoreGraphAfterReset() {
 
 void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
   INFO(c.description);
+  REQUIRE(c.side_branches <= kMaxSideBranches);
   int device = 0;
   HIP_CHECK(hipGetDevice(&device));
   int device_count = 0;
@@ -386,17 +599,17 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
     REQUIRE(device_count >= 2);
   }
 
-  int* release = nullptr;
-  HIP_CHECK(hipHostMalloc(&release, sizeof(int)));
-  *release = 0;
-  int* output = nullptr;
-  HIP_CHECK(hipMalloc(&output, sizeof(int)));
-  HIP_CHECK(hipMemset(output, 0, sizeof(int)));
+  RowBuffers b;
+  HIP_CHECK(hipHostMalloc(&b.release, sizeof(int)));
+  *b.release = 0;
+  HIP_CHECK(hipMalloc(&b.output, sizeof(int)));
+  // kReuseWider needs every side buffer.
+  for (auto& side : b.side) {
+    HIP_CHECK(hipMalloc(&side, sizeof(int)));
+  }
+  ClearOutputs(b, kMaxSideBranches);
   hipStream_t stream = nullptr;
-  // kResetInFlight gates the null stream while the launch is in flight, so the launch must not
-  // wait for it.
-  HIP_CHECK(hipStreamCreateWithFlags(
-      &stream, c.then == kResetInFlight ? hipStreamNonBlocking : hipStreamDefault));
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamDefault));
   // Allocated before the launch, so the copy after hipGraphExecDestroy is the only new work.
   std::vector<char> large_host;
   void* large_device = nullptr;
@@ -407,37 +620,19 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
 
   // The wait timeout is longer than the child deadline, so it cannot end a deadlock before the
   // watchdog sees it.
-  long long timeout_ticks = 2LL * kInFlightDestroyDeadlineSeconds * 1000000 * SpinTicksPerUs();
-  int value = kStoredValue;
+  b.timeout_ticks = 2LL * kInFlightDestroyDeadlineSeconds * 1000000 * SpinTicksPerUs();
   int* target = nullptr;
-  hipGraph_t graph = nullptr;
-  HIP_CHECK(hipGraphCreate(&graph, 0));
-  if (c.in_child_graph) {
-    hipGraph_t child = nullptr;
-    HIP_CHECK(hipGraphCreate(&child, 0));
-    AddInFlightDestroyNodes(c, child, device, output, &release, &timeout_ticks, &value, &target);
-    hipGraphNode_t child_node = nullptr;
-    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, graph, nullptr, 0, child));
-    HIP_CHECK(hipGraphDestroy(child));
-  } else {
-    AddInFlightDestroyNodes(c, graph, device, output, &release, &timeout_ticks, &value, &target);
-  }
+  hipGraph_t graph = CreateInFlightDestroyGraph(c.options, c.side_branches, device, &b, &target);
 
-  // Moved to the graph and retained by the exec, so it is released when both are destroyed.
   std::atomic<bool> reclaimed{false};
-  if (c.then == kReclaimed || c.then == kResetInFlight || c.then == kOtherDevice) {
-    hipUserObject_t object = nullptr;
-    HIP_CHECK(hipUserObjectCreate(&object, &reclaimed, SetReclaimed, 1,
-                                  hipUserObjectNoDestructorSync));
-    HIP_CHECK(hipGraphRetainUserObject(graph, object, 1, hipGraphUserObjectMove));
-  }
+  RetainReclaimFlag(graph, &reclaimed);
 
   hipGraphExec_t graph_exec = nullptr;
   HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
 
   // Releases every launch but the last from another thread: a repeat launch of a graph with
   // MemAlloc nodes may wait for the previous launch.
-  std::thread releaser([release, launches = c.launches] {
+  std::thread releaser([release = b.release, launches = c.launches] {
     for (int i = 1; i < launches; ++i) {
       ReleaseOneLaunch(release);
     }
@@ -446,86 +641,110 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
     HIP_CHECK(hipGraphLaunch(graph_exec, stream));
   }
   releaser.join();
-  if (c.sync_first) {
-    ReleaseOneLaunch(release);
+  const bool in_flight = c.launches > 0 && !(c.options & kSyncFirst);
+  if (c.launches > 0 && !in_flight) {
+    ReleaseOneLaunch(b.release);
     HIP_CHECK(hipStreamSynchronize(stream));
   }
-  if (c.graph_destroy_first) {
+  if (c.options & kGraphDestroyFirst) {
     HIP_CHECK(hipGraphDestroy(graph));
   }
   // The last launch is released only after hipGraphExecDestroy returns: it must not wait for
   // the launch.
   const hipError_t destroy = hipGraphExecDestroy(graph_exec);
+  // The handle is invalid from here on, also while the launch still holds the exec.
+  hipError_t use = hipSuccess;
+  hipGraphExec_t second_exec = nullptr;
+  int releases = 1;
+  switch (c.use) {
+    case kNoUse:
+      break;
+    case kUseLaunch:
+      use = hipGraphLaunch(graph_exec, stream);
+      break;
+    case kUseUpload:
+      use = hipGraphUpload(graph_exec, stream);
+      break;
+    case kUseInstantiate:
+      use = hipGraphInstantiate(&second_exec, graph, nullptr, nullptr, 0);
+      if (use == hipSuccess) {
+        HIP_CHECK(hipGraphLaunch(second_exec, stream));
+        releases = 2;
+      }
+      break;
+  }
   std::thread last_releaser;
-  if (!c.sync_first) {
-    last_releaser = std::thread([release] {
+  // kOtherDevice releases the launch itself, after the calls on device 1.
+  if (in_flight && c.then != kOtherDevice) {
+    last_releaser = std::thread([release = b.release, releases] {
       std::this_thread::sleep_for(kInFlightDestroyReleaseDelay);
-      ReleaseOneLaunch(release);
+      for (int i = 0; i < releases; ++i) {
+        ReleaseOneLaunch(release);
+      }
+    });
+  }
+  hipStream_t host_func_stream = nullptr;
+  int* host_func_hold = nullptr;
+  HostFuncState host_func;
+  host_func.reclaimed = &reclaimed;
+  std::thread host_func_releaser;
+  if (c.options & kHostFunc) {
+    // The kernel holds the host function back until after the launch completes, so its barrier
+    // is still on the shared HW queue when the exec is destroyed.
+    HIP_CHECK(hipStreamCreateWithFlags(&host_func_stream, hipStreamNonBlocking));
+    HIP_CHECK(hipHostMalloc(&host_func_hold, sizeof(int)));
+    *host_func_hold = 0;
+    hipLaunchKernelGGL(InFlightDestroyWait, dim3(1), dim3(1), 0, host_func_stream, host_func_hold,
+                       b.timeout_ticks);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipLaunchHostFunc(host_func_stream, SetHostFuncRan, &host_func));
+    host_func_releaser = std::thread([host_func_hold] {
+      std::this_thread::sleep_for(kHostFuncHold);
+      ReleaseOneLaunch(host_func_hold);
     });
   }
   if (c.then == kResetInFlight) {
-    REQUIRE(destroy == c.expected_destroy);
-    // The launch completes after kInFlightDestroyReleaseDelay, but destroying the exec unmaps its
-    // memory on the null stream, which waits for the host for kNullStreamHold. hipDeviceReset
-    // doesn't destroy the null stream, so it doesn't wait for this kernel itself.
-    int* hold = nullptr;
-    HIP_CHECK(hipHostMalloc(&hold, sizeof(int)));
-    *hold = 0;
-    hipLaunchKernelGGL(InFlightDestroyWait, dim3(1), dim3(1), 0, nullptr, hold, timeout_ticks);
-    HIP_CHECK(hipGetLastError());
-    std::thread hold_releaser([hold] {
-      std::this_thread::sleep_for(kNullStreamHold);
-      ReleaseOneLaunch(hold);
-    });
-    // Reset frees every allocation and stream, so nothing below is cleaned up.
+    REQUIRE(destroy == c.expected.destroy);
+    // The launch completes after kInFlightDestroyReleaseDelay. Reset frees every allocation, so
+    // no other work may still use one, and nothing below is cleaned up.
     HIP_CHECK(hipDeviceReset());
     const bool reclaimed_at_reset = reclaimed.load();
-    hold_releaser.join();
     last_releaser.join();
     REQUIRE(reclaimed_at_reset);
-    CheckStoreGraphAfterReset();
+    CheckStoreGraphAfterReset(c.side_branches);
     return;
   }
   if (c.then == kOtherDevice) {
-    REQUIRE(destroy == c.expected_destroy);
-    // Queued behind the launch on the blocking stream, so it waits for the host after the launch
-    // completes, and the unmap that destroying the exec issues on the null stream waits for it.
-    hipLaunchKernelGGL(InFlightDestroyWait, dim3(1), dim3(1), 0, nullptr, release,
-                       timeout_ticks);
-    HIP_CHECK(hipGetLastError());
-    last_releaser.join();
-    // Give the completion callback time to hand the exec to device 0's worker. No HIP call
-    // reports the hand-off, so this is best effort: if the callback is later than this, the
-    // calls below still check that device 1 doesn't wait for an exec whose launch is in flight
-    // on device 0, but not that it doesn't wait for device 0's worker.
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
-    REQUIRE(!reclaimed.load());
+    REQUIRE(destroy == c.expected.destroy);
+    // The launch on device 0 waits for the host until after these calls, so its exec is not
+    // destroyed yet: they must not wait for it.
     const int other = (device + 1) % device_count;
     HIP_CHECK(hipDeviceGraphMemTrim(other));
     HIP_CHECK(hipSetDevice(other));
     HIP_CHECK(hipDeviceReset());
     HIP_CHECK(hipSetDevice(device));
     REQUIRE(!reclaimed.load());
-    ReleaseOneLaunch(release);
-    HIP_CHECK(hipStreamSynchronize(nullptr));
+    ReleaseOneLaunch(b.release);
+    HIP_CHECK(hipStreamSynchronize(stream));
     REQUIRE(WaitReclaimed(reclaimed));
-    int result = 0;
-    HIP_CHECK(hipMemcpy(&result, output, sizeof(int), hipMemcpyDeviceToHost));
-    REQUIRE(result == c.expected_value);
+    CheckOutputs(b, c.side_branches, c.expected.value);
     HIP_CHECK(hipStreamDestroy(stream));
-    HIP_CHECK(hipFree(output));
-    HIP_CHECK(hipHostFree(release));
+    HIP_CHECK(hipFree(b.output));
+    for (int* side : b.side) {
+      HIP_CHECK(hipFree(side));
+    }
+    HIP_CHECK(hipHostFree(b.release));
     return;
   }
-  if (c.trim_after) {
+  if (c.options & kTrimAfter) {
     HIP_CHECK(hipDeviceGraphMemTrim(device));
   }
   switch (c.copy) {
-    case kNone:
+    case kNoCopy:
       break;
     case kSmallD2H: {
       int copied = 0;
-      HIP_CHECK(hipMemcpy(&copied, output, sizeof(int), hipMemcpyDeviceToHost));
+      HIP_CHECK(hipMemcpy(&copied, b.output, sizeof(int), hipMemcpyDeviceToHost));
       break;
     }
     case kPageableH2D:
@@ -539,15 +758,17 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
     last_releaser.join();
   }
   HIP_CHECK(hipStreamSynchronize(stream));
-  if (c.mem_alloc && !c.mem_free) {
+  if (c.launches > 0 && (c.options & kMemAlloc) && !(c.options & kMemFree)) {
     HIP_CHECK(hipFreeAsync(target, stream));
     HIP_CHECK(hipStreamSynchronize(stream));
   }
-  int result = 0;
-  HIP_CHECK(hipMemcpy(&result, output, sizeof(int), hipMemcpyDeviceToHost));
 
-  REQUIRE(destroy == c.expected_destroy);
-  REQUIRE(result == c.expected_value);
+  REQUIRE(destroy == c.expected.destroy);
+  REQUIRE(use == c.expected.use);
+  CheckOutputs(b, c.side_branches, c.expected.value);
+  if (second_exec != nullptr) {
+    HIP_CHECK(hipGraphExecDestroy(second_exec));
+  }
 
   switch (c.then) {
     case kNothing:
@@ -556,25 +777,49 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
       // No HIP calls while waiting: the exec must be destroyed without another graph call.
       REQUIRE(WaitReclaimed(reclaimed));
       break;
+    case kReuseStreams:
+      REQUIRE(WaitReclaimed(reclaimed));
+      RunReuseCycles(c, c.side_branches, 1, device, stream, &b);
+      break;
+    case kReuseNarrower:
+      REQUIRE(WaitReclaimed(reclaimed));
+      RunReuseCycles(c, 1, 1, device, stream, &b);
+      break;
+    case kReuseWider:
+      REQUIRE(WaitReclaimed(reclaimed));
+      RunReuseCycles(c, kMaxSideBranches, 1, device, stream, &b);
+      break;
+    case kReuseCycles:
+      REQUIRE(WaitReclaimed(reclaimed));
+      RunReuseCycles(c, c.side_branches, kReuseCycleCount, device, stream, &b);
+      break;
+    case kTrimToZero: {
+      REQUIRE(WaitReclaimed(reclaimed));
+      HIP_CHECK(hipDeviceGraphMemTrim(device));
+      size_t reserved = 1;
+      HIP_CHECK(
+          hipDeviceGetGraphMemAttribute(device, hipGraphMemAttrReservedMemCurrent, &reserved));
+      REQUIRE(reserved == 0);
+      break;
+    }
     case kGatedLaunch: {
       hipStream_t non_blocking = nullptr;
       HIP_CHECK(hipStreamCreateWithFlags(&non_blocking, hipStreamNonBlocking));
-      HIP_CHECK(hipMemset(output, 0, sizeof(int)));
+      HIP_CHECK(hipMemset(b.output, 0, sizeof(int)));
       // The store graph runs on a stream that doesn't wait for the null stream.
       HIP_CHECK(hipStreamSynchronize(nullptr));
       hipGraph_t store_graph = nullptr;
       hipGraphExec_t store_exec = nullptr;
-      InstantiateStoreGraph(output, &store_graph, &store_exec);
-      hipLaunchKernelGGL(InFlightDestroyWait, dim3(1), dim3(1), 0, nullptr, release,
-                         timeout_ticks);
+      InstantiateStoreGraph(b.output, 1, &store_graph, &store_exec);
+      hipLaunchKernelGGL(InFlightDestroyWait, dim3(1), dim3(1), 0, nullptr, b.release,
+                         b.timeout_ticks);
       HIP_CHECK(hipGetLastError());
       // The null stream now waits for the host, which releases it only after the launch returns.
       HIP_CHECK(hipGraphLaunch(store_exec, non_blocking));
       HIP_CHECK(hipStreamSynchronize(non_blocking));
-      ReleaseOneLaunch(release);
+      ReleaseOneLaunch(b.release);
       HIP_CHECK(hipStreamSynchronize(nullptr));
-      HIP_CHECK(hipMemcpy(&result, output, sizeof(int), hipMemcpyDeviceToHost));
-      REQUIRE(result == kStoredValue);
+      CheckOutputs(b, 0, kStoredValue);
       HIP_CHECK(hipGraphExecDestroy(store_exec));
       HIP_CHECK(hipGraphDestroy(store_graph));
       HIP_CHECK(hipStreamDestroy(non_blocking));
@@ -583,7 +828,7 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
     case kDeviceReset: {
       // Reset frees every allocation and stream, so nothing below is cleaned up.
       HIP_CHECK(hipDeviceReset());
-      CheckStoreGraphAfterReset();
+      CheckStoreGraphAfterReset(c.side_branches);
       return;
     }
     case kResetInFlight:
@@ -591,15 +836,30 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
       break;
   }
 
-  if (!c.graph_destroy_first) {
+  if (c.options & kHostFunc) {
+    // The kernel holding the host function back waits for kHostFuncHold, longer than the
+    // launch, so the exec must be destroyed while the host function is still pending. Other HIP
+    // calls may queue behind it on the shared HW queue, so the order is recorded instead.
+    host_func_releaser.join();
+    HIP_CHECK(hipStreamSynchronize(host_func_stream));
+    REQUIRE(host_func.ran.load());
+    REQUIRE(host_func.ran_after_reclaim.load());
+    HIP_CHECK(hipStreamDestroy(host_func_stream));
+    HIP_CHECK(hipHostFree(host_func_hold));
+  }
+
+  if (!(c.options & kGraphDestroyFirst)) {
     HIP_CHECK(hipGraphDestroy(graph));
   }
   HIP_CHECK(hipStreamDestroy(stream));
-  HIP_CHECK(hipFree(output));
+  HIP_CHECK(hipFree(b.output));
+  for (int* side : b.side) {
+    HIP_CHECK(hipFree(side));
+  }
   if (large_device != nullptr) {
     HIP_CHECK(hipFree(large_device));
   }
-  HIP_CHECK(hipHostFree(release));
+  HIP_CHECK(hipHostFree(b.release));
 }
 
 // Runs each row of kInFlightDestroyCases that needs two devices, or each row that doesn't, in a
@@ -612,6 +872,10 @@ void RunInFlightDestroyRows(const char* test_name, bool two_devices) {
     INFO(kInFlightDestroyCases[i].description);
     hip::SpawnProc proc(getSelfExePath());
     proc.setEnv(kInFlightDestroyRowEnv, std::to_string(i));
+    if (kInFlightDestroyCases[i].options & kHostFunc) {
+      // Every stream, including the runtime's internal graph streams, shares one HW queue.
+      proc.setEnv("GPU_MAX_HW_QUEUES", "1");
+    }
     bool timed_out = false;
     const auto start = std::chrono::steady_clock::now();
     const int exit_code =
@@ -632,18 +896,28 @@ void RunInFlightDestroyRows(const char* test_name, bool two_devices) {
  * Test Description
  * ------------------------
  *    - Destroys a graph exec while its launch is still in flight. The launch then holds the
- *      last reference, so the exec is destroyed when the launch completes. Graph memory
- *      mappings must not be released from the runtime's completion thread, which would wait
- *      for itself (deadlock).
+ *      last reference, so the exec is destroyed on the runtime's completion thread when the
+ *      launch completes. Nothing on that path may wait for GPU work that needs that thread
+ *      (deadlock): graph memory unmaps, and finishing or destroying the exec's streams.
  *    - hipGraphExecDestroy must not wait for the launch: the last launch is released only
  *      after hipGraphExecDestroy returns.
  *    - Regression rows: a 64 MiB pageable null-stream hipMemcpy right after the destroy. On
  *      gfx90x (not gfx90a) ROCr defers SDMA copies whose dependencies are pending to its async
- *      events thread, so a wait there for queue work deadlocks with the copy.
- *    - Positive rows: the destroyed exec is reclaimed without another graph call, and
- *      hipGraphLaunch returns while the null stream waits for the host.
+ *      events thread. Other rows queue a hipLaunchHostFunc on a HW queue shared with the
+ *      exec's streams (GPU_MAX_HW_QUEUES=1), with or without MemAlloc nodes, on all GPUs.
+ *    - Positive rows: the destroyed exec is reclaimed without another graph call, a new exec
+ *      reuses its streams, hipGraphLaunch returns while the null stream waits for the host, and
+ *      hipDeviceGraphMemTrim then leaves no graph memory reserved.
+ *    - Negative rows: hipGraphLaunch and hipGraphUpload with the destroyed handle return
+ *      hipErrorInvalidValue, also while the launch still holds the exec. A graph with MemAlloc
+ *      nodes can't be instantiated again (hipErrorNotSupported).
+ *    - Boundary rows: no launch, 8 launches, 8 execs in turn, and a next exec that needs fewer
+ *      or more internal streams than the destroyed one left.
  *    - Corner rows: hipDeviceReset after an in-flight destroy, and while the launch is still in
- *      flight, then a new graph launch.
+ *      flight, then a new graph launch. A graph instantiated and launched again while its
+ *      destroyed exec is in flight.
+ *    - Each row has a description and an expected outcome: the results of hipGraphExecDestroy
+ *      and of the call after it, and the value the launches store.
  *    - Synchronizing before the destroy doesn't avoid it: the launch completion callback can
  *      still hold the last reference after hipStreamSynchronize returns.
  *    - Each row runs in a child process that is killed after a deadline, so a deadlock fails
@@ -666,7 +940,7 @@ HIP_TEST_CASE(Unit_hipGraphExecDestroy_Positive_InFlight) {
 /**
  * Test Description
  * ------------------------
- *    - While destroying an exec that was destroyed in flight waits on device 0,
+ *    - While an exec destroyed in flight on device 0 is still waiting for its launch,
  *      hipDeviceGraphMemTrim and hipDeviceReset on device 1 return.
  *    - The row runs in a child process that is killed after a deadline.
  * Test source
