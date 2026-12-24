@@ -384,6 +384,8 @@ sampler::attach_thread(const thread_request& request)
     // A failed attach costs only this thread's samples: it runs unsampled.
     try
     {
+        // Before the timer: no thread has samples without being registered.
+        m_cfg.on_attach(tid);
         m_capture.attach_tid(tid, request.stack_end);
         // attach_tid() returns without a timer for a thread that has already ended.
         if(m_capture.is_tracked(tid))

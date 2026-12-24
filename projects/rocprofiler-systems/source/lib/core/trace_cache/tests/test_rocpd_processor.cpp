@@ -1037,23 +1037,17 @@ TEST_F(rocpd_processor_test_interface, frames_of_a_skipped_module_give_no_region
                 ElementsAre(std::array{ k_thread_id, sample_time(2), sample_time(3) }));
 }
 
-TEST_F(rocpd_processor_test_interface,
-       slices_of_an_unknown_thread_are_dropped_and_the_others_stay)
+TEST_F(rocpd_processor_test_interface, slice_of_a_thread_missing_from_the_metadata_throws)
 {
     prepare({});
     rocprofsys::trace_cache::testing::stream_writer stream;
 
-    for(const std::uint64_t number : { 1, 2, 3 })
-    {
-        stream.snapshot(k_unknown_thread, sample_time(number), k_sampled_address);
-        stream.snapshot(k_thread_id, sample_time(number), k_sampled_address);
-    }
-    process(stream);
+    // The second sample of the thread gives its first slice.
+    stream.snapshot(k_unknown_thread, sample_time(1), k_sampled_address);
+    stream.snapshot(k_unknown_thread, sample_time(2), k_sampled_address);
 
+    EXPECT_THROW(process(stream), std::logic_error);
     EXPECT_EQ(writer().track_registrations("Thread 999"), 0U);
-    EXPECT_THAT(region_times(writer()),
-                ElementsAre(std::array{ k_thread_id, sample_time(1), sample_time(2) },
-                            std::array{ k_thread_id, sample_time(2), sample_time(3) }));
 }
 
 TEST_F(rocpd_processor_test_interface, finalize_flushes_writer_once)

@@ -54,6 +54,21 @@ record_resume(std::uint64_t resume_ns)
     resume_times().push_back(resume_ns);
 }
 
+/// The threads that lifecycle passed to on_attach. Written by the sampler's worker;
+/// read it after stop().
+std::vector<std::uint32_t>&
+attached_tids()
+{
+    static std::vector<std::uint32_t> s_tids;
+    return s_tids;
+}
+
+void
+record_attach(threads::pid_type tid)
+{
+    attached_tids().push_back(static_cast<std::uint32_t>(tid));
+}
+
 /// A setup() whose sink keeps the units in @p units.
 void
 setup_into(stream_units& units)
@@ -63,7 +78,7 @@ setup_into(stream_units& units)
         [&units](std::span<const std::byte> unit) {
             units.emplace_back(unit.begin(), unit.end());
         },
-        &record_resume);
+        &record_resume, &record_attach);
 }
 
 /// Runs a new thread of @p kind, listed in the registry while it is busy, and returns
@@ -133,6 +148,7 @@ setup_with_threads_of_both_kinds()
 
     EXPECT_GT(snapshots_of_thread(units, application), 0U);
     EXPECT_EQ(snapshots_of_thread(units, internal), 0U);
+    EXPECT_EQ(attached_tids(), std::vector{ application });
 
     exit_with_the_result();
 }
@@ -253,7 +269,7 @@ sink_error_in_stop()
             ++calls;
             throw std::runtime_error{ "the sink of the test failed" };
         },
-        &record_resume);
+        &record_resume, &record_attach);
     // The module list alone does not fill a unit: stop() makes the first call.
     EXPECT_EQ(calls, 0);
 

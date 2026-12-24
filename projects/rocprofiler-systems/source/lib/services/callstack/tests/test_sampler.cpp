@@ -124,7 +124,8 @@ sample_thread(const stack_memory& stack)
     const auto   store = [&units](std::span<const std::byte> unit) {
         units.emplace_back(unit.begin(), unit.end());
     };
-    sampler instance{ sampler::config{ .sample_freq_hz = k_freq_hz, .sink = store } };
+    sampler instance{ sampler::config{
+        .sample_freq_hz = k_freq_hz, .sink = store, .on_attach = [](auto /*tid*/) {} } };
     instance.start();
 
     pthread_attr_t attributes{};
@@ -473,7 +474,9 @@ struct test_sink
 [[nodiscard]] sampler::config
 config_for(test_sink& sink)
 {
-    return { .sample_freq_hz = k_freq_hz, .sink = [&sink](auto unit) { sink(unit); } };
+    return { .sample_freq_hz = k_freq_hz,
+             .sink           = [&sink](auto unit) { sink(unit); },
+             .on_attach = [](auto /*tid*/) {} };
 }
 
 /// The signal that signal_capture uses.
@@ -715,7 +718,8 @@ is_rejected_frequency(double freq_hz)
     try
     {
         const sampler instance{ sampler::config{ .sample_freq_hz = freq_hz,
-                                                 .sink = [](auto /*unit*/) {} } };
+                                                 .sink           = [](auto /*unit*/) {},
+                                                 .on_attach = [](auto /*tid*/) {} } };
     } catch(const std::invalid_argument&)
     {
         return true;
@@ -815,6 +819,72 @@ fork_while_threads_queue_requests()
     instance.stop();
 
     std::exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+}
+
+/// The calls of on_attach, by the sampler's worker thread; read them after stop().
+struct attach_log
+{
+    void operator()(pid_t tid)
+    {
+        // Long enough for many samples, had the timer been armed before this call.
+        constexpr auto k_slow = std::chrono::milliseconds{ 20 };
+
+        std::this_thread::sleep_for(k_slow);
+        calls.push_back({ .tid = tid, .returned_ns = clocks::timeline::now_ns() });
+    }
+
+    struct call
+    {
+        pid_t         tid         = 0;
+        std::uint64_t returned_ns = 0;
+    };
+
+    std::vector<call> calls;
+};
+
+/// Checks that @p thread was in one call of @p log, and that its samples are later.
+void
+expect_one_attach_before_the_samples(const attach_log&                    log,
+                                     const std::vector<sampled_snapshot>& snapshots,
+                                     pid_t                                thread)
+{
+    const auto of_thread = [thread](const auto& call) { return call.tid == thread; };
+    ASSERT_EQ(std::ranges::count_if(log.calls, of_thread), 1);
+    const auto attach = std::ranges::find_if(log.calls, of_thread);
+
+    const auto is_sample = [thread](const auto& snapshot) {
+        return snapshot.tid == static_cast<std::uint32_t>(thread);
+    };
+    EXPECT_TRUE(std::ranges::any_of(snapshots, is_sample));
+    EXPECT_TRUE(std::ranges::all_of(snapshots, [&](const auto& snapshot) {
+        return !is_sample(snapshot) || snapshot.timestamp_ns > attach->returned_ns;
+    }));
+}
+
+void
+throw_once(std::atomic<bool>& armed)
+{
+    if(armed.exchange(false))
+    {
+        throw std::runtime_error{ "the on_attach of the test failed" };
+    }
+}
+
+/// Waits until the only attach of @p instance has failed; it then has no timer.
+void
+expect_the_attach_to_fail(const sampler& instance)
+{
+    EXPECT_TRUE(wait_until([&] { return instance.failed_attaches() == 1; }));
+    EXPECT_FALSE(has_timers());
+    EXPECT_EQ(instance.attached_threads(), 0U);
+}
+
+[[nodiscard]] bool
+has_samples_of(const std::vector<sampled_snapshot>& snapshots, pid_t thread)
+{
+    return std::ranges::any_of(snapshots, [thread](const auto& snapshot) {
+        return snapshot.tid == static_cast<std::uint32_t>(thread);
+    });
 }
 
 /// A signal_capture that samples the calling thread, and a pipeline for its samples.
@@ -976,7 +1046,8 @@ TEST(callstack_sampler_test, sink_error_in_stop_leaves_it_and_the_next_run_works
 {
     failing_stop_sink sink;
     sampler           instance{ sampler::config{ .sample_freq_hz = k_freq_hz,
-                                                 .sink = [&sink](auto unit) { sink(unit); } } };
+                                                 .sink = [&sink](auto unit) { sink(unit); },
+                                       .on_attach = [](auto /*tid*/) {} } };
 
     ASSERT_TRUE(run_until_stop_fails(instance, sink));
     EXPECT_FALSE(has_timers());
@@ -1184,7 +1255,8 @@ TEST(callstack_sampler_test, sink_error_in_a_detach_on_the_worker_ends_the_run)
 {
     failing_detach_sink sink;
     sampler             instance{ sampler::config{ .sample_freq_hz = k_freq_hz,
-                                                   .sink = [&sink](auto unit) { sink(unit); } } };
+                                                   .sink = [&sink](auto unit) { sink(unit); },
+                                       .on_attach = [](auto /*tid*/) {} } };
 
     ASSERT_TRUE(run_until_detach_fails(instance, sink));
 
@@ -1201,6 +1273,55 @@ TEST(callstack_sampler_test, forked_child_registers_while_other_threads_queue_re
 
     EXPECT_EXIT(fork_while_threads_queue_requests(),
                 ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST(callstack_sampler_test, each_attached_thread_is_reported_once_before_its_samples)
+{
+    constexpr std::size_t k_threads = 3;
+
+    test_sink  sink;
+    attach_log log;
+    auto       cfg = config_for(sink);
+    cfg.on_attach  = std::ref(log);
+    sampler instance{ std::move(cfg) };
+    instance.start();
+    std::vector<pid_t> tids;
+    {
+        const busy_threads threads{ instance, k_threads };
+        EXPECT_TRUE(wait_until([&] { return instance.attached_threads() == k_threads; }));
+        EXPECT_TRUE(wait_for_more_samples(instance));
+        tids = threads.tids();
+        instance.stop();
+    }
+
+    EXPECT_EQ(log.calls.size(), k_threads);
+    const auto snapshots = snapshots_of(sink.units);
+    for(const pid_t tid : tids)
+    {
+        expect_one_attach_before_the_samples(log, snapshots, tid);
+    }
+}
+
+TEST(callstack_sampler_test, thread_whose_on_attach_throws_is_not_sampled)
+{
+    test_sink         sink;
+    std::atomic<bool> fails{ true };
+    auto              cfg = config_for(sink);
+    cfg.on_attach         = [&fails](auto /*tid*/) { throw_once(fails); };
+    sampler instance{ std::move(cfg) };
+    instance.start();
+
+    busy_threads threads{ instance, 1 };
+    expect_the_attach_to_fail(instance);
+    threads.add(instance);
+    EXPECT_TRUE(wait_for_more_samples(instance));
+    const auto tids = threads.tids();
+    instance.stop();
+
+    EXPECT_EQ(instance.attached_threads(), 1U);
+    EXPECT_EQ(instance.failed_attaches(), 1U);
+    EXPECT_FALSE(instance.worker_failed());
+    EXPECT_FALSE(has_samples_of(snapshots_of(sink.units), tids.front()));
 }
 
 TEST(callstack_sampler_test, second_run_counts_from_zero_with_a_new_stream)

@@ -50,6 +50,7 @@
 #include "library/causal/data.hpp"
 #include "library/causal/experiment.hpp"
 #include "library/causal/sampling.hpp"
+#include "library/components/category_region.hpp"
 #include "library/components/exit_gotcha.hpp"
 #include "library/components/fork_gotcha.hpp"
 #include "library/components/mpi_gotcha.hpp"
@@ -151,6 +152,14 @@ store_callstack_chunk(std::span<const std::byte> chunk)
     std::memcpy(bytes.data(), chunk.data(), chunk.size());
     trace_cache::get_buffer_storage().store(
         trace_cache::callstack_chunk{ std::move(bytes) });
+}
+
+// Called on the call-stack sampler's worker thread. The application thread must not
+// register itself: a fork() while it holds the registry's lock hangs the child.
+void
+register_sampled_thread(services::threads::pid_type tid)
+{
+    utility::thread_metadata_source{}.register_thread(static_cast<std::uint64_t>(tid));
 }
 
 void
@@ -855,7 +864,8 @@ rocprofsys_init_tooling_hidden(void)
         {
             ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
             services::callstack::setup(config::get_sampling_freq(),
-                                       &store_callstack_chunk, &record_sampling_resume);
+                                       &store_callstack_chunk, &record_sampling_resume,
+                                       &register_sampled_thread);
         }
 
         rocprofiler_sdk::set_session(get_control_session());

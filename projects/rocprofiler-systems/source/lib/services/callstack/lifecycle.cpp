@@ -36,7 +36,7 @@ on_resume_fn g_on_resume = nullptr;
 }  // namespace
 
 void
-setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume)
+setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume, on_attach_fn on_attach)
 {
     auto* instance = sampler_object::get();
     if(instance == nullptr)
@@ -45,6 +45,7 @@ setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume)
         auto cfg           = sampler::config{};
         cfg.sample_freq_hz = sample_freq_hz;
         cfg.sink           = std::move(sink);
+        cfg.on_attach      = std::move(on_attach);
         instance = sampler_object::construct(common::do_not_destroy{}, std::move(cfg));
         // The registry tells the sampler which threads to sample: the application
         // threads that start from now on, and the main thread, which registers after

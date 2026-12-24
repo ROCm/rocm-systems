@@ -80,6 +80,9 @@ public:
          * memory.
          */
         sink_fn sink;
+
+        /** Registers each thread to sample, see on_attach_fn. */
+        on_attach_fn on_attach;
     };
 
     /**

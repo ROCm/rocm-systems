@@ -21,7 +21,6 @@
 #include "library/thread_info.hpp"
 #include "logger/debug.hpp"
 #include "policies/profiler-hub/writer.hpp"
-#include "services/callstack/display_name.hpp"
 
 #include <nlohmann/json.hpp>
 #include <nlohmann/json_fwd.hpp>
@@ -151,9 +150,9 @@ private:
     [[nodiscard]] const agent& find_counter_agent(agent_type  type,
                                                   std::size_t index) const;
 
-    // Writes one slice of the experimental call-stack sampler on its thread's track. A
-    // slice of a thread missing from the metadata is dropped and counted: profiler-hub
-    // throws for an unregistered thread, which would lose the whole process file.
+    // Writes one slice of the experimental call-stack sampler on its thread's track.
+    // Throws std::logic_error for a thread missing from the metadata: the sampler
+    // registers each thread before its first sample (on_attach_fn).
     void handle_callstack_slice(const backtrace_region_sample& slice);
 
     std::shared_ptr<metadata_registry> m_metadata;
@@ -167,8 +166,6 @@ private:
     // Threads registered from the metadata, by tid; true once the thread's
     // call-stack track is registered too.
     std::unordered_map<std::uint64_t, bool> m_callstack_track_registered;
-    std::unordered_set<std::uint64_t>       m_callstack_dropped_threads_tids;
-    std::size_t                             m_callstack_dropped_slices_count = 0;
 };
 
 namespace rocpd_detail
@@ -516,9 +513,9 @@ rocpd_processor_t<Policy>::handle_callstack_slice(const backtrace_region_sample&
     auto const known_thread = m_callstack_track_registered.find(slice.thread_id);
     if(known_thread == m_callstack_track_registered.end())
     {
-        ++m_callstack_dropped_slices_count;
-        m_callstack_dropped_threads_tids.insert(slice.thread_id);
-        return;
+        throw std::logic_error(fmt::format(
+            "call-stack slice of thread {}, which is missing from the metadata",
+            slice.thread_id));
     }
 
     auto& track_registered = known_thread->second;
@@ -781,13 +778,6 @@ rocpd_processor_t<Policy>::finalize_processing()
     LOG_DEBUG("Finalizing rocpd processor");
     m_writer->flush_in_memory_data_to_disk();
     output::registry::instance().register_file(m_output.path, m_output.pid);
-
-    if(m_callstack_dropped_slices_count > 0)
-    {
-        LOG_WARNING("{}: {} slice(s) of {} unregistered thread(s) left out of {}",
-                    services::callstack::k_display_name, m_callstack_dropped_slices_count,
-                    m_callstack_dropped_threads_tids.size(), m_output.path);
-    }
 
     LOG_INFO("Rocpd processor finalized successfully");
 }
