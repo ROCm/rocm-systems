@@ -6,6 +6,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Changed
+
+- **Source builds use amdclang++ or clang++ by default instead of GCC**.  
+  - Build with GCC through `cmake/toolchains/amdsmi-gcc-toolchain.cmake` or by setting `CC`/`CXX`.
+
 ### Resolved Issues
 
 - **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
