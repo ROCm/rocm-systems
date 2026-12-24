@@ -106,6 +106,7 @@ Generic mechanics and recipe semantics have separate responsibilities:
 
 | Feature | Status and main boundary | References |
 | --- | --- | --- |
+| BarrierParticipantCount | Changes the count in a literal M0 setup for one CDNA5 named barrier. | [Planning and emission](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/barrier_participant_count.cpp), [regressions](../tests/patch/fault_injection/barrier_participant_count_test.cpp) |
 | BarrierIdScope | Retargets one builtin pair on RDNA4 or CDNA5, or one immediate named lifecycle on CDNA5. | [Planning and emission](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/barrier_id_scope.cpp), [regressions](../tests/patch/fault_injection/barrier_id_scope_test.cpp) |
 | Complete barrier Drop | Implemented for the target/wave forms below. Removes one complete barrier or an explicitly selected group of two. Each barrier is a signal/wait pair or one full-barrier instruction. A half-pair is never a singleton. | [`StaticBarrier` / family policy](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.h), [qualification](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.cpp), [analysis regressions](../tests/analysis/static_barriers_test.cpp), [Drop regressions](../tests/patch/fault_injection/drop_barrier_test.cpp) |
 | LDS wrong address | Implements the exact scalar, two-address, subword, D16 and transpose matrices below on seven concrete targets and ten target/wave profiles. Replaces only the address VGPR with an explicitly supplied, distinct, allocated VGPR. Direct and shared execution owners must all satisfy allocation and bank requirements. | [LDS API](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.h), [library tests](../tests/patch/fault_injection/lds_wrong_address_test.cpp), [CLI tests](../tests/patch/fault_injection/lds_cli_test.cpp) |
@@ -225,6 +226,35 @@ targets and ten target/wave combinations:
 | CDNA5 | gfx1251 | 32 | Builtin signal/wait pair, ID -1 workgroup or -3 cluster |
 | CDNA3 | gfx942 | 64 | Full `s_barrier` singleton, workgroup |
 | CDNA4 | gfx950 | 64 | Full `s_barrier` singleton, workgroup |
+
+`BarrierParticipantCount` accepts gfx1250 and gfx1251 wave32 user kernels.
+Every barrier must belong to a contiguous run in one basic block outside
+clauses. An eight-byte `s_mov_b32 m0, literal32` immediately precedes
+`s_barrier_init m0`, one or more matching joins, a matching signal and wait,
+and fixed-zero leave. The literal holds a workgroup ID from 1 through 16
+in bits 5 through 0 and a count from 1 through 63 in bits 21 through 16.
+All other bits must be zero. CDNA5 execution reads a seven-bit count from
+M0 bits 22 through 16. This recipe supports the six-bit subset and rejects
+inputs with bit 22 set. Immediate init, dynamic or interrupted setup,
+mixed forms and participant mask requests are unsupported.
+
+Use `discover_barrier_participant_count` to list these runs and
+`plan_barrier_participant_count` to select the signal and a different count
+in the same range. `apply_barrier_participant_count` checks the original
+eight bytes and replaces the whole MOV in one edit. The guest changes only
+the count and returns to init. Later M0 readers can observe the change.
+The CLI prints the same runtime warning available through `plan.warning()`
+before emission and `result.plan.warning()` afterward.
+The caller must check descriptor allocation of the ID, multi-wave workgroup
+size and actual wave participation. The change can release waves early or
+hang execution. Host emission leaves execution and detector results unverified.
+
+All participating waves must initialize the same barrier ID before the first
+signal. A late `s_barrier_init` clears earlier signals, so even the original
+kernel can hang. Offline checks establish instruction order within each wave
+but cannot verify this ordering across waves. Before attributing a timeout
+to the changed count, check that the original kernel completes under the
+same conditions.
 
 The default builtin profile of `BarrierIdScope` uses only the six split-pair rows of the Drop table. It
 requires a user kernel with canonical inline pairs in single basic blocks.
@@ -509,6 +539,20 @@ emulation/rocjitsu/build/tools/rj_code_mutate \
 emulation/rocjitsu/build/tools/rj_code_mutate \
   --input original.hsaco --kernel my_kernel --kind DropBarrier \
   --ordinal 0 --output mutant.hsaco
+```
+
+For a counted barrier, list the signal offset and preview the change.
+For example, if a MOV at byte 0 loads `0x000c0001` and the signal is at
+byte 16, the following request plans a guest MOV with literal `0x00080001`.
+Replace `--dry-run` with `--output counted.hsaco` to emit a new file.
+The CLI rejects `--ordinal` and reports `UnsupportedForm` for `--participant-mask`.
+
+```bash
+emulation/rocjitsu/build/tools/rj_code_mutate \
+  --input original.hsaco --kernel my_kernel --kind BarrierParticipantCount --list
+emulation/rocjitsu/build/tools/rj_code_mutate \
+  --input original.hsaco --kernel my_kernel --kind BarrierParticipantCount \
+  --exact 16 --participant-count 8 --dry-run
 ```
 
 Use the signal offset from `--list` for `BarrierIdScope`. For example, if

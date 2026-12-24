@@ -8,6 +8,7 @@
 #include "rocjitsu/code/patch/fault_injection/atomic_weaken_order.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/barrier_id_scope.h"
+#include "rocjitsu/code/patch/fault_injection/barrier_participant_count.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 #include "rocjitsu/code/patch/fault_injection/lds_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/ordinary_weaken_order.h"
@@ -51,6 +52,8 @@ constexpr std::string_view kMutationHelp =
     "BarrierIdScope --named retargets init, every join, signal and wait to a different\n"
     "CDNA5 workgroup ID (1..16). Leave stays fixed. Preview and emission warn if\n"
     "either ID exceeds the descriptor allocation (NAMED_BAR_CNT).\n"
+    "BarrierParticipantCount requires --exact SIGNAL and --participant-count N (1..63,\n"
+    "different from source). CDNA5 wave32 literal M0 setup only. Masks are unsupported.\n"
     "Split pairs count as one barrier. For DropBarrier use --exact A and\n"
     "--companion-exact B to drop two complete barriers in source order as one mutation.\n"
     "DropBarrier --named selects a CDNA5 immediate lifecycle (ID 1..16) by signal\n"
@@ -387,10 +390,20 @@ int run(int argc, char **argv) {
                     .aliases = {},
                     .description = "Destination ID for BarrierIdScope",
                     .value_placeholder = "ID"});
+  auto count_flag = std::make_shared<MutationFlag<uint64_t>>(
+      cli::FlagInfo{.name = "--participant-count",
+                    .aliases = {},
+                    .description = "Target count for BarrierParticipantCount",
+                    .value_placeholder = "N"});
+  auto mask_flag = std::make_shared<MutationFlag<uint64_t>>(
+      cli::FlagInfo{.name = "--participant-mask",
+                    .aliases = {},
+                    .description = "Unsupported for literal M0 barriers (count only)",
+                    .value_placeholder = "MASK"});
   auto dry_run_flag = std::make_shared<MutationFlag<bool>>(cli::FlagInfo{
       .name = "--dry-run",
       .aliases = {},
-      .description = "Check physical Drop or BarrierIdScope selection without emission",
+      .description = "Preview a physical Drop, barrier ID or participant count change",
       .value_mode = cli::ValueMode::Switch});
   auto companion_flag = std::make_shared<MutationFlag<uint64_t>>(
       cli::FlagInfo{.name = "--companion-exact",
@@ -438,8 +451,8 @@ int run(int argc, char **argv) {
           .add_flags("Mutation",
                      {input_flag, kernel_flag, output_flag, kind_flag, target_flag, exact_flag,
                       named_flag, physical_flag, destructive_flag, dry_run_flag, barrier_id_flag,
-                      companion_flag, ordinal_flag, address_vgpr_flag, address_delta_flag,
-                      order_edge_flag, list_flag},
+                      count_flag, mask_flag, companion_flag, ordinal_flag, address_vgpr_flag,
+                      address_delta_flag, order_edge_flag, list_flag},
                      diagnostic)
           .failed() ||
       command.add_flags("Information", {capabilities_flag, help_flag}, diagnostic).failed()) {
@@ -470,6 +483,10 @@ int run(int argc, char **argv) {
                   << " admission=canonical-user-pair,different-id\n";
       }
       if (capability.named_drop) {
+        std::cout
+            << "kind=BarrierParticipantCount target=" << target->id
+            << " wave=" << capability.wave_size
+            << " form=literal-m0 exact=signal counts=1..63 admission=named-1..16,different-count\n";
         std::cout << "kind=BarrierIdScope target=" << target->id << " wave=" << capability.wave_size
                   << " form=named-lifecycle exact=signal destinations=1..16 "
                      "admission=immediate,different-id\n";
@@ -548,6 +565,17 @@ int run(int argc, char **argv) {
   const bool destructive = destructive_flag->value().value_or(false);
   const bool dry_run = dry_run_flag->value().value_or(false);
   const bool named = named_flag->value().value_or(false);
+  const bool participants = kind == "BarrierParticipantCount";
+  if ((count_flag->value() || mask_flag->value()) && (!participants || list)) {
+    return reject("participant options require a BarrierParticipantCount mutation");
+  }
+  if (participants && !list &&
+      (!exact || ordinal_flag->value() || (!count_flag->value() && !mask_flag->value()) ||
+       count_flag->value().value_or(0) > UINT32_MAX ||
+       mask_flag->value().value_or(0) > UINT32_MAX)) {
+    return reject(
+        "BarrierParticipantCount requires --exact and --participant-count without --ordinal");
+  }
   const bool retarget = kind == "BarrierIdScope";
   const BarrierIdProfile id_profile = named ? BarrierIdProfile::Named : BarrierIdProfile::Builtin;
   if (named && ((!retarget && kind != "DropBarrier") || physical || companion)) {
@@ -577,8 +605,9 @@ int run(int argc, char **argv) {
   if (destructive && (!physical || list)) {
     return reject("--allow-destructive requires physical Drop selection");
   }
-  if (dry_run && ((!retarget && !physical) || list || output_flag->value())) {
-    return reject("--dry-run requires physical Drop or BarrierIdScope without --list or --output");
+  if (dry_run && ((!participants && !retarget && !physical) || list || output_flag->value())) {
+    return reject("--dry-run requires physical Drop, BarrierParticipantCount or BarrierIdScope "
+                  "without --list or --output");
   }
   if (companion && (kind != "DropBarrier" || !exact || list)) {
     return reject("--companion-exact requires a DropBarrier mutation with --exact");
@@ -590,7 +619,7 @@ int run(int argc, char **argv) {
     std::cerr << cli::format_help(command) << kMutationHelp;
     return reject("require input, exact kernel, and --list, --dry-run or --output");
   }
-  if (!retarget && kind != "DropBarrier" && kind != "LdsWrongAddress" &&
+  if (!participants && !retarget && kind != "DropBarrier" && kind != "LdsWrongAddress" &&
       kind != "AtomicWrongAddress" && kind != "AtomicWeakenOrder" &&
       kind != "OrdinaryWrongAddress" && kind != "OrdinaryWeakenOrder") {
     return reject("unsupported mutation kind: " + kind);
@@ -1027,6 +1056,64 @@ int run(int argc, char **argv) {
                 << owner.descriptor_file_offset;
     }
     std::cout << '\n';
+    return finish_stdout();
+  }
+  if (participants) {
+    const IsaTargetBinding *target =
+        default_isa_target_registry().find_target(context.source().target_id());
+    if (!target || (!target_assertion.empty() && target_assertion != target->id)) {
+      return reject("target assertion does not match source ELF identity");
+    }
+    if (list) {
+      const FailureOr<BarrierCountInventory> inventory =
+          discover_barrier_participant_count(context, kernel, error);
+      if (inventory.failed()) {
+        return reject(error, "discovery");
+      }
+      for (const NamedBarrierLifecycle &run : inventory.value().lifecycles) {
+        std::cout << "exact=" << run.pair.members.front().offset << " target=" << target->id
+                  << " section=" << inventory.value().section.index
+                  << " form=literal-m0 id=" << run.pair.barrier_id
+                  << " count=" << run.count_setup->count << " setup=" << run.count_setup->mov.offset
+                  << ":8 init=" << run.init.offset << " joins=";
+        for (size_t index = 0; index < run.joins.size(); ++index) {
+          std::cout << (index == 0 ? "" : ",") << run.joins[index].offset;
+        }
+        std::cout << " wait=" << run.pair.members.back().offset << " leave=" << run.leave.offset
+                  << '\n';
+      }
+      return finish_stdout();
+    }
+    const FailureOr<BarrierCountPlan> selected = plan_barrier_participant_count(
+        context, kernel, exact, count_flag->value(), error, mask_flag->value());
+    if (selected.failed()) {
+      return reject(error, "selection");
+    }
+    const BarrierCountPlan &plan = selected.value();
+    const NamedBarrierLifecycle &run = plan.lifecycle();
+    std::cerr << plan.warning()
+              << "\nExecution and detector qualification have not been performed.\n";
+    if (!std::cerr) {
+      return 3;
+    }
+    size_t output_bytes = 0;
+    if (!dry_run) {
+      const FailureOr<BarrierCountResult> result =
+          apply_barrier_participant_count(context, plan, error);
+      if (result.failed()) {
+        return reject(error, "mutation");
+      }
+      if (!write_new_file(output.c_str(), result.value().image)) {
+        std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
+        return 3;
+      }
+      output_bytes = result.value().image.size();
+    }
+    std::cout << "kind=BarrierParticipantCount target=" << target->id << " exact=" << *exact
+              << " id=" << run.pair.barrier_id << " count=" << run.count_setup->count
+              << " target_count=" << plan.target_count() << " setup=" << run.count_setup->mov.offset
+              << ":8" << (dry_run ? " dry_run=true planned=1" : " logical_mutations=1")
+              << " physical_edits=1 output_bytes=" << output_bytes << '\n';
     return finish_stdout();
   }
   if (retarget && !list) {
