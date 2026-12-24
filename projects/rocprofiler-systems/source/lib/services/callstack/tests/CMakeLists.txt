@@ -15,6 +15,7 @@ add_library(
     test_sampler.cpp
     test_snapshot_codec.cpp
     test_snapshot_ring.cpp
+    test_streaming_pipeline.cpp
     test_symbol_table.cpp
     test_symbolizer.cpp
 )
