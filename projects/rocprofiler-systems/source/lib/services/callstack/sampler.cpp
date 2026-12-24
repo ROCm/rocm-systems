@@ -213,7 +213,17 @@ sampler::stop()
     m_capture.disable_all();
     if(!worker_failed)
     {
-        drain_once();
+        try
+        {
+            drain_once();
+        } catch(...)
+        {
+            // The sink failed: release the run as after a failed worker, or the next
+            // start() would take over its timers and stream.
+            m_capture.close_all();
+            end_stream(true);
+            throw;
+        }
     }
     m_capture.close_all();
     end_stream(worker_failed);

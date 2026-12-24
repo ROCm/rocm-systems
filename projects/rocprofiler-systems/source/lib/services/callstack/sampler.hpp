@@ -160,6 +160,9 @@ public:
      * Disarms every timer, joins the worker thread, performs one final
      * drain, flushes the streaming pipeline, and releases all rings.
      * Idempotent.
+     *
+     * @throws Whatever the sink throws. When the final drain throws, the run is
+     *         released all the same and nothing more is written to the sink.
      */
     void stop();
 

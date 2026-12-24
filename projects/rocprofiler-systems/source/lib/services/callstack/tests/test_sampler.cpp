@@ -11,13 +11,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <limits>
 #include <new>
 #include <span>
 #include <stdexcept>
+#include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -84,6 +88,19 @@ struct stack_ranges : record_handler_interface
     std::vector<range> ranges;
 };
 
+/// The stack copy of each snapshot in the stream of @p units.
+[[nodiscard]] std::vector<stack_ranges::range>
+read_stacks(const std::vector<std::vector<std::byte>>& units)
+{
+    stack_ranges handler;
+    reader       stream_reader;
+    for(const auto& unit : units)
+    {
+        stream_reader.feed(unit, handler);
+    }
+    return handler.ranges;
+}
+
 constexpr double      k_freq_hz = 1'000.0;
 constexpr std::size_t k_samples = 5;
 
@@ -138,13 +155,180 @@ sample_thread(const stack_memory& stack)
     ::pthread_attr_destroy(&attributes);
     recorder.stop();
 
-    stack_ranges handler;
-    reader       stream_reader;
-    for(const auto& unit : units)
+    return read_stacks(units);
+}
+
+/// Waits until @p condition holds. False after a timeout.
+template <typename Condition>
+[[nodiscard]] bool
+wait_until(Condition condition)
+{
+    constexpr auto k_timeout = std::chrono::seconds{ 20 };
+    const auto     deadline  = std::chrono::steady_clock::now() + k_timeout;
+    while(!condition())
     {
-        stream_reader.feed(unit, handler);
+        if(std::chrono::steady_clock::now() >= deadline)
+        {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1 });
     }
-    return handler.ranges;
+    return true;
+}
+
+/// Changes a stack that is larger than a copy of it, until @p done. Every sample of
+/// the calling thread is then a large record.
+void
+spin_on_a_changing_stack(const std::atomic<bool>& done)
+{
+    constexpr std::size_t k_words =
+        2 * std::size_t{ k_snapshot_stack_bytes } / sizeof(std::uint64_t);
+
+    std::array<volatile std::uint64_t, k_words> words{};
+    for(std::uint64_t round = 1; !done.load(std::memory_order_relaxed); ++round)
+    {
+        for(auto& word : words)
+        {
+            word = round;
+        }
+    }
+}
+
+/// Threads that have the sampler sample them, each with large records. They end with
+/// the object, without telling the sampler.
+class busy_threads
+{
+public:
+    busy_threads(sampler& recorder, std::size_t count)
+    {
+        for(std::size_t i = 0; i < count; ++i)
+        {
+            m_threads.emplace_back([this, &recorder] {
+                recorder.register_thread(static_cast<pid_t>(::syscall(SYS_gettid)));
+                spin_on_a_changing_stack(m_done);
+            });
+        }
+    }
+    busy_threads(const busy_threads&)            = delete;
+    busy_threads& operator=(const busy_threads&) = delete;
+    busy_threads(busy_threads&&)                 = delete;
+    busy_threads& operator=(busy_threads&&)      = delete;
+    ~busy_threads()
+    {
+        m_done.store(true);
+        for(auto& thread : m_threads)
+        {
+            thread.join();
+        }
+    }
+
+private:
+    std::atomic<bool>        m_done{ false };
+    std::vector<std::thread> m_threads;
+};
+
+/// The process's POSIX timers, as the kernel lists them; empty when it has none.
+[[nodiscard]] bool
+has_timers()
+{
+    std::ifstream timers{ "/proc/self/timers" };
+    std::string   line;
+    return static_cast<bool>(std::getline(timers, line));
+}
+
+struct sink_error : std::runtime_error
+{
+    sink_error()
+    : std::runtime_error{ "the sink of the test failed" }
+    {}
+};
+
+/// The sink of a sampler whose stop() is to fail: it throws from the last drain of
+/// stop(), which runs on the thread that made this object while the timers still
+/// exist. Once failed, it only counts, until it records.
+struct failing_stop_sink
+{
+    void operator()(std::span<const std::byte> unit)
+    {
+        if(recording)
+        {
+            units.emplace_back(unit.begin(), unit.end());
+        }
+        else if(failed.load())
+        {
+            ++calls_after_failure;
+        }
+        else if(std::this_thread::get_id() == stopper)
+        {
+            if(has_timers())
+            {
+                failed.store(true);
+                throw sink_error{};
+            }
+        }
+        else if(hold_worker.exchange(false))
+        {
+            // A slow sink: meanwhile the rings that the worker has drained fill up
+            // again, and stop() finds enough there to fill a unit.
+            constexpr auto k_hold = std::chrono::milliseconds{ 150 };
+            worker_held.store(true);
+            std::this_thread::sleep_for(k_hold);
+        }
+    }
+
+    std::thread::id                     stopper = std::this_thread::get_id();
+    std::atomic<bool>                   hold_worker{ false };
+    std::atomic<bool>                   worker_held{ false };
+    std::atomic<bool>                   failed{ false };
+    int                                 calls_after_failure = 0;
+    bool                                recording           = false;
+    std::vector<std::vector<std::byte>> units;
+};
+
+/// One run of @p recorder with @p sink. True when stop() threw what the sink threw.
+[[nodiscard]] bool
+run_with_failing_stop(sampler& recorder, failing_stop_sink& sink)
+{
+    constexpr std::size_t k_threads = 4;
+
+    recorder.start();
+    const busy_threads threads{ recorder, k_threads };
+    sink.worker_held.store(false);
+    sink.hold_worker.store(true);
+    EXPECT_TRUE(wait_until([&sink] { return sink.worker_held.load(); }));
+    try
+    {
+        recorder.stop();
+    } catch(const sink_error&)
+    {
+        return true;
+    }
+    return false;
+}
+
+/// Runs @p recorder until a stop() throws what @p sink throws. Whether the last drain
+/// has a full unit for the sink depends on where the worker was: a run without one ends
+/// normally. False when no run of several failed.
+[[nodiscard]] bool
+run_until_stop_fails(sampler& recorder, failing_stop_sink& sink)
+{
+    constexpr int k_attempts = 20;
+
+    for(int i = 0; i < k_attempts; ++i)
+    {
+        if(run_with_failing_stop(recorder, sink))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Snapshots in the stream of @p units; throws what the reader throws.
+[[nodiscard]] std::size_t
+snapshots_in(const std::vector<std::vector<std::byte>>& units)
+{
+    return read_stacks(units).size();
 }
 
 /// Whether a sampler refuses to be made with @p freq_hz.
@@ -224,5 +408,26 @@ TEST(callstack_sampler_test, deep_stack_is_copied_up_to_the_limit)
         EXPECT_EQ(range.size, std::min<std::uint64_t>(k_snapshot_stack_bytes,
                                                       stack.end() - range.begin));
     }
+}
+
+TEST(callstack_sampler_test, sink_error_in_stop_leaves_it_and_the_next_run_works)
+{
+    failing_stop_sink sink;
+    sampler           recorder{ sampler::config{ .sample_freq_hz = k_freq_hz,
+                                                 .sink = [&sink](auto unit) { sink(unit); } } };
+
+    ASSERT_TRUE(run_until_stop_fails(recorder, sink));
+    EXPECT_FALSE(has_timers());
+
+    sink.recording = true;
+    recorder.start();
+    const busy_threads threads{ recorder, 1 };
+    EXPECT_TRUE(wait_until([&] { return recorder.total_samples() >= k_samples; }));
+    recorder.stop();
+
+    const auto snapshots = snapshots_in(sink.units);
+    EXPECT_GE(snapshots, k_samples);
+    EXPECT_EQ(snapshots, recorder.total_samples());
+    EXPECT_EQ(sink.calls_after_failure, 0);
 }
 }  // namespace rocprofsys::services::callstack
