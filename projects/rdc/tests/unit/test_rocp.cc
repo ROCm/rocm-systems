@@ -615,7 +615,7 @@ void stop_helper(pid_t pid) {
   ASSERT_TRUE(WIFSTOPPED(status)) << "wait status " << status;
 }
 
-// close_range() (Linux 5.9) and clone3() (5.3) have these numbers on x86-64, aarch64 and ppc64le.
+// close_range() (Linux 5.9) and clone3() (5.3) have these numbers on x86-64, aarch64 and ppc64.
 #ifndef __NR_close_range
 #define __NR_close_range 436
 #endif

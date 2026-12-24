@@ -32,7 +32,7 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
       CounterSampler::sample_counters_with_packing()  ← greedy bin-packing across HW counter slots
       rocprofiler_create_counter_config()              ← rocprofiler-sdk call — fails with EXCEEDS_HW_LIMIT
       rocprofiler_start_context() / usleep() / sample  ← sampling window: collection_duration_us_k (100ms)
-                                                        a batch with SIMD_UTILIZATION: simd_utilization_duration_us_k (500ms) per pass, unless the GPU cannot count it
+                                                        a batch with SIMD_UTILIZATION: simd_utilization_duration_us_k (500ms) per pass, unless the GPU's non-empty counter list lacks it
   → rocprofiler-sdk (projects/rocprofiler-sdk)
       source/share/rocprofiler-sdk/config.yaml    ← derived metric expressions + per-arch availability
       raw hardware perf counters (SQ, GRBM, etc.)
@@ -41,7 +41,7 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
 ## Critical Known Behaviors You Must Understand
 
 ### Silent Counter Dropping
-`field_to_metric` holds every field of `temp_field_map_k`: the constructor inserts them all, and `init_rocp_if_not()`, which lists the first GPU agent's counters, adds and removes nothing (only a failure to list them matters: the start then fails for every GPU). `rdc_telemetry_fields_query()` advertises every field. On a GPU without a field's counter, `create_profiles_for_counters()` skips the counter (a debug log), and the read finds no sampled value: it logs an error and gives that field the status `RDC_ST_BAD_PARAMETER`, never a value, GPU by GPU. **This is the most common source of silent failures in the profiler module.**
+`field_to_metric` holds every field of `temp_field_map_k`: the constructor inserts them all, and `init_rocp_if_not()`, which lists the first GPU agent's counters, adds and removes nothing (only a failure to list them matters: the start then fails for every GPU). `rdc_telemetry_fields_query()` advertises every field. On a GPU without a field's counter, `create_profiles_for_counters()` skips the counter (a debug log), and the read finds no sampled value and gives that field the status `RDC_ST_BAD_PARAMETER`, never a value, GPU by GPU (with an error log, except when only `OCC_ELAPSED`'s inputs are missing). **This is the most common source of silent failures in the profiler module.**
 
 ### Architecture-Gated Metrics
 **`SIMD_UTILIZATION` (`RDC_FI_PROF_SIMD_UTILIZATION`) is only defined in rocprofiler-sdk for gfx90a, gfx940, gfx941, gfx942, gfx950 (MI-series datacenter GPUs).** It does not exist for RDNA (gfx11xx) or other consumer GPUs. Check `projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml` to verify arch support before adding or modifying any `RDC_FI_PROF_*` field.
@@ -54,7 +54,7 @@ Some `RDC_FI_PROF_*` fields are not raw counters — they are computed in `apply
 - **`RDC_FI_PROF_EVAL_FLOPS_*_PERCENT`** — `RDC_OPS_*_PER_SIMDCYCLE` is already per cycle, so these are never divided by time: ops per SIMD per cycle / (peak ops per CU per cycle / SIMDs per CU), a ratio where 1.0 is the peak. The fp16 peak is arch-branched: 1024 for gfx90a (MI200), 2048 for every other GPU, gfx950 too although its peaks differ; fp32 and fp64 use 256
 
 ### SIMD_UTILIZATION Sampling Window
-`SIMD_UTILIZATION` uses `simd_utilization_duration_us_k` (500ms) instead of the standard `collection_duration_us_k` (100ms) because short windows produce oscillating readings for multi-second compute/idle cycles. When a GPU's batch asks for `SIMD_UTILIZATION`, every pass of that batch uses the 500ms window, unless the GPU's counter list was read without it. Changes to sampling duration must account for this.
+`SIMD_UTILIZATION` uses `simd_utilization_duration_us_k` (500ms) instead of the standard `collection_duration_us_k` (100ms) because short windows produce oscillating readings for multi-second compute/idle cycles. When a GPU's batch asks for `SIMD_UTILIZATION`, every pass of that batch uses the 500ms window, unless the GPU's non-empty counter list lacks it (a list that cannot be read, or is empty, keeps 500ms). Changes to sampling duration must account for this.
 
 ### Greedy Counter Packing
 `sample_counters_with_packing()` implements greedy bin-packing: it tries to fit as many counters as possible into a single rocprofiler config, spawning multiple passes when `ROCPROFILER_STATUS_ERROR_EXCEEDS_HW_LIMIT` is returned. Each pass is a separate `usleep(duration)` window. **Adding many new `RDC_FI_PROF_*` fields can multiply the sampling time** if they can't fit into a single HW counter slot set.
@@ -100,7 +100,7 @@ Changes to install paths of either the helper or `rocprofiler-sdk` break this di
    - Which GPU architectures support it (check config.yaml per-arch entries)
    - Whether it needs a custom entry in `eval_fields` (time-divided) or special case in `apply_field_transformation()`
    - Whether the field is a derived metric requiring multiple counter reads (like `OCC_ELAPSED`)
-   - That `rdc_telemetry_fields_query` semantics are consistent (advertised but silently dropped = bad UX)
+   - That `rdc_telemetry_fields_query` semantics are consistent (advertised but every read fails = bad UX)
 
 2. **Field transformation math**: For any new or changed case in `apply_field_transformation()`:
    - Verify the formula matches the rocprofiler-sdk config.yaml expression semantics
@@ -145,7 +145,7 @@ Changes to install paths of either the helper or `rocprofiler-sdk` break this di
 | Marker | Use for |
 |--------|---------|
 | **❌ BLOCKING** | New field not verified in config.yaml for target arch, broken field transformation math, division-by-zero, HSA lifecycle moved out of the helper or into the module's process, ROCPROFILER_ONDEMAND_QUEUE removed, broken entity mapping for partitioned GPUs |
-| **⚠️ IMPORTANT** | Silent counter dropping expanded (new fields that will always be dropped on common GPUs), sampling window changes with no justification, greedy packing efficiency regressions |
+| **⚠️ IMPORTANT** | Silent counter dropping expanded (new fields whose reads always fail on common GPUs), sampling window changes with no justification, greedy packing efficiency regressions |
 | **💡 SUGGESTION** | Better logging for dropped counters, improved arch-support documentation in field map |
 | **📋 FUTURE WORK** | Architecture-gated field exposure (don't advertise fields the GPU doesn't support), profiler test coverage |
 
