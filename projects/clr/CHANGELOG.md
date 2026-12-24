@@ -8,6 +8,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 * `hipMemsetD2D16`, `hipMemsetD2D32` and their asynchronous variants now interpret width as an element count, including in existing binaries. Divide byte widths by 2 or 4 before upgrading. Passing a byte width can overwrite neighboring data within the pitch or return `hipErrorInvalidValue` if the row exceeds the pitch. Pitch remains in bytes. Multi-row fills require an aligned destination and pitch. Stream capture preserves the typed pattern.
 * HIP record and replay (HRR) archives use format v19 to distinguish typed fill widths. Record older archives again before replay.
+* `cooperative_groups::memcpy_async` no longer accepts `grid_group`, `multi_grid_group` or `cluster_group`, as in CUDA. Passing one is now a compile-time error, also for copies between two global addresses, which used to work on targets other than gfx1250. The threads of these groups span several workgroups and do not share one LDS, so copying into LDS with them produced wrong results. A `thread_group` that holds a grid can still copy between global addresses, and traps at run time if the source or destination is in LDS.
 
 ### Changed
 
@@ -19,6 +20,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
+* `cooperative_groups::memcpy_async` accepts a `thread_group` on every target. It previously failed to compile on gfx1250.
 
 ### Resolved issues
 
@@ -31,11 +33,6 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 ### Optimized
 
 * `cooperative_groups::memcpy_async` copies between global memory and LDS faster on gfx1250. Threads now copy interleaved 16-byte pieces lined up with memory, which lets large copies bypass the WGP cache and issue fewer instructions.
-
-### Changed
-
-* `cooperative_groups::memcpy_async` accepts a `thread_group` on every target. It previously failed to compile on gfx1250.
-* `cooperative_groups::memcpy_async` no longer accepts `grid_group`, `multi_grid_group` or `cluster_group`. Their threads span several workgroups and do not share one LDS, and copying into LDS with them produced wrong results. Passing one is now a compile-time error, and a `thread_group` that holds a grid traps at run time.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 

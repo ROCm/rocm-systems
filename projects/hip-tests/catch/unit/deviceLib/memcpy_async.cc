@@ -369,6 +369,14 @@ __global__ void global_to_global_kernel(float* out, const float* in, size_t byte
   tb.sync();
 }
 
+// A thread_group that holds a grid splits a global->global copy over all blocks. There is no sync,
+// since the grid barrier needs a cooperative launch and only the host reads the result.
+__global__ void grid_global_to_global_kernel(float* out, const float* in, size_t bytes) {
+  namespace cg = cooperative_groups;
+  const cg::thread_group group = cg::this_grid();
+  cg::memcpy_async(group, out, in, bytes);
+}
+
 // Guard values around the copied range in LDS and in the global destination, so an overrun or an
 // underrun shows up as a changed canary.
 constexpr unsigned char kLdsCanary = 0x5A;
@@ -711,6 +719,7 @@ HIP_TEST_CASE(Unit_coop_memcpy_async_ThreadGroup) {
 
 // A copy that is not global<->LDS must still move the data.
 HIP_TEST_CASE(Unit_coop_memcpy_async_GlobalToGlobal) {
+  const bool grid = GENERATE(false, true);
   for (const size_t elems : {32u, 129u}) {
     const size_t bytes = elems * sizeof(float);
 
@@ -723,8 +732,12 @@ HIP_TEST_CASE(Unit_coop_memcpy_async_GlobalToGlobal) {
     HIP_CHECK(hipMemcpy(d_in, in.data(), bytes, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemset(d_out, 0, bytes));
 
-    INFO("elems " << elems);
-    global_to_global_kernel<<<1, 32>>>(d_out, d_in, bytes);
+    INFO((grid ? "grid held as a thread_group" : "thread_block") << ", elems " << elems);
+    if (grid) {
+      grid_global_to_global_kernel<<<2, 32>>>(d_out, d_in, bytes);
+    } else {
+      global_to_global_kernel<<<1, 32>>>(d_out, d_in, bytes);
+    }
     HIP_CHECK(hipGetLastError());
     HIP_CHECK(hipMemcpy(out.data(), d_out, bytes, hipMemcpyDeviceToHost));
     HIP_CHECK(hipFree(d_in));

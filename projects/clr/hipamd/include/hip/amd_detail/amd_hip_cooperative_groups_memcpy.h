@@ -193,9 +193,12 @@ __CG_STATIC_QUALIFIER__ void memcpy_async_any_group(const TyGroup& group, TyElem
     memcpy_async_bytes(group, dst, src, count);
   } else {
     if constexpr (std::is_base_of<cooperative_groups::thread_group, TyGroup>::value) {
-      // A thread_group can hold a grid at run time, which the static_assert above cannot see.
+      // A thread_group can hold a grid at run time, which the static_assert above cannot see. Only
+      // a copy that touches LDS is wrong then. cluster_group does not convert to thread_group.
       const unsigned int type = group.cg_type();
-      if (type == internal::cg_grid || type == internal::cg_multi_grid) {
+      if ((type == internal::cg_grid || type == internal::cg_multi_grid) &&
+          (__builtin_amdgcn_is_shared((const __attribute__((address_space(0))) void*)src) ||
+           __builtin_amdgcn_is_shared((const __attribute__((address_space(0))) void*)dst))) {
         __builtin_trap();
       }
     }
