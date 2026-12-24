@@ -336,8 +336,10 @@ def check_target(
 
     ``chip`` names the target when FlyDSL cannot report one.  When FlyDSL
     does, ``chip`` must agree with it: FlyDSL compiles the kernel for its own
-    chip whatever ``chip`` says.  Returns ``(bitcode_chip, target_chip)``;
-    either is None when unknown, and an unknown side is not a mismatch.
+    chip whatever ``chip`` says.  Returns ``(bitcode_chip, target_chip)``,
+    where ``target_chip`` is FlyDSL's chip when it reports one (with
+    ``strict=False`` too), else ``chip``; either is None when unknown, and an
+    unknown side is not a mismatch.
     ``ir`` is the bitcode's textual IR, when the caller has already
     disassembled it.
     """
@@ -349,7 +351,7 @@ def check_target(
             f"node, {fly_chip}, so the kernel would be built for {fly_chip}. "
             f"Drop chip=, or run where FlyDSL targets {chip}."
         )
-    target = chip or fly_chip
+    target = fly_chip or chip
     if strict and bc_chip and target and bc_chip != target:
         raise RcclBitcodeError(
             f"target mismatch: {bc} is built for {bc_chip}, FlyDSL compiles "

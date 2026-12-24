@@ -263,7 +263,8 @@ def test_chip_that_disagrees_with_flydsl_raises(monkeypatch):
         B.check_target("x.bc", "gfx950")
     with pytest.raises(B.RcclBitcodeError, match="target mismatch"):
         B.check_target("x.bc")
-    assert B.check_target("x.bc", "gfx942", strict=False) == ("gfx942", "gfx942")
+    # Without raising, it still reports the chip FlyDSL builds for, so the mismatch shows.
+    assert B.check_target("x.bc", "gfx942", strict=False) == ("gfx942", "gfx950")
 
 
 def _ir(cpu):
