@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional, Tuple, Union, cast
 
-import config
 import utils.utils_profile_csv as csv_ops
 from ml_api_tracing.profiling.storage import save_ml_api_trace_inputs
 from utils import csv_compression, rocpd_data
@@ -27,7 +26,6 @@ from utils.logger import (
     console_warning,
     demarcate,
 )
-from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import (
     NATIVE_AGENTS_PREFIX,
     NATIVE_COUNTERS_PREFIX,
@@ -242,6 +240,7 @@ def run_prof(
     profiler_options: ProfilerOptions,
     workload_dir: str,
     arch: str,
+    sdk_config: Optional[Dict[str, Any]],
     ml_api_trace_enabled: bool = False,
     retain_rocpd_output: bool = False,
 ) -> None:
@@ -292,9 +291,9 @@ def run_prof(
     new_env = os.environ.copy()
 
     metrics_path: Optional[Path] = None
-    if not mi_gpu_specs.uses_sdk_counter_definitions(arch):
+    if sdk_config is not None:
         metrics_path = _write_counter_definitions(
-            fnames if multiple_files else [fnames], profiler_options, arch
+            fnames if multiple_files else [fnames], profiler_options, arch, sdk_config
         )
         new_env["ROCPROFILER_METRICS_PATH"] = f"/tmp/{metrics_path.name}"
         console_debug(
@@ -525,19 +524,15 @@ def get_submodules(package_name: str) -> List[str]:
 
 
 def _write_counter_definitions(
-    pmc_files: List[str], profiler_options: ProfilerOptions, arch: str
+    pmc_files: List[str],
+    profiler_options: ProfilerOptions,
+    arch: str,
+    sdk_config: Dict[str, Any],
 ) -> Path:
     """Write the counter definitions for rocprofiler-sdk to a new temporary directory
     and return it. They come from sdk_config.yaml and the counter_def file next to
     each pmc file. An attach target reads them from its own /tmp."""
-    with open(
-        config.rocprof_compute_home
-        / "rocprof_compute_soc"
-        / "profile_configs"
-        / "sdk_config.yaml",
-        encoding="utf-8",
-    ) as filename:
-        sdk_config = yaml.safe_load(filename)
+    counters = list(sdk_config["rocprofiler-sdk"]["counters"])
     for fname in pmc_files:
         fname_path = Path(fname)
         counter_def_fname = fname_path.parent / (
@@ -545,9 +540,11 @@ def _write_counter_definitions(
         )
         if counter_def_fname.exists():
             with open(Path(counter_def_fname), encoding="utf-8") as file:
-                sdk_config["rocprofiler-sdk"]["counters"].extend(
-                    yaml.safe_load(file)["rocprofiler-sdk"]["counters"]
-                )
+                counters.extend(yaml.safe_load(file)["rocprofiler-sdk"]["counters"])
+    sdk_config = {
+        **sdk_config,
+        "rocprofiler-sdk": {**sdk_config["rocprofiler-sdk"], "counters": counters},
+    }
     attach_pid = (
         profiler_options.get("ROCPROF_ATTACH_PID")
         if isinstance(profiler_options, dict)
