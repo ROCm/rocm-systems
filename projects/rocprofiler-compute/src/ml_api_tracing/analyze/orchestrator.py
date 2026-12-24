@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import pandas as pd
 
 from ml_api_tracing.analyze.call_tree import (
+    JAX_WORKER_THREADS_NAME,
     UNATTRIBUTED_FOREST_KEY,
     attach_unattributed_dispatches,
     attach_unlocated_trees_by_launcher_thread,
@@ -17,6 +18,7 @@ from ml_api_tracing.analyze.call_tree import (
     prune_cpu_only_call_trees,
     record_missing_source_location_errors,
     rollup_node_stats,
+    split_unmatched_in_empty_pmap_windows,
     validate_all_markers_nested,
 )
 from ml_api_tracing.analyze.definitions import CallTreeForest, MlApiTracePair
@@ -134,11 +136,9 @@ def _build_ml_api_call_trees(
     joined_passes = [
         join_marker_counter_pass(pair.marker_df, pair.counter_df) for pair in pairs
     ]
-    unmatched_rows = _unmatched_kernel_rows_from_passes(joined_passes)
+    pass_frames = [group_marker_pass(joined) for joined in joined_passes]
     workload.ml_api_trace_df = apply_parsed_function_columns(
-        collapse_matching_markers_across_passes([
-            group_marker_pass(joined) for joined in joined_passes
-        ])
+        collapse_matching_markers_across_passes(pass_frames)
     )
     forest = nest_marker_intervals(workload.ml_api_trace_df)
     workload.ml_api_call_trees = forest
@@ -149,31 +149,62 @@ def _build_ml_api_call_trees(
         for node in roots:
             rollup_node_stats(node)
     _warn_about(forest, record_missing_source_location_errors, diagnostics)
-    attach_unattributed_dispatches(forest, unmatched_rows)
-    if UNATTRIBUTED_FOREST_KEY in forest:
-        node = forest[UNATTRIBUTED_FOREST_KEY][0]
-        unmatched_ns = node.total_duration_ns
-        total_ns = 0.0
-        for roots in forest.values():
-            for root in roots:
-                total_ns += root.total_duration_ns
-        percent = 100.0 * unmatched_ns / total_ns if total_ns > 0 else 0.0
-        names = list(dict.fromkeys(str(name) for name in unmatched_rows["Kernel_Name"]))
-        diagnostics.defer_group([
-            UnaccountedKernelError(len(unmatched_rows), names, unmatched_ns, percent)
-        ])
+    jax_parts: List[pd.DataFrame] = []
+    other_parts: List[pd.DataFrame] = []
+    for joined, grouped in zip(joined_passes, pass_frames):
+        jax_part, other_part = split_unmatched_in_empty_pmap_windows(
+            unmatched_kernel_rows(joined),
+            apply_parsed_function_columns(grouped),
+        )
+        if not jax_part.empty:
+            jax_parts.append(jax_part)
+        if not other_part.empty:
+            other_parts.append(other_part)
+    jax_rows = pd.concat(jax_parts, ignore_index=True) if jax_parts else pd.DataFrame()
+    other_rows = (
+        pd.concat(other_parts, ignore_index=True) if other_parts else pd.DataFrame()
+    )
+    attach_unattributed_dispatches(forest, other_rows, jax_rows)
+    _defer_unattributed_dispatch_warnings(forest, other_rows, jax_rows, diagnostics)
     diagnostics.flush_warnings()
 
 
-def _unmatched_kernel_rows_from_passes(
-    joined_passes: List[pd.DataFrame],
-) -> pd.DataFrame:
-    """Concatenate unmatched join-row dispatches from every pass."""
-    unmatched = [unmatched_kernel_rows(joined) for joined in joined_passes]
-    unmatched = [rows for rows in unmatched if not rows.empty]
-    if not unmatched:
-        return pd.DataFrame()
-    return pd.concat(unmatched, ignore_index=True)
+def _defer_unattributed_dispatch_warnings(
+    forest: CallTreeForest,
+    other_rows: pd.DataFrame,
+    jax_rows: pd.DataFrame,
+    diagnostics: _MlApiTraceDiagnostics,
+) -> None:
+    """Hold unmatched-kernel warnings from the unattributed tree node."""
+    if UNATTRIBUTED_FOREST_KEY not in forest:
+        return
+    parent = forest[UNATTRIBUTED_FOREST_KEY][0]
+    total_ns = 0.0
+    for roots in forest.values():
+        for root in roots:
+            total_ns += root.total_duration_ns
+    jax_child = next(
+        (child for child in parent.children if child.name == JAX_WORKER_THREADS_NAME),
+        None,
+    )
+    if not jax_rows.empty and jax_child is not None:
+        jax_ns = jax_child.total_duration_ns
+        percent = 100.0 * jax_ns / total_ns if total_ns > 0 else 0.0
+        names = list(dict.fromkeys(str(name) for name in jax_rows["Kernel_Name"]))
+        diagnostics.defer_group([
+            UnaccountedKernelError(
+                len(jax_rows), names, jax_ns, percent, category="jax_worker"
+            )
+        ])
+    if not other_rows.empty:
+        other_ns = parent.total_duration_ns
+        if jax_child is not None:
+            other_ns -= jax_child.total_duration_ns
+        percent = 100.0 * other_ns / total_ns if total_ns > 0 else 0.0
+        names = list(dict.fromkeys(str(name) for name in other_rows["Kernel_Name"]))
+        diagnostics.defer_group([
+            UnaccountedKernelError(len(other_rows), names, other_ns, percent)
+        ])
 
 
 def _group_ml_api_issues_by_type(
