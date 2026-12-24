@@ -44,7 +44,7 @@ get_shader_engine_id()
                            ? __builtin_amdgcn_s_sendmsg_rtn(RTN_GET_SE_HW_ID)
                            : 0u;
     const auto se_id = (value >> SE_HW_ID_SE_ID_OFFSET) & ((1u << SE_HW_ID_SE_ID_SIZE) - 1);
-#    if defined(__gfx1250__)
+#    if defined(__gfx1250__) || defined(__gfx1250_strict__)
     constexpr uint32_t XCC_ID_OFFSET = 16;
     constexpr uint32_t XCC_ID_SIZE   = 4;
     constexpr uint32_t SE_PER_XCC    = 2;
