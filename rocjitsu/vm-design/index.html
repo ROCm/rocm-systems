@@ -201,8 +201,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 601 · build snapshot" aria-label="Stars: 601">601</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 556 · build snapshot" aria-label="Forks: 556">556</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 603 · build snapshot" aria-label="Stars: 603">603</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 558 · build snapshot" aria-label="Forks: 558">558</li>
       </ul>
     </div>
   </a>
@@ -253,8 +253,8 @@
     <div class="md-source__repository md-source__repository--active">
       ROCm/rocm-systems
       <ul class="md-source__facts">
-        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 601 · build snapshot" aria-label="Stars: 601">601</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 556 · build snapshot" aria-label="Forks: 556">556</li>
+        <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 603 · build snapshot" aria-label="Stars: 603">603</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 558 · build snapshot" aria-label="Forks: 558">558</li>
       </ul>
     </div>
   </a>
@@ -2664,19 +2664,21 @@ while a window is borrowed and replacement decoders use the CU-local cache.</p>
 can outlive the issuing CU and its decoder. It holds no wave or CU references
 between issues. Ordinary memory instructions return to the lending cache only
 after synchronous writeback and wait-counter release. Retry and deferred
-completion retain exclusive ownership in the pipeline. Tensor DMA continuations
-and debugger execution bypass reuse.</p>
-<p>Each CU keeps one slot for retired scalar memory state and one for retired
-vector memory state. Synchronous memory instructions can reuse these slots
-across different decodes. Retirement hides the state from observers, releases
-the VM snapshot and image-sampling state, and clears the transfer and request
-buffers. The next instruction takes exclusive ownership and resets all semantic
-fields to their constructor defaults before publishing new state.</p>
-<p>Each buffer can retain up to 4 KiB of capacity. The two scalar buffers and six
-vector buffers in these slots can therefore retain up to 32 KiB per CU in
-total. This excludes fixed state, decoded instructions and in-flight requests.
-Larger transfers still execute normally and release oversized buffers at
-retirement.</p>
+completion retain exclusive ownership in the pipeline. A completed tensor
+transfer can return its decode and storage for reuse. An outstanding tensor
+request keeps both until it finishes. Debugger execution bypasses reuse.</p>
+<p>Each CU keeps separate slots for retired scalar, vector and tensor memory
+state. Synchronous memory instructions can reuse these slots across different
+decodes. Retirement hides the state from observers, releases the VM snapshot
+and image-sampling state, and clears the transfer and request buffers. Each
+new tensor issue reads its descriptor again. Resizing the cleared payload
+zero-fills the masked bytes before the transfer publishes its tile to LDS.</p>
+<p>Each scalar and vector buffer can retain up to 4 KiB of capacity. The two
+scalar buffers and six vector buffers can therefore retain up to 32 KiB per
+CU. The tensor slot can retain another 4 KiB of element records and 64 KiB
+of payload. The combined limit is 100 KiB per CU, excluding fixed state,
+decoded instructions and in-flight requests. Larger transfers still execute
+normally and release oversized buffers at retirement.</p>
 <h3 id="sdma-queue-execution">SDMA queue execution<a class="headerlink" href="#sdma-queue-execution" title="Permanent link">&para;</a></h3>
 <p><code>SdmaQueueScheduler</code> is owned by the SoC and runs one dedicated worker for all SDMA
 queues. It owns scheduling, bounded root-packet turns, temporary-failure retries,
