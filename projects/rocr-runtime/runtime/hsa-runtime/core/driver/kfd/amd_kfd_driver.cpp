@@ -789,9 +789,8 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
   core::DriverMemoryHandle targetHandle = {};
   hsa_status_t ret = ImportMemoryHandle(agent, &targetHandle, core::ShareType::DMABUF_FD,
                                         &source_handle, mem);
-#if defined(__linux__) || defined(__FreeBSD__)
+  // The export is caller-owned on every platform and the import does not keep it.
   rocr::os::DmaBufClose(&source_fd);
-#endif
   if (ret != HSA_STATUS_SUCCESS)
     return ret;
   assert(targetHandle.size == size);
