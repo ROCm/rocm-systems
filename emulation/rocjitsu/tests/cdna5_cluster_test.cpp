@@ -612,6 +612,63 @@ TEST(Gfx1250ExecutionTest, DecodedAsyncLdsLoadsHonorEveryAccessWidthAtAllocation
   }
 }
 
+// A lane whose LDS address is out of range does not fetch its global address,
+// so code can mask lanes off without a branch by setting only their LDS
+// address out of range, leaving an unmapped global address
+// (ROCm/rocm-systems#18948). Lanes 0 and 2 load; lane 1 is dropped from the
+// request.
+TEST(Gfx1250ExecutionTest, AsyncLdsLoadsSkipTheGlobalReadForAnOutOfRangeLdsAddress) {
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(0x7u);
+  wf->set_lds_base(cu->allocate_lds(256));
+  wf->set_lds_size(256);
+
+  constexpr uint64_t kGlobalBase = 0x1a0000u;
+  write_wave_sgpr(*cu, *wf, 0, static_cast<uint32_t>(kGlobalBase));
+  write_wave_sgpr(*cu, *wf, 1, static_cast<uint32_t>(kGlobalBase >> 32));
+  const uint32_t vgpr_base = wf->vgpr_alloc().base;
+  constexpr uint32_t kOutOfRangeLdsAddress = 0x7fffffffu;
+  for (uint32_t lane = 0; lane < 3; ++lane) {
+    cu->write_vgpr(vgpr_base, lane, lane * 16);
+    cu->write_vgpr(vgpr_base + 1, lane, lane == 1 ? kOutOfRangeLdsAddress : lane * 16);
+  }
+
+  struct TestCase {
+    uint16_t opcode;
+    std::string_view mnemonic;
+  };
+  constexpr TestCase cases[] = {
+      {cdna5::kGlobalLoadAsyncToLdsB8Vglobal, "global_load_async_to_lds_b8"},
+      {cdna5::kGlobalLoadAsyncToLdsB32Vglobal, "global_load_async_to_lds_b32"},
+      {cdna5::kGlobalLoadAsyncToLdsB64Vglobal, "global_load_async_to_lds_b64"},
+      {cdna5::kGlobalLoadAsyncToLdsB128Vglobal, "global_load_async_to_lds_b128"},
+      {cdna5::kClusterLoadAsyncToLdsB8Vglobal, "cluster_load_async_to_lds_b8"},
+      {cdna5::kClusterLoadAsyncToLdsB32Vglobal, "cluster_load_async_to_lds_b32"},
+      {cdna5::kClusterLoadAsyncToLdsB64Vglobal, "cluster_load_async_to_lds_b64"},
+      {cdna5::kClusterLoadAsyncToLdsB128Vglobal, "cluster_load_async_to_lds_b128"},
+  };
+
+  for (const auto &tc : cases) {
+    SCOPED_TRACE(tc.mnemonic);
+    auto inst = decode_gfx1250(
+        cdna5::build_vglobal(tc.opcode, {.saddr = 0, .vdst = 1, .vaddr = 0, .ioffset = 0}),
+        tc.mnemonic);
+    ASSERT_NE(inst, nullptr);
+    inst->execute(*inst, wf);
+    auto *state = inst->data_as<amdgpu::VectorMemState>();
+    ASSERT_NE(state, nullptr);
+    EXPECT_EQ(state->exec_mask, 0x7u);
+    EXPECT_EQ(state->lane_mask, 0x5u);
+    EXPECT_EQ(state->per_lane_lds_addr[0], wf->lds_base());
+    EXPECT_EQ(state->per_lane_lds_addr[1], amdgpu::kInvalidLdsAddress);
+    EXPECT_EQ(state->per_lane_lds_addr[2], wf->lds_base() + 32);
+  }
+}
+
 TEST(Gfx1250SimulationTest, GlobalLoadAsyncToLdsWrapsBeforeAddingAllocationBase) {
   constexpr uint64_t kernel_addr = 0x10000;
   constexpr uint64_t input_addr = 0x2a00;
