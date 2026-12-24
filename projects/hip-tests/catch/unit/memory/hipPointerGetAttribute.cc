@@ -564,3 +564,48 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB) {
     REQUIRE(range == size);
   }
 }
+
+#if HT_AMD
+/* Verify legacy attribute value 12 writes only 32 bits (guard[1] stays intact). */
+HIP_TEST_CASE(Unit_hipPointerGetAttribute_Positive_RangeSizeOldWrites32Bits) {
+  HIP_CHECK(hipSetDevice(0));
+  constexpr size_t kBytes = 4096;
+  constexpr unsigned int kGuard = 0xA5A5A5A5u;
+  hipPointer_attribute attribute = HIP_POINTER_ATTRIBUTE_RANGE_SIZE_OLD;
+  unsigned int guard[2] = {kGuard, kGuard};
+  void* data[] = {guard};
+
+  SECTION("Known allocation") {
+    char* ptr = nullptr;
+    HIP_CHECK(hipMalloc(&ptr, kBytes));
+    hipError_t single =
+        hipPointerGetAttribute(guard, attribute, reinterpret_cast<hipDeviceptr_t>(ptr));
+    const unsigned int single_size = guard[0];
+    const unsigned int single_next = guard[1];
+    guard[0] = kGuard;
+    hipError_t batch =
+        hipDrvPointerGetAttributes(1, &attribute, data, reinterpret_cast<hipDeviceptr_t>(ptr));
+    HIP_CHECK(hipFree(ptr));
+    HIP_CHECK(single);
+    HIP_CHECK(batch);
+    REQUIRE(single_size == kBytes);
+    REQUIRE(single_next == kGuard);
+    REQUIRE(guard[0] == kBytes);
+    REQUIRE(guard[1] == kGuard);
+  }
+
+  SECTION("Unknown pointer") {
+    int host = 0;
+    HIP_CHECK_ERROR(
+        hipPointerGetAttribute(guard, attribute, reinterpret_cast<hipDeviceptr_t>(&host)),
+        hipErrorInvalidValue);
+    REQUIRE(guard[0] == 0);
+    REQUIRE(guard[1] == kGuard);
+    guard[0] = kGuard;
+    HIP_CHECK(
+        hipDrvPointerGetAttributes(1, &attribute, data, reinterpret_cast<hipDeviceptr_t>(&host)));
+    REQUIRE(guard[0] == 0);
+    REQUIRE(guard[1] == kGuard);
+  }
+}
+#endif

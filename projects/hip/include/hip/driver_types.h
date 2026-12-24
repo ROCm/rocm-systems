@@ -718,8 +718,8 @@ typedef enum hipPointer_attribute {
                                                     ///< @warning This attribute is not supported in
                                                     ///< HIP
   HIP_POINTER_ATTRIBUTE_RANGE_START_ADDR,           ///< Starting address for this requested pointer
-  HIP_POINTER_ATTRIBUTE_RANGE_SIZE,  ///< Size of the address range for this requested pointer.
-                                     ///< The runtime writes a size_t (sizeof(size_t) bytes).
+  HIP_POINTER_ATTRIBUTE_RANGE_SIZE_OLD,  ///< Legacy 32-bit range size for ABI compatibility;
+                                         ///< use HIP_POINTER_ATTRIBUTE_RANGE_SIZE instead.
   HIP_POINTER_ATTRIBUTE_MAPPED,      ///< tells if this pointer is in a valid address range
                                      ///< that is mapped to a backing allocation
   HIP_POINTER_ATTRIBUTE_ALLOWED_HANDLE_TYPES,  ///< Bitmask of allowed hipmemAllocationHandleType
@@ -732,9 +732,12 @@ typedef enum hipPointer_attribute {
                                                      ///< in HIP
   HIP_POINTER_ATTRIBUTE_ACCESS_FLAGS,   ///< Returns the access flags the device associated with
                                         ///< for the corresponding memory referenced by the ptr
-  HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE  ///< Returns the mempool handle for the allocation if
+  HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE, ///< Returns the mempool handle for the allocation if
                                         ///< it was allocated from a mempool
                                         ///< @warning This attribute is not supported in HIP
+  // HIP-specific values start at 10000.
+  HIP_POINTER_ATTRIBUTE_RANGE_SIZE = 10000  ///< Size of the address range for this requested
+                                            ///< pointer (size_t).
 } hipPointer_attribute;
 
 // doxygen end DriverTypes
