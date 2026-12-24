@@ -36,9 +36,9 @@
   sub-window copy packets (one packet covers up to three dimensions, split at the packet field
   limits), or onto linear copy packets when it is contiguous. Tiles the packets cannot express
   fall back to the load/store copy. Controlled by `ROCSHMEM_SDMA_TILE_ENABLED` and
-  `ROCSHMEM_SDMA_TILE_THRESHOLD` (bytes per participating thread, default 1024). New
-  `tile_sdma_*` functional tests and `scripts/functional_tests/tile_sdma_compare.sh` compare the
-  two paths.
+  `ROCSHMEM_SDMA_TILE_THRESHOLD` (bytes per participating thread, default 1024). The
+  tile functional tests run with SDMA off and on in CTest (or externally via environment variables
+  in `driver.sh`), and `scripts/functional_tests/tile_sdma_compare.sh` compares the two paths.
 * Added standalone signal APIs:
     * `rocshmem_signal_add_on_stream` and `rocshmem_signal_set_on_stream`
 * Added Anvil SDMA queues for a peer on another host, reached through its fabric-mapped memory

@@ -380,12 +380,7 @@ __device__ inline bool tile_memcpy_runs(const TileView& view, int worker_id, int
 // Put: view.dst_base is the remote symmetric pointer; view.src_base is local.
 // Get: view.dst_base is local; view.src_base is the remote symmetric pointer.
 template <MemcpyKind Kind, TileScope Scope>
-__device__ inline void tile_memcpy_rma(void* dst_data, const void* src_data,
-                                       const size_t* dst_strides, const size_t* src_strides,
-                                       const size_t* start_coord, const size_t* boundary, int ndim,
-                                       size_t element_size) {
-  const TileView view = tile_make_view(dst_data, src_data, dst_strides, src_strides, start_coord,
-                                       boundary, ndim, element_size);
+__device__ inline void tile_memcpy_view(const TileView& view) {
   // _wave/_wg: the copy bases are uniform by API contract (see wave_uniform).
   constexpr bool kUniform = Scope != TileScope::Lane;
 

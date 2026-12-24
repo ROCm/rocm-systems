@@ -7,21 +7,22 @@
 #
 # Compares IPC tile put/get on the CU copy path against the SDMA sub-window path.
 #
-# Runs each tile_sdma_* sweep test twice on one node, with ROCSHMEM_SDMA_TILE_ENABLED=0 and =1
-# (SDMA itself enabled and the tile threshold at 0 in both), and prints latency, bandwidth and
-# the SDMA speedup per tile size.
+# Runs the row-major tile tests twice per tile size on one node, with ROCSHMEM_SDMA_TILE_ENABLED=0
+# and =1 (SDMA itself enabled and the tile threshold at 0 in both), and prints latency, bandwidth
+# and the SDMA speedup per tile size.
 #
 # Usage: tile_sdma_compare.sh <rocshmem_functional_tests> [max_tile_bytes] [loops]
 #
 # Environment:
-#   LAUNCHER_ARGS  extra mpirun arguments (e.g. "-x UCX_TLS=self,sm,rocm_copy,rocm_ipc")
-#   CONFIGS        space-separated subset of the config names below to run
-#   CSV            file to also write the results to as CSV
+#   LAUNCHER_ARGS        extra mpirun arguments (e.g. "-x UCX_TLS=self,sm,rocm_copy,rocm_ipc")
+#   ROCSHMEM_TEST_SLR=1  launch without mpirun
+#   CONFIGS              space-separated subset of the config names below to run
+#   CSV                  file to also write the results to as CSV
 
 set -o pipefail
 
 if [ $# -lt 1 ]; then
-  sed -n '8,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '8,21p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 fi
 
@@ -32,29 +33,33 @@ TIMEOUT=${TIMEOUT:-600}
 
 # name | test id (tester.hpp) | workgroups | threads per workgroup
 ALL_CONFIGS=(
-  "put_thread   209 1 1"
-  "get_thread   210 1 1"
-  "put_wave     211 1 64"
-  "get_wave     212 1 64"
-  "put_wg       213 1 1024"
-  "get_wg       214 1 1024"
-  "put_wg_x8    213 8 1024"
-  "get_wg_x8    214 8 1024"
+  "put_thread   104 1 1"
+  "get_thread   114 1 1"
+  "put_wave     163 1 64"
+  "get_wave     165 1 64"
+  "put_wg       167 1 1024"
+  "get_wg       169 1 1024"
+  "put_wg_x8    167 8 1024"
+  "get_wg_x8    169 8 1024"
 )
 
 run_one() {
-  local enabled=$1 id=$2 wgs=$3 threads=$4
-  ROCSHMEM_BACKEND=ipc \
-  ROCSHMEM_SDMA_ENABLED=1 \
-  ROCSHMEM_SDMA_TILE_ENABLED=$enabled \
-  ROCSHMEM_SDMA_TILE_THRESHOLD=0 \
-  ROCSHMEM_MAX_NUM_CONTEXTS=$wgs \
-  ROCSHMEM_HEAP_SIZE=${ROCSHMEM_HEAP_SIZE:-$((4 * 1024 * 1024 * 1024))} \
-    timeout "$TIMEOUT" mpirun -n 2 \
-      -mca pml "${OMPI_MCA_pml:-ucx}" -mca osc "${OMPI_MCA_osc:-ucx}" --map-by numa \
-      $LAUNCHER_ARGS \
-      "$APP" -a "$id" -w "$wgs" -z "$threads" -s "$MAX_SIZE" -n "$LOOPS" 2>&1 |
-    awk '/^[0-9]/ { print $2, $4, $5 }'
+  local enabled=$1 id=$2 wgs=$3 threads=$4 size
+  local -a launcher=(mpirun -n 2 -mca pml "${OMPI_MCA_pml:-ucx}" -mca osc "${OMPI_MCA_osc:-ucx}"
+                     --map-by numa $LAUNCHER_ARGS)
+  if [ "${ROCSHMEM_TEST_SLR:-0}" = 1 ]; then launcher=(env ROCSHMEM_SLR_NP=2); fi
+
+  for ((size = 4096; size <= MAX_SIZE; size *= 4)); do
+    ROCSHMEM_BACKEND=ipc \
+    ROCSHMEM_SDMA_ENABLED=1 \
+    ROCSHMEM_SDMA_TILE_ENABLED=$enabled \
+    ROCSHMEM_SDMA_TILE_THRESHOLD=0 \
+    ROCSHMEM_MAX_NUM_CONTEXTS=$wgs \
+    ROCSHMEM_HEAP_SIZE=${ROCSHMEM_HEAP_SIZE:-$((4 * 1024 * 1024 * 1024))} \
+      timeout "$TIMEOUT" "${launcher[@]}" \
+        "$APP" -a "$id" -w "$wgs" -z "$threads" -s "$size" -n "$LOOPS" 2>&1 |
+      awk '/^[0-9]/ { print $2, $4, $5 }' || return 1
+  done
 }
 
 [ -n "$CSV" ] && echo "config,size_bytes,cu_latency_us,sdma_latency_us,cu_gibs,sdma_gibs,speedup" >"$CSV"

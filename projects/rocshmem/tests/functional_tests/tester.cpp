@@ -82,6 +82,7 @@
 #include "tile_allgather_tester.hpp"
 #include "tile_reduce_tester.hpp"
 #include "tile_nd_rma_tester.hpp"
+#include "tile_shapes_tester.hpp"
 #include "reduce_on_stream_tester.hpp"
 #include "host_ctx_create_tester.hpp"
 #include "team_split_2d_tester.hpp"
@@ -95,7 +96,6 @@
 #if defined(USE_SDMA)
 #include "sdma_ping_pong_tester.hpp"
 #include "sdma_put_nbi_tester.hpp"
-#include "tile_sdma_tester.hpp"
 #endif
 
 #include "backend_bc.hpp"
@@ -1256,55 +1256,31 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
     test_name = "SDMA-Direct Put NBI Poll";
     testers.push_back(new SdmaPutNbiTester(args));
     break;
-  case TileSdmaPut2DTestType:
-    test_name = "Tile SDMA Put 2D";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaGet2DTestType:
-    test_name = "Tile SDMA Get 2D";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaPutWave2DTestType:
-    test_name = "Tile SDMA Put Wave 2D";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaGetWave2DTestType:
-    test_name = "Tile SDMA Get Wave 2D";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaPutWG2DTestType:
-    test_name = "Tile SDMA Put WG 2D";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaGetWG2DTestType:
-    test_name = "Tile SDMA Get WG 2D";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaShapesPutTestType:
-    test_name = "Tile SDMA Shapes Put";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaShapesGetTestType:
-    test_name = "Tile SDMA Shapes Get";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaShapesPutWaveTestType:
-    test_name = "Tile SDMA Shapes Put Wave";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaShapesGetWaveTestType:
-    test_name = "Tile SDMA Shapes Get Wave";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaShapesPutWGTestType:
-    test_name = "Tile SDMA Shapes Put WG";
-    testers.push_back(new TileSdmaTester(args));
-    break;
-  case TileSdmaShapesGetWGTestType:
-    test_name = "Tile SDMA Shapes Get WG";
-    testers.push_back(new TileSdmaTester(args));
-    break;
 #endif
+  case TileShapesPutTestType:
+    test_name = "Tile Shapes Put";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesGetTestType:
+    test_name = "Tile Shapes Get";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesPutWaveTestType:
+    test_name = "Tile Shapes Put Wave";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesGetWaveTestType:
+    test_name = "Tile Shapes Get Wave";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesPutWGTestType:
+    test_name = "Tile Shapes Put WG";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesGetWGTestType:
+    test_name = "Tile Shapes Get WG";
+    testers.push_back(new TileShapesTester(args));
+    break;
   default:
     test_name = "Empty";
     break;
