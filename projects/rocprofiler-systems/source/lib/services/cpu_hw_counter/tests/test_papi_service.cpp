@@ -22,14 +22,17 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <functional>
+#include <future>
 #include <latch>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace
@@ -172,6 +175,7 @@ TEST(cpu_hw_counter_papi_service,
     rig.configure();
 
     rig.service->register_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
 
     ASSERT_EQ(rig.state.event_sets.size(), 1U);
     EXPECT_EQ(rig.state.assigned.begin()->second, 0);
@@ -186,10 +190,10 @@ TEST(cpu_hw_counter_papi_service, register_of_exited_thread_is_not_counted)
     rig.configure();
     rig.state.attach_results[static_cast<unsigned long>(k_first_tid)] = k_system_error;
 
-    EXPECT_NO_THROW(rig.service->register_thread(k_first_tid));
+    rig.service->register_thread(k_first_tid);
+    const auto rows = rig.service->read_threads();
 
     EXPECT_TRUE(rig.state.event_sets.empty()) << "nothing leaked";
-    const auto rows = rig.service->read_threads();
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows[0].tid, k_first_tid);
     EXPECT_EQ(rows[0].status, cpu::row_status::not_counted);
@@ -202,10 +206,10 @@ TEST(cpu_hw_counter_papi_service, register_attach_failure_is_not_counted)
     rig.configure();
     rig.state.attach_results[static_cast<unsigned long>(k_first_tid)] = k_no_event;
 
-    EXPECT_NO_THROW(rig.service->register_thread(k_first_tid));
+    rig.service->register_thread(k_first_tid);
+    const auto rows = rig.service->read_threads();
 
     EXPECT_TRUE(rig.state.event_sets.empty()) << "nothing leaked";
-    const auto rows = rig.service->read_threads();
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows[0].status, cpu::row_status::not_counted);
     EXPECT_EQ(rows[0].values, papi::counter_values{});
@@ -219,8 +223,8 @@ TEST(cpu_hw_counter_papi_service, duplicate_register_throws_logic_error)
 
     EXPECT_THROW(rig.service->register_thread(k_first_tid), std::logic_error);
 
-    EXPECT_EQ(rig.state.event_sets.size(), 1U);
     EXPECT_EQ(rig.service->read_threads().size(), 1U);
+    EXPECT_EQ(rig.state.event_sets.size(), 1U);
 }
 
 TEST(cpu_hw_counter_papi_service, reused_tid_has_a_new_incarnation)
@@ -234,7 +238,7 @@ TEST(cpu_hw_counter_papi_service, reused_tid_has_a_new_incarnation)
     rig.service->register_thread(k_first_tid);
 
     EXPECT_NE(first, 0U);
-    EXPECT_GT(rig.service->read_threads().at(0).incarnation, first);
+    EXPECT_GT(rig.service->read_threads().back().incarnation, first);
 }
 
 TEST(cpu_hw_counter_papi_service, unregister_of_unknown_tid_terminates)
@@ -253,8 +257,10 @@ TEST(cpu_hw_counter_papi_service,
     const rig_type rig;
     rig.configure();
     rig.service->register_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
 
     rig.service->unregister_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
 
     EXPECT_TRUE(rig.state.event_sets.empty());
     EXPECT_EQ(rig.state.unregister_thread_calls, 0);
@@ -275,8 +281,11 @@ TEST(cpu_hw_counter_papi_service, is_driven_by_the_thread_registry_as_a_subscrib
                         rocprofsys::services::threads::thread_kind::application);
     registry.remove_thread(k_first_tid);
     EXPECT_EQ(tids_of(rig.service->read_threads()),
-              std::vector<pid_t>{ k_first_tid + 1 });
+              (std::vector<pid_t>{ k_first_tid, k_first_tid + 1 }))
+        << "the removed thread's last row comes first";
     registry.remove_thread(k_first_tid + 1);
+    EXPECT_EQ(tids_of(rig.service->read_threads()),
+              std::vector<pid_t>{ k_first_tid + 1 });
     EXPECT_TRUE(rig.service->read_threads().empty());
 }
 
@@ -317,6 +326,7 @@ TEST(cpu_hw_counter_papi_service, capacity_overflow_is_not_counted_and_warns_onc
     const auto log = captured_log([&rig] {
         rig.service->register_thread(k_over);
         rig.service->register_thread(k_over_next);
+        static_cast<void>(rig.service->read_threads());
     });
 
     EXPECT_EQ(count_of(log, k_capacity_warning), 1U) << log;
@@ -392,6 +402,7 @@ tear_down_three_threads()
     {
         rig.service->register_thread(tid);
     }
+    static_cast<void>(rig.service->read_threads());
     rig.service.reset();
     return rig.state;
 }
@@ -400,6 +411,10 @@ TEST(cpu_hw_counter_papi_service,
      teardown_destroys_every_set_shuts_down_once_and_never_unregisters)
 {
     const auto& state = tear_down_three_threads();
+    for(const auto* attach : { "attach(1)", "attach(2)", "attach(3)" })
+    {
+        EXPECT_GE(last_call(state, attach), 0) << attach;
+    }
 
     EXPECT_TRUE(state.event_sets.empty());
     EXPECT_EQ(state.event_sets_created, state.event_sets_destroyed);
@@ -430,6 +445,7 @@ churn_threads(const rig_type& rig, int worker, int cycles)
     {
         const pid_t tid = k_first_tid + (2 * worker) + (cycle % 2);
         rig.service->register_thread(tid);
+        std::this_thread::yield();
         rig.service->unregister_thread(tid);
     }
 }
@@ -439,7 +455,7 @@ poll_rows(const rig_type& rig)
 {
     for(int cycle = 0; cycle < k_cycles; ++cycle)
     {
-        EXPECT_LE(rig.service->read_threads().size(), k_worker_tids);
+        EXPECT_LE(rig.service->read_threads().size(), 2 * k_worker_tids);
     }
 }
 
@@ -460,6 +476,7 @@ TEST(cpu_hw_counter_papi_service,
     {
         thread.join();
     }
+    static_cast<void>(rig.service->read_threads());
 
     EXPECT_FALSE(rig.state.calls_overlapped) << "two PAPI calls ran at the same time";
     EXPECT_LE(rig.state.max_live_event_sets, k_worker_tids);
@@ -498,6 +515,7 @@ TEST(cpu_hw_counter_papi_service, register_from_the_counted_thread_counts_it)
     const auto rows = rig.service->read_threads();
     read_done.count_down();
     counted.join();
+    static_cast<void>(rig.service->read_threads());
 
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows[0].tid, counted_tid);
@@ -531,6 +549,7 @@ TEST(cpu_hw_counter_papi_service, multiplexed_configure_multiplexes_every_attach
 
     rig.service->register_thread(k_first_tid);
     rig.service->register_thread(k_first_tid + 1);
+    static_cast<void>(rig.service->read_threads());
 
     ASSERT_EQ(rig.state.event_sets.size(), 2U);
     for(const auto& [event_set, names] : rig.state.event_sets)
@@ -544,6 +563,7 @@ TEST(cpu_hw_counter_papi_service, abandoned_service_destructor_makes_no_wrapper_
     rig_type rig;
     rig.configure();
     rig.service->register_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
 
     rig.service->abandon();
     const auto calls_before = rig.state.calls.size();
@@ -559,6 +579,7 @@ TEST(cpu_hw_counter_papi_service, abandoned_service_rejects_calls_that_reach_pap
     const rig_type rig;
     rig.configure();
     rig.service->register_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
     rig.service->abandon();
     const auto calls_before = rig.state.calls.size();
 
@@ -573,16 +594,16 @@ TEST(cpu_hw_counter_papi_service, abandoned_service_rejects_calls_that_reach_pap
     EXPECT_DEATH(rig.service->unregister_thread(k_first_tid), "abandon");
 }
 
-TEST(cpu_hw_counter_papi_service, failed_first_read_at_register_is_not_counted)
+TEST(cpu_hw_counter_papi_service, failed_first_read_at_attach_is_not_counted)
 {
     const rig_type rig;
     rig.configure();
     rig.state.read_result = k_no_event;
 
     rig.service->register_thread(k_first_tid);
+    const auto rows = rig.service->read_threads();
 
     EXPECT_TRUE(rig.state.event_sets.empty());
-    const auto rows = rig.service->read_threads();
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows[0].status, cpu::row_status::not_counted);
 }
@@ -594,11 +615,11 @@ TEST(cpu_hw_counter_papi_service, add_failure_after_attach_is_not_counted)
     rig.state.uncountable.insert("perf::CYCLES");
 
     rig.service->register_thread(k_first_tid);
+    const auto rows = rig.service->read_threads();
 
     EXPECT_TRUE(rig.state.event_sets.empty());
     EXPECT_EQ(rig.state.event_sets_created, rig.state.event_sets_destroyed)
         << "nothing leaked";
-    const auto rows = rig.service->read_threads();
     ASSERT_EQ(rows.size(), 1U);
     EXPECT_EQ(rows[0].status, cpu::row_status::not_counted);
 }
@@ -620,6 +641,7 @@ TEST(cpu_hw_counter_papi_service, each_warning_cause_is_logged_once)
         fill_capacity(rig);
         rig.service->register_thread(k_over);
         rig.service->register_thread(k_over_next);
+        static_cast<void>(rig.service->read_threads());
     });
 
     EXPECT_EQ(count_of(log, k_backend_warning), 1U) << log;
@@ -632,12 +654,172 @@ TEST(cpu_hw_counter_papi_service, unregister_of_not_counted_tid_releases_nothing
     rig.configure();
     rig.state.attach_results[static_cast<unsigned long>(k_first_tid)] = k_system_error;
     rig.service->register_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
     const int destroyed_before = rig.state.event_sets_destroyed;
 
     rig.service->unregister_thread(k_first_tid);
 
     EXPECT_EQ(rig.state.event_sets_destroyed, destroyed_before);
     EXPECT_TRUE(rig.service->read_threads().empty());
+}
+
+// The fake with a hook that runs inside PAPI_attach, i.e. in the middle of a read.
+struct hooked_wrapper : fake_wrapper
+{
+    static std::function<void()>& on_attach()
+    {
+        static std::function<void()> s_hook;
+        return s_hook;
+    }
+
+    static int attach(int event_set, unsigned long tid) noexcept
+    {
+        if(on_attach())
+        {
+            std::exchange(on_attach(), {})();  // once
+        }
+        return fake_wrapper::attach(event_set, tid);
+    }
+};
+
+struct hooked_rig_type
+{
+    hooked_rig_type()
+    {
+        hooked_wrapper::on_attach() = {};
+        service->configure({ "perf::CYCLES" }, papi::multiplexing::off);
+    }
+
+    fake_papi_state& state = perf_event_state();
+    std::shared_ptr<cpu::papi_service<hooked_wrapper, fake_posix>> service =
+        std::make_shared<cpu::papi_service<hooked_wrapper, fake_posix>>();
+};
+
+TEST(cpu_hw_counter_papi_service, register_and_unregister_make_no_papi_call)
+{
+    const rig_type rig;
+    rig.configure();
+    rig.service->register_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
+    const auto calls_before = rig.state.calls.size();
+
+    rig.service->register_thread(k_first_tid + 1);
+    rig.service->unregister_thread(k_first_tid);
+    rig.service->unregister_thread(k_first_tid + 1);
+
+    EXPECT_EQ(rig.state.calls.size(), calls_before);
+}
+
+TEST(cpu_hw_counter_papi_service, register_and_unregister_do_not_wait_for_a_read)
+{
+    constexpr auto        k_timeout = std::chrono::seconds{ 10 };
+    const hooked_rig_type rig;
+    std::latch            in_read{ 1 };
+    std::latch            resume{ 1 };
+    hooked_wrapper::on_attach() = [&] {
+        in_read.count_down();
+        resume.wait();
+    };
+    rig.service->register_thread(k_first_tid);
+    std::thread reader{ [&rig] { static_cast<void>(rig.service->read_threads()); } };
+    in_read.wait();
+
+    auto       done   = std::async(std::launch::async, [&rig] {
+        rig.service->register_thread(k_first_tid + 1);
+        rig.service->unregister_thread(k_first_tid + 1);
+    });
+    const auto status = done.wait_for(k_timeout);
+    resume.count_down();
+    reader.join();
+
+    EXPECT_EQ(status, std::future_status::ready);
+}
+
+TEST(cpu_hw_counter_papi_service, unregister_of_a_pending_tid_attaches_nothing)
+{
+    const rig_type rig;
+    rig.configure();
+    rig.service->register_thread(k_first_tid);
+
+    rig.service->unregister_thread(k_first_tid);
+
+    EXPECT_TRUE(rig.service->read_threads().empty());
+    EXPECT_EQ(std::ranges::count(rig.state.calls, "attach(1001)"), 0);
+}
+
+TEST(cpu_hw_counter_papi_service, unregistered_thread_gets_one_last_row)
+{
+    const rig_type rig;
+    rig.configure();
+    rig.service->register_thread(k_first_tid);
+    const auto incarnation = rig.service->read_threads().at(0).incarnation;
+    rig.state.exited_targets.insert(static_cast<unsigned long>(k_first_tid));
+    rig.service->unregister_thread(k_first_tid);
+
+    const auto rows = rig.service->read_threads();
+
+    ASSERT_EQ(rows.size(), 1U);
+    EXPECT_EQ(rows[0].tid, k_first_tid);
+    EXPECT_EQ(rows[0].incarnation, incarnation);
+    EXPECT_EQ(rows[0].status, cpu::row_status::ok);
+    EXPECT_EQ(rows[0].values[0], fake_wrapper::final_value_of(0));
+    EXPECT_TRUE(rig.state.event_sets.empty());
+    EXPECT_TRUE(rig.service->read_threads().empty());
+}
+
+TEST(cpu_hw_counter_papi_service, tid_reused_between_reads_gives_old_row_then_new_row)
+{
+    const rig_type rig;
+    rig.configure();
+    rig.service->register_thread(k_first_tid);
+    const auto first = rig.service->read_threads().at(0).incarnation;
+    rig.service->unregister_thread(k_first_tid);
+    rig.service->register_thread(k_first_tid);
+
+    const auto rows = rig.service->read_threads();
+
+    ASSERT_EQ(rows.size(), 2U);
+    EXPECT_EQ(rows[0].incarnation, first);
+    EXPECT_GT(rows[1].incarnation, first);
+    EXPECT_EQ(rig.state.event_sets.size(), 1U);
+}
+
+TEST(cpu_hw_counter_papi_service, unregister_during_attach_drops_the_thread_silently)
+{
+    const hooked_rig_type rig;
+    for(const int attach_result : { fake_wrapper::k_ok, k_system_error })
+    {
+        rig.state.attach_results[static_cast<unsigned long>(k_first_tid)] = attach_result;
+        hooked_wrapper::on_attach()                                       = [&rig] {
+            rig.service->unregister_thread(k_first_tid);
+        };
+        rig.service->register_thread(k_first_tid);
+        std::vector<cpu::thread_row> rows;
+
+        const auto log = captured_log([&] { rows = rig.service->read_threads(); });
+
+        EXPECT_TRUE(rows.empty());
+        EXPECT_EQ(count_of(log, k_backend_warning), 0U) << log;
+        EXPECT_TRUE(rig.state.event_sets.empty());
+        EXPECT_TRUE(rig.service->read_threads().empty());
+    }
+}
+
+TEST(cpu_hw_counter_papi_service, tid_reused_during_attach_is_attached_by_the_next_read)
+{
+    const hooked_rig_type rig;
+    hooked_wrapper::on_attach() = [&rig] {
+        rig.service->unregister_thread(k_first_tid);
+        rig.service->register_thread(k_first_tid);
+    };
+    rig.service->register_thread(k_first_tid);
+
+    EXPECT_TRUE(rig.service->read_threads().empty());
+    const auto rows = rig.service->read_threads();
+
+    ASSERT_EQ(rows.size(), 1U);
+    EXPECT_EQ(rows[0].status, cpu::row_status::ok);
+    EXPECT_EQ(rig.state.event_sets.size(), 1U);
 }
 
 // Process-wide side.
@@ -854,9 +1036,11 @@ TEST(cpu_hw_counter_papi_service,
     });
     reader.join();
 
+    const auto& state = process.rig.state;
+    EXPECT_TRUE(state.event_sets.empty()) << "released by the reader, not the destructor";
+
     process.rig.service.reset();
 
-    const auto& state = process.rig.state;
     EXPECT_EQ(state.owner_unregistered_then_read, 0);
     EXPECT_EQ(state.event_sets_created, state.event_sets_destroyed);
     EXPECT_EQ(state.shutdown_calls, 1);
@@ -871,7 +1055,7 @@ stress_read(const rig_type& rig)
 {
     for(int cycle = 0; cycle < k_stress_cycles; ++cycle)
     {
-        EXPECT_LE(rig.service->read_threads().size(), k_worker_tids);
+        EXPECT_LE(rig.service->read_threads().size(), 2 * k_worker_tids);
         EXPECT_EQ(rig.service->read_process().size(), k_process_components);
         if(cycle % k_new_generation == 0)
         {
@@ -903,6 +1087,7 @@ TEST(cpu_hw_counter_papi_service, service_stress_register_unregister_read)
     {
         thread.join();
     }
+    static_cast<void>(rig.service->read_threads());
 
     EXPECT_FALSE(rig.state.calls_overlapped) << "two PAPI calls ran at the same time";
     EXPECT_EQ(rig.state.table_grown_during_call, 0);
@@ -927,6 +1112,7 @@ TEST(cpu_hw_counter_papi_service, multiplexed_configure_never_multiplexes_a_proc
     rig.service->configure({ "perf::CYCLES", "net:::lo:rx:byte" },
                            papi::multiplexing::on);
     rig.service->register_thread(k_first_tid);
+    static_cast<void>(rig.service->read_threads());
 
     EXPECT_EQ(rig.service->read_process().size(), 1U);
 
