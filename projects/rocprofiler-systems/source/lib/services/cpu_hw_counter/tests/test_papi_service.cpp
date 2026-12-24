@@ -1,8 +1,10 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// papi_service<fake_wrapper>: the per-thread side of the service without hardware.
+// papi_service<fake_wrapper, fake_posix>: the per-thread side of the service without
+// hardware.
 
+#include "backends/papi/tests/fake_posix.hpp"
 #include "backends/papi/tests/fake_wrapper.hpp"
 #include "backends/papi/tests/test_support.hpp"
 #include "backends/papi/types.hpp"
@@ -36,11 +38,12 @@ namespace papi = rocprofsys::backends::papi;
 namespace cpu  = rocprofsys::services::cpu_hw_counter;
 
 using papi::testing::fake_papi_state;
+using papi::testing::fake_posix;
 using papi::testing::fake_wrapper;
 using papi::testing::get_state;
 using papi::testing::k_no_event;
 using papi::testing::k_system_error;
-using fake_service = cpu::papi_service<fake_wrapper>;
+using fake_service = cpu::papi_service<fake_wrapper, fake_posix>;
 
 constexpr pid_t k_first_tid = 1001;
 constexpr int   k_paranoid  = 2;  // perf_event usable: nothing unavailable
