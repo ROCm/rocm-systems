@@ -193,11 +193,7 @@ public:
     {
         throw_if_abandoned();
         const internal_lock pending{ m_pending_mutex };
-        if(m_registered.erase(tid) == 0)
-        {
-            throw std::logic_error(
-                fmt::format("unregister_thread({}): not registered", tid));
-        }
+        erase_registered(tid);
         const auto is_tid = [tid](const pending_thread& thread) {
             return thread.tid == tid;
         };
@@ -332,6 +328,17 @@ private:
         if(m_counting_begun)
         {
             throw std::logic_error("configure() after counting has begun");
+        }
+    }
+
+    // Held under m_pending_mutex. In unregister_thread(), which is noexcept, an unknown
+    // tid terminates.
+    void erase_registered(pid_t tid)
+    {
+        if(m_registered.erase(tid) == 0)
+        {
+            throw std::logic_error(
+                fmt::format("unregister_thread({}): not registered", tid));
         }
     }
 
