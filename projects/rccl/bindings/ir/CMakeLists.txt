@@ -235,14 +235,7 @@ add_custom_command(
   OUTPUT ${UNOPTIMIZED_BC}
   COMMAND ${CMAKE_COMMAND} -E make_directory ${OBJDIR}
   COMMAND ${CLANG_EXECUTABLE} ${CLANG_FLAGS} ${LLVM_SRC} -o ${UNOPTIMIZED_BC}
-  # Track the impl TU (clang's direct input), the wrapper header it
-  # transitively includes (plus src/util.h's type lists), and the staged RCCL
-  # and rocSHMEM device headers it compiles. Without them, editing
-  # nccl_device_wrapper.h or a device header (e.g. a GIN backend's) would not
-  # retrigger this command, and librccl_device.bc would keep the old code.
-  # Ordering against the staging copies comes from
-  # add_dependencies(llvm_ir nccl_device_wrapper_header) below and the
-  # parent's add_dependencies on copy_nccl_device_headers.
+  # Device headers too, so a header edit rebuilds the .bc; staging order comes from add_dependencies on llvm_ir.
   DEPENDS ${LLVM_SRC} ${LLVM_IMPL_HEADERS} ${WRAPPER_HEADER_SRC}
           ${RCCL_DEVICE_HEADER_DEPS}
   COMMENT "Generating unoptimized LLVM bitcode for ${BITCODE_LIB_ARCH}..."
