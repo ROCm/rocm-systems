@@ -194,13 +194,15 @@ jobs:
           make -C build -j "$(nproc)"
           make -C build install
           ldconfig
-          # librdc_rocp.so is dlopened at runtime, so find_package(rdc) would not
-          # catch it going missing. Assert the whole set the shim needs up front.
+          # librdc_rocp.so is dlopened at runtime, and it does not load without its
+          # helper, so find_package(rdc) would not catch either going missing.
+          # Assert the whole set the shim needs up front.
           missing=0
           for f in \
             "${ROCM_DIR}/lib/librdc.so" \
             "${ROCM_DIR}/lib/librdc_bootstrap.so" \
             "${ROCM_DIR}/lib/rdc/librdc_rocp.so" \
+            "${ROCM_DIR}/libexec/rdc/rdc_rocp_helper" \
             "${ROCM_DIR}/lib/cmake/rdc/rdc-config.cmake" \
             "${ROCM_DIR}/include/rdc/rdc.h"; do
             [ -e "$f" ] || { echo "::error::missing expected RDC artifact: $f"; missing=1; }

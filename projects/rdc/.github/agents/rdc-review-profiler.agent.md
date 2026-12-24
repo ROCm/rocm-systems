@@ -40,8 +40,8 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
 
 ## Critical Known Behaviors You Must Understand
 
-### Silent Counter Dropping
-`field_to_metric` holds every field of `temp_field_map_k`: the constructor inserts them all, and `init_rocp_if_not()`, which lists the first GPU agent's counters, adds and removes nothing (only a failure to list them matters: the start then fails for every GPU). `rdc_telemetry_fields_query()` advertises every field. On a GPU without a field's counter, `create_profiles_for_counters()` skips the counter (a debug log), and the read finds no sampled value and gives that field the status `RDC_ST_BAD_PARAMETER`, never a value, GPU by GPU (with an error log, except when only `OCC_ELAPSED`'s inputs are missing). **This is the most common source of silent failures in the profiler module.**
+### Fields a GPU Cannot Count
+`field_to_metric` holds every field of `temp_field_map_k`: the constructor inserts them all, and `init_rocp_if_not()`, which lists the first GPU agent's counters, adds and removes nothing (only a failure to list them matters: the start then fails for every GPU). `rdc_telemetry_fields_query()` advertises every field. On a GPU without a field's counter, `create_profiles_for_counters()` skips the counter (a debug log), and the read finds no sampled value and gives that field the status `RDC_ST_BAD_PARAMETER`, never a value, GPU by GPU (with an error log, except when only `OCC_ELAPSED`'s inputs are missing). A FLOPS percent field on a GPU that reports no SIMD per CU gets `RDC_ST_NOT_SUPPORTED` instead and is not sampled. **This is the most common source of missing values in the profiler module.**
 
 ### Architecture-Gated Metrics
 **`SIMD_UTILIZATION` (`RDC_FI_PROF_SIMD_UTILIZATION`) is only defined in rocprofiler-sdk for gfx90a, gfx940, gfx941, gfx942, gfx950 (MI-series datacenter GPUs).** It does not exist for RDNA (gfx11xx) or other consumer GPUs. Check `projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml` to verify arch support before adding or modifying any `RDC_FI_PROF_*` field.
@@ -145,7 +145,7 @@ Changes to install paths of either the helper or `rocprofiler-sdk` break this di
 | Marker | Use for |
 |--------|---------|
 | **❌ BLOCKING** | New field not verified in config.yaml for target arch, broken field transformation math, division-by-zero, HSA lifecycle moved out of the helper or into the module's process, ROCPROFILER_ONDEMAND_QUEUE removed, broken entity mapping for partitioned GPUs |
-| **⚠️ IMPORTANT** | Silent counter dropping expanded (new fields whose reads always fail on common GPUs), sampling window changes with no justification, greedy packing efficiency regressions |
+| **⚠️ IMPORTANT** | New fields that common GPUs cannot count (every read fails), sampling window changes with no justification, greedy packing efficiency regressions |
 | **💡 SUGGESTION** | Better logging for dropped counters, improved arch-support documentation in field map |
 | **📋 FUTURE WORK** | Architecture-gated field exposure (don't advertise fields the GPU doesn't support), profiler test coverage |
 
