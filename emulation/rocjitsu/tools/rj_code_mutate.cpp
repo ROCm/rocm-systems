@@ -46,8 +46,11 @@ constexpr std::string_view kMutationHelp =
     "the complete atomic instruction. Exact takes precedence\n"
     "over the zero-based --ordinal (default 0); invalid exact never falls back.\n"
     "BarrierIdScope requires --exact SIGNAL and --barrier-id ID (no ordinal).\n"
-    "Use --dry-run to preview both members. RDNA4 admits -2 as a destination,\n"
+    "Use --dry-run to preview edits. RDNA4 admits -2 as a destination,\n"
     "CDNA5 admits -1 through -4. IDs -2 and -4 are trap-only destinations.\n"
+    "BarrierIdScope --named retargets init, every join, signal and wait to a different\n"
+    "CDNA5 workgroup ID (1..16). Leave stays fixed. Preview and emission warn if\n"
+    "either ID exceeds the descriptor allocation (NAMED_BAR_CNT).\n"
     "Split pairs count as one barrier. For DropBarrier use --exact A and\n"
     "--companion-exact B to drop two complete barriers in source order as one mutation.\n"
     "DropBarrier --named selects a CDNA5 immediate lifecycle (ID 1..16) by signal\n"
@@ -367,7 +370,7 @@ int run(int argc, char **argv) {
   auto named_flag = std::make_shared<MutationFlag<bool>>(
       cli::FlagInfo{.name = "--named",
                     .aliases = {},
-                    .description = "Select one named DropBarrier completing pair",
+                    .description = "Select a named DropBarrier or BarrierIdScope lifecycle",
                     .value_mode = cli::ValueMode::Switch});
   auto physical_flag = std::make_shared<MutationFlag<bool>>(
       cli::FlagInfo{.name = "--physical",
@@ -466,6 +469,11 @@ int run(int argc, char **argv) {
                   << (capability.architecture == IsaFamily::Cdna5 ? "-1,-2,-3,-4" : "-2")
                   << " admission=canonical-user-pair,different-id\n";
       }
+      if (capability.named_drop) {
+        std::cout << "kind=BarrierIdScope target=" << target->id << " wave=" << capability.wave_size
+                  << " form=named-lifecycle exact=signal destinations=1..16 "
+                     "admission=immediate,different-id\n";
+      }
       std::cout << "kind=DropBarrier target=" << target->id << " wave=" << capability.wave_size
                 << " form="
                 << (capability.form == StaticBarrierForm::BuiltinSplitPair ? "split-pair"
@@ -540,13 +548,15 @@ int run(int argc, char **argv) {
   const bool destructive = destructive_flag->value().value_or(false);
   const bool dry_run = dry_run_flag->value().value_or(false);
   const bool named = named_flag->value().value_or(false);
-  if (named && (kind != "DropBarrier" || physical || companion)) {
-    return reject("--named requires DropBarrier without --physical or --companion-exact");
+  const bool retarget = kind == "BarrierIdScope";
+  const BarrierIdProfile id_profile = named ? BarrierIdProfile::Named : BarrierIdProfile::Builtin;
+  if (named && ((!retarget && kind != "DropBarrier") || physical || companion)) {
+    return reject(
+        "--named requires DropBarrier or BarrierIdScope without --physical or --companion-exact");
   }
   if (physical && (kind != "DropBarrier" || companion)) {
     return reject("--physical requires DropBarrier without --companion-exact");
   }
-  const bool retarget = kind == "BarrierIdScope";
   std::optional<int32_t> destination;
   if (barrier_id_flag->value()) {
     if (!retarget || list) {
@@ -1021,7 +1031,7 @@ int run(int argc, char **argv) {
   }
   if (retarget && !list) {
     const FailureOr<BarrierIdPlan> selected =
-        plan_barrier_id_scope(context, kernel, exact, destination, error);
+        plan_barrier_id_scope(context, kernel, exact, destination, error, id_profile);
     if (selected.failed()) {
       // Planning also runs discovery, whose failures can precede the offset lookup.
       return reject(error, "selection",
@@ -1042,6 +1052,7 @@ int run(int argc, char **argv) {
       return 3;
     }
     size_t output_bytes = 0;
+    size_t physical_edits = plan.edits().size();
     if (!dry_run) {
       const FailureOr<BarrierIdResult> result = apply_barrier_id_scope(context, plan, error);
       if (result.failed()) {
@@ -1051,6 +1062,7 @@ int run(int argc, char **argv) {
         std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
         return 3;
       }
+      physical_edits = result.value().physical_edit_count;
       output_bytes = result.value().image.size();
     }
     std::cout << "kind=BarrierIdScope target=" << target->id << " exact=" << *exact
@@ -1060,11 +1072,20 @@ int run(int argc, char **argv) {
               << (plan.destination().scope == StaticBarrierScope::Workgroup ? "workgroup"
                                                                             : "cluster")
               << (dry_run ? " dry_run=true planned=1" : " logical_mutations=1")
-              << " members=" << pair.members.size() << " output_bytes=" << output_bytes << '\n';
+              << " members=" << plan.member_count();
+    if (plan.lifecycle()) {
+      std::cout << " named=true physical_edits=" << physical_edits << " edits=";
+      for (const BarrierIdEdit &edit : plan.edits()) {
+        std::cout << (edit.source.offset == plan.lifecycle()->init.offset ? "" : ",")
+                  << edit.source.offset;
+      }
+      std::cout << " leave=" << plan.lifecycle()->leave.offset;
+    }
+    std::cout << " output_bytes=" << output_bytes << '\n';
     return finish_stdout();
   }
   const FailureOr<FaultBarrierInventory> inventory =
-      retarget ? discover_barrier_id_scope(context, kernel, error)
+      retarget ? discover_barrier_id_scope(context, kernel, error, id_profile)
                : discover_drop_barriers(context, kernel, error,
                                         named      ? DropProfile::Named
                                         : physical ? DropProfile::Physical
@@ -1081,10 +1102,13 @@ int run(int argc, char **argv) {
     size_t named_ordinal = 0;
     for (const NamedBarrierLifecycle &run : inventory.value().named_lifecycles()) {
       const uint64_t signal = run.pair.members.front().offset;
-      std::cout << "ordinal=" << named_ordinal++ << " exact=" << signal << " target=" << target->id
+      if (!retarget) {
+        std::cout << "ordinal=" << named_ordinal++ << " ";
+      }
+      std::cout << "exact=" << signal << " target=" << target->id
                 << " section=" << inventory.value().section().index
-                << " form=named-pair id=" << run.pair.barrier_id
-                << " scope=workgroup init=" << run.init.offset << " joins=";
+                << (retarget ? " form=named-lifecycle id=" : " form=named-pair id=")
+                << run.pair.barrier_id << " scope=workgroup init=" << run.init.offset << " joins=";
       for (size_t index = 0; index < run.joins.size(); ++index) {
         std::cout << (index == 0 ? "" : ",") << run.joins[index].offset;
       }

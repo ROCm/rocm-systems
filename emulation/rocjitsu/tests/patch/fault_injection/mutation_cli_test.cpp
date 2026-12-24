@@ -287,6 +287,108 @@ TEST_F(FaultMutationCli, BarrierIdScopeReportsClusterAssumptionsAndRejectsLateFa
   EXPECT_NE(stderr_.find("ValidationFailure"), std::string::npos);
 }
 
+TEST_F(FaultMutationCli, NamedBarrierIdListsPreviewsAndEmitsOnlyTheSelectedRun) {
+  const std::array<test::ExpectedReplacement, 4> edits = {
+      {{.offset = 20,
+        .expected = {0x81, 0x51, 0x80, 0xbe},
+        .replacement = {0x82, 0x51, 0x80, 0xbe}},
+       {.offset = 24,
+        .expected = {0x81, 0x52, 0x80, 0xbe},
+        .replacement = {0x82, 0x52, 0x80, 0xbe}},
+       {.offset = 28,
+        .expected = {0x81, 0x4e, 0x80, 0xbe},
+        .replacement = {0x82, 0x4e, 0x80, 0xbe}},
+       {.offset = 32, .expected = {1, 0, 0x94, 0xbf}, .replacement = {2, 0, 0x94, 0xbf}}}};
+  for (const test::DropTargetRow &row : test::kDropRows) {
+    if (row.arch != IsaFamily::Cdna5) {
+      continue;
+    }
+    SCOPED_TRACE(row.name);
+    const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+        row, {0xbe805181u, 0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u, 0xbe805181u,
+              0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u, 0xbfb00000u});
+    write(input_, image);
+    const FaultMutationContext context(image);
+    const std::optional<std::vector<uint8_t>> expected =
+        test::expected_replacement_image(context.source(), edits, row.arch);
+    ASSERT_TRUE(expected);
+    ASSERT_EQ(invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                      "BarrierIdScope", "--named", "--list"}),
+              0)
+        << stderr_;
+    EXPECT_NE(stdout_.find("exact=28"), std::string::npos);
+    EXPECT_NE(stdout_.find("form=named-lifecycle id=1 scope=workgroup init=20 joins=24 "
+                           "members=28:4,32:4 leave=36"),
+              std::string::npos);
+    EXPECT_EQ(stdout_.find("ordinal="), std::string::npos);
+    expect_rejected(
+        args({"--kind", "BarrierIdScope", "--named", "--exact", "24", "--barrier-id", "2"}));
+    EXPECT_NE(stderr_.find("code=InvalidParameters offset=24 "), std::string::npos) << stderr_;
+    expect_rejected(
+        args({"--kind", "BarrierIdScope", "--named", "--exact", "28", "--barrier-id", "1"}));
+    expect_rejected(
+        args({"--kind", "BarrierIdScope", "--named", "--ordinal", "1", "--barrier-id", "2"}));
+    ASSERT_EQ(
+        invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind", "BarrierIdScope",
+                "--named", "--exact", "28", "--barrier-id", "2", "--dry-run"}),
+        0)
+        << stderr_;
+    EXPECT_NE(stdout_.find("dry_run=true planned=1 members=5 named=true physical_edits=4 "
+                           "edits=20,24,28,32 leave=36"),
+              std::string::npos);
+    EXPECT_NE(stderr_.find("both source and destination IDs exceed"), std::string::npos);
+    EXPECT_FALSE(std::filesystem::exists(output_));
+    ASSERT_EQ(
+        invoke(args({"--kind", "BarrierIdScope", "--named", "--exact", "28", "--barrier-id", "2"})),
+        0)
+        << stderr_;
+    EXPECT_NE(stdout_.find("logical_mutations=1 members=5 named=true physical_edits=4"),
+              std::string::npos);
+    EXPECT_NE(stderr_.find("multi-wave workgroups"), std::string::npos);
+    EXPECT_NE(stderr_.find("participant count in M0"), std::string::npos);
+    EXPECT_EQ(read(output_), *expected);
+    EXPECT_EQ(read(input_), image);
+    ASSERT_TRUE(std::filesystem::remove(output_));
+  }
+}
+
+TEST_F(FaultMutationCli, NamedBarrierIdWarnsBeyondTheDescriptorAllocation) {
+  const std::vector<uint8_t> image = test::make_barrier_elf_for_target(
+      test::kDropRows[4],
+      {0xbe805181u, 0xbe805281u, 0xbe804e81u, 0xbf940001u, 0xbf950000u, 0xbfb00000u},
+      /*siblings=*/false, /*first_named_barrier_blocks=*/1);
+  write(input_, image);
+  for (const char *id : {"4", "5", "16"}) {
+    SCOPED_TRACE(id);
+    ASSERT_EQ(
+        invoke({"--input", input_.string(), "--kernel", "test_kernel", "--kind", "BarrierIdScope",
+                "--named", "--exact", "8", "--barrier-id", id, "--dry-run"}),
+        0)
+        << stderr_;
+    EXPECT_FALSE(std::filesystem::exists(output_));
+    EXPECT_NE(stderr_.find("multi-wave workgroups"), std::string::npos);
+    EXPECT_NE(stderr_.find("participant count in M0"), std::string::npos);
+    if (std::string_view(id) == "4") {
+      EXPECT_EQ(stderr_.find("descriptor allocation"), std::string::npos);
+    } else {
+      EXPECT_NE(stderr_.find("destination ID exceeds the descriptor allocation"),
+                std::string::npos);
+      EXPECT_NE(stderr_.find("skips the wait"), std::string::npos);
+    }
+    const std::string preview_warnings = stderr_;
+    ASSERT_EQ(
+        invoke(args({"--kind", "BarrierIdScope", "--named", "--exact", "8", "--barrier-id", id})),
+        0)
+        << stderr_;
+    EXPECT_EQ(stderr_, preview_warnings);
+    EXPECT_NE(stdout_.find("logical_mutations=1 members=5 named=true physical_edits=4"),
+              std::string::npos);
+    EXPECT_FALSE(read(output_).empty());
+    ASSERT_TRUE(std::filesystem::remove(output_));
+  }
+  EXPECT_EQ(read(input_), image);
+}
+
 TEST_F(FaultMutationCli, NamedDropSelectsOnlyTheCompletingSignalOffset) {
   write(input_, test::make_barrier_elf_for_target(test::kDropRows[4],
                                                   {0xbe805181u, 0xbe805281u, 0xbe804e81u,
@@ -305,7 +407,7 @@ TEST_F(FaultMutationCli, NamedDropSelectsOnlyTheCompletingSignalOffset) {
   write(input_, test::make_barrier_elf_for_target(test::kDropRows[2],
                                                   {test::kSignal, test::kWait, 0xbfb00000u}));
   expect_rejected(args({"--named"}));
-  EXPECT_NE(stderr_.find("named Drop requires a CDNA5 user kernel"), std::string::npos);
+  EXPECT_NE(stderr_.find("named barriers require a CDNA5 user kernel"), std::string::npos);
 }
 
 TEST_F(FaultMutationCli, NamedDropRequiresTheWaitImmediateToMatchTheJoinedId) {
@@ -829,6 +931,7 @@ TEST_F(FaultMutationCli, Gfx1251SharedBankDisagreementCannotPublishAMutant) {
 
 TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
   EXPECT_EQ(invoke({"--help"}), 0);
+  EXPECT_NE(stdout_.find("NAMED_BAR_CNT"), std::string::npos);
   EXPECT_NE(stdout_.find("wait immediate to match the joined ID"), std::string::npos);
   EXPECT_NE(stdout_.find("finish init before the first required signal"), std::string::npos);
   EXPECT_NE(stdout_.find("--companion-exact"), std::string::npos);
@@ -855,9 +958,12 @@ TEST_F(FaultMutationCli, HelpCapabilitiesAndArguments) {
   EXPECT_NE(capabilities.find("kind=BarrierIdScope target=gfx1251 wave=32 form=split-pair "
                               "exact=signal destinations=-1,-2,-3,-4"),
             std::string::npos);
+  EXPECT_NE(capabilities.find("kind=BarrierIdScope target=gfx1251 wave=32 form=named-lifecycle "
+                              "exact=signal destinations=1..16"),
+            std::string::npos);
   EXPECT_NE(capabilities.find("ordered exact group of two"), std::string::npos);
   EXPECT_EQ(std::count(capabilities.begin(), capabilities.end(), '\n'),
-            315 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
+            317 + static_cast<std::ptrdiff_t>(atomic_wrong_address_capabilities().size() +
                                               atomic_weaken_order_capabilities().size() +
                                               ordinary_wrong_address_capabilities().size() +
                                               ordinary_weaken_order_capabilities().size()));

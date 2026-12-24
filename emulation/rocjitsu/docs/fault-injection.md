@@ -106,7 +106,7 @@ Generic mechanics and recipe semantics have separate responsibilities:
 
 | Feature | Status and main boundary | References |
 | --- | --- | --- |
-| BarrierIdScope | Retargets one exact builtin signal/wait pair as a single logical mutation on RDNA4 or CDNA5. | [Planning and emission](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/barrier_id_scope.cpp), [regressions](../tests/patch/fault_injection/barrier_id_scope_test.cpp) |
+| BarrierIdScope | Retargets one builtin pair on RDNA4 or CDNA5, or one immediate named lifecycle on CDNA5. | [Planning and emission](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/barrier_id_scope.cpp), [regressions](../tests/patch/fault_injection/barrier_id_scope_test.cpp) |
 | Complete barrier Drop | Implemented for the target/wave forms below. Removes one complete barrier or an explicitly selected group of two. Each barrier is a signal/wait pair or one full-barrier instruction. A half-pair is never a singleton. | [`StaticBarrier` / family policy](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.h), [qualification](../lib/rocjitsu/src/rocjitsu/code/analysis/static_barriers.cpp), [analysis regressions](../tests/analysis/static_barriers_test.cpp), [Drop regressions](../tests/patch/fault_injection/drop_barrier_test.cpp) |
 | LDS wrong address | Implements the exact scalar, two-address, subword, D16 and transpose matrices below on seven concrete targets and ten target/wave profiles. Replaces only the address VGPR with an explicitly supplied, distinct, allocated VGPR. Direct and shared execution owners must all satisfy allocation and bank requirements. | [LDS API](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/lds_wrong_address.h), [library tests](../tests/patch/fault_injection/lds_wrong_address_test.cpp), [CLI tests](../tests/patch/fault_injection/lds_cli_test.cpp) |
 | Atomic wrong address (`AtomicWrongAddress`) | Lists all owned atomic sites before recipe admission. Mutates the signed24 byte offset of twelve-byte FLAT/GLOBAL/BUFFER atomics on gfx1200/gfx1201 wave32/wave64 and gfx1250/gfx1251 wave32, preserving the operation's alignment. Unsupported forms retain their ordinals and fail on apply. | [Atomic API](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/atomic_wrong_address.h), [library tests](../tests/patch/fault_injection/atomic_wrong_address_test.cpp), [Buffer tests](../tests/patch/fault_injection/atomic_buffer_test.cpp), [CLI tests](../tests/patch/fault_injection/atomic_cli_test.cpp) |
@@ -226,7 +226,7 @@ targets and ten target/wave combinations:
 | CDNA3 | gfx942 | 64 | Full `s_barrier` singleton, workgroup |
 | CDNA4 | gfx950 | 64 | Full `s_barrier` singleton, workgroup |
 
-`BarrierIdScope` uses only the six split-pair rows of the Drop table. It
+The default builtin profile of `BarrierIdScope` uses only the six split-pair rows of the Drop table. It
 requires a user kernel with canonical inline pairs in single basic blocks.
 Ordinary instructions between the signal and wait are preserved. Dynamic,
 literal, named, partial and mismatched pairs fail discovery. RDNA4 accepts
@@ -531,6 +531,37 @@ SOP1 changes from `0xbe804ec1` to `0xbe804ec2`, and SOPP changes from
 `apply_barrier_id_scope` emits both guests through one checked trampoline
 batch. The preview cannot guarantee branch reachability during emission.
 
+For a named lifecycle on gfx1250 or gfx1251, add `--named` to both listing
+and mutation. The same contiguous wave32 runs as named Drop qualify. Use
+the completing signal offset even when the init is the first instruction.
+For example, with init at 0, joins at 4 and 8, signal at 12, wait at 16 and
+leave at 20, `--kind BarrierIdScope --named --exact 12 --barrier-id 16`
+changes ID 1 to 16 in five instructions as one mutation. The fixed-zero
+leave remains unchanged. Ordinals are rejected. The new workgroup ID must
+be different and in 1–16.
+
+The fifth edit changes `s_barrier_wait 1` to `s_barrier_wait 16` to keep
+the immediates matched as the profile requires. On CDNA5, any nonnegative
+wait immediate refers to the barrier the wave last joined. The wait still
+needs its own trampoline. If its return branch is out of range, emission
+fails for the entire mutation.
+
+Preview and emission warn if the source ID, destination ID or both exceed
+the selected kernel's descriptor allocation. Each unit of `NAMED_BAR_CNT`
+requests four named barriers. With `NAMED_BAR_CNT=1`, IDs 1–4 fit, so
+changing 1 to 4 gives no allocation warning. Changing 1 to 16 is also
+allowed, but CDNA5 ignores init, join and signal for an unallocated ID.
+A wave with no prior join then skips the wait. Values of `NAMED_BAR_CNT`
+outside 0–4 produce a warning that the allocation is unknown.
+
+Pass `BarrierIdProfile::Named` as the last argument to
+`discover_barrier_id_scope` and `plan_barrier_id_scope`. Inspect
+`named_lifecycles()` on the inventory and `lifecycle()` on the plan for
+the ordered proof. The plan's `edits()` lists every source and guest word,
+while `replacement_words()` covers just the completing pair. The plan's
+`warnings()` also reports that multi-wave dispatch and the participant
+count in M0 remain unchecked.
+
 The `--address-vgpr` argument is the encoded 8-bit selector, not a physical VGPR
 number. Listing reports `address_bank`; for gfx1250/gfx1251, allocation is checked for
 `256 * address_bank + address-vgpr`. The caller must initialize that full VGPR
@@ -668,7 +699,7 @@ barrier follows them. CDNA5 cluster ID -3 remains admitted subject to the
 dispatch assumptions described above; listing or mutation does not establish
 that cluster semantics are active.
 
-Use `--named --list` to inspect lifecycle offsets. With `--named`, `--exact`
+For DropBarrier, use `--named --list` to inspect lifecycle offsets. With `--named`, `--exact`
 selects the signal offset and `--ordinal` counts named pairs in signal order.
 For example, `--named --exact 8` drops the signal and wait at offsets 8 and
 12 in a run starting at 0 with one join.
