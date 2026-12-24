@@ -89,6 +89,16 @@ inline std::vector<uint8_t> make_barrier_elf_for_target(const DropTargetRow &row
   return image;
 }
 
+// With four consecutive edits the fourth return reaches simm16 -32769.
+// Either complete pair fits when emitted independently.
+inline std::vector<uint8_t> make_out_of_range_group_elf() {
+  std::vector<uint32_t> words(32765, checked_encoding(build_s_nop(0, IsaFamily::Cdna5)));
+  words[0] = words[2] = kSignal;
+  words[1] = words[3] = kWait;
+  words.back() = checked_encoding(build_s_endpgm(IsaFamily::Cdna5));
+  return make_barrier_elf_for_target(kDropRows[4], words);
+}
+
 inline std::vector<uint8_t> make_out_of_range_second_member_elf() {
   constexpr IsaFamily arch = IsaFamily::Cdna5;
   std::vector<uint32_t> words(32767, checked_encoding(build_s_nop(0, arch)));

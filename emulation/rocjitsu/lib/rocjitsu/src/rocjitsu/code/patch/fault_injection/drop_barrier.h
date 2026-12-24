@@ -25,11 +25,18 @@ struct FaultBarrierRecord;
 /// extend the source lifetime. References remain valid while this selection is alive.
 /// Selection binds these facts to an immutable private record; apply uses that record
 /// after checking source identity, without rediscovery.
+///
+/// barrier() always exposes only the primary barrier. For a group, companion()
+/// holds the second barrier. To visit all selected source instructions in order,
+/// iterate barrier().members and then companion()->members if companion() is
+/// present. After a successful apply, DropBarrierResult::physical_edit_count
+/// reports the number of source instructions replaced across the selection.
 class DropBarrierSelection {
 public:
   FaultMutationKind kind() const { return kind_; }
   const FaultMutationOwner &owner() const { return owner_; }
   const StaticBarrier &barrier() const { return barrier_; }
+  const std::optional<StaticBarrier> &companion() const { return companion_; }
   bool belongs_to(const FaultMutationContext &context) const;
 
 private:
@@ -39,6 +46,11 @@ private:
   std::weak_ptr<const AmdGpuCodeObject> source_;
   std::weak_ptr<const FaultBarrierRecord> record_;
   size_t ordinal_ = 0;
+  std::optional<StaticBarrier> companion_;
+  std::optional<size_t> companion_ordinal_;
+  friend FailureOr<DropBarrierSelection> select_drop_barrier_group(const DropBarrierSelection &,
+                                                                   const DropBarrierSelection &,
+                                                                   FaultMutationError &);
   friend FailureOr<DropBarrierSelection> select_drop_barrier(const FaultBarrierInventory &,
                                                              const struct DropBarrierSelector &,
                                                              FaultMutationError &);
@@ -79,6 +91,13 @@ struct DropBarrierSelector {
 select_drop_barrier(const FaultBarrierInventory &inventory, const DropBarrierSelector &selector,
                     FaultMutationError &error);
 
+/// @brief Bind two complete single-barrier selections from one live kernel record.
+/// @details The primary must end before the companion starts. Neither adjacency nor
+/// a shared basic block is required between the two complete barriers.
+[[nodiscard]] FailureOr<DropBarrierSelection>
+select_drop_barrier_group(const DropBarrierSelection &primary,
+                          const DropBarrierSelection &companion, FaultMutationError &error);
+
 /// @brief Result evidence state, not an admission policy or target authority.
 enum class FaultQualification { Unverified, Validated };
 /// @brief Listing of registry-derived transformation admission, not a second policy registry.
@@ -94,7 +113,8 @@ struct FaultMutationCapability {
 struct DropBarrierResult {
   DropBarrierSelection selection;
   std::vector<uint8_t> image; // Owned mutant ELF; ordered source members remain in selection.
-  uint32_t logical_mutation_count = 1; // One split pair or singleton, independent of edit count.
+  uint32_t logical_mutation_count = 1; // One Drop, including a two-barrier group.
+  size_t physical_edit_count = 0;      // Number of replaced source instructions.
   FaultQualification execution_validation = FaultQualification::Unverified;
   FaultQualification detector_qualification = FaultQualification::Unverified;
   std::vector<std::string> assumptions; // Mutation limits and unchecked runtime preconditions.
