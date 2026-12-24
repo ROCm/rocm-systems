@@ -10,17 +10,24 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 import pandas as pd
 
 from ml_api_tracing.analyze.call_tree import (
+    JAX_WORKER_THREADS_NAME,
+    UNATTRIBUTED_FOREST_KEY,
+    attach_unattributed_dispatches,
     attach_unlocated_trees_by_launcher_thread,
     nest_marker_intervals,
     prune_cpu_only_call_trees,
     record_missing_source_location_errors,
     rollup_node_stats,
+    split_unmatched_in_empty_pmap_windows,
     validate_all_markers_nested,
 )
 from ml_api_tracing.analyze.definitions import CallTreeForest, MlApiTracePair
 from ml_api_tracing.analyze.errors import (
+    FatalMlApiTraceError,
     MlApiTraceError,
     UnaccountedKernelError,
+    analysis_cli_summary,
+    analysis_message,
 )
 from ml_api_tracing.analyze.operator_patterns import (
     bind_operator_patterns,
@@ -46,6 +53,54 @@ from ml_api_tracing.analyze.trace_csv import load_ml_api_trace_pairs
 from utils import file_io, schema
 from utils.logger import console_error, console_log, console_warning, demarcate
 
+ML_API_TRACE_DIAGNOSTICS_NAME = "ml_api_trace_diagnostics.txt"
+
+
+class _MlApiTraceDiagnostics:
+    """Write ML API trace issues to the cwd file and print them on the CLI."""
+
+    def __init__(self) -> None:
+        self.path = Path.cwd().resolve() / ML_API_TRACE_DIAGNOSTICS_NAME
+        self._blocks: List[str] = []
+        self._next_id = 0
+        self._pending_groups: List[List[MlApiTraceError]] = []
+
+    def clear(self) -> None:
+        self.path.unlink(missing_ok=True)
+
+    def _write(self) -> None:
+        self.path.write_text("\n\n".join(self._blocks) + "\n", encoding="utf-8")
+
+    def defer_group(self, group: List[MlApiTraceError]) -> None:
+        """Hold a warning group until flush_warnings."""
+        self._pending_groups.append(group)
+
+    def flush_warnings(self) -> None:
+        """Write deferred warning groups in first-seen order."""
+        pending = self._pending_groups
+        self._pending_groups = []
+        for group in pending:
+            self.report_group(group)
+
+    def report(self, error: MlApiTraceError) -> None:
+        self.report_group([error])
+
+    def report_group(self, group: List[MlApiTraceError]) -> None:
+        self._next_id += 1
+        first = group[0]
+        kind = "error" if isinstance(first, FatalMlApiTraceError) else "warning"
+        name = type(first).__name__
+        body = "\n".join(analysis_message(error) for error in group)
+        self._blocks.append(f"({self._next_id}) {kind} {name}\n{body}")
+        self._write()
+        cli_text = (
+            f"{name} ({self._next_id}): {analysis_cli_summary(first)} See {self.path}."
+        )
+        if isinstance(first, FatalMlApiTraceError):
+            console_error("analysis", cli_text)
+        else:
+            console_warning("analysis", cli_text)
+
 
 @demarcate
 def process_ml_api_trace_output(
@@ -57,6 +112,8 @@ def process_ml_api_trace_output(
     Integrity failures abort analyze; coverage issues are reported as warnings.
     """
     console_log(f"Looking for marker and counter csv files in {workload_dir}")
+    diagnostics = _MlApiTraceDiagnostics()
+    diagnostics.clear()
     try:
         pairs = load_ml_api_trace_pairs(Path(workload_dir))
         if not pairs:
@@ -65,55 +122,116 @@ def process_ml_api_trace_output(
                 "ROCTX ranges or runs an ML framework named in '--trace-ml-api'."
             )
             return
-        _build_ml_api_call_trees(workload, pairs)
+        _build_ml_api_call_trees(workload, pairs, diagnostics)
     except MlApiTraceError as error:
-        console_error("analysis", str(error))
+        diagnostics.report(error)
 
 
 def _build_ml_api_call_trees(
-    workload: schema.Workload, pairs: List[MlApiTracePair]
+    workload: schema.Workload,
+    pairs: List[MlApiTracePair],
+    diagnostics: _MlApiTraceDiagnostics,
 ) -> None:
     """Match the passes, nest the markers and roll up the kernel stats."""
     joined_passes = [
         join_marker_counter_pass(pair.marker_df, pair.counter_df) for pair in pairs
     ]
-    _warn_unmatched_kernels(joined_passes)
+    pass_frames = [group_marker_pass(joined) for joined in joined_passes]
     workload.ml_api_trace_df = apply_parsed_function_columns(
-        collapse_matching_markers_across_passes([
-            group_marker_pass(joined) for joined in joined_passes
-        ])
+        collapse_matching_markers_across_passes(pass_frames)
     )
     forest = nest_marker_intervals(workload.ml_api_trace_df)
     workload.ml_api_call_trees = forest
-    _warn_about(forest, attach_unlocated_trees_by_launcher_thread)
+    _warn_about(forest, attach_unlocated_trees_by_launcher_thread, diagnostics)
     validate_all_markers_nested(workload.ml_api_trace_df, forest)
     prune_cpu_only_call_trees(forest)
     for roots in forest.values():
         for node in roots:
             rollup_node_stats(node)
-    _warn_about(forest, record_missing_source_location_errors)
+    _warn_about(forest, record_missing_source_location_errors, diagnostics)
+    jax_parts: List[pd.DataFrame] = []
+    other_parts: List[pd.DataFrame] = []
+    for joined, grouped in zip(joined_passes, pass_frames):
+        jax_part, other_part = split_unmatched_in_empty_pmap_windows(
+            unmatched_kernel_rows(joined),
+            apply_parsed_function_columns(grouped),
+        )
+        if not jax_part.empty:
+            jax_parts.append(jax_part)
+        if not other_part.empty:
+            other_parts.append(other_part)
+    jax_rows = pd.concat(jax_parts, ignore_index=True) if jax_parts else pd.DataFrame()
+    other_rows = (
+        pd.concat(other_parts, ignore_index=True) if other_parts else pd.DataFrame()
+    )
+    attach_unattributed_dispatches(forest, other_rows, jax_rows)
+    _defer_unattributed_dispatch_warnings(forest, other_rows, jax_rows, diagnostics)
+    diagnostics.flush_warnings()
 
 
-def _warn_unmatched_kernels(joined_passes: List[pd.DataFrame]) -> None:
-    """Warn once about dispatches with no marker in any pass."""
-    unmatched = [unmatched_kernel_rows(joined) for joined in joined_passes]
-    unmatched = [rows for rows in unmatched if not rows.empty]
-    if not unmatched:
+def _defer_unattributed_dispatch_warnings(
+    forest: CallTreeForest,
+    other_rows: pd.DataFrame,
+    jax_rows: pd.DataFrame,
+    diagnostics: _MlApiTraceDiagnostics,
+) -> None:
+    """Hold unmatched-kernel warnings from the unattributed tree node."""
+    if UNATTRIBUTED_FOREST_KEY not in forest:
         return
-    rows = pd.concat(unmatched, ignore_index=True)
-    names = list(dict.fromkeys(str(name) for name in rows["Kernel_Name"]))
-    console_warning("analysis", str(UnaccountedKernelError(len(rows), names)))
+    parent = forest[UNATTRIBUTED_FOREST_KEY][0]
+    total_ns = 0.0
+    for roots in forest.values():
+        for root in roots:
+            total_ns += root.total_duration_ns
+    jax_child = next(
+        (child for child in parent.children if child.name == JAX_WORKER_THREADS_NAME),
+        None,
+    )
+    if not jax_rows.empty and jax_child is not None:
+        jax_ns = jax_child.total_duration_ns
+        percent = 100.0 * jax_ns / total_ns if total_ns > 0 else 0.0
+        names = list(dict.fromkeys(str(name) for name in jax_rows["Kernel_Name"]))
+        diagnostics.defer_group([
+            UnaccountedKernelError(
+                len(jax_rows), names, jax_ns, percent, category="jax_worker"
+            )
+        ])
+    if not other_rows.empty:
+        other_ns = parent.total_duration_ns
+        if jax_child is not None:
+            other_ns -= jax_child.total_duration_ns
+        percent = 100.0 * other_ns / total_ns if total_ns > 0 else 0.0
+        names = list(dict.fromkeys(str(name) for name in other_rows["Kernel_Name"]))
+        diagnostics.defer_group([
+            UnaccountedKernelError(len(other_rows), names, other_ns, percent)
+        ])
+
+
+def _group_ml_api_issues_by_type(
+    issues: List[MlApiTraceError],
+) -> List[List[MlApiTraceError]]:
+    """Group issues by type in first-seen order, keeping encounter order."""
+    groups: List[List[MlApiTraceError]] = []
+    index_by_type: Dict[type, int] = {}
+    for issue in issues:
+        issue_type = type(issue)
+        if issue_type not in index_by_type:
+            index_by_type[issue_type] = len(groups)
+            groups.append([])
+        groups[index_by_type[issue_type]].append(issue)
+    return groups
 
 
 def _warn_about(
     forest: CallTreeForest,
     collect_issues: Callable[[CallTreeForest, List[MlApiTraceError]], None],
+    diagnostics: _MlApiTraceDiagnostics,
 ) -> None:
-    """Run a call_tree step that collects coverage issues, then warn about them."""
+    """Run a call_tree step that collects coverage issues for flush_warnings."""
     issues: List[MlApiTraceError] = []
     collect_issues(forest, issues)
-    for issue in issues:
-        console_warning("analysis", str(issue))
+    for group in _group_ml_api_issues_by_type(issues):
+        diagnostics.defer_group(group)
 
 
 def validate_operator_trace_options(

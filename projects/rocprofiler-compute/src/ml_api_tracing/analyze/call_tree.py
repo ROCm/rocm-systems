@@ -29,6 +29,10 @@ from ml_api_tracing.constants import KNOWN_ML_API_BACKENDS, USER_REGION_BACKEND
 from ml_api_tracing.marker_format import split_operator_args
 from utils.utils_common import NS_TO_MS
 
+UNATTRIBUTED_DISPATCHES_NAME = "Unattributed Dispatches"
+UNATTRIBUTED_FOREST_KEY = "unattributed"
+JAX_WORKER_THREADS_NAME = "JAX worker threads"
+
 
 def rollup_node_stats(node: CallTreeNode) -> None:
     """Set the inclusive totals on this node and all its descendants.
@@ -141,6 +145,53 @@ def prune_cpu_only_call_trees(forest: CallTreeForest) -> None:
             forest[thread_id] = kept_roots
             continue
         del forest[thread_id]
+
+
+def attach_unattributed_dispatches(
+    forest: CallTreeForest,
+    unmatched_rows: pd.DataFrame,
+    jax_rows: Optional[pd.DataFrame] = None,
+) -> None:
+    """Add unmatched join-row dispatches under Unattributed Dispatches."""
+    if jax_rows is None:
+        jax_rows = pd.DataFrame()
+    if unmatched_rows.empty and jax_rows.empty:
+        return
+    node = CallTreeNode(
+        name=UNATTRIBUTED_DISPATCHES_NAME,
+        kernels=_kernel_stats_from_join_rows(unmatched_rows),
+        backend=None,
+    )
+    if not jax_rows.empty:
+        node.children.append(
+            CallTreeNode(
+                name=JAX_WORKER_THREADS_NAME,
+                kernels=_kernel_stats_from_join_rows(jax_rows),
+                backend=None,
+            )
+        )
+    rollup_node_stats(node)
+    forest[UNATTRIBUTED_FOREST_KEY] = [node]
+
+
+def split_unmatched_in_empty_pmap_windows(
+    unmatched_rows: pd.DataFrame, trace_df: pd.DataFrame
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Split unmatched rows whose GPU start falls in an empty pmap window.
+
+    The first frame is jax.pmap and jax.shard_map worker launches. The second
+    is the remaining unmatched rows.
+    """
+    if unmatched_rows.empty:
+        empty = unmatched_rows.copy()
+        return empty, empty
+    windows = _empty_pmap_shard_map_windows(trace_df)
+    jax_flags = [
+        _unmatched_start_in_windows(row, windows)
+        for row in unmatched_rows.itertuples(index=False)
+    ]
+    jax_mask = pd.Series(jax_flags, index=unmatched_rows.index)
+    return unmatched_rows.loc[jax_mask].copy(), unmatched_rows.loc[~jax_mask].copy()
 
 
 def record_missing_source_location_errors(
@@ -331,6 +382,64 @@ def _sequence_from_cell(value: object) -> List[object]:
     return [value]
 
 
+def _is_empty_jax_parallel_marker(row: object) -> bool:
+    """Tell whether a parsed marker is an empty jax.pmap or jax.shard_map."""
+    if str(getattr(row, "Backend", "")) != "jax":
+        return False
+    name = str(getattr(row, "Operator_Name", ""))
+    is_pmap = name == "jax.pmap" or name.startswith("jax.pmap.")
+    is_shard_map = name == "jax.shard_map" or name.startswith("jax.shard_map.")
+    if not is_pmap and not is_shard_map:
+        return False
+    return not _sequence_from_cell(getattr(row, "Kernel_Names", []))
+
+
+def _empty_pmap_shard_map_windows(
+    trace_df: pd.DataFrame,
+) -> List[Tuple[float, float]]:
+    """Collect [start, next-sibling-start) windows for empty pmap markers."""
+    windows: List[Tuple[float, float]] = []
+    if trace_df.empty:
+        return windows
+    markers = list(trace_df.itertuples(index=False))
+    for index, row in enumerate(markers):
+        if not _is_empty_jax_parallel_marker(row):
+            continue
+        try:
+            start = float(row.Start_Timestamp)
+            marker_end = float(row.End_Timestamp)
+        except (TypeError, ValueError):
+            continue
+        thread_id = row.Thread_Id
+        sibling_start = float("inf")
+        for other_index, other in enumerate(markers):
+            if other_index == index or other.Thread_Id != thread_id:
+                continue
+            try:
+                other_start = float(other.Start_Timestamp)
+            except (TypeError, ValueError):
+                continue
+            if other_start < marker_end:
+                continue
+            sibling_start = min(sibling_start, other_start)
+        windows.append((start, sibling_start))
+    return windows
+
+
+def _unmatched_start_in_windows(
+    row: object, windows: List[Tuple[float, float]]
+) -> bool:
+    """Tell whether a join-row GPU start falls in any empty-pmap window."""
+    try:
+        kernel_start = float(row.Kernel_Start_Timestamp)
+    except (TypeError, ValueError):
+        return False
+    for window_start, window_end in windows:
+        if window_start <= kernel_start < window_end:
+            return True
+    return False
+
+
 def _kernel_stats_from_marker_row(row: object) -> Dict[str, KernelStats]:
     """Aggregate a marker's dispatches by kernel name in their recorded order.
 
@@ -359,24 +468,62 @@ def _kernel_stats_from_marker_row(row: object) -> Dict[str, KernelStats]:
     for kernel_name, kernel_start, kernel_end, pmc_group_key in zip(
         kernel_names, kernel_starts, kernel_ends, pmc_group_keys
     ):
-        duration_ns = 0.0
-        try:
-            duration_ns = float(kernel_end) - float(kernel_start)
-        except (TypeError, ValueError):
-            duration_ns = 0.0
-        name = str(kernel_name)
-        if name not in kernels:
-            kernels[name] = KernelStats()
-        stats = kernels[name]
-        stats.launches += 1
-        stats.total_duration_ns += duration_ns
-        stats.pmc_group_keys.append(tuple(pmc_group_key))
-        if duration_ns > 0:
-            if stats.min_duration_ns is None or duration_ns < stats.min_duration_ns:
-                stats.min_duration_ns = duration_ns
-            if stats.max_duration_ns is None or duration_ns > stats.max_duration_ns:
-                stats.max_duration_ns = duration_ns
+        _record_kernel_dispatch(
+            kernels, str(kernel_name), kernel_start, kernel_end, pmc_group_key
+        )
     return kernels
+
+
+def _kernel_stats_from_join_rows(rows: pd.DataFrame) -> Dict[str, KernelStats]:
+    """Aggregate join-row dispatches by kernel name in row order."""
+    kernels: Dict[str, KernelStats] = {}
+    if rows.empty:
+        return kernels
+    for row in rows.itertuples(index=False):
+        kernel_name = row.Kernel_Name
+        if pd.isna(kernel_name):
+            continue
+        name = str(kernel_name)
+        _record_kernel_dispatch(
+            kernels,
+            name,
+            row.Kernel_Start_Timestamp,
+            row.Kernel_End_Timestamp,
+            (
+                row.Dispatch_ID,
+                name,
+                row.Grid_Size,
+                row.Workgroup_Size,
+                row.LDS_Per_Workgroup,
+            ),
+        )
+    return kernels
+
+
+def _record_kernel_dispatch(
+    kernels: Dict[str, KernelStats],
+    kernel_name: str,
+    kernel_start: object,
+    kernel_end: object,
+    pmc_group_key: object,
+) -> None:
+    """Add one kernel launch to the stats for that kernel name."""
+    duration_ns = 0.0
+    try:
+        duration_ns = float(kernel_end) - float(kernel_start)
+    except (TypeError, ValueError):
+        duration_ns = 0.0
+    if kernel_name not in kernels:
+        kernels[kernel_name] = KernelStats()
+    stats = kernels[kernel_name]
+    stats.launches += 1
+    stats.total_duration_ns += duration_ns
+    stats.pmc_group_keys.append(tuple(pmc_group_key))
+    if duration_ns > 0:
+        if stats.min_duration_ns is None or duration_ns < stats.min_duration_ns:
+            stats.min_duration_ns = duration_ns
+        if stats.max_duration_ns is None or duration_ns > stats.max_duration_ns:
+            stats.max_duration_ns = duration_ns
 
 
 def _call_tree_node_from_marker_row(row: object) -> CallTreeNode:

@@ -912,6 +912,9 @@ value.
    profile command with ``--trace-ml-api``, and to the analyze command with
    ``--list-operators`` or ``--operator``.
 
+   * Analyze writes ML API trace warning and error details to
+     ``ml_api_trace_diagnostics.txt`` in the current working directory.
+
 .. code-block:: shell-session
 
    $ rocprof-compute profile --experimental --trace-ml-api --name torch_triton_net -- python torch_triton_net.py
@@ -936,7 +939,14 @@ random input sizes. Analyze stops with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] Every profiling run must launch the same operators and kernels, but these runs differ.
+   ERROR [analysis] PassMarkerMismatchError (1): The profiling runs of this workload differ. See /home/auser/ml_api_trace_diagnostics.txt.
+
+The details are in ``ml_api_trace_diagnostics.txt``:
+
+.. code-block:: text
+
+   (1) error PassMarkerMismatchError
+   Every profiling run must launch the same operators and kernels, but these runs differ.
        Profile again with --iteration-multiplexing, which collects all counters in one run.
        See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#ml-api-trace
 
@@ -955,7 +965,14 @@ with this error:
 
 .. code-block:: text
 
-   ERROR [analysis] Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
+   ERROR [analysis] PassMarkerMismatchError (1): The first profiling run launched extra operators or kernels. See /home/auser/ml_api_trace_diagnostics.txt.
+
+The details are in ``ml_api_trace_diagnostics.txt``:
+
+.. code-block:: text
+
+   (1) error PassMarkerMismatchError
+   Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
        A cold compilation cache can cause this, for example on the first torch.compile or JAX call.
        Run the workload once, then profile it again.
        Or profile again with --iteration-multiplexing, which collects all counters in one run.
@@ -1246,8 +1263,10 @@ launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
      ``matmul_relu`` appear under ``train_step``, which calls it.
    * Kernels that JAX launches from its own worker threads are not
      attributed to any operator. Multi-GPU ``jax.pmap`` and
-     ``jax.shard_map`` calls launch their kernels this way. Analyze reports
-     them as unmatched dispatches.
+     ``jax.shard_map`` calls launch their kernels this way. Those kernels
+     appear under Unattributed Dispatches / JAX worker threads. The
+     warning for that group says no immediate user action is required.
+     Other unmatched dispatches still mean a probable defect.
 
 Requirements
 ------------
