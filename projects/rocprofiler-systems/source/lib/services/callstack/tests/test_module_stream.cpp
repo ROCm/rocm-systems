@@ -35,9 +35,9 @@ using bytes_t = std::vector<std::byte>;
 
 // u64 base_va, size, file_offset and u32 path length, before the path.
 constexpr std::size_t k_module_fixed_bytes = 28;
-// u64 wall_ns and u32 module count, before the modules of a MAPS_INIT.
+// u64 timestamp_ns and u32 module count, before the modules of a MAPS_INIT.
 constexpr std::size_t k_init_prefix_bytes = 12;
-// u64 wall_ns and u8 op, before the module of a MAPS_DELTA.
+// u64 timestamp_ns and u8 op, before the module of a MAPS_DELTA.
 constexpr std::size_t k_delta_prefix_bytes = 9;
 
 void
@@ -52,7 +52,7 @@ expect_equal(const module_info& actual, const module_info& expected)
 void
 expect_equal(const maps_delta_record& actual, const maps_delta_record& expected)
 {
-    EXPECT_EQ(actual.wall_ns, expected.wall_ns);
+    EXPECT_EQ(actual.timestamp_ns, expected.timestamp_ns);
     EXPECT_EQ(actual.operation, expected.operation);
     expect_equal(actual.module, expected.module);
 }
@@ -245,9 +245,9 @@ void
 write_more_than_a_chunk(chunk_framer& framer)
 {
     constexpr std::size_t   k_path_length = 60'000;
-    const maps_delta_record large{ .wall_ns   = 1,
-                                   .operation = maps_delta_record::op::add,
-                                   .module    = numbered_module(1, k_path_length) };
+    const maps_delta_record large{ .timestamp_ns = 1,
+                                   .operation    = maps_delta_record::op::add,
+                                   .module       = numbered_module(1, k_path_length) };
     for(std::size_t written = 0; written <= k_chunk_bytes; written += k_path_length)
     {
         framer.write(large);
@@ -343,16 +343,16 @@ TEST_F(module_stream_test_interface, module_records_keep_their_fields_and_order)
     constexpr std::uint64_t k_gone_ns = 333;
 
     const maps_init_record init{
-        .wall_ns = k_init_ns,
-        .modules = { numbered_module(1, 20),
-                     { .base_va = 7, .size = 8, .file_offset = 9, .path = "" } }
+        .timestamp_ns = k_init_ns,
+        .modules      = { numbered_module(1, 20),
+                          { .base_va = 7, .size = 8, .file_offset = 9, .path = "" } }
     };
-    const maps_delta_record added{ .wall_ns   = k_add_ns,
-                                   .operation = maps_delta_record::op::add,
-                                   .module    = numbered_module(2, 30) };
-    const maps_delta_record removed{ .wall_ns   = k_gone_ns,
-                                     .operation = maps_delta_record::op::remove,
-                                     .module    = numbered_module(3, 40) };
+    const maps_delta_record added{ .timestamp_ns = k_add_ns,
+                                   .operation    = maps_delta_record::op::add,
+                                   .module       = numbered_module(2, 30) };
+    const maps_delta_record removed{ .timestamp_ns = k_gone_ns,
+                                     .operation    = maps_delta_record::op::remove,
+                                     .module       = numbered_module(3, 40) };
     m_framer->write(init);
     m_framer->write(added);
     m_framer->write(removed);
@@ -367,7 +367,7 @@ TEST_F(module_stream_test_interface, module_records_keep_their_fields_and_order)
     EXPECT_CALL(m_handler, on_maps_delta(_)).WillOnce(SaveArg<0>(&received_remove));
     read_all();
 
-    EXPECT_EQ(received_init.wall_ns, k_init_ns);
+    EXPECT_EQ(received_init.timestamp_ns, k_init_ns);
     ASSERT_EQ(received_init.modules.size(), init.modules.size());
     expect_equal(received_init.modules[0], init.modules[0]);
     expect_equal(received_init.modules[1], init.modules[1]);
@@ -377,11 +377,11 @@ TEST_F(module_stream_test_interface, module_records_keep_their_fields_and_order)
 
 TEST_F(module_stream_test_interface, module_list_above_64_kib_is_split_and_complete)
 {
-    constexpr std::uint64_t k_wall_ns     = 444;
-    constexpr std::size_t   k_modules     = 300;
-    constexpr std::size_t   k_path_length = 500;
+    constexpr std::uint64_t k_timestamp_ns = 444;
+    constexpr std::size_t   k_modules      = 300;
+    constexpr std::size_t   k_path_length  = 500;
 
-    maps_init_record sent{ .wall_ns = k_wall_ns, .modules = {} };
+    maps_init_record sent{ .timestamp_ns = k_timestamp_ns, .modules = {} };
     for(std::size_t i = 0; i < k_modules; ++i)
     {
         sent.modules.push_back(numbered_module(i, k_path_length));
@@ -394,7 +394,7 @@ TEST_F(module_stream_test_interface, module_list_above_64_kib_is_split_and_compl
     EXPECT_CALL(m_handler, on_maps_init(_))
         .WillRepeatedly([&](const maps_init_record& record) {
             ++records;
-            EXPECT_EQ(record.wall_ns, k_wall_ns);
+            EXPECT_EQ(record.timestamp_ns, k_timestamp_ns);
             received.insert(received.end(), record.modules.begin(), record.modules.end());
         });
     read_all();
@@ -421,8 +421,8 @@ TEST_F(module_stream_test_interface, more_than_a_chunk_goes_into_numbered_units)
 
     for(std::size_t i = 0; i < k_records; ++i)
     {
-        m_framer->write(maps_delta_record{ .wall_ns   = i,
-                                           .operation = maps_delta_record::op::add,
+        m_framer->write(maps_delta_record{ .timestamp_ns = i,
+                                           .operation    = maps_delta_record::op::add,
                                            .module = numbered_module(i, k_path_length) });
     }
     m_framer->flush();
@@ -442,7 +442,7 @@ TEST_F(module_stream_test_interface, more_than_a_chunk_goes_into_numbered_units)
     EXPECT_CALL(m_handler, on_maps_delta(_))
         .Times(static_cast<int>(k_records))
         .WillRepeatedly([&next](const maps_delta_record& record) {
-            EXPECT_EQ(record.wall_ns, next++);
+            EXPECT_EQ(record.timestamp_ns, next++);
         });
     read_all();
 }
@@ -484,7 +484,7 @@ TEST_F(module_stream_test_interface, module_list_is_split_only_above_the_record_
     constexpr std::size_t k_path_length = 500;
     constexpr std::size_t k_last_path   = 23;
 
-    maps_init_record list{ .wall_ns = 1, .modules = {} };
+    maps_init_record list{ .timestamp_ns = 1, .modules = {} };
     for(std::size_t i = 0; i < k_entries; ++i)
     {
         list.modules.push_back(numbered_module(i, k_path_length));
@@ -519,8 +519,8 @@ TEST_F(module_stream_test_interface, unit_is_closed_only_above_the_chunk_size)
                                         k_fixed_bytes;
 
     const auto write = [this](std::size_t path_length) {
-        m_framer->write(maps_delta_record{ .wall_ns   = 1,
-                                           .operation = maps_delta_record::op::add,
+        m_framer->write(maps_delta_record{ .timestamp_ns = 1,
+                                           .operation    = maps_delta_record::op::add,
                                            .module = numbered_module(1, path_length) });
     };
     for(const std::size_t last_path : { k_last_path, k_last_path + 1 })
@@ -548,7 +548,7 @@ TEST_F(module_stream_test_interface, unit_is_closed_only_above_the_chunk_size)
 
 TEST_F(module_stream_test_interface, exception_of_the_handler_passes)
 {
-    m_framer->write(maps_init_record{ .wall_ns = 1, .modules = {} });
+    m_framer->write(maps_init_record{ .timestamp_ns = 1, .modules = {} });
     m_framer->flush();
 
     EXPECT_CALL(m_handler, on_maps_init(_)).WillOnce([](const maps_init_record&) {
@@ -561,7 +561,7 @@ TEST(module_stream_sink_test, exception_of_the_sink_passes)
 {
     // Nothing reaches the sink before the chunk is full or flushed.
     const auto framer = framer_with_failing_sink();
-    framer->write(maps_init_record{ .wall_ns = 1, .modules = {} });
+    framer->write(maps_init_record{ .timestamp_ns = 1, .modules = {} });
     EXPECT_TRUE(throws_sink_error([&] { framer->flush(); }));
 
     // From write() too, when a record does not fit into the chunk any more.

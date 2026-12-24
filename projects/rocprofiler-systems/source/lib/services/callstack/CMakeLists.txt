@@ -29,7 +29,6 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/lifecycle.hpp
         ${CMAKE_CURRENT_LIST_DIR}/machine_snapshot.hpp
         ${CMAKE_CURRENT_LIST_DIR}/module_map.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/perf_regs.hpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
         ${CMAKE_CURRENT_LIST_DIR}/records.hpp
         ${CMAKE_CURRENT_LIST_DIR}/ring_table.hpp
@@ -37,6 +36,7 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/self_exe.hpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
         ${CMAKE_CURRENT_LIST_DIR}/snapshot_codec.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/snapshot_regs.hpp
         ${CMAKE_CURRENT_LIST_DIR}/snapshot_ring.hpp
         ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.hpp
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_name.hpp

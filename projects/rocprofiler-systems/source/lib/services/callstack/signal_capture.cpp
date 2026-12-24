@@ -30,9 +30,9 @@
 
 #include "services/callstack/signal_capture.hpp"
 #include "common/clocks.hpp"
-#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
 
@@ -103,7 +103,7 @@ std::atomic<pid_t> g_own_pid{ 0 };
 // dwarf_unwinder consumes
 // (output slot i <- gregs[k_greg_order[i]]). RSP lands at output slot 7, RIP
 // at slot 8.
-constexpr std::array<int, k_perf_dwarf_n_regs_x86_64> k_greg_order = {
+constexpr std::array<int, k_snapshot_reg_count> k_greg_order = {
     REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP, REG_RSP, REG_RIP,
     REG_EFL, REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15,
 };
@@ -114,8 +114,8 @@ constexpr std::size_t k_rsp_slot = 7;
 // Pack glibc ucontext gregs into the output-slot order above. Plain memory
 // reads of a fixed table -- async-signal-safe.
 void
-pack_regs(const ucontext_t*                                      context,
-          std::array<std::uint64_t, k_perf_dwarf_n_regs_x86_64>& out) noexcept
+pack_regs(const ucontext_t*                                context,
+          std::array<std::uint64_t, k_snapshot_reg_count>& out) noexcept
 {
     const auto& gregs = context->uc_mcontext.gregs;
     for(std::size_t i = 0; i < k_greg_order.size(); ++i)
@@ -359,7 +359,7 @@ signal_capture::signal_capture(double freq_hz)
         throw std::system_error(
             err, std::generic_category(),
             err == EBUSY
-                ? "signal_capture: the realtime signal already has a host handler"
+                ? "signal_capture: the application already handles the realtime signal"
                 : "signal_capture: sigaction");
     }
 

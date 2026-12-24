@@ -47,9 +47,9 @@ TEST(dl_module_watcher_test, first_list_has_the_executable_with_the_code_of_this
     const auto list   = watcher.snapshot();
     const auto after  = clocks::timeline::now_ns();
 
-    EXPECT_GE(list.wall_ns, before);
-    EXPECT_LE(list.wall_ns, after);
-    EXPECT_EQ(watcher.last_observed_ns(), list.wall_ns);
+    EXPECT_GE(list.timestamp_ns, before);
+    EXPECT_LE(list.timestamp_ns, after);
+    EXPECT_EQ(watcher.last_observed_ns(), list.timestamp_ns);
 
     const auto executable =
         std::ranges::find(list.modules, self_exe_path(), &module_info::path);
@@ -66,7 +66,7 @@ TEST(dl_module_watcher_test, no_change_gives_nothing)
 
     EXPECT_TRUE(watcher.poll().empty());
     const auto first_look = watcher.last_observed_ns();
-    EXPECT_GE(first_look, list.wall_ns);
+    EXPECT_GE(first_look, list.timestamp_ns);
     EXPECT_TRUE(watcher.poll().empty());
     EXPECT_GE(watcher.last_observed_ns(), first_look);
 }
@@ -78,7 +78,7 @@ TEST(dl_module_watcher_test, loaded_library_gives_one_add_dated_with_the_previou
     const auto        list = watcher.snapshot();
     ASSERT_TRUE(watcher.poll().empty());
     const auto previous_look = watcher.last_observed_ns();
-    ASSERT_GT(previous_look, list.wall_ns);
+    ASSERT_GT(previous_look, list.timestamp_ns);
 
     loaded_module library;
     ASSERT_NE(library.function(), nullptr) << k_test_module_path;
@@ -86,7 +86,7 @@ TEST(dl_module_watcher_test, loaded_library_gives_one_add_dated_with_the_previou
 
     ASSERT_EQ(deltas.size(), 1U);
     EXPECT_EQ(deltas[0].operation, maps_delta_record::op::add);
-    EXPECT_EQ(deltas[0].wall_ns, previous_look);
+    EXPECT_EQ(deltas[0].timestamp_ns, previous_look);
     EXPECT_EQ(deltas[0].module.path, k_test_module_path);
     expect_inside(address_of(library.function()), deltas[0].module);
     EXPECT_TRUE(watcher.poll().empty());
@@ -121,8 +121,8 @@ TEST(dl_module_watcher_test, unloaded_library_gives_one_remove)
 
     ASSERT_EQ(deltas.size(), 1U);
     EXPECT_EQ(deltas[0].operation, maps_delta_record::op::remove);
-    EXPECT_GE(deltas[0].wall_ns, before);
-    EXPECT_LE(deltas[0].wall_ns, after);
+    EXPECT_GE(deltas[0].timestamp_ns, before);
+    EXPECT_LE(deltas[0].timestamp_ns, after);
     EXPECT_EQ(deltas[0].module.path, k_test_module_path);
     expect_inside(function, deltas[0].module);
     EXPECT_TRUE(watcher.poll().empty());

@@ -169,7 +169,7 @@ keys_of(const std::vector<module_info>& modules)
 
 void
 append_removed(const std::vector<module_info>& known, const module_key_set& current_keys,
-               std::uint64_t wall_ns, std::vector<maps_delta_record>& deltas)
+               std::uint64_t timestamp_ns, std::vector<maps_delta_record>& deltas)
 {
     for(const auto& prev : known)
     {
@@ -177,9 +177,9 @@ append_removed(const std::vector<module_info>& known, const module_key_set& curr
                module_key{ .base_va = prev.base_va, .path = prev.path }))
         {
             maps_delta_record delta;
-            delta.wall_ns   = wall_ns;
-            delta.operation = maps_delta_record::op::remove;
-            delta.module    = prev;
+            delta.timestamp_ns = timestamp_ns;
+            delta.operation    = maps_delta_record::op::remove;
+            delta.module       = prev;
             deltas.push_back(std::move(delta));
         }
     }
@@ -208,7 +208,7 @@ append_added(const std::vector<module_info>& current, const module_key_set& know
         if(!known_keys.contains(module_key{ .base_va = cur.base_va, .path = cur.path }))
         {
             maps_delta_record delta;
-            delta.wall_ns =
+            delta.timestamp_ns =
                 removed_bases.contains(cur.base_va) ? times.now_ns : times.previous_ns;
             delta.operation = maps_delta_record::op::add;
             delta.module    = cur;
@@ -224,7 +224,7 @@ dl_module_watcher::dl_module_watcher() noexcept = default;
 dl_module_watcher::~dl_module_watcher() = default;
 
 std::uint64_t
-dl_module_watcher::now_wall_ns() noexcept
+dl_module_watcher::now_ns() noexcept
 {
     // Must be the clock of the sample timestamps: the two are compared.
     return clocks::timeline::now_ns();
@@ -246,13 +246,13 @@ dl_module_watcher::collect_current_modules() const
 maps_init_record
 dl_module_watcher::snapshot()
 {
-    m_last_observed_ns       = now_wall_ns();
+    m_last_observed_ns       = now_ns();
     m_generation             = read_generation();
     auto             current = collect_current_modules();
     maps_init_record rec;
-    rec.wall_ns = m_last_observed_ns;
-    rec.modules = current;
-    m_known     = std::move(current);
+    rec.timestamp_ns = m_last_observed_ns;
+    rec.modules      = current;
+    m_known          = std::move(current);
     return rec;
 }
 
@@ -260,7 +260,7 @@ std::vector<maps_delta_record>
 dl_module_watcher::poll()
 {
     const std::uint64_t previous_observed_ns = m_last_observed_ns;
-    m_last_observed_ns                       = now_wall_ns();
+    m_last_observed_ns                       = now_ns();
 
     const auto generation_now = read_generation();
     if(generation_now && m_generation && *generation_now == *m_generation)
@@ -276,7 +276,7 @@ dl_module_watcher::poll()
     const auto known_keys   = keys_of(m_known);
 
     std::vector<maps_delta_record> deltas;
-    const std::uint64_t            wall = now_wall_ns();
+    const std::uint64_t            wall = now_ns();
 
     // Removes first, then adds: a reader applies the deltas in this order.
     append_removed(m_known, current_keys, wall, deltas);

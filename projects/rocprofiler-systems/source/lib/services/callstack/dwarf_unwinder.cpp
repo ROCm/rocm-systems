@@ -9,7 +9,7 @@
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/machine_snapshot.hpp"
 #include "services/callstack/module_map.hpp"
-#include "services/callstack/perf_regs.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 
 #include <algorithm>
 #include <array>
@@ -52,23 +52,23 @@ struct reg_pair
 };
 
 inline constexpr std::array<reg_pair, k_dwarf_n_regs_x86_64> k_reg_map = { {
-    { .dwarf = 0, .slot = perf_slot_of(PERF_REG_X86_AX) },
-    { .dwarf = 1, .slot = perf_slot_of(PERF_REG_X86_DX) },
-    { .dwarf = 2, .slot = perf_slot_of(PERF_REG_X86_CX) },
-    { .dwarf = 3, .slot = perf_slot_of(PERF_REG_X86_BX) },
-    { .dwarf = 4, .slot = perf_slot_of(PERF_REG_X86_SI) },
-    { .dwarf = 5, .slot = perf_slot_of(PERF_REG_X86_DI) },
-    { .dwarf = 6, .slot = perf_slot_of(PERF_REG_X86_BP) },
-    { .dwarf = 7, .slot = perf_slot_of(PERF_REG_X86_SP) },
-    { .dwarf = 8, .slot = perf_slot_of(PERF_REG_X86_R8) },
-    { .dwarf = 9, .slot = perf_slot_of(PERF_REG_X86_R9) },
-    { .dwarf = 10, .slot = perf_slot_of(PERF_REG_X86_R10) },
-    { .dwarf = 11, .slot = perf_slot_of(PERF_REG_X86_R11) },
-    { .dwarf = 12, .slot = perf_slot_of(PERF_REG_X86_R12) },
-    { .dwarf = 13, .slot = perf_slot_of(PERF_REG_X86_R13) },
-    { .dwarf = 14, .slot = perf_slot_of(PERF_REG_X86_R14) },
-    { .dwarf = 15, .slot = perf_slot_of(PERF_REG_X86_R15) },
-    { .dwarf = 16, .slot = perf_slot_of(PERF_REG_X86_IP) },
+    { .dwarf = 0, .slot = slot_of(PERF_REG_X86_AX) },
+    { .dwarf = 1, .slot = slot_of(PERF_REG_X86_DX) },
+    { .dwarf = 2, .slot = slot_of(PERF_REG_X86_CX) },
+    { .dwarf = 3, .slot = slot_of(PERF_REG_X86_BX) },
+    { .dwarf = 4, .slot = slot_of(PERF_REG_X86_SI) },
+    { .dwarf = 5, .slot = slot_of(PERF_REG_X86_DI) },
+    { .dwarf = 6, .slot = slot_of(PERF_REG_X86_BP) },
+    { .dwarf = 7, .slot = slot_of(PERF_REG_X86_SP) },
+    { .dwarf = 8, .slot = slot_of(PERF_REG_X86_R8) },
+    { .dwarf = 9, .slot = slot_of(PERF_REG_X86_R9) },
+    { .dwarf = 10, .slot = slot_of(PERF_REG_X86_R10) },
+    { .dwarf = 11, .slot = slot_of(PERF_REG_X86_R11) },
+    { .dwarf = 12, .slot = slot_of(PERF_REG_X86_R12) },
+    { .dwarf = 13, .slot = slot_of(PERF_REG_X86_R13) },
+    { .dwarf = 14, .slot = slot_of(PERF_REG_X86_R14) },
+    { .dwarf = 15, .slot = slot_of(PERF_REG_X86_R15) },
+    { .dwarf = 16, .slot = slot_of(PERF_REG_X86_IP) },
 } };
 
 }  // namespace detail
@@ -120,7 +120,7 @@ private:
         // cancelling the "rbp saved at CFA-16" rule) still claims rbp is on
         // the stack. libdwfl would reload rbp from the popped slot and derail
         // on the next frame, so unwind from the state after the return.
-        if(max_frames > 1 && is_return_instruction(snap.regs[k_perf_slot_rip]))
+        if(max_frames > 1 && is_return_instruction(snap.regs[k_slot_rip]))
         {
             if(const std::uint32_t written = unwind_from_return(snap, out, max_frames);
                written != 0)
@@ -134,7 +134,7 @@ private:
         // stack is a return address after a call, the leaf is still at its entry
         // and the caller chain is intact, so continue from that return address.
         const std::uint32_t walked = walk(snap, out, max_frames);
-        if(max_frames > 1 && !has_cfi(snap.regs[k_perf_slot_rip]))
+        if(max_frames > 1 && !has_cfi(snap.regs[k_slot_rip]))
         {
             if(const std::uint32_t written =
                    unwind_from_return(snap, out, max_frames, true);
@@ -164,7 +164,7 @@ private:
                                      bool          require_call = false) noexcept
     {
         constexpr std::uint64_t k_word = sizeof(std::uint64_t);
-        const std::uint64_t     rsp    = snap.regs[k_perf_slot_rsp];
+        const std::uint64_t     rsp    = snap.regs[k_slot_rsp];
         if(snap.stack.size() < k_word || rsp < snap.stack_addr ||
            rsp - snap.stack_addr > snap.stack.size() - k_word)
         {
@@ -177,15 +177,15 @@ private:
             return 0;
         }
 
-        std::array<std::uint64_t, k_perf_dwarf_n_regs_x86_64> caller_regs{};
+        std::array<std::uint64_t, k_snapshot_reg_count> caller_regs{};
         std::copy_n(snap.regs, caller_regs.size(), caller_regs.begin());
-        caller_regs[k_perf_slot_rip] = return_addr - 1;
-        caller_regs[k_perf_slot_rsp] = rsp + k_word;
+        caller_regs[k_slot_rip] = return_addr - 1;
+        caller_regs[k_slot_rsp] = rsp + k_word;
         const machine_snapshot caller_snap{ .regs       = caller_regs.data(),
                                             .stack_addr = snap.stack_addr,
                                             .stack      = snap.stack };
 
-        out[0]                      = snap.regs[k_perf_slot_rip];
+        out[0]                      = snap.regs[k_slot_rip];
         const std::uint32_t written = walk(caller_snap, out + 1, max_frames - 1);
         if(written == 0)
         {

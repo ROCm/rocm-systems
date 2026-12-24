@@ -142,7 +142,7 @@ public:
     };
 
     /** @brief Current internal_errors() and the snapshot counters in one value. */
-    [[nodiscard]] stats snapshot() const noexcept;
+    [[nodiscard]] stats current_stats() const noexcept;
 
 private:
     config            m_cfg;

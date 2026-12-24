@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 #include "services/callstack/chunk_framer.hpp"
-#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/reader.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 
 #include <gtest/gtest.h>
@@ -87,8 +87,8 @@ struct simulated_stack
 
     void move_to(std::size_t new_offset)
     {
-        offset                = new_offset;
-        regs[k_perf_slot_rsp] = k_stack + offset;
+        offset           = new_offset;
+        regs[k_slot_rsp] = k_stack + offset;
     }
 
     void change_words(std::size_t count)
@@ -301,7 +301,7 @@ delta_without_new_words()
     bytes_t    moved(k_regs_at + k_word);
     const auto deeper = std::uint64_t{ k_stack };
     const auto length = k_snapshot_stack_bytes;
-    const auto mask   = std::uint32_t{ 1U << k_perf_slot_rsp };
+    const auto mask   = std::uint32_t{ 1U << k_slot_rsp };
     std::memcpy(moved.data() + k_tid_at, &k_tid, sizeof(k_tid));
     std::memcpy(moved.data() + k_stack_size_at, &length, sizeof(length));
     std::memcpy(moved.data() + k_reg_mask_at, &mask, sizeof(mask));

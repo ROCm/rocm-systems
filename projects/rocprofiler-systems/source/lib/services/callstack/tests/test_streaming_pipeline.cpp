@@ -136,7 +136,7 @@ TEST_F(streaming_pipeline_test_interface, records_are_counted_by_type_with_their
     m_pipeline->on_lost(k_lost_first);
     m_pipeline->on_lost(k_lost_second);
 
-    const auto       stats = m_pipeline->snapshot();
+    const auto       stats = m_pipeline->current_stats();
     const std::array counts{ stats.full_snapshots, stats.delta_snapshots,
                              stats.repeat_snapshots };
     EXPECT_EQ(counts, (std::array<std::uint64_t, 3>{ 1, 2, 3 }));
@@ -189,8 +189,8 @@ TEST_F(streaming_pipeline_test_interface, abandon_writes_nothing_more)
     ASSERT_NE(library.function(), nullptr) << k_test_module_path;
     m_pipeline->on_snapshot(k_tid, m_window, m_sample.value);
     m_pipeline->finalize();
-    EXPECT_EQ(m_pipeline->snapshot().full_snapshots, 1U);
-    EXPECT_EQ(m_pipeline->snapshot().repeat_snapshots, 0U);
+    EXPECT_EQ(m_pipeline->current_stats().full_snapshots, 1U);
+    EXPECT_EQ(m_pipeline->current_stats().repeat_snapshots, 0U);
 
     m_pipeline.reset();
     EXPECT_TRUE(m_units.empty());

@@ -190,7 +190,7 @@ public:
             sizeof(std::uint64_t) + sizeof(std::uint32_t);
 
         maps_init_record part;
-        part.wall_ns       = rec.wall_ns;
+        part.timestamp_ns  = rec.timestamp_ns;
         std::uint32_t size = k_prefix_bytes;
         for(const auto& mod : rec.modules)
         {
@@ -287,7 +287,7 @@ private:
     static std::uint32_t body_size_of(const maps_delta_record& rec) noexcept
     {
         const std::uint32_t prefix =
-            sizeof(std::uint64_t) + sizeof(std::uint8_t);  // wall_ns, op
+            sizeof(std::uint64_t) + sizeof(std::uint8_t);  // timestamp_ns, op
         return prefix + module_size_on_wire(rec.module);
     }
 
@@ -321,7 +321,7 @@ private:
 
     static void encode_body(std::byte* body, const maps_init_record& rec) noexcept
     {
-        put(body, rec.wall_ns);
+        put(body, rec.timestamp_ns);
         put(body, static_cast<std::uint32_t>(rec.modules.size()));
         for(const auto& mod : rec.modules)
         {
@@ -331,7 +331,7 @@ private:
 
     static void encode_body(std::byte* body, const maps_delta_record& rec) noexcept
     {
-        put(body, rec.wall_ns);
+        put(body, rec.timestamp_ns);
         put(body, static_cast<std::uint8_t>(rec.operation));
         encode_module(body, rec.module);
     }

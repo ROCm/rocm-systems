@@ -9,7 +9,7 @@
  */
 
 #include "services/callstack/machine_snapshot.hpp"
-#include "services/callstack/perf_regs.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,8 +28,8 @@ namespace rocprofsys::services::callstack
 /** @brief A copy of a thread's registers and stack that owns its memory. */
 struct captured_stack
 {
-    /** Registers, packed in the slot order of perf_regs.hpp. */
-    std::array<std::uint64_t, k_perf_dwarf_n_regs_x86_64> regs{};
+    /** Registers, packed in the slot order of snapshot_regs.hpp. */
+    std::array<std::uint64_t, k_snapshot_reg_count> regs{};
     /** Address of stack[0]. */
     std::uint64_t          stack_addr = 0;
     std::vector<std::byte> stack;
@@ -58,7 +58,7 @@ capture_stack(const ucontext_t& context)
         int      greg;
         unsigned perf;
     };
-    constexpr std::array<reg_pair, k_perf_dwarf_n_regs_x86_64> k_regs{ {
+    constexpr std::array<reg_pair, k_snapshot_reg_count> k_regs{ {
         { .greg = REG_RAX, .perf = PERF_REG_X86_AX },
         { .greg = REG_RBX, .perf = PERF_REG_X86_BX },
         { .greg = REG_RCX, .perf = PERF_REG_X86_CX },
@@ -84,10 +84,10 @@ capture_stack(const ucontext_t& context)
     captured_stack captured;
     for(const auto& [greg, perf] : k_regs)
     {
-        captured.regs[perf_slot_of(perf)] =
+        captured.regs[slot_of(perf)] =
             static_cast<std::uint64_t>(context.uc_mcontext.gregs[greg]);
     }
-    captured.stack_addr = captured.regs[k_perf_slot_rsp];
+    captured.stack_addr = captured.regs[k_slot_rsp];
 
     pthread_attr_t attributes{};
     if(pthread_getattr_np(pthread_self(), &attributes) != 0)

@@ -11,9 +11,9 @@
 
 #include "core/trace_cache/sample_type.hpp"
 #include "services/callstack/chunk_framer.hpp"
-#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 #include "services/callstack/tests/captured_stack.hpp"
 
@@ -61,9 +61,9 @@ public:
         constexpr std::uint64_t k_stack_address = 0x7ffd'0000'1000;
 
         captured_stack captured;
-        captured.regs[services::callstack::k_perf_slot_rip] = instruction;
-        captured.regs[services::callstack::k_perf_slot_rsp] = k_stack_address;
-        captured.stack_addr                                 = k_stack_address;
+        captured.regs[services::callstack::k_slot_rip] = instruction;
+        captured.regs[services::callstack::k_slot_rsp] = k_stack_address;
+        captured.stack_addr                            = k_stack_address;
         captured.stack.resize(sizeof(std::uint64_t));
         snapshot(tid, timestamp_ns, captured);
     }
@@ -100,9 +100,9 @@ private:
     void delta(std::uint64_t timestamp_ns, maps_delta_record::op operation,
                module_info module)
     {
-        m_framer->write(maps_delta_record{ .wall_ns   = timestamp_ns,
-                                           .operation = operation,
-                                           .module    = std::move(module) });
+        m_framer->write(maps_delta_record{ .timestamp_ns = timestamp_ns,
+                                           .operation    = operation,
+                                           .module       = std::move(module) });
     }
 
     std::vector<callstack_chunk> m_chunks;

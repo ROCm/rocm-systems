@@ -21,7 +21,7 @@ module_map::apply(const maps_init_record& rec)
     ++m_version;
     for(const auto& mod : rec.modules)
     {
-        add_module(mod, rec.wall_ns);
+        add_module(mod, rec.timestamp_ns);
     }
 }
 
@@ -31,10 +31,10 @@ module_map::apply(const maps_delta_record& rec)
     ++m_version;
     if(rec.operation == maps_delta_record::op::add)
     {
-        add_module(rec.module, rec.wall_ns);
+        add_module(rec.module, rec.timestamp_ns);
         return;
     }
-    remove_module(rec.module, rec.wall_ns);
+    remove_module(rec.module, rec.timestamp_ns);
 }
 
 void

@@ -31,17 +31,19 @@ make_module(const char* path, std::uint64_t base_va = k_base, std::uint64_t size
 }
 
 void
-load(module_map& map, const module_info& mod, std::uint64_t wall_ns)
+load(module_map& map, const module_info& mod, std::uint64_t timestamp_ns)
 {
-    map.apply(maps_delta_record{
-        .wall_ns = wall_ns, .operation = maps_delta_record::op::add, .module = mod });
+    map.apply(maps_delta_record{ .timestamp_ns = timestamp_ns,
+                                 .operation    = maps_delta_record::op::add,
+                                 .module       = mod });
 }
 
 void
-unload(module_map& map, const module_info& mod, std::uint64_t wall_ns)
+unload(module_map& map, const module_info& mod, std::uint64_t timestamp_ns)
 {
-    map.apply(maps_delta_record{
-        .wall_ns = wall_ns, .operation = maps_delta_record::op::remove, .module = mod });
+    map.apply(maps_delta_record{ .timestamp_ns = timestamp_ns,
+                                 .operation    = maps_delta_record::op::remove,
+                                 .module       = mod });
 }
 
 /// The path of the module at @p address at @p time, or nothing.
@@ -78,7 +80,7 @@ TEST(module_map_test, address_range_is_half_open)
     auto       mod    = make_module(k_lib);
     mod.file_offset   = k_file_offset;
     const auto larger = make_module(k_new_lib, k_other_base, 2 * k_size);
-    map.apply(maps_init_record{ .wall_ns = k_load, .modules = { mod, larger } });
+    map.apply(maps_init_record{ .timestamp_ns = k_load, .modules = { mod, larger } });
 
     EXPECT_EQ(path_at(map, k_base - 1, k_load), std::nullopt);
     EXPECT_EQ(path_at(map, k_base + k_size - 1, k_load), k_lib);

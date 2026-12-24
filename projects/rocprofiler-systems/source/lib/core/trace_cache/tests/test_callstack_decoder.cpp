@@ -232,8 +232,8 @@ protected:
         testing::stream_writer stream;
         const auto             list = services::callstack::dl_module_watcher{}.snapshot();
         stream.modules(list);
-        m_first_ns  = list.wall_ns + 1;
-        m_second_ns = list.wall_ns + 2;
+        m_first_ns  = list.timestamp_ns + 1;
+        m_second_ns = list.timestamp_ns + 2;
         stream.snapshot(k_tid, m_first_ns, captured);
         stream.snapshot(k_tid, m_second_ns, captured);
         m_slices.clear();
@@ -372,7 +372,7 @@ TEST_F(callstack_decoder_test_interface, text_that_is_not_utf8_is_replaced_in_th
     auto other    = loaded_at_base(missing);
     other.base_va = k_base + elf_file::k_code_size;
     m_stream.modules(
-        { .wall_ns = 1, .modules = { loaded_at_base(library.path()), other } });
+        { .timestamp_ns = 1, .modules = { loaded_at_base(library.path()), other } });
 
     for(const std::uint64_t time : { k_t1000, k_t2000 })
     {
@@ -399,7 +399,7 @@ TEST_F(callstack_decoder_test_interface,
     const elf_file first{ { { .name = "before", .address = k_function, .size = 0x10 } } };
     const elf_file second{ { { .name = "after", .address = k_function, .size = 0x10 } } };
     build();
-    m_stream.modules({ .wall_ns = 1, .modules = { loaded_at_base(first.path()) } });
+    m_stream.modules({ .timestamp_ns = 1, .modules = { loaded_at_base(first.path()) } });
     m_stream.snapshot(k_tid, k_t1000, k_base + k_offset);
     m_stream.snapshot(k_tid, k_t2000, k_base + k_offset);
     ASSERT_THAT(names_of(decode()), ElementsAre("before"));

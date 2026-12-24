@@ -65,7 +65,7 @@ struct module_info
 struct maps_init_record
 {
     /** Timestamp of the snapshot in nanoseconds of the sampler's clock. */
-    std::uint64_t wall_ns = 0;
+    std::uint64_t timestamp_ns = 0;
     /** All executable modules loaded at session start. */
     std::vector<module_info> modules;
 };
@@ -81,7 +81,7 @@ struct maps_delta_record
     };
 
     /** Timestamp of the delta event in nanoseconds of the sampler's clock. */
-    std::uint64_t wall_ns = 0;
+    std::uint64_t timestamp_ns = 0;
     /** Whether the module was added or removed. */
     op operation = op::add;
     /** Module affected by the delta. */

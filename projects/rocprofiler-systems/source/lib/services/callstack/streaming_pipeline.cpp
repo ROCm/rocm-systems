@@ -131,7 +131,7 @@ streaming_pipeline::internal_errors() const noexcept
 }
 
 streaming_pipeline::stats
-streaming_pipeline::snapshot() const noexcept
+streaming_pipeline::current_stats() const noexcept
 {
     return { .internal_errors  = m_internal_errors.load(std::memory_order_relaxed),
              .full_snapshots   = m_full_snapshots.load(std::memory_order_relaxed),

@@ -21,7 +21,7 @@
  * x86_64.
  */
 
-#include "services/callstack/perf_regs.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 
 #include <algorithm>
 #include <array>
@@ -41,7 +41,7 @@ namespace rocprofsys::services::callstack
  * @brief One sampled snapshot captured inside the signal handler.
  *
  * The register array is packed in the PERF_REG_X86_* slot order that dwarf_unwinder
- * consumes (see k_perf_dwarf_n_regs_x86_64). The stack copy is a bounded slab
+ * consumes (see k_snapshot_reg_count). The stack copy is a bounded slab
  * starting at the interrupted RSP.
  *
  * @note The handler fills regs + stack_size bytes of stack + the scalar fields;
@@ -56,7 +56,7 @@ struct snapshot
     /** Number of valid bytes in @ref stack. */
     std::uint32_t stack_size = 0;
     /** Saved GPRs packed in PERF_REG_X86_* slot order (RIP at slot 8, RSP at slot 7). */
-    std::array<std::uint64_t, k_perf_dwarf_n_regs_x86_64> regs{};
+    std::array<std::uint64_t, k_snapshot_reg_count> regs{};
     /**
      * Bounded copy of the user stack starting at @ref stack_base_addr.
      *

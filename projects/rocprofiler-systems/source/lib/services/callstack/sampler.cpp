@@ -253,7 +253,7 @@ sampler::end_stream(bool worker_failed)
     {
         m_streaming->finalize();
     }
-    m_final_stream_stats = m_streaming->snapshot();
+    m_final_stream_stats = m_streaming->current_stats();
     m_streaming.reset();
 }
 

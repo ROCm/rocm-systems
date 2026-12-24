@@ -24,8 +24,8 @@
  * are multiples of 8).
  */
 
-#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/records.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 
 #include <algorithm>
@@ -47,9 +47,6 @@ inline constexpr std::uint32_t k_snapshot_stack_bytes = (64 * 1024) - 256;
 /// Bytes of memory for one stack copy: a power of two, and whole pages.
 inline constexpr std::uint32_t k_snapshot_window_bytes =
     std::bit_ceil(k_snapshot_stack_bytes);
-
-/// Registers in a snapshot.
-inline constexpr std::size_t k_snapshot_reg_count = k_perf_dwarf_n_regs_x86_64;
 
 /// One snapshot as the reader rebuilds it. @ref stack is valid during the handler call.
 struct snapshot_record

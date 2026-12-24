@@ -12,9 +12,9 @@
  */
 
 #include "services/callstack/reader.hpp"
-#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -119,7 +119,7 @@ decode_module(const std::byte*& cur, const std::byte* end, module_info& out)
 /**
  * @brief Decode a MAPS_INIT record body (variable length).
  *
- * Body layout: u64 wall_ns; u32 n_modules; then n_modules module
+ * Body layout: u64 timestamp_ns; u32 n_modules; then n_modules module
  * sub-records via decode_module().
  */
 [[nodiscard]] maps_init_record
@@ -132,7 +132,7 @@ decode_maps_init(std::span<const std::byte> body)
                   body.size(), k_prefix_bytes);
     }
     maps_init_record out{};
-    out.wall_ns       = load_le<std::uint64_t>(body.data());
+    out.timestamp_ns  = load_le<std::uint64_t>(body.data());
     const auto n_mods = load_le<std::uint32_t>(body.data() + 8);
 
     // Each module entry is at least k_min_module_bytes.
@@ -163,7 +163,7 @@ decode_maps_init(std::span<const std::byte> body)
 /**
  * @brief Decode a MAPS_DELTA record body (variable length).
  *
- * Body layout: u64 wall_ns; u8 op; then exactly one module sub-record via
+ * Body layout: u64 timestamp_ns; u8 op; then exactly one module sub-record via
  * decode_module().
  */
 [[nodiscard]] maps_delta_record
@@ -176,7 +176,7 @@ decode_maps_delta(std::span<const std::byte> body)
                   body.size(), prefix);
     }
     maps_delta_record out{};
-    out.wall_ns        = load_le<std::uint64_t>(body.data());
+    out.timestamp_ns   = load_le<std::uint64_t>(body.data());
     const auto op_byte = static_cast<std::uint8_t>(body[8]);
     out.operation      = static_cast<maps_delta_record::op>(op_byte);
     if(out.operation != maps_delta_record::op::add &&
@@ -329,7 +329,7 @@ reader::apply_full(std::span<const std::byte> body, record_handler_interface& ha
     const auto stack = cursor.take_bytes(stack_size);
     cursor.check_end();
 
-    const auto addr   = window.regs[k_perf_slot_rsp];
+    const auto addr   = window.regs[k_slot_rsp];
     window.is_set     = true;
     window.stack_size = stack_size;
     window.words      = word_range{ addr, stack_size };
@@ -361,7 +361,7 @@ reader::apply_delta(std::span<const std::byte> body, record_handler_interface& h
             cursor.take<std::uint64_t>();
     }
 
-    const auto addr     = window.regs[k_perf_slot_rsp];
+    const auto addr     = window.regs[k_slot_rsp];
     const auto previous = window.words;
     const auto words    = word_range{ addr, stack_size };
     const auto head     = cursor.take_bytes(words.begin - addr);
@@ -440,7 +440,7 @@ reader::hand_over(snapshot_window& window, sample_key sample, stack_edges edges,
     handler.on_snapshot(snapshot_record{ .timestamp_ns = sample.timestamp_ns,
                                          .tid          = sample.tid,
                                          .regs         = window.regs,
-                                         .stack_addr   = window.regs[k_perf_slot_rsp],
+                                         .stack_addr   = window.regs[k_slot_rsp],
                                          .stack        = m_stack });
 }
 

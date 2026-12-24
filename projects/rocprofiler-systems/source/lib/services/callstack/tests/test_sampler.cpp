@@ -86,14 +86,14 @@ constexpr std::size_t k_samples = 5;
 /// Has @p UsedBytes on its stack until the sampler has some samples.
 template <std::size_t UsedBytes>
 void
-spin_until_sampled(const sampler& recorder)
+spin_until_sampled(const sampler& instance)
 {
     constexpr auto k_timeout = std::chrono::seconds{ 20 };
 
     std::array<volatile char, UsedBytes> used;
     used.front()        = 1;
     const auto deadline = std::chrono::steady_clock::now() + k_timeout;
-    while(recorder.total_samples() < k_samples &&
+    while(instance.total_samples() < k_samples &&
           std::chrono::steady_clock::now() < deadline)
     {
         used.front() = static_cast<char>(used.front() + 1);
@@ -104,11 +104,11 @@ template <std::size_t UsedBytes>
 void*
 run_sampled(void* argument)
 {
-    auto&      recorder = *static_cast<sampler*>(argument);
+    auto&      instance = *static_cast<sampler*>(argument);
     const auto tid      = current_tid();
-    recorder.register_thread(tid);
-    spin_until_sampled<UsedBytes>(recorder);
-    recorder.unregister_thread(tid);
+    instance.register_thread(tid);
+    spin_until_sampled<UsedBytes>(instance);
+    instance.unregister_thread(tid);
     return nullptr;
 }
 
@@ -121,18 +121,18 @@ sample_thread(const stack_memory& stack)
     const auto   store = [&units](std::span<const std::byte> unit) {
         units.emplace_back(unit.begin(), unit.end());
     };
-    sampler recorder{ sampler::config{ .sample_freq_hz = k_freq_hz, .sink = store } };
-    recorder.start();
+    sampler instance{ sampler::config{ .sample_freq_hz = k_freq_hz, .sink = store } };
+    instance.start();
 
     pthread_attr_t attributes{};
     ::pthread_attr_init(&attributes);
     ::pthread_attr_setstack(&attributes, stack.data(), stack_memory::k_size);
     pthread_t thread{};
-    EXPECT_EQ(::pthread_create(&thread, &attributes, &run_sampled<UsedBytes>, &recorder),
+    EXPECT_EQ(::pthread_create(&thread, &attributes, &run_sampled<UsedBytes>, &instance),
               0);
     ::pthread_join(thread, nullptr);
     ::pthread_attr_destroy(&attributes);
-    recorder.stop();
+    instance.stop();
 
     return snapshots_of(units);
 }
@@ -142,11 +142,11 @@ sample_thread(const stack_memory& stack)
 class busy_threads
 {
 public:
-    busy_threads(sampler& recorder, std::size_t count)
+    busy_threads(sampler& instance, std::size_t count)
     {
         for(std::size_t i = 0; i < count; ++i)
         {
-            add(recorder);
+            add(instance);
         }
     }
     busy_threads(const busy_threads&)            = delete;
@@ -162,10 +162,10 @@ public:
         }
     }
 
-    void add(sampler& recorder)
+    void add(sampler& instance)
     {
         auto& progress = m_progress.emplace_back();
-        m_threads.emplace_back([this, &recorder, &progress] { run(recorder, progress); });
+        m_threads.emplace_back([this, &instance, &progress] { run(instance, progress); });
     }
 
     /// The ids of the threads. All of them must have been attached.
@@ -202,10 +202,10 @@ private:
         std::atomic<std::int64_t> cpu_ns{ 0 };
     };
 
-    void run(sampler& recorder, thread_progress& progress)
+    void run(sampler& instance, thread_progress& progress)
     {
         progress.tid.store(current_tid());
-        recorder.register_thread(current_tid());
+        instance.register_thread(current_tid());
         spin_on_a_changing_stack([this, &progress] {
             progress.cpu_ns.store(thread_cpu_time().count());
             return !m_done.load(std::memory_order_relaxed);
@@ -267,20 +267,20 @@ struct failing_stop_sink
     stream_units      units;
 };
 
-/// One run of @p recorder with @p sink. True when stop() threw what the sink threw.
+/// One run of @p instance with @p sink. True when stop() threw what the sink threw.
 [[nodiscard]] bool
-run_with_failing_stop(sampler& recorder, failing_stop_sink& sink)
+run_with_failing_stop(sampler& instance, failing_stop_sink& sink)
 {
     constexpr std::size_t k_threads = 4;
 
-    recorder.start();
-    const busy_threads threads{ recorder, k_threads };
+    instance.start();
+    const busy_threads threads{ instance, k_threads };
     sink.worker_held.store(false);
     sink.hold_worker.store(true);
     EXPECT_TRUE(wait_until([&sink] { return sink.worker_held.load(); }));
     try
     {
-        recorder.stop();
+        instance.stop();
     } catch(const sink_error&)
     {
         return true;
@@ -288,17 +288,17 @@ run_with_failing_stop(sampler& recorder, failing_stop_sink& sink)
     return false;
 }
 
-/// Runs @p recorder until a stop() throws what @p sink throws. Whether the last drain
+/// Runs @p instance until a stop() throws what @p sink throws. Whether the last drain
 /// has a full unit for the sink depends on where the worker was: a run without one ends
 /// normally. False when no run of several failed.
 [[nodiscard]] bool
-run_until_stop_fails(sampler& recorder, failing_stop_sink& sink)
+run_until_stop_fails(sampler& instance, failing_stop_sink& sink)
 {
     constexpr int k_attempts = 20;
 
     for(int i = 0; i < k_attempts; ++i)
     {
-        if(run_with_failing_stop(recorder, sink))
+        if(run_with_failing_stop(instance, sink))
         {
             return true;
         }
@@ -358,10 +358,10 @@ struct failing_detach_sink
     std::atomic<int>         calls_after_failure{ 0 };
 };
 
-/// Detaches all threads of @p recorder in one batch of the worker, with full rings:
+/// Detaches all threads of @p instance in one batch of the worker, with full rings:
 /// they fill up while the sink holds the worker.
 void
-detach_all_with_full_rings(sampler& recorder, failing_detach_sink& sink,
+detach_all_with_full_rings(sampler& instance, failing_detach_sink& sink,
                            const busy_threads& threads)
 {
     // So much CPU time is more periods of k_freq_hz than a ring holds samples.
@@ -374,54 +374,54 @@ detach_all_with_full_rings(sampler& recorder, failing_detach_sink& sink,
     EXPECT_TRUE(wait_until([&sink] { return sink.held.load(); }));
     EXPECT_TRUE(threads.wait_until_each_has_run(k_fill_time));
     // First the calling thread: every detach after it finds fewer timers.
-    recorder.unregister_thread(current_tid());
+    instance.unregister_thread(current_tid());
     for(const pid_t tid : threads.tids())
     {
-        recorder.unregister_thread(tid);
+        instance.unregister_thread(tid);
     }
     sink.release.store(true);
 }
 
 /// Waits until the worker has applied the detaches, or has failed in one.
 void
-expect_a_thrown_error_to_fail_the_worker(const sampler&             recorder,
+expect_a_thrown_error_to_fail_the_worker(const sampler&             instance,
                                          const failing_detach_sink& sink)
 {
     EXPECT_TRUE(wait_until([&] { return sink.failed.load() || timer_count() == 0; }));
     if(sink.failed.load())
     {
-        EXPECT_TRUE(wait_until([&] { return recorder.worker_failed(); }));
+        EXPECT_TRUE(wait_until([&] { return instance.worker_failed(); }));
     }
 }
 
-/// One run of @p recorder that detaches all its threads. True when @p sink threw.
+/// One run of @p instance that detaches all its threads. True when @p sink threw.
 [[nodiscard]] bool
-run_with_failing_detach(sampler& recorder, failing_detach_sink& sink)
+run_with_failing_detach(sampler& instance, failing_detach_sink& sink)
 {
     constexpr std::size_t k_threads = 4;
 
-    recorder.start();
-    const busy_threads threads{ recorder, k_threads };
-    recorder.register_thread(current_tid());
-    EXPECT_TRUE(wait_until([&] { return recorder.attached_threads() == k_threads + 1; }));
-    detach_all_with_full_rings(recorder, sink, threads);
-    expect_a_thrown_error_to_fail_the_worker(recorder, sink);
-    recorder.stop();
+    instance.start();
+    const busy_threads threads{ instance, k_threads };
+    instance.register_thread(current_tid());
+    EXPECT_TRUE(wait_until([&] { return instance.attached_threads() == k_threads + 1; }));
+    detach_all_with_full_rings(instance, sink, threads);
+    expect_a_thrown_error_to_fail_the_worker(instance, sink);
+    instance.stop();
     return sink.failed.load();
 }
 
-/// Runs @p recorder until a detach throws what @p sink throws. Which rings are full
+/// Runs @p instance until a detach throws what @p sink throws. Which rings are full
 /// depends on where the sink held the worker: in some runs no detach has enough for the
 /// sink. False when no run of several failed.
 [[nodiscard]] bool
-run_until_detach_fails(sampler& recorder, failing_detach_sink& sink)
+run_until_detach_fails(sampler& instance, failing_detach_sink& sink)
 {
     constexpr int k_attempts = 20;
 
     // A failed expectation ends the attempts: each one could wait for its timeout.
     for(int i = 0; i < k_attempts && !::testing::Test::HasFailure(); ++i)
     {
-        if(run_with_failing_detach(recorder, sink))
+        if(run_with_failing_detach(instance, sink))
         {
             return true;
         }
@@ -511,7 +511,7 @@ error_of_making_a_sampler()
     test_sink sink;
     try
     {
-        const sampler recorder{ config_for(sink) };
+        const sampler instance{ config_for(sink) };
     } catch(const std::system_error& e)
     {
         return e.code().value();
@@ -610,21 +610,21 @@ ended_thread()
 
 /// A thread that is sampled for a few periods of its CPU time, and then ends.
 void
-run_shortly(sampler& recorder)
+run_shortly(sampler& instance)
 {
     constexpr auto k_run = std::chrono::milliseconds{ 5 };
 
-    recorder.register_thread(current_tid());
+    instance.register_thread(current_tid());
     spin_for_cpu_time(k_run);
-    recorder.unregister_thread(current_tid());
+    instance.unregister_thread(current_tid());
 }
 
-/// Waits until @p recorder, which has attached threads, has no timer left.
+/// Waits until @p instance, which has attached threads, has no timer left.
 void
-expect_every_thread_to_be_detached(const sampler& recorder)
+expect_every_thread_to_be_detached(const sampler& instance)
 {
     EXPECT_TRUE(
-        wait_until([&] { return recorder.attached_threads() > 0 && !has_timers(); }));
+        wait_until([&] { return instance.attached_threads() > 0 && !has_timers(); }));
 }
 
 /// Snapshots taken from @p from to @p until.
@@ -660,49 +660,49 @@ struct pause_window
     std::uint64_t until = 0;
 };
 
-/// Pauses @p recorder, has it attach one more thread, and resumes it.
+/// Pauses @p instance, has it attach one more thread, and resumes it.
 [[nodiscard]] pause_window
-pause_with_a_new_thread(sampler& recorder, busy_threads& threads)
+pause_with_a_new_thread(sampler& instance, busy_threads& threads)
 {
     constexpr auto k_paused_time = std::chrono::milliseconds{ 30 };
-    const auto     attached      = recorder.attached_threads() + 1;
+    const auto     attached      = instance.attached_threads() + 1;
 
-    recorder.pause();
-    EXPECT_TRUE(recorder.is_paused());
+    instance.pause();
+    EXPECT_TRUE(instance.is_paused());
     pause_window window{ .from = clocks::timeline::now_ns() };
-    threads.add(recorder);
-    EXPECT_TRUE(wait_until([&] { return recorder.attached_threads() == attached; }));
+    threads.add(instance);
+    EXPECT_TRUE(wait_until([&] { return instance.attached_threads() == attached; }));
     std::this_thread::sleep_for(k_paused_time);
     window.until = clocks::timeline::now_ns();
-    recorder.resume();
-    EXPECT_FALSE(recorder.is_paused());
+    instance.resume();
+    EXPECT_FALSE(instance.is_paused());
     return window;
 }
 
-/// Waits until @p recorder has many more samples.
+/// Waits until @p instance has many more samples.
 [[nodiscard]] bool
-wait_for_more_samples(const sampler& recorder)
+wait_for_more_samples(const sampler& instance)
 {
     constexpr std::size_t k_more = 100;
-    const auto            wanted = recorder.total_samples() + k_more;
-    return wait_until([&] { return recorder.total_samples() >= wanted; });
+    const auto            wanted = instance.total_samples() + k_more;
+    return wait_until([&] { return instance.total_samples() >= wanted; });
 }
 
-/// A run of @p recorder in which every counter of the run gets above 0.
+/// A run of @p instance in which every counter of the run gets above 0.
 void
-run_with_losses(sampler& recorder, test_sink& sink)
+run_with_losses(sampler& instance, test_sink& sink)
 {
-    recorder.start();
-    busy_threads threads{ recorder, 2 };
-    EXPECT_TRUE(wait_until([&] { return recorder.attached_threads() == 2; }));
+    instance.start();
+    busy_threads threads{ instance, 2 };
+    EXPECT_TRUE(wait_until([&] { return instance.attached_threads() == 2; }));
     {
         const no_new_timers limit;
-        threads.add(recorder);
-        EXPECT_TRUE(wait_until([&] { return recorder.failed_attaches() == 1; }));
+        threads.add(instance);
+        EXPECT_TRUE(wait_until([&] { return instance.failed_attaches() == 1; }));
     }
     sink.hold_next.store(true);
-    EXPECT_TRUE(wait_until([&] { return recorder.lost_samples() > 0; }));
-    recorder.stop();
+    EXPECT_TRUE(wait_until([&] { return instance.lost_samples() > 0; }));
+    instance.stop();
 }
 
 /// Whether a sampler refuses to be made with @p freq_hz.
@@ -711,7 +711,7 @@ is_rejected_frequency(double freq_hz)
 {
     try
     {
-        const sampler recorder{ sampler::config{ .sample_freq_hz = freq_hz,
+        const sampler instance{ sampler::config{ .sample_freq_hz = freq_hz,
                                                  .sink = [](auto /*unit*/) {} } };
     } catch(const std::invalid_argument&)
     {
@@ -877,23 +877,23 @@ TEST(callstack_sampler_test, deep_stack_is_copied_up_to_the_limit)
 TEST(callstack_sampler_test, sink_error_in_stop_leaves_it_and_the_next_run_works)
 {
     failing_stop_sink sink;
-    sampler           recorder{ sampler::config{ .sample_freq_hz = k_freq_hz,
+    sampler           instance{ sampler::config{ .sample_freq_hz = k_freq_hz,
                                                  .sink = [&sink](auto unit) { sink(unit); } } };
 
-    ASSERT_TRUE(run_until_stop_fails(recorder, sink));
+    ASSERT_TRUE(run_until_stop_fails(instance, sink));
     EXPECT_FALSE(has_timers());
     // The failed run has ended its stream too.
-    EXPECT_GT(recorder.final_stream_stats().full_snapshots, 0U);
+    EXPECT_GT(instance.final_stream_stats().full_snapshots, 0U);
 
     sink.recording = true;
-    recorder.start();
-    const busy_threads threads{ recorder, 1 };
-    EXPECT_TRUE(wait_until([&] { return recorder.total_samples() >= k_samples; }));
-    recorder.stop();
+    instance.start();
+    const busy_threads threads{ instance, 1 };
+    EXPECT_TRUE(wait_until([&] { return instance.total_samples() >= k_samples; }));
+    instance.stop();
 
     const auto snapshots = snapshots_of(sink.units).size();
     EXPECT_GE(snapshots, k_samples);
-    EXPECT_EQ(snapshots, recorder.total_samples());
+    EXPECT_EQ(snapshots, instance.total_samples());
     EXPECT_EQ(sink.calls_after_failure, 0);
 }
 
@@ -901,13 +901,13 @@ TEST(callstack_sampler_test, second_sampler_is_rejected_while_one_exists)
 {
     test_sink sink;
     {
-        sampler recorder{ config_for(sink) };
-        recorder.start();
+        sampler instance{ config_for(sink) };
+        instance.start();
 
         EXPECT_THROW(const sampler second{ config_for(sink) }, std::logic_error);
 
-        const busy_threads threads{ recorder, 1 };
-        EXPECT_TRUE(wait_for_more_samples(recorder));
+        const busy_threads threads{ instance, 1 };
+        EXPECT_TRUE(wait_for_more_samples(instance));
     }
     EXPECT_NO_THROW(const sampler next{ config_for(sink) });
 }
@@ -927,7 +927,7 @@ TEST(callstack_sampler_test, application_handler_for_the_signal_is_left_alone)
     set_signal_handler(SIG_DFL);
     {
         test_sink     sink;
-        const sampler recorder{ config_for(sink) };
+        const sampler instance{ config_for(sink) };
         EXPECT_NE(signal_action().sa_handler, SIG_DFL);
     }
     EXPECT_EQ(signal_action().sa_handler, SIG_DFL);
@@ -937,20 +937,20 @@ TEST(callstack_sampler_test, application_handler_for_the_signal_is_left_alone)
 TEST(callstack_sampler_test, paused_sampler_takes_no_samples_and_a_resumed_one_does)
 {
     test_sink sink;
-    sampler   recorder{ config_for(sink) };
-    recorder.pause();
-    EXPECT_FALSE(recorder.is_paused());
-    recorder.start();
-    busy_threads threads{ recorder, 1 };
-    EXPECT_TRUE(wait_for_more_samples(recorder));
+    sampler   instance{ config_for(sink) };
+    instance.pause();
+    EXPECT_FALSE(instance.is_paused());
+    instance.start();
+    busy_threads threads{ instance, 1 };
+    EXPECT_TRUE(wait_for_more_samples(instance));
 
-    const auto first = pause_with_a_new_thread(recorder, threads);
-    EXPECT_TRUE(wait_for_more_samples(recorder));
-    const auto second = pause_with_a_new_thread(recorder, threads);
+    const auto first = pause_with_a_new_thread(instance, threads);
+    EXPECT_TRUE(wait_for_more_samples(instance));
+    const auto second = pause_with_a_new_thread(instance, threads);
     // Each thread, not only their sum: one of them may not run for a while.
     constexpr auto k_cpu_time = std::chrono::milliseconds{ 20 };
     EXPECT_TRUE(threads.wait_until_each_has_run(k_cpu_time));
-    recorder.stop();
+    instance.stop();
 
     // A signal that was on its way at the pause may still arrive: one for each thread
     // whose timer ran then.
@@ -963,23 +963,23 @@ TEST(callstack_sampler_test, paused_sampler_takes_no_samples_and_a_resumed_one_d
 TEST(callstack_sampler_test, sampler_stopped_while_paused_samples_and_pauses_again)
 {
     test_sink sink;
-    sampler   recorder{ config_for(sink) };
-    recorder.start();
+    sampler   instance{ config_for(sink) };
+    instance.start();
     {
-        const busy_threads threads{ recorder, 1 };
-        EXPECT_TRUE(wait_for_more_samples(recorder));
-        recorder.pause();
-        recorder.stop();
+        const busy_threads threads{ instance, 1 };
+        EXPECT_TRUE(wait_for_more_samples(instance));
+        instance.pause();
+        instance.stop();
     }
     sink.units.clear();
 
-    recorder.start();
-    EXPECT_FALSE(recorder.is_paused());
-    busy_threads threads{ recorder, 1 };
-    EXPECT_TRUE(wait_for_more_samples(recorder));
-    const auto window = pause_with_a_new_thread(recorder, threads);
-    EXPECT_TRUE(wait_for_more_samples(recorder));
-    recorder.stop();
+    instance.start();
+    EXPECT_FALSE(instance.is_paused());
+    busy_threads threads{ instance, 1 };
+    EXPECT_TRUE(wait_for_more_samples(instance));
+    const auto window = pause_with_a_new_thread(instance, threads);
+    EXPECT_TRUE(wait_for_more_samples(instance));
+    instance.stop();
 
     EXPECT_LE(count_between(snapshots_of(sink.units), window.from, window.until), 1U);
 }
@@ -990,21 +990,21 @@ TEST(callstack_sampler_test, errno_of_the_sampled_thread_is_unchanged)
     constexpr std::size_t k_wanted = 20;
 
     test_sink                 sink;
-    sampler                   recorder{ config_for(sink) };
+    sampler                   instance{ config_for(sink) };
     const stack_below_a_guard stack;
     std::atomic<bool>         done{ false };
     int                       seen = 0;
-    recorder.start();
+    instance.start();
 
     std::thread thread{ [&] {
-        recorder.register_thread(current_tid());
+        instance.register_thread(current_tid());
         errno = k_marker;
         watch_errno(stack.top(), k_marker, done, seen);
     } };
-    EXPECT_TRUE(wait_until([&] { return recorder.total_samples() >= k_wanted; }));
+    EXPECT_TRUE(wait_until([&] { return instance.total_samples() >= k_wanted; }));
     done.store(true);
     thread.join();
-    recorder.stop();
+    instance.stop();
 
     EXPECT_EQ(seen, k_marker);
     // The copy of the stack failed in these samples, which sets errno in the handler.
@@ -1018,17 +1018,17 @@ TEST(callstack_sampler_test, errno_of_the_sampled_thread_is_unchanged)
 TEST(callstack_sampler_test, thread_that_ended_before_its_attach_is_no_failure)
 {
     test_sink sink;
-    sampler   recorder{ config_for(sink) };
-    recorder.start();
+    sampler   instance{ config_for(sink) };
+    instance.start();
 
-    recorder.register_thread(ended_thread());
-    const busy_threads threads{ recorder, 1 };
-    EXPECT_TRUE(wait_for_more_samples(recorder));
-    recorder.stop();
+    instance.register_thread(ended_thread());
+    const busy_threads threads{ instance, 1 };
+    EXPECT_TRUE(wait_for_more_samples(instance));
+    instance.stop();
 
-    EXPECT_EQ(recorder.attached_threads(), 1U);
-    EXPECT_EQ(recorder.failed_attaches(), 0U);
-    EXPECT_FALSE(recorder.worker_failed());
+    EXPECT_EQ(instance.attached_threads(), 1U);
+    EXPECT_EQ(instance.failed_attaches(), 0U);
+    EXPECT_FALSE(instance.worker_failed());
 }
 
 TEST(callstack_sampler_test, ended_threads_are_detached_and_drained_samples_are_written)
@@ -1037,60 +1037,60 @@ TEST(callstack_sampler_test, ended_threads_are_detached_and_drained_samples_are_
     constexpr std::size_t k_at_once = 10;
 
     test_sink sink;
-    sampler   recorder{ config_for(sink) };
-    recorder.start();
+    sampler   instance{ config_for(sink) };
+    instance.start();
 
     for(int round = 0; round < k_rounds; ++round)
     {
         std::array<std::thread, k_at_once> threads;
         std::ranges::generate(
-            threads, [&] { return std::thread{ run_shortly, std::ref(recorder) }; });
+            threads, [&] { return std::thread{ run_shortly, std::ref(instance) }; });
         std::ranges::for_each(threads, &std::thread::join);
     }
     // Before stop(), which deletes every timer that is left.
-    expect_every_thread_to_be_detached(recorder);
-    recorder.stop();
+    expect_every_thread_to_be_detached(instance);
+    instance.stop();
 
-    EXPECT_GT(recorder.total_samples(), 0U);
-    EXPECT_EQ(snapshots_of(sink.units).size(), recorder.total_samples());
-    EXPECT_GT(recorder.attached_threads(), 0U);
-    EXPECT_LE(recorder.attached_threads(), k_rounds * k_at_once);
-    EXPECT_EQ(recorder.failed_attaches(), 0U);
-    EXPECT_FALSE(recorder.worker_failed());
+    EXPECT_GT(instance.total_samples(), 0U);
+    EXPECT_EQ(snapshots_of(sink.units).size(), instance.total_samples());
+    EXPECT_GT(instance.attached_threads(), 0U);
+    EXPECT_LE(instance.attached_threads(), k_rounds * k_at_once);
+    EXPECT_EQ(instance.failed_attaches(), 0U);
+    EXPECT_FALSE(instance.worker_failed());
 }
 
 TEST(callstack_sampler_test, sink_error_on_the_worker_ends_the_run)
 {
     test_sink sink;
-    sampler   recorder{ config_for(sink) };
+    sampler   instance{ config_for(sink) };
     sink.fail_next.store(true);
-    recorder.start();
+    instance.start();
     {
-        const busy_threads threads{ recorder, 2 };
-        EXPECT_TRUE(wait_until([&] { return recorder.worker_failed(); }));
+        const busy_threads threads{ instance, 2 };
+        EXPECT_TRUE(wait_until([&] { return instance.worker_failed(); }));
 
-        EXPECT_NO_THROW(recorder.stop());
+        EXPECT_NO_THROW(instance.stop());
     }
     EXPECT_EQ(sink.calls.load(), 1);
     EXPECT_FALSE(has_timers());
 
-    recorder.start();
-    EXPECT_FALSE(recorder.worker_failed());
-    const busy_threads threads{ recorder, 1 };
-    EXPECT_TRUE(wait_for_more_samples(recorder));
-    recorder.stop();
-    EXPECT_EQ(snapshots_of(sink.units).size(), recorder.total_samples());
+    instance.start();
+    EXPECT_FALSE(instance.worker_failed());
+    const busy_threads threads{ instance, 1 };
+    EXPECT_TRUE(wait_for_more_samples(instance));
+    instance.stop();
+    EXPECT_EQ(snapshots_of(sink.units).size(), instance.total_samples());
 }
 
 TEST(callstack_sampler_test, sink_error_in_a_detach_on_the_worker_ends_the_run)
 {
     failing_detach_sink sink;
-    sampler             recorder{ sampler::config{ .sample_freq_hz = k_freq_hz,
+    sampler             instance{ sampler::config{ .sample_freq_hz = k_freq_hz,
                                                    .sink = [&sink](auto unit) { sink(unit); } } };
 
-    ASSERT_TRUE(run_until_detach_fails(recorder, sink));
+    ASSERT_TRUE(run_until_detach_fails(instance, sink));
 
-    EXPECT_TRUE(recorder.worker_failed());
+    EXPECT_TRUE(instance.worker_failed());
     EXPECT_FALSE(has_timers());
     EXPECT_EQ(sink.calls_after_failure.load(), 0);
 }
@@ -1098,27 +1098,27 @@ TEST(callstack_sampler_test, sink_error_in_a_detach_on_the_worker_ends_the_run)
 TEST(callstack_sampler_test, second_run_counts_from_zero_with_a_new_stream)
 {
     test_sink sink;
-    sampler   recorder{ config_for(sink) };
-    run_with_losses(recorder, sink);
-    EXPECT_GT(recorder.total_samples(), 0U);
-    EXPECT_GT(recorder.lost_samples(), 0U);
-    EXPECT_GT(recorder.attached_threads(), 0U);
-    EXPECT_GT(recorder.failed_attaches(), 0U);
-    EXPECT_GT(recorder.final_stream_stats().full_snapshots, 0U);
+    sampler   instance{ config_for(sink) };
+    run_with_losses(instance, sink);
+    EXPECT_GT(instance.total_samples(), 0U);
+    EXPECT_GT(instance.lost_samples(), 0U);
+    EXPECT_GT(instance.attached_threads(), 0U);
+    EXPECT_GT(instance.failed_attaches(), 0U);
+    EXPECT_GT(instance.final_stream_stats().full_snapshots, 0U);
     sink.units.clear();
 
-    recorder.start();
-    EXPECT_EQ(recorder.total_samples(), 0U);
-    EXPECT_EQ(recorder.lost_samples(), 0U);
-    EXPECT_EQ(recorder.attached_threads(), 0U);
-    EXPECT_EQ(recorder.failed_attaches(), 0U);
-    EXPECT_EQ(recorder.final_stream_stats().full_snapshots, 0U);
+    instance.start();
+    EXPECT_EQ(instance.total_samples(), 0U);
+    EXPECT_EQ(instance.lost_samples(), 0U);
+    EXPECT_EQ(instance.attached_threads(), 0U);
+    EXPECT_EQ(instance.failed_attaches(), 0U);
+    EXPECT_EQ(instance.final_stream_stats().full_snapshots, 0U);
 
-    const busy_threads threads{ recorder, 1 };
-    EXPECT_TRUE(wait_for_more_samples(recorder));
-    recorder.stop();
-    EXPECT_EQ(recorder.attached_threads(), 1U);
-    EXPECT_EQ(recorder.failed_attaches(), 0U);
-    EXPECT_EQ(snapshots_of(sink.units).size(), recorder.total_samples());
+    const busy_threads threads{ instance, 1 };
+    EXPECT_TRUE(wait_for_more_samples(instance));
+    instance.stop();
+    EXPECT_EQ(instance.attached_threads(), 1U);
+    EXPECT_EQ(instance.failed_attaches(), 0U);
+    EXPECT_EQ(snapshots_of(sink.units).size(), instance.total_samples());
 }
 }  // namespace rocprofsys::services::callstack

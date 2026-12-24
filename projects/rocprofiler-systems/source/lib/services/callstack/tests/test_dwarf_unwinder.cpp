@@ -5,7 +5,7 @@
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/machine_snapshot.hpp"
 #include "services/callstack/module_map.hpp"
-#include "services/callstack/perf_regs.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 #include "services/callstack/tests/captured_stack.hpp"
 
 #include <gtest/gtest.h>
@@ -184,10 +184,10 @@ entered_from(const captured_stack& caller, std::uint64_t instruction)
 
     captured_stack entered = caller;
     entered.stack.insert(entered.stack.begin(), k_word, std::byte{ 0 });
-    std::memcpy(entered.stack.data(), &caller.regs[k_perf_slot_rip], k_word);
+    std::memcpy(entered.stack.data(), &caller.regs[k_slot_rip], k_word);
     entered.stack_addr -= k_word;
-    entered.regs[k_perf_slot_rsp] -= k_word;
-    entered.regs[k_perf_slot_rip] = instruction;
+    entered.regs[k_slot_rsp] -= k_word;
+    entered.regs[k_slot_rip] = instruction;
     return entered;
 }
 
@@ -199,7 +199,7 @@ protected:
     void SetUp() override
     {
         const auto list = dl_module_watcher{}.snapshot();
-        m_loaded_ns     = list.wall_ns;
+        m_loaded_ns     = list.timestamp_ns;
         m_modules.apply(list);
         m_unwinder.set_time(m_loaded_ns);
         level_1(m_chain);
@@ -218,7 +218,7 @@ protected:
     /// level_1() and the test.
     [[nodiscard]] std::vector<std::uint64_t> chain_frames() const
     {
-        return { m_chain.stack.regs[k_perf_slot_rip], m_chain.returns[2] - 1,
+        return { m_chain.stack.regs[k_slot_rip], m_chain.returns[2] - 1,
                  m_chain.returns[1] - 1, m_chain.returns[0] - 1 };
     }
 
@@ -280,7 +280,7 @@ TEST_F(dwarf_unwinder_test_interface, sample_on_a_ret_continues_at_the_caller)
 {
     const auto ret     = address_of(k_callstack_test_ret_with_cfi);
     const auto entered = entered_from(m_chain.stack, ret);
-    ASSERT_EQ(m_chain.stack.regs[perf_slot_of(PERF_REG_X86_BP)], m_chain.level_3_frame);
+    ASSERT_EQ(m_chain.stack.regs[slot_of(PERF_REG_X86_BP)], m_chain.level_3_frame);
 
     // The `ret`, the call in level_3() that the pushed address follows, and its chain.
     auto expected = chain_frames();

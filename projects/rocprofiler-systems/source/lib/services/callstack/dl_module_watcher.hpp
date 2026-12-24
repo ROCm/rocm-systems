@@ -48,7 +48,7 @@ public:
     /**
      * @brief Walk loaded modules now, populate the known-set, and
      *        return the initial module list.
-     * @return A populated maps_init_record. wall_ns is set to
+     * @return A populated maps_init_record. timestamp_ns is set to
      *         the observation time.
      */
     [[nodiscard]] maps_init_record snapshot();
@@ -87,7 +87,7 @@ public:
 
 private:
     [[nodiscard]] std::vector<module_info> collect_current_modules() const;
-    [[nodiscard]] static std::uint64_t     now_wall_ns() noexcept;
+    [[nodiscard]] static std::uint64_t     now_ns() noexcept;
 
     /** (dlpi_adds, dlpi_subs) at the last walk; changes iff a library was loaded or
      * unloaded. */

@@ -14,6 +14,6 @@ namespace rocprofsys::services::callstack
 {
 
 /** @brief Largest number of frames unwound from one stack sample. */
-inline constexpr std::uint32_t k_default_callchain_depth = 256;
+inline constexpr std::uint32_t k_max_stack_frames = 256;
 
 }  // namespace rocprofsys::services::callstack

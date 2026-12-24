@@ -10,10 +10,10 @@
 #include "services/callstack/frame_limits.hpp"
 #include "services/callstack/machine_snapshot.hpp"
 #include "services/callstack/module_map.hpp"
-#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/reader.hpp"
 #include "services/callstack/records.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_regs.hpp"
 #include "services/callstack/symbols/symbolizer.hpp"
 
 #include <fmt/format.h>
@@ -101,7 +101,7 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
         if(frames.empty())
         {
             // Nothing unwound: the innermost address alone, so the sample is not lost.
-            frames.push_back(snapshot.regs[services::callstack::k_perf_slot_rip]);
+            frames.push_back(snapshot.regs[services::callstack::k_slot_rip]);
         }
         emit_slices(snapshot.tid, snapshot.timestamp_ns, frames);
     }
@@ -197,7 +197,7 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
     // Unwinds raw snapshots, with the modules of `modules`.
     services::callstack::dwarf_unwinder unwinder{ modules };
     std::vector<std::uint64_t>          frame_buffer =
-        std::vector<std::uint64_t>(services::callstack::k_default_callchain_depth);
+        std::vector<std::uint64_t>(services::callstack::k_max_stack_frames);
     std::unordered_map<std::uint64_t, frame_strings> frame_cache;
     // Timestamp of each thread's previous sample, by tid.
     std::unordered_map<std::uint32_t, std::uint64_t> previous_timestamp;
