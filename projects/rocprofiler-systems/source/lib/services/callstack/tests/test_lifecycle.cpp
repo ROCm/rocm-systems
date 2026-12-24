@@ -205,6 +205,22 @@ pause_and_resume()
 }
 
 void
+resume_after_a_stop_while_paused()
+{
+    limit_the_time();
+    stream_units units;
+    setup_into(units);
+    pause();
+    stop();
+
+    resume();
+
+    EXPECT_TRUE(resume_times().empty());
+
+    exit_with_the_result();
+}
+
+void
 setup_again()
 {
     limit_the_time();
@@ -393,6 +409,12 @@ TEST_F(callstack_lifecycle_test_interface, setup_samples_the_published_threads)
 TEST_F(callstack_lifecycle_test_interface, resume_reports_a_time_only_after_a_pause)
 {
     EXPECT_EXIT(pause_and_resume(), ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST_F(callstack_lifecycle_test_interface, resume_after_a_stop_while_paused_does_nothing)
+{
+    EXPECT_EXIT(resume_after_a_stop_while_paused(),
+                ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST_F(callstack_lifecycle_test_interface, second_setup_restarts_the_same_sampler)

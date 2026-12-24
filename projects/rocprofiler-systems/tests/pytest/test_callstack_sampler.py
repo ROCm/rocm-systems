@@ -36,12 +36,26 @@ TRANSPOSE_THREADS = 2
 
 SLEEP_ITERATIONS = 60
 
+WINDOW_DELAY_SEC = 0.5
+WINDOW_DURATION_SEC = 0.5
+# For signals in flight when the window closes, on a loaded machine
+WINDOW_SLACK_SEC = 0.2
+# Runs well past the window's end
+WINDOW_WORKLOAD_ARGS = ["30", "2", "1000"]
+
 _SAMPLES_PER_TRACK_QUERY = """
     SELECT track.name AS name, COUNT(DISTINCT slice.ts) AS samples
     FROM slice
     INNER JOIN track ON slice.track_id = track.id
     WHERE slice.category = 'timer_sampling'
     GROUP BY track.id
+"""
+
+# A trace with a delayed window has no host slices: the samples are the only reference.
+_SAMPLED_SPAN_QUERY = """
+    SELECT COUNT(DISTINCT track_id) AS tracks, MAX(ts) - MIN(ts) AS span_ns
+    FROM slice
+    WHERE category = 'timer_sampling'
 """
 
 # The frames of one sample are one stack: nested, one per depth, with the same start
@@ -176,6 +190,29 @@ class TestCallstackSampler(RocprofsysTest):
         assert _main_track_name(result) in _tracks_with_call(
             trace, tests_dir, "main", run
         ), "No sample of the main thread has main() above run()"
+
+    @pytest.mark.sampling
+    def test_time_window(self, tests_dir):
+        result = self.run_test(
+            "sampling",
+            "parallel-overhead",
+            env=_callstack_env(
+                ROCPROFSYS_TRACE_DELAY=str(WINDOW_DELAY_SEC),
+                ROCPROFSYS_TRACE_DURATION=str(WINDOW_DURATION_SEC),
+            ),
+            run_args=WINDOW_WORKLOAD_ARGS,
+        )
+        self.assert_regex(
+            result, pass_regex=[SUMMARY_REGEX], fail_regex=[WORKER_FAILED_REGEX]
+        )
+
+        row = query_trace(_trace_of(result), _SAMPLED_SPAN_QUERY, tests_dir)[0]
+        assert row.tracks == PARALLEL_OVERHEAD_THREADS, f"{row.tracks} threads sampled"
+        span_sec = row.span_ns / 1.0e9
+        assert span_sec <= WINDOW_DURATION_SEC + WINDOW_SLACK_SEC, (
+            f"timer_sampling spans {span_sec:.3f}s, the window is "
+            f"{WINDOW_DURATION_SEC}s"
+        )
 
     @pytest.mark.sampling
     def test_fork(self):

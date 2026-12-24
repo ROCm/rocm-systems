@@ -199,6 +199,8 @@ sampler::stop()
     {
         return;
     }
+    // A stopped sampler is not a paused one: a later resume() has nothing to resume.
+    m_paused.store(false, std::memory_order_release);
     discard_requests();
     m_shutdown.store(true, std::memory_order_release);
     if(m_worker.joinable())

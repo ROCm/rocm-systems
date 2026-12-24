@@ -1230,14 +1230,16 @@ finalize_session(rocprofiler_sdk::client_registration registration)
 
     LOG_INFO("Finalizing rocprof-sys...");
 
-    stop_time_windows();
-
-    sampling::block_samples();
-
+    // Before the windows go: a window that ends removes its pause, and that resumes the
+    // sampler.
     if(get_use_callstack_sampling())
     {
         services::callstack::stop();
     }
+
+    stop_time_windows();
+
+    sampling::block_samples();
 
     thread_info::set_stop(clocks::timeline::now_ns());
 
