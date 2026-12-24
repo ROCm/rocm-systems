@@ -27,8 +27,7 @@ to_key(const agent_unique_id_t& agent)
 std::optional<agent_key_t>
 to_key(const std::optional<agent_unique_id_t>& agent)
 {
-    if(!agent.has_value()) return std::nullopt;
-    return to_key(*agent);
+    return agent ? std::optional{ to_key(*agent) } : std::nullopt;
 }
 
 pmc_key_t

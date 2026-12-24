@@ -7,6 +7,7 @@
 
 #include <cerrno>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <stdexcept>
@@ -24,19 +25,19 @@ namespace
 struct bind_value_t
 {
     sqlite3_stmt* statement;
-    int           position;
+    std::int32_t  position;
 
-    int operator()(std::monostate /*null*/) const noexcept
+    std::int32_t operator()(std::monostate /*null*/) const noexcept
     {
         return sqlite3_bind_null(statement, position);
     }
 
-    int operator()(std::int64_t value) const noexcept
+    std::int32_t operator()(std::int64_t value) const noexcept
     {
         return sqlite3_bind_int64(statement, position, value);
     }
 
-    int operator()(double value) const noexcept
+    std::int32_t operator()(double value) const noexcept
     {
         return sqlite3_bind_double(statement, position, value);
     }
@@ -44,7 +45,7 @@ struct bind_value_t
     // SQLITE_STATIC: the text outlives the statement run, so SQLite need not copy it.
     // SQLite binds a view without data as NULL. A NOT NULL column then refuses a text
     // field the client never set.
-    int operator()(std::string_view value) const noexcept
+    std::int32_t operator()(std::string_view value) const noexcept
     {
         return sqlite3_bind_text64(
             statement, position, value.data(), value.size(), SQLITE_STATIC, SQLITE_UTF8);
@@ -131,13 +132,13 @@ sqlite_database_t::finalize_statement_t::operator()(
 sqlite_database_t::sqlite_database_t()
 {
 #if defined(PH_USE_NOMUTEX_OPTIMIZATION)
-    constexpr int flags =
+    constexpr std::int32_t flags =
         SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX;
 #else
-    constexpr int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
+    constexpr std::int32_t flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
 #endif
-    sqlite3*  connection = nullptr;
-    const int result     = sqlite3_open_v2(":memory:", &connection, flags, nullptr);
+    sqlite3*           connection = nullptr;
+    const std::int32_t result = sqlite3_open_v2(":memory:", &connection, flags, nullptr);
     // SQLite hands out a connection even when opening fails; it carries the error.
     m_connection.reset(connection);
     if(result != SQLITE_OK) throw_last_error("open an in-memory database");
@@ -184,11 +185,12 @@ sqlite_database_t::run(statement_id statement, std::span<const value_t> values)
 
     const reset_guard_t reset{ handle };
 
-    int position = 0;
+    std::int32_t position = 0;
     for(const auto& value : values)
     {
         ++position;
-        if(std::visit(bind_value_t{ handle, position }, value) != SQLITE_OK)
+        if(std::visit(bind_value_t{ .statement = handle, .position = position }, value) !=
+           SQLITE_OK)
         {
             throw_last_error(fmt::format("bind value {}", position));
         }
@@ -207,7 +209,7 @@ sqlite_database_t::backup_to(const std::string& path)
     new_file_t file{ path };
 
     sqlite3*               raw_target  = nullptr;
-    const int              open_result = sqlite3_open(path.c_str(), &raw_target);
+    const std::int32_t     open_result = sqlite3_open(path.c_str(), &raw_target);
     const connection_ptr_t target{ raw_target };
 
     const auto fail = [&]() {
@@ -220,9 +222,9 @@ sqlite_database_t::backup_to(const std::string& path)
     auto* backup = sqlite3_backup_init(target.get(), "main", m_connection.get(), "main");
     if(backup == nullptr) fail();
 
-    constexpr int all_pages     = -1;
-    const int     step_result   = sqlite3_backup_step(backup, all_pages);
-    const int     finish_result = sqlite3_backup_finish(backup);
+    constexpr std::int32_t all_pages     = -1;
+    const std::int32_t     step_result   = sqlite3_backup_step(backup, all_pages);
+    const std::int32_t     finish_result = sqlite3_backup_finish(backup);
     if(step_result != SQLITE_DONE || finish_result != SQLITE_OK) fail();
     file.keep();
 }

@@ -42,8 +42,7 @@ intern(writer_state_t& state, std::string_view text)
 std::optional<row_id_t>
 intern(writer_state_t& state, const std::optional<std::string_view>& text)
 {
-    if(!text.has_value()) return std::nullopt;
-    return intern(state, *text);
+    return text ? std::optional{ intern(state, *text) } : std::nullopt;
 }
 
 void

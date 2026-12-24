@@ -5,6 +5,7 @@
 
 #include "profiler-hub/cpp/version.hpp"
 
+#include <cstdint>
 #include <string_view>
 
 namespace rocpd::data_storage::schema
@@ -12,16 +13,16 @@ namespace rocpd::data_storage::schema
 
 struct embedded_schema_t
 {
-    const char* version;
-    unsigned    major;
-    unsigned    minor;
-    unsigned    patch;
-    const char* tables;
-    const char* views;
-    const char* data_views;
-    const char* summary_views;
-    const char* metadata;
-    const char* indexes;
+    const char*   version;
+    std::uint32_t major;
+    std::uint32_t minor;
+    std::uint32_t patch;
+    const char*   tables;
+    const char*   views;
+    const char*   data_views;
+    const char*   summary_views;
+    const char*   metadata;
+    const char*   indexes;
 };
 
 }  // namespace rocpd::data_storage::schema

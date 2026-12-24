@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include <sqlite3.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -37,9 +38,10 @@ TEST(schema_test, placeholders_are_replaced)
                                       "{{view_upid}} {{schema_version_major}}"
                                       "{{schema_version_minor}}{{schema_version_patch}}",
                                       id,
-                                      { 3, 0, 1 }),
+                                      { .major = 3, .minor = 0, .patch = 1 }),
               "a_g_1 g-1 3.0.1 301");
-    EXPECT_EQ(substitute_placeholders("no placeholder", id, { 3, 0, 1 }),
+    EXPECT_EQ(substitute_placeholders(
+                  "no placeholder", id, { .major = 3, .minor = 0, .patch = 1 }),
               "no placeholder");
 }
 
@@ -47,7 +49,8 @@ TEST(schema_test, unknown_or_unfinished_placeholder_throws)
 {
     for(const auto* sql : { "{{unknown}}", "{{uuid", "{{}}" })
     {
-        EXPECT_THROW(static_cast<void>(substitute_placeholders(sql, {}, { 3, 0, 1 })),
+        EXPECT_THROW(static_cast<void>(substitute_placeholders(
+                         sql, {}, { .major = 3, .minor = 0, .patch = 1 })),
                      std::runtime_error)
             << sql;
     }
@@ -56,15 +59,19 @@ TEST(schema_test, unknown_or_unfinished_placeholder_throws)
 TEST(schema_test, schema_that_is_not_embedded_throws_before_the_database_is_used)
 {
     ::testing::StrictMock<mock_database_t> database;
-    EXPECT_THROW(create_schema(database, { 9, 9, 9 }, generate_trace_id()),
+    EXPECT_THROW(create_schema(database,
+                               { .major = 9, .minor = 9, .patch = 9 },
+                               generate_trace_id()),
                  std::runtime_error);
 }
 
 TEST(trace_id_test, ids_are_unique)
 {
     std::set<std::string> guids;
-    for(int count = 0; count < 1000; ++count)
+    for(std::uint32_t count = 0; count < 1000; ++count)
+    {
         guids.insert(generate_trace_id().guid);
+    }
     EXPECT_EQ(guids.size(), 1000U);
 }
 

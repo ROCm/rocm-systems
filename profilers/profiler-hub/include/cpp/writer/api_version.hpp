@@ -5,6 +5,9 @@
 
 #include <profiler-hub/cpp/writer/export.hpp>
 
+#include <algorithm>
+#include <cstdint>
+
 namespace profiler_hub::writer
 {
 
@@ -13,7 +16,7 @@ namespace profiler_hub::writer
  * @note Exported because it is a template argument of basic_writer: Clang hides an
  * instantiation whose template argument has a hidden type.
  */
-enum class PROFILER_HUB_API api_version : int
+enum class PROFILER_HUB_API api_version : std::int32_t
 {
     v1 = 1,
 };
@@ -24,13 +27,9 @@ inline constexpr api_version supported_api_versions[] = { api_version::v1 };
  * @brief Satisfied when these headers provide write API version `Api`.
  */
 template <api_version Api>
-concept supported_api = [] {
-    for(const auto version : supported_api_versions)
-    {
-        if(version == Api) return true;
-    }
-    return false;
-}();
+concept supported_api =
+    std::ranges::any_of(supported_api_versions,
+                        [](api_version version) { return version == Api; });
 
 }  // namespace profiler_hub::writer
 
@@ -45,6 +44,6 @@ namespace profiler_hub
  * @return true when a writer of that version can be constructed
  */
 [[nodiscard]] PROFILER_HUB_API bool
-is_writer_api_supported(int version) noexcept;
+is_writer_api_supported(std::int32_t version) noexcept;
 
 }  // namespace profiler_hub

@@ -10,7 +10,7 @@ namespace profiler_hub::writer::v1
 
 /** The INSERT statements for rocpd schema 3.0.1. */
 inline constexpr insert_sql_t insert_sql{
-    .schema_version = { 3, 0, 1 },
+    .schema_version = { .major = 3, .minor = 0, .patch = 1 },
 
     .string = R"sql(
 INSERT INTO rocpd_string{{uuid}}
