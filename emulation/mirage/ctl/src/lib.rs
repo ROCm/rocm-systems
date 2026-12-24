@@ -842,9 +842,8 @@ pub struct RunArgs {
     /// `--exec-mode`, `-o`/`--option`, `--plugin` — cannot also be
     /// honoured and are refused rather than ignored. Put them in the
     /// config file instead. `--cpu-thread-budget`, `--wait-checking` and
-    /// `--bit-exact` are applied to a session copy of the file. A saved
-    /// profile's `arithmetic_semantics` overrides the file even with
-    /// `--bit-exact=false`. Remove that profile option to use the file's policy.
+    /// `--bit-exact` are applied to a session copy of the file. Only one of the
+    /// profile and the config file may specify arithmetic.
     #[arg(
         long,
         value_name = "PATH",
@@ -1920,7 +1919,17 @@ fn check_option_keys(emulator: &str, schema: &[String], keys: &[String]) -> anyh
         anyhow::bail!(
             "unknown option `{key}` for emulator `{emulator}`; \
              it accepts: {}. See `mirage emulators -l`.",
-            schema.join(", ")
+            schema
+                .iter()
+                .map(|name| {
+                    if is_profile_arithmetic_option(name) {
+                        format!("{name} (profile only)")
+                    } else {
+                        name.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     Ok(())
@@ -2140,6 +2149,10 @@ const CPU_THREAD_BUDGET_OPTION: &str = "cpu_thread_budget";
 const WAIT_CHECKING_OPTION: &str = "wait_checking";
 const ARITHMETIC_SEMANTICS_OPTION: &str = "arithmetic_semantics";
 
+fn is_profile_arithmetic_option(key: &str) -> bool {
+    matches!(key, "arithmetic_semantics" | "arithmetic_strict")
+}
+
 /// Resolve `--config <path>` to an absolute path, having checked that it
 /// is a config file the emulator can actually be given.
 ///
@@ -2219,13 +2232,19 @@ fn apply_profile_overrides(
     profile: &mut ProfileDef,
     a: &RunArgs,
 ) -> anyhow::Result<MaybeRef<ProfileDef>> {
+    let backend = a.emulator.as_ref().unwrap_or(&profile.emulator.emulator);
+    anyhow::ensure!(
+        backend != "rocjitsu-dbt"
+            || (a.config.is_none() && !profile.emulator.options.contains_key("config")),
+        "rocjitsu-dbt executes on hardware and cannot use --config or a saved emulator.options.config"
+    );
     // A saved arithmetic policy applies even when there are no CLI overrides.
     // Validate it against the backend selected for this run before returning a reference.
     if profile
         .emulator
         .options
         .contains_key(ARITHMETIC_SEMANTICS_OPTION)
-        && let Some(spec) = find_emulator(a.emulator.as_ref().unwrap_or(&profile.emulator.emulator))
+        && let Some(spec) = find_emulator(backend)
     {
         check_option_keys(
             &spec.name,
@@ -2323,6 +2342,12 @@ fn apply_profile_overrides(
         .iter()
         .map(|opt| parse_option(opt))
         .collect::<anyhow::Result<_>>()?;
+    for (key, _) in &options {
+        anyhow::ensure!(
+            !is_profile_arithmetic_option(key),
+            "-o {key} is unsupported; arithmetic emulator options are profile only. Use --bit-exact for a launch override"
+        );
+    }
     let plugins: Vec<(String, SimpleMap)> = a
         .plugins
         .iter()
@@ -2371,12 +2396,7 @@ fn apply_profile_overrides(
             SimpleValue::String(mode.clone()),
         );
     }
-    if a.bit_exact {
-        profile.emulator.options.insert(
-            ARITHMETIC_SEMANTICS_OPTION.to_string(),
-            SimpleValue::String("bit_exact_best_effort".into()),
-        );
-    }
+    profile.emulator.launch_bit_exact = a.bit_exact;
     // Drop-in `--config <path>`: an explicit emulator config file
     // (the upstream `rocjitsu --config`). Stored as the `config`
     // emulator option (absolute, so it resolves regardless of the
@@ -3484,6 +3504,7 @@ mod tests {
             name: "mi450x".to_string(),
             description: None,
             emulator: EmulatorDef {
+                launch_bit_exact: false,
                 extra: Default::default(),
                 emulator: EmulatorKind::from("rocjitsu"),
                 plugins: Default::default(),
@@ -4023,49 +4044,63 @@ mod tests {
     }
 
     #[test]
-    fn bit_exact_overrides_profile_and_options_only_when_enabled() {
-        for enabled in [false, true] {
-            let mut p = sample_profile();
-            p.emulator.options.insert(
-                "arithmetic_semantics".into(),
-                SimpleValue::String("bit_exact_strict".into()),
-            );
-            let args = if enabled {
-                vec!["--bit-exact", "--", "./app"]
-            } else {
-                vec!["--", "./app"]
-            };
-            let a = parse_run(&args).unwrap();
-            assert_eq!(a.bit_exact, enabled);
-            apply_profile_overrides(&mut p, &a).unwrap();
-            assert_eq!(
-                p.emulator.options["arithmetic_semantics"],
-                SimpleValue::String(
-                    if enabled {
-                        "bit_exact_best_effort"
-                    } else {
-                        "bit_exact_strict"
-                    }
-                    .into()
-                )
-            );
-        }
-        let a = parse_run(&["--config", "cfg.json", "--bit-exact", "--", "./app"]).unwrap();
-        assert!(a.bit_exact);
-        let a = parse_run(&[
-            "-o",
-            "arithmetic_semantics=loose",
-            "--bit-exact",
+    fn arithmetic_option_typo_identifies_profile_only_keys() {
+        let err = check_option_keys(
+            "rocjitsu",
+            &[ARITHMETIC_SEMANTICS_OPTION.into()],
+            &["arithmetic_semantic".into()],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("arithmetic_semantics (profile only)"), "{err}");
+    }
+
+    #[test]
+    fn hardware_dbt_rejects_cli_and_saved_simulator_configs() {
+        let mut profile = sample_profile();
+        let cli = parse_run(&[
+            "--emulator",
+            "rocjitsu-dbt",
+            "--config",
+            "gpu.json",
             "--",
             "./app",
         ])
         .unwrap();
-        let mut p = sample_profile();
-        apply_profile_overrides(&mut p, &a).unwrap();
-        assert_eq!(
-            p.emulator.options["arithmetic_semantics"],
-            SimpleValue::String("bit_exact_best_effort".into())
-        );
+        let err = apply_profile_overrides(&mut profile, &cli)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("executes on hardware"), "{err}");
+
+        profile.emulator.emulator = "rocjitsu-dbt".into();
+        profile
+            .emulator
+            .options
+            .insert("config".into(), SimpleValue::String("gpu.json".into()));
+        let err = apply_profile_overrides(&mut profile, &RunArgs::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("executes on hardware"), "{err}");
+    }
+
+    #[test]
+    fn bit_exact_is_a_session_flag_and_generic_arithmetic_options_are_rejected() {
+        for (flag, enabled) in [("--bit-exact", true), ("--bit-exact=false", false)] {
+            let mut profile = sample_profile();
+            let saved = SimpleValue::String("bit_exact_strict".into());
+            profile
+                .emulator
+                .options
+                .insert(ARITHMETIC_SEMANTICS_OPTION.into(), saved.clone());
+            let a = parse_run(&[flag, "--", "./app"]).unwrap();
+            apply_profile_overrides(&mut profile, &a).unwrap();
+            assert_eq!(profile.emulator.launch_bit_exact, enabled);
+            assert_eq!(profile.emulator.options[ARITHMETIC_SEMANTICS_OPTION], saved);
+        }
+        for option in ["arithmetic_semantics=loose", "arithmetic_strict=false"] {
+            let a = parse_run(&["-o", option, "--bit-exact", "--", "./app"]).unwrap();
+            assert!(apply_profile_overrides(&mut sample_profile(), &a).is_err());
+        }
         assert!(!run_long_help().contains("--arithmetic-semantics"));
         assert!(run_long_help().contains("--bit-exact"));
         assert!(

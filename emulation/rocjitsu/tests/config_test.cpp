@@ -3339,7 +3339,7 @@ TEST(ConfigLoaderTest, RejectsInvalidDbtGuestFlatBufferEnums) {
 
     util::StringDiagnostic diagnostic;
     EXPECT_TRUE(config::dbt_guest_from_fb(
-                    flatbuffers::GetRoot<fb::DbtGuestConfig>(builder.GetBufferPointer()),
+                    flatbuffers::GetRoot<fb::DbtGuestConfig>(builder.GetBufferPointer()), nullptr,
                     diagnostic.emitter())
                     .failed());
     EXPECT_EQ(diagnostic.message(), field == 0 ? "dbt_guest.execution_backend is invalid"
@@ -4759,6 +4759,29 @@ TEST(ConfigLoaderTest, RejectsUnknownDbtExecutionBackend) {
   auto result = config::load_dbt_guest_config_from_file(file.path(), config_diagnostic.emitter());
   EXPECT_TRUE(result.failed());
   EXPECT_THAT(config_diagnostic.message(), testing::HasSubstr("Failed to parse JSON config"));
+}
+
+TEST(ConfigLoaderTest, ExternalDbtSimulatorOwnsTheArithmeticPolicy) {
+  test::ScopedTempFile file;
+  ASSERT_TRUE(write_temp_config(file, R"({
+    "config_version":2,"arithmetic":{"semantics":"loose"},
+    "dbt_guest":{"enabled":true,"execution_backend":"simulator","simulator_config":"host.json"}
+  })"));
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter()).failed());
+  EXPECT_NE(diagnostic.message().find("host.json"), std::string::npos) << diagnostic.message();
+}
+
+TEST(ConfigLoaderTest, HardwareDbtRejectsArithmeticPolicy) {
+  test::ScopedTempFile file;
+  ASSERT_TRUE(write_temp_config(file, R"({
+    "config_version":2,"arithmetic":{"semantics":"bit_exact_strict"},
+    "dbt_guest":{"enabled":true,"execution_backend":"hardware"}
+  })"));
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(config::load_dbt_guest_config_from_file(file.path(), diagnostic.emitter()).failed());
+  EXPECT_THAT(diagnostic.message(),
+              testing::HasSubstr("arithmetic applies only to CPU simulation"));
 }
 
 TEST(ConfigLoaderTest, RejectsSimulatorConfigForHardwareDbtBackend) {

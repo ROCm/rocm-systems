@@ -554,6 +554,7 @@ mod tests {
 
     fn def_with(topology: MaybeRef<TopologyDef>) -> EmulatorDef {
         EmulatorDef {
+            launch_bit_exact: false,
             extra: Default::default(),
             emulator: NAME.to_string(),
             plugins: Default::default(),

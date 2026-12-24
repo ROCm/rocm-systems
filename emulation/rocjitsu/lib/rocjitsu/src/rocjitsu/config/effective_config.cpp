@@ -528,6 +528,13 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
     if (mode > static_cast<uint8_t>(amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus)) {
       return emit_error.emit() << "invalid arithmetic semantics override";
     }
+    auto source = with_parsed_simulation_config_json(
+        rewritten, kEmbeddedSchema, emit_error, [&](const fb::SimulationConfig *config) {
+          return arithmetic_from_fb(config->arithmetic(), emit_error);
+        });
+    if (source.failed()) {
+      return Result::failure();
+    }
     auto original = json_top_level_field(rewritten, "arithmetic", emit_error);
     if (original.failed()) {
       return Result::failure();

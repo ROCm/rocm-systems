@@ -733,6 +733,7 @@ mod tests {
                 name: "hotswap-test".to_string(),
                 description: None,
                 emulator: mirage_core::emulator::EmulatorDef {
+                    launch_bit_exact: false,
                     extra: Default::default(),
                     emulator: "hotswap".to_string(),
                     plugins: Default::default(),

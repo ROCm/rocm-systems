@@ -19,6 +19,7 @@
 
 namespace rocjitsu::fb {
 struct DbtGuestConfig;
+struct ArithmeticPolicyConfig;
 } // namespace rocjitsu::fb
 
 namespace rocjitsu::config {
@@ -106,6 +107,7 @@ util::Result validate_dbt_simulator_device_limits(const DbtGuestConfig &guest,
 /// execution-backend or guest/host silicon-revision enum values, or an enabled
 /// hardware backend that specifies simulator_config.
 util::FailureOr<DbtGuestConfig> dbt_guest_from_fb(const fb::DbtGuestConfig *guest,
+                                                  const fb::ArithmeticPolicyConfig *arithmetic,
                                                   util::DiagnosticEmitter emit_error);
 
 /// @brief Load only dbt_guest from a rocjitsu JSON config.

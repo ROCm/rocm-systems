@@ -27,6 +27,7 @@ fn sim_config_round_trip() {
             .next()
             .expect("at least one builtin agent");
         let def = EmulatorDef {
+            launch_bit_exact: false,
             extra: Default::default(),
             emulator: "rocjitsu".to_string(),
             plugins: Default::default(),
@@ -63,6 +64,7 @@ fn gpus_per_node_drives_num_gpus() {
         .expect("at least one builtin agent");
 
     let def = EmulatorDef {
+        launch_bit_exact: false,
         extra: Default::default(),
         emulator: "rocjitsu".to_string(),
         plugins: Default::default(),
@@ -107,6 +109,7 @@ fn injection_emits_rccl_env_defaults() {
         .expect("at least one builtin agent");
 
     let emulator = EmulatorDef {
+        launch_bit_exact: false,
         extra: Default::default(),
         emulator: "rocjitsu".to_string(),
         plugins: Default::default(),
@@ -198,6 +201,7 @@ fn injection_names_the_daemon_hosting_process_in_daemon_mode() {
     let backend = get_emulator_backend("rocjitsu").expect("rocjitsu backend registered");
     let injection_for = |daemon: bool| {
         let emulator = EmulatorDef {
+            launch_bit_exact: false,
             extra: Default::default(),
             emulator: "rocjitsu".to_string(),
             plugins: Default::default(),
@@ -271,6 +275,7 @@ fn dropin_config_keeps_its_runtime_dir_inside_the_session() {
     std::fs::write(&user_config, b"{}\n").unwrap();
 
     let mut emulator = EmulatorDef {
+        launch_bit_exact: false,
         extra: Default::default(),
         emulator: "rocjitsu".to_string(),
         plugins: Default::default(),
