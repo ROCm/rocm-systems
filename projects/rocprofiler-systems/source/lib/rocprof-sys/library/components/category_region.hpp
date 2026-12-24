@@ -841,6 +841,10 @@ category_region<CategoryT>::start_impl(std::string_view name, std::string cache_
         }
     }
 
+    // let the matching pop through if the trace window closes before it, including
+    // when timemory is off and push_timemory() does not run
+    tracing::thread_has_pushed<CategoryT>() = true;
+
     if constexpr(_ct_use_timemory)
     {
         if(get_use_timemory())

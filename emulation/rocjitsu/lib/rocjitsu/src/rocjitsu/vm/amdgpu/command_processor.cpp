@@ -264,11 +264,18 @@ bool CommandProcessor::has_pending_aql_dispatch_work() const {
 
 bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> process_id,
                                                    std::optional<uint32_t> queue_id) const {
+  // The owning XCD tracks packet retirement and signal publication. A peer can
+  // still hold empty or already-published shares after the owner retires the
+  // packet. PM4 indirect buffers use total_wgs to count local completion tokens.
+  const auto entry_pending = [](const DispatchEntry &entry) {
+    return !entry.fanout_peer || (entry.total_wgs != 0 && !entry.grid_share_published) ||
+           entry.grid_faulted();
+  };
   {
     std::lock_guard lock(fanout_inbox_mutex_);
     if (std::ranges::any_of(fanout_inbox_, [&](const DispatchEntry &entry) {
           return (!process_id || entry.process_id == *process_id) &&
-                 (!queue_id || entry.queue_id == *queue_id);
+                 (!queue_id || entry.queue_id == *queue_id) && entry_pending(entry);
         })) {
       return true;
     }
@@ -290,7 +297,7 @@ bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> proce
         (queue_id && queue.queue_id != *queue_id)) {
       return false;
     }
-    if (queue.has_pending_commands() || queue.faulted || queue.command_fault_pending ||
+    if (queue.has_pending_commands(entry_pending) || queue.faulted || queue.command_fault_pending ||
         queue.publication_faulted || queue.publication_retry_pending ||
         queue.idle_publication.active() || queue.scratch_request.active() ||
         queue.scratch_reclaim.active()) {

@@ -1323,7 +1323,7 @@ rdc_status_t RdcStandaloneHandler::rdc_instance_profile_get(
     rdc_resource_profile_t* profile) {
   ::rdc::GetInstanceProfileRequest request;
   request.set_entity_index(entity_index);
-  request.set_resource_type(static_cast<uint32_t>(resource_type));
+  request.set_resource_type(static_cast<uint32_t>(enum_value(resource_type)));
 
   ::rdc::GetInstanceProfileResponse reply;
   rdc_status_t err_status = call(&Stub::GetInstanceProfile, request, &reply);
