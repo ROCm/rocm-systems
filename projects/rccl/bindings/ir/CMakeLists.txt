@@ -169,6 +169,21 @@ set(IR_SRC_INCLUDES
   -I${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+# The staged RCCL and rocSHMEM device headers both IR targets compile, as
+# dependencies of their clang steps. Tracked explicitly: DEPFILE support for custom
+# commands is not available with every generator supported by RCCL's CMake minimum.
+file(GLOB_RECURSE RCCL_DEVICE_HEADER_DEPS CONFIGURE_DEPENDS
+  "${CMAKE_BINARY_DIR}/include/*.h"
+  "${CMAKE_BINARY_DIR}/include/*.hpp"
+  "${CMAKE_BINARY_DIR}/include/*.cuh"
+  "${IR_HIPIFY_DIR}/src/include/*.h"
+  "${IR_HIPIFY_DIR}/src/include/*.hpp"
+  "${IR_HIPIFY_DIR}/src/include/*.cuh"
+  "${IR_HIPIFY_DIR}/src/device/*.h"
+  "${IR_HIPIFY_DIR}/src/device/*.hpp"
+  "${IR_HIPIFY_DIR}/src/device/*.cuh"
+)
+
 ##### Stage the public wrapper header into build/include #####
 # Owned by one utility target so the copy runs once under -j, not once per dependent target.
 set(WRAPPER_HEADER_SRC ${CMAKE_CURRENT_SOURCE_DIR}/nccl_device_wrapper.h)
@@ -220,12 +235,16 @@ add_custom_command(
   OUTPUT ${UNOPTIMIZED_BC}
   COMMAND ${CMAKE_COMMAND} -E make_directory ${OBJDIR}
   COMMAND ${CLANG_EXECUTABLE} ${CLANG_FLAGS} ${LLVM_SRC} -o ${UNOPTIMIZED_BC}
-  # Track both the impl TU (clang's direct input) and the wrapper header it
-  # transitively includes (plus src/util.h's type lists). Without the wrapper
-  # header dep, editing nccl_device_wrapper.h would not retrigger this
-  # command. Ordering against the staging copy comes from
-  # add_dependencies(llvm_ir nccl_device_wrapper_header) below.
+  # Track the impl TU (clang's direct input), the wrapper header it
+  # transitively includes (plus src/util.h's type lists), and the staged RCCL
+  # and rocSHMEM device headers it compiles. Without them, editing
+  # nccl_device_wrapper.h or a device header (e.g. a GIN backend's) would not
+  # retrigger this command, and librccl_device.bc would keep the old code.
+  # Ordering against the staging copies comes from
+  # add_dependencies(llvm_ir nccl_device_wrapper_header) below and the
+  # parent's add_dependencies on copy_nccl_device_headers.
   DEPENDS ${LLVM_SRC} ${LLVM_IMPL_HEADERS} ${WRAPPER_HEADER_SRC}
+          ${RCCL_DEVICE_HEADER_DEPS}
   COMMENT "Generating unoptimized LLVM bitcode for ${BITCODE_LIB_ARCH}..."
   VERBATIM
 )
@@ -365,20 +384,6 @@ set(LTO_IR_CLANG_FLAGS
   -D__CUDACC_EXTENDED_LAMBDA__
   ${NCCL_DEVICE_DEFINES}
   -D__HIP_PLATFORM_AMD__=1
-)
-
-# Track staged device headers explicitly; DEPFILE support for custom commands
-# is not available with every generator supported by RCCL's CMake minimum.
-file(GLOB_RECURSE RCCL_DEVICE_HEADER_DEPS CONFIGURE_DEPENDS
-  "${CMAKE_BINARY_DIR}/include/*.h"
-  "${CMAKE_BINARY_DIR}/include/*.hpp"
-  "${CMAKE_BINARY_DIR}/include/*.cuh"
-  "${IR_HIPIFY_DIR}/src/include/*.h"
-  "${IR_HIPIFY_DIR}/src/include/*.hpp"
-  "${IR_HIPIFY_DIR}/src/include/*.cuh"
-  "${IR_HIPIFY_DIR}/src/device/*.h"
-  "${IR_HIPIFY_DIR}/src/device/*.hpp"
-  "${IR_HIPIFY_DIR}/src/device/*.cuh"
 )
 
 ##### Step 1: clang -> raw LTO IR #####
