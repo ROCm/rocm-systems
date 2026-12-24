@@ -20,6 +20,8 @@ This section provides an overview of ROCm Compute Profiler's CLI analysis featur
 
 * :ref:`Roofline HTML generation <roofline-html-generation>`: Generate interactive HTML roofline charts from profiling data.
 
+* :ref:`Roofline detailed CSV export <roofline-detailed-csv>`: Per-kernel roofline metrics exported as CSV files, one per arithmetic precision.
+
 Run ``rocprof-compute analyze -h`` for more details.
 
 .. _cli-walkthrough:
@@ -797,6 +799,108 @@ Below is an example of the interactive HTML plot:
    :align: center
    :alt: HTML interactive plot
    :width: 800
+
+.. _roofline-detailed-csv:
+
+**Roofline detailed CSV export**
+
+Analyze mode writes one CSV file per floating-point precision into the workload
+directory. Each file is named ``roofline_detailed_<dtype>.csv``, where
+``<dtype>`` is the precision label (for example ``FP32``, ``FP16``, ``FP8``).
+A file is written only for precisions that have valid roofline ceiling data.
+
+.. note::
+
+   Integer datatypes (I8, I32, I64) are not included in the CSV export.
+   The roofline analysis currently measures floating-point operations only,
+   so integer CSVs are skipped to avoid reporting misleading values.
+
+The CSV contains one row per profiled kernel. Columns fall into three groups:
+kernel identity and timing, limiter and performance, and per-memory-level
+bandwidth.
+
+**Kernel identity and timing columns**
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Column
+     - Description
+   * - Kernel
+     - Kernel name.
+   * - Total FLOPs
+     - Estimated total floating-point operations, computed as
+       ``Performance (GFLOPs/s) * Duration (ns)``.
+   * - Dispatch Count (%)
+     - Percentage of total application dispatches that this kernel represents.
+   * - Dispatch Count
+     - Number of dispatches of this kernel.
+   * - Dispatch Count Total
+     - Total dispatches across all kernels in the workload.
+   * - Duration (%)
+     - Percentage of total GPU time spent in this kernel.
+   * - Duration (ns)
+     - Aggregate wall time of this kernel in nanoseconds.
+   * - Duration Total (ns)
+     - Total GPU time across all kernels in the workload.
+
+**Limiter and performance columns**
+
+These five columns change per precision because they depend on the compute
+ceiling, which varies by datatype. All other columns are identical across
+the per-dtype files.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Column
+     - Description
+   * - Limiter Category
+     - Whether the kernel is limited by ``Memory`` or ``Compute``.
+   * - Limiter Detail
+     - The specific limiter, for example ``HBM`` or ``FP32``.
+   * - Performance (GFLOPs/s)
+     - Achieved throughput of the kernel.
+   * - Performance (%)
+     - Achieved throughput as a percentage of the roofline peak for this
+       precision.
+   * - Roofline Peak (GFLOPs/s)
+     - Peak throughput of the limiter ceiling for this precision.
+
+**Per-memory-level columns**
+
+The following four columns repeat for each memory level in the cache
+hierarchy. The levels depend on the GPU architecture (for example ``L1``,
+``L2``, ``HBM`` on CDNA, or ``L0``, ``VRAM`` on RDNA4). Each level name
+replaces ``{Level}`` in the column header.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Column
+     - Description
+   * - {Level} AI
+     - Arithmetic intensity at this memory level, in FLOPs per byte.
+   * - {Level} Bandwidth Used (%)
+     - Achieved bandwidth as a percentage of the peak bandwidth at this level.
+   * - {Level} Bandwidth Used (GB/s)
+     - Achieved bandwidth in GB/s, computed as
+       ``Performance (GFLOPs/s) / AI``.
+   * - {Level} Bandwidth Peak (GB/s)
+     - Empirical peak bandwidth at this memory level.
+
+The CSV is generated alongside the interactive HTML roofline plot during
+analyze mode. No extra flags are needed.
+
+.. code-block:: shell-session
+
+   $ ls workloads/vcopy/MI350/roofline_detailed_*.csv
+   workloads/vcopy/MI350/roofline_detailed_FP16.csv
+   workloads/vcopy/MI350/roofline_detailed_FP32.csv
+   workloads/vcopy/MI350/roofline_detailed_FP64.csv
 
 .. _analysis-baseline-comparison:
 

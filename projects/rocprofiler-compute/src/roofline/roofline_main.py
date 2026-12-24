@@ -48,8 +48,10 @@ from utils.roofline_calc import (
     XMIN,
     OpsSupport,
     construct_roof,
+    detailed_csv_rows,
     machine_ceilings,
     roofline_mem_levels,
+    write_detailed_csv,
 )
 from utils.specs import MachineSpecs
 
@@ -197,6 +199,46 @@ class Roofline:
                 mspec=self.__mspec,
             )
         return self.__ceiling_by_dtype[dtype]
+
+    def _write_detailed_csv(self, dtype: str) -> None:
+        """Write roofline_detailed_<dtype>.csv when ceilings and kernels exist."""
+        if not self.__ai_data or not self.__ai_data.get("kernelNames"):
+            return
+        # Skip integer dtypes — no integer-op AI metrics available.
+        if _figure_class(dtype) == "OP":
+            return
+        ceiling_data = self._ceiling_for_dtype(dtype)
+        cache_hierarchy = roofline_mem_levels(
+            self.__mspec.gpu_arch, self.__mspec.gpu_model
+        )
+        # Only this dtype's compute ceilings, not all on the figure.
+        compute_peaks = [
+            ComputePeak(f"{dtype} {label}", peak)
+            for key, label in self._compute_paths(dtype)
+            for peak in [self._peak_value(ceiling_data, key)]
+            if peak and peak > 0
+        ]
+        rows = detailed_csv_rows(
+            self.__ai_data,
+            ceiling_data,
+            cache_hierarchy,
+            self._determine_kernel_limiter,
+            compute_peaks,
+        )
+        if not rows:
+            return
+        workload_dir = self.__run_parameters.get("workload_dir")
+        if not workload_dir:
+            return
+        csv_path = Path(str(workload_dir)) / f"roofline_detailed_{dtype}.csv"
+        if csv_path.exists():
+            console_debug(
+                "roofline",
+                f"roofline_detailed_{dtype}.csv already exists, skipping",
+            )
+            return
+        write_detailed_csv(csv_path, rows)
+        console_debug("roofline", f"roofline_detailed_{dtype}.csv saved to {csv_path}")
 
     def _canonical_frame_bounds(self) -> tuple[float, float, float, float]:
         """Return this machine's shared frame, computing it only once."""
@@ -649,6 +691,7 @@ class Roofline:
                 continue
             figures[ops_flops] = figure
             datatype_lists[ops_flops] += "_" + str(dt)
+            self._write_detailed_csv(str(dt))
 
         return (
             figures["OP"],
