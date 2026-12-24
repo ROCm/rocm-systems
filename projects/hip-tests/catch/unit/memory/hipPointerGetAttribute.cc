@@ -226,7 +226,7 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_HostDeviceOrdinal) {
   Nbytes = N * sizeof(int);
   int* A_h;
   unsigned int data = 0;
-  size_t data1 = 0;
+  size_t data1 = ~size_t{0};
   A_h = reinterpret_cast<int*>(malloc(Nbytes));
   for (unsigned int i = 0; i < N; i++) {
     A_h[i] = INT_VAL;
@@ -235,6 +235,12 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_HostDeviceOrdinal) {
                                  reinterpret_cast<hipDeviceptr_t>(A_h)) == hipErrorInvalidValue);
   REQUIRE(hipPointerGetAttribute(&data1, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
                                  reinterpret_cast<hipDeviceptr_t>(A_h)) == hipErrorInvalidValue);
+  REQUIRE(data1 == 0);
+  data1 = ~size_t{0};
+  hipPointer_attribute attr = HIP_POINTER_ATTRIBUTE_RANGE_SIZE;
+  void* ptrs[] = {&data1};
+  HIP_CHECK(hipDrvPointerGetAttributes(1, &attr, ptrs, reinterpret_cast<hipDeviceptr_t>(A_h)));
+  REQUIRE(data1 == 0);
   free(A_h);
 }
 #endif
