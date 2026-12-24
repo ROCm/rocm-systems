@@ -9,10 +9,12 @@
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/record_header.hpp"
 
+#include "logger/debug.hpp"
 #include "policies/thread_state_policy.hpp"
 
 #include <atomic>
 #include <cassert>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +25,7 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+#include <utility>
 
 #include <unistd.h>
 
@@ -129,6 +132,13 @@ public:
         m_worker->stop(current_pid);
     }
 
+    /**
+     * @brief Copies one record into the ring buffer; waits for a flush if it is full.
+     *
+     * A record larger than the whole buffer is skipped with a warning.
+     *
+     * @throws std::runtime_error if the storage is not running or stops meanwhile.
+     */
     template <typename Type>
         requires type_traits::cacheable<Type, TypeIdentifierEnum>
     auto store(const Type& value)
@@ -141,6 +151,19 @@ public:
 
         const record_header<TypeIdentifierEnum> header{ .type = Type::type_identifier,
                                                         .size = get_size(value) };
+        const size_t record_size = k_header_size<TypeIdentifierEnum> + header.size;
+
+        auto const thread_state_guard =
+            ThreadStatePolicy::scoped(ThreadStatePolicy::Internal);
+
+        // The ring keeps room for a fragment marker behind every record.
+        if((record_size + k_header_size<TypeIdentifierEnum>) > k_buffer_size) [[unlikely]]
+        {
+            LOG_WARNING("Trace record of {} bytes is larger than the trace cache buffer "
+                        "and is missing from the trace",
+                        record_size);
+            return;
+        }
 
         // Hold the mutex for the entire reserve-and-write operation so that
         // the flush worker thread never reads a buffer region whose write is
@@ -148,11 +171,9 @@ public:
         // for position management; extending the critical section to cover the
         // actual memcpy closes the window that TSan (correctly) flags.
         //
-        auto const thread_state_guard =
-            ThreadStatePolicy::scoped(ThreadStatePolicy::Internal);
-        std::lock_guard const scope{ m_mutex };
+        std::unique_lock lock{ m_mutex };
 
-        auto* buf = reserve_memory_space(k_header_size<TypeIdentifierEnum> + header.size);
+        auto* buf = wait_for_memory_space(lock, record_size);
         write_record(buf, header, value);
     }
 
@@ -174,6 +195,8 @@ private:
         size_t const _head = m_head;
         size_t const _tail = m_tail;
 
+        bool const is_flush_requested = std::exchange(m_flush_requested, false);
+
         if(_head == _tail)
         {
             return;
@@ -181,11 +204,12 @@ private:
 
         auto const used_space =
             _head > _tail ? (_head - _tail) : (k_buffer_size - _tail + _head);
-        if(!force && used_space < k_flush_threshold)
+        if(!force && !is_flush_requested && used_space < k_flush_threshold)
         {
             return;
         }
         m_tail = m_head;
+        m_space_available.notify_all();
 
         if(_head > _tail)
         {
@@ -222,18 +246,56 @@ private:
         m_head = 0;
     }
 
-    // Caller must hold m_mutex.
+    // Caller holds m_mutex. Returns nullptr if unflushed data is in the way. A write
+    // never moves m_head onto m_tail, because equal positions mean an empty buffer.
     [[nodiscard]] __attribute__((always_inline)) std::uint8_t* reserve_memory_space(
-        const size_t& number_of_bytes)
+        size_t number_of_bytes)
     {
-        if(__builtin_expect((m_head + number_of_bytes +
-                             k_header_size<TypeIdentifierEnum>) > k_buffer_size,
-                            0))
+        if(m_head < m_tail)
         {
-            fragment_memory();
+            // Wrapped: only [m_head, m_tail) is free.
+            if((m_head + number_of_bytes) >= m_tail) [[unlikely]]
+            {
+                return nullptr;
+            }
+        }
+        else if((m_head + number_of_bytes + k_header_size<TypeIdentifierEnum>) >
+                k_buffer_size) [[unlikely]]
+        {
+            if(number_of_bytes < m_tail)
+            {
+                fragment_memory();
+            }
+            else if(m_head == m_tail)
+            {
+                m_head = 0;
+                m_tail = 0;
+            }
+            else
+            {
+                return nullptr;
+            }
         }
         auto* ptr = m_buffer->data() + m_head;
         m_head += number_of_bytes;
+        return ptr;
+    }
+
+    [[nodiscard]] std::uint8_t* wait_for_memory_space(std::unique_lock<std::mutex>& lock,
+                                                      size_t number_of_bytes)
+    {
+        auto* ptr = reserve_memory_space(number_of_bytes);
+        while(ptr == nullptr) [[unlikely]]
+        {
+            if(!is_running())
+            {
+                throw std::runtime_error(
+                    "Buffered storage stopped while a record was waiting for space");
+            }
+            m_flush_requested = true;
+            m_space_available.wait_for(lock, k_cache_file_flush_timeout);
+            ptr = reserve_memory_space(number_of_bytes);
+        }
         return ptr;
     }
 
@@ -245,6 +307,8 @@ private:
     std::shared_ptr<typename WorkerFactory::worker_t> m_worker;
 
     std::mutex                      m_mutex;
+    std::condition_variable         m_space_available;
+    bool                            m_flush_requested{ false };
     size_t                          m_head{ 0 };
     size_t                          m_tail{ 0 };
     std::unique_ptr<buffer_array_t> m_buffer{ std::make_unique<buffer_array_t>() };

@@ -1,8 +1,10 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "core/trace_cache/archive.hpp"
 #include "core/trace_cache/buffer_storage.hpp"
 #include "core/trace_cache/cacheable.hpp"
+#include "core/trace_cache/record_header.hpp"
 #include "mocked_types.hpp"
 #include <cstdint>
 
@@ -11,9 +13,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
+#include <future>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -37,6 +42,50 @@ verify_buffer_contains(const T& sample, const std::uint8_t* buffer, size_t& buff
     auto const    deserialized = rocprofsys::trace_cache::deserialize<T>(deserialize_ptr);
     EXPECT_EQ(deserialized, sample);
     buffer_pos += size;
+}
+
+template <typename T>
+size_t
+stored_size(const T& sample)
+{
+    return rocprofsys::trace_cache::k_header_size<test_type_identifier_t> +
+           rocprofsys::trace_cache::get_size(sample);
+}
+
+// Does not count the padding that the ring writes when it wraps.
+size_t
+count_records(const std::string& stream)
+{
+    size_t record_count = 0;
+    size_t stream_pos   = 0;
+    while(stream_pos < stream.size())
+    {
+        auto type_id = test_type_identifier_t::fragmented_space;
+        std::memcpy(&type_id, stream.data() + stream_pos, sizeof(type_id));
+        stream_pos += sizeof(type_id);
+
+        size_t size = 0;
+        std::memcpy(&size, stream.data() + stream_pos, sizeof(size));
+        stream_pos += sizeof(size) + size;
+
+        if(type_id != test_type_identifier_t::fragmented_space)
+        {
+            ++record_count;
+        }
+    }
+    return record_count;
+}
+
+template <typename... Samples>
+void
+expect_stream_holds(const std::string& stream, const Samples&... samples)
+{
+    ASSERT_EQ(stream.size(), (stored_size(samples) + ...));
+
+    // The cache file is raw bytes, so the stream is read back as such.
+    const auto* buffer     = reinterpret_cast<const std::uint8_t*>(stream.data());
+    size_t      buffer_pos = 0;
+    (verify_buffer_contains(samples, buffer, buffer_pos), ...);
 }
 
 struct mock_worker_t
@@ -448,26 +497,7 @@ TEST_F(buffer_storage_test, concurrent_mixed_type_store)
     std::string buffer_data = g_mock_worker->m_output_string_stream.str();
     EXPECT_FALSE(buffer_data.empty());
 
-    size_t actual_samples = 0;
-    size_t buffer_pos     = 0;
-
-    while(buffer_pos < buffer_data.size())
-    {
-        auto const type_id = *reinterpret_cast<const test_type_identifier_t*>(
-            buffer_data.data() + buffer_pos);
-        buffer_pos += sizeof(test_type_identifier_t);
-
-        auto const size =
-            *reinterpret_cast<const size_t*>(buffer_data.data() + buffer_pos);
-        buffer_pos += sizeof(size_t) + size;
-
-        if(type_id != test_type_identifier_t::fragmented_space)
-        {
-            actual_samples++;
-        }
-    }
-
-    EXPECT_EQ(actual_samples, num_threads * items_per_thread);
+    EXPECT_EQ(count_records(buffer_data), num_threads * items_per_thread);
 }
 
 TEST_F(buffer_storage_test, repeated_fragmentation)
@@ -534,4 +564,105 @@ TEST_F(buffer_storage_test, repeated_fragmentation)
     EXPECT_EQ(sample1_count, cycle_count);
     EXPECT_EQ(sample3_count, cycle_count * iter_count);
     EXPECT_GT(fragmented_space_count, 0);
+}
+
+namespace
+{
+// Two such records fit and stay below k_flush_threshold; a third has no room.
+constexpr size_t k_two_fit_payload_size = rocprofsys::trace_cache::k_buffer_size / 20 * 7;
+constexpr size_t k_two_fit_count        = 2;
+
+constexpr auto k_store_wait = std::chrono::milliseconds{ 200 };
+}  // namespace
+
+TEST_F(buffer_storage_test, largest_record_is_stored_and_one_byte_more_is_skipped)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    // The ring keeps room for one padding header behind every record.
+    const size_t largest_payload_size =
+        rocprofsys::trace_cache::k_buffer_size - stored_size(test_sample_3{}) -
+        rocprofsys::trace_cache::k_header_size<test_type_identifier_t>;
+    const test_sample_3 largest_sample(
+        std::vector<std::uint8_t>(largest_payload_size, 0xAA));
+    const test_sample_3 too_large_sample(
+        std::vector<std::uint8_t>(largest_payload_size + 1, 0xBB));
+
+    storage.store(too_large_sample);
+    storage.store(largest_sample);
+
+    g_mock_worker->execute_flush(true);
+    storage.shutdown();
+
+    expect_stream_holds(g_mock_worker->m_output_string_stream.str(), largest_sample);
+}
+
+TEST_F(buffer_storage_test, store_waiting_for_space_throws_when_storage_stops)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    const test_sample_3 sample(std::vector<std::uint8_t>(k_two_fit_payload_size, 0xAB));
+    for(size_t i = 0; i < k_two_fit_count; ++i)
+    {
+        storage.store(sample);
+    }
+
+    // The mock worker stops without a flush, so no space ever becomes free.
+    auto waiting_store = std::async(std::launch::async, [&]() { storage.store(sample); });
+    EXPECT_EQ(waiting_store.wait_for(k_store_wait), std::future_status::timeout);
+
+    storage.shutdown();
+    EXPECT_THAT([&]() { waiting_store.get(); }, ::testing::Throws<std::runtime_error>());
+
+    g_mock_worker->execute_flush(true);
+    EXPECT_EQ(count_records(g_mock_worker->m_output_string_stream.str()),
+              k_two_fit_count);
+}
+
+TEST_F(buffer_storage_test, writer_blocked_on_full_buffer_gets_flush_below_threshold)
+{
+    rocprofsys::trace_cache::buffer_storage<mock_worker_factory_t, test_type_identifier_t>
+        storage(test_file_path);
+    SetUpStartStopOnCall();
+    EXPECT_CALL(*g_mock_worker, start).Times(1);
+    EXPECT_CALL(*g_mock_worker, stop).Times(1);
+
+    storage.start();
+
+    const size_t        record_count = 5;
+    const test_sample_3 sample(std::vector<std::uint8_t>(k_two_fit_payload_size, 0xCD));
+
+    std::atomic<bool> is_writer_done{ false };
+    std::thread       writer([&]() {
+        for(size_t i = 0; i < record_count; ++i)
+        {
+            storage.store(sample);
+        }
+        is_writer_done = true;
+    });
+
+    // Below k_flush_threshold, only the blocked writer's request makes these write.
+    while(!is_writer_done)
+    {
+        g_mock_worker->execute_flush();
+        std::this_thread::sleep_for(rocprofsys::trace_cache::k_cache_file_flush_timeout);
+    }
+    writer.join();
+
+    g_mock_worker->execute_flush(true);
+    storage.shutdown();
+
+    EXPECT_EQ(count_records(g_mock_worker->m_output_string_stream.str()), record_count);
 }
