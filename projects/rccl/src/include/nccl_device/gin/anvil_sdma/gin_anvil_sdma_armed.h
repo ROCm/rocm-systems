@@ -11,8 +11,9 @@
 // until the channel's trigger word reaches the put's sequence number, copies, then adds 1 to a GIN
 // signal on the peer. The queue parks on the first put not yet released. rcclGinArmedSend releases the
 // next posted put with a single store, so building and submitting packets is off the critical path;
-// rcclGinArmedSendMany does the same for several channels with one fence. The receiver waits with the
-// ordinary gin.waitSignal.
+// rcclGinArmedSendMany does the same for several channels with one fence. A group of channels
+// (ncclGinAnvilArmedGroupCreate) shares one trigger word, so rcclGinArmedGroupSend sends a round, the
+// next put on every member, with a single store. The receiver waits with the ordinary gin.waitSignal.
 //
 // Rules:
 // - Puts are sent in the order they were posted. A channel's puts are posted by one thread at a time,
@@ -38,15 +39,21 @@
 #define NCCL_GIN_ANVIL_ARMED_DEPTH_MAX 8192
 /** Largest armed put: one packet copies at most this much (as kGinPutSegBytes). */
 #define NCCL_GIN_ANVIL_ARMED_MAX_BYTES (128ull << 20)
+/** Channel flag: a member of a group, sent only through rcclGinArmedGroupSend. */
+#define NCCL_GIN_ANVIL_ARMED_FLAG_GROUPED 1u
+#define NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC 0xA4D3E902u
+/** Most channels in a group (as many as RCCL_GIN_ARMED_MAX_QUEUES allows by default). */
+#define NCCL_GIN_ANVIL_ARMED_GROUP_MAX 8
 
 /** Device-visible channel state. Created and owned by ncclGinAnvilArmedChannelCreate. */
 struct ncclGinAnvilArmedChannel {
   uint32_t magic;      // NCCL_GIN_ANVIL_ARMED_MAGIC
   int peer;            // world rank the queue goes to
   uint32_t depth;      // most posted, not yet complete puts; size of endWptr
-  uint32_t reserved;
+  uint32_t flags;      // NCCL_GIN_ANVIL_ARMED_FLAG_*
   void* queue;         // sdma_anvil::SdmaQueueDeviceHandle* of the dedicated queue
-  uint64_t* trigger;   // coherent host memory, device-mapped: the engine releases puts with seq <= *trigger
+  uint64_t* trigger;   // coherent host memory, device-mapped: the engine releases puts with seq <= *trigger;
+                       // shared by every channel of a group
   uint64_t* endWptr;   // [depth]: queue write index just past put seq, at seq % depth
   // Counters, kept in this struct (device memory) so that reaching one costs a single load:
   uint64_t postSeq;    // last posted sequence number
@@ -72,6 +79,37 @@ NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int p
  * kernel may use the channel any more. Not collective.
  */
 NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedChannelDestroy(ncclComm_t comm, ncclGinAnvilArmedChannel_t channel);
+
+/**
+ * Device-visible group state. A group is a set of armed channels, one per peer, that share one trigger
+ * word: rcclGinArmedGroupSend releases a round (the next posted put on every member) with one store.
+ * Created and owned by ncclGinAnvilArmedGroupCreate.
+ */
+struct ncclGinAnvilArmedGroup {
+  uint32_t magic;      // NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC
+  int n;               // member channels
+  uint64_t* trigger;   // shared by every member (coherent host memory, device-mapped)
+  ncclGinAnvilArmedChannel_t chans[NCCL_GIN_ANVIL_ARMED_GROUP_MAX];  // members, in the order of `peers`
+  uint64_t sendSeq;    // last round sent
+};
+
+/** A group, as passed to device code: a device pointer. */
+typedef struct ncclGinAnvilArmedGroup* ncclGinAnvilArmedGroup_t;
+
+/**
+ * Creates a group of armed channels from this rank to `nPeers` distinct peers (world ranks on the same
+ * host, not this rank; 1 to NCCL_GIN_ANVIL_ARMED_GROUP_MAX), sharing one trigger word. Member i goes
+ * to peers[i]. The conditions and the per-GPU limit of ncclGinAnvilArmedChannelCreate apply to every
+ * member; `depth` is per member. Not collective.
+ */
+NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedGroupCreate(ncclComm_t comm, int nPeers, const int* peers, int depth,
+                                                        ncclGinAnvilArmedGroup_t* group);
+
+/**
+ * Releases every put still posted on any member, waits for every member's queue to drain, and frees the
+ * group and its channels. No kernel may use them any more. Not collective.
+ */
+NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedGroupDestroy(ncclComm_t comm, ncclGinAnvilArmedGroup_t group);
 
 #if defined(__CUDACC__) && NCCL_GIN_ANVIL_SDMA_ENABLE
 
@@ -195,8 +233,8 @@ NCCL_DEVICE_INLINE uint64_t rcclGinArmedPost(ncclGin_BackendMask<beMask> const& 
  * so the caller's writes to the sources are visible, then one store to each channel's trigger. On
  * MI450 a store to host memory (where the triggers are) holds up the next one, so this loads every
  * channel's state before the first trigger store and issues the stores back to back; for several
- * peers it is much cheaper than rcclGinArmedSend on each. A null or invalid channel, or one with no
- * posted put waiting, is skipped. If `seqs` is not null, seqs[i] gets the sequence number sent on
+ * peers it is much cheaper than rcclGinArmedSend on each. A null or invalid channel, a group member
+ * (see rcclGinArmedGroupSend), or one with no posted put waiting, is skipped. If `seqs` is not null, seqs[i] gets the sequence number sent on
  * chans[i], or 0. Call from one thread; each channel must be sent from one thread at a time. Returns
  * the number of puts sent.
  */
@@ -217,7 +255,9 @@ NCCL_DEVICE_INLINE int rcclGinArmedSendMany(const ncclGinAnvilArmedChannel_t* ch
     uint64_t* postSeq[kBatch];
 #pragma unroll
     for (int i = 0; i < kBatch; ++i) {
-      ok[i] = ch[i] != nullptr && loadConst(&ch[i]->magic) == NCCL_GIN_ANVIL_ARMED_MAGIC;
+      // A group member shares its trigger with the other members, so only rcclGinArmedGroupSend sends it.
+      ok[i] = ch[i] != nullptr && loadConst(&ch[i]->magic) == NCCL_GIN_ANVIL_ARMED_MAGIC &&
+              (loadConst(&ch[i]->flags) & NCCL_GIN_ANVIL_ARMED_FLAG_GROUPED) == 0;
       trigger[i] = ok[i] ? loadConst(&ch[i]->trigger) : nullptr;
       sendSeq[i] = ok[i] ? &ch[i]->sendSeq : nullptr;
       postSeq[i] = ok[i] ? &ch[i]->postSeq : nullptr;
@@ -282,6 +322,58 @@ NCCL_DEVICE_INLINE bool rcclGinArmedDone(ncclGinAnvilArmedChannel_t ch, uint64_t
 #else
   (void)ch, (void)seq;
   return false;
+#endif
+}
+
+/** Member `i` of the group (it goes to peers[i] of ncclGinAnvilArmedGroupCreate), or null. */
+NCCL_DEVICE_INLINE ncclGinAnvilArmedChannel_t rcclGinArmedGroupChannel(ncclGinAnvilArmedGroup_t group, int i) {
+  using nccl::utility::loadConst;
+  if (group == nullptr || loadConst(&group->magic) != NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC || i < 0 ||
+      i >= loadConst(&group->n))
+    return nullptr;
+  return loadConst(&group->chans[i]);
+}
+
+/**
+ * Sends the group's next round: the put with the round's sequence number on every member, released
+ * by one system-scope fence and one store to the shared trigger. Members are posted with
+ * rcclGinArmedPost as usual, so a member's k-th posted put belongs to round k. Sends nothing, and
+ * returns 0, unless every member has posted the round's put, so a put posted later never goes out
+ * early. Call from one thread. Returns the round sent (1, 2, ...).
+ */
+NCCL_DEVICE_INLINE uint64_t rcclGinArmedGroupSend(ncclGinAnvilArmedGroup_t group) {
+#if SDMA_IS_OSS7
+  using nccl::utility::loadConst;
+  constexpr int kMax = NCCL_GIN_ANVIL_ARMED_GROUP_MAX;
+  if (group == nullptr) return 0;
+  // Every load comes first and the channel pointers stay in registers: after a store to host memory
+  // (the trigger), another load would wait.
+  const uint32_t magic = loadConst(&group->magic);
+  const int n = loadConst(&group->n);
+  uint64_t* trigger = loadConst(&group->trigger);
+  const uint64_t seq = __scoped_atomic_load_n(&group->sendSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + 1;
+  if (magic != NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC) return 0;
+  ncclGinAnvilArmedChannel_t ch[kMax];
+#pragma unroll
+  for (int i = 0; i < kMax; ++i) ch[i] = i < n ? loadConst(&group->chans[i]) : nullptr;
+  bool ready = true;
+#pragma unroll
+  for (int i = 0; i < kMax; ++i)
+    if (ch[i] != nullptr)
+      ready &= __scoped_atomic_load_n(&ch[i]->postSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) >= seq;
+  if (!ready) return 0;
+  // Orders the caller's writes (the sources) before the trigger store, and acts as the acquire for the
+  // postSeq loads above, so every member's packet is in its queue before it is released.
+  __threadfence_system();
+  __scoped_atomic_store_n(trigger, seq, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+  __scoped_atomic_store_n(&group->sendSeq, seq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+#pragma unroll
+  for (int i = 0; i < kMax; ++i)
+    if (ch[i] != nullptr) __scoped_atomic_store_n(&ch[i]->sendSeq, seq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  return seq;
+#else
+  (void)group;
+  return 0;
 #endif
 }
 

@@ -141,6 +141,13 @@ packet off the latency path (`nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h`
   reports local completion and remembers it, so it reads the queue's read index
   (about 3 us on MI450) only when it has to. The receiver uses `gin.waitSignal`
   as usual.
+- Groups: `ncclGinAnvilArmedGroupCreate(comm, nPeers, peers, depth, &group)`
+  makes one channel per peer (at most 8) sharing one trigger word.
+  `rcclGinArmedGroupChannel(group, i)` gives member i for posting and
+  `rcclGinArmedDone`; `rcclGinArmedGroupSend(group)` sends the next round (each
+  member's next posted put) with one store, and only once every member has
+  posted it. A member cannot be sent or destroyed on its own;
+  `ncclGinAnvilArmedGroupDestroy` releases and drains them all.
 - Puts are sent in the order they were posted, and their source, destination
   and size are fixed when posted. Other GPUs refuse channel creation.
 
