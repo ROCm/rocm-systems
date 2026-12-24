@@ -392,6 +392,35 @@ TEST_F(callstack_decoder_test_interface, text_that_is_not_utf8_is_replaced_in_th
               "/no/such/\uFFFD.so");
 }
 
+TEST_F(callstack_decoder_test_interface,
+       library_replaced_at_one_address_gets_its_own_name)
+{
+    // Two libraries with another function at the same place.
+    const elf_file first{ { { .name = "before", .address = k_function, .size = 0x10 } } };
+    const elf_file second{ { { .name = "after", .address = k_function, .size = 0x10 } } };
+    build();
+    m_stream.modules({ .wall_ns = 1, .modules = { loaded_at_base(first.path()) } });
+    m_stream.snapshot(k_tid, k_t1000, k_base + k_offset);
+    m_stream.snapshot(k_tid, k_t2000, k_base + k_offset);
+    ASSERT_THAT(names_of(decode()), ElementsAre("before"));
+
+    m_stream.unload(k_t3000, loaded_at_base(first.path()));
+    m_stream.snapshot(k_tid, k_t3500, k_base + k_offset);
+    EXPECT_THAT(names_of(decode()), ElementsAre("0x7f0000400100"));
+
+    m_stream.load(k_t4000, loaded_at_base(second.path()));
+    m_stream.snapshot(k_tid, k_t5000, k_base + k_offset);
+    const auto replaced = decode();
+    ASSERT_THAT(names_of(replaced), ElementsAre("after"));
+    EXPECT_EQ(nlohmann::json::parse(replaced.front().call_stack).at("file"),
+              second.path());
+
+    // A thread whose samples from before the replacement come after it in the stream.
+    m_stream.snapshot(k_other_tid, k_t1500, k_base + k_offset);
+    m_stream.snapshot(k_other_tid, k_t2600, k_base + k_offset);
+    EXPECT_THAT(names_of(decode()), ElementsAre("before"));
+}
+
 TEST_F(callstack_decoder_test_interface, malformed_chunk_throws)
 {
     build();

@@ -49,6 +49,11 @@ struct frame_strings
     std::string name;
     std::string call_stack;
     bool        skipped = false;
+    // The module that held the address when the strings were made (empty path: none),
+    // and the set of loaded modules for which this was last checked.
+    std::string                             module_path;
+    std::uint64_t                           module_base = 0;
+    services::callstack::module_map::set_id checked_for;
 };
 }  // namespace
 
@@ -131,34 +136,45 @@ struct callstack_decoder::impl : services::callstack::record_handler_interface
     }
 
     // Names the addresses not seen before, each against the modules loaded when this
-    // sample was taken. Later samples reuse the cached strings.
+    // sample was taken. Later samples reuse the cached strings, unless another module
+    // holds the address at their time (dlclose, then dlopen at the same place).
     void symbolize(const std::vector<std::uint64_t>& frames, std::uint64_t timestamp_ns)
     {
+        auto const modules_now = modules.set_id_at(timestamp_ns);
         for(auto const address : frames)
         {
-            if(frame_cache.contains(address))
+            auto const [entry, is_new] = frame_cache.try_emplace(address);
+            auto& frame                = entry->second;
+            if(!is_new && frame.checked_for == modules_now)
             {
                 continue;
             }
-            auto const module = modules.resolve(address, timestamp_ns);
-            auto       name = module ? symbols.resolve(*module, address) : std::string{};
+            auto const module      = modules.resolve(address, timestamp_ns);
+            auto const module_path = module ? module->path : std::string{};
+            auto const module_base = module ? module->base_va : std::uint64_t{ 0 };
+            frame.checked_for      = modules_now;
+            if(!is_new && frame.module_path == module_path &&
+               frame.module_base == module_base)
+            {
+                continue;
+            }
+            auto name = module ? symbols.resolve(*module, address) : std::string{};
             if(name.empty())
             {
                 name = fmt::format("0x{:x}", address);
             }
-            auto const     skipped = module && is_skipped_module(module->path);
             nlohmann::json call_stack;
             call_stack["name"] = name;
             call_stack["pc"]   = fmt::format("{:X}", address);
-            call_stack["file"] = module ? module->path : std::string{};
+            call_stack["file"] = module_path;
             // A path or symbol name that is not valid UTF-8 gets U+FFFD instead of a
             // throw.
-            frame_cache.emplace(
-                address, frame_strings{ .name       = std::move(name),
-                                        .call_stack = call_stack.dump(
-                                            -1, ' ', false,
-                                            nlohmann::json::error_handler_t::replace),
-                                        .skipped = skipped });
+            frame.call_stack =
+                call_stack.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+            frame.name        = std::move(name);
+            frame.skipped     = module && is_skipped_module(module_path);
+            frame.module_path = module_path;
+            frame.module_base = module_base;
         }
     }
 
