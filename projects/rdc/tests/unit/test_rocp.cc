@@ -40,6 +40,7 @@ THE SOFTWARE.
 #include <linux/capability.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -614,29 +615,53 @@ void stop_helper(pid_t pid) {
   ASSERT_TRUE(WIFSTOPPED(status)) << "wait status " << status;
 }
 
-// close_range(), from Linux 5.9, has this number on every architecture.
+// close_range() (Linux 5.9) and clone3() (5.3) have these numbers on x86-64, aarch64 and ppc64le.
 #ifndef __NR_close_range
 #define __NR_close_range 436
 #endif
+#ifndef __NR_clone3
+#define __NR_clone3 435
+#endif
 
-// Makes this thread, and the programs that it starts, see the system calls of an older or smaller
-// system: close_range() fails with ENOSYS, as before Linux 5.9, and with `no_directories` the
-// opening of any directory fails with EACCES, as without /proc. False when the thread cannot
-// filter its system calls.
-bool filter_fd_calls(bool no_directories) {
-  std::vector<sock_filter> filter = {
-      BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(seccomp_data, nr)),
-      BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_close_range, 0, 1),
-      BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+// What filter_calls() makes fail, as an older or smaller system would: close_range() with ENOSYS,
+// as before Linux 5.9; opening a directory with EACCES, and reading one with EIO, as without a
+// whole /proc; a new thread with EAGAIN, as at a thread limit (clone3() answers ENOSYS, so that
+// glibc uses clone()).
+enum : uint32_t {
+  kNoCloseRange = 1,
+  kNoDirectories = 2,
+  kNoDirectoryReads = 4,
+  kNoThreads = 8,
+};
+
+// Makes this thread, and the programs that it starts, fail the calls that `what` names. False when
+// the thread cannot filter its system calls.
+bool filter_calls(uint32_t what) {
+  constexpr uint32_t kNr = offsetof(seccomp_data, nr);
+  // The low 32 bits of argument n.
+  const auto arg = [](uint32_t n) {
+    return static_cast<uint32_t>(offsetof(seccomp_data, args) + n * sizeof(uint64_t) +
+                                 (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 4 : 0));
   };
-  if (no_directories) {
-    // The low 32 bits of openat()'s flags.
-    constexpr uint32_t kFlags = offsetof(seccomp_data, args) + 2 * sizeof(uint64_t) +
-                                (__BYTE_ORDER__ == __ORDER_BIG_ENDIAN__ ? 4 : 0);
-    filter.insert(filter.end(), {BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat, 0, 3),
-                                 BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kFlags),
-                                 BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, O_DIRECTORY, 0, 1),
-                                 BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES)});
+  std::vector<sock_filter> filter = {BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kNr)};
+  const auto fail = [&filter](uint32_t nr, uint32_t error) {
+    filter.insert(filter.end(), {BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 1),
+                                 BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | error)});
+  };
+  // When argument n has a bit of `mask`; the call's number is loaded again after the test.
+  const auto fail_if = [&filter, &arg](uint32_t nr, uint32_t n, uint32_t mask, uint32_t error) {
+    filter.insert(filter.end(), {BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, nr, 0, 4),
+                                 BPF_STMT(BPF_LD | BPF_W | BPF_ABS, arg(n)),
+                                 BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, mask, 0, 1),
+                                 BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | error),
+                                 BPF_STMT(BPF_LD | BPF_W | BPF_ABS, kNr)});
+  };
+  if ((what & kNoCloseRange) != 0) fail(__NR_close_range, ENOSYS);
+  if ((what & kNoDirectories) != 0) fail_if(__NR_openat, 2, O_DIRECTORY, EACCES);
+  if ((what & kNoDirectoryReads) != 0) fail(__NR_getdents64, EIO);
+  if ((what & kNoThreads) != 0) {
+    fail(__NR_clone3, ENOSYS);
+    fail_if(__NR_clone, 0, CLONE_THREAD, EAGAIN);
   }
   filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
   const sock_fprog program = {static_cast<unsigned short>(filter.size()), filter.data()};
@@ -645,11 +670,11 @@ bool filter_fd_calls(bool no_directories) {
 }
 
 // Whether a process here can filter its system calls: a container's own filter may forbid it.
-bool can_filter_fd_calls() {
+bool can_filter_calls() {
   fflush(nullptr);
   const pid_t pid = fork();
   if (pid == 0) {
-    _exit(filter_fd_calls(true) ? 0 : 1);
+    _exit(filter_calls(kNoCloseRange | kNoDirectories | kNoDirectoryReads | kNoThreads) ? 0 : 1);
   }
   int status = 0;
   return pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) &&
@@ -774,6 +799,7 @@ TEST(RocpHelper, AHelperThatDoesNotAnswerIsKilled) {
              EXPECT_NO_FATAL_FAILURE(stop_helper(pid));  // the reader must still be joined
              reader.join();
              EXPECT_EQ(status, RDC_ST_UNKNOWN_ERROR);
+             EXPECT_GE(Clock::now() - start, scaled(2000));  // the reply timeout ended it
              EXPECT_LT(Clock::now() - start, scaled(15000));
              EXPECT_EQ(helper(), -1);
              EXPECT_TRUE(gone(pid));
@@ -1418,7 +1444,7 @@ TEST(RocpHelper, AProfilerWithMoreAgentsThanAMessageHoldsFailsTheReads) {
 void expect_only_its_socket_and_the_standard_streams(bool without_close_range) {
   in_child(1, {}, [without_close_range] {
     if (without_close_range) {
-      ASSERT_TRUE(filter_fd_calls(false)) << strerror(errno);
+      ASSERT_TRUE(filter_calls(kNoCloseRange)) << strerror(errno);
     }
     const int file = open("/dev/null", O_RDONLY);
     int pipe_fds[2] = {-1, -1};
@@ -1452,31 +1478,61 @@ TEST(RocpHelper, TheHelperHoldsOnlyItsSocketAndTheStandardStreams) {
 }
 
 TEST(RocpHelper, WithoutCloseRangeTheHelperHoldsOnlyItsSocketAndTheStandardStreams) {
-  if (!can_filter_fd_calls()) {
+  if (!can_filter_calls()) {
     GTEST_SKIP() << "this process cannot filter its system calls";
   }
   expect_only_its_socket_and_the_standard_streams(true);
+}
+
+// A helper that its system-call filter keeps from starting a profiler: the first read fails, the
+// helper exits, and it takes no sample.
+void expect_a_helper_that_starts_no_profiler() {
+  ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
+  watch();
+  const pid_t pid = helper();
+  ASSERT_GT(pid, 0);
+  EXPECT_EQ(read_status(), RDC_ST_FAIL_LOAD_MODULE);
+  EXPECT_TRUE(gone(pid));
+  EXPECT_EQ(logged("start").size(), 1u);
+  EXPECT_TRUE(logged("sample").empty());
+  unwatch();
+  EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
 }
 
 // A helper that can close the descriptors it inherited neither with close_range() nor through
 // /proc/self/fd starts no profiler, and the reads fail: those could be an embedding program's
 // files or sockets.
 TEST(RocpHelper, AHelperThatCannotCloseWhatItInheritedFailsTheReads) {
-  if (!can_filter_fd_calls()) {
+  if (!can_filter_calls()) {
     GTEST_SKIP() << "this process cannot filter its system calls";
   }
   in_child(1, {}, [] {
-    ASSERT_TRUE(filter_fd_calls(true)) << strerror(errno);
-    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
-    watch();
-    const pid_t pid = helper();
-    ASSERT_GT(pid, 0);
-    EXPECT_EQ(read_status(), RDC_ST_FAIL_LOAD_MODULE);
-    EXPECT_TRUE(gone(pid));
-    EXPECT_EQ(logged("start").size(), 1u);
-    EXPECT_TRUE(logged("sample").empty());
-    unwatch();
-    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
+    ASSERT_TRUE(filter_calls(kNoCloseRange | kNoDirectories)) << strerror(errno);
+    expect_a_helper_that_starts_no_profiler();
+  });
+}
+
+// So does one whose listing of /proc/self/fd fails: it cannot know what it still holds.
+TEST(RocpHelper, AHelperWhoseListingOfItsDescriptorsFailsFailsTheReads) {
+  if (!can_filter_calls()) {
+    GTEST_SKIP() << "this process cannot filter its system calls";
+  }
+  in_child(1, {}, [] {
+    ASSERT_TRUE(filter_calls(kNoCloseRange | kNoDirectoryReads)) << strerror(errno);
+    expect_a_helper_that_starts_no_profiler();
+  });
+}
+
+// A helper that cannot start the thread that ends it with its module starts no profiler, and the
+// reads fail: a profiler call that never returns could otherwise keep the GPUs after the module
+// is gone. The module itself then reaps the helper on the thread that stopped it.
+TEST(RocpHelper, AHelperThatCannotWatchItsSocketFailsTheReads) {
+  if (!can_filter_calls()) {
+    GTEST_SKIP() << "this process cannot filter its system calls";
+  }
+  in_child(1, {}, [] {
+    ASSERT_TRUE(filter_calls(kNoThreads)) << strerror(errno);
+    expect_a_helper_that_starts_no_profiler();
   });
 }
 

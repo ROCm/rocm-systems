@@ -18,6 +18,7 @@ Every `RDC_FI_PROF_*` metric traverses this exact path. Changes at any layer mus
 include/rdc/rdc.h                                ← rdc_field_t enum value (e.g. RDC_FI_PROF_SIMD_UTILIZATION)
   → rdc_libs/rdc_modules/rdc_rocp/RdcRocpFields.cc
       temp_field_map_k[]                          ← maps rdc_field_t → rocprofiler metric string name
+  → rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc (in the helper program, libexec/rdc/rdc_rocp_helper)
       init_rocp_if_not()                          ← intersects temp_field_map_k with agent's actual supported counters
       field_to_metric (live map, after filtering) ← silently drops unsupported fields — no error to caller
       rocp_lookup_bulk()                          ← groups fields by GPU, calls CounterSampler
@@ -57,7 +58,7 @@ Some `RDC_FI_PROF_*` fields are not raw counters — they are computed in `apply
 `map_entity_to_profiler()` bridges RDC's entity model (socket_index, processor_index) to rocprofiler-sdk's agent index using KFD node ID as the correlation key. Both `RDC_DEVICE_ROLE_PHYSICAL` and `RDC_DEVICE_ROLE_PARTITION_INSTANCE` (XCP partitions) are mapped. Bugs here cause metrics to be fetched from the wrong GPU.
 
 ### HSA Lifecycle
-In the profiler helper program, `RdcRocpBase` calls `hsa_init()` in `init_rocp_if_not()` and `hsa_shut_down()` in the destructor. HSA does not support multiple init/shutdown cycles in a process, which is why `RDC_DISABLE_ROCP=1` is required when running under GTest (GTest spawns multiple instances). Any change that moves the HSA lifecycle outside `RdcRocpBase` is ❌ BLOCKING.
+In the profiler helper program, `RdcRocpBase` calls `hsa_init()` in `init_rocp_if_not()`. The helper ends with `_exit()`, so neither the destructor's `hsa_shut_down()` nor any other teardown runs: the process's end gives the GPUs back. HSA does not support multiple init/shutdown cycles in a process, so each helper starts it once. `RDC_DISABLE_ROCP` keeps the module from starting helpers (the tests of other parts of RDC set it). Any change that moves the HSA lifecycle out of the helper, or into the module's process, is ❌ BLOCKING.
 
 ### ROCPROFILER_ONDEMAND_QUEUE
 Set by the helper before `hsa_init()` (`prepare_environment()` in `rdc_rocp_helper.cc`): `setenv("ROCPROFILER_ONDEMAND_QUEUE", "1", 0)`. This avoids persistent GPU queues that cause runlist oversubscription and inference performance degradation. It must not be removed.
@@ -65,7 +66,7 @@ Set by the helper before `hsa_init()` (`prepare_environment()` in `rdc_rocp_help
 ### ROCPROFILER_METRICS_PATH Discovery
 The helper's `prepare_environment()` discovers `share/rocprofiler-sdk/` via two strategies:
 1. `dlsym(RTLD_DEFAULT, "rocprofiler_is_initialized")` → resolve `.so` path → `../../share/rocprofiler-sdk`
-2. Fallback: the helper's own path `libexec/rdc/rdc_rocp_helper` → `../../share/rocprofiler-sdk`
+2. Fallback: next to the helper: `<prefix>/libexec/rdc/rdc_rocp_helper` → `<prefix>/share/rocprofiler-sdk`
 
 Changes to install paths of either the helper or `rocprofiler-sdk` break this discovery. Flag path changes that could affect it.
 
@@ -113,7 +114,7 @@ Changes to install paths of either the helper or `rocprofiler-sdk` break this di
 5. **rocprofiler-sdk API changes**: Changes to CounterSampler:
    - Verify rocprofiler-sdk API version compatibility (CMakeLists requires 1.1.0)
    - Check that `rocprofiler_configure` (the tool init callback, in `RdcRocpCounterSampler.cc`) is still registered correctly — the helper registers it with `rocprofiler_force_configure()` before `hsa_init()`; it is the entry point for HSA-integrated profiling
-   - Verify `ROCPROFILER_ONDEMAND_QUEUE` is still set before `RdcRocpBase` construction
+   - Verify `ROCPROFILER_ONDEMAND_QUEUE` is still set before `hsa_init()` (the helper's `prepare_environment()` runs before `init_rocp_if_not()`)
    - Check that `rocprofiler_start_context` / `rocprofiler_stop_context` pairs are never broken
 
 6. **Greedy packing changes**: Any change to `create_profiles_for_counters()` or `sample_counters_with_packing()`:
@@ -122,7 +123,7 @@ Changes to install paths of either the helper or `rocprofiler-sdk` break this di
    - Verify the cache key (sorted counter names) is correct for the new code path
    - Assess if the change increases the number of sampling passes (latency impact)
 
-7. **ROCPROFILER_METRICS_PATH discovery**: Any change to `rdc_module_init()` or install paths:
+7. **ROCPROFILER_METRICS_PATH discovery**: Any change to the helper's `prepare_environment()` or install paths:
    - Trace both discovery strategies to verify they still resolve correctly
    - Verify canonical path resolution handles symlinks correctly
 

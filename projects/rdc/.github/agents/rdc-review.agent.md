@@ -135,7 +135,7 @@ Files with high historical change frequency — warrant comprehensive review:
 | `CMakeLists.txt` | Build system, gRPC linkage, packaging |
 | `rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc`, `RdcRocpFields.cc`, `rdc_rocp_helper.cc` | Profiler field map (`RdcRocpFields.cc`), entity mapping, field transformation math, the profiler helper program — **always dispatch profiler subagent** |
 | `rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc` | rocprofiler-sdk sampling, greedy packing — performance-critical |
-| `rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc` | Module init, env var handling, ROCPROFILER_METRICS_PATH discovery |
+| `rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc` | Module init, env var handling (the helper, `rdc_rocp_helper.cc`, finds ROCPROFILER_METRICS_PATH) |
 
 ## Review Output
 

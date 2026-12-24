@@ -44,9 +44,9 @@ THE SOFTWARE.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <string>
-#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -55,7 +55,7 @@ THE SOFTWARE.
 #include "rdc_modules/rdc_rocp/RdcRocpBase.h"
 #include "rdc_modules/rdc_rocp/RdcRocpProtocol.h"
 
-// close_range(), from Linux 5.9, has this number on every architecture: a build against older
+// close_range(), from Linux 5.9, is 436 on x86-64, aarch64 and ppc64le: a build against older
 // kernel headers still calls it, and a kernel without it answers ENOSYS.
 #ifndef SYS_close_range
 #define SYS_close_range 436
@@ -137,7 +137,7 @@ bool end_with_the_module() {
       _exit(ready > 0 ? 0 : 1);
     }).detach();
     return true;
-  } catch (const std::system_error& e) {
+  } catch (const std::exception& e) {
     RDC_LOG(RDC_ERROR, "The profiler helper cannot watch its socket: " << e.what());
     return false;
   }
@@ -316,7 +316,7 @@ int main(int argc, char** argv) {
     hello = start(profiler, argc > 1 ? argv[1] : "/dev/kfd");
   } else {
     RDC_LOG(RDC_ERROR, "The profiler helper cannot close the descriptors it inherited: no "
-                           << "close_range() and no /proc/self/fd");
+                           << "close_range() and no whole listing of /proc/self/fd");
     hello.status = RDC_ST_FAIL_LOAD_MODULE;
   }
   if (!ipc::send_packet(ipc::kHelperFd, ipc::encode(hello))) {
