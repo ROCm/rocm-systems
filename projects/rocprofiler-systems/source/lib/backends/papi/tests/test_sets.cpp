@@ -85,7 +85,10 @@ TEST(papi_backend, attached_set_calls_are_in_adr_015_order)
     const auto event_set =
         backend.start_attached_set(k_target_tid, { "perf::CYCLES", "perf::BRANCHES" });
 
-    ASSERT_TRUE(event_set.has_value());
+    if(!event_set)
+    {
+        FAIL() << "no event set";
+    }
     EXPECT_EQ(papi.state.calls, (std::vector<std::string>{
                                     "create_eventset", "event_name_to_code(perf::CYCLES)",
                                     "get_event_info", "assign_eventset_component(0)",
@@ -106,7 +109,10 @@ TEST(papi_backend, component_index_of_first_event_is_used_not_zero)
     const auto event_set =
         backend.start_attached_set(k_target_tid, { "perf::INSTRUCTIONS" });
 
-    ASSERT_TRUE(event_set.has_value());
+    if(!event_set)
+    {
+        FAIL() << "no event set";
+    }
     EXPECT_EQ(papi.state.assigned.at(*event_set), 3) << "the second perf_event component";
     EXPECT_TRUE(papi.state.multiplexed.empty()) << "assigned without multiplexing";
     EXPECT_NE(std::ranges::find(papi.state.calls, "assign_eventset_component(3)"),
@@ -169,7 +175,10 @@ TEST(papi_backend, read_of_exited_target_returns_final_values)
     const auto backend = papi.make_backend();
     const auto event_set =
         backend.start_attached_set(k_target_tid, { "perf::CYCLES", "perf::BRANCHES" });
-    ASSERT_TRUE(event_set.has_value());
+    if(!event_set)
+    {
+        FAIL() << "no event set";
+    }
     papi.state.exited_targets.insert(static_cast<unsigned long>(k_target_tid));
     papi.state.read_result = k_system_error;  // the kernel keeps the final count anyway
 
@@ -184,7 +193,10 @@ TEST(papi_backend, read_of_a_live_attached_set_returns_the_status_and_counts)
     const auto papi      = papi_for_attach();
     const auto backend   = papi.make_backend();
     const auto event_set = backend.start_attached_set(k_target_tid, { "perf::CYCLES" });
-    ASSERT_TRUE(event_set.has_value());
+    if(!event_set)
+    {
+        FAIL() << "no event set";
+    }
 
     counter_values values = {};
     EXPECT_EQ(backend.read_attached_set(*event_set, values), fake_wrapper::k_ok);
@@ -198,7 +210,10 @@ TEST(papi_backend, release_makes_no_unregister_or_detach_call)
     const auto papi      = papi_for_attach();
     const auto backend   = papi.make_backend();
     const auto event_set = backend.start_attached_set(k_target_tid, { "perf::CYCLES" });
-    ASSERT_TRUE(event_set.has_value());
+    if(!event_set)
+    {
+        FAIL() << "no event set";
+    }
 
     backend.release_attached_set(*event_set);
 
@@ -220,7 +235,10 @@ TEST(papi_backend, multiplex_set_orders_assign_multiplex_attach)
     const auto event_set = backend.start_attached_set(
         k_target_tid, { "perf::CYCLES", "perf::BRANCHES" }, multiplexing::on);
 
-    ASSERT_TRUE(event_set.has_value());
+    if(!event_set)
+    {
+        FAIL() << "no event set";
+    }
     EXPECT_EQ(papi.state.calls,
               (std::vector<std::string>{
                   "create_eventset", "event_name_to_code(perf::CYCLES)", "get_event_info",
