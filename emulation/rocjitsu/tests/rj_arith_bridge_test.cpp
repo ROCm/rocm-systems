@@ -21731,22 +21731,36 @@ TEST(ArithBridgeTest, Cdna4DivisionHelpersMode3AndDx10Trapsts) {
       EXPECT_EQ(fm.cu->read_vgpr(fm.base() + 3, last), 0x7f800000U);
       EXPECT_EQ(fm.wave->trapsts(), dx10_clamp ? 0U : 0x28U);
     }
-    // FP_DENORM_32 = 2 (flush inputs, preserve outputs: MODE 0x220) is unmeasured in mode 3 on
-    // V_DIV_FMAS_F32 and rejects without touching VDST or TRAPSTS.
+    // FP_DENORM_32 = 2 (flush inputs, preserve outputs: MODE 0x220) preserves subnormal inputs on
+    // V_DIV_FMAS_F32 without raising INPUT_DENORM, whereas uncaptured mul:4 (omod = 2) rejects in
+    // mode 3 without touching VDST or TRAPSTS.
     ArithmeticPolicy strict_policy{};
     strict_policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
-    BridgeFixture bad_fmas(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
-    bad_fmas.wave->set_exec(1ULL);
-    bad_fmas.wave->set_vcc_mask(0);
-    bad_fmas.wave->set_mode_raw(0x220U);
-    bad_fmas.wave->set_trapsts(0x01U);
-    bad_fmas.cu->write_vgpr(bad_fmas.base() + 3, 0, 0xdeadbeefU);
-    auto fmas_inst = bad_fmas.decoder->decode_window(cdna4::build_vop3(
+    BridgeFixture fmas_220(rocjitsu::IsaFamily::Cdna4, lanes, strict_policy);
+    fmas_220.wave->set_exec(1ULL);
+    fmas_220.wave->set_vcc_mask(0);
+    fmas_220.wave->set_mode_raw(0x220U);
+    fmas_220.wave->set_trapsts(0x01U);
+    fmas_220.cu->write_vgpr(fmas_220.base(), 0, 0x00400000U);
+    fmas_220.cu->write_vgpr(fmas_220.base() + 1, 0, 0x3f800000U);
+    fmas_220.cu->write_vgpr(fmas_220.base() + 2, 0, 0U);
+    fmas_220.cu->write_vgpr(fmas_220.base() + 3, 0, 0xdeadbeefU);
+    auto fmas_inst = fmas_220.decoder->decode_window(cdna4::build_vop3(
         cdna4::kVDivFmasF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258}));
     ASSERT_TRUE(fmas_inst.succeeded());
-    ASSERT_TRUE(bad_fmas.cu->execute_instruction(fmas_inst.value().get(), *bad_fmas.wave).failed());
-    EXPECT_EQ(bad_fmas.cu->read_vgpr(bad_fmas.base() + 3, 0), 0xdeadbeefU);
-    EXPECT_EQ(bad_fmas.wave->trapsts(), 0x01U);
+    ASSERT_TRUE(
+        fmas_220.cu->execute_instruction(fmas_inst.value().get(), *fmas_220.wave).succeeded());
+    EXPECT_EQ(fmas_220.cu->read_vgpr(fmas_220.base() + 3, 0), 0x00400000U);
+    EXPECT_EQ(fmas_220.wave->trapsts(), 0x01U);
+
+    fmas_220.cu->write_vgpr(fmas_220.base() + 3, 0, 0xdeadbeefU);
+    auto fmas_mul4_inst = fmas_220.decoder->decode_window(cdna4::build_vop3(
+        cdna4::kVDivFmasF32Vop3, {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258, .omod = 2}));
+    ASSERT_TRUE(fmas_mul4_inst.succeeded());
+    ASSERT_TRUE(
+        fmas_220.cu->execute_instruction(fmas_mul4_inst.value().get(), *fmas_220.wave).failed());
+    EXPECT_EQ(fmas_220.cu->read_vgpr(fmas_220.base() + 3, 0), 0xdeadbeefU);
+    EXPECT_EQ(fmas_220.wave->trapsts(), 0x01U);
 
     // MI350X micro-probe: V_DIV_FMAS_F32 at MODE=0x2ff (RTZ) truncates (0x00800001, 0x3f7ffffe, 0)
     // to 0x007fffff and latches UNDERFLOW|INEXACT (0x30).
@@ -21783,11 +21797,11 @@ TEST(ArithBridgeTest, Cdna4DivisionHelpersMode3AndDx10Trapsts) {
     }
 
     // At MODE=0x2f0: BitExactStrictWithFpStatus adds DIV0 (0x40 -> 0x44) on plain
-    // V_DIV_FIXUP_F32(1.0, 0.0, 1.0) and rejects encoded clamp and inactive mul:2 without touching
-    // VDST or TRAPSTS, while BitExactStrict succeeds numerically across all three variants.
+    // V_DIV_FIXUP_F32(1.0, 0.0, 1.0), suppresses TRAPSTS (keeping 0x40) under encoded clamp and
+    // inactive mul:2, and rejects uncaptured mul:4 (omod = 2) without touching VDST or TRAPSTS.
     for (auto sem :
          {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-      for (int variant = 0; variant < 3; ++variant) {
+      for (int variant = 0; variant < 4; ++variant) {
         BridgeFixture fx(rocjitsu::IsaFamily::Cdna4, lanes, ArithmeticPolicy{sem});
         fx.wave->set_exec(1ULL);
         fx.wave->set_mode_raw(0x2f0U);
@@ -21797,14 +21811,15 @@ TEST(ArithBridgeTest, Cdna4DivisionHelpersMode3AndDx10Trapsts) {
         fx.cu->write_vgpr(fx.base() + 2, 0, 0x3f800000U);
         fx.cu->write_vgpr(fx.base() + 3, 0, 0xdeadbeefU);
         auto v_inst = fx.decoder->decode_window(
-            cdna4::build_vop3(cdna4::kVDivFixupF32Vop3, {.vdst = 3,
-                                                         .clamp = uint8_t(variant == 1 ? 1 : 0),
-                                                         .src0 = 256,
-                                                         .src1 = 257,
-                                                         .src2 = 258,
-                                                         .omod = uint8_t(variant == 2 ? 1 : 0)}));
+            cdna4::build_vop3(cdna4::kVDivFixupF32Vop3,
+                              {.vdst = 3,
+                               .clamp = uint8_t(variant == 1 ? 1 : 0),
+                               .src0 = 256,
+                               .src1 = 257,
+                               .src2 = 258,
+                               .omod = uint8_t(variant == 2 ? 1 : (variant == 3 ? 2 : 0))}));
         ASSERT_TRUE(v_inst.succeeded());
-        const bool reject = sem == ArithmeticSemantics::BitExactStrictWithFpStatus && variant != 0;
+        const bool reject = sem == ArithmeticSemantics::BitExactStrictWithFpStatus && variant == 3;
         EXPECT_EQ(fx.cu->execute_instruction(v_inst.value().get(), *fx.wave).failed(), reject);
         EXPECT_EQ(fx.cu->read_vgpr(fx.base() + 3, 0),
                   reject ? 0xdeadbeefU : (variant == 1 ? 0x3f800000U : 0x7f800000U));
