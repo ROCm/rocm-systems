@@ -23,6 +23,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * The analysis database and its CSV exports include the metric ID of each metric.
 
+* Added the WGP Utilization metric for gfx115x.
+
 ### Changed
 
 * Analyze mode accepts numpy versions from 1.26.4 to 2.5.x. It previously required exactly 1.26.4, or 2.5.2 on Python 3.13 and newer.
@@ -94,6 +96,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Fixed Memory Chart values that did not match the same metrics in the analyze tables.
 
 * Fixed ML API trace analysis stopping with a `RecursionError` on models with deeply nested operator calls.
+
+* Fixed Wavefront Occupancy reading too high in the gfx115x Memory Chart.
 
 ### Upcoming changes
 

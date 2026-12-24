@@ -43,6 +43,15 @@
 #    define HAS_ASYNC_LDS       1
 #endif
 
+// gfx110x RDNA3 family (dGPU + Ryzen APU)
+#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || \
+    defined(__gfx1103__)
+#    define ARCH_NAME           "RDNA3 gfx110x"
+#    define HAS_HW_FP64_ATOMICS 0
+#    define HAS_FP8             0
+#    define HAS_ASYNC_LDS       0
+#endif
+
 // RDNA4 consumer (gfx1200/gfx1201)
 #if defined(__gfx1200__) || defined(__gfx1201__)
 #    define ARCH_RDNA4_CONSUMER 1

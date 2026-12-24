@@ -1192,6 +1192,10 @@ def test_reconfigure_stdio_utf8_end_to_end_makes_non_ascii_print_safe():
 @pytest.mark.misc
 def test_canonical_config_arch_maps_variants_to_shared_dir():
     assert canonical_config_arch(None) is None
+    assert canonical_config_arch("gfx1100") == "gfx110x"
+    assert canonical_config_arch("gfx1101") == "gfx110x"
+    assert canonical_config_arch("gfx1102") == "gfx110x"
+    assert canonical_config_arch("gfx1103") == "gfx110x"
     assert canonical_config_arch("gfx1150") == "gfx115x"
     assert canonical_config_arch("gfx1151") == "gfx115x"
     assert canonical_config_arch("gfx1152") == "gfx115x"

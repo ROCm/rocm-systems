@@ -53,53 +53,87 @@ for arch in ["gfx908", "gfx90a", "gfx942", "gfx950"]:
     with open(f"data/metrics/{arch}_metrics.yaml") as f:
         arch_metrics[arch] = yaml.safe_load(f)
 
-# CDNA section name mapping: jinja context id -> YAML section name
+# CDNA: jinja context id -> view title and table title
 cdna_section_map = {
-    "wavefront-launch-stats": "Wavefront launch stats",
-    "wavefront-runtime-stats": "Wavefront runtime stats",
-    "instruction-mix": "Overall instruction mix",
-    "valu-arith-instruction-mix": "VALU arithmetic instruction mix",
-    "matrix-instruction-mix": "Matrix instruction mix",
-    "compute-speed-of-light": "Compute Speed-of-Light",
-    "pipeline-stats": "Pipeline statistics",
-    "arithmetic-operations": "Arithmetic operations",
-    "lds-sol": "LDS Speed-of-Light",
-    "lds-stats": "LDS Statistics",
-    "vl1d-sol": "vL1D Speed-of-Light",
-    "ta-busy-stall": "Busy / stall metrics",
-    "ta-instruction-counts": "Instruction counts",
-    "ta-spill-stack": "Spill / stack metrics",
-    "desc-utcl1": "L1 Unified Translation Cache (UTCL1)",
-    "vl1d-cache-stall-metrics": "vL1D cache stall metrics",
-    "vl1d-cache-access-metrics": "vL1D cache access metrics",
-    "desc-td": "Vector L1 data-return path or Texture Data (TD)",
-    "l2-sol": "L2 Speed-of-Light",
-    "l2-cache-accesses": "L2 cache accesses",
-    "l2-fabric-metrics": "L2-Fabric interface metrics",
-    "l2-detailed-metrics": "L2 - Fabric interface detailed metrics",
-    "l2-fabric-stalls": "L2 - Fabric Interface stalls",
-    "desc-sl1d-sol": "Scalar L1D Speed-of-Light",
-    "desc-sl1d-stats": "Scalar L1D cache accesses",
-    "desc-sl1d-l2-interface": "Scalar L1D Cache - L2 Interface",
-    "desc-l1i-sol": "L1I Speed-of-Light",
-    "desc-l1i-stats": "L1I cache accesses",
-    "desc-l1i-l2-interface": "L1I <-> L2 interface",
-    "spi-util": "Workgroup manager utilizations",
-    "spi-resc-util": "Workgroup Manager - Resource Allocation",
-    "cpf-metrics": "Command processor fetcher (CPF)",
-    "cpc-metrics": "Command processor packet processor (CPC)",
-    "sys-sol-gpu": "GPU Speed-of-Light",
-    "sys-sol-compute": "Compute Throughput",
-    "sys-sol-memory": "Memory Throughput",
+    "wavefront-launch-stats": ("Wavefront", "Wavefront Launch Stats"),
+    "wavefront-runtime-stats": ("Wavefront", "Wavefront Runtime Stats"),
+    "instruction-mix": ("Compute Units - Instruction Mix", "Overall Instruction Mix"),
+    "valu-arith-instruction-mix": (
+        "Compute Units - Instruction Mix",
+        "VALU Arithmetic Instruction Mix",
+    ),
+    "matrix-instruction-mix": (
+        "Compute Units - Instruction Mix",
+        "MFMA Arithmetic Instruction Mix",
+    ),
+    "compute-speed-of-light": (
+        "Compute Units - Compute Pipeline",
+        "Compute Speed-of-Light",
+    ),
+    "pipeline-stats": ("Compute Units - Compute Pipeline", "Pipeline Statistics"),
+    "arithmetic-operations": (
+        "Compute Units - Compute Pipeline",
+        "Arithmetic Operations",
+    ),
+    "lds-sol": ("Local Data Share (LDS)", "LDS Speed-of-Light"),
+    "lds-stats": ("Local Data Share (LDS)", "LDS Statistics"),
+    "vl1d-sol": ("Vector L1 Data Cache", "vL1D Speed-of-Light"),
+    "ta-busy-stall": (
+        "Address Processing Unit and Data Return Path (TA/TD)",
+        "Busy and stall metrics",
+    ),
+    "ta-instruction-counts": (
+        "Address Processing Unit and Data Return Path (TA/TD)",
+        "Instruction counts",
+    ),
+    "ta-spill-stack": (
+        "Address Processing Unit and Data Return Path (TA/TD)",
+        "Spill and stack metrics",
+    ),
+    "desc-utcl1": ("Vector L1 Data Cache", "L1 Unified Translation Cache (UTCL1)"),
+    "vl1d-cache-stall-metrics": ("Vector L1 Data Cache", "vL1D cache stall metrics"),
+    "vl1d-cache-access-metrics": ("Vector L1 Data Cache", "vL1D cache access metrics"),
+    "desc-td": (
+        "Address Processing Unit and Data Return Path (TA/TD)",
+        "Vector L1 data-return path or Texture Data (TD)",
+    ),
+    "l2-sol": ("L2 Cache", "L2 Speed-of-Light"),
+    "l2-cache-accesses": ("L2 Cache", "L2 Cache Accesses"),
+    "l2-fabric-metrics": ("L2 Cache", "L2-Fabric interface metrics"),
+    "l2-detailed-metrics": ("L2 Cache", "L2 - Fabric interface detailed metrics"),
+    "l2-fabric-stalls": ("L2 Cache", "L2 - Fabric Interface stalls"),
+    "desc-sl1d-sol": ("Scalar L1 Data Cache", "Scalar L1D Speed-of-Light"),
+    "desc-sl1d-stats": ("Scalar L1 Data Cache", "Scalar L1D cache accesses"),
+    "desc-sl1d-l2-interface": (
+        "Scalar L1 Data Cache",
+        "Scalar L1D Cache - L2 Interface",
+    ),
+    "desc-l1i-sol": ("Instruction Cache", "L1I Speed-of-Light"),
+    "desc-l1i-stats": ("Instruction Cache", "L1I cache accesses"),
+    "desc-l1i-l2-interface": ("Instruction Cache", "L1I <-> L2 interface"),
+    "spi-util": ("Workgroup Manager (SPI)", "Workgroup manager utilizations"),
+    "spi-resc-util": (
+        "Workgroup Manager (SPI)",
+        "Workgroup Manager - Resource Allocation",
+    ),
+    "cpf-metrics": ("Command Processor (CPC/CPF)", "Command processor fetcher (CPF)"),
+    "cpc-metrics": (
+        "Command Processor (CPC/CPF)",
+        "Command processor packet processor (CPC)",
+    ),
+    "sys-sol-gpu": ("System Speed-of-Light", "GPU Speed-of-Light"),
+    "sys-sol-compute": ("System Speed-of-Light", "Compute Throughput"),
+    "sys-sol-memory": ("System Speed-of-Light", "Memory Throughput"),
 }
 
 # Generate per-arch CDNA jinja contexts
 jinja_contexts = {}
-for context_name, section_name in cdna_section_map.items():
+for context_name, (view_title, table_title) in cdna_section_map.items():
     for arch in ["gfx908", "gfx90a", "gfx942", "gfx950"]:
-        if section_name in arch_metrics[arch]:
+        tables = arch_metrics[arch].get(view_title, {})
+        if table_title in tables:
             jinja_contexts[f"{context_name}-{arch}"] = {
-                "data": arch_metrics[arch][section_name],
+                "data": tables[table_title],
             }
 
 # Load per-arch RDNA metrics YAMLs
@@ -111,117 +145,255 @@ for arch in ["gfx115x", "gfx120x"]:
 gfx115x_metrics = rdna_metrics["gfx115x"]
 gfx120x_metrics = rdna_metrics["gfx120x"]
 
-# RDNA gfx115x section mapping: jinja context id -> YAML section name
+# RDNA gfx115x: jinja context id -> view title and table title
 rdna_gfx115x_section_map = {
-    "sys-sol-gpu-gfx115x": "GPU Speed-of-Light",
-    "sys-sol-compute-gfx115x": "Compute Throughput",
-    "sys-sol-memory-gfx115x": "Memory Throughput",
-    "rdna115x-roofline-performance-rates-gfx115x": "Roofline Performance Rates",
-    "rdna115x-roofline-plot-points-gfx115x": "Roofline Plot Points",
-    "rdna115x-wavefront-launch-stats-gfx115x": "Wavefront Launch Stats",
-    "rdna115x-wave-dispatch-gfx115x": "Wave Dispatch",
-    "rdna115x-wave-life-gfx115x": "Wave Life",
-    "rdna115x-wave-instruction-mix-gfx115x": "Wave Instruction Mix",
-    "rdna115x-vmem-instruction-mix-gfx115x": "VMEM Instruction Mix",
-    "rdna115x-lds-instruction-mix-gfx115x": "LDS Instruction Mix",
-    "rdna115x-wait-state-analysis-gfx115x": "Wait State Analysis",
-    "rdna115x-wgp-instruction-cache-gfx115x": "WGP Instruction Cache",
-    "rdna115x-wgp-scalar-data-cache-gfx115x": "WGP Scalar Data Cache",
-    "rdna115x-gpu-utilization-gfx115x": "GPU Utilization",
-    "rdna115x-shader-engine-utilization-gfx115x": "Shader Engine Utilization",
-    "rdna115x-spi-utilization-gfx115x": "SPI Utilization",
-    "rdna115x-wave-dispatch-statistics-gfx115x": "Wave Dispatch Statistics",
-    "rdna115x-cpc-utilization-gfx115x": "CPC Utilization",
-    "rdna115x-cpc-interface-utilization-gfx115x": "CPC Interface Utilization",
-    "rdna115x-mec-stall-cycles-gfx115x": "MEC Stall Cycles",
-    "rdna115x-cpc-memory-requests-gfx115x": "CPC Memory Requests",
-    "rdna115x-mec-instruction-cache-gfx115x": "MEC Instruction Cache",
-    "rdna115x-gl0-utilization-gfx115x": "GL0 Utilization",
-    "rdna115x-gl0-request-statistics-gfx115x": "GL0 Request Statistics",
-    "rdna115x-gl0-cache-performance-gfx115x": "GL0 Cache Performance",
-    "rdna115x-gl0-gl1-interface-gfx115x": "GL0-GL1 Interface",
-    "rdna115x-gl0-stalls-gfx115x": "GL0 Stalls",
-    "rdna115x-gl1-cache-utilization-gfx115x": "GL1 Cache Utilization",
-    "rdna115x-gl1-cache-request-statistics-gfx115x": "GL1 Cache Request Statistics",
-    "rdna115x-gl1-cache-performance-gfx115x": "GL1 Cache Performance",
-    "rdna115x-gl1-cache-stalls-gfx115x": "GL1 Cache Stalls",
-    "rdna115x-gl1-gl2-interface-gfx115x": "GL1-GL2 Interface",
-    "rdna115x-gl2-cache-performance-gfx115x": "GL2 Cache Performance",
-    "rdna115x-gl2-cache-request-statistics-gfx115x": "GL2 Cache Request Statistics",
-    "rdna115x-gl2-cache-bandwidth-gfx115x": "GL2 Cache Bandwidth",
-    "rdna115x-dram-read-interface-gfx115x": "DRAM Read Interface",
-    "rdna115x-dram-write-interface-gfx115x": "DRAM Write Interface",
-    "rdna115x-system-arbiter-sarb-gfx115x": "System Arbiter (SARB)",
-    "rdna115x-return-interface-gfx115x": "Return Interface",
+    "sys-sol-gpu-gfx115x": ("System Speed-of-Light", "GPU Speed-of-Light"),
+    "sys-sol-compute-gfx115x": ("System Speed-of-Light", "Compute Throughput"),
+    "sys-sol-memory-gfx115x": ("System Speed-of-Light", "Memory Throughput"),
+    "rdna115x-roofline-performance-rates-gfx115x": (
+        "Roofline",
+        "Roofline Performance Rates",
+    ),
+    "rdna115x-roofline-plot-points-gfx115x": ("Roofline", "Roofline Plot Points"),
+    "rdna115x-wavefront-launch-stats-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "Wavefront Launch Stats",
+    ),
+    "rdna115x-wave-dispatch-gfx115x": ("Workgroup Processor (WGP)", "Wave Dispatch"),
+    "rdna115x-wave-life-gfx115x": ("Workgroup Processor (WGP)", "Wave Life"),
+    "rdna115x-wave-instruction-mix-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "Wave Instruction Mix",
+    ),
+    "rdna115x-vmem-instruction-mix-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "VMEM Instruction Mix",
+    ),
+    "rdna115x-lds-instruction-mix-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "LDS Instruction Mix",
+    ),
+    "rdna115x-wait-state-analysis-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "Wait State Analysis",
+    ),
+    "rdna115x-wgp-instruction-cache-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "Instruction Cache",
+    ),
+    "rdna115x-wgp-scalar-data-cache-gfx115x": (
+        "Workgroup Processor (WGP)",
+        "Scalar Data Cache",
+    ),
+    "rdna115x-gpu-utilization-gfx115x": (
+        "Graphics Register Bus Manager (GRBM)",
+        "GPU Utilization",
+    ),
+    "rdna115x-shader-engine-utilization-gfx115x": (
+        "Graphics Register Bus Manager (GRBM)",
+        "Shader Engine Utilization",
+    ),
+    "rdna115x-spi-utilization-gfx115x": ("Workgroup Manager (SPI)", "SPI Utilization"),
+    "rdna115x-wave-dispatch-statistics-gfx115x": (
+        "Workgroup Manager (SPI)",
+        "Wave Dispatch Statistics",
+    ),
+    "rdna115x-cpc-utilization-gfx115x": (
+        "Command Processor Compute (CPC)",
+        "CPC Utilization",
+    ),
+    "rdna115x-cpc-interface-utilization-gfx115x": (
+        "Command Processor Compute (CPC)",
+        "CPC Interface Utilization",
+    ),
+    "rdna115x-mec-stall-cycles-gfx115x": (
+        "Command Processor Compute (CPC)",
+        "MEC Stall Cycles",
+    ),
+    "rdna115x-cpc-memory-requests-gfx115x": (
+        "Command Processor Compute (CPC)",
+        "CPC Memory Requests",
+    ),
+    "rdna115x-mec-instruction-cache-gfx115x": (
+        "Command Processor Compute (CPC)",
+        "MEC Instruction Cache",
+    ),
+    "rdna115x-gl0-utilization-gfx115x": ("GL0 Cache (TCP Cache)", "GL0 Utilization"),
+    "rdna115x-gl0-request-statistics-gfx115x": (
+        "GL0 Cache (TCP Cache)",
+        "GL0 Request Statistics",
+    ),
+    "rdna115x-gl0-cache-performance-gfx115x": (
+        "GL0 Cache (TCP Cache)",
+        "GL0 Cache Performance",
+    ),
+    "rdna115x-gl0-gl1-interface-gfx115x": (
+        "GL0 Cache (TCP Cache)",
+        "GL0-GL1 Interface",
+    ),
+    "rdna115x-gl0-stalls-gfx115x": ("GL0 Cache (TCP Cache)", "GL0 Stalls"),
+    "rdna115x-gl1-cache-utilization-gfx115x": (
+        "GL1 Cache (L1)",
+        "GL1 Cache Utilization",
+    ),
+    "rdna115x-gl1-cache-request-statistics-gfx115x": (
+        "GL1 Cache (L1)",
+        "GL1 Cache Request Statistics",
+    ),
+    "rdna115x-gl1-cache-performance-gfx115x": (
+        "GL1 Cache (L1)",
+        "GL1 Cache Performance",
+    ),
+    "rdna115x-gl1-cache-stalls-gfx115x": ("GL1 Cache (L1)", "GL1 Cache Stalls"),
+    "rdna115x-gl1-gl2-interface-gfx115x": ("GL1 Cache (L1)", "GL1-GL2 Interface"),
+    "rdna115x-gl2-cache-performance-gfx115x": (
+        "GL2 Cache (L2)",
+        "GL2 Cache Performance",
+    ),
+    "rdna115x-gl2-cache-request-statistics-gfx115x": (
+        "GL2 Cache (L2)",
+        "GL2 Cache Request Statistics",
+    ),
+    "rdna115x-gl2-cache-bandwidth-gfx115x": ("GL2 Cache (L2)", "GL2 Cache Bandwidth"),
+    "rdna115x-dram-read-interface-gfx115x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "DRAM Read Interface",
+    ),
+    "rdna115x-dram-write-interface-gfx115x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "DRAM Write Interface",
+    ),
+    "rdna115x-system-arbiter-sarb-gfx115x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "System Arbiter (SARB)",
+    ),
+    "rdna115x-return-interface-gfx115x": (
+        "Graphics Core Efficiency Arbiter (GCEA)",
+        "Return Interface",
+    ),
     "rdna115x-memory-chart-instruction-cache-gfx115x": (
-        "Memory chart - Instruction Cache"
+        "Memory Chart",
+        "Instruction Cache",
     ),
     "rdna115x-memory-chart-scalar-data-cache-gfx115x": (
-        "Memory chart - Scalar Data Cache"
+        "Memory Chart",
+        "Scalar Data Cache",
     ),
-    "rdna115x-memory-chart-tcp-cache-gfx115x": ("Memory chart - TCP Cache"),
+    "rdna115x-memory-chart-tcp-cache-gfx115x": (
+        "Memory Chart",
+        "TCP Cache (GL0 Vector Cache)",
+    ),
     "rdna115x-memory-chart-lds-local-data-share-gfx115x": (
-        "Memory chart - LDS (Local Data Share)"
+        "Memory Chart",
+        "LDS (Local Data Share)",
     ),
     "rdna115x-memory-chart-tcp-gl1-interface-gfx115x": (
-        "Memory chart - TCP-GL1 Interface"
+        "Memory Chart",
+        "TCP-GL1 Interface",
     ),
-    "rdna115x-memory-chart-gl1-cache-gfx115x": ("Memory chart - GL1 Cache"),
+    "rdna115x-memory-chart-gl1-cache-gfx115x": ("Memory Chart", "GL1 Cache (L1)"),
     "rdna115x-memory-chart-gl1-gl2-interface-gfx115x": (
-        "Memory chart - GL1-GL2 Interface"
+        "Memory Chart",
+        "GL1-GL2 Interface",
     ),
-    "rdna115x-memory-chart-gl2-cache-gfx115x": ("Memory chart - GL2 Cache"),
+    "rdna115x-memory-chart-gl2-cache-gfx115x": ("Memory Chart", "GL2 Cache (L2)"),
     "rdna115x-memory-chart-gcea-to-system-memory-gfx115x": (
-        "Memory chart - GCEA to System Memory"
+        "Memory Chart",
+        "Graphics Core Efficiency Arbiter (GCEA) to System Memory",
     ),
 }
 
 # Generate gfx115x jinja contexts
-for context_name, section_name in rdna_gfx115x_section_map.items():
-    jinja_contexts[context_name] = {"data": gfx115x_metrics[section_name]}
+for context_name, (view_title, table_title) in rdna_gfx115x_section_map.items():
+    jinja_contexts[context_name] = {"data": gfx115x_metrics[view_title][table_title]}
 
 rdna_gfx120x_section_map = {
-    "rdna4-gl2-request-statistics-gfx120x": "GL2 Cache Request Statistics",
-    "rdna4-gl2-cache-performance-gfx120x": "GL2 Cache Performance",
-    "rdna4-sys-sol-gpu-gfx120x": "GPU Speed-of-Light",
-    "rdna4-sys-sol-compute-gfx120x": "Compute Throughput",
-    "rdna4-sys-sol-memory-gfx120x": "Memory Throughput",
-    "rdna4-gl0-cache-performance-gfx120x": "GL0 Cache Performance",
-    "rdna4-gl0-request-statistics-gfx120x": "GL0 Request Statistics",
-    "rdna4-gl0-stalls-gfx120x": "GL0 Stalls",
-    "rdna4-gl1-request-statistics-gfx120x": "GL1 Cache Request Statistics",
-    "rdna4-grbm-metrics-gfx120x": "GRBM Metrics",
-    "rdna4-lds-instruction-mix-gfx120x": "WGP LDS Instruction Mix",
-    "rdna4-valu-instruction-mix-gfx120x": "WGP VALU Instruction Mix",
-    "rdna4-vmem-instruction-mix-gfx120x": "WGP VMEM Instruction Mix",
-    "rdna4-wave-dispatch-gfx120x": "WGP Wavefront Dispatch",
-    "rdna4-wave-dispatch-statistics-gfx120x": "Wave Dispatch Statistics",
-    "rdna4-wave-instruction-mix-gfx120x": "WGP Wavefront Instruction Mix",
-    "rdna4-wave-life-gfx120x": "WGP Wavefront Life",
-    "rdna4-wavefront-launch-stats-gfx120x": "WGP Wavefront Launch Stats",
-    "rdna4-wgp-instruction-cache-gfx120x": "WGP Instruction Cache",
-    "rdna4-wgp-scalar-data-cache-gfx120x": "WGP Scalar Data Cache",
-    "rdna4-wgp-utilization-gfx120x": "WGP Utilization",
-    "rdna4-wmma-instruction-counting-gfx120x": (
-        "WGP WMMA Instruction FLOPs and IOPs Counting"
+    "rdna4-gl2-request-statistics-gfx120x": (
+        "GL2 Cache (L2)",
+        "GL2 Cache Request Statistics",
     ),
-    "rdna4-roofline-performance-rates-gfx120x": "Roofline Performance Rates",
-    "rdna4-roofline-plot-points-gfx120x": "Roofline Plot Points",
+    "rdna4-gl2-cache-performance-gfx120x": ("GL2 Cache (L2)", "GL2 Cache Performance"),
+    "rdna4-sys-sol-gpu-gfx120x": ("System Speed-of-Light", "GPU Speed-of-Light"),
+    "rdna4-sys-sol-compute-gfx120x": ("System Speed-of-Light", "Compute Throughput"),
+    "rdna4-sys-sol-memory-gfx120x": ("System Speed-of-Light", "Memory Throughput"),
+    "rdna4-gl0-cache-performance-gfx120x": (
+        "GL0 Cache (TCP Cache)",
+        "GL0 Cache Performance",
+    ),
+    "rdna4-gl0-request-statistics-gfx120x": (
+        "GL0 Cache (TCP Cache)",
+        "GL0 Request Statistics",
+    ),
+    "rdna4-gl0-stalls-gfx120x": ("GL0 Cache (TCP Cache)", "GL0 Stalls"),
+    "rdna4-gl1-request-statistics-gfx120x": (
+        "GL1 Cache (L1)",
+        "GL1 Cache Request Statistics",
+    ),
+    "rdna4-grbm-metrics-gfx120x": (
+        "Graphics Register Bus Manager (GRBM)",
+        "GRBM Metrics",
+    ),
+    "rdna4-lds-instruction-mix-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "LDS Instruction Mix",
+    ),
+    "rdna4-valu-instruction-mix-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "VALU Instruction Mix",
+    ),
+    "rdna4-vmem-instruction-mix-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "VMEM Instruction Mix",
+    ),
+    "rdna4-wave-dispatch-gfx120x": ("Workgroup Processor (WGP)", "Wavefront Dispatch"),
+    "rdna4-wave-dispatch-statistics-gfx120x": (
+        "Workgroup Manager (SPI)",
+        "Wave Dispatch Statistics",
+    ),
+    "rdna4-wave-instruction-mix-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "Wavefront Instruction Mix",
+    ),
+    "rdna4-wave-life-gfx120x": ("Workgroup Processor (WGP)", "Wavefront Life"),
+    "rdna4-wavefront-launch-stats-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "Wavefront Launch Stats",
+    ),
+    "rdna4-wgp-instruction-cache-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "Instruction Cache",
+    ),
+    "rdna4-wgp-scalar-data-cache-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "Scalar Data Cache",
+    ),
+    "rdna4-wgp-utilization-gfx120x": ("Workgroup Processor (WGP)", "Utilization"),
+    "rdna4-wmma-instruction-counting-gfx120x": (
+        "Workgroup Processor (WGP)",
+        "WMMA Instruction FLOPs and IOPs Counting",
+    ),
+    "rdna4-roofline-performance-rates-gfx120x": (
+        "Roofline",
+        "Roofline Performance Rates",
+    ),
+    "rdna4-roofline-plot-points-gfx120x": ("Roofline", "Roofline Plot Points"),
     "rdna4-memory-chart-instruction-cache-gfx120x": (
-        "Memory chart - Instruction Cache"
+        "Memory Chart",
+        "Instruction Cache",
     ),
     "rdna4-memory-chart-scalar-data-cache-gfx120x": (
-        "Memory chart - Scalar Data Cache"
+        "Memory Chart",
+        "Scalar Data Cache",
     ),
-    "rdna4-memory-chart-gl0-cache-gfx120x": "Memory chart - GL0 Cache (Vector L0)",
-    "rdna4-memory-chart-lds-gfx120x": "Memory chart - LDS (Local Data Share)",
-    "rdna4-memory-chart-gl2-cache-gfx120x": "Memory chart - GL2 Cache (L2)",
-    "rdna4-memory-chart-l2-to-memory-gfx120x": "Memory chart - L2 to Memory",
-    "rdna4-memory-chart-wgps-gfx120x": "Memory chart - Workgroup Processors (WGPs)",
+    "rdna4-memory-chart-gl0-cache-gfx120x": ("Memory Chart", "GL0 Cache (Vector L0)"),
+    "rdna4-memory-chart-lds-gfx120x": ("Memory Chart", "LDS (Local Data Share)"),
+    "rdna4-memory-chart-gl2-cache-gfx120x": ("Memory Chart", "GL2 Cache (L2)"),
+    "rdna4-memory-chart-l2-to-memory-gfx120x": ("Memory Chart", "L2 to Memory"),
+    "rdna4-memory-chart-wgps-gfx120x": ("Memory Chart", "Workgroup Processors (WGPs)"),
 }
 
-for context_name, section_name in rdna_gfx120x_section_map.items():
-    jinja_contexts[context_name] = {"data": gfx120x_metrics[section_name]}
+for context_name, (view_title, table_title) in rdna_gfx120x_section_map.items():
+    jinja_contexts[context_name] = {"data": gfx120x_metrics[view_title][table_title]}
 
 external_toc_path = "./sphinx/_toc.yml"
 external_projects_current_project = "rocprofiler-compute"
