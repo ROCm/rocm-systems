@@ -320,6 +320,7 @@ TEST_F(callstack_decoder_test_interface,
     EXPECT_THAT(names[size - 4], HasSubstr("TestBody"));
     // Nothing is cut off at the outer end.
     EXPECT_THAT(names, Contains("main"));
+    EXPECT_EQ(names.front(), "_start");
     const std::vector<span_of_thread> expected(
         size, { .tid = k_tid, .start = m_first_ns, .end = m_second_ns });
     EXPECT_EQ(times_of(slices), expected);
