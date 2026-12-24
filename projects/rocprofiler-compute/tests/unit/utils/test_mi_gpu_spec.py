@@ -433,3 +433,27 @@ def test_normal_functionality_still_works():
 
     result = MIGPUSpecs.get_num_xcds(gpu_arch="gfx90a")
     assert result == 1
+
+
+@pytest.mark.misc
+def test_get_l2_banks_model_override(monkeypatch):
+    monkeypatch.setitem(MIGPUSpecs._l2_banks_dict, "gfx1100", 24)
+    monkeypatch.setitem(
+        MIGPUSpecs._gpu_design,
+        "navi31_override",
+        {
+            "l2_banks": 20,
+            "gpu_arch": "gfx1100",
+            "gpu_series": "rdna3",
+            "memory_levels": ["LDS", "L2"],
+        },
+    )
+    assert MIGPUSpecs.get_l2_banks("gfx1100", "NAVI31_OVERRIDE") == 20
+
+
+@pytest.mark.misc
+def test_every_supported_arch_has_l2_banks():
+    for arch in MIGPUSpecs.get_gpu_series_dict():
+        assert MIGPUSpecs.get_l2_banks(arch, None) is not None, (
+            f"l2_banks missing for {arch} in mi_gpu_spec.yaml"
+        )

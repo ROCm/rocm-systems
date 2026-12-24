@@ -50,11 +50,11 @@ VERSION_LOC: List[str] = [
 def spec_family_for_arch(gpu_arch: Optional[str]) -> Type["MachineSpecs"]:
     """Return the MachineSpecs subclass for a GPU arch (by series).
 
-    RDNA3.5 and RDNA4 share shader-array GL1 caches and GDDR channel fields.
+    RDNA3, RDNA3.5 and RDNA4 share shader-array GL1 caches and GDDR channel fields.
     Other supported families use the CDNA specification record.
     """
     series = mi_gpu_specs.get_gpu_series(gpu_arch) if gpu_arch else None
-    if series and series.upper() in {"RDNA3.5", "RDNA4"}:
+    if series and series.upper() in {"RDNA3", "RDNA3.5", "RDNA4"}:
         return MachineSpecsRDNA
     return MachineSpecsCDNA
 
@@ -555,12 +555,11 @@ class MachineSpecs:
         metadata={
             "doc": "The version of the machine specification file format.",
             "name": "MachineSpecs Version",
-            "intable": False,
-            "show_in_table": True,
+            "show_in_table": False,
         },
     )
     rocminfo_lines: Optional[list] = field(
-        default=None, metadata={"show_in_table": False}
+        default=None, metadata={"show_in_table": False, "save_to_sysinfo": False}
     )
 
     # Machine specs
@@ -834,7 +833,14 @@ class MachineSpecs:
     )
     l2_banks: Optional[str] = field(
         default=None,
-        metadata={"show_in_table": True},
+        metadata={
+            "doc": (
+                "The number of L2 cache channels per XCD, or per GPU when the GPU "
+                "has no XCDs."
+            ),
+            "name": "L2 Banks",
+            "show_in_table": True,
+        },
     )
     total_l2_chan: Optional[str] = field(
         default=None,
@@ -872,16 +878,6 @@ class MachineSpecs:
             "show_in_table": True,
         },
     )
-    pipes_per_gpu: Optional[str] = field(
-        default=None,
-        metadata={
-            "doc": (
-                "The number of scheduler-pipes on the accelerators/GPUs in the system."
-            ),
-            "name": "Pipes per GPU",
-            "show_in_table": True,
-        },
-    )
     num_memory_channels: Optional[str] = field(
         default=None,
         metadata={
@@ -898,6 +894,7 @@ class MachineSpecs:
             "is the memory die (*dGPU only, otherwise set to 1 partition).",
             "name": "Number of logical dies",
             "show_in_table": False,
+            "save_to_sysinfo": False,
         },
     )
     cache_sizes: Optional[Dict[str, int]] = field(
@@ -906,11 +903,14 @@ class MachineSpecs:
             "doc": "Size of cache at each level present on the GPU",
             "name": "Cache sizes",
             "show_in_table": False,
+            "save_to_sysinfo": False,
         },
     )
 
     def finalize_soc_fields(self, gpu_info: Dict[str, Any]) -> None:
         """Derive shared SoC-dependent fields. Subclasses override and call super()."""
+        l2_banks = mi_gpu_specs.get_l2_banks(self.gpu_arch, self.gpu_model)
+        self.l2_banks = None if l2_banks is None else str(l2_banks)
         self.total_l2_chan = totall2_banks(
             self.gpu_arch,
             self.gpu_model,
@@ -933,7 +933,7 @@ class MachineSpecs:
         missing_required_fields: List[str] = []
 
         for class_field in fields(self):
-            if not class_field.metadata.get("show_in_table", True):
+            if not class_field.metadata.get("save_to_sysinfo", True):
                 continue
 
             name = class_field.name
@@ -957,6 +957,7 @@ class MachineSpecs:
         topstr = (
             "Machine Specifications: describing the state of the machine that "
             "ROCm Compute Profiler data was collected on.\n"
+            f"Output version: {self.version}\n"
         )
         data: List[Dict[str, Any]] = []
         has_description = False
@@ -968,17 +969,6 @@ class MachineSpecs:
                 _data: Dict[str, Any] = {}
                 value = getattr(self, name)
                 if class_field.metadata:
-                    if (
-                        "intable" in class_field.metadata
-                        and not class_field.metadata["intable"]
-                    ):
-                        if name == "version":
-                            topstr += f"Output version: {value}\n"
-                        else:
-                            console_error(
-                                f"Unknown out of table printing field: {name}"
-                            )
-                        continue
                     if "name" in class_field.metadata:
                         name = class_field.metadata["name"]
                     if "unit" in class_field.metadata:
@@ -1040,6 +1030,16 @@ class MachineSpecsCDNA(MachineSpecs):
             "show_in_table": True,
         },
     )
+    pipes_per_gpu: Optional[str] = field(
+        default=None,
+        metadata={
+            "doc": (
+                "The number of scheduler-pipes on the accelerators/GPUs in the system."
+            ),
+            "name": "Pipes per GPU",
+            "show_in_table": True,
+        },
+    )
 
     def _get_hbm_channels(self) -> Optional[str]:
         """HBM channel count, adjusted for the MI300 NPS memory partition.
@@ -1071,7 +1071,7 @@ class MachineSpecsCDNA(MachineSpecs):
 @_kw_only
 @dataclass(repr=False)
 class MachineSpecsRDNA(MachineSpecs):
-    """Specs of RDNA 3.5 and RDNA 4 GPUs.
+    """Specs of RDNA 3, RDNA 3.5 and RDNA 4 GPUs.
 
     They also hold the number of GL1 caches and of GDDR channels.
     """
@@ -1098,6 +1098,17 @@ class MachineSpecsRDNA(MachineSpecs):
             ),
             "name": "Performance Level",
             "show_in_table": False,
+            "save_to_sysinfo": False,
+        },
+    )
+
+    mem_data_rate: Optional[str] = field(
+        default=None,
+        metadata={
+            "doc": "The number of data transfers per memory clock.",
+            "name": "Memory Data Rate",
+            "optional": True,
+            "show_in_table": False,
         },
     )
 
@@ -1108,6 +1119,9 @@ class MachineSpecsRDNA(MachineSpecs):
             self.num_gl1c = str(int(self.se_per_gpu) * int(self.sa_per_se))
 
         self.perf_level = gpu_info.get("perf_level")
+
+        mem_data_rate = mi_gpu_specs.get_mem_data_rate(self.gpu_arch)
+        self.mem_data_rate = None if mem_data_rate is None else str(mem_data_rate)
 
         super().finalize_soc_fields(gpu_info)
 

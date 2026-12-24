@@ -1,0 +1,8 @@
+spi.workgroup_manager_util:
+  name: Workgroup Manager Utilization
+  formula: 100 * SUM(GRBM_SPI_BUSY) / SUM(GRBM_GUI_ACTIVE)
+  unit: Percent
+  description: >-
+    Percentage of GPU active cycles where the Shader Processor Input is busy dispatching
+    wavefronts. High SPI busy indicates active workload dispatch. Low values may suggest
+    insufficient parallelism or dispatch bottlenecks limiting GPU utilization.

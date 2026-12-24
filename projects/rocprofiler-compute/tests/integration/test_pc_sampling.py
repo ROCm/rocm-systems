@@ -112,7 +112,7 @@ def test_pc_sampling_stochastic(
     """
     Test that PC sampling works with --pc-sampling-method stochastic.
     """
-    integration_common.require_pc_sampling_gpu(soc, is_stochastic=True)
+    integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [
@@ -160,9 +160,7 @@ def test_multiprocess_pc_sampling_distinct_code_objects(
     on (pid, code object) throughout, never on the ID alone, or it would both
     split one kernel and merge two.
     """
-    integration_common.require_pc_sampling_gpu(
-        soc, is_stochastic=sampling_method == "stochastic"
-    )
+    integration_common.require_pc_sampling_gpu(soc)
     monkeypatch.setenv("ROCPROF", "rocprofiler-sdk")
 
     options = [

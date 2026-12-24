@@ -5,6 +5,7 @@
 
 import argparse
 import sys
+from dataclasses import dataclass, field
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
@@ -159,6 +160,22 @@ def test_kw_only_rejects_positional_arguments():
 
 
 @pytest.mark.misc
+def test_show_in_table_and_save_to_sysinfo_select_fields_separately():
+    """show_in_table selects the printed fields, save_to_sysinfo the saved ones."""
+
+    @dataclass(repr=False)
+    class MadeUpSpecs(MachineSpecs):
+        saved_only: str = field(default="a", metadata={"show_in_table": False})
+        shown_only: str = field(default="b", metadata={"save_to_sysinfo": False})
+
+    made_up = {"saved_only", "shown_only"}
+    spec = MadeUpSpecs()
+
+    assert made_up & set(spec.get_class_members()) == {"saved_only"}
+    assert {name for name in made_up if name in repr(spec)} == {"shown_only"}
+
+
+@pytest.mark.misc
 @pytest.mark.parametrize(
     "series, expected_cls",
     [
@@ -283,6 +300,33 @@ def test_reconstruct_specs_from_sysinfo_warns_on_another_version(monkeypatch):
         "ROCm Compute Profiler 3.0.0 profiled this workload, and this is version "
         "3.1.0. Analyze supports only workloads from the same version."
     ]
+
+
+@pytest.mark.misc
+def test_finalize_soc_fields_sets_l2_banks_and_mem_data_rate(monkeypatch):
+    """finalize fills l2_banks and mem_data_rate from the GPU arch values."""
+    monkeypatch.setitem(specs.mi_gpu_specs._l2_banks_dict, "gfx1100", 6)
+    monkeypatch.setitem(specs.mi_gpu_specs._mem_data_rate_dict, "gfx1100", 3)
+    spec = MachineSpecsRDNA(
+        gpu_arch="gfx1100",
+        gpu_model="made_up_model",
+        se_per_gpu=2,
+        sa_per_se=2,
+    )
+    gpu_info = {
+        "num_compute_units": 4,
+        "gpu_cache_info": {},
+        "vram_bit_width": 64,
+        "perf_level": "AUTO",
+    }
+    with patch.object(specs, "set_cache_sizes", return_value={}), patch.object(
+        specs.mi_gpu_specs, "get_num_dies", return_value=1
+    ):
+        spec.finalize_soc_fields(gpu_info)
+
+    assert spec.l2_banks == "6"
+    assert spec.total_l2_chan == "6"
+    assert spec.mem_data_rate == "3"
 
 
 @pytest.mark.misc
