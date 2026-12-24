@@ -195,7 +195,7 @@ class PhaseScriptTest(TempWork):
         self.assertEqual((self.work / "ab" / "run_one_node.sh").read_text(), tm.RUN_ONE_NODE)
 
     def run_script(self, exit_code: int) -> tuple[subprocess.CompletedProcess, Path]:
-        """Run RUN_ONE_NODE with a fake madengine that writes a result file."""
+        """Run RUN_ONE_NODE with a fake madengine that writes its result files."""
         run_dir = self.root / "phase"
         (run_dir / "slurm_output").mkdir(parents=True, exist_ok=True)
         (run_dir / "slurm_output" / "old").write_text("x")
@@ -206,6 +206,7 @@ class PhaseScriptTest(TempWork):
                         "[ -e slurm_output ] && exit 99\n"
                         'echo "$PWD $* builds=$MAD_DOCKER_BUILDS rank=$RANK"\n'
                         "echo a,b > perf_x.csv\n"
+                        "echo '[]' > perf_entry_super.json\n"
                         f"exit {exit_code}\n")
         fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
         script = self.root / "run_one_node.sh"
@@ -224,6 +225,8 @@ class PhaseScriptTest(TempWork):
         done, run_dir = self.run_script(0)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual((run_dir / "perf_x.csv").read_text(), "a,b\n")
+        # The file parse_perf_results reads first.
+        self.assertEqual((run_dir / "perf_entry_super.json").read_text(), "[]\n")
         log = (run_dir / "slurm_output" / "madengine_42_node_0.out").read_text()
         # The prefix CLEANUP_IMAGES removes from every node.
         self.assertTrue(log.startswith(f"{self.root}/local/madengine_job_42_"), log)
