@@ -5,6 +5,8 @@
 
 from typing import FrozenSet, List, Optional
 
+from utils.utils_common import NS_TO_MS
+
 _SAME_WORK_IN_EVERY_RUN = (
     "Every profiling run must launch the same operators and kernels"
 )
@@ -79,11 +81,21 @@ def _format_pass_mismatch_message(
     return "\n\t".join(lines)
 
 
-def _format_unmatched_kernel_message(count: int, kernel_names: List[str]) -> str:
-    """Summarize unmatched dispatches with every recorded kernel name."""
+def _format_unmatched_kernel_message(
+    count: int,
+    kernel_names: List[str],
+    total_duration_ns: float,
+    percent_of_gpu: float,
+) -> str:
+    """Summarize unmatched dispatches with duration, percent, and kernel names."""
+    duration_ms = total_duration_ns * NS_TO_MS
+    text = (
+        f"{count} unmatched dispatches; total duration {duration_ms:.2f} ms; "
+        f"{percent_of_gpu:.1f}% of GPU kernel time"
+    )
     if kernel_names:
-        return f"{count} unmatched dispatches; Kernel_Names: {', '.join(kernel_names)}"
-    return f"{count} unmatched dispatches"
+        return f"{text}; Kernel_Names: {', '.join(kernel_names)}"
+    return text
 
 
 def _exception_detail(**fields: object) -> str:
@@ -131,13 +143,23 @@ class MlApiTraceInputError(FatalMlApiTraceError):
 class UnaccountedKernelError(MlApiTraceError):
     """Dispatch unmatched on Correlation_ID and GUID."""
 
-    def __init__(self, unmatched_count: int, kernel_names: List[str]) -> None:
+    def __init__(
+        self,
+        unmatched_count: int,
+        kernel_names: List[str],
+        total_duration_ns: float = 0.0,
+        percent_of_gpu: float = 0.0,
+    ) -> None:
         self.unmatched_count = unmatched_count
         self.kernel_names = kernel_names
+        self.total_duration_ns = total_duration_ns
+        self.percent_of_gpu = percent_of_gpu
         super().__init__(
             _exception_detail(
                 unmatched_count=unmatched_count,
                 kernel_names=kernel_names,
+                total_duration_ns=total_duration_ns,
+                percent_of_gpu=percent_of_gpu,
             )
         )
 
@@ -357,7 +379,10 @@ def analysis_message(error: MlApiTraceError) -> str:
         )
     if isinstance(error, UnaccountedKernelError):
         return _format_unmatched_kernel_message(
-            error.unmatched_count, error.kernel_names
+            error.unmatched_count,
+            error.kernel_names,
+            error.total_duration_ns,
+            error.percent_of_gpu,
         )
     if isinstance(error, LauncherThreadNotFoundError):
         return (
@@ -398,7 +423,11 @@ def analysis_cli_summary(error: MlApiTraceError) -> str:
     if isinstance(error, MarkerNotNestedError):
         return "An operator marker is missing from the call tree."
     if isinstance(error, UnaccountedKernelError):
-        return f"{error.unmatched_count} kernel dispatches have no operator marker."
+        duration_ms = error.total_duration_ns * NS_TO_MS
+        return (
+            f"{error.unmatched_count} kernel dispatches have no operator "
+            f"marker ({duration_ms:.2f} ms, {error.percent_of_gpu:.1f}% of GPU time)."
+        )
     if isinstance(error, LauncherThreadNotFoundError):
         return "The operator launcher thread was not found."
     if isinstance(error, UncorrelatedLauncherIntervalError):
