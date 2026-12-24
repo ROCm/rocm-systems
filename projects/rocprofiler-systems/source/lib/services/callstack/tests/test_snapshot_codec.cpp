@@ -435,11 +435,13 @@ TEST_F(snapshot_codec_test_interface, snapshot_without_a_stack_copy_round_trips)
     empty.stack                  = nullptr;
     const auto after             = stack.make_snapshot(3);
 
+    // Also as the first snapshot: the reader then has no memory for a stack yet.
+    write(empty);
     write(before);
     write(empty);
     write(after);
 
-    expect_read_back({ before, empty, after });
+    expect_read_back({ empty, before, empty, after });
 }
 
 TEST_F(snapshot_codec_test_interface, reader_rejects_malformed_snapshots)
