@@ -389,8 +389,9 @@ HSAKMT_STATUS hsaKmtFreeMemoryInternal(void *MemoryAddress,
 #if defined(__linux__)
       close(it->second.dmabuf_fd);
 #else
-      // hsaKmtExportDMABufHandle caches the shared NT handle here and hands it out borrowed.
-      // An open NT handle keeps the resource alive, so close it with the allocation.
+      // hsaKmtExportDMABufHandle caches the shared NT handle here and hands out duplicates. An
+      // open NT handle keeps the resource alive, so the cache is closed with the allocation;
+      // outstanding duplicates keep the memory alive until their owners close them.
       CloseHandle(reinterpret_cast<HANDLE>(static_cast<intptr_t>(it->second.dmabuf_fd)));
 #endif
       it->second.dmabuf_fd = -1;
@@ -639,7 +640,17 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtExportDMABufHandle(void *MemoryAddress,
 #if defined(__linux__)
     *DMABufFd = dup(it->second.dmabuf_fd);
 #else
-    *DMABufFd = it->second.dmabuf_fd;
+    // Hand out a caller-owned duplicate, as Linux does with dup(). The cached handle is closed
+    // when the allocation is freed; the duplicate keeps the memory alive until the caller closes
+    // it, so an export stays valid across the exporter's free.
+    HANDLE dup_handle = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(),
+                         reinterpret_cast<HANDLE>(static_cast<intptr_t>(it->second.dmabuf_fd)),
+                         GetCurrentProcess(), &dup_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+      *DMABufFd = -1;
+      return HSAKMT_STATUS_ERROR;
+    }
+    *DMABufFd = static_cast<int>(reinterpret_cast<intptr_t>(dup_handle));
 #endif
     return HSAKMT_STATUS_SUCCESS;
   }
@@ -1409,23 +1420,21 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFree(HsaMemoryObjectHandle Handle) {
   }
 #if !defined(__linux__)
   // A handle hsaKmtHandleImport created for a memory-only import (VMM access to a shareable
-  // handle) owns its GpuMemory and allocation_map_ entry: release them. Any other handle is an
-  // alias of an allocation owned elsewhere and is released by hsaKmtFreeMemory.
-  const void* key = nullptr;
+  // handle) owns its GpuMemory and allocation_map_ entry: release them. import_dmabuf_fd keys
+  // that entry by the handle aperture address. Any other handle is an alias of an allocation
+  // owned elsewhere and is released by hsaKmtFreeMemory.
+  void* key = nullptr;
   {
     std::lock_guard<std::mutex> guard(*allocation_map_lock_);
     wsl::thunk::GpuMemoryDescFlags flags;
     flags.reserved = gpu_mem->Flags();
     if (flags.is_imported_vram_vmem) {
-      for (const auto& entry : *allocation_map_) {
-        if (entry.second.handle == Handle) {
-          key = entry.first;
-          break;
-        }
-      }
+      void* ape_key = reinterpret_cast<void*>(gpu_mem->HandleApeAddress());
+      auto it = allocation_map_->find(ape_key);
+      if (it != allocation_map_->end() && it->second.handle == Handle) key = ape_key;
     }
   }
-  if (key != nullptr) return hsaKmtFreeMemoryInternal(const_cast<void*>(key), 0, true);
+  if (key != nullptr) return hsaKmtFreeMemoryInternal(key, 0, true);
 #endif
   return HSAKMT_STATUS_SUCCESS;
 }

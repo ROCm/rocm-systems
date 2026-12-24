@@ -475,15 +475,29 @@ bool MapMemory(void* addr, size_t size, MemProt perms, int fd [[maybe_unused]],
   return VirtualProtect(addr, size, memProtToOsProt(perms), &OldProtect) != 0;
 }
 
+/* On Windows a "dmabuf fd" is a caller-owned NT handle to a shared resource, stored in an int.
+ * Every export returns its own handle, and an open handle keeps the resource alive, so these
+ * mirror close() and dup(). 0 and negative values are not handles. */
 hsa_status_t DmaBufClose(int* dmabuf) {
-  if (dmabuf) *dmabuf = -1;
-  return HSA_STATUS_SUCCESS;
+  if (dmabuf == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  if (*dmabuf <= 0) {
+    *dmabuf = -1;
+    return HSA_STATUS_SUCCESS;
+  }
+  const BOOL closed = CloseHandle(reinterpret_cast<HANDLE>(static_cast<intptr_t>(*dmabuf)));
+  /* Set to -1 even on failure: the handle is no longer valid either way. */
+  *dmabuf = -1;
+  return closed ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_RESOURCE_FREE;
 }
 
 int DmaBufDup(int dmabuf) {
-  /* DMA-BUF is not supported on Windows; preserve pre-dup behavior by returning the caller fd. */
-  if (dmabuf < 0) return -1;
-  return dmabuf;
+  if (dmabuf <= 0) return -1;
+  HANDLE dup_handle = nullptr;
+  if (!DuplicateHandle(GetCurrentProcess(), reinterpret_cast<HANDLE>(static_cast<intptr_t>(dmabuf)),
+                       GetCurrentProcess(), &dup_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+    return -1;
+  }
+  return static_cast<int>(reinterpret_cast<intptr_t>(dup_handle));
 }
 
 bool ProtectMemory(void* va, size_t size, MemProt perms) {
