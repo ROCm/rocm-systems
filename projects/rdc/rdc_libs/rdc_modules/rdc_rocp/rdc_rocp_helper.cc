@@ -56,7 +56,7 @@ THE SOFTWARE.
 #include "rdc_modules/rdc_rocp/RdcRocpBase.h"
 #include "rdc_modules/rdc_rocp/RdcRocpProtocol.h"
 
-// close_range(), from Linux 5.9, is 436 on x86-64, aarch64 and ppc64le: a build there against older
+// close_range(), from Linux 5.9, is 436 on x86-64, aarch64 and ppc64: a build there against older
 // kernel headers still calls it, and a kernel without it answers ENOSYS. Elsewhere, without the
 // headers' number, the helper lists /proc/self/fd.
 #if !defined(SYS_close_range) && \

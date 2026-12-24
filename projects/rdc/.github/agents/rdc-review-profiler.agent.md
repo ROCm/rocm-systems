@@ -24,8 +24,8 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
       map_gpus_to_agents()                        ← RDC GPU index → profiler agent, by KFD id
       RdcRocpHelperClient::read()                 ← one request per GPU over the helper's socket (RdcRocpProtocol.h)
   → rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc (in the helper program, libexec/rdc/rdc_rocp_helper)
-      init_rocp_if_not()                          ← intersects temp_field_map_k with the first GPU agent's supported counters
-      field_to_metric (live map, after filtering) ← silently drops unsupported fields — no error to caller
+      init_rocp_if_not()                          ← starts the profiler; lists the first GPU agent's counters (filters nothing)
+      field_to_metric (all fields, none filtered) ← a GPU without a field's counter fails that field's read
       rocp_lookup_bulk()                          ← one GPU's fields, calls CounterSampler
       apply_field_transformation()                ← per-field math: division by time, normalization, derived fields
   → rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc
@@ -41,7 +41,7 @@ include/rdc/rdc.h                                ← rdc_field_t enum value (e.g
 ## Critical Known Behaviors You Must Understand
 
 ### Silent Counter Dropping
-`init_rocp_if_not()` calls `get_supported_counters()` for the first GPU agent and intersects the list with `temp_field_map_k`; the one `field_to_metric` it builds serves every GPU. A metric that agent does not support is silently removed: `rdc_telemetry_fields_query()` still advertises the field, but every read of it gets the field status `RDC_ST_BAD_PARAMETER` (and logs an error), never a value. **This is the most common source of silent failures in the profiler module.**
+`field_to_metric` holds every field of `temp_field_map_k`: the constructor inserts them all, and `init_rocp_if_not()`, which lists the first GPU agent's counters, adds and removes nothing (only a failure to list them matters: the start then fails for every GPU). `rdc_telemetry_fields_query()` advertises every field. On a GPU without a field's counter, `create_profiles_for_counters()` skips the counter (a debug log), and the read finds no sampled value: it logs an error and gives that field the status `RDC_ST_BAD_PARAMETER`, never a value, GPU by GPU. **This is the most common source of silent failures in the profiler module.**
 
 ### Architecture-Gated Metrics
 **`SIMD_UTILIZATION` (`RDC_FI_PROF_SIMD_UTILIZATION`) is only defined in rocprofiler-sdk for gfx90a, gfx940, gfx941, gfx942, gfx950 (MI-series datacenter GPUs).** It does not exist for RDNA (gfx11xx) or other consumer GPUs. Check `projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml` to verify arch support before adding or modifying any `RDC_FI_PROF_*` field.

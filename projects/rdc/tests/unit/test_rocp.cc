@@ -700,6 +700,8 @@ TEST(RocpHelper, AWatchStartsTheHelperAndTheLastUnwatchStopsIt) {
       EXPECT_EQ(got[gpu].field_value.value.dbl, rdc_fake_rocp::value_of(gpu, "GRBM_COUNT"));
     }
     EXPECT_EQ(helper(), pid);
+    // Its profiler started the runtime once: what the helpers that start none must not log.
+    EXPECT_EQ(logged("hsa_init"), std::vector<std::string>{std::to_string(pid)});
     unwatch();
     EXPECT_EQ(helper(), -1);
     EXPECT_TRUE(gone(pid));
@@ -1494,7 +1496,7 @@ void expect_a_helper_that_starts_no_profiler() {
   EXPECT_EQ(read_status(), RDC_ST_FAIL_LOAD_MODULE);
   EXPECT_TRUE(gone(pid));
   EXPECT_EQ(logged("start").size(), 1u);
-  EXPECT_TRUE(logged("hsa_init").empty());
+  EXPECT_EQ(logged("hsa_init"), std::vector<std::string>{});
   EXPECT_TRUE(logged("sample").empty());
   unwatch();
   EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
