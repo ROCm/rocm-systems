@@ -2967,6 +2967,7 @@ add_executable(
     patch/fault_injection/scalar_two_lds_test.cpp
     patch/fault_injection/lds_wrong_address_test.cpp
     patch/fault_injection/atomic_wrong_address_test.cpp
+    patch/fault_injection/atomic_weaken_order_test.cpp
     patch/fault_injection/atomic_buffer_test.cpp
     patch/fault_injection/lds_ownership_test.cpp
     patch/fault_injection/lds_target_ownership_test.cpp
@@ -3026,6 +3027,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         patch/fault_injection/scalar_two_lds_cli_test.cpp
         patch/fault_injection/lds_cli_test.cpp
         patch/fault_injection/atomic_cli_test.cpp
+        patch/fault_injection/atomic_weaken_order_cli_test.cpp
         patch/fault_injection/gfx1251_lds_cli_test.cpp
         patch/fault_injection/gfx1100_lds_cli_test.cpp
         patch/fault_injection/cdna_lds_cli_test.cpp
