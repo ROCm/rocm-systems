@@ -6,6 +6,7 @@
 #include "services/callstack/sampler.hpp"
 #include "services/callstack/signal_capture.hpp"
 #include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/streaming_pipeline.hpp"
 
 #include <gtest/gtest.h>
 
@@ -29,6 +30,7 @@
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 
 namespace rocprofsys::services::callstack
@@ -176,16 +178,17 @@ wait_until(Condition condition)
     return true;
 }
 
-/// Changes a stack that is larger than a copy of it, until @p done. Every sample of
-/// the calling thread is then a large record.
+/// Changes a stack that is larger than a copy of it, as long as @p keep_on holds.
+/// Every sample of the calling thread is then a large record.
+template <typename Condition>
 void
-spin_on_a_changing_stack(const std::atomic<bool>& done)
+spin_on_a_changing_stack(Condition keep_on)
 {
     constexpr std::size_t k_words =
         2 * std::size_t{ k_snapshot_stack_bytes } / sizeof(std::uint64_t);
 
     std::array<volatile std::uint64_t, k_words> words{};
-    for(std::uint64_t round = 1; !done.load(std::memory_order_relaxed); ++round)
+    for(std::uint64_t round = 1; keep_on(); ++round)
     {
         for(auto& word : words)
         {
@@ -203,10 +206,7 @@ public:
     {
         for(std::size_t i = 0; i < count; ++i)
         {
-            m_threads.emplace_back([this, &recorder] {
-                recorder.register_thread(static_cast<pid_t>(::syscall(SYS_gettid)));
-                spin_on_a_changing_stack(m_done);
-            });
+            m_threads.emplace_back([this, &recorder] { run(recorder); });
         }
     }
     busy_threads(const busy_threads&)            = delete;
@@ -223,6 +223,13 @@ public:
     }
 
 private:
+    void run(sampler& recorder)
+    {
+        recorder.register_thread(static_cast<pid_t>(::syscall(SYS_gettid)));
+        spin_on_a_changing_stack(
+            [this] { return !m_done.load(std::memory_order_relaxed); });
+    }
+
     std::atomic<bool>        m_done{ false };
     std::vector<std::thread> m_threads;
 };
@@ -331,6 +338,30 @@ snapshots_in(const std::vector<std::vector<std::byte>>& units)
     return read_stacks(units).size();
 }
 
+/// CPU time of the calling thread. A wall-clock timer of a running thread fires at
+/// least as often as its period fits into it.
+[[nodiscard]] std::chrono::nanoseconds
+thread_cpu_time()
+{
+    timespec now{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+    return std::chrono::seconds{ now.tv_sec } + std::chrono::nanoseconds{ now.tv_nsec };
+}
+
+// Of a thread's ring in signal_capture: it holds so many samples, and it wakes the
+// worker when it holds a quarter of them.
+constexpr std::size_t k_ring_capacity   = 64;
+constexpr std::size_t k_ring_wake_depth = k_ring_capacity / 4;
+
+/// Runs the calling thread for so many periods of k_freq_hz that its ring overflows.
+void
+spin_until_the_ring_overflows()
+{
+    constexpr auto k_run = std::chrono::milliseconds{ 200 };
+    const auto     end   = thread_cpu_time() + k_run;
+    spin_on_a_changing_stack([end] { return thread_cpu_time() < end; });
+}
+
 /// Whether a sampler refuses to be made with @p freq_hz.
 [[nodiscard]] bool
 is_rejected_frequency(double freq_hz)
@@ -345,7 +376,79 @@ is_rejected_frequency(double freq_hz)
     }
     return false;
 }
+/// A signal_capture that samples the calling thread, and a pipeline for its samples.
+class signal_capture_test_interface : public ::testing::Test
+{
+protected:
+    /// Detaches the thread without a drain before it, and returns the snapshots that
+    /// the stream then holds.
+    std::size_t detach_and_read()
+    {
+        m_capture.detach_tid(m_tid, m_pipeline);
+        m_pipeline.finalize();
+        return snapshots_in(m_units);
+    }
+
+    const pid_t                         m_tid = static_cast<pid_t>(::syscall(SYS_gettid));
+    std::vector<std::vector<std::byte>> m_units;
+    std::atomic<std::size_t>            m_total{ 0 };
+    std::atomic<std::size_t>            m_lost{ 0 };
+    bool                                m_sink_fails = false;
+    signal_capture                      m_capture{ k_freq_hz };
+    streaming_pipeline                  m_pipeline{ streaming_pipeline::config{
+                         .sink =
+            [this](std::span<const std::byte> unit) {
+                if(m_sink_fails)
+                {
+                    throw sink_error{};
+                }
+                m_units.emplace_back(unit.begin(), unit.end());
+            },
+        .total_counter = &m_total,
+        .lost_counter  = &m_lost } };
+};
 }  // namespace
+
+TEST_F(signal_capture_test_interface, detach_writes_the_samples_still_in_the_ring)
+{
+    m_capture.attach_tid(m_tid, 0);
+    // The handler wakes wait() when the ring has this many samples.
+    ASSERT_TRUE(wait_until([this] { return m_capture.wait(0) == 1; }));
+    m_capture.disable_all();
+
+    const auto snapshots = detach_and_read();
+
+    EXPECT_FALSE(m_capture.is_tracked(m_tid));
+    EXPECT_GE(snapshots, k_ring_wake_depth);
+    EXPECT_EQ(snapshots, m_total.load());
+    EXPECT_EQ(m_lost.load(), 0U);
+}
+
+TEST_F(signal_capture_test_interface, detach_writes_a_full_ring_and_its_lost_count)
+{
+    m_capture.attach_tid(m_tid, 0);
+    spin_until_the_ring_overflows();
+    m_capture.disable_all();
+
+    EXPECT_EQ(detach_and_read(), k_ring_capacity);
+    EXPECT_GT(m_lost.load(), 0U);
+}
+
+TEST_F(signal_capture_test_interface, sink_error_in_detach_leaves_the_thread_attached)
+{
+    m_capture.attach_tid(m_tid, 0);
+    // Large records: the ring holds more than a unit of the stream takes.
+    spin_until_the_ring_overflows();
+    m_capture.disable_all();
+    m_sink_fails = true;
+
+    EXPECT_THROW(m_capture.detach_tid(m_tid, m_pipeline), sink_error);
+
+    EXPECT_TRUE(m_capture.is_tracked(m_tid));
+    EXPECT_TRUE(has_timers());
+    m_capture.close_all();
+    EXPECT_FALSE(has_timers());
+}
 
 TEST(callstack_sampler_test, timer_period_is_rounded_up_to_whole_nanoseconds)
 {

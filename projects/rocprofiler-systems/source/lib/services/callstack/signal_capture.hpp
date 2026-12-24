@@ -122,10 +122,13 @@ public:
     void attach_tid(pid_t tid, std::uint64_t stack_end);
 
     /**
-     * @brief Disarm and delete the timer for @p tid and retire its ring.
+     * @brief Drain the ring of @p tid into @p pipeline, then delete its timer and
+     *        retire the ring. No-op for a thread that is not attached.
      * @param tid Linux thread id to detach.
+     * @param pipeline Takes the samples that the ring still holds, and its lost count.
+     * @throws Whatever the sink of @p pipeline throws; @p tid then stays attached.
      */
-    void detach_tid(pid_t tid) noexcept;
+    void detach_tid(pid_t tid, streaming_pipeline& pipeline);
 
     /**
      * @brief Block up to @p timeout_ms for the handler to post a wake.

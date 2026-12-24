@@ -260,12 +260,18 @@ sampler::end_stream(bool worker_failed)
 void
 sampler::drain_once()
 {
-    // Both callers run only while a stream is open.
+    m_capture.drain_into(open_stream());
+}
+
+streaming_pipeline&
+sampler::open_stream()
+{
+    // All callers run only while a stream is open.
     if(!m_streaming)
     {
         throw std::logic_error("sampler: drain without a streaming pipeline");
     }
-    m_capture.drain_into(*m_streaming);
+    return *m_streaming;
 }
 
 streaming_pipeline::config
@@ -357,7 +363,9 @@ sampler::apply_thread_requests()
         switch(request.kind)
         {
             case request_kind::attach: attach_thread(request); break;
-            case request_kind::detach: m_capture.detach_tid(request.tid); break;
+            case request_kind::detach:
+                m_capture.detach_tid(request.tid, open_stream());
+                break;
             default:
                 throw std::logic_error(fmt::format("request_kind {} not handled",
                                                    static_cast<int>(request.kind)));

@@ -177,8 +177,8 @@ public:
     void register_thread(threads::pid_type tid) override;
 
     /**
-     * @brief Queues a detach of @p tid; the worker releases its timer after its next
-     *        drain.
+     * @brief Queues a detach of @p tid; the worker drains the thread's ring and
+     *        releases its timer after its next drain.
      *
      * Called by the thread registry on the ending thread itself. Ignored while the
      * sampler is not running. A std::bad_alloc from the queue ends the process.
@@ -283,6 +283,9 @@ private:
      */
     void drain_once();
 
+    /// m_streaming of the running sampler.
+    [[nodiscard]] streaming_pipeline& open_stream();
+
     // Part of stop(): drops the requests that the worker has not applied.
     void discard_requests() noexcept;
 
@@ -311,8 +314,8 @@ private:
 
     void push_request(const thread_request& request);
 
-    // Worker only: applies the queued requests after a drain, so a detach never loses
-    // the samples already in the thread's ring.
+    // Worker only: applies the queued requests after a drain. A detach drains the
+    // thread's ring once more, for the samples that arrived since.
     void apply_thread_requests();
     void attach_thread(const thread_request& request);
     void on_attach_failure(threads::pid_type tid, const std::exception& error);

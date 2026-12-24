@@ -476,13 +476,18 @@ signal_capture::create_timer(pid_t tid, thread_state& thread)
 }
 
 void
-signal_capture::detach_tid(pid_t tid) noexcept
+signal_capture::detach_tid(pid_t tid, streaming_pipeline& pipeline)
 {
     const auto entry = m_timers.find(tid);
     if(entry == m_timers.end())
     {
         return;
     }
+    // Before the timer goes: when the sink throws, the thread stays attached and
+    // close_all() releases it.
+    std::uint64_t modules_known_at = 0;
+    drain_ring(tid, entry->second, pipeline, modules_known_at);
+    forward_lost(entry->second, pipeline);
     (void) ::timer_delete(entry->second.timer);
     retire_ring(entry->second.ticket, std::move(entry->second.ring));
     m_timers.erase(entry);
