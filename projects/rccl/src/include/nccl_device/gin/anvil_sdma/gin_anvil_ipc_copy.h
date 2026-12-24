@@ -84,34 +84,37 @@ NCCL_DEVICE_INLINE void ipcPutLanes(void* dst, const void* src, size_t bytes, in
     if (rem & 2) __builtin_memcpy(&r2, rs + (rem & 12), 2);
     if (rem & 1) r1 = rs[rem & 14];
   }
-  for (; chunks >= 8; chunks -= 8, d += 8 * st, s += 8 * st) {
+  // Offset of this lane's next chunk from d and s. An offset, not advanced pointers: after a
+  // lane's last 128-byte group they would point past the end of the buffers.
+  size_t o = 0;
+  for (; chunks >= 8; chunks -= 8, o += 8 * st) {
     IpcChunk16 v0, v1, v2, v3, v4, v5, v6, v7;
-    ipcLoad16(v0, s);
-    ipcLoad16(v1, s + st);
-    ipcLoad16(v2, s + 2 * st);
-    ipcLoad16(v3, s + 3 * st);
-    ipcLoad16(v4, s + 4 * st);
-    ipcLoad16(v5, s + 5 * st);
-    ipcLoad16(v6, s + 6 * st);
-    ipcLoad16(v7, s + 7 * st);
-    ipcStore16(d, v0);
-    ipcStore16(d + st, v1);
-    ipcStore16(d + 2 * st, v2);
-    ipcStore16(d + 3 * st, v3);
-    ipcStore16(d + 4 * st, v4);
-    ipcStore16(d + 5 * st, v5);
-    ipcStore16(d + 6 * st, v6);
-    ipcStore16(d + 7 * st, v7);
+    ipcLoad16(v0, s + o);
+    ipcLoad16(v1, s + o + st);
+    ipcLoad16(v2, s + o + 2 * st);
+    ipcLoad16(v3, s + o + 3 * st);
+    ipcLoad16(v4, s + o + 4 * st);
+    ipcLoad16(v5, s + o + 5 * st);
+    ipcLoad16(v6, s + o + 6 * st);
+    ipcLoad16(v7, s + o + 7 * st);
+    ipcStore16(d + o, v0);
+    ipcStore16(d + o + st, v1);
+    ipcStore16(d + o + 2 * st, v2);
+    ipcStore16(d + o + 3 * st, v3);
+    ipcStore16(d + o + 4 * st, v4);
+    ipcStore16(d + o + 5 * st, v5);
+    ipcStore16(d + o + 6 * st, v6);
+    ipcStore16(d + o + 7 * st, v7);
   }
   // Up to 7 chunks as 4 + 2 + 1, all loaded before any is stored.
-  const size_t o2 = (chunks & 4) * st;
-  const size_t o1 = (chunks & 6) * st;
+  const size_t o2 = o + (chunks & 4) * st;
+  const size_t o1 = o + (chunks & 6) * st;
   IpcChunk16 a0, a1, a2, a3, b0, b1, c0;
   if (chunks & 4) {
-    ipcLoad16(a0, s);
-    ipcLoad16(a1, s + st);
-    ipcLoad16(a2, s + 2 * st);
-    ipcLoad16(a3, s + 3 * st);
+    ipcLoad16(a0, s + o);
+    ipcLoad16(a1, s + o + st);
+    ipcLoad16(a2, s + o + 2 * st);
+    ipcLoad16(a3, s + o + 3 * st);
   }
   if (chunks & 2) {
     ipcLoad16(b0, s + o2);
@@ -125,10 +128,10 @@ NCCL_DEVICE_INLINE void ipcPutLanes(void* dst, const void* src, size_t bytes, in
   // compiler wait before each store again.
   detail::ipcWaitLoads();
   if (chunks & 4) {
-    ipcStore16(d, a0);
-    ipcStore16(d + st, a1);
-    ipcStore16(d + 2 * st, a2);
-    ipcStore16(d + 3 * st, a3);
+    ipcStore16(d + o, a0);
+    ipcStore16(d + o + st, a1);
+    ipcStore16(d + o + 2 * st, a2);
+    ipcStore16(d + o + 3 * st, a3);
   }
   if (chunks & 2) {
     ipcStore16(d + o2, b0);
@@ -136,9 +139,9 @@ NCCL_DEVICE_INLINE void ipcPutLanes(void* dst, const void* src, size_t bytes, in
   }
   if (chunks & 1) ipcStore16(d + o1, c0);
   if (rem != 0) {
-    // From d and chunks, which are already in registers: a pointer kept live
+    // From d, o and chunks, which are already in registers: a pointer kept live
     // across the stores above can be spilled, and reloading it waits for them.
-    char* rd = d + chunks * st;
+    char* rd = d + o + chunks * st;
     if (rem & 8) __builtin_memcpy(rd, &r8, 8);
     if (rem & 4) __builtin_memcpy(rd + (rem & 8), &r4, 4);
     if (rem & 2) __builtin_memcpy(rd + (rem & 12), &r2, 2);
