@@ -8,6 +8,7 @@
 
 #include "backends/papi/backend.hpp"
 #include "backends/papi/types.hpp"
+#include "fake_posix.hpp"
 #include "fake_wrapper.hpp"
 
 #include <gtest/gtest.h>
@@ -20,7 +21,7 @@
 
 namespace rocprofsys::backends::papi::testing
 {
-using fake_backend = backend<fake_wrapper>;
+using fake_backend = backend<fake_wrapper, fake_posix>;
 
 // Resets the one scripted state and builds a backend on it. Plain TEST() and this helper
 // instead of a ::testing::Test fixture: a fixture is an abstract class, which the naming

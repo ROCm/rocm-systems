@@ -22,6 +22,7 @@ target_sources(
     INTERFACE
         ${CMAKE_CURRENT_SOURCE_DIR}/papi_wrapper_policy.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/thread_state_policy.hpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/thread_id_policy.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/pmc/device_policy.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/pmc/settings_policy.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/profiler-hub/writer.hpp

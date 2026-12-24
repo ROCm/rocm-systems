@@ -6,10 +6,10 @@
 #include "backends/papi/types.hpp"
 #include "logger/debug.hpp"
 #include "policies/papi_wrapper_policy.hpp"
+#include "policies/thread_id_policy.hpp"
 
 #include <fmt/format.h>
 #include <sys/types.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -36,8 +36,9 @@ namespace rocprofsys::backends::papi
  * whether it owns the library, so it may be used from any thread.
  *
  * @tparam Wrapper raw PAPI policy (@c wrapper, or a fake in tests).
+ * @tparam Posix gives the thread id PAPI keys its per-thread state by.
  */
-template <policies::papi_wrapper_policy Wrapper>
+template <policies::papi_wrapper_policy Wrapper, policies::thread_id_policy Posix>
 class backend
 {
 public:
@@ -357,7 +358,7 @@ private:
 
     static unsigned long current_thread_id() noexcept
     {
-        return static_cast<unsigned long>(gettid());
+        return static_cast<unsigned long>(Posix::current_tid());
     }
 
     static event_kind kind_of(int code) noexcept

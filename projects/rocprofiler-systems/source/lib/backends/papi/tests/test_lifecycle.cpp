@@ -4,6 +4,7 @@
 // backend<fake_wrapper> initialization, thread registration and shutdown.
 
 #include "backends/papi/types.hpp"
+#include "fake_posix.hpp"
 #include "fake_wrapper.hpp"
 #include "test_support.hpp"
 
@@ -26,6 +27,16 @@ TEST(papi_backend, uninitialized_papi_is_initialized_once_with_threads)
     EXPECT_EQ(papi.state.thread_init_calls, 1);
     EXPECT_TRUE(papi.state.library_initialized);
     EXPECT_TRUE(papi.state.threads_initialized);
+}
+
+TEST(papi_backend, thread_id_callback_given_to_papi_returns_the_posix_thread_id)
+{
+    const fake_papi papi;
+    const auto      backend = papi.make_backend();
+
+    ASSERT_NE(papi.state.id_function, nullptr);
+    EXPECT_EQ(papi.state.id_function(),
+              static_cast<unsigned long>(fake_posix::k_thread_id));
 }
 
 TEST(papi_backend, papi_initialized_elsewhere_only_gets_thread_support)

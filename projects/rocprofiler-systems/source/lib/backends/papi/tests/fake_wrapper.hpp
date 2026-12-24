@@ -103,10 +103,11 @@ struct fake_papi_state
     std::atomic<int>  calls_in_progress{ 0 };
     std::atomic<bool> calls_overlapped{ false };
 
-    int library_init_calls      = 0;
-    int thread_init_calls       = 0;
-    int register_thread_calls   = 0;
-    int unregister_thread_calls = 0;
+    int library_init_calls         = 0;
+    int thread_init_calls          = 0;
+    unsigned long (*id_function)() = nullptr;  // handed to thread_init
+    int register_thread_calls      = 0;
+    int unregister_thread_calls    = 0;
 
     std::map<int, std::vector<std::string>> event_sets;  // live sets and their events
     std::map<int, std::thread::id>          creators;    // thread that created each set
@@ -227,10 +228,11 @@ struct fake_wrapper
         get_state().library_initialized = get_state().library_init_succeeds;
         return get_state().library_init_succeeds ? version : k_system_error;
     }
-    static int thread_init(thread_id_fn_t /*id_function*/) noexcept
+    static int thread_init(thread_id_fn_t id_function) noexcept
     {
         const auto call = log("thread_init");
         ++get_state().thread_init_calls;
+        get_state().id_function         = id_function;
         get_state().threads_initialized = get_state().thread_init_result == k_ok;
         return get_state().thread_init_result;
     }
