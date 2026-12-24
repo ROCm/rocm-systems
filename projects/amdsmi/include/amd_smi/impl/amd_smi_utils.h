@@ -236,6 +236,11 @@ std::optional<Tp> parse_number_from_string(std::string_view str) {
 }
 
 /**
+ *  @brief True when @p flags is a value amdsmi_init() accepts.
+ */
+bool smi_init_flags_are_valid(uint64_t flags);
+
+/**
  *  @brief Get the product serial number given the processor handle.
  *
  *  @param[in] processor_handle a pointer to amdsmi_processor_handle

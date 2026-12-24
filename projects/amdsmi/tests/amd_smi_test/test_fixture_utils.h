@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_test_flags.h"
 #include "rocm_smi/rocm_smi_kfd.h"
 
 namespace amd::smi {
@@ -247,19 +248,12 @@ class ScopedKfdNode {
 // query reads the processes a test set up instead of another test's.
 void WaitOutProcessListCache();
 
-// RAII: calls the real amdsmi_init()/amdsmi_shut_down() around a test case.
-// kNoHardwareDiscoveryInitFlags is not a public amdsmi_init_flags_t value --
-// amdsmi_init_flags_t has no defined "none" flag. Zero happens to make every
-// `if (flags & AMDSMI_INIT_AMD_*)` gate in AMDSmiSystem::init()
-// (amd_smi_system.cc) false, skipping all hardware discovery and returning
-// AMDSMI_STATUS_SUCCESS -- an internal implementation detail, not a
-// documented contract, so this is pinned as a named constant with this
-// comment rather than a bare 0. See docs/design/faking-external-interfaces.md's
-// "How to reuse this" section. Reusable by any unit test needing amdsmi_init(),
-// not just RAS.
+// RAII: calls the real amdsmi_init()/amdsmi_shut_down() around a test case, with no hardware
+// discovery. See docs/design/faking-external-interfaces.md's "How to reuse this" section.
+// Reusable by any unit test needing amdsmi_init(), not just RAS.
 class ScopedAmdsmiInit {
  public:
-  static constexpr uint64_t kNoHardwareDiscoveryInitFlags = 0;
+  static constexpr uint64_t kNoHardwareDiscoveryInitFlags = AMD_SMI_INIT_FLAG_NO_DISCOVERY;
 
   ScopedAmdsmiInit();
   ~ScopedAmdsmiInit();

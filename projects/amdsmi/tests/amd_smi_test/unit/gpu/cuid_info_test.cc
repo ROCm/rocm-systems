@@ -35,6 +35,7 @@
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "amd_smi/impl/amd_smi_test_flags.h"
 
 namespace {
 
@@ -219,8 +220,10 @@ void ExpectNoCuidReported(const amdsmi_cuid_info_t& info) {
 class AmdSmiSession {
  public:
   explicit AmdSmiSession(uint64_t flags = AMDSMI_INIT_AMD_GPUS) : status_(amdsmi_init(flags)) {
-    if (status_ == AMDSMI_STATUS_DRIVER_NOT_LOADED)
-      status_ = amdsmi_init(flags & ~static_cast<uint64_t>(AMDSMI_INIT_AMD_GPUS));
+    if (status_ == AMDSMI_STATUS_DRIVER_NOT_LOADED) {
+      status_ = amdsmi_init((flags & ~static_cast<uint64_t>(AMDSMI_INIT_AMD_GPUS)) |
+                            AMD_SMI_INIT_FLAG_NO_DISCOVERY);
+    }
   }
   ~AmdSmiSession() {
     if (status_ == AMDSMI_STATUS_SUCCESS) amdsmi_shut_down();

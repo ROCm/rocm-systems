@@ -252,6 +252,9 @@ static std::mutex g_init_shut_down_mutex;
 
 amdsmi_status_t amdsmi_init(uint64_t flags) {
   std::lock_guard<std::mutex> lock(g_init_shut_down_mutex);
+  if (!smi_init_flags_are_valid(flags)) {
+    return AMDSMI_STATUS_INVAL;
+  }
   if (amd::smi::amdsmi_library_initialized()) {
     amd::smi::amdsmi_library_init_ref_acquire();
     return AMDSMI_STATUS_SUCCESS;

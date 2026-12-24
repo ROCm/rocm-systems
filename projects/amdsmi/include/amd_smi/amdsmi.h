@@ -3542,11 +3542,19 @@ typedef struct {
  *  sockets with either AMD GPUS or CPUS.
  *  Both AMDSMI_INIT_AMD_GPUS and AMDSMI_INIT_AMD_CPUS flags are supported.
  *
- *  @param[in] init_flags Bit flags that tell SMI how to initialize. Values of
- *  ::amdsmi_init_flags_t may be OR'd together and passed through @p init_flags
- *  to modify how AMDSMI initializes.
+ *  @note On the @platform{host}, @p init_flags is not validated.
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ *  @param[in] init_flags Bit flags that tell SMI how to initialize: a nonzero OR of
+ *  ::amdsmi_init_flags_t values. 0 or a bit outside ::amdsmi_init_flags_t returns
+ *  ::AMDSMI_STATUS_INVAL, except for reserved internal bits, also when the library is already
+ *  initialized; such a call takes no reference.
+ *  ~0ULL is also accepted, but it sets reserved internal bits as well: a device call made while
+ *  another thread holds that device's lock then returns ::AMDSMI_STATUS_BUSY instead of waiting.
+ *  Pass ::AMDSMI_INIT_ALL_PROCESSORS for normal locking.
+ *
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
+ *  ::AMDSMI_STATUS_INVAL if @p init_flags is 0 or has a bit outside ::amdsmi_init_flags_t,
+ *  non-zero on other failures
  */
 amdsmi_status_t amdsmi_init(uint64_t init_flags);
 
