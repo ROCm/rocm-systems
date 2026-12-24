@@ -418,7 +418,8 @@ run_until_detach_fails(sampler& recorder, failing_detach_sink& sink)
 {
     constexpr int k_attempts = 20;
 
-    for(int i = 0; i < k_attempts; ++i)
+    // A failed expectation ends the attempts: each one could wait for its timeout.
+    for(int i = 0; i < k_attempts && !::testing::Test::HasFailure(); ++i)
     {
         if(run_with_failing_detach(recorder, sink))
         {
