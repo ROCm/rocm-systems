@@ -123,25 +123,6 @@ bool load_scope_matches(const OrdinaryAcquireSite &site, std::span<const uint32_
   return false;
 }
 
-bool valid_extent(const FaultMutationSection &section, std::span<const uint8_t> image,
-                  uint64_t offset, uint64_t size) {
-  return size > 0 && offset <= section.size && size <= section.size - offset &&
-         section.file_offset <= image.size() && offset <= image.size() - section.file_offset &&
-         size <= image.size() - section.file_offset - offset;
-}
-
-Result validate_identity(const OrdinaryAcquireRecord *record, const OrdinaryAcquireSite &site,
-                         const std::shared_ptr<const AmdGpuCodeObject> &source,
-                         FaultMutationError &error) {
-  if (!record || record->source.lock() != source ||
-      std::ranges::find(record->sites, site) == record->sites.end() ||
-      std::ranges::find(site.affected_owners, record->owner) == site.affected_owners.end()) {
-    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                 "selection belongs to another or expired ordinary acquire source");
-  }
-  return Result::success();
-}
-
 struct ValidatedLoad {
   const std::vector<uint8_t> &bytes;
   std::vector<uint32_t> words;
@@ -152,24 +133,15 @@ FailureOr<ValidatedLoad> validate_load(const OrdinaryAcquireRecord &record,
                                        std::span<const uint8_t> image, rj_code_target_id_t target,
                                        FaultMutationError &error) {
   const uint64_t offset = site.offset;
-  for (const std::pair<const uint64_t, std::vector<uint8_t>> &proof : record.source_bytes) {
-    const uint64_t proof_offset = proof.first;
-    const std::vector<uint8_t> &bytes = proof.second;
-    if (!valid_extent(record.section, image, proof_offset, bytes.size())) {
-      return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                   "invalid ordinary acquire proof extent", proof_offset);
-    }
-    if (std::memcmp(image.data() + record.section.file_offset + proof_offset, bytes.data(),
-                    bytes.size()) != 0) {
-      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                   "ordinary acquire proof bytes changed", proof_offset);
-    }
+  if (validate_ordinary_acquire_proof(record, image, error).failed()) {
+    return Result::failure();
   }
   const std::map<uint64_t, std::vector<uint8_t>>::const_iterator expected =
       record.source_bytes.find(offset);
   const uint32_t size = site.instruction_size;
   if (expected == record.source_bytes.end() || expected->second.size() != size ||
-      size % sizeof(uint32_t) != 0 || !valid_extent(record.section, image, offset, size)) {
+      size % sizeof(uint32_t) != 0 ||
+      !valid_ordinary_acquire_extent(record.section, image, offset, size)) {
     return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
                                  "invalid ordinary load extent", offset);
   }
@@ -233,7 +205,8 @@ apply_ordinary_wrong_address(const FaultMutationContext &context,
                              const OrdinaryAcquireSelection &selection,
                              std::optional<uint32_t> byte_delta, FaultMutationError &error) {
   error = {};
-  if (validate_identity(selection.record_.get(), selection.site_, context.source_, error)
+  if (validate_ordinary_acquire_identity(selection.record_.get(), selection.site_, context.source_,
+                                         error)
           .failed()) {
     return Result::failure();
   }

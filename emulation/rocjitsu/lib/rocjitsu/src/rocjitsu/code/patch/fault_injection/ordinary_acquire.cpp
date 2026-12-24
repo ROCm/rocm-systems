@@ -302,6 +302,15 @@ std::optional<AcquireContainer> source_container(std::span<const AcquireContaine
   return result;
 }
 
+// An invalidate can order more than one load, including one whose own forward
+// proof stopped at the next load. Track the scopes covered by each complete
+// boundary independently of whether it was claimed by an acquire site.
+enum class AcquireScope { None, Agent, System };
+
+AcquireScope load_scope(const DecodedAcquireLoad &load) {
+  return load.raw_scope == 3 ? AcquireScope::System : AcquireScope::Agent;
+}
+
 struct AcquirePoint {
   const Instruction *instruction = nullptr;
   const BasicBlock *block = nullptr;
@@ -309,7 +318,11 @@ struct AcquirePoint {
   std::vector<FaultMutationOwner> owners;
   std::vector<uint8_t> bytes;
   bool exact = false;
+  std::optional<DecodedAcquireLoad> scoped_load;
+  AcquireScope coverage = AcquireScope::None;
 };
+
+using AcquirePoints = std::map<uint64_t, AcquirePoint>;
 
 std::optional<uint32_t> modern_invalidate_scope(const AcquirePoint &cache) {
   if (cache.instruction->mnemonic() != "global_inv" || cache.bytes.size() != 12) {
@@ -326,14 +339,27 @@ std::optional<uint32_t> modern_invalidate_scope(const AcquirePoint &cache) {
   return (words[1] & kScopeMask) >> 18;
 }
 
-bool invalidate_covers_load(OrdinaryAcquireProfile profile, uint32_t cache_scope,
-                            uint32_t load_scope) {
+AcquireScope single_invalidate_coverage(const AcquireProfile &profile, const AcquirePoint &point) {
+  if (point.instruction->mnemonic() != profile.first_cache) {
+    return AcquireScope::None;
+  }
+  if (profile.first_cache == "buffer_inv") {
+    return qualifying_acquire_cache(profile, *point.instruction, point.bytes) ? AcquireScope::Agent
+                                                                              : AcquireScope::None;
+  }
+  const std::optional<uint32_t> scope = modern_invalidate_scope(point);
+  if (!scope) {
+    return AcquireScope::None;
+  }
   // GFX1250/GFX1251 do not use MTYPE NC, so an SE invalidate is sufficient
-  // even for an agent or system acquire. RDNA4 still needs the load's scope.
-  constexpr uint32_t kShaderEngineScope = 1;
-  const uint32_t minimum_scope =
-      profile == OrdinaryAcquireProfile::Cdna5GlobalB32 ? kShaderEngineScope : load_scope;
-  return cache_scope >= minimum_scope;
+  // even for a system acquire. RDNA4 still needs the load's scope.
+  if (profile.id == OrdinaryAcquireProfile::Cdna5GlobalB32) {
+    return *scope >= 1 ? AcquireScope::System : AcquireScope::None;
+  }
+  if (*scope == 3) {
+    return AcquireScope::System;
+  }
+  return *scope == 2 ? AcquireScope::Agent : AcquireScope::None;
 }
 
 // Each path proof decides where a function boundary is permitted.
@@ -372,6 +398,7 @@ struct AcquirePathProof {
   std::vector<OrdinaryAcquireMember> waits;
   std::vector<uint64_t> proof_offsets;
   bool saw_required_wait = false;
+  bool cache_boundary_exclusive = false;
 };
 
 constexpr uint64_t kMaximumBookkeepingBytes = 64;
@@ -383,10 +410,9 @@ OrdinaryAcquireMember member_of(const Instruction &instruction) {
 }
 
 bool scan_bookkeeping(const BasicBlock &block, uint64_t begin, uint64_t end,
-                      const AcquireContainer &container,
-                      const std::map<uint64_t, AcquirePoint> &points, AcquirePathProof &proof,
-                      const AcquireProfile &profile, bool collect_waits = true,
-                      bool waits_only = false) {
+                      const AcquireContainer &container, const AcquirePoints &points,
+                      AcquirePathProof &proof, const AcquireProfile &profile,
+                      bool collect_waits = true, bool waits_only = false) {
   uint64_t expected = begin;
   for (const Instruction &instruction : block.instructions()) {
     const uint64_t offset = instruction.src_loc();
@@ -396,7 +422,7 @@ bool scan_bookkeeping(const BasicBlock &block, uint64_t begin, uint64_t end,
     if (offset >= end) {
       break;
     }
-    const std::map<uint64_t, AcquirePoint>::const_iterator point = points.find(offset);
+    const AcquirePoints::const_iterator point = points.find(offset);
     if (offset != expected || !bounded_bookkeeping(instruction) || point == points.end() ||
         !point->second.exact || point->second.container != container ||
         static_cast<uint64_t>(instruction.size()) > end - offset ||
@@ -418,13 +444,61 @@ bool exact_fallthrough(const BasicBlock &source, const BasicBlock &destination) 
          source.successors().size() == 1 && source.successors().front() == &destination;
 }
 
-bool prove_invalidate_completion(const AcquirePoint &cache,
-                                 const std::map<uint64_t, AcquirePoint> &points,
+bool shares_invalidate(const AcquirePoint &load, AcquireScope coverage,
+                       const AcquirePoints &points) {
+  // Walk back to the previous covering boundary. A completion wait (even one
+  // needed to compute the next address) cannot satisfy an acquire by itself.
+  AcquireScope already_covered = AcquireScope::None;
+  const BasicBlock *block = load.block;
+  AcquirePoints::const_iterator previous = points.find(load.instruction->src_loc());
+  while (previous != points.begin()) {
+    --previous;
+    const AcquirePoint &point = previous->second;
+    if (point.block != block && !exact_fallthrough(*point.block, *block)) {
+      break;
+    }
+    block = point.block;
+    if (point.scoped_load) {
+      const AcquireScope scope = load_scope(*point.scoped_load);
+      if (scope > already_covered && scope <= coverage) {
+        return true;
+      }
+    }
+    already_covered = std::max(already_covered, point.coverage);
+    if (already_covered >= coverage) {
+      break;
+    }
+  }
+  return false;
+}
+
+bool has_later_invalidate(const AcquirePoint &last_cache, AcquireScope scope,
+                          const AcquirePoints &points) {
+  const BasicBlock *block = last_cache.block;
+  for (AcquirePoints::const_iterator next = points.upper_bound(last_cache.instruction->src_loc());
+       next != points.end(); ++next) {
+    const AcquirePoint &point = next->second;
+    if (point.block != block && !exact_fallthrough(*block, *point.block)) {
+      break;
+    }
+    block = point.block;
+    // Waits and writebacks can separate two fences before the first payload read.
+    if (point.instruction->amdgpu_memory_kind() == amdgpu::MemoryKind::Load) {
+      break;
+    }
+    if (point.coverage >= scope) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool prove_invalidate_completion(const AcquirePoint &cache, const AcquirePoints &points,
                                  AcquirePathProof &proof) {
   const uint64_t begin = cache.instruction->src_loc() + cache.bytes.size();
   uint64_t expected = begin;
   const BasicBlock *block = cache.block;
-  for (std::map<uint64_t, AcquirePoint>::const_iterator candidate = points.lower_bound(begin);
+  for (AcquirePoints::const_iterator candidate = points.lower_bound(begin);
        candidate != points.end() && candidate->first - begin <= kMaximumBookkeepingBytes;
        ++candidate) {
     const AcquirePoint &point = candidate->second;
@@ -449,10 +523,10 @@ bool prove_invalidate_completion(const AcquirePoint &cache,
   return false;
 }
 
-std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
-                                                   const AcquirePoint &cache,
-                                                   const std::map<uint64_t, AcquirePoint> &points,
-                                                   const AcquireProfile &profile) {
+std::optional<AcquirePathProof>
+prove_acquire_path(const AcquirePoint &load, const AcquirePoint &cache, const AcquirePoints &points,
+                   const AcquireProfile &profile,
+                   const std::unordered_set<const BasicBlock *> &extra_boundary_entries) {
   constexpr uint64_t kMaximumLoopPrefixBytes = 128;
   if (!compatible_endpoints(load, cache) || !load.block || !cache.block) {
     return std::nullopt;
@@ -466,6 +540,12 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
     return std::nullopt;
   }
   // The bounded scans and CFG checks reject calls encountered by the proof.
+  const auto has_external_entry = [&](const BasicBlock &block) {
+    return extra_boundary_entries.contains(&block) ||
+           std::ranges::any_of(load.owners, [&](const FaultMutationOwner &owner) {
+             return owner.entry_offset == block.start_offset();
+           });
+  };
   AcquirePathProof proof;
   if (&source == &boundary) {
     if (load.container != cache.container ||
@@ -473,6 +553,7 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
         !proof.saw_required_wait) {
       return std::nullopt;
     }
+    proof.cache_boundary_exclusive = true;
     return proof;
   }
   // TODO: Extend the proof if a concrete kernel needs another cross-function path shape.
@@ -487,6 +568,9 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
       return std::nullopt;
     }
     proof.kind = OrdinaryAcquirePath::ExactFallthroughJoin;
+    proof.cache_boundary_exclusive = boundary.predecessors().size() == 1 &&
+                                     boundary.predecessors().front() == &source &&
+                                     !has_external_entry(boundary);
     return proof;
   }
   const Instruction *terminator = source.terminator();
@@ -521,6 +605,7 @@ std::optional<AcquirePathProof> prove_acquire_path(const AcquirePoint &load,
     return std::nullopt;
   }
   proof.kind = OrdinaryAcquirePath::ExactSelfLoopExit;
+  proof.cache_boundary_exclusive = !has_external_entry(boundary);
   proof.proof_offsets.push_back(terminator->src_loc());
   return proof;
 }
@@ -645,8 +730,9 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
   record->owner = facts.owner;
   const std::span<const uint8_t> image = context.image();
   const std::vector<AcquireContainer> containers = source_containers(context.source());
-  std::map<uint64_t, AcquirePoint> points;
+  AcquirePoints points;
   for (const BasicBlock *block : facts.blocks) {
+    bool saw_pair_prefix = false;
     for (const Instruction &instruction : block->instructions()) {
       const uint64_t offset = instruction.src_loc();
       const int size = instruction.size();
@@ -692,14 +778,25 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
                    std::tie(right.entry, right.entry_offset, right.descriptor_file_offset);
           });
       const InstructionBoundaries::Entry *boundary = facts.boundaries->find(offset);
+      const std::span<const uint8_t> bytes =
+          image.subspan(facts.section.file_offset + offset, size);
       AcquirePoint point = {.instruction = &instruction,
                             .block = block,
                             .container = source_container(containers, instruction),
                             .owners = std::move(affected),
-                            .bytes = {image.begin() + facts.section.file_offset + offset,
-                                      image.begin() + facts.section.file_offset + offset + size},
+                            .bytes = {bytes.begin(), bytes.end()},
                             .exact = boundary && boundary->size == static_cast<uint32_t>(size) &&
-                                     !boundary->clause && !boundary->clause_member};
+                                     !boundary->clause && !boundary->clause_member,
+                            .scoped_load = profile->decode_load(instruction, bytes, target)};
+      if (profile->second_cache.empty()) {
+        point.coverage = single_invalidate_coverage(*profile, point);
+      } else if (!instruction.mnemonic().starts_with("s_wait")) {
+        // Only a complete RDNA3 pair, possibly separated by waits, covers a load.
+        if (saw_pair_prefix && instruction.mnemonic() == profile->second_cache) {
+          point.coverage = AcquireScope::Agent;
+        }
+        saw_pair_prefix = instruction.mnemonic() == profile->first_cache;
+      }
       if (!points.emplace(offset, std::move(point)).second) {
         return reject_fault_mutation(error, FaultMutationErrorCode::AmbiguousSelection,
                                      "duplicate ordinary acquire source instruction", offset);
@@ -707,6 +804,29 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
     }
   }
 
+  std::unordered_set<const BasicBlock *> extra_boundary_entries;
+  if (ownership) {
+    // Any hardware root (including kernarg-preload entries) or call/return edge
+    // target across all owners can enter a cache boundary block without passing
+    // through the selected load's block.
+    for (size_t owner_index = 0; owner_index < owner_kernels->size(); ++owner_index) {
+      const std::optional<KernelOwnerFlow> flow = ownership->owner_flow(owner_index);
+      if (!flow) {
+        return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                     "missing acquire owner flow");
+      }
+      for (const BasicBlock *root : flow->roots) {
+        if (root) {
+          extra_boundary_entries.insert(root);
+        }
+      }
+      for (const ScopedCfgEdge &edge : flow->call_return_edges) {
+        if (edge.to) {
+          extra_boundary_entries.insert(edge.to);
+        }
+      }
+    }
+  }
   struct Association {
     std::vector<const AcquirePoint *> caches;
     AcquirePathProof proof;
@@ -726,38 +846,30 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
   std::unordered_set<uint64_t> claimed_caches;
   for (const std::pair<const uint64_t, AcquirePoint> &item : points) {
     const AcquirePoint &load = item.second;
-    if (!load.exact || !load.container) {
-      continue;
-    }
-    const std::optional<DecodedAcquireLoad> decoded =
-        profile->decode_load(*load.instruction, load.bytes, target);
-    if (!decoded) {
+    const std::optional<DecodedAcquireLoad> &decoded = load.scoped_load;
+    if (!load.exact || !load.container || !decoded) {
       continue;
     }
     const uint64_t load_end = item.first + static_cast<uint64_t>(load.instruction->size());
     std::vector<Association> single_matches;
     std::vector<Association> pair_matches;
     size_t single_metadata_matches = 0;
-    for (std::map<uint64_t, AcquirePoint>::const_iterator candidate = points.lower_bound(load_end);
+    for (AcquirePoints::const_iterator candidate = points.lower_bound(load_end);
          candidate != points.end() && candidate->first - load_end <= kMaximumBookkeepingBytes;
          ++candidate) {
       const AcquirePoint &cache = candidate->second;
       if (profile->classify_cache(cache.instruction->mnemonic()) != AcquireCacheKind::Single) {
         continue;
       }
-      if (cache.instruction->mnemonic() == "global_inv") {
-        const std::optional<uint32_t> cache_scope = modern_invalidate_scope(cache);
-        if (!cache_scope || !decoded->raw_scope ||
-            !invalidate_covers_load(profile->id, *cache_scope, *decoded->raw_scope)) {
-          continue;
-        }
+      if (cache.instruction->mnemonic() == "global_inv" && cache.coverage < load_scope(*decoded)) {
+        continue;
       }
       if (!profile->second_cache.empty() && !metadata_compatible_endpoints(load, cache)) {
         continue;
       }
       ++single_metadata_matches;
       const std::optional<AcquirePathProof> proof =
-          prove_acquire_path(load, cache, points, *profile);
+          prove_acquire_path(load, cache, points, *profile, extra_boundary_entries);
       if (proof) {
         single_matches.push_back({.caches = {&cache}, .proof = *proof});
       }
@@ -785,7 +897,8 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
             first.block != tail.block) {
           continue;
         }
-        std::optional<AcquirePathProof> proof = prove_acquire_path(load, first, points, *profile);
+        std::optional<AcquirePathProof> proof =
+            prove_acquire_path(load, first, points, *profile, extra_boundary_entries);
         const uint64_t first_end = first.instruction->src_loc() + first.instruction->size();
         // Pair members are exact consecutive fence events. Only waits may
         // separate them; the original 64-byte bound applies to the first.
@@ -804,8 +917,7 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
     }
     if (!association ||
         association->caches.front()->instruction->mnemonic() != profile->first_cache ||
-        !qualifying_acquire_cache(*profile, *association->caches.front()->instruction,
-                                  association->caches.front()->bytes) ||
+        association->caches.back()->coverage == AcquireScope::None ||
         association->caches.size() != (profile->second_cache.empty() ? 1u : 2u) ||
         (association->caches.size() == 2 &&
          association->caches.back()->instruction->mnemonic() != profile->second_cache) ||
@@ -820,6 +932,10 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
         !prove_invalidate_completion(*association->caches.front(), points, association->proof)) {
       continue;
     }
+    const AcquirePoint &last_cache = *association->caches.back();
+    const bool exclusive = association->proof.cache_boundary_exclusive &&
+                           !shares_invalidate(load, last_cache.coverage, points) &&
+                           !has_later_invalidate(last_cache, load_scope(*decoded), points);
     OrdinaryAcquireSite site = {.offset = item.first,
                                 .instruction_size = static_cast<uint32_t>(load.instruction->size()),
                                 .form = std::string(load.instruction->mnemonic()),
@@ -830,6 +946,7 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
                                 .container_entry = load.container->begin,
                                 .container_size = load.container->size,
                                 .container_name = std::string(load.container->name),
+                                .cache_boundary_exclusive = exclusive,
                                 .cache_members = {},
                                 .wait_members = association->proof.waits,
                                 .affected_owners = load.owners};
@@ -840,7 +957,7 @@ FailureOr<OrdinaryAcquireInventory> discover_ordinary_acquires(const FaultMutati
       record->source_bytes.emplace(cache->instruction->src_loc(), cache->bytes);
     }
     for (uint64_t offset : association->proof.proof_offsets) {
-      const std::map<uint64_t, AcquirePoint>::const_iterator proof_point = points.find(offset);
+      const AcquirePoints::const_iterator proof_point = points.find(offset);
       if (proof_point == points.end()) {
         return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
                                      "ordinary acquire proof lost an exact source instruction",
@@ -891,6 +1008,44 @@ select_ordinary_acquire(const OrdinaryAcquireInventory &inventory,
   selection.record_ = inventory.record_;
   selection.site_ = inventory.record_->sites[selector.ordinal];
   return selection;
+}
+
+bool valid_ordinary_acquire_extent(const FaultMutationSection &section,
+                                   std::span<const uint8_t> image, uint64_t offset, uint64_t size) {
+  return size > 0 && offset <= section.size && size <= section.size - offset &&
+         section.file_offset <= image.size() && offset <= image.size() - section.file_offset &&
+         size <= image.size() - section.file_offset - offset;
+}
+
+Result validate_ordinary_acquire_identity(const OrdinaryAcquireRecord *record,
+                                          const OrdinaryAcquireSite &site,
+                                          const std::shared_ptr<const AmdGpuCodeObject> &source,
+                                          FaultMutationError &error) {
+  if (!record || record->source.lock() != source ||
+      std::ranges::find(record->sites, site) == record->sites.end() ||
+      std::ranges::find(site.affected_owners, record->owner) == site.affected_owners.end()) {
+    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                 "selection belongs to another or expired ordinary acquire source");
+  }
+  return Result::success();
+}
+
+Result validate_ordinary_acquire_proof(const OrdinaryAcquireRecord &record,
+                                       std::span<const uint8_t> image, FaultMutationError &error) {
+  for (const std::pair<const uint64_t, std::vector<uint8_t>> &proof : record.source_bytes) {
+    const uint64_t proof_offset = proof.first;
+    const std::vector<uint8_t> &bytes = proof.second;
+    if (!valid_ordinary_acquire_extent(record.section, image, proof_offset, bytes.size())) {
+      return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
+                                   "invalid ordinary acquire proof extent", proof_offset);
+    }
+    if (std::memcmp(image.data() + record.section.file_offset + proof_offset, bytes.data(),
+                    bytes.size()) != 0) {
+      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                   "ordinary acquire proof bytes changed", proof_offset);
+    }
+  }
+  return Result::success();
 }
 
 } // namespace rocjitsu

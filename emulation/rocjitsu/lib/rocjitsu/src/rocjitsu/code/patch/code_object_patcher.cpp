@@ -1918,8 +1918,9 @@ bool CodeObjectPatcher::replace_text(
     if (phdr.p_type != PT_LOAD || phdr.p_align <= 1) {
       continue;
     }
-    assert(phdr.p_offset % phdr.p_align == phdr.p_vaddr % phdr.p_align &&
-           "patched LOAD lost file/virtual address congruence");
+    if (phdr.p_offset % phdr.p_align != phdr.p_vaddr % phdr.p_align) {
+      return false;
+    }
   }
   write_elf_tables(image_, header, shdrs, phdrs);
   return true;
