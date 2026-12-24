@@ -1263,8 +1263,10 @@ launched each kernel. That call is a ``jax.jit``, ``jax.pmap``, or
      ``matmul_relu`` appear under ``train_step``, which calls it.
    * Kernels that JAX launches from its own worker threads are not
      attributed to any operator. Multi-GPU ``jax.pmap`` and
-     ``jax.shard_map`` calls launch their kernels this way. Analyze reports
-     them as unmatched dispatches.
+     ``jax.shard_map`` calls launch their kernels this way. Those kernels
+     appear under Unattributed Dispatches / JAX worker threads. The
+     warning for that group says no immediate user action is required.
+     Other unmatched dispatches still mean a probable defect.
 
 Requirements
 ------------
