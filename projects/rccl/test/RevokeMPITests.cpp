@@ -540,14 +540,7 @@ TEST_F(RevokeMPITest, IncompleteCollective_Revoke_Shrink_Collective)
     MPI_Barrier(MPI_COMM_WORLD);
 }
 
-/**
- * ncclCommShrink(NCCL_SHRINK_ABORT) on a communicator with a collective that cannot complete.
- *
- * The excluded ranks stay out of the AllReduce, so on every other rank its kernel spins on a peer that never
- * arrives. The collective runs on the user's stream, which a deviceStream sync inside ncclCommShrink does not
- * wait for. The abort flags must therefore stay raised until that kernel has left: clearing them first leaves
- * it spinning, and the child's init then blocks in a device-wide call behind it.
- */
+// ncclCommShrink(NCCL_SHRINK_ABORT) must return while an AllReduce that the excluded ranks never join is in flight.
 TEST_F(RevokeMPITest, IncompleteCollective_ShrinkAbort_Collective)
 {
     SKIP_UNLESS_MPI_PREREQS(4,
@@ -621,7 +614,9 @@ TEST_F(RevokeMPITest, IncompleteCollective_ShrinkAbort_Collective)
         const float expected = static_cast<float>(world_size - static_cast<int>(excludeList.size()));
         size_t      wrong    = 0;
         for(float v : result)
+        {
             if(v != expected) ++wrong;
+        }
         EXPECT_EQ(0u, wrong) << "child AllReduce must sum over the " << expected << " surviving ranks";
     }
 
