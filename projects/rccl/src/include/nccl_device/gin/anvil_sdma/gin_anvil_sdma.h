@@ -572,6 +572,13 @@ NCCL_DEVICE_INLINE ncclResult_t waitRequest(ncclGinCtx ctx, ncclGinRequest_t& re
   return ret;
 }
 
+// Lanes that copy a coop put: ranks [0, n). Never more than WARP_SIZE, so they are rank 0's wave
+// for every ncclCoop type, and rank 0's fence before the signal waits for their stores.
+template <typename Coop>
+NCCL_DEVICE_INLINE int putCoopLanes(Coop coop) {
+  return coop.size() < WARP_SIZE ? coop.size() : WARP_SIZE;
+}
+
 // Put copies with ipcPut at or below the SDMA threshold, or with no queue to the peer (looked up into *handle).
 NCCL_DEVICE_INLINE bool putUsesIpc(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, int blockId, size_t bytes,
                                    ::sdma_anvil::SdmaQueueDeviceHandle** handle) {
@@ -748,7 +755,7 @@ struct ncclGinApi_PutCoop<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     }
 
     // Here, not before: coop.size() of an ncclCoopCta reads the dispatch packet.
-    const int nLanes = coop.size() < WARP_SIZE ? coop.size() : WARP_SIZE;
+    const int nLanes = nccl::gin::anvil::detail::putCoopLanes(coop);
     if (rank < nLanes) {
       if (fence) NCCL_GIN_THREADFENCE_SYSTEM();
       nccl::gin::anvil::ipcPutLanes(dstAddr, srcAddr, bytes, rank, nLanes);

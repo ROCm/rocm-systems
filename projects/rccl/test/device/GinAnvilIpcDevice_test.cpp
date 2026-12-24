@@ -561,6 +561,61 @@ TEST_F(GinAnvilIpcDeviceTest, Put_CoopUnmappedDst) {
   }
 }
 
+// Each copying rank records its wave; rank 0 records the lane count.
+template <typename Coop>
+__device__ void recordPutCoopLanes(Coop coop, int* nLanesOut, int* waveOut) {
+  const int rank = coop.thread_rank();
+  const int nLanes = nccl::gin::anvil::detail::putCoopLanes(coop);
+  if (rank == 0) nLanesOut[0] = nLanes;
+  if (rank < nLanes) waveOut[rank] = static_cast<int>(threadIdx.x) / warpSize;
+}
+
+// The coop is built here: ncclCoopWarp's width (WARP_SIZE) differs between the host and the device pass.
+enum PutCoopKind { kCoopCta, kCoopWarp, kCoopTile4, kCoopWarpSpan2 };
+__global__ void kernelPutCoopLanes(int kind, int* nLanesOut, int* waveOut) {
+  const int t = static_cast<int>(threadIdx.x);
+  switch (kind) {
+    case kCoopCta: recordPutCoopLanes(ncclCoopCta{}, nLanesOut, waveOut); break;
+    case kCoopWarp:
+      if (t < warpSize) recordPutCoopLanes(ncclCoopWarp{}, nLanesOut, waveOut);
+      break;
+    case kCoopTile4:
+      if (t < 4) recordPutCoopLanes(ncclCoopTile<4>{}, nLanesOut, waveOut);
+      break;
+    case kCoopWarpSpan2:  // warps 2 and 3
+      if (t >= 2 * warpSize && t < 4 * warpSize) recordPutCoopLanes(ncclCoopWarpSpan(2, 2, 0), nLanesOut, waveOut);
+      break;
+  }
+}
+
+// The copying lanes must be rank 0's wave: rank 0's fence before the signal waits only for its own
+// wave's stores. A 256-thread CTA, a warp, a 4-lane tile and a warp span that starts at warp 2.
+TEST_F(GinAnvilIpcDeviceTest, PutCoopLanes_AreRankZerosWave) {
+  hipDeviceProp_t prop{};
+  ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&prop, 0));
+  const int warp = prop.warpSize;
+  constexpr int kThreads = 256;
+  DeviceBuffer<int> d_nLanes(1);
+  DeviceBuffer<int> d_wave(kThreads);
+  const struct {
+    PutCoopKind kind;
+    const char* what;
+    int lanes, wave;
+  } cases[] = {{kCoopCta, "cta", warp, 0},
+               {kCoopWarp, "warp", warp, 0},
+               {kCoopTile4, "tile4", 4, 0},
+               {kCoopWarpSpan2, "warpspan", warp, 2}};
+  for (const auto& c : cases) {
+    d_nLanes.zero();
+    HIP_CHECK(hipMemset(d_wave.ptr, 0xFF, kThreads * sizeof(int)));
+    kernelPutCoopLanes<<<1, kThreads>>>(c.kind, d_nLanes.ptr, d_wave.ptr);
+    syncAndCheck();
+    EXPECT_EQ(d_nLanes.download(), c.lanes) << c.what;
+    auto wave = d_wave.copyTo();
+    for (int r = 0; r < c.lanes; ++r) EXPECT_EQ(wave[static_cast<size_t>(r)], c.wave) << c.what << " rank " << r;
+  }
+}
+
 __global__ void kernelFlushDirty(PutHarness* h, uint64_t* dirty) {
   ncclGinCtx ginCtx{};
   ginCtx.handle = &h->ctx;
