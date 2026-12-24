@@ -15022,6 +15022,29 @@ class CodeGenerator:
                         )
                     ):
                         ctor_body_parts.append('flags_ |= CONDITIONAL_MEMORY_LANES;')
+                    # LDS uses EXEC and explicit address/data registers. DSMEM
+                    # names local storage. Exclude hidden inputs such as ADDTID's M0.
+                    if (
+                        direct_memory
+                        and self.isa_spec.arch_name == 'cdna5'
+                        and enc.enc_name == 'ENC_VDS'
+                        and 'gds' not in inst_field_names
+                        and not _implicit_destination_uses
+                        and all(
+                            not o.fieldless or o.operand_type == 'OPR_DSMEM'
+                            for o in inst.operands
+                        )
+                    ):
+                        from amdisa.codegen.execute.rj_arith_ds import DS_NAMES
+
+                        _, kind = memory_classification(
+                            inst.name, _mem_sem.semantic_class
+                        )
+                        if kind in ('Load', 'Store') or inst.name in DS_NAMES:
+                            ctor_body_parts.append(
+                                'flags_ |= EXPLICIT_REGISTER_ACCESSES;'
+                            )
+
                     if _mem_sem and (
                         self._uses_first_gds_lane(_mem_sem.semantic_class)
                         or (

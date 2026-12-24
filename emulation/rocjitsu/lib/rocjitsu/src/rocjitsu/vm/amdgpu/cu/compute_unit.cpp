@@ -1202,7 +1202,7 @@ bool ComputeUnitCore::deliver_rdna_alu_trap(Wavefront &wave, const TrapHandlerCo
   if (!wave.wait_counters().empty()) {
     // The ALU has already written its result and the resume PC has advanced.
     // Older memory must become visible before either CWSR or the guest handler.
-    wave.pending_traps_ |= Wavefront::kAluTrap;
+    wave.issue_.pending_traps |= Wavefront::kAluTrap;
     wave.set_wait_all();
     return true;
   }
@@ -1568,9 +1568,11 @@ void ComputeUnitCore::named_barrier_init(Wavefront &wf, int32_t barrier_id, uint
     return;
   }
 
-  auto &barrier = group->second.named[static_cast<uint32_t>(barrier_id)];
+  const auto id = static_cast<uint32_t>(barrier_id);
+  auto &barrier = group->second.named[id];
   if (member_count != 0) {
     barrier.member_count = member_count & 0x7fu;
+    plugin_group_->onAmdgpuNamedBarrierThreshold(wf, id, NamedBarrierThresholdChange::Replace);
   }
   // Discarding the counted signals starts a new round.
   barrier.signal_count = 0;
@@ -1624,6 +1626,8 @@ bool ComputeUnitCore::barrier_signal(Wavefront &wf, int32_t barrier_id, uint32_t
     barrier = &group->second.named[named_id];
     if (member_count != 0) {
       barrier->member_count = member_count & 0x7fu;
+      plugin_group_->onAmdgpuNamedBarrierThreshold(wf, named_id,
+                                                   NamedBarrierThresholdChange::Replace);
     }
   } else {
     if (barrier_id == kWorkgroupTrapBarrierId && !is_privileged(wf)) {
@@ -1854,9 +1858,14 @@ bool ComputeUnitCore::named_barrier_leave(Wavefront &wf) {
     wf.waiting_barrier_bit_ = Wavefront::kNoBarrierWait;
   }
   auto &barrier = group->second.named[id];
-  if (barrier.member_count != 0) {
+  const bool alreadyZero = barrier.member_count == 0;
+  if (!alreadyZero) {
     --barrier.member_count;
   }
+  plugin_group_->onAmdgpuNamedBarrierThreshold(wf, id,
+                                               alreadyZero
+                                                   ? NamedBarrierThresholdChange::LeaveAtZero
+                                                   : NamedBarrierThresholdChange::Decrement);
   if (barrier.signal_count >= barrier.member_count) {
     finish_barrier_round(barrier, wf.dispatch_id(), wf.wg_id(), kNamedBarrierBit, id);
   }
@@ -2712,18 +2721,17 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
     if (load || store) {
       const auto model = waitcnt_model(config_.arch).value();
       const bool scalar = load && unordered;
-      const auto counter = scalar  ? smem_wait_counter(model)
-                           : lds   ? WaitCounterKind::Ds
-                           : store ? vmem_store_wait_counter(model)
-                                   : WaitCounterKind::Load;
+      using NativeEvent = MemoryWaitScoreboard::NativeEvent;
+      const auto event = scalar ? NativeEvent{smem_wait_counter(model), WaitEventKind::Smem}
+                         : lds  ? MemoryWaitScoreboard::kLdsEvent
+                         : store
+                             ? NativeEvent{vmem_store_wait_counter(model), WaitEventKind::VmemStore}
+                             : NativeEvent{WaitCounterKind::Load, WaitEventKind::VmemNoSamplerLoad};
+      const auto counter = event.counter;
       auto &scoreboard = wf.ensure_memory_wait_scoreboard();
       if (wf.exec() == 0 && !scoreboard.counts_with_zero_exec(inst, config_.arch, counter)) {
         return;
       }
-      const auto kind = scalar  ? WaitEventKind::Smem
-                        : lds   ? WaitEventKind::Ds
-                        : store ? WaitEventKind::VmemStore
-                                : WaitEventKind::VmemNoSamplerLoad;
       bind_memory_wait(scoreboard, inst, wf);
       uint64_t lanes = ~uint64_t{0};
       if (!scalar) {
@@ -2746,14 +2754,7 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
       if ((store || ecc_buffer_load) && wf.instruction_execution_failed()) [[unlikely]] {
         return;
       }
-      // Legacy VM stores share the load FIFO. Split VM stores have a dedicated
-      // FIFO even when their memory effects are unordered. SMEM stays unordered.
-      const uint32_t ordering_kind =
-          scalar || (model == WaitcntModel::LegacyNoVscnt && counter == WaitCounterKind::Load)
-              ? 0
-              : uint32_t{1} << static_cast<unsigned>(kind);
-      const auto sequence =
-          scoreboard.issue(counter, scalar, ordering_kind, obligation.counter_increment());
+      const auto sequence = scoreboard.issue_native(event, model, obligation.counter_increment());
       if (store || config_.memory_wait_diagnostics == MemoryWaitDiagnostics::Off) {
         return;
       }
@@ -2782,9 +2783,8 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
           reg = RegisterAccess(wf).memory_destination_register(inst, operand);
         }
         if (reg) {
-          scoreboard.add(
-              {sequence, wf.pc, lanes, *reg, counter, MemoryWaitScoreboard::kFullDwordByteMask},
-              ordered_native_result(kind));
+          scoreboard.add_result(sequence, wf.pc, lanes, *reg, counter,
+                                ordered_native_result(event.kind));
         }
       }
       return;
@@ -3465,13 +3465,13 @@ void ComputeUnitCore::update_wf_states() {
          }));
 #endif
 
-  // RDNA3.5 must check FATAL_HALT even on running waves. GWS progress
-  // depends on peers and must be polled independently of local waiters.
+  // RDNA3.5 must check FATAL_HALT even on running waves. Only local GWS
+  // waiters need polling. Issued instructions still report progress to peers.
   if (waiting_wfs_ != 0 || arch() == rocjitsu::IsaFamily::Rdna3_5) {
     update_waiting_wfs();
-  }
-  if (gws_device_->any_parked()) {
-    poll_gws_waits();
+    if (gws_device_->any_parked()) {
+      poll_gws_waits();
+    }
   }
   gws_step_progress_processes_.clear();
 }
@@ -3757,7 +3757,7 @@ void ComputeUnitCore::InstructionFetchScope::borrow_worker_cache() {
 
 ComputeUnitCore::InstructionFetchScope::~InstructionFetchScope() {
   if (snapshot_.worker_cache) {
-    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache;
+    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache->owner;
   }
 }
 
@@ -3768,38 +3768,59 @@ RJ_NOINLINE ComputeUnitCore::InstructionVmSnapshot *&ComputeUnitCore::instructio
   return instruction_vm_snapshot_;
 }
 
+inline bool ComputeUnitCore::ready_for_retained_issue(const Wavefront &wave) const {
+  return wave.ordinary_issue() &&
+         !(wave.status_raw() & (Wavefront::kStatusHaltMask | Wavefront::kStatusFatalHaltMask)) &&
+         wave.nop_ready_cycle_ <= cycle_counter_ && wave.vm_access() && gpu_vm_ && !debug_active();
+}
+
+enum class ComputeUnitCore::DecodedKind { General, NonMemory, SimpleLoad };
+
+// The issuing frame owns the instruction and fetch context until normal
+// retirement or an explicit transfer to a pipeline.
+struct ComputeUnitCore::DecodedIssue {
+  DecodeResult &decoded;
+  DecodedInstructionCache &cache;
+  const std::array<rj_code_binary_inst_t, DecodedInstructionCache::kNumWords> &words;
+  const GpuVmAccess *vm_access;
+  uint64_t fetch_pc;
+  uint32_t vmid;
+  bool debugging;
+};
+
+template <bool EnableAsync> static void drain_async_window(auto window) {
+  if constexpr (EnableAsync) {
+    if (window) {
+      window->drain();
+    }
+  }
+}
+
 template <bool EnableAsync, bool RetainedSync, bool Record>
 [[gnu::always_inline]] inline ComputeUnitCore::IssueOutcome ComputeUnitCore::issue_instruction_impl(
-    Wavefront *const active, InstructionVmSnapshot *&snapshot_slot,
-    MaybeAsyncWindow<EnableAsync> window, MaybeAsyncWindowStorage<EnableAsync> storage,
-    IssueRecord *record) {
+    Wavefront *active, InstructionVmSnapshot *&snapshot_slot, MaybeAsyncWindow<EnableAsync> window,
+    MaybeAsyncWindowStorage<EnableAsync> storage, IssueRecord *record, uint32_t *last_slot) {
   static_assert(!RetainedSync || !EnableAsync);
-  assert(!RetainedSync || (active->vm_access() && gpu_vm_ && !active->pending_traps_));
+  assert(!RetainedSync || (active->vm_access() && gpu_vm_ && !active->issue_.pending_traps));
   const uint32_t vmid = active->process_id();
-  const auto drain_async_window = [&]() {
-    if constexpr (EnableAsync) {
-      if (window) {
-        window->drain();
-      }
-    }
-  };
 
-  if (!RetainedSync && active->pending_traps_) [[unlikely]] {
+  if (!RetainedSync && active->issue_.pending_traps) [[unlikely]] {
     // A completed FLAT exception interrupts between instructions. An enabled CDNA2
     // range exception enters a configured shader. A private atomic on GFX11+
     // must also reach the queue or debugger when no shader can take the trap.
     if (active->memory_trap_pending()) {
       const auto config = trap_handler_resolver_ ? trap_handler_resolver_(*active) : std::nullopt;
       const bool enters = config && config->tba && !active->in_trap_handler();
-      const bool unmaskable = active->pending_traps_ & Wavefront::kUnmaskableMemoryTrap;
+      const bool unmaskable = active->issue_.pending_traps & Wavefront::kUnmaskableMemoryTrap;
       if (enters || unmaskable) {
-        drain_async_window();
+        drain_async_window<EnableAsync>(window);
         if (!active->wait_counters().empty()) {
           active->set_wait_all();
           return IssueOutcome::NotIssued;
         }
       }
-      active->pending_traps_ &= ~(Wavefront::kMemoryShaderTrap | Wavefront::kUnmaskableMemoryTrap);
+      active->issue_.pending_traps &=
+          ~(Wavefront::kMemoryShaderTrap | Wavefront::kUnmaskableMemoryTrap);
       if (enters) {
         enter_trap_handler(*active, *config, 0, active->pc);
         return IssueOutcome::NotIssued;
@@ -3819,9 +3840,9 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     }
 
     if (active->alu_trap_pending()) {
-      active->pending_traps_ &= ~Wavefront::kAluTrap;
+      active->issue_.pending_traps &= ~Wavefront::kAluTrap;
       if (const auto config = trap_handler_config(*active); config && config->enabled()) {
-        drain_async_window();
+        drain_async_window<EnableAsync>(window);
         if (deliver_rdna_alu_trap(*active, *config)) {
           if (active->instruction_execution_failed()) [[unlikely]] {
             const char *detail = active->instruction_execution_error_detail();
@@ -3846,7 +3867,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   // admission on each fetch, including revocation of the retained snapshot.
   if (!retained_fetch && (vmid != 0 || active->address_space())) [[unlikely]] {
     if (gpu_vm_ == nullptr) {
-      drain_async_window();
+      drain_async_window<EnableAsync>(window);
       util::Logger::vm("CU ", this->name(), ": wf", active->wf_id(), " HALT(MissingGpuVm) pc=0x",
                        std::hex, active->pc, std::dec, " vmid=", vmid);
       handle_terminal_vm_fault(*active, VmAccessOutcome::Faulted, active->pc,
@@ -3875,7 +3896,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
       }
     }
     if (!vm_access) {
-      drain_async_window();
+      drain_async_window<EnableAsync>(window);
       util::Logger::vm("CU ", this->name(), ": wf", active->wf_id(),
                        " HALT(StaleAddressSpace) pc=0x", std::hex, active->pc, std::dec,
                        " vmid=", vmid);
@@ -3884,7 +3905,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
       return IssueOutcome::NotIssued;
     }
     if (!active->same_execution_root(*vm_access)) {
-      drain_async_window();
+      drain_async_window<EnableAsync>(window);
       handle_terminal_vm_fault(*active, VmAccessOutcome::Revoked, active->pc,
                                "address space root replaced before fetch");
       return IssueOutcome::NotIssued;
@@ -3950,7 +3971,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
 
   if (fetch_outcome != VmAccessOutcome::Complete) [[unlikely]] {
-    drain_async_window();
+    drain_async_window<EnableAsync>(window);
     if (fetch_outcome == VmAccessOutcome::Revoked) {
       // Invalidation deliberately revokes pinned snapshots. Drop this wave's
       // retained fast path so the next issue can capture the new translation
@@ -3988,8 +4009,10 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     static_assert(wait == rdna3::kSWaitcntDepctrSopp && wait == rdna3_5::kSWaitcntDepctrSopp &&
                   wait == cdna5::kSWaitAluSopp);
     const uint32_t prefix = words[0] & 0xffff0000u;
-    if ((prefix == rdna4::build_sopp(delay)[0] || prefix == rdna4::build_sopp(wait)[0]) &&
-        direct_alu_hints_ && !debugger_active && !observes_before_execute_instruction_ &&
+    const bool timing_hint =
+        (prefix == rdna4::build_sopp(delay)[0] || prefix == rdna4::build_sopp(wait)[0]) &&
+        direct_alu_hints_;
+    if (timing_hint && !debugger_active && !observes_before_execute_instruction_ &&
         !observes_after_execute_instruction_ && !plugin_group_->observes_register_hazards() &&
         !ScopedOperandDelegate::active()) {
       active->begin_instruction_execution();
@@ -4010,18 +4033,23 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
       active->pc += sizeof(words[0]);
       return IssueOutcome::Issued;
     }
+    // A hint that requires the decoder here may qualify for direct issue
+    // on the next wave if its observer or operand binding disappears.
+    if (timing_hint) {
+      last_slot = nullptr;
+    }
   }
 
   const bool reuse_decoded = !debugger_active;
   auto &cache =
       snapshot && snapshot->compute_unit == this && snapshot->worker_cache && uses_registry_decoder_
-          ? snapshot->worker_cache->cache_
+          ? snapshot->worker_cache->cache
           : decoded_inst_cache_;
   DecodeResult decoded =
       cache.decode(*decoder_, active->pc, vmid, words, decode_error_.emitter(), reuse_decoded);
   if (decoded.failed()) [[unlikely]] {
     ++active->trace_inst_count_;
-    drain_async_window();
+    drain_async_window<EnableAsync>(window);
     // Preserve debugger-first handling of illegal instructions. PM4 failures
     // remain exclusive to their submission and are handled below.
     const bool exception_claimed =
@@ -4042,12 +4070,105 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     handle_instruction_failure(*active, failure, exception_claimed);
     return IssueOutcome::NotIssued;
   }
+  DecodedIssue issue{.decoded = decoded,
+                     .cache = cache,
+                     .words = words,
+                     .vm_access = vm_access,
+                     .fetch_pc = EnableAsync ? fetch_pc : 0,
+                     .vmid = vmid,
+                     .debugging = debugger_active};
+  // The registry decoder supplies issue metadata. Specialize only properties
+  // established by that metadata. Every wave still uses the same dependency
+  // checks, generated execution handler, routing and retirement below.
+  if constexpr (RetainedSync && !Record) {
+    constexpr uint64_t categories = SALU | VALU | BRANCH | COND_BRANCH;
+    constexpr uint64_t allowed = categories | IGNORES_EXEC | PREDICATED_DEF | RESULT_COPY |
+                                 RESULT_OR | DIRECT_REGISTER_ACCESSES | MATRIX_REGISTER_ACCESSES |
+                                 MATRIX_OP | MFMA | VSKIP_AFFECTED | TRANSCENDENTAL | BARRIER |
+                                 XCNT_DRAIN | WAITCNT;
+    constexpr uint64_t simple = MEMORY_OP | MEMORY_WAIT_PRODUCER | SIMPLE_MEMORY_RESULT;
+    const auto &instruction = *decoded.value();
+    const auto family = config_.arch;
+    const bool eligible =
+        uses_registry_decoder_ &&
+        (family == IsaFamily::Cdna4 || family == IsaFamily::Cdna5 || family == IsaFamily::Rdna3 ||
+         family == IsaFamily::Rdna3_5 || family == IsaFamily::Rdna4) &&
+        instruction.amdgpu_operation() != Operation::Unknown &&
+        instruction.amdgpu_operation() != Operation::S_CODE_END;
+    // Operand completeness affects only dependency checking.
+    const auto flags = instruction.flags() & ~EXPLICIT_REGISTER_ACCESSES;
+    const bool nonmemory = (flags & categories) && !(flags & ~allowed);
+    const bool load = ((flags == (simple | rocjitsu::LDS | DIRECT_REGISTER_ACCESSES) &&
+                        instruction.amdgpu_memory_addressing() == MemoryAddressing::Lds) ||
+                       ((flags & ~DIRECT_REGISTER_ACCESSES) == (simple | VMEM) &&
+                        instruction.amdgpu_memory_addressing() == MemoryAddressing::Global) ||
+                       (flags == (simple | SMEM) &&
+                        instruction.amdgpu_memory_addressing() == MemoryAddressing::Scalar)) &&
+                      instruction.amdgpu_memory_kind() == MemoryKind::Load;
+    if (eligible && (nonmemory || load)) {
+      const auto pc = active->pc;
+      for (;;) {
+        const auto result = nonmemory
+                                ? issue_decoded_instruction<false, DecodedKind::NonMemory, false>(
+                                      active, issue, window, storage, record)
+                                : issue_decoded_instruction<false, DecodedKind::SimpleLoad, false>(
+                                      active, issue, window, storage, record);
+        if (result != IssueOutcome::Retained) {
+          return result;
+        }
+
+        // The issued instruction is still ours. Continue at the same decode
+        // key only after checking the next wave's live eligibility and grant.
+        if (!last_slot || *last_slot + 1 >= active_slot_limit_ ||
+            active->state() != WfState::RUNNING || statistics_.observes_waves() ||
+            !cache.can_repeat_primary(instruction, words)) {
+          break;
+        }
+        auto *next = wfs_[*last_slot + 1].get();
+        if (!next || next->pc != pc || next->process_id() != vmid ||
+            !ready_for_retained_issue(*next) || next->prefetch_lines_ || !uses_registry_decoder_ ||
+            !plugin_group_->empty() ||
+            inst_cache_debug_epoch_.load(std::memory_order_acquire) !=
+                inst_cache_debug_epoch_seen_ ||
+            !inst_cache_.matches_granted_window(*next->vm_access(), next->vm_instruction_pc(),
+                                                words.data())) {
+          break;
+        }
+        ++*last_slot;
+        active = next;
+        issue.vm_access = active->vm_access();
+      }
+      cache.return_completed(pc, vmid, words, decoded);
+      return IssueOutcome::Issued;
+    }
+  }
+  return issue_decoded_instruction<EnableAsync, DecodedKind::General, Record>(active, issue, window,
+                                                                              storage, record);
+}
+
+template <bool EnableAsync, ComputeUnitCore::DecodedKind Kind, bool Record>
+[[gnu::always_inline]] inline ComputeUnitCore::IssueOutcome
+ComputeUnitCore::issue_decoded_instruction(Wavefront *const active, const DecodedIssue &issue,
+                                           MaybeAsyncWindow<EnableAsync> window,
+                                           MaybeAsyncWindowStorage<EnableAsync> storage,
+                                           IssueRecord *record) {
+  constexpr bool general = Kind == DecodedKind::General;
+  constexpr bool simple_load = Kind == DecodedKind::SimpleLoad;
+  static_assert(general || (!EnableAsync && !Record));
+  auto &decoded = issue.decoded;
+  const auto &words = issue.words;
+  const auto *vm_access = issue.vm_access;
+  const uint32_t vmid = issue.vmid;
+  const bool debugger_active = general && issue.debugging;
+  const bool reuse_decoded = !debugger_active;
+  const bool vm_address_space = vm_access != nullptr;
+  constexpr uint32_t kFirstFetchWords = InstructionCache::kFetchBytes / sizeof(words[0]);
   Instruction *const inst = decoded.value().get();
   const uint64_t instruction_pc = active->pc;
   // Avoid building a closure of references to the decode key on every issue.
   const auto finish_issue = [&](IssueOutcome outcome) __attribute__((always_inline)) {
     if (reuse_decoded) {
-      cache.return_completed(instruction_pc, vmid, words, decoded);
+      issue.cache.return_completed(instruction_pc, vmid, words, decoded);
     }
     return outcome;
   };
@@ -4086,18 +4207,24 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   // A failed issue can leave an after-execute request that was never delivered.
   active->take_plugin_after_execute();
 
-  const bool gfx10 =
-      config_.arch == rocjitsu::IsaFamily::Rdna1 || config_.arch == rocjitsu::IsaFamily::Rdna2;
+  const auto memory_op = [&] { return simple_load || (general && inst->is_memory_op()); };
+  const auto wait_producer = [&] {
+    return simple_load || (general && inst->is_memory_wait_producer());
+  };
+  const auto embedded_wait = [&] { return general && inst->has_embedded_memory_wait(); };
+  const bool gfx10 = general && (config_.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                 config_.arch == rocjitsu::IsaFamily::Rdna2);
   // Generated decodes carry the operation. A synthetic decoder can still
   // identify the code-end marker by name.
   const auto operation = inst->amdgpu_operation();
   const bool code_end =
+      general &&
       (operation == Operation::S_CODE_END ||
        (operation == Operation::Unknown && inst->mnemonic() == "s_code_end")) &&
       (gfx10 || config_.arch == rocjitsu::IsaFamily::Rdna3 ||
        config_.arch == rocjitsu::IsaFamily::Rdna3_5 || config_.arch == rocjitsu::IsaFamily::Rdna4 ||
        config_.arch == rocjitsu::IsaFamily::Cdna5);
-  const bool software_trap = inst->flags() & SOFTWARE_TRAP;
+  const bool software_trap = general && (inst->flags() & SOFTWARE_TRAP);
   const auto trap_config =
       (code_end || software_trap) && !active->in_trap_handler() && trap_handler_resolver_
           ? trap_handler_resolver_(*active)
@@ -4106,7 +4233,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   const bool ordered_end = gfx10 && inst->mnemonic() == "s_endpgm_ordered_ps_done";
   if (enters_trap || code_end || ordered_end) [[unlikely]] {
     // Drain older requests before publishing the trap or ordered pixel completion.
-    drain_async_window();
+    drain_async_window<EnableAsync>(window);
     active->set_wait_all();
     if (!active->wait_satisfied()) {
       return finish_issue(IssueOutcome::NotIssued);
@@ -4124,7 +4251,9 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
   // Skipped vector instructions never issue: no register/plugin effects, wait
   // counter changes, or async matrix submission. Scalar instructions still run.
-  if ((active->mode_raw() & Wavefront::VSKIP_BIT) && inst->is_vskip_affected()) {
+  // Simple loads exclude VSKIP_AFFECTED. Adjacent waves can differ in MODE.
+  if (!simple_load && (active->mode_raw() & Wavefront::VSKIP_BIT) && inst->is_vskip_affected())
+      [[unlikely]] {
     active->pc += inst_size;
     return finish_issue(IssueOutcome::NotIssued);
   }
@@ -4141,7 +4270,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
   // A held export has not issued or consumed its source registers. Recheck
   // its decoded target and DONE/EXEC rules after the frontend grants storage.
-  if (inst->is_memory_wait_producer() && has_typed_export_waits(config_.arch) &&
+  if (general && wait_producer() && has_typed_export_waits(config_.arch) &&
       !active->export_ready()) {
     RegisterModifiers modifiers;
     inst->amdgpu_register_modifiers(modifiers);
@@ -4154,7 +4283,8 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
   // Pixel parameters become available when the graphics stage sets LDS_PARAM_RDY.
   // Park before recording an issue or reading M0 so the load can retry cleanly.
-  if ((config_.arch == rocjitsu::IsaFamily::Rdna3 ||
+  if (general &&
+      (config_.arch == rocjitsu::IsaFamily::Rdna3 ||
        config_.arch == rocjitsu::IsaFamily::Rdna3_5) &&
       !active->parameters_ready() && active->exec() != 0 &&
       (inst->mnemonic() == "lds_direct_load" || inst->mnemonic() == "lds_param_load")) {
@@ -4164,7 +4294,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
   // VINTERP consumes its operands only after WAIT_EXP is satisfied. Park on
   // the instruction itself so a late LDS parameter return is visible on retry.
-  if (inst->has_embedded_memory_wait() &&
+  if (embedded_wait() &&
       (config_.arch == rocjitsu::IsaFamily::Rdna3 ||
        config_.arch == rocjitsu::IsaFamily::Rdna3_5) &&
       active->wait_counters().expcnt) {
@@ -4189,8 +4319,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     // GFX10 split waits retire dependencies after the SGPR read, once their true
     // modulo threshold is available. The read itself can have a dependency.
     if (!inst->is_waitcnt() &&
-        (inst->has_embedded_memory_wait() ||
-         (inst->is_memory_wait_producer() && wait_state->may_need_backpressure()) ||
+        (embedded_wait() || (wait_producer() && wait_state->may_need_backpressure()) ||
          (config_.arch == rocjitsu::IsaFamily::Cdna5 &&
           wait_state->outstanding(WaitCounterKind::X) &&
           waitcheck_detail::WaitcheckTarget::is_xcnt_drain(*inst)))) {
@@ -4199,20 +4328,25 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     bind_memory_wait(*wait_state, *inst, *active);
   }
   const bool deferred_texel_feedback =
-      wait_checks_enabled && (inst->flags() & CONDITIONAL_LAST_VGPR_DEF);
+      general && wait_checks_enabled && (inst->flags() & CONDITIONAL_LAST_VGPR_DEF);
   // A GFX12 instance updates the ray groups instead of six VDATA
   // words. Only the captured nodes and rays determine which lanes do so.
-  const bool deferred_ray =
-      wait_checks_enabled && (operation == Operation::IMAGE_BVH_DUAL_INTERSECT_RAY ||
-                              operation == Operation::IMAGE_BVH8_INTERSECT_RAY);
+  const bool deferred_ray = general && wait_checks_enabled &&
+                            (operation == Operation::IMAGE_BVH_DUAL_INTERSECT_RAY ||
+                             operation == Operation::IMAGE_BVH8_INTERSECT_RAY);
   const bool check_prepared_memory =
       deferred_texel_feedback || deferred_ray ||
-      (inst->is_memory_wait_producer() && !(inst->flags() & SIMPLE_MEMORY_RESULT) && wait_state &&
+      (general && wait_producer() && !(inst->flags() & SIMPLE_MEMORY_RESULT) && wait_state &&
        !wait_state->empty() &&
        MemoryWaitScoreboard::needs_prepared_payload_lanes(*inst, config_.arch));
-  bool wait_checked = false;
+  const bool independent_lds = simple_load && (inst->flags() & rocjitsu::LDS) && wait_state &&
+                               config_.arch == IsaFamily::Cdna5 && !config_.xcnt_checks_enabled() &&
+                               plugin_group_->empty() &&
+                               wait_state->try_issue_disjoint_lds_load(*inst, *active);
+  bool wait_checked = independent_lds;
 
   if constexpr (EnableAsync) {
+    const uint64_t fetch_pc = issue.fetch_pc;
     bool may_submit = true;
     std::optional<uint64_t> issuer;
     auto *admission = storage ? storage->admission : nullptr;
@@ -4301,12 +4435,12 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   };
   std::optional<ProbeWaitIssue> probe_wait_issue;
   uint64_t deferred_gds_sources = 0;
-  if (inst->is_memory_wait_producer() && wait_checks_enabled) {
+  if (wait_producer() && wait_checks_enabled) {
     if (debugger_active) {
       probe_wait_issue = ProbeWaitIssue{active->ensure_memory_wait_scoreboard().issue_snapshot(),
                                         active->pc, active->dispatch_generation()};
     }
-    if (!check_prepared_memory) {
+    if (!check_prepared_memory && !independent_lds) {
       track_memory_wait(*inst, *active, &deferred_gds_sources);
       if (active->instruction_execution_failed()) [[unlikely]] {
         fail_current_instruction();
@@ -4420,7 +4554,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     return IssueOutcome::Issued;
   }
 
-  if (!gfx10 && (inst->flags() & (INDIRECT_BRANCH | INDIRECT_CALL))) {
+  if (general && !gfx10 && (inst->flags() & (INDIRECT_BRANCH | INDIRECT_CALL))) {
     if (operation == Operation::S_SETPC_B64 || operation == Operation::S_SWAPPC_B64 ||
         operation == Operation::S_SET_PC_I64 || operation == Operation::S_SWAP_PC_I64) {
       const Operand *target_operand = inst->src_operand(0);
@@ -4498,7 +4632,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     return finish_issue(IssueOutcome::Issued);
   }
 
-  if (wait_state && checks_gds_source_lifetime(config_.arch) && !inst->is_memory_wait_producer()) {
+  if (general && wait_state && checks_gds_source_lifetime(config_.arch) && !wait_producer()) {
     if (auto reg = active->instruction_exec_write()) {
       wait_state->access(*reg, ~uint64_t{0}, MemoryWaitScoreboard::kFullDwordByteMask, true);
       if (active->instruction_execution_failed()) [[unlikely]] {
@@ -4536,7 +4670,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     }
   }
 
-  if (is_tensor_dma_instruction(*inst)) {
+  if (general && is_tensor_dma_instruction(*inst)) {
     const VmAccessOutcome tensor_outcome = tensor_dma_outcome(*inst);
     if constexpr (Record) {
       if (tensor_outcome == VmAccessOutcome::Complete ||
@@ -4554,7 +4688,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
                                                     ? MemoryPipelineStatistics::Terminal::Completed
                                                     : MemoryPipelineStatistics::Terminal::Failed);
     if (tensor_outcome != VmAccessOutcome::Complete) {
-      drain_async_window();
+      drain_async_window<EnableAsync>(window);
       util::Logger::vm("CU ", this->name(), ": wf", active->wf_id(),
                        " HALT(TensorDmaVmAccess) pc=0x", std::hex, active->pc, std::dec,
                        " vmid=", vmid, " outcome=", static_cast<unsigned>(tensor_outcome));
@@ -4571,7 +4705,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   // same units the instruction model reserves, excluding a single-wave
   // RDNA4 barrier signal that has no workgroup barrier to signal.
   if constexpr (Record) {
-    if (!inst->is_memory_op() && inst->is_memory_wait_producer() &&
+    if (!memory_op() && wait_producer() &&
         !(config_.arch == rocjitsu::IsaFamily::Rdna4 &&
           inst->amdgpu_operation() == Operation::S_BARRIER_SIGNAL_ISFIRST &&
           !active->cu().in_multiwave_workgroup())) {
@@ -4581,9 +4715,12 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
 
   // Ordinary non-memory instructions have no memory probe or fault to
   // process. Keep trap returns and new ALU causes on the delivery path.
-  if (!inst->is_memory_op() && !was_in_trap_handler &&
+  if (!memory_op() && !was_in_trap_handler &&
       !(active->pending_alu_causes() & kAluExceptionTrapstsMask)) [[likely]] {
     active->pc += inst_size;
+    if constexpr (Kind == DecodedKind::NonMemory) {
+      return IssueOutcome::Retained;
+    }
     return finish_issue(IssueOutcome::Issued);
   }
 
@@ -4593,7 +4730,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   // it. Gated on debug_active_ so non-debugged runs pay no per-access cost.
   // ATC hints can warm a cache line without issuing a shader data read or write.
   const bool debug_probe =
-      debugger_active && inst->is_memory_op() && inst->data() &&
+      debugger_active && memory_op() && inst->data() &&
       (inst->data()->tag() == GLOBAL_MEM ||
        (inst->data()->tag() == SCALAR_MEM && !inst->data_as<ScalarMemState>()->translation_probe));
   struct DebugMemoryRange : MemoryByteRange {
@@ -4801,7 +4938,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     }
     return finish_issue(IssueOutcome::Issued);
   }
-  if (inst->is_memory_op()) {
+  if (memory_op()) {
     if (!inst->data()) {
       if (reuse_decoded) {
         memory_storage().collect(*inst);
@@ -4838,7 +4975,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
         }
         // Ordinary memory instructions may overlap independent matrix work.
         // Join that work before a terminal fault releases the wave's registers.
-        drain_async_window();
+        drain_async_window<EnableAsync>(window);
         util::Logger::vm("CU ", this->name(), ": wf", active->wf_id(), " HALT(DataVmAccess) pc=0x",
                          std::hex, active->pc, std::dec, " vmid=", vmid,
                          " outcome=", static_cast<unsigned>(memory_outcome));
@@ -4877,7 +5014,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     if ((new_alu_causes & enabled_alu_causes) != 0) {
       if (arch_is_rdna(arch())) {
         if (const auto config = trap_handler_config(*active); config && config->enabled()) {
-          drain_async_window();
+          drain_async_window<EnableAsync>(window);
           if (deliver_rdna_alu_trap(*active, *config)) {
             if (active->instruction_execution_failed()) [[unlikely]] {
               fail_current_instruction();
@@ -4909,6 +5046,13 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
       if (watchpoint_handler_(*active, range.address, range.bytes, dbg_is_write, dbg_is_atomic)) {
         break;
       }
+    }
+  }
+  if constexpr (simple_load) {
+    // A pipeline may keep the instruction after issue. Consider another wave
+    // only after ordinary completion with the decoded instruction still ours.
+    if (decoded.succeeded() && !was_in_trap_handler && !new_alu_causes) {
+      return IssueOutcome::Retained;
     }
   }
   return finish_issue(IssueOutcome::Issued);
@@ -5024,7 +5168,20 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
         }
       }
     }
-    if (wf->state() == WfState::RUNNING && !wf->debug_paused()) {
+    // Earlier waves can change this slot's readiness. Check it here and
+    // defer the exceptional cases, including single-step, to the full policy.
+    bool retained = false;
+    if constexpr (!EnableAsync && !Record) {
+      retained = !issued && selected_slots == ~uint64_t{0} && ready_for_retained_issue(*wf);
+    }
+    if (retained) [[likely]] {
+      (void)issue_instruction_impl<false, true>(wf, snapshot_slot, {}, {}, nullptr, &slot);
+      // Reuse stops on a parked wave. Check that slot for a graphics yield.
+      wf = wfs_[slot].get();
+    } else {
+      if (wf->state() != WfState::RUNNING || wf->debug_paused()) {
+        continue;
+      }
       // Burn down an in-flight S_SLEEP before issuing anything else. A
       // single-step request cancels the remainder instead of spending the
       // debugger's one step on it, which would look like a hung wave.
@@ -5044,10 +5201,10 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
       }
       // An unmaskable memory fault or accepted ALU trap takes priority over single-step.
       const auto higher_priority_trap_pending = [&] {
-        return wf->pending_traps_ & (Wavefront::kUnmaskableMemoryTrap | Wavefront::kAluTrap);
+        return wf->issue_.pending_traps & (Wavefront::kUnmaskableMemoryTrap | Wavefront::kAluTrap);
       };
       const bool single_step = wf->debug_single_step() && !higher_priority_trap_pending();
-      const uint64_t step_pc = wf->pc;
+      const uint64_t step_pc = Record || single_step ? wf->pc : 0;
       bool retired = false;
       if constexpr (Record) {
         static_assert(!EnableAsync);
@@ -5069,16 +5226,8 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
           }
           wf->end_issue_record();
         }
-      } else if constexpr (!EnableAsync) {
-        // Keep fresh snapshot storage and debugger probes out of the wave
-        // loop. Sample the debugger only after ruling out pre-fetch callbacks.
-        if (wf->vm_access() && gpu_vm_ && !wf->pending_traps_ && !debug_active()) [[likely]] {
-          retired = issue_instruction_impl<false, true>(wf, snapshot_slot) == IssueOutcome::Issued;
-        } else {
-          retired = issue_instruction(wf, snapshot_slot) == IssueOutcome::Issued;
-        }
-      } else if (single_step) {
-        // A single-step wave must report the result of this attempt, including
+      } else if (!EnableAsync || single_step) {
+        // Single-step needs the result of the synchronous attempt, including
         // clause admission stalls where the wave remains runnable at the same PC.
         retired = issue_instruction(wf, snapshot_slot) == IssueOutcome::Issued;
       } else {
@@ -5096,10 +5245,10 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
           !wf->in_trap_handler() && !wf->debug_halted() && single_step_handler_) {
         single_step_handler_(*wf);
       }
-      // A graphics grant comes from the frontend between quanta.
-      if (wf->state() == WfState::EXPORT_WAIT || wf->state() == WfState::PARAM_WAIT) {
-        request_functional_yield();
-      }
+    }
+    // A graphics grant comes from the frontend between quanta.
+    if (wf->state() == WfState::EXPORT_WAIT || wf->state() == WfState::PARAM_WAIT) {
+      request_functional_yield();
     }
   }
 
@@ -5107,8 +5256,8 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
     publish_gws_instruction_progress();
   }
 
-  ++step_count_;
   if constexpr (util::Logger::group_enabled(util::Logger::GROUP_CP)) {
+    ++step_count_;
     if ((step_count_ & 0xFFFFF) == 0) {
       util::Logger::cp([&](auto &os) {
         os << std::format("CU[{}] steps={}M", full_path(), step_count_ >> 20);
@@ -5245,7 +5394,9 @@ void ComputeUnitCore::skip_idle_issue_cycles(uint64_t cycles) {
     }
   }
   cycle_counter_ = last;
-  step_count_ += cycles;
+  if constexpr (util::Logger::group_enabled(util::Logger::GROUP_CP)) {
+    step_count_ += cycles;
+  }
   statistics_.step(cycles);
 }
 

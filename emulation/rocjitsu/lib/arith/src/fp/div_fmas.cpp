@@ -130,16 +130,10 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                                 RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                 RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_ROUND_MASK |
                                 (Rdna3 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
-  const bool unmeasured_round =
-      Gfx950 ? ((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) &&
-                (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) != RJ_INTERNAL_ARITH_FP_ROUND_ZERO)
-             : (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) != 0;
+  const bool unmeasured_round = !Gfx950 && (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) != 0;
   if ((Cdna || Gfx950) && rocjitsu::arith::reports_fp_status(flags) &&
-      ((Rdna3 && !Gfx950) || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ||
-       unmeasured_round ||
-       (Gfx950 && ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) ||
-                   (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS))) ||
-       !rocjitsu::arith::is_exact(flags))) {
+      ((Rdna3 && !Gfx950) || (!Gfx950 && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) ||
+       unmeasured_round || !rocjitsu::arith::is_exact(flags))) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
 
@@ -157,6 +151,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   }
   bool report = rocjitsu::arith::reports_fp_status(flags) &&
                 (!Gfx950 || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF));
+  if (Gfx950 && report && !fp_status) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
   uint32_t exceptions = 0;
   bool flush_output = flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   const bool quiet_nan = Cdna || !Rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
@@ -180,11 +177,12 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                rocjitsu::arith::vgpr_operand<Width / 32>(c), nullptr);
   }
   // On RDNA the vector status path covers round-to-nearest without output flushing; other
-  // status-reporting unscaled results use the scalar path. gfx950 keeps its calibrated vector
-  // status for RNE and RTZ.
+  // status-reporting unscaled results use the scalar path. gfx950 uses vector status across all
+  // four rounding modes when output denormals are preserved, and scalar status when output
+  // flushing can raise UNDERFLOW|INEXACT on exact tiny results.
   [[maybe_unused]] const bool vector_status =
-      Gfx950 || !report || (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) ||
-      (!flush_output && !(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK));
+      !report || (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) ||
+      (!flush_output && (Gfx950 || !(flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK)));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   // Reporting keeps the inherited exact route and its exception classifier; the quiet
   // semantics use the faster native-FMA backend below.
@@ -236,6 +234,9 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
   }
   bool report = rocjitsu::arith::reports_fp_status(flags) &&
                 (!Gfx950 || (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF));
+  if (Gfx950 && report && !fp_status) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
 
   // Consume both halves before updating a potentially aliased global register.
   uint32_t exceptions = 0;
@@ -513,8 +514,9 @@ int rj_internal_arith_v_div_fmas_f64_w32_gfx1250(uint64_t flags, uint32_t exec_m
 }
 
 namespace {
-// MI350X (gfx950) DIV_FMAS matches the shared integer model across VCC=0/1; validate controls
-// before rejecting mode 3 or uncaptured active OMOD in mode 2.
+// MI350X (gfx950) DIV_FMAS matches the shared integer model across all 30 MODE presets for
+// VCC=0/1, plus captured VCC=0 CLAMP and mul:2 (OMOD_2); validate controls before rejecting
+// uncaptured active OMOD or mode-3 combinations.
 template <int Width, int Lanes, typename Mask>
 int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
@@ -533,10 +535,17 @@ int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint3
                                    nullptr, nullptr, 0, nullptr)) {
     return error;
   }
-  const bool active_omod = (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-                           (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+  const uint64_t omod = instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
+  const uint64_t round = flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK;
+  const bool active_coords = (condition & exec_mask) != 0;
+  const bool active_omod = omod && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                            !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
-  if (active_omod) {
+  const bool captured_omod2 = omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 &&
+                              !(instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) && !active_coords;
+  const bool captured_active_omod =
+      captured_omod2 && (!round || (round == RJ_INTERNAL_ARITH_FP_ROUND_ZERO &&
+                                    (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)));
+  if (active_omod && !captured_active_omod) {
     if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
         semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
       return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
@@ -545,10 +554,17 @@ int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint3
       flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
     }
   }
-  // Encoded OMOD suppresses TRAPSTS on MI350X even when IEEE or preserved outputs disable scaling.
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-      (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+    if ((omod && !captured_omod2) ||
+        ((instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) && active_coords)) {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+    // DX10_CLAMP=1 and encoded CLAMP/OMOD suppress TRAPSTS on MI350X, even when IEEE or preserved
+    // output denormals disable OMOD scaling.
+    if (!(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ||
+        (instruction_flags & (RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK))) {
+      flags = rocjitsu::arith::without_fp_status(flags);
+    }
   }
   if constexpr (Lanes == 32) {
     return run<Width, true, false, true>(flags, exec_mask, uint32_t(instruction_flags), d, a, b, c,

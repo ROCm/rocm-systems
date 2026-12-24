@@ -128,6 +128,7 @@ rdc_status_t RdcWatchTableImpl::rdc_job_start_stats(rdc_gpu_group_t group_id, co
   JobWatchTableEntry jentry{group_id, fields_in_watch, next_start_order_++};
   do {  //< lock guard for thread safe
     std::lock_guard<std::mutex> guard(watch_mutex_);
+    jentry.reads_before = reads_;
     job_watch_table_.insert({job_id, jentry});
   } while (0);
 
@@ -146,6 +147,12 @@ rdc_status_t RdcWatchTableImpl::rdc_job_start_stats(rdc_gpu_group_t group_id, co
       std::lock_guard<std::mutex> guard(watch_mutex_);
       job_listeners_[job_id] = proc_events;
     } while (0);
+    // The group was destroyed while the job started: the clean-up that removed its job watch ran
+    // before the listeners were recorded, so release them here.
+    std::vector<RdcFieldKey> unused;
+    if (get_fields_from_group(group_id, JOB_FIELD_ID, unused) != RDC_ST_OK) {
+      release_job_listeners(job_id);
+    }
     if (result != RDC_ST_OK) {
       // drop_job() below removes the job's listeners.
       rdc_field_unwatch(group_id, JOB_FIELD_ID);
@@ -315,6 +322,15 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
                                                 uint32_t max_keep_samples) {
   std::lock_guard<std::mutex> guard(watch_mutex_);
   RdcFieldGroupKey gkey({group_id, field_group_id});
+
+  // Get individual fields for the watch. First: a group destroyed while watched is not found,
+  // also before the clean-up removes its old watch.
+  std::vector<RdcFieldKey> fields_in_watch;
+  rdc_status_t result = get_fields_from_group(group_id, field_group_id, fields_in_watch);
+  if (result != RDC_ST_OK) {
+    return result;
+  }
+
   auto table_iter = watch_table_.find(gkey);
 
   // Already in the watch table
@@ -333,13 +349,6 @@ rdc_status_t RdcWatchTableImpl::rdc_field_watch(rdc_gpu_group_t group_id,
   f.max_keep_samples = max_keep_samples;
   f.last_update_time = 0;
   f.is_watching = true;
-
-  // Get individual fields for the watch
-  std::vector<RdcFieldKey> fields_in_watch;
-  rdc_status_t result = get_fields_from_group(group_id, field_group_id, fields_in_watch);
-  if (result != RDC_ST_OK) {
-    return result;
-  }
 
   // See if any of the fields are notification fields, and listen for them, if so. The unwatch
   // removes exactly these listeners, whatever happens to the group meanwhile.
@@ -449,21 +458,24 @@ void RdcWatchTableImpl::refresh_fields_to_watch() {
   // and max_keep_samples. Walk through  watch_table_ to get new update
   // frequency for all fields and store it in update_frequencies
   std::map<RdcFieldKey, uint64_t> update_frequencies;
-  for (const auto& watch : watch_table_) {
-    // Skip the table is not in watching status
-    if (watch.second.is_watching == false) {
+  for (auto watch = watch_table_.begin(); watch != watch_table_.end();) {
+    // Get all fields in current table. A watch whose group or field group is gone holds none,
+    // and leaves the table, also one already unwatched: its unwatch still works
+    // (rdc_field_unwatch()).
+    std::vector<RdcFieldKey> watch_fields;
+    if (get_fields_from_group(watch->first.first, watch->first.second, watch_fields) != RDC_ST_OK) {
+      release_watch_listeners(watch->first);
+      // The process events of the group's jobs go with its job watch.
+      if (watch->first.second == JOB_FIELD_ID) {
+        release_group_job_listeners(watch->first.first);
+      }
+      watch = watch_table_.erase(watch);
       continue;
     }
 
-    // Get all fields in current table. A watch whose group or field group is gone holds none;
-    // it stays until it is unwatched, so that its unwatch works.
-    std::vector<RdcFieldKey> watch_fields;
-    if (get_fields_from_group(watch.first.first, watch.first.second, watch_fields) != RDC_ST_OK) {
-      release_watch_listeners(watch.first);
-      // The process events of the group's jobs go with its job watch.
-      if (watch.first.second == JOB_FIELD_ID) {
-        release_group_job_listeners(watch.first.first);
-      }
+    // Skip the table is not in watching status
+    if (watch->second.is_watching == false) {
+      ++watch;
       continue;
     }
 
@@ -471,11 +483,12 @@ void RdcWatchTableImpl::refresh_fields_to_watch() {
     for (const auto& field : watch_fields) {
       auto f_in_freq_iter = update_frequencies.find(field);
       if (f_in_freq_iter == update_frequencies.end()) {
-        update_frequencies.insert({field, watch.second.update_freq});
+        update_frequencies.insert({field, watch->second.update_freq});
       } else {
-        f_in_freq_iter->second = std::min(f_in_freq_iter->second, watch.second.update_freq);
+        f_in_freq_iter->second = std::min(f_in_freq_iter->second, watch->second.update_freq);
       }
     }
+    ++watch;
   }
 
   // Update the watched fields, and stop watching the ones that no watch holds
@@ -518,7 +531,13 @@ rdc_status_t RdcWatchTableImpl::rdc_field_unwatch(rdc_gpu_group_t group_id,
   // Set is_watching = false
   auto ite = watch_table_.find(RdcFieldGroupKey({group_id, field_group_id}));
   if (ite == watch_table_.end()) {
-    return RDC_ST_NOT_FOUND;
+    // The watch of a group or field group that does not exist left the table when the group was
+    // found gone: its unwatch still works.
+    std::vector<RdcFieldKey> fields;
+    const rdc_status_t group_status = get_fields_from_group(group_id, field_group_id, fields);
+    return group_status == RDC_ST_GROUP_NOT_FOUND || group_status == RDC_ST_FLDGROUP_NOT_FOUND
+               ? RDC_ST_OK
+               : RDC_ST_NOT_FOUND;
   }
   ite->second.is_watching = false;
   ite->second.last_update_time = now;
@@ -663,6 +682,7 @@ rdc_status_t RdcWatchTableImpl::rdc_health_set(rdc_gpu_group_t group_id, unsigne
   do {  //< lock guard for thread safe
     std::lock_guard<std::mutex> guard(watch_mutex_);
     HealthWatchTableEntry hentry{components, field_group_id, fields_in_watch};
+    hentry.reads_before = reads_;
     health_watch_table_[group_id] = hentry;
   } while (0);
 
@@ -1128,8 +1148,8 @@ rdc_status_t RdcWatchTableImpl::health_clear(rdc_gpu_group_t group_id) {
     health_watch_table_.erase(health);
   } while (0);
 
-  // Unwatch the old fields. If that fails (for example, the group was destroyed), the field group
-  // and the cached values go anyway: nothing else uses them.
+  // Unwatch the old fields. If that fails, the field group and the cached values go anyway:
+  // nothing else uses them.
   rdc_status_t result = rdc_field_unwatch(group_id, field_group_id);
 
   // destroy the old field group
@@ -1176,19 +1196,24 @@ rdc_status_t RdcWatchTableImpl::handle_fields(rdc_gpu_field_value_t* values, uin
     return RDC_ST_BAD_PARAMETER;
   }
   RdcWatchTableImpl* watchTable = static_cast<RdcWatchTableImpl*>(user_data);
+  std::lock_guard<std::mutex> guard(watchTable->watch_mutex_);
 
   for (uint32_t i = 0; i < num_values; i++) {
     auto gpu_index = values[i].gpu_index;
     auto field_id = values[i].field_value.field_id;
 
-    // Always Update the timestamp
+    // A watch can end while its fields are read: a field that no watch holds now takes no value,
+    // and a job stopped during the read gets none of the values that arrive after its stop.
     auto ite = watchTable->fields_to_watch_.find({gpu_index, field_id});
-    if (ite != watchTable->fields_to_watch_.end()) {
-      struct timeval tv;
-      gettimeofday(&tv, NULL);
-      uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
-      ite->second.last_update_time = now;
+    if (ite == watchTable->fields_to_watch_.end() || !ite->second.is_watching) {
+      continue;
     }
+
+    // Always Update the timestamp
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+    ite->second.last_update_time = now;
 
     // Only cache valid results
     if (values[i].field_value.status != RDC_ST_OK) {
@@ -1198,11 +1223,18 @@ rdc_status_t RdcWatchTableImpl::handle_fields(rdc_gpu_field_value_t* values, uin
     // Update the cache
     watchTable->cache_mgr_->rdc_update_cache(gpu_index, values[i].field_value);
 
-    // Update the stats cache of every job, and of every health watch, that holds the field
+    // Update the stats cache of every job, and of every health watch, that holds the field. Not
+    // of one that started during this read: the value can be older than the job or watch.
     for (const auto& job_id : watchTable->jobs_holding(gpu_index, field_id)) {
+      if (watchTable->job_watch_table_.at(job_id).reads_before == watchTable->reads_) {
+        continue;
+      }
       watchTable->cache_mgr_->rdc_update_job_stats(gpu_index, job_id, values[i].field_value);
     }
     for (rdc_gpu_group_t group_id : watchTable->health_watches_holding(gpu_index, field_id)) {
+      if (watchTable->health_watch_table_.at(group_id).reads_before == watchTable->reads_) {
+        continue;
+      }
       watchTable->cache_mgr_->rdc_update_health_stats(group_id, gpu_index, values[i].field_value);
     }
   }
@@ -1210,13 +1242,15 @@ rdc_status_t RdcWatchTableImpl::handle_fields(rdc_gpu_field_value_t* values, uin
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_field_update_all() {
+  std::lock_guard<std::mutex> update_guard(update_mutex_);
   struct timeval tv;
   gettimeofday(&tv, NULL);
   uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
 
   // Collect all fields need to be updated for bulk fetch
   std::vector<rdc_gpu_field_t> fields;
-  std::lock_guard<std::mutex> guard(watch_mutex_);
+  std::unique_lock<std::mutex> guard(watch_mutex_);
+  reads_++;
   auto fite = fields_to_watch_.begin();
   for (; fite != fields_to_watch_.end(); fite++) {
     // Is this field need to be updated?
@@ -1232,6 +1266,9 @@ rdc_status_t RdcWatchTableImpl::rdc_field_update_all() {
     fields.push_back({fite->first.first, fite->first.second});
   }
 
+  // Read without watch_mutex_, which every client's watch, job and health calls take: a read of
+  // slow fields can take seconds. handle_fields() takes it for the values.
+  guard.unlock();
   if (fields.size() != 0) {
     auto rdc_telemetry = rdc_module_mgr_->get_telemetry_module();
     if (rdc_telemetry) {
@@ -1245,6 +1282,7 @@ rdc_status_t RdcWatchTableImpl::rdc_field_update_all() {
     }
   }
 
+  guard.lock();
   // Clean up is expensive, only do it once per second
   if (now - last_cleanup_time_ > 1000) {
     clean_up();
@@ -1369,6 +1407,11 @@ void RdcWatchTableImpl::clean_up() {
   if (now / 1000 % 30 == 0) {
     debug_status();
   }
+}
+
+size_t RdcWatchTableImpl::watch_count() {
+  std::lock_guard<std::mutex> guard(watch_mutex_);
+  return watch_table_.size();
 }
 
 void RdcWatchTableImpl::debug_status() {

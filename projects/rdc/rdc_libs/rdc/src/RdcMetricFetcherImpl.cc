@@ -781,6 +781,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
 
   auto read_smi_counter = [&](void) {
     RdcFieldKey f_key(gpu_index, field_id);
+    std::lock_guard<std::mutex> guard(smi_data_mutex_);
     std::shared_ptr<FieldSMIData> smi_data = get_smi_data(f_key);
     if (smi_data == nullptr) {
       value->status = AMDSMI_STATUS_NOT_SUPPORTED;
@@ -2303,6 +2304,7 @@ rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
   if (rdc_evnt_2_smi_field.count(fk.second) == 0) {
     return RDC_ST_OK;  // not an event field: no counter
   }
+  std::lock_guard<std::mutex> guard(smi_data_mutex_);
   if (smi_data_.find(fk) == smi_data_.end()) {
     return RDC_ST_OK;  // no counter to stop
   }
@@ -2347,6 +2349,7 @@ rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
 
   const auto event = rdc_evnt_2_smi_field.find(fk.second);
   if (event != rdc_evnt_2_smi_field.end()) {
+    std::lock_guard<std::mutex> guard(smi_data_mutex_);
     ret = get_evnt_handle(event->second.group);
   }
 

@@ -519,6 +519,71 @@ TEST_F(WavefrontSlotsTest, ExecutesScalarMoveAndTerminates) {
   EXPECT_TRUE(wave->is_halted());
 }
 
+TEST_F(WavefrontSlotsTest, FunctionalQuantumDeliversRetirementBeforeTheNextStep) {
+  // Cross a lock batch and retire the second workgroup one step after the first.
+  constexpr uint32_t moves = 17;
+  for (uint32_t i = 0; i < moves; ++i) {
+    memory.write32(kProgram + i * 4, kMovS5Seven);
+    memory.write32(kOtherProgram + i * 4, kMovS5Seven);
+  }
+  memory.write32(kProgram + moves * 4, kEndpgm);
+  memory.write32(kOtherProgram + moves * 4, kMovS5Seven);
+  memory.write32(kOtherProgram + (moves + 1) * 4, kEndpgm);
+  auto *first = dispatch();
+  auto *second = cu->dispatch_wf(1, kOtherProgram, 104, 256);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  cu->begin_workgroup(first->dispatch_id(), 0, 1);
+  cu->begin_workgroup(second->dispatch_id(), 1, 1);
+
+  unsigned notices = 0;
+  cu->set_retirement_handler([&](auto retired) {
+    ASSERT_EQ(retired.size(), 1u);
+    EXPECT_EQ(retired.front().workgroup_id, notices);
+    ++notices;
+    if (retired.front().workgroup_id == 0) {
+      EXPECT_FALSE(second->is_halted());
+      EXPECT_EQ(second->pc, kOtherProgram + (moves + 1) * 4);
+    }
+  });
+  const auto result = cu->run_quantum();
+  cu->set_retirement_handler({});
+  EXPECT_TRUE(result.ran);
+  EXPECT_FALSE(result.yielded);
+  EXPECT_EQ(result.iterations, moves + 1);
+  EXPECT_EQ(notices, 2u);
+  EXPECT_TRUE(second->is_halted());
+}
+
+TEST_F(WavefrontSlotsTest, RetiringInsideAFlushQueuesTheNextNotice) {
+  memory.write32(kProgram, kEndpgm);
+  memory.write32(kOtherProgram, kMovS5Seven);
+  memory.write32(kOtherProgram + 4, kEndpgm);
+  auto *first = dispatch();
+  auto *second = cu->dispatch_wf(1, kOtherProgram, 104, 256);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  cu->begin_workgroup(first->dispatch_id(), 0, 1);
+  cu->begin_workgroup(second->dispatch_id(), 1, 1);
+
+  unsigned delivered = 0;
+  cu->set_retirement_handler([&](auto retired) {
+    ASSERT_EQ(retired.size(), 1u);
+    EXPECT_EQ(retired.front().workgroup_id, delivered);
+    ++delivered;
+    if (retired.front().workgroup_id == 0) {
+      ASSERT_FALSE(second->is_halted());
+      EXPECT_FALSE(cu->step());
+      EXPECT_TRUE(second->is_halted());
+      // The outer flush delivers this notice after the handler returns.
+      EXPECT_EQ(delivered, 1u);
+    }
+  });
+  cu->run_quantum();
+  cu->set_retirement_handler({});
+  EXPECT_EQ(delivered, 2u);
+}
+
 TEST_F(WavefrontSlotsTest, LaunchFillsTheReservedSlotInArrivalOrder) {
   ASSERT_EQ(slots->size(), 2u);
   EXPECT_FALSE((*slots)[0].active());

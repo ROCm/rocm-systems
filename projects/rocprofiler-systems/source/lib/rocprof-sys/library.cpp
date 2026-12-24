@@ -474,23 +474,31 @@ std::mutex              external_pause_resume_callbacks_mutex;
 std::vector<callback_t> external_pause_callbacks;
 std::vector<callback_t> external_resume_callbacks;
 
+// The callbacks are invoked on a copy, without the mutex held, because a callback
+// may call rocprofsys_external_register_pause_callbacks(), which locks the same
+// mutex. A callback registered that way runs from the next pause/resume on.
+[[nodiscard]] std::vector<callback_t>
+copy_external_callbacks(const std::vector<callback_t>& callbacks)
+{
+    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
+    return callbacks;
+}
+
 void
 invoke_external_pause_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_pause_callbacks)
+    for(auto* callback : copy_external_callbacks(external_pause_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 
 void
 invoke_external_resume_callbacks()
 {
-    const std::lock_guard<std::mutex> lock{ external_pause_resume_callbacks_mutex };
-    for(auto* _fn : external_resume_callbacks)
+    for(auto* callback : copy_external_callbacks(external_resume_callbacks))
     {
-        _fn();
+        callback();
     }
 }
 

@@ -35,11 +35,26 @@
 
 class UBR_AllReduce : public RegistrationTestBase {};
 
+TEST_F(UBR_AllReduce, StreamFailureOnOneRankCleansUpAllRanks)
+{
+    SKIP_UNLESS_MPI_PREREQS(2);
+
+    // Only rank 1 passes invalid flags. Its peers must release their successful streams too.
+    if(MPIEnvironment::world_rank == 1)
+    {
+        test_stream_flags_ = ~0u;
+    }
+    const ncclResult_t result = createTestCommunicator();
+    if(MPIEnvironment::world_rank == 1) (void)hipGetLastError();
+
+    ASSERT_MPI_EQ(ncclUnhandledCudaError, result);
+    ASSERT_MPI_EQ(nullptr, getActiveCommunicator());
+    ASSERT_MPI_EQ(nullptr, getActiveStream());
+}
+
 TEST_F(UBR_AllReduce, OutOfPlace_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -78,9 +93,7 @@ class UBR_AllGather : public RegistrationTestBase {};
 
 TEST_F(UBR_AllGather, OutOfPlace_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -152,9 +165,7 @@ protected:
 
 TEST_F(GdrFlush_CuMem, AllGatherUnregistered_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes (cross-node NET/IB GDR path)";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
 
     // Gate on the library, not getenv: SetUp always writes NCCL_CUMEM_ENABLE=1,
     // and ncclCuMemEnable() is already 0 when the param was latched off or the
@@ -355,9 +366,7 @@ TEST_F(UBR_DirectAllGather, UbrSizeSweep)
 // Same sweep across nodes (exercises the net/DMA-buf registration path).
 TEST_F(UBR_DirectAllGather, UbrSizeSweep_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
     for (size_t count : sweepCountsPerRank()) {
@@ -393,9 +402,7 @@ class UBR_ReduceScatter : public RegistrationTestBase {};
 
 TEST_F(UBR_ReduceScatter, OutOfPlace_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -434,9 +441,7 @@ class UBR_Broadcast : public RegistrationTestBase {};
 
 TEST_F(UBR_Broadcast, NonZeroRoot_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes with 4+ ranks";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -480,9 +485,7 @@ class UBR_AllToAll : public RegistrationTestBase {};
 
 TEST_F(UBR_AllToAll, OutOfPlace_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes with 4+ ranks";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -532,9 +535,7 @@ class UBR_SendRecv : public RegistrationTestBase {};
 
 TEST_F(UBR_SendRecv, RingPattern_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes for SendRecv UBR";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -748,9 +749,7 @@ protected:
  */
 TEST_F(UBR_ConcurrentRegHang, SeparateBuffers_Grouped_EXPECTED_HANG)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -832,9 +831,7 @@ TEST_F(UBR_ConcurrentRegHang, SeparateBuffers_Grouped_EXPECTED_HANG)
  */
 TEST_F(UBR_ConcurrentRegHang, ContiguousBuffer_Grouped_SHOULD_WORK)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -911,9 +908,7 @@ TEST_F(UBR_ConcurrentRegHang, ContiguousBuffer_Grouped_SHOULD_WORK)
  */
 TEST_F(UBR_ConcurrentRegHang, AllToAll_ContiguousBuffer_SHOULD_WORK)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -977,9 +972,7 @@ TEST_F(UBR_ConcurrentRegHang, AllToAll_ContiguousBuffer_SHOULD_WORK)
  */
 TEST_F(UBR_ConcurrentRegHang, AllToAll_ContiguousBuffer_Stress_SHOULD_WORK)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -1061,9 +1054,7 @@ TEST_F(UBR_ConcurrentRegHang, AllToAll_ContiguousBuffer_Stress_SHOULD_WORK)
  */
 TEST_F(UBR_ConcurrentRegHang, ContiguousVsSeparate_Comparison_SHOULD_WORK)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
@@ -1157,9 +1148,7 @@ TEST_F(UBR_ConcurrentRegHang, ContiguousVsSeparate_Comparison_SHOULD_WORK)
  */
 TEST_F(UBR_ConcurrentRegHang, SeparateBuffers_NoRegistration_SHOULD_WORK)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
 
     int rank, nRanks;
     ncclCommUserRank(getActiveCommunicator(), &rank);
@@ -1228,12 +1217,22 @@ TEST_F(UBR_ConcurrentRegHang, SeparateBuffers_NoRegistration_SHOULD_WORK)
 
 class GraphCapture_AllToAll : public RegistrationTestBase {};
 
+TEST_F(GraphCapture_AllToAll, RegistrationLogSubsystems)
+{
+    EXPECT_EQ("REG", registrationSubsystems(nullptr));
+    EXPECT_EQ("REG", registrationSubsystems(""));
+    EXPECT_EQ("NET,INIT,REG", registrationSubsystems("NET,INIT"));
+    EXPECT_EQ("NET,REG", registrationSubsystems("NET,reg,REG"));
+    EXPECT_EQ("ALL", registrationSubsystems("ALL"));
+    EXPECT_EQ("ALL", registrationSubsystems("^REG"));
+    EXPECT_EQ("REG", registrationSubsystems("^ALL"));
+    EXPECT_EQ("^NET", registrationSubsystems("^NET,REG"));
+}
+
 TEST_F(GraphCapture_AllToAll, MultiNode)
 {
     enableGraphRegisterLogging();
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
 
     ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
 
@@ -1321,9 +1320,7 @@ class GraphCapture_AllReduce : public RegistrationTestBase {};
 TEST_F(GraphCapture_AllReduce, MultiNode)
 {
     enableGraphRegisterLogging();
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT, RegTestConfig::MIN_NODES_MULTINODE)) {
-        GTEST_SKIP() << "Requires 2+ nodes";
-    }
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
 
     ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
 
@@ -1966,8 +1963,7 @@ protected:
 
 TEST_F(UBR_AllToAllStress, InterleavedMultiSize_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE))
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
     CommContext ctx = makeCommContext(getActiveCommunicator(), "Primary");
@@ -1987,8 +1983,7 @@ TEST_F(UBR_AllToAllStress, InterleavedMultiSize_MultiNode)
 
 TEST_F(UBR_AllToAllStress, InterleavedWithSplitComm_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE))
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
     CommContext primaryCtx = makeCommContext(getActiveCommunicator(), "Primary");
@@ -2041,8 +2036,7 @@ TEST_F(UBR_AllToAllStress, InterleavedWithSplitComm_MultiNode)
 
 TEST_F(UBR_AllToAllStress, ConcurrentMultiComm_MultiNode)
 {
-    if (!setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL, RegTestConfig::MIN_NODES_MULTINODE))
-        GTEST_SKIP() << "Requires 4+ ranks across 2+ nodes";
+    ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_ALLTOALL));
     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
 
     int worldRank = 0, worldNRanks = 0;

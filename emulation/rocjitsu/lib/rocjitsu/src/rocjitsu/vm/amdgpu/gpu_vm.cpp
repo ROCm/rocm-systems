@@ -998,6 +998,25 @@ size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_
                                                   stride, row_bytes, dst);
 }
 
+bool GpuVmAccess::try_fetch_granted(VmLocalGrantView grant, uint64_t address,
+                                    std::span<std::byte> bytes) const {
+  if (!grant || grant.identity() != cache_identity() || bytes.size() > kMaxContiguousBytes ||
+      !grant.covers(address, bytes.size())) {
+    return false;
+  }
+  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete || grant.identity() != cache_identity()) {
+    return false;
+  }
+  std::shared_lock state_lock(access_state_->mutex);
+  if (!access_state_->translator || !access_state_->physical_memory ||
+      !grant.covers(address, bytes.size())) {
+    return false;
+  }
+  return access_state_->translator->try_fetch_mapped(*access_state_->physical_memory, grant,
+                                                     address, bytes);
+}
+
 bool GpuVmAccess::try_read_contiguous(uint64_t address, std::span<std::byte> bytes) const {
   if (!access_state_) {
     return false;

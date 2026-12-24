@@ -8851,10 +8851,16 @@ static const std::vector<arch_compat_entry_t> arch_compat_table = {
   { EF_AMDGPU_MACH_AMDGCN_GFX1171, EF_AMDGPU_MACH_AMDGCN_GFX11_7_GENERIC },
   { EF_AMDGPU_MACH_AMDGCN_GFX1172, EF_AMDGPU_MACH_AMDGCN_GFX11_7_GENERIC },
 
+  /* gfx12 family can run gfx12-generic code objects.  */
+  { EF_AMDGPU_MACH_AMDGCN_GFX1200, EF_AMDGPU_MACH_AMDGCN_GFX12_GENERIC },
+  { EF_AMDGPU_MACH_AMDGCN_GFX1201, EF_AMDGPU_MACH_AMDGCN_GFX12_GENERIC },
+
   /* gfx12.5 family can run gfx12-5-generic code objects.  */
   { EF_AMDGPU_MACH_AMDGCN_GFX1250, EF_AMDGPU_MACH_AMDGCN_GFX12_5_GENERIC },
+  { EF_AMDGPU_MACH_AMDGCN_GFX1251, EF_AMDGPU_MACH_AMDGCN_GFX12_5_GENERIC },
 
-  /* gfx12.5 can run gfx12.5-strict code objects.  */
+  /* gfx1250 can run gfx1250-strict code objects.  They share the same ISA
+     version, but gfx1250-strict is not part of the generic table.  */
   { EF_AMDGPU_MACH_AMDGCN_GFX1250, EF_AMDGPU_MACH_AMDGCN_GFX1250_STRICT },
 };
 

@@ -2342,6 +2342,8 @@ protected:
     /// None was fetched and decoded, or VSKIP skipped it.
     NotIssued,
     Issued,
+    /// Normal synchronous retirement. The caller still owns the decoded instruction.
+    Retained,
   };
   struct InstructionVmSnapshot;
   static InstructionVmSnapshot *&instruction_snapshot_slot();
@@ -2364,14 +2366,23 @@ protected:
   template <bool EnableAsync>
   using MaybeAsyncWindowStorage =
       std::conditional_t<EnableAsync, AsyncInstructionWindowStorage *, NoAsyncWindow>;
+  inline bool ready_for_retained_issue(const Wavefront &wave) const;
   /// @brief Share ordinary instruction execution with the optional scoreboard adapter.
+  /// @param last_slot Advances to the last wave issued during a full retained step.
   /// @returns Whether an instruction issued, as for issue_instruction().
   /// @tparam RetainedSync The wave has a retained VM, no pending trap and no active debugger.
   template <bool EnableAsync, bool RetainedSync = false, bool Record = false>
   IssueOutcome issue_instruction_impl(Wavefront *wf, InstructionVmSnapshot *&snapshot_slot,
                                       MaybeAsyncWindow<EnableAsync> window = {},
                                       MaybeAsyncWindowStorage<EnableAsync> storage = {},
-                                      IssueRecord *record = nullptr);
+                                      IssueRecord *record = nullptr, uint32_t *last_slot = nullptr);
+  struct DecodedIssue;
+  enum class DecodedKind;
+  template <bool EnableAsync, DecodedKind Kind, bool Record>
+  IssueOutcome issue_decoded_instruction(Wavefront *wf, const DecodedIssue &issue,
+                                         MaybeAsyncWindow<EnableAsync> window,
+                                         MaybeAsyncWindowStorage<EnableAsync> storage,
+                                         IssueRecord *record);
   /// @brief Advance CU scheduling with compile-time selection of the issue adapter.
   /// @param selected_slots Slots whose running wave may issue; every slot by default.
   /// @param issued If set, receives the selected slots that issued an instruction.
@@ -2758,7 +2769,7 @@ protected:
   /// @details CU, VM and address-space identity prevent reuse across nested dispatches.
   struct InstructionVmSnapshot {
     ComputeUnitCore *compute_unit = nullptr;
-    WorkerDecodeCacheScope *worker_cache = nullptr;
+    WorkerDecodeCacheScope::Resident *worker_cache = nullptr;
     GpuVm *owner = nullptr;
     AddressSpaceHandle address_space{};
     uint32_t vmid = 0;
