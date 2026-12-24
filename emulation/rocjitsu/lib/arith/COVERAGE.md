@@ -627,15 +627,26 @@ widening from FP8/BF8/FP6/BF6/FP4 to F32/F16/BF16, plus short and wide
 against MI350X hardware captures across scalar, AVX2 and AVX-512-v4, accept
 `bit_exact_strict`, and honor guest denormal flushing
 (`FP_FLUSH_OUTPUT_DENORMALS` on widening and `FP_FLUSH_INPUT_DENORMALS` on
-narrowing). In Wave 4A MI350X captures across 8 `MODE` presets (`0x2f0`,
-`0x200`, `0x0f0`, `0x000`, `0x2ff`, `0x2f0` + `FP16_OVFL`, `0x3f0`, `0x300`),
-the 14 BF16 forms (`PK_BF16_{FP8,BF8,FP4}`, `PK32_BF16_{FP6,BF6}`,
-`PK_{FP8,BF8,FP4}_BF16`, `SR_{FP8,BF8}_BF16`, `PK32_{FP6,BF6}_BF16`,
-`SR_PK32_{FP6,BF6}_BF16`) leave `TRAPSTS` unchanged and accept
-`bit_exact_strict_with_fp_status`, while the 35 F32/F16 widening/narrowing forms
-and `SR_PK_FP4_BF16` latch `TRAPSTS` without a status output parameter and
-return `RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in
-`bit_exact_strict_with_fp_status`. The gfx1250 (`_gfx1250`) E8M0 scaled
+narrowing; Wave 5 opposite-denorm captures show `V_CVT_SCALEF32_SR_PK_FP4_BF16`
+follows `MODE.FP_DENORM_MODE_F16_F64`). Across Wave 4A (`8` `MODE` presets,
+with `PK_BF16_FP8` also replayed as a `0x55`-seeded control across all `30`
+Wave 5 presets × `512` lanes), the 14 BF16 forms
+(`PK_BF16_{FP8,BF8,FP4}`, `PK32_BF16_{FP6,BF6}`, `PK_{FP8,BF8,FP4}_BF16`,
+`SR_{FP8,BF8}_BF16`, `PK32_{FP6,BF6}_BF16`, `SR_PK32_{FP6,BF6}_BF16`) leave
+`TRAPSTS` unchanged and accept `bit_exact_strict_with_fp_status`, and all 23
+status-raising short forms (`{,PK_}{F32,F16}_{FP8,BF8}`, `PK_{F32,F16}_FP4`,
+`{PK,SR}_{FP8,BF8}_{F32,F16}`, `{PK,SR_PK}_FP4_{F32,F16}`, and
+`SR_PK_FP4_BF16`) report exact sticky `TRAPSTS` causes in
+`bit_exact_strict_with_fp_status` (`OVERFLOW | INEXACT` and
+`UNDERFLOW | INEXACT` on F32/F16 widening across all `DX10_CLAMP` settings,
+with no causes on `exponent(scale) == 255`, FP8/BF8 `NaN`, BF8 `±Inf`, or
+subnormal-rounding `INEXACT` alone;
+`INVALID` and `INPUT_DENORM` on narrowing, including scale exponent `255`
+lanes, gated on `DX10_CLAMP == 0` for FP8/BF8 narrowing and unconditional
+across `DX10_CLAMP` for FP4 narrowing). The 12 status-raising wide `PK32`
+F32/F16 widening and `2XPK16`/`PK32`/`SR_PK32` FP6/BF6 F32/F16 narrowing forms
+remain status-less and return `RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS`
+in `bit_exact_strict_with_fp_status`. The gfx1250 (`_gfx1250`) E8M0 scaled
 `PK8`/`PK16` entry points remain loose-only.
 
 ### Floating-point selection

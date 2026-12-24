@@ -85,7 +85,8 @@ template <int Lanes, int Src, int Dst, bool Packed, typename Call> void check(Ca
         }
         return result;
       },
-      conversion_bits, modifiers, true, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, Dst == 2);
+      conversion_bits, modifiers, true, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, Dst == 2,
+      /*status_noop_exact=*/false, /*reports_status=*/Dst != 2);
 }
 } // namespace
 
@@ -219,41 +220,84 @@ TEST(ScaledWidenBF16FP4PackedW64, Arithmetic) {
   check<64, 0, 2, true>(rj_internal_arith_v_cvt_scalef32_pk_bf16_fp4_w64_gfx950);
 }
 
-// MI350X Wave 4A (w4a_scalef32_cvt_trapsts.bin): F32/F16 scaled widening latches
-// OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS (e.g. v_cvt_scalef32_f32_fp8_b0 idx=423:
-// A=0xffc00456, scale=0x7f7fffff -> D=0x7f800000, TRAPSTS=0x28 even at MODE 0x3f0;
-// idx=129 at MODE 0x200: A=0x7e01b881, scale=0x00800000 -> D=0x80000000, TRAPSTS=0x30),
-// whereas BF16 scaled widening leaves TRAPSTS == 0 across all 8 guest MODE presets.
-TEST(ScaledWidenCapturedCorners, Mi350xMode3RejectionVsBf16ZeroTrapsts) {
+// MI350X Wave 4A & Wave 5: F32/F16 scaled widening latches OVERFLOW | INEXACT (0x28)
+// on finite overflow and UNDERFLOW | INEXACT (0x30) on inexact or output-flushed
+// subnormals across all DX10_CLAMP settings (preserving exact F16 subnormals and
+// ignoring BF8 +/-Inf and FP8/BF8 NaNs), whereas BF16 scaled widening leaves TRAPSTS
+// unchanged (Wave 4A 8 presets, with PK_BF16_FP8 also replayed across all 30 Wave 5 presets).
+TEST(ScaledWidenCapturedCorners, Mi350xMode3TrapstsAndBf16ZeroTrapsts) {
   for (uint64_t cpu : supported_cpu_levels()) {
     uint32_t d[64]{}, a[64]{}, s[64]{};
+    uint32_t trapsts = 0x01U;
     d[0] = 0xdeadbeefU;
     a[0] = 0xffc00456U;
     s[0] = 0x7f7fffffU;
-    uint32_t *dp = d;
-    const uint32_t *ap = a, *sp = s;
-    EXPECT_EQ(
-        rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
-        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, d, a,
+                  s, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(d[0], 0xdeadbeefU);
     ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1ULL, 0, dp, ap, sp),
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, d, a,
+                  s, &trapsts),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800000U);
+    EXPECT_EQ(trapsts, 0x29U);
 
-    d[0] = 0xdeadbeefU;
-    EXPECT_EQ(
-        rj_internal_arith_v_cvt_scalef32_f16_fp8_w64_gfx950(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
-        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-    EXPECT_EQ(d[0], 0xdeadbeefU);
+    // Flushed F32 subnormal product latches UNDERFLOW | INEXACT (0x30); preserved is exact (0x00).
+    a[0] = 0x7e01b881U;
+    s[0] = 0x00800000U;
+    trapsts = 0U;
+    ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                      RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                  1ULL, 0, d, a, s, &trapsts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x80000000U);
+    EXPECT_EQ(trapsts, 0x30U);
+    trapsts = 0U;
+    ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, d, a,
+                  s, &trapsts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(trapsts, 0U);
+
+    // F16 exact subnormal (0.5 * 2^-20 = 2^-21 -> 0x0008) vs inexact subnormal (0.5 * 2^-24 = 0).
+    d[0] = 0xdead0000U;
+    a[0] = 0x01U;
+    s[0] = 0x35800000U;
+    trapsts = 0U;
+    ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_f16_fp4_w64_gfx950(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, d, a,
+                  s, &trapsts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x00000008U);
+    EXPECT_EQ(trapsts, 0U);
+    s[0] = 0x33800000U;
+    ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_f16_fp4_w64_gfx950(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, d, a,
+                  s, &trapsts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x00000000U);
+    EXPECT_EQ(trapsts, 0x30U);
+
+    // BF8 +/-Inf (0x7c / 0xfc) widens to +/-Inf without OVERFLOW | INEXACT.
+    a[0] = 0xfc7cU;
+    s[0] = 0x7f000000U;
+    trapsts = 0U;
+    ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_f16_bf8_w64_gfx950(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, d, a,
+                  s, &trapsts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0xfc007c00U);
+    EXPECT_EQ(trapsts, 0U);
 
     d[0] = 0xdeadbeefU;
     a[0] = 0x5656U;
+    s[0] = 0x7f7fffffU;
     ASSERT_EQ(
         rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
+            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, d, a, s),
         RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f807f80U);
   }
