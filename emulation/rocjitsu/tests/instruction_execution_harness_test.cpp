@@ -1661,8 +1661,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
   for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     cu.write_vgpr(register_base + 2, lane, kVectorOffset);
     cu.write_vgpr(register_base + 8, lane, 0x10203040u + lane);
-    for (uint32_t word = 0; word < kLaneBytes / 4; ++word)
+    for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       memory.write32(backing_address(lane, word), kCanary);
+    }
   }
 
   auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
@@ -1683,10 +1684,12 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
     const uint32_t payload = 0x10203040u + lane;
     for (uint32_t word = 0; word < kLaneBytes / 4; ++word) {
       uint32_t expected = kCanary;
-      if (word == kByteOffset / 4)
+      if (word == kByteOffset / 4) {
         expected = (payload << 8) | 0xa5u;
-      if (word == kByteOffset / 4 + 1)
+      }
+      if (word == kByteOffset / 4 + 1) {
         expected = (kCanary & 0xffffff00u) | (payload >> 24);
+      }
       EXPECT_EQ(memory.read32(backing_address(lane, word)), expected) << lane << ':' << word;
     }
     // Seed an independent byte image so a shared load/store error cannot round trip.
@@ -1698,8 +1701,9 @@ TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
                                                              .sve = 1,
                                                              .vaddr = 2,
                                                              .ioffset = kImmediate})));
-  for (uint32_t lane = 0; lane < kLaneCount; ++lane)
+  for (uint32_t lane = 0; lane < kLaneCount; ++lane) {
     EXPECT_EQ(cu.read_vgpr(register_base + 16, lane), 0xfacebc80u + lane) << lane;
+  }
   wave->set_exec(0x5);
   constexpr uint32_t kAlignedOffset = 16;
   for (uint32_t count : {2u, 4u}) {
@@ -4289,6 +4293,82 @@ TEST(Cdna4OmodExecutionTest, IeeeSuppressesTrigPreopOmod) {
   wf->set_mode_raw(0u);
   EXPECT_TRUE(cu->execute_instruction(omod.get(), *wf).succeeded());
   EXPECT_EQ(read_f64(6), 0x3FF45F306DC9C882ULL);
+
+  if (!wf->is_halted()) {
+    wf->halt();
+  }
+}
+
+TEST(Cdna3OmodExecutionTest, TrigPreopMode3MatchesMi300x1184BitTableAndPreservesTrapsts) {
+  amdgpu::GpuMemory gpu_mem("cdna3_trig_preop_mode3_mem");
+  amdgpu::L2Cache l2("cdna3_trig_preop_mode3_l2");
+
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna3;
+  cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 102;
+  cfg.vgprs_per_wf = 32;
+  cfg.lds_size_kb = 64;
+
+  auto cu = amdgpu::ComputeUnitCore::create("cdna3_trig_preop_mode3", cfg, &gpu_mem, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna3);
+  ASSERT_NE(decoder, nullptr);
+  auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec(3u);
+
+  const uint32_t vb = wf->vgpr_alloc().base;
+  // Lane 0: exp=1997, sel=4 (1184-bit table tail witness: 0x012aba10ac06608c).
+  // Lane 1: exp=1091, sel=19 (subnormal 0x000cf41ce7de294a when preserved, 0 when flushed).
+  cu->write_vgpr(vb + 0, 0, 0x55555555u);
+  cu->write_vgpr(vb + 1, 0, 1997u << 20);
+  cu->write_vgpr(vb + 2, 0, 4u);
+  cu->write_vgpr(vb + 0, 1, 0x55555555u);
+  cu->write_vgpr(vb + 1, 1, 1091u << 20);
+  cu->write_vgpr(vb + 2, 1, 19u);
+
+  const auto plain_words =
+      cdna3::build_vop3(cdna3::kVTrigPreopF64Vop3, {.vdst = 4, .src0 = 256, .src1 = 258});
+  std::unique_ptr<Instruction> plain(decode_valid(*decoder, plain_words.data()));
+  ASSERT_NE(plain, nullptr);
+  const auto mul2_words = cdna3::build_vop3(cdna3::kVTrigPreopF64Vop3,
+                                            {.vdst = 6, .src0 = 256, .src1 = 258, .omod = 1});
+  std::unique_ptr<Instruction> mul2(decode_valid(*decoder, mul2_words.data()));
+  ASSERT_NE(mul2, nullptr);
+
+  const auto read_f64 = [&](uint32_t reg, uint32_t lane) {
+    return static_cast<uint64_t>(cu->read_vgpr(vb + reg, lane)) |
+           (static_cast<uint64_t>(cu->read_vgpr(vb + reg + 1, lane)) << 32);
+  };
+
+  // MODE=0x2ff (IEEE=1, RTZ, F16/F64 denorms preserved) and MODE=0x1f0 (IEEE=0, DX10=1, preserved):
+  for (uint32_t mode : {0x2ffu, 0x1f0u}) {
+    wf->set_mode_raw(mode);
+    wf->set_trapsts(0x55u);
+    ASSERT_TRUE(cu->execute_instruction(plain.get(), *wf).succeeded());
+    ASSERT_TRUE(cu->execute_instruction(mul2.get(), *wf).succeeded());
+    EXPECT_EQ(read_f64(4, 0), 0x012ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(4, 1), 0x000CF41CE7DE294AULL);
+    EXPECT_EQ(read_f64(6, 0), 0x012ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(6, 1), 0x000CF41CE7DE294AULL);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+  }
+
+  // MODE=0x000 / 0x100 (IEEE=0, F16/F64 output denorms flushed): OMOD scales normal lane 0 and
+  // flushes subnormal lane 1 before scaling, while TRAPSTS stays untouched.
+  for (uint32_t mode : {0x000u, 0x100u}) {
+    wf->set_mode_raw(mode);
+    wf->set_trapsts(0x55u);
+    ASSERT_TRUE(cu->execute_instruction(plain.get(), *wf).succeeded());
+    ASSERT_TRUE(cu->execute_instruction(mul2.get(), *wf).succeeded());
+    EXPECT_EQ(read_f64(4, 0), 0x012ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(4, 1), 0ULL);
+    EXPECT_EQ(read_f64(6, 0), 0x013ABA10AC06608CULL);
+    EXPECT_EQ(read_f64(6, 1), 0ULL);
+    EXPECT_EQ(wf->trapsts(), 0x55u);
+  }
 
   if (!wf->is_halted()) {
     wf->halt();
@@ -9289,10 +9369,11 @@ TEST(Gfx1250CvtFp8Test, E5M3ClampSelectsUnsignedFp8Format) {
       cu->write_vgpr(vb, 0, (0x12345678U & ~(0xffu << shift)) | (byte << shift));
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
       const auto got = std::bit_cast<float>(cu->read_vgpr(vb + 1, 0));
-      if (byte == 255)
+      if (byte == 255) {
         EXPECT_TRUE(std::isnan(got));
-      else
+      } else {
         EXPECT_EQ(got, util::fp8_e5m3_to_f32(static_cast<uint8_t>(byte)));
+      }
     }
   }
   constexpr uint32_t pack_codes[] = {0x00, 0x01, 0x07, 0x08, 0x40, 0x78, 0x80, 0xc0, 0xfe};
@@ -11472,7 +11553,7 @@ TEST(HwregHelperTest, Gfx1250WgpIdRequiresRepresentableShaderArrayWidth) {
 
   cu->set_shader_engine_location(1, 13);
   EXPECT_EQ(cu->shader_engine_id(), 1u);
-  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_slots_per_cu());
+  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_ids_per_cu());
   EXPECT_EQ(cu->cus_per_shader_array(), 0u);
   uint32_t value = 0xFFFFFFFFu;
   EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value), amdgpu::HwregAccessResult::Unsupported);

@@ -227,7 +227,7 @@ int rj_internal_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  // MI350X V_TRIG_PREOP_F64 never modifies TRAPSTS across all guest MODE states (Wave 3A).
+  // MI300X (Wave 6) and MI350X (Wave 3A) V_TRIG_PREOP_F64 never modify TRAPSTS across all MODEs.
   flags = rocjitsu::arith::without_fp_status(flags) &
           ~(RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   return run<true>(flags, exec_mask, mode, d, a, b, state);
@@ -242,4 +242,16 @@ int rj_internal_arith_v_trig_preop_f64_w64_gfx950(uint64_t flags, uint64_t exec_
   flags = rocjitsu::arith::without_fp_status(flags) &
           ~(RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
   return run_wave64<true>(flags, exec_mask, mode, d, a, b, state);
+}
+
+int rj_internal_arith_v_trig_preop_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *b, uint32_t *state) {
+  return rj_internal_arith_v_trig_preop_f64_w32_gfx950(flags, exec_mask, mode, d, a, b, state);
+}
+
+int rj_internal_arith_v_trig_preop_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                                  uint32_t *const *d, const uint32_t *const *a,
+                                                  const uint32_t *b, uint32_t *state) {
+  return rj_internal_arith_v_trig_preop_f64_w64_gfx950(flags, exec_mask, mode, d, a, b, state);
 }

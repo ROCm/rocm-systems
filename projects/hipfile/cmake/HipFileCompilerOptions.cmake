@@ -19,6 +19,7 @@
 
 include_guard(GLOBAL)
 
+include(CheckLinkerFlag)
 include(HipFileClangCompilerOptions)
 include(HipFileGNUCompilerOptions)
 include(HipFileSanitizers)
@@ -26,6 +27,8 @@ include(HipFileSanitizers)
 # Off by default so a superproject build is never broken by a warning from
 # a compiler version that hipFile hasn't been tested with. CI turns it on.
 option(HIPFILE_WERROR "Treat compiler warnings as errors in hipFile targets" OFF)
+
+check_linker_flag(CXX "-Wl,-z,noexecstack" HIPFILE_LINKER_SUPPORTS_NOEXECSTACK)
 
 function(hipfile_set_compiler_flags target)
     cmake_parse_arguments(arg "NO_SAFE_BUFFERS" "" "" ${ARGN})
@@ -96,5 +99,18 @@ function(hipfile_set_compiler_flags target)
 
     if(NOT BUILD_TESTING)
         target_compile_options(${target} PRIVATE -fvisibility=hidden)
+    endif()
+endfunction()
+
+# Set hardening link options on target
+#
+# Usage:
+#   hipfile_set_linker_flags(<target>)
+#
+# NOTE: CMake ignores link options on static and object libraries, so
+#       these only take effect on executables and shared libraries.
+function(hipfile_set_linker_flags target)
+    if(HIPFILE_LINKER_SUPPORTS_NOEXECSTACK)
+        target_link_options(${target} PRIVATE "-Wl,-z,noexecstack")
     endif()
 endfunction()

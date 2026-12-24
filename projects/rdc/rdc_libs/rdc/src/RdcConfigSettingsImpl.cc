@@ -308,35 +308,35 @@ rdc_status_t RdcConfigSettingsImpl::rdc_config_set(rdc_gpu_group_t group_id,
         other_clock = &other_iter->second;
       }
     }
-    for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
+    auto put_back = [&](uint32_t gpu, amdsmi_processor_handle processor_handle) {
       amdsmi_status_t undo = AMDSMI_STATUS_SUCCESS;
       if (previous != nullptr) {
-        undo = apply_setting(it->second, *previous);
+        undo = apply_setting(processor_handle, *previous);
       } else if (!clock) {
-        undo = reset_setting(it->second, setting.type);
+        undo = reset_setting(processor_handle, setting.type);
       } else {
-        // The GPU took the limit at the manual level, even a limit at the top
-        // level. The automatic level also puts the other clock's limit back to
-        // the top, so the group's limit of that clock is set again.
-        undo = amdsmi_set_gpu_perf_level(it->second, AMDSMI_DEV_PERF_LEVEL_AUTO);
+        // amd-smi switched the GPU to the manual level for the limit, also for a
+        // limit at the top level or one the GPU rejected. The automatic level
+        // also puts the other clock's limit back to the top, so the group's limit
+        // of that clock is set again.
+        undo = amdsmi_set_gpu_perf_level(processor_handle, AMDSMI_DEV_PERF_LEVEL_AUTO);
         if (undo == AMDSMI_STATUS_SUCCESS && other_clock != nullptr) {
-          undo = apply_setting(it->second, *other_clock);
+          undo = apply_setting(processor_handle, *other_clock);
         }
       }
       if (undo != AMDSMI_STATUS_SUCCESS) {
         RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl::rdc_config_set(): Failed to put GPU "
-                               << it->first << " back : " << undo);
+                               << gpu << " back : " << undo);
       }
+    };
+    for (auto it = changed.rbegin(); it != changed.rend(); ++it) {
+      put_back(it->first, it->second);
     }
-    // The GPU that rejected a clock limit kept its limits, but can be at the
-    // manual level now. With a clock limit of the group, it was at that level
-    // before; else it goes back to the automatic level.
-    if (rejecting != nullptr && clock && previous == nullptr && other_clock == nullptr) {
-      const amdsmi_status_t undo = amdsmi_set_gpu_perf_level(rejecting, AMDSMI_DEV_PERF_LEVEL_AUTO);
-      if (undo != AMDSMI_STATUS_SUCCESS) {
-        RDC_LOG(RDC_ERROR, "RdcConfigSettingsImpl::rdc_config_set(): Failed to put GPU "
-                               << rejecting_gpu << " back : " << undo);
-      }
+    // The GPU that rejected a clock limit can be at the manual level now, and the driver can keep
+    // the rejected limit staged, which fails the later limits of the other clock: it is put back
+    // too. Setting the group's limit again, or the automatic level, replaces the staged limit.
+    if (rejecting != nullptr && clock) {
+      put_back(rejecting_gpu, rejecting);
     }
     return RDC_ST_UNKNOWN_ERROR;
   }

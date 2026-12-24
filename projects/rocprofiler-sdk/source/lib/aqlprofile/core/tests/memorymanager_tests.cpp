@@ -215,9 +215,11 @@ TEST(TraceMemoryManagerTest, Gfx11FamilyReservesDisabledSEBuffers)
 
 namespace
 {
-constexpr uint32_t att_agent_se_num = 4;
-constexpr uint32_t pm4_wait_reg_mem = 0x3C;
-constexpr uint32_t pm4_copy_data    = 0x40;
+constexpr uint32_t att_agent_se_num    = 4;
+constexpr uint32_t pm4_wait_reg_mem    = 0x3C;
+constexpr uint32_t pm4_copy_data       = 0x40;
+constexpr uint32_t pm4_event_write     = 0x46;
+constexpr uint32_t thread_trace_finish = 0x37;
 
 // gfx9 SQ_THREAD_TRACE_MASK as START writes it, and its SIMD_EN field
 constexpr uint32_t pm4_set_uconfig_reg = 0x79;
@@ -314,11 +316,11 @@ start_simd_enable(const std::vector<uint8_t>& start)
 }
 }  // namespace
 
-TEST(TraceMemoryManagerTest, StopWaitPollsTheStatusRegister)
+TEST(TraceMemoryManagerTest, StopIssuesFinishBeforePollingTheStatusRegister)
 {
-    // STOP waits for the trace to go idle, then copies the status register into
-    // TraceControl::status. The wait must poll that same register.
-    for(const auto* gfxip : {"gfx942", "gfx1201"})
+    // STOP must issue THREAD_TRACE_FINISH before polling the same status register
+    // it later copies into TraceControl::status.
+    for(const auto* gfxip : {"gfx942", "gfx1030", "gfx1100", "gfx1151", "gfx1170", "gfx1201"})
     {
         SCOPED_TRACE(gfxip);
         auto capture = att_capture{};
@@ -335,15 +337,24 @@ TEST(TraceMemoryManagerTest, StopWaitPollsTheStatusRegister)
             rocprofiler::common::scope_destructor{[&] { aqlprofile_att_delete_packets(handle); }};
         ASSERT_EQ(capture.copies.size(), 2u);
 
-        const auto control     = reinterpret_cast<uint64_t>(capture.allocations.front());
-        const auto control_end = control + att_agent_se_num * sizeof(pm4_builder::TraceControl);
+        const auto control       = reinterpret_cast<uint64_t>(capture.allocations.front());
+        const auto control_end   = control + att_agent_se_num * sizeof(pm4_builder::TraceControl);
+        size_t     finish_events = 0;
         std::set<uint32_t> status_registers{};
         std::set<uint32_t> polled_registers{};
         for(const auto& [opcode, body] : pm4_packets(capture.copies.back()))
         {
+            if(opcode == pm4_event_write && (body.at(0) & 0x3F) == thread_trace_finish)
+            {
+                EXPECT_TRUE(polled_registers.empty());
+                EXPECT_EQ(body.size(), 1u);
+                EXPECT_EQ(body.at(0), thread_trace_finish);  // EVENT_INDEX = OTHER
+                ++finish_events;
+            }
             if(opcode == pm4_wait_reg_mem && (body.at(0) & 0x30) == 0)
                 polled_registers.insert(body.at(1));
-            if(opcode == pm4_copy_data && (body.at(0) & 0xF) == 0)
+            // GFX10 reads the privileged status register via the PERFCOUNTERS source.
+            if(opcode == pm4_copy_data && ((body.at(0) & 0xF) == 0 || (body.at(0) & 0xF) == 4))
             {
                 const uint64_t destination = body.at(3) | (uint64_t{body.at(4)} << 32);
                 if(destination >= control && destination < control_end &&
@@ -351,6 +362,7 @@ TEST(TraceMemoryManagerTest, StopWaitPollsTheStatusRegister)
                     status_registers.insert(body.at(1));
             }
         }
+        EXPECT_EQ(finish_events, 1u);
         ASSERT_EQ(status_registers.size(), 1u);
         EXPECT_EQ(polled_registers, status_registers);
     }
@@ -533,8 +545,6 @@ TEST(TraceMemoryManagerTest, IterateDataCallbackCanReenter)
 
 TEST(TraceMemoryManagerTest, Gfx9FinishWaitRequiresSqgEvents)
 {
-    constexpr uint32_t pm4_event_write        = 0x46;
-    constexpr uint32_t thread_trace_finish    = 0x37;
     constexpr uint32_t spi_config_cntl        = 0xC440;
     constexpr uint32_t sqg_events             = (1u << 24) | (1u << 25);
     constexpr uint32_t sqtt_status_finish     = 0x03FF0000;

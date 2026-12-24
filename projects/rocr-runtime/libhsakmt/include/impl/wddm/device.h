@@ -291,7 +291,6 @@ private:
                      bool sdma_native = false);
   bool DestroyContext(D3DKMT_HANDLE handle);
 
-  void SetPowerOptimization(bool restore);
   void InitCmdbufInfo(void);
 
   bool QuerySegmentInfo();

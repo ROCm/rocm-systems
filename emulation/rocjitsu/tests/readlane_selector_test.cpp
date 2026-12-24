@@ -100,7 +100,7 @@ TEST_P(ReadlaneSelectorTest, ReadlaneMasksInline64AndLiteralIndices) {
   }
 }
 
-class Gfx10ReadlaneTest : public ReadlaneSelectorTest {};
+using Gfx10ReadlaneTest = ReadlaneSelectorTest;
 INSTANTIATE_TEST_SUITE_P(Gfx10, Gfx10ReadlaneTest,
                          ::testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2));
 
@@ -127,7 +127,7 @@ TEST_P(Gfx10ReadlaneTest, LiteralLaneIndexUsesTheWaveWidth) {
   }
 }
 
-class Mi200ReadlaneTest : public ReadlaneSelectorTest {};
+using Mi200ReadlaneTest = ReadlaneSelectorTest;
 INSTANTIATE_TEST_SUITE_P(Gfx90a, Mi200ReadlaneTest, ::testing::Values(rocjitsu::IsaFamily::Cdna2));
 
 TEST_P(Mi200ReadlaneTest, OutOfRangeSourceUsesV0) {
@@ -222,7 +222,7 @@ TEST_P(ReadlaneSelectorTest, WritelaneUsesVccSourceAndLaneIndexWithEmptyExec) {
   }
 }
 
-class RdnaWritelaneTest : public ReadlaneSelectorTest {};
+using RdnaWritelaneTest = ReadlaneSelectorTest;
 INSTANTIATE_TEST_SUITE_P(LiteralLane, RdnaWritelaneTest,
                          ::testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2,
                                            rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,

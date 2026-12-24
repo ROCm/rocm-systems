@@ -816,7 +816,7 @@ Field | Content
 `external_rev_id` | amdgpu `external_rev`; family-scoped, so interpret it alongside `device_id` (`"N/A"` if not supported)
 `asic_serial` | asic serial
 `oam_id` | oam id
-`physical_acc_id` | physical accelerator ID (UALoE-backed; `"N/A"` if not supported)
+`physical_acc_id` | physical accelerator ID (UALoE-backed; falls back to `oam_id` when there is no UALink fabric, `"N/A"` if neither is available)
 `num_of_compute_units` | number of compute units on asic
 `target_graphics_version` | hardware graphics version
 `subsystem_id` |  subsystem id
@@ -1439,7 +1439,7 @@ Field | Description | Units
 `gfx_voltage` | voltage gfx | mV
 `soc_voltage` | voltage soc | mV
 `mem_voltage` | voltage mem | mV
-`power_limit` | power limit | W
+`power_limit` | power limit | uW
 `ubb_power` | UBB (baseboard) node power | W
 
 Exceptions that can be thrown by `amdsmi_get_power_info` function:
@@ -4164,8 +4164,8 @@ Output: Dictionary with fields
 `pcie_l0_to_recov_count_acc` | PCIe L0 to recovery state transition accumulated count |
 `pcie_replay_count_acc` | PCIe replay accumulated count |
 `pcie_replay_rover_count_acc` | PCIe replay rollover accumulated count |
-`xgmi_read_data_acc` | XGMI accumulated read data transfer size (KiloBytes) | KB
-`xgmi_write_data_acc` | XGMI accumulated write data transfer size (KiloBytes) | KB
+`xgmi_read_data_acc` | XGMI accumulated read data transfer size (KiloBytes). MI450 uses only the first element, its xGMI link to the CPU; the others are N/A. With amdgpu drivers before 7.2.4, MI450's value is the driver's raw count, not KB | KB
+`xgmi_write_data_acc` | XGMI accumulated write data transfer size (KiloBytes). MI450 uses only the first element, its xGMI link to the CPU; the others are N/A. With amdgpu drivers before 7.2.4, MI450's value is the driver's raw count, not KB | KB
 `current_gfxclks` | List of current gfx clock frequencies | MHz
 `current_socclks` | List of current soc clock frequencies | MHz
 `current_vclk0s` | List of current v0 clock frequencies | MHz

@@ -78,6 +78,14 @@ int64_t rj_internal_array_find_zero_run_u64(uint64_t cpu_flags, const uint64_t *
                                             int bit_count, int search_start, int length,
                                             int alignment);
 
+// Gather one 16-byte payload at source + offsets[i] for each lane i, into
+// four destination arrays in word order. The caller validates each offset
+// and payload. Reads may be unaligned or overlap. Destination arrays have
+// count elements and are disjoint from each other and both inputs.
+// count is in [0, 64]. Zero count permits null pointers.
+void rj_internal_array_gather_b128(uint64_t cpu_flags, uint32_t *const *destinations,
+                                   const uint8_t *source, const uint64_t *offsets, int count);
+
 // Lane writeback formats for rj_internal_array_writeback_lanes.
 // Dword formats transpose 1..4 32-bit words per lane into separate destination
 // arrays. Narrow formats widen 8- or 16-bit elements into 1 destination array;

@@ -158,8 +158,9 @@ int rj_internal_arith_v_mul_dx9_zero_f32_w64_gfx1250(uint64_t flags, uint64_t ex
 // every guest rounding and denormal mode; active lanes require storage. CLAMP suppresses the causes
 // on both; RDNA3 also suppresses them under any encoded OMOD or a set DX10_CLAMP, while RDNA4 still
 // reports under OMOD. The _gfx10 entries use these RDNA3 entries except in Loose.
-// The CDNA variants below never report: _gfx942 and _gfx1250 reject both
-// strict modes and _gfx950 rejects mode 3. Loose semantics leave FP status unchanged. Active OMOD
+// Among the CDNA variants below, _gfx942 and _gfx1250 reject both strict modes and never
+// report, whereas _gfx950 supports bit_exact_strict and bit_exact_strict_with_fp_status per
+// its per-target declaration below. Loose semantics leave FP status unchanged. Active OMOD
 // rounds at normal precision before flushing tiny results to +0, then applies the output scale and
 // clamp. RDNA3 accepts DX10_CLAMP_OFF to preserve NaNs under CLAMP. Exact modes propagate selected
 // signaling NaNs with IEEE clear and quiet them with IEEE set. The _gfx12 variants retain their
@@ -456,12 +457,18 @@ int rj_internal_arith_v_div_fixup_f64_w32_gfx1250(uint64_t flags, uint32_t exec_
 // keeping a subnormal quotient under FLUSH_OUTPUT_DENORMALS unless C flushes to zero, and
 // saturating provisional FP16 overflow under FP16_OVFL. When DX10_CLAMP is clear
 // (RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) and CLAMP/OMOD are clear, bit_exact_strict_with_fp_status
-// accumulates MI350X TRAPSTS causes across all four input/output denormal combinations (DIV0/qNaN
-// suppress INPUT_DENORM; pre-flushed B/C when FLUSH_INPUT_DENORMALS is set), while DX10_CLAMP set
-// or encoded CLAMP/OMOD suppresses all TRAPSTS bits. bit_exact_strict_with_fp_status accepts RNE
-// and RTZ without CLAMP/OMOD/DPP; ROUND_UP/ROUND_DOWN, CLAMP, inactive OMOD, and DPP return
-// UNSUPPORTED_FP_STATUS, and effective OMOD scaling returns UNSUPPORTED_SEMANTICS in
-// bit_exact_strict and bit_exact_strict_with_fp_status.
+// accumulates MI350X TRAPSTS causes across all four guest rounding modes and all four input/output
+// denormal combinations (DIV0/qNaN suppress INPUT_DENORM; pre-flushed B/C when
+// FLUSH_INPUT_DENORMALS is set), while DX10_CLAMP set, encoded CLAMP, or qualified OMOD_2
+// suppresses all TRAPSTS bits. Non-legacy F16/F32/F64 accept active OMOD_2 (mul:2 without
+// CLAMP/DPP, and on F16 without FP16_OVFL, under RNE or input-flushed RTZ, flushing subnormal
+// quotients to +0.0 before doubling) across modes 0-3 (suppressing TRAPSTS in mode 3); both strict
+// modes reject any other active OMOD combination with UNSUPPORTED_SEMANTICS. With OMOD inactive,
+// bit_exact_strict accepts every OMOD encoding and F16 DPP (DPP8 and DPP16; MI350X captures
+// exclude row_newbcast 0x150..0x15f, which the C API does not reject in mode 2), whereas
+// bit_exact_strict_with_fp_status accepts only unclamped non-DPP non-legacy OMOD_2 and returns
+// UNSUPPORTED_FP_STATUS on F16 DPP (including row_newbcast), legacy-F16 OMOD, CLAMP|OMOD_2, or
+// inactive OMOD_4/OMOD_HALF.
 int rj_internal_arith_v_div_fixup_legacy_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
                                                         const uint32_t *a, const uint32_t *b,
@@ -3051,14 +3058,18 @@ int rj_internal_arith_v_div_fmas_f64_w32_gfx1250(uint64_t flags, uint32_t exec_m
                                                  uint32_t *fp_status);
 
 // MI350X (gfx950) DIV_FMAS: bit_exact_strict and bit_exact_strict_with_fp_status match MI350X
-// Wave 3A and RTZ boundary captures across VCC=0/1, preserving subnormal inputs and IEEE-gated
-// signaling NaNs, and testing tininess after guest rounding at normal precision.
-// bit_exact_strict_with_fp_status accepts RNE and RTZ with preserved input and output denormals and
-// CLAMP/OMOD clear (accumulating TRAPSTS when RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF is set and
-// leaving trapsts unchanged when DX10_CLAMP is set); FLUSH_INPUT_DENORMALS, FLUSH_OUTPUT_DENORMALS,
-// ROUND_UP/ROUND_DOWN, CLAMP, and inactive OMOD return UNSUPPORTED_FP_STATUS in
-// bit_exact_strict_with_fp_status, and effective OMOD scaling returns UNSUPPORTED_SEMANTICS in
-// bit_exact_strict and bit_exact_strict_with_fp_status.
+// Wave 5 and division micro-probe captures across all 30 MODE presets for VCC=0/1, preserving
+// subnormal inputs and IEEE-gated signaling NaNs, and testing tininess after guest rounding at
+// normal precision (flushing tiny outputs under FLUSH_OUTPUT_DENORMALS with UNDERFLOW|INEXACT).
+// bit_exact_strict_with_fp_status accepts all four rounding modes and all four input/output
+// denormal combinations (accumulating TRAPSTS when RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF is set
+// without CLAMP/OMOD, and suppressing TRAPSTS when DX10_CLAMP is set or VCC=0 CLAMP/OMOD_2 is
+// encoded). Active VCC=0 OMOD_2 (mul:2 without CLAMP, under RNE or input-flushed RTZ) is qualified
+// across modes 0-3 (suppressing TRAPSTS in mode 3); both strict modes reject any other active OMOD
+// combination with UNSUPPORTED_SEMANTICS. With OMOD inactive, bit_exact_strict accepts every
+// OMOD, CLAMP, and VCC combination, whereas bit_exact_strict_with_fp_status accepts VCC=0 CLAMP or
+// VCC=0 unclamped OMOD_2 and returns UNSUPPORTED_FP_STATUS on inactive OMOD_4/OMOD_HALF,
+// CLAMP|OMOD_2, or active-lane VCC!=0 with CLAMP or OMOD.
 int rj_internal_arith_v_div_fmas_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 const uint32_t *a, const uint32_t *b,
@@ -3172,14 +3183,12 @@ int rj_internal_arith_v_fma_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             const uint32_t *const *c,
                                             [[maybe_unused]] uint32_t *excp_flag_user);
-// CDNA reciprocal/root arithmetic for gfx942 and Wave32-only gfx1250 inherits
-// Rocjitsu's host-double model; bit_exact_strict and bit_exact_strict_with_fp_status are
-// unsupported (gfx950 uses dedicated _gfx950 entry points below). All honor guest input flushing;
-// RCP also honors output flushing. Root cores preserve output denormals. NaNs retain sign/payload:
-// gfx942 preserves signaling inputs with IEEE clear; IEEE set and gfx1250 quiet them. Output
-// modifiers apply afterward. MODE still controls OMOD gating. Active OMOD scales in the default
-// host rounding mode, then flushes subnormal/zero results to +0. All variants consume and produce
-// two VGPRs. FP status is unchanged.
+// Wave32-only gfx1250 reciprocal/root arithmetic inherits Rocjitsu's host-double model;
+// bit_exact_strict and bit_exact_strict_with_fp_status are unsupported, and FP status is unchanged.
+// MI300X-calibrated gfx942 FP64 TRANS-unit entry points qualify bit_exact_strict and
+// bit_exact_strict_with_fp_status (including active mul:2, mul:4 and div:2 under RNE or
+// input-flushed RTZ, rejecting uncaptured active FP64 roundings in strict modes). All variants
+// consume and produce two VGPRs.
 int rj_internal_arith_v_rcp_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *trapsts);

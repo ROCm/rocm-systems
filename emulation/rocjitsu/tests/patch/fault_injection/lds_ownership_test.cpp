@@ -63,6 +63,13 @@ TEST(FaultLdsWrongAddress, WrongKernelRetainsDirectSourceLookupDiagnostics) {
       std::vector<Elf64_Shdr> sections(header.e_shnum);
       std::memcpy(sections.data(), image.data() + header.e_shoff,
                   sections.size() * sizeof(Elf64_Shdr));
+      // .rodata grows with its LOAD, so the write after the descriptor stays in one data section
+      // (ElfAssumption::LoaderWritesInData).
+      const std::vector<Elf64_Shdr>::iterator descriptors =
+          std::ranges::find(sections, rodata.p_offset, &Elf64_Shdr::sh_offset);
+      ASSERT_NE(descriptors, sections.end());
+      ASSERT_EQ(descriptors->sh_addr + descriptors->sh_size, place);
+      descriptors->sh_size += sizeof(uint32_t);
       const Elf64_Rela relocation = {
           .r_offset = place, .r_info = (uint64_t{1} << 32) | R_AMDGPU_ABS32_LO, .r_addend = 0};
       const Elf64_Shdr section = {.sh_name = 0,
@@ -517,8 +524,9 @@ TEST(FaultLdsWrongAddress, PreloadFallbackRejectsMalformedSiblingAliasesAndReloc
     std::memcpy(&sibling, image.data() + descriptor1, sizeof(sibling));
     RJ_AMDHSA_BITS_SET(first.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
     sibling.kernel_code_entry_byte_offset -= 128;
-    if (defect == 1)
+    if (defect == 1) {
       sibling.kernel_code_entry_byte_offset = std::numeric_limits<int64_t>::max();
+    }
     std::memcpy(image.data() + descriptor0, &first, sizeof(first));
     std::memcpy(image.data() + descriptor1, &sibling, sizeof(sibling));
     Elf64_Ehdr header = {};
@@ -533,8 +541,9 @@ TEST(FaultLdsWrongAddress, PreloadFallbackRejectsMalformedSiblingAliasesAndReloc
                                 .p_filesz = 4,
                                 .p_memsz = 4,
                                 .p_align = 1};
-      if (defect == 3)
+      if (defect == 3) {
         image.resize(image.size() + 4);
+      }
       const size_t offset = header.e_phoff + header.e_phnum * header.e_phentsize;
       std::memcpy(image.data() + offset, &alias, sizeof(alias));
       ++header.e_phnum;

@@ -69,7 +69,7 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: 'ROCm/TheRock'
-          ref: 2ba9a6ab864e9d3d058c3491180955482c40f2e7 # 2026-12-17
+          ref: 464dfdcae7560a07cd511bf823b9ddf0194c4d48 # 2026-12-24
 
       - name: Checkout rocm-systems scripts
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0

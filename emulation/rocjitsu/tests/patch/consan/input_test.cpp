@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../../data_only_code_object.h"
+#include "../../rewritable_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "target_fixture.h"
 
@@ -43,8 +45,9 @@ constexpr const TargetProfile &kTarget = kNativeLdsTargets[2];
 
 TEST(ConSanInput, DirectToLdsRequiresBoundedAnchorAndOriginalCompletion) {
   const auto path = test::target_fixture_path({"gfx950", 64}, "direct_lds_correct");
-  if (path.empty())
+  if (path.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const auto image = test::read_fixture(path);
   const TargetProfile &target = *target_profile(950);
   InputError error;
@@ -117,8 +120,9 @@ TEST(ConSanInput, DirectToLdsRequiresBoundedAnchorAndOriginalCompletion) {
 
 TEST(ConSanInput, Gfx942DirectToLdsMasksM0To16BitsAndAdmitsOnlyDword) {
   const auto path = test::target_fixture_path({"gfx942", 64}, "direct_lds_correct");
-  if (path.empty())
+  if (path.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const auto image = test::read_fixture(path);
   const TargetProfile &target = *target_profile(942);
   InputError error;
@@ -162,8 +166,9 @@ TEST(ConSanInput, Gfx942DirectToLdsMasksM0To16BitsAndAdmitsOnlyDword) {
 void check_async_transfer(std::string_view fixture, size_t first_transfer, AccessOrigin origin,
                           AccessKind access) {
   const std::filesystem::path path = test::target_fixture_path({"gfx1250", 32}, fixture);
-  if (path.empty())
+  if (path.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> image = test::read_fixture(path);
   const TargetProfile &target = *target_profile(1250);
   InputError error;
@@ -217,8 +222,9 @@ void check_async_transfer(std::string_view fixture, size_t first_transfer, Acces
   reject_word(first.original_offset + 8, (1u << 8) | 3u, InputErrorCode::UnsupportedAccess);
   for (const uint32_t other :
        {cdna5::build_sopp(cdna5::kSNopSopp)[0], cdna5::build_sopp(cdna5::kSWaitDscntSopp)[0],
-        cdna5::build_sopp(cdna5::kSWaitAsynccntSopp, {.simm16 = 1})[0]})
+        cdna5::build_sopp(cdna5::kSWaitAsynccntSopp, {.simm16 = 1})[0]}) {
     reject_word(first.original_completion_wait, other, InputErrorCode::UnsupportedSynchronization);
+  }
   Manifest malformed = decoded.value();
   // A plausible aligned PC past the issue still has to name the real ASYNC
   // drain in both executable images. Here it points to the next address setup.
@@ -253,8 +259,9 @@ TEST(ConSanInput, AsyncToLdsUsesVdstAndRequiresOriginalAsyncDrain) {
 void check_tensor_transfer(bool store) {
   const std::filesystem::path path = test::target_fixture_path(
       {"gfx1250", 32}, store ? "tensor_store_b16_overlap" : "tensor_load_b8_overlap");
-  if (path.empty())
+  if (path.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> original = test::read_fixture(path);
   const TargetProfile &target = *target_profile(1250);
   InputError error;
@@ -313,8 +320,9 @@ void check_tensor_transfer(bool store) {
   };
   for (const uint32_t wait :
        {cdna5::build_sopp(cdna5::kSNopSopp)[0], cdna5::build_sopp(cdna5::kSWaitAsynccntSopp)[0],
-        cdna5::build_sopp(cdna5::kSWaitTensorcntSopp, {.simm16 = 1})[0]})
+        cdna5::build_sopp(cdna5::kSWaitTensorcntSopp, {.simm16 = 1})[0]}) {
     reject(transfer.original_completion_wait, wait, "original zero counter wait");
+  }
 
   // Stores ignore the multicast bits. Both directions require bit 18 clear.
   std::optional<uint64_t> mask_pc;
@@ -327,13 +335,15 @@ void check_tensor_transfer(bool store) {
       ASSERT_FALSE(mask_pc);
       mask_pc = pc;
     }
-    if (word == cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 128, .sdst = 14})[0])
+    if (word == cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 128, .sdst = 14})[0]) {
       pair_move_pc = pc;
+    }
   }
   ASSERT_TRUE(mask_pc);
   reject(*mask_pc, 0x70000, "atomic-barrier");
-  if (!store)
+  if (!store) {
     reject(*mask_pc, 0x30001, "multicast");
+  }
   // A pair move after that proof overwrites both s8 (D1[0]) and s9.
   ASSERT_TRUE(pair_move_pc);
   ASSERT_GT(*pair_move_pc, *mask_pc);
@@ -408,8 +418,9 @@ void check_tensor_transfer(bool store) {
 
 TEST(ConSanInput, TensorPipelineRequiresDistinctGuestTransferAndWorkgroupDrains) {
   const auto path = test::target_fixture_path({"gfx1250", 32}, "tensor_pipeline_full");
-  if (path.empty())
+  if (path.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const auto image = test::read_fixture(path);
   const TargetProfile &target = *target_profile(1250);
   InputError error;
@@ -455,8 +466,9 @@ TEST(ConSanInput, TensorPipelineRequiresDistinctGuestTransferAndWorkgroupDrains)
     const uint32_t dword_elements = 2u << 16;
     ASSERT_EQ(std::memcmp(image.data() + text + control, &dword_elements, 4), 0);
     reject(control, dword_elements | (1u << 18), "atomic-barrier");
-    if (site->origin == AccessOrigin::TensorToLds)
+    if (site->origin == AccessOrigin::TensorToLds) {
       reject(control, dword_elements | 1, "multicast");
+    }
   }
   for (const BarrierFacts &group : manifest.barriers) {
     ASSERT_EQ(group.drain_proof, BarrierDrainProof::AdjacentZeroWait);
@@ -503,13 +515,16 @@ TEST(ConSanInput, TensorDescriptorRankFiveMasksInteriorAxesAndTracksExactExtent)
   // Enumerate the guest's four active axes in descriptor order. Addresses
   // 96..111 belong to masked coordinates at the end of this store tile.
   unsigned linear = 0;
-  for (unsigned outer = 0; outer < 2; ++outer)
-    for (unsigned plane = 0; plane < 2; ++plane)
-      for (unsigned row = 0; row < 2; ++row)
+  for (unsigned outer = 0; outer < 2; ++outer) {
+    for (unsigned plane = 0; plane < 2; ++plane) {
+      for (unsigned row = 0; row < 2; ++row) {
         for (unsigned column = 0; column < 3; ++column, ++linear) {
           EXPECT_EQ(tensor_store_sample(fields, layout, linear), row < 1 && column < 2);
           EXPECT_EQ(tensor_byte(layout, linear, 0), 4u * linear);
         }
+      }
+    }
+  }
   EXPECT_EQ(tensor_layout(fields, 95).status, wire::kTensorOutOfBounds);
   fields.store = false;
   EXPECT_EQ(tensor_layout(fields, 96).status, wire::kTensorOutOfBounds);
@@ -605,11 +620,13 @@ TEST(ConSanInput, TensorIteratedLoadRestartsPaddingAtEachTile) {
       {{2012, 2016, 2024}, {2032, 2036, 2044}}};
   ASSERT_EQ(layout.elements, kExpected.front().size());
   ASSERT_EQ(layout.iterations, kExpected.size());
-  for (unsigned iteration = 0; iteration < layout.iterations; ++iteration)
-    for (unsigned element = 0; element < layout.elements; ++element)
+  for (unsigned iteration = 0; iteration < layout.iterations; ++iteration) {
+    for (unsigned element = 0; element < layout.elements; ++element) {
       EXPECT_EQ(fields.base + tensor_byte(layout, element, iteration),
                 kExpected[iteration][element])
           << "iteration " << iteration << ", element " << element;
+    }
+  }
   EXPECT_EQ(tensor_layout(fields, kLdsBytes - 1).status, wire::kTensorOutOfBounds);
 }
 
@@ -626,8 +643,9 @@ TEST(ConSanInput, AsyncFromLdsUsesVsrcAndRequiresOriginalAsyncDrain) {
 TEST(ConSanInput, UniformStoreProofRequiresTwoLocalBroadcastsCoveringActiveLanes) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx1250", 32}, "width-flat-load-backward");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> image = test::read_fixture(fixture);
   const TargetProfile &target = *target_profile(1250);
   InputError error;
@@ -643,8 +661,9 @@ TEST(ConSanInput, UniformStoreProofRequiresTwoLocalBroadcastsCoveringActiveLanes
     words.insert(words.end(), store.begin(), store.end());
     words.push_back(cdna5::build_sopp(cdna5::kSEndpgmSopp)[0]);
     std::vector<uint8_t> bytes = image;
-    if (entry + words.size() * sizeof(uint32_t) > bytes.size())
+    if (entry + words.size() * sizeof(uint32_t) > bytes.size()) {
       return std::vector<uint8_t>{};
+    }
     std::memcpy(bytes.data() + entry, words.data(), words.size() * sizeof(uint32_t));
     return bytes;
   };
@@ -688,8 +707,9 @@ TEST(ConSanInput, UniformStoreProofRequiresTwoLocalBroadcastsCoveringActiveLanes
 TEST(ConSanInput, MultiwordProofRequiresEveryWordOfTheDecodedStoreTuple) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx1250", 32}, "width-flat-load-backward");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> image = test::read_fixture(fixture);
   const TargetProfile &target = *target_profile(1250);
   InputError error;
@@ -707,8 +727,9 @@ TEST(ConSanInput, MultiwordProofRequiresEveryWordOfTheDecodedStoreTuple) {
                          UniformStoreProof expected, uint8_t address_reg = 1) {
     // Distinct SGPR broadcasts model a four-word packed value at B128.
     std::vector<uint32_t> code = {move(address_reg, cdna5::OPR_SRC_POS_INT_MIN)};
-    for (uint8_t i = 0; i < words; ++i)
+    for (uint8_t i = 0; i < words; ++i) {
       code.push_back(move(data + i, 4 + i));
+    }
     code.insert(code.end(), clobber);
     const std::array<uint32_t, 2> store =
         cdna5::build_vds(opcode, {.addr = address_reg, .data0 = data});
@@ -734,8 +755,9 @@ TEST(ConSanInput, MultiwordProofRequiresEveryWordOfTheDecodedStoreTuple) {
     SCOPED_TRACE(::testing::Message() << "B" << words * 32);
     check(forms[i], words, {}, proved);
     check(forms[i], words, {}, proved, data + words - 1); // ADDR aliases the high word.
-    for (uint8_t reg = address; reg < data + words; ++reg)
+    for (uint8_t reg = address; reg < data + words; ++reg) {
       check(forms[i], words, {move(reg, cdna5::OPR_SRC_VGPR_MIN)}, unknown);
+    }
 
     // The B64 load writes a pair. Cover partial overlaps at both boundaries
     // and an adjacent pair immediately past DATA0 (including the B96 case).
@@ -750,8 +772,9 @@ TEST(ConSanInput, MultiwordProofRequiresEveryWordOfTheDecodedStoreTuple) {
 TEST(ConSanInput, SubwordProofFollowsSelectedBytesAcrossD16LoadsAndByteShifts) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx1250", 32}, "width-flat-load-backward");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> image = test::read_fixture(fixture);
   const TargetProfile &target = *target_profile(1250);
   InputError error;
@@ -829,8 +852,9 @@ TEST(ConSanInput, SubwordProofFollowsSelectedBytesAcrossD16LoadsAndByteShifts) {
 TEST(ConSanInput, Wave64UniformStoreRequiresTheSameExecBitsAndVgprBank) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx950", 64}, "width-flat-load-overlap");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> image = test::read_fixture(fixture);
   const TargetProfile &target = *target_profile(950);
   InputError error;
@@ -876,8 +900,9 @@ TEST(ConSanInput, Wave64UniformStoreRequiresTheSameExecBitsAndVgprBank) {
 TEST(ConSanInput, GroupFlatNeedsAnUnclobberedApertureOnEveryIncomingPathAndActiveLane) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx950", 64}, "width-flat-load-overlap");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> image = test::read_fixture(fixture);
   ASSERT_FALSE(image.empty());
   const auto &target = *target_profile(950);
@@ -965,8 +990,9 @@ TEST(ConSanInput, GroupFlatNeedsAnUnclobberedApertureOnEveryIncomingPathAndActiv
 TEST(ConSanInput, StrictRejectsConditionalOnlyImageAndRevalidatesTheSavedPolicy) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx950", 64}, "width-flat-load-likely");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   auto image = test::read_fixture(fixture);
   const auto &target = *target_profile(950);
   InputError error;
@@ -992,8 +1018,9 @@ TEST(ConSanInput, StrictRejectsConditionalOnlyImageAndRevalidatesTheSavedPolicy)
 TEST(ConSanInput, ScalarFlatAppliesTheSitePolicyToTheAllocatedScalarPair) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx1250", 32}, "width-flat-load-backward");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> image = test::read_fixture(fixture);
   const auto &target = *target_profile(1250);
   InputError error;
@@ -1050,8 +1077,9 @@ TEST(ConSanInput, ScalarFlatAppliesTheSitePolicyToTheAllocatedScalarPair) {
 TEST(ConSanInput, IdenticalFlatOpcodesKeepTheirSharedAndNonGroupMappings) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx950", 64}, "width-flat-load-overlap");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   std::vector<uint8_t> image = test::read_fixture(fixture);
   const auto &target = *target_profile(950);
   InputError error;
@@ -1105,8 +1133,9 @@ TEST(ConSanInput, CallableProbeInsideLocalHelperInheritsTheCallersMode) {
     SCOPED_TRACE(mode.target);
     const auto &profile = *target_profile(mode.target);
     const std::filesystem::path fixture = test::target_fixture_path(mode, "width-flat-load-helper");
-    if (fixture.empty())
+    if (fixture.empty()) {
       GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+    }
     auto image = test::read_fixture(fixture);
     ASSERT_FALSE(image.empty());
     InputError error;
@@ -1133,11 +1162,12 @@ TEST(ConSanInput, CallableProbeInsideLocalHelperInheritsTheCallersMode) {
     }
     ASSERT_TRUE(move);
     for (const bool unsafe : {false, true}) {
-      if (unsafe)
+      if (unsafe) {
         wire::write_u32(image, *move,
                         profile.arch == IsaFamily::Cdna4
                             ? 0xbf110104u   // s_set_gpr_idx_on s4, gpr_idx(SRC0)
                             : 0xbf860001u); // s_set_vgpr_msb 1
+      }
       const AmdGpuCodeObject object(image.data(), image.size());
       Instrumentor instrumentor(object, profile.arch);
       instrumentor.add_point({.anchor_offset = guest_pc,
@@ -1160,8 +1190,9 @@ TEST(ConSanInput, DirectLocalHelperRequiresTheTerminalApiOperationAndMatchingRet
     SCOPED_TRACE(control);
     const std::filesystem::path fixture =
         test::target_fixture_path(mode, "width-flat-load-helper" + std::string(control));
-    if (fixture.empty())
+    if (fixture.empty()) {
       GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+    }
     const auto image = test::read_fixture(fixture);
     ASSERT_FALSE(image.empty());
     InputError error;
@@ -1172,8 +1203,9 @@ TEST(ConSanInput, DirectLocalHelperRequiresTheTerminalApiOperationAndMatchingRet
       const auto blocks = BasicBlock::build_reachable(object, *decoder, profile.arch, entries);
       ASSERT_TRUE(blocks.succeeded());
       std::vector<BasicBlock *> scope;
-      for (auto &block : blocks.value())
+      for (auto &block : blocks.value()) {
         scope.push_back(block.get());
+      }
       const auto helper = qualify_local_helper(object, scope, mode.wave_size, error);
       ASSERT_TRUE(helper.succeeded()) << error.message;
       EXPECT_EQ(helper.value().api, AccessKind::Read);
@@ -1210,8 +1242,9 @@ TEST(ConSanInput, HelperStoreMustPrecedeItsLaterObservedCallerSiteInSourceOrder)
   const TargetProfile &profile = *target_profile(mode.target);
   InputError error;
   const std::filesystem::path fixture = test::target_fixture_path(mode, "width-flat-store-helper");
-  if (fixture.empty())
+  if (fixture.empty()) {
     GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  }
   const std::vector<uint8_t> placed_before = test::read_fixture(fixture);
   ASSERT_FALSE(placed_before.empty());
   const FailureOr<PreparedArtifact> accepted =
@@ -1236,8 +1269,9 @@ TEST(ConSanInput, LocalHelperAndCallerBarrierMustFollowTheirSourcePcOrder) {
       SCOPED_TRACE(load);
       const std::filesystem::path fixture = test::target_fixture_path(
           mode, load ? "width-flat-load-helperordered" : "width-flat-store-helperordered");
-      if (fixture.empty())
+      if (fixture.empty()) {
         GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+      }
       InputError error;
       const std::vector<uint8_t> ordered = test::read_fixture(fixture);
       ASSERT_FALSE(ordered.empty());
@@ -1270,8 +1304,9 @@ TEST(ConSanInput, CallerBarrierRequiresDrainingFlatStoreInLocalHelper) {
     const TargetProfile &profile = *target_profile(mode.target);
     const std::filesystem::path fixture =
         test::target_fixture_path(mode, "width-flat-store-helperordered");
-    if (fixture.empty())
+    if (fixture.empty()) {
       GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+    }
     std::vector<uint8_t> image = test::read_fixture(fixture);
     ASSERT_FALSE(image.empty());
 
@@ -1347,6 +1382,24 @@ TEST(ConSanInput, Gfx1100UsesConcreteModelOnlyDecoder) {
   EXPECT_EQ(decoded.value()->execute, nullptr);
 }
 
+// An object with no code has nothing to instrument, which the refusal names apart from an invalid
+// image.
+TEST(ConSanInput, RefusesAnObjectWithNoCodeAsNothingToRewrite) {
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> image =
+        test_support::make_data_only_code_object(kTarget.elf_machine, empty_text);
+    InputError error;
+    EXPECT_TRUE(build_input_program(image, kTarget, "target", error).failed());
+    EXPECT_EQ(error.code, InputErrorCode::NothingToRewrite);
+    EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::ContainsCode));
+    InputError prepared;
+    EXPECT_TRUE(prepare_image_best_effort(image, kTarget, {}, prepared).failed());
+    EXPECT_EQ(prepared.code, InputErrorCode::NothingToRewrite);
+    EXPECT_EQ(prepared.message, elf_assumption_message(ElfAssumption::ContainsCode));
+  }
+}
+
 TEST(ConSanInput, Gfx1100RequiresConcreteIdentityBeforeImageValidation) {
   const TargetProfile *profile = target_profile("gfx1100");
   ASSERT_NE(profile, nullptr);
@@ -1392,6 +1445,36 @@ TEST(ConSanInput, MissingEntryAndAdditionalKernelHaveDistinctDiagnostics) {
   EXPECT_TRUE(build_input_program(image, target, "test_kernel0", error).failed());
   EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
   EXPECT_EQ(error.message, "ConSan requires a single-kernel code object; found 2 kernels");
+}
+
+// Admission refuses an image that breaks an ELF layout assumption before any analysis. Here a
+// second allocated section is marked executable (ElfAssumption::OneExecutableText).
+TEST(ConSanInput, RejectsAnImageWithASecondExecutableSection) {
+  const test::TargetMode mode{.target = "gfx950", .wave_size = 64};
+  const TargetProfile &target = *target_profile(mode.target);
+  std::vector<uint8_t> image = test::read_fixture(test::target_fixture_path(mode, "group-1"));
+  ASSERT_FALSE(image.empty());
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  bool marked = false;
+  for (size_t index = 1; index < header.e_shnum && !marked; ++index) {
+    const uint64_t offset = header.e_shoff + index * sizeof(Elf64_Shdr);
+    Elf64_Shdr section{};
+    std::memcpy(&section, image.data() + offset, sizeof(section));
+    if (section.sh_type == SHT_PROGBITS && section.sh_size != 0 &&
+        (section.sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) == SHF_ALLOC) {
+      section.sh_flags |= SHF_EXECINSTR;
+      std::memcpy(image.data() + offset, &section, sizeof(section));
+      marked = true;
+    }
+  }
+  ASSERT_TRUE(marked);
+  InputError error;
+  EXPECT_TRUE(build_image_entry_program(image, target, "lds_producer_consumer", error, {},
+                                        FlatPolicy::Likely, ScopeKind::ExecutionTrace)
+                  .failed());
+  EXPECT_EQ(error.code, InputErrorCode::InvalidImage);
+  EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::OneExecutableText));
 }
 
 TEST(ConSanInputTrace, RejectsVgprOnlyMfmaAndSmfmacWithoutProvenSpacing) {
@@ -1634,7 +1717,7 @@ protected:
     for (uint32_t offset = sizeof(uint32_t); offset < first_size; offset += sizeof(uint32_t)) {
       std::memcpy(patched.data() + anchor + offset, &nop, sizeof(nop));
     }
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     ASSERT_TRUE(patcher.replace_text(patched));
     image = std::move(patcher).emit();
   }
@@ -2060,7 +2143,7 @@ TEST_F(ConSanInputFixture, LdsAccessOrderAtAJoinIncludesEveryPredecessor) {
       std::memcpy(words.data() + first + 10, text.data() + write, 8);
     }
     words[first + 12] = backward_branch.value();
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     ASSERT_TRUE(patcher.replace_text(
         {reinterpret_cast<const uint8_t *>(words.data()), words.size() * sizeof(uint32_t)}));
     const std::vector<uint8_t> joined = std::move(patcher).emit();
@@ -2109,7 +2192,7 @@ TEST_F(ConSanInputFixture, MutuallyExclusiveArmsReceiveSourceOrderedSiteIds) {
   }
   words[4] = terminator.value();
   words[12] = terminator.value();
-  CodeObjectPatcher patcher(source);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
   ASSERT_TRUE(patcher.replace_text(
       {reinterpret_cast<const uint8_t *>(words.data()), words.size() * sizeof(uint32_t)}));
   const std::vector<uint8_t> branched = std::move(patcher).emit();

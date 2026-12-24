@@ -11,6 +11,7 @@
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/kernel_scope.h"
 #include "rocjitsu/code/patch/checked_text_edits.h"
+#include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/isa/decoder.h"
@@ -220,15 +221,17 @@ Result FaultMutationContext::analyze() const {
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
                                  "invalid code object");
   }
-  if (object.text_sections().size() != 1) {
-    return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
-                                 "requires one executable .text; multi-text is unsupported");
+  // Mutation rewrites .text, which needs every ElfAssumption, among them that .text is the one
+  // allocated executable section. Check them before the first use of .text.
+  ElfAssumption broken = ElfAssumption::OneExecutableText;
+  if (RewritableCodeObject::verify(object, broken).failed()) {
+    return reject_fault_mutation(error,
+                                 broken == ElfAssumption::ContainsCode
+                                     ? FaultMutationErrorCode::NothingToRewrite
+                                     : FaultMutationErrorCode::UnsupportedForm,
+                                 std::string(elf_assumption_message(broken)));
   }
   const Section &text = *object.text_sections().front();
-  if ((text.flags() & (SHF_ALLOC | SHF_EXECINSTR)) != (SHF_ALLOC | SHF_EXECINSTR)) {
-    return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
-                                 "selected .text must be allocated and executable");
-  }
   // Establish load correspondence for every hardware entry, including siblings.
   // Section-relative descriptor facts alone do not prove a loader uses those bytes.
   const std::vector<KernelDescriptorInfo> kernels =
@@ -351,39 +354,37 @@ Result FaultMutationContext::analyze() const {
         }
       }
       const uint8_t type = elf_symbol_type(symbol.st_info);
+      // The profile owns .text only; a symbol in another section does not name its bytes.
+      // ElfAssumption::OneExecutableText limits executable sections, not where loaded code lives.
       if (symbol.st_shndx != text.sectionHeaderIndex()) {
-        if ((type == kElfSymbolTypeFunc || type == kElfSymbolTypeAmdGpuHsaKernel) &&
-            symbol.st_shndx < sections.size() &&
-            (sections[symbol.st_shndx].sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) ==
-                (SHF_ALLOC | SHF_EXECINSTR)) {
-          return reject_fault_mutation(
-              error, FaultMutationErrorCode::UnsupportedForm,
-              "executable owners outside .text require broader ownership analysis");
-        }
         continue;
       }
       const bool external = elf_symbol_bind(symbol.st_info) != kElfSymbolBindLocal;
-      if (type == kElfSymbolTypeObject || type == kElfSymbolTypeAmdGpuHsaKernel)
+      if (type == kElfSymbolTypeObject || type == kElfSymbolTypeAmdGpuHsaKernel) {
         return reject_fault_mutation(
             error, FaultMutationErrorCode::UnsupportedForm,
             "separate function/data owners inside .text are outside this profile");
+      }
       if ((type == kElfSymbolTypeFunc || external) &&
           (symbol.st_value < text.vaddr() ||
            !std::ranges::any_of(kernels, [&](const KernelDescriptorInfo &candidate) {
              return symbol.st_value - text.vaddr() == candidate.entry_text_offset;
-           })))
+           }))) {
         has_function_owners = true;
+      }
     }
   }
   // Finish common structural/loader admission before permitting an ownership
   // fallback. In particular, preload must not bypass sibling descriptor or
   // dynamic relocation checks that protect the source facts.
-  if (has_preload)
+  if (has_preload) {
     return require_complete_ownership(
         "firmware preload ownership requires additional entry analysis");
-  if (has_function_owners)
+  }
+  if (has_function_owners) {
     return require_complete_ownership(
         "separate function/data owners inside .text are outside this profile");
+  }
   // Build Reachable / ExplicitOnly CFG facts from all descriptor entries. Starting
   // only at the selected entry would hide cross-kernel or shared-block ownership;
   // these reachability facts cannot replace the full-text structural scan above.
@@ -425,13 +426,15 @@ Result FaultMutationContext::analyze() const {
     for (BasicBlock *block : scope) {
       const std::pair<std::unordered_map<const BasicBlock *, uint64_t>::iterator, bool> inserted =
           block_owners.emplace(block, owner.entry_text_offset);
-      if (!inserted.second && inserted.first->second != owner.entry_text_offset)
+      if (!inserted.second && inserted.first->second != owner.entry_text_offset) {
         return require_complete_ownership(
             "shared reachable blocks require broader ownership analysis", block->start_offset());
+      }
       if (block->successor_issue() != BasicBlock::SuccessorIssue::None ||
-          block->has_implicit_terminator() || !block->call_edges().empty())
+          block->has_implicit_terminator() || !block->call_edges().empty()) {
         return require_complete_ownership("kernel ownership requires a closed direct CFG",
                                           block->start_offset());
+      }
       for (const BasicBlock *successor : block->successors()) {
         if (all_entries.contains(successor->start_offset()) &&
             successor->start_offset() != owner.entry_text_offset) {
@@ -442,8 +445,9 @@ Result FaultMutationContext::analyze() const {
       }
       for (const Instruction &instruction : block->instructions()) {
         if ((instruction.flags() & (INDIRECT_BRANCH | INDIRECT_CALL)) != 0 ||
-            (is_control_flow_transfer(instruction) && !instruction.branch_offset_bytes()))
+            (is_control_flow_transfer(instruction) && !instruction.branch_offset_bytes())) {
           return require_complete_ownership("indirect owner is unsupported", instruction.src_loc());
+        }
       }
     }
     state_->sources.push_back({.section = {.index = *text.sectionHeaderIndex(),
@@ -457,8 +461,9 @@ Result FaultMutationContext::analyze() const {
                                .blocks = std::move(scope),
                                .boundaries = boundaries});
   }
-  if (block_owners.size() != blocks.value().size())
+  if (block_owners.size() != blocks.value().size()) {
     return require_complete_ownership("unresolved code ownership");
+  }
   state_->blocks = std::move(blocks).value();
   return Result::success();
 }
@@ -494,8 +499,9 @@ FaultMutationContext::fork_instrumentor(FaultMutationError &error) const {
   std::call_once(state_->analysis_once, [&] { state_->analysis_ok = analyze().succeeded(); });
   if (!state_->analysis_ok) {
     error = state_->error;
-    if (!state_->complete_ownership_needed || execution_ownership(error).failed())
+    if (!state_->complete_ownership_needed || execution_ownership(error).failed()) {
       return Result::failure();
+    }
   }
   TextEditError edit_error;
   FailureOr<std::unique_ptr<Instrumentor>> fork = state_->instrumentor->fork(edit_error);

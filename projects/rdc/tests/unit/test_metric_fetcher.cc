@@ -33,10 +33,13 @@ THE SOFTWARE.
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cstdint>
 #include <limits>
+#include <mutex>  // NOLINT(build/c++11)
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -325,10 +328,19 @@ amdsmi_status_t amdsmi_get_gpu_available_counters(amdsmi_processor_handle, amdsm
   return AMDSMI_STATUS_SUCCESS;
 }
 
+// Each counter gets a handle of its own; reading a destroyed one is counted.
+namespace {
+std::mutex g_counters_mutex;
+amdsmi_event_handle_t g_next_counter = 1;
+std::set<amdsmi_event_handle_t> g_destroyed_counters;
+int g_reads_of_destroyed_counters = 0;
+}  // namespace
+
 amdsmi_status_t amdsmi_gpu_create_counter(amdsmi_processor_handle, amdsmi_event_type_t type,
                                           amdsmi_event_handle_t* handle) {
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
   g_counter_type = type;
-  *handle = 1;
+  *handle = g_next_counter++;
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -336,7 +348,22 @@ amdsmi_status_t amdsmi_gpu_control_counter(amdsmi_event_handle_t, amdsmi_counter
   return AMDSMI_STATUS_SUCCESS;
 }
 
-amdsmi_status_t amdsmi_gpu_destroy_counter(amdsmi_event_handle_t) { return AMDSMI_STATUS_SUCCESS; }
+amdsmi_status_t amdsmi_gpu_destroy_counter(amdsmi_event_handle_t handle) {
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  g_destroyed_counters.insert(handle);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_gpu_read_counter(amdsmi_event_handle_t handle,
+                                        amdsmi_counter_value_t* value) {
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  if (g_destroyed_counters.count(handle) != 0) {
+    g_reads_of_destroyed_counters++;
+  }
+  *value = {};
+  value->value = 1;
+  return AMDSMI_STATUS_SUCCESS;
+}
 
 namespace {
 class FieldReadTest : public ::testing::Test {
@@ -414,6 +441,33 @@ TEST_F(FieldReadTest, MemoryFieldsKeepTheStatusOfTheirRead) {
   g_memory_status = AMDSMI_STATUS_NOT_SUPPORTED;
   EXPECT_EQ(fetch(RDC_FI_GPU_MEMORY_USAGE).status, RDC_ST_NOT_SUPPORTED);
   EXPECT_EQ(fetch(RDC_FI_GPU_MEMORY_TOTAL).status, RDC_ST_NOT_SUPPORTED);
+}
+
+// RdcWatchTableImpl reads the fields without its lock, so the unwatch of an event field can
+// destroy the field's counter while a read of the counter runs. No counter is read once it is
+// destroyed.
+TEST_F(FieldReadTest, NoCounterIsReadAfterItIsDestroyed) {
+  const RdcFieldKey key{0, RDC_EVNT_XGMI_0_NOP_TX};
+  const rdc_status_t first = fetcher_.acquire_smi_handle(key);
+  if (first == RDC_ST_PERM_ERROR) {
+    GTEST_SKIP() << "Creating a counter needs CAP_DAC_OVERRIDE";
+  }
+  ASSERT_EQ(first, RDC_ST_OK);
+  std::atomic<bool> stop{false};
+  std::thread watches([this, &key, &stop] {
+    while (!stop) {
+      fetcher_.delete_smi_handle(key);
+      fetcher_.acquire_smi_handle(key);
+    }
+  });
+  for (int i = 0; i < 100000; i++) {
+    fetch(RDC_EVNT_XGMI_0_NOP_TX);
+  }
+  stop = true;
+  watches.join();
+  EXPECT_EQ(fetcher_.delete_smi_handle(key), RDC_ST_OK);
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  EXPECT_EQ(g_reads_of_destroyed_counters, 0);
 }
 
 // Each XGMI event field counts its own AMD SMI event, in that event's group.

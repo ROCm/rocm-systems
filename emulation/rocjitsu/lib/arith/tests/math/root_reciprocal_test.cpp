@@ -308,6 +308,27 @@ TEST(MathSfuW64, CapturedValuesAndLocalCauses) {
   }
 }
 
+// RX 5700 XT and RX 6800 XT. With preserved input and flushed
+// output, div:2 flushes a newly tiny result to signed zero and mutes causes.
+TEST(MathSfuW64, Gfx10SdwaDivisionByTwoPreservesUnderflowSign) {
+  const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                          RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+  const uint32_t mode = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto call :
+         {rj_internal_arith_v_rcp_f16_w64_gfx10, rj_internal_arith_v_sin_f16_w64_gfx10}) {
+      uint32_t data[64]{};
+      data[63] = call == rj_internal_arith_v_rcp_f16_w64_gfx10 ? 0xdeadf001 : 0xdead80a3;
+      uint32_t status = 0x40;
+      ASSERT_EQ(call(cpu | policy, 1ull << 63, mode, data, data, &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(data[63], 0xdead8000u);
+      EXPECT_EQ(status, 0x40u);
+    }
+  }
+}
+
 TEST(MathSfuW32, MissingStatusCheckedBeforeDppMasksEveryDestination) {
   const auto mode = rocjitsu::arith::test::dpp16_mode(0x111, true, false, 0, 15);
   const auto report = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
@@ -434,7 +455,7 @@ TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
       uint32_t status = 0x80U;
       EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3, 0,
                      r.v[1], r.v[0], &status),
-                call == rj_internal_arith_v_sqrt_f32_w32_gfx950
+                call != rj_internal_arith_v_sqrt_f32_w32_gfx1250
                     ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                     : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(status, 0x80U);
