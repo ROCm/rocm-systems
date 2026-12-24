@@ -772,6 +772,12 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
         // device is unsupported (e.g. an iGPU enumerated ahead of a supported
         // dGPU), which then surfaces as hipErrorInvalidImage on the supported
         // device even though its code object is present in the bundle.
+        // The bundle itself parsed correctly, so if no device ends up with a
+        // code object report hipErrorNoBinaryForGpu rather than the initial
+        // hipErrorInvalidImage; a device that already loaded keeps hipSuccess.
+        if (hip_status != hipSuccess) {
+          hip_status = hipErrorNoBinaryForGpu;
+        }
         LogPrintfInfo(
             "Skipping device with no compatible code object "
             "(HIP_FORCE_SPIRV_CODEOBJECT=%d); rebuild with --offload-arch=%s to "
