@@ -94,27 +94,17 @@ __device__ __forceinline__ SDMA_PKT_FENCE CreateFencePacket(uint64_t* address, u
 
 #if SDMA_IS_OSS7
 
-// COPY_LINEAR_WAIT_SIGNAL_MI4 as written to the ring. The packet is variable length: the engine
-// reads only the blocks the header's wait/signal bits enable, packed after the header (header,
-// wait 7 DW, copy 6 DW, signal 5 DW). With wait=0 it reads the copy block at DW1, so the full
-// 19-DW layout with an unused, zeroed wait block makes it copy from address 0.
+// COPY_LINEAR_WAIT_SIGNAL_MI4 as written to the ring: the header and the enabled blocks only.
 template <bool WAIT, bool SIGNAL>
 struct SdmaCopyWaitSignalPacketMI4 {
-  uint32_t dw[1 + (WAIT ? 7 : 0) + 6 + (SIGNAL ? 5 : 0)];
+  uint32_t dw[SdmaCopyWaitSignalDwordsMI4(WAIT, SIGNAL)];
 };
 
-// Build a fused copy + optional wait + optional signal packet (OSS7.0, gfx1250).
-// Replaces the two-packet COPY_LINEAR + ATOMIC chain used on MI300X / MI350X.
-// WAIT and SIGNAL select the optional blocks; waitAddr / signalAddr are ignored when their block is
-// off. The result holds only the enabled blocks (see SdmaCopyWaitSignalPacketMI4).
-// Every access is system scope, as in ROCr's builders. At the default 0 (workgroup) scope the
-// engine's signal to local memory is not seen by a kernel polling it, and the signal has to make
-// the payload visible to whichever agent waits on it.
+// Fused copy + optional wait/signal (OSS7). Emits only the enabled blocks, all at system scope.
 template <bool WAIT, bool SIGNAL>
 __device__ __forceinline__ SdmaCopyWaitSignalPacketMI4<WAIT, SIGNAL> CreateCopyWaitSignalPacketMI4(
     void* srcBuf, void* dstBuf, long long int packetSize, uint64_t* signalAddr, uint64_t signalData,
     uint64_t* waitAddr, uint64_t waitRef, uint64_t waitMask) {
-  // Encode in the full layout, then copy out the blocks that are present.
   SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4 pkt = {};
 
   pkt.HEADER_UNION.op     = SDMA_OP_COPY;
@@ -152,8 +142,7 @@ __device__ __forceinline__ SdmaCopyWaitSignalPacketMI4<WAIT, SIGNAL> CreateCopyW
     pkt.SIGNAL_DATA_HI_UNION.signal_data_63_32 = (uint32_t)(signalData >> 32);
   }
 
-  // Constant-size memcpys rather than dword loops: RCCL's device bitcode is built at -O1, where loops
-  // stay rolled and the packet would go through scratch.
+  // Copy out the enabled blocks. memcpy, not loops: at RCCL's -O1 a loop puts pkt in scratch.
   using Full                 = SDMA_PKT_COPY_LINEAR_WAIT_SIGNAL_MI4;
   constexpr size_t waitOff   = offsetof(Full, WAIT_CTRL_UNION);
   constexpr size_t copyOff   = offsetof(Full, COPY_COUNT_UNION);
@@ -508,7 +497,7 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
   // When only a counter is requested (putCounter pattern), it is routed into
   // the fused signal slot.
   if constexpr (PUT_EN && (SIGNAL_EN || COUNTER_EN)) {
-    constexpr bool both = SIGNAL_EN && COUNTER_EN;
+    constexpr bool both             = SIGNAL_EN && COUNTER_EN;
     using FusedPacket               = SdmaCopyWaitSignalPacketMI4</*WAIT=*/false, /*SIGNAL=*/true>;
     constexpr size_t space_required = sizeof(FusedPacket) + (both ? sizeof(SDMA_PKT_ATOMIC) : 0);
     uint64_t offset                 = 0;

@@ -22,11 +22,7 @@
  * IN THE SOFTWARE.
  *****************************************************************************/
 
-// Encoding of the OSS7 (gfx1250) COPY_LINEAR_WAIT_SIGNAL packet. The packet is variable length:
-// only the blocks enabled in the header may be written, packed after it. A full 19-DW packet with
-// wait=0 makes the engine read the zeroed wait block as the copy block and copy from address 0.
-// Every access is system scope: at workgroup scope (0) a kernel polling a local signal cell never
-// saw the engine's signal on MI450.
+// Encoding of the OSS7 (gfx1250) COPY_LINEAR_WAIT_SIGNAL packet: enabled blocks only, system scope.
 
 #include <cstdint>
 #include <vector>
