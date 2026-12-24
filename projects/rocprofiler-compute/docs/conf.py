@@ -104,12 +104,69 @@ for context_name, section_name in cdna_section_map.items():
 
 # Load per-arch RDNA metrics YAMLs
 rdna_metrics = {}
-for arch in ["gfx115x", "gfx120x"]:
+for arch in ["gfx110x", "gfx115x", "gfx120x"]:
     with open(f"data/metrics/{arch}_metrics.yaml") as f:
         rdna_metrics[arch] = yaml.safe_load(f)
 
+gfx110x_metrics = rdna_metrics["gfx110x"]
 gfx115x_metrics = rdna_metrics["gfx115x"]
 gfx120x_metrics = rdna_metrics["gfx120x"]
+
+rdna_gfx110x_section_map = {
+    "rdna3-sys-sol-gpu-gfx110x": "GPU Speed-of-Light",
+    "rdna3-sys-sol-compute-gfx110x": "Compute Throughput",
+    "rdna3-sys-sol-memory-gfx110x": "Memory Throughput",
+    "rdna3-wavefront-launch-stats-gfx110x": "Wavefront Launch Stats",
+    "rdna3-wave-dispatch-gfx110x": "Wave Dispatch",
+    "rdna3-wave-life-gfx110x": "Wave Life",
+    "rdna3-wave-instruction-mix-gfx110x": "Wave Instruction Mix",
+    "rdna3-vmem-instruction-mix-gfx110x": "VMEM Instruction Mix",
+    "rdna3-lds-instruction-mix-gfx110x": "LDS Instruction Mix",
+    "rdna3-wait-state-analysis-gfx110x": "Wait State Analysis",
+    "rdna3-wgp-instruction-cache-gfx110x": "Instruction Cache",
+    "rdna3-wgp-scalar-data-cache-gfx110x": "Scalar Data Cache",
+    "rdna3-wgp-utilization-gfx110x": "WGP Utilization",
+    "rdna3-gpu-utilization-gfx110x": "GPU Utilization",
+    "rdna3-shader-engine-utilization-gfx110x": "Shader Engine Utilization",
+    "rdna3-spi-utilization-gfx110x": "SPI Utilization",
+    "rdna3-cpc-utilization-gfx110x": "CPC Utilization",
+    "rdna3-cpc-interface-utilization-gfx110x": "CPC Interface Utilization",
+    "rdna3-mec-stall-cycles-gfx110x": "MEC Stall Cycles",
+    "rdna3-cpc-memory-requests-gfx110x": "CPC Memory Requests",
+    "rdna3-mec-instruction-cache-gfx110x": "MEC Instruction Cache",
+    "rdna3-gl0-utilization-gfx110x": "GL0 Utilization",
+    "rdna3-gl0-request-statistics-gfx110x": "GL0 Request Statistics",
+    "rdna3-gl0-cache-performance-gfx110x": "GL0 Cache Performance",
+    "rdna3-gl0-gl1-interface-gfx110x": "GL0-GL1 Interface",
+    "rdna3-gl0-stalls-gfx110x": "GL0 Stalls",
+    "rdna3-gl1-cache-utilization-gfx110x": "GL1 Cache Utilization",
+    "rdna3-gl1-cache-request-statistics-gfx110x": "GL1 Cache Request Statistics",
+    "rdna3-gl1-cache-performance-gfx110x": "GL1 Cache Performance",
+    "rdna3-gl1-cache-stalls-gfx110x": "GL1 Cache Stalls",
+    "rdna3-gl1-gl2-interface-gfx110x": "GL1-GL2 Interface",
+    "rdna3-gl2-cache-performance-gfx110x": "GL2 Cache Performance",
+    "rdna3-gl2-cache-request-statistics-gfx110x": "GL2 Cache Request Statistics",
+    "rdna3-gl2-cache-bandwidth-gfx110x": "GL2 Cache Bandwidth",
+    "rdna3-dram-read-interface-gfx110x": "DRAM Read Interface",
+    "rdna3-dram-write-interface-gfx110x": "DRAM Write Interface",
+    "rdna3-system-arbiter-sarb-gfx110x": "System Arbiter (SARB)",
+    "rdna3-return-interface-gfx110x": "Return Interface",
+    "rdna3-memory-chart-instruction-cache-gfx110x": "Memory chart - Instruction Cache",
+    "rdna3-memory-chart-scalar-data-cache-gfx110x": "Memory chart - Scalar Data Cache",
+    "rdna3-memory-chart-tcp-cache-gfx110x": "Memory chart - TCP Cache",
+    "rdna3-memory-chart-lds-local-data-share-gfx110x": (
+        "Memory chart - LDS (Local Data Share)"
+    ),
+    "rdna3-memory-chart-tcp-gl1-interface-gfx110x": "Memory chart - TCP-GL1 Interface",
+    "rdna3-memory-chart-gl1-cache-gfx110x": "Memory chart - GL1 Cache",
+    "rdna3-memory-chart-gl1-gl2-interface-gfx110x": "Memory chart - GL1-GL2 Interface",
+    "rdna3-memory-chart-gl2-cache-gfx110x": "Memory chart - GL2 Cache",
+    "rdna3-memory-chart-gcea-to-vram-gfx110x": "Memory chart - GCEA to VRAM",
+    "rdna3-memory-chart-wgps-gfx110x": "Memory chart - Workgroup Processors (WGPs)",
+}
+
+for context_name, section_name in rdna_gfx110x_section_map.items():
+    jinja_contexts[context_name] = {"data": gfx110x_metrics[section_name]}
 
 # RDNA gfx115x section mapping: jinja context id -> YAML section name
 rdna_gfx115x_section_map = {
@@ -125,8 +182,9 @@ rdna_gfx115x_section_map = {
     "rdna115x-vmem-instruction-mix-gfx115x": "VMEM Instruction Mix",
     "rdna115x-lds-instruction-mix-gfx115x": "LDS Instruction Mix",
     "rdna115x-wait-state-analysis-gfx115x": "Wait State Analysis",
-    "rdna115x-wgp-instruction-cache-gfx115x": "WGP Instruction Cache",
-    "rdna115x-wgp-scalar-data-cache-gfx115x": "WGP Scalar Data Cache",
+    "rdna115x-wgp-instruction-cache-gfx115x": "Instruction Cache",
+    "rdna115x-wgp-scalar-data-cache-gfx115x": "Scalar Data Cache",
+    "rdna115x-wgp-utilization-gfx115x": "WGP Utilization",
     "rdna115x-gpu-utilization-gfx115x": "GPU Utilization",
     "rdna115x-shader-engine-utilization-gfx115x": "Shader Engine Utilization",
     "rdna115x-spi-utilization-gfx115x": "SPI Utilization",

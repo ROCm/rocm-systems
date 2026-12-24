@@ -102,8 +102,8 @@ See :ref:`profile-vllm-workloads` for the workaround and where it applies.
 Why are ``TCP_REQ`` and other PMC counters zero?
 ================================================
 
-On RDNA3.5 and RDNA4 GPUs, the default ``AUTO`` performance level can gate the
-perfmon clock. While that clock is gated, the hardware never increments
+On RDNA3, RDNA3.5 and RDNA4 GPUs, the default ``AUTO`` performance level can gate
+the perfmon clock. While that clock is gated, the hardware never increments
 the affected performance counters, so values such as ``TCP_REQ``,
 ``TCP_REQ_READ``, ``TCP_REQ_WRITE``, and ``TCP_REQ_MISS`` (and the GL0
 request metrics derived from them) report zero even when the kernel
@@ -111,7 +111,7 @@ issues global memory traffic.
 
 This is a hardware power-gating behavior rather than a counter-collection
 defect. It has been observed on gfx115x (RDNA3.5). The same AUTO
-gating is documented for RDNA4.
+gating is documented for RDNA3 and RDNA4.
 
 A kernel driver (KFD) fix that turns this clock on automatically during
 profiling is in progress. Until then, set the performance level before

@@ -124,8 +124,8 @@ Profiling is the process of collecting performance counters from a GPU applicati
 
 .. note::
 
-   On gfx115x (RDNA3.5) and gfx120x (RDNA4), set the performance level before
-   collecting counters. See :ref:`faq-tcp-req-zero` for the command.
+   On gfx110x (RDNA3), gfx115x (RDNA3.5) and gfx120x (RDNA4), set the performance
+   level before collecting counters. See :ref:`faq-tcp-req-zero` for the command.
 
 The following examples reference sample applications located in the samples folder of the GitHub repository:
 https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-compute/sample

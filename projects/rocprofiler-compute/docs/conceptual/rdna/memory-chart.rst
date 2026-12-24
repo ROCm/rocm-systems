@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler Memory chart metrics for RDNA3.5 and RDNA4.
-   :keywords: ROCm Compute Profiler, RDNA3.5, RDNA4, Memory chart, caches
+   :description: ROCm Compute Profiler Memory chart metrics for RDNA3, RDNA3.5 and RDNA4.
+   :keywords: ROCm Compute Profiler, RDNA3, RDNA3.5, RDNA4, Memory chart, caches
 
 .. _rdna-memory-chart:
 
@@ -10,7 +10,7 @@ Memory chart
 
 The Memory chart summarizes traffic through the RDNA memory hierarchy.
 The tables below follow the path from workgroup processors and local caches
-through GL0, GL1, and GL2 to the system memory.
+through GL0, GL1, and GL2 to VRAM or system memory.
 
 For hardware panel metrics, see :doc:`wgp`, :doc:`gl0-cache`, :doc:`gl1-cache`,
 :doc:`gl2-cache`, and :doc:`gcea`.
@@ -21,9 +21,15 @@ Memory chart - Workgroup Processors (WGPs)
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-wgps-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       RDNA3.5 has no WGP Memory chart table.
 
@@ -39,9 +45,15 @@ Memory chart - instruction cache
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-instruction-cache-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-instruction-cache-gfx115x
          :file: _templates/metrics_table.j2
@@ -58,9 +70,15 @@ Memory chart - scalar data cache
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-scalar-data-cache-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-scalar-data-cache-gfx115x
          :file: _templates/metrics_table.j2
@@ -77,9 +95,15 @@ Memory chart - TCP cache (GL0 vector cache)
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-tcp-cache-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-tcp-cache-gfx115x
          :file: _templates/metrics_table.j2
@@ -96,9 +120,15 @@ Memory chart - LDS (Local Data Share)
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-lds-local-data-share-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-lds-local-data-share-gfx115x
          :file: _templates/metrics_table.j2
@@ -117,9 +147,15 @@ Memory chart - GL0 (TCP)-GL1 interface
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-tcp-gl1-interface-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-tcp-gl1-interface-gfx115x
          :file: _templates/metrics_table.j2
@@ -135,9 +171,15 @@ Memory chart - GL1 cache
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-gl1-cache-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-gl1-cache-gfx115x
          :file: _templates/metrics_table.j2
@@ -153,9 +195,15 @@ Memory chart - GL1-GL2 interface
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-gl1-gl2-interface-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-gl1-gl2-interface-gfx115x
          :file: _templates/metrics_table.j2
@@ -171,9 +219,15 @@ Memory chart - GL2 cache
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-gl2-cache-gfx110x
+         :file: _templates/metrics_table.j2
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-gl2-cache-gfx115x
          :file: _templates/metrics_table.j2
@@ -192,9 +246,17 @@ Memory chart - GCEA to system memory
 .. tab-set::
    :sync-group: rdna-arch
 
+   .. tab-item:: RDNA3
+      :sync: gfx110x
+      :selected:
+
+      .. jinja:: rdna3-memory-chart-gcea-to-vram-gfx110x
+         :file: _templates/metrics_table.j2
+
+      On gfx1103, the Memory chart shows system memory in place of VRAM.
+
    .. tab-item:: RDNA3.5
       :sync: gfx115x
-      :selected:
 
       .. jinja:: rdna115x-memory-chart-gcea-to-system-memory-gfx115x
          :file: _templates/metrics_table.j2
@@ -213,7 +275,7 @@ peak does not by itself indicate an invalid counter.
 Memory chart - Infinity Cache and VRAM
 --------------------------------------
 
-In the table above, device memory on gfx115x APUs is the system memory.
+In the table above, device memory on gfx1103 and gfx115x APUs is the system memory.
 
 On RDNA4, the Memory chart draws Infinity Cache and VRAM boxes with no metrics values,
 because no counter measures them. Do not infer the Infinity Cache hit rate or the

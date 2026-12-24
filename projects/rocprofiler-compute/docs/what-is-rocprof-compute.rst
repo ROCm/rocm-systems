@@ -20,7 +20,7 @@ ROCm Compute Profiler drills into a specific dispatch to explain why it runs at 
 it does, down to the hardware block level.
 
 AMD Instinct MI-Series GPUs are data center-class GPUs designed for compute and have some graphics capabilities disabled or removed.
-ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
+ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, RDNA3 GPUs (gfx1100, gfx1101 and gfx1102), and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
 
 ROCm Compute Profiler is built on top of :doc:`ROCprofiler-SDK <rocprofiler-sdk:index>` to
 monitor hardware performance counters. For the full performance-model reference, see
@@ -262,6 +262,14 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - ✅
      - ❌
      - Roofline micro-benchmarks require MI200 or later. See :ref:`standalone-roofline`.
+   * - AMD Radeon™ GPUs (RDNA3, gfx1100, gfx1101, gfx1102)
+     - ✅
+     - ❌
+     - Counters, Speed-of-Light, and Memory Chart supported; roofline benchmarking is not supported. See :doc:`conceptual/rdna/rdna-performance-model`.
+   * - AMD Ryzen™ APUs (RDNA3, gfx1103)
+     - ✅
+     - ❌
+     - Counters, Speed-of-Light, and Memory Chart supported; roofline benchmarking is not supported. See :doc:`conceptual/rdna/rdna-performance-model`.
    * - AMD Ryzen™ AI Max / Ryzen AI Max+ 300 and 400 Series and Ryzen AI 5/7 PRO 4xx Series (Strix/Halo, Gorgon/Halo; gfx1150/gfx1151/gfx1152/gfx1153)
      - ✅
      - ✅
