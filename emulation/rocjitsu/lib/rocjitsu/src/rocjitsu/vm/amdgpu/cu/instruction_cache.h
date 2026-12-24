@@ -107,6 +107,17 @@ public:
     return fetch_resident(access, pc, dst, byte_count);
   }
 
+  /// Recheck a previously fetched window without filling or calling the frontend.
+  /// A miss leaves maintenance and any faults to ordinary fetch.
+  [[gnu::always_inline]] bool matches_granted_window(const GpuVmAccess &access, uint64_t pc,
+                                                     const uint32_t *words) const {
+    if (coherence_->current_instruction_epoch() != coherence_epoch_ ||
+        !granted_window(access, pc)) {
+      return false;
+    }
+    return std::memcmp(bytes_ + byte_offset(pc), words, kFetchBytes) == 0;
+  }
+
 private:
   // The contiguous range remembers which slots have matching tags under
   // this grant. Still validate its owner before reading the live publication
