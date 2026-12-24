@@ -118,6 +118,56 @@ void add_math(std::vector<Benchmark> &cases) {
     return rj_internal_arith_v_tanh_f32_w32_gfx1250(flags, UINT32_MAX, 0, r.d[0], r.a[0],
                                                     &r.status);
   });
+  add(cases, "math", "v_rcp_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_rcp_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_rcp_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_rcp_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_rcp_iflag_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_rcp_iflag_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0],
+                                                        &r.status);
+  });
+  add(cases, "math", "v_rcp_iflag_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_rcp_iflag_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0],
+                                                        &r.status);
+  });
+  add(cases, "math", "v_rsq_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_rsq_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_rsq_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_rsq_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_sqrt_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_sqrt_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_sqrt_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_sqrt_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_exp_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_exp_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_exp_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_exp_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_log_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_log_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_log_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_log_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_sin_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_sin_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_sin_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_sin_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_cos_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_cos_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
+  add(cases, "math", "v_cos_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
+    return rj_internal_arith_v_cos_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d[0], r.a[0], &r.status);
+  });
   add(cases, "math", "v_rcp_f32_w32_gfx942", [](Operands &r, uint64_t flags) {
     return rj_internal_arith_v_rcp_f32_w32_gfx942(flags, UINT32_MAX, 0, r.d[0], r.a[0], &r.status);
   });

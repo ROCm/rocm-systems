@@ -1603,7 +1603,8 @@ std::vector<ArithmeticCase> sdwa_log_exp_policy_cases() {
                                  {{0, nan ? 0x7f812345u : input}},
                                  {{6, nan ? (ieee ? 0x7fc12345u : 0x7f812345u) : expected}},
                                  mode});
-                if (nan && logarithm && arch == IsaFamily::Cdna4 && !ieee) {
+                if (nan && logarithm && (arch == IsaFamily::Cdna3 || arch == IsaFamily::Cdna4) &&
+                    !ieee) {
                   cases.back().result_format = test::ResultFormat::F32;
                 }
               }

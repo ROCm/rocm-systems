@@ -774,7 +774,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5'
         else (
             '_gfx908'
-            if arch in ('cdna1', 'cdna2') and mnemonic in CDNA_LEGACY_MATH_F32
+            if arch in ('cdna1', 'cdna2') and mnemonic in cdna_math_or_legacy
             else (
                 '_gfx950'
                 if arch == 'cdna4' and mnemonic in cdna_math_or_legacy
@@ -800,7 +800,12 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         if arch == 'cdna5' and mnemonic != 'V_FREXP_EXP_I32_F32'
         else wave_api(func, 64)
     )
-    lines = cdna_qualification_guard(arch) if mnemonic == 'V_FREXP_EXP_I32_F32' else []
+    lines = (
+        cdna_qualification_guard(arch)
+        if mnemonic == 'V_FREXP_EXP_I32_F32'
+        or (older and arch in ('cdna1', 'cdna2') and mnemonic in CDNA_MATH_F32)
+        else []
+    )
     if arch == 'cdna4' and not is_vop3 and mnemonic in cdna_math_or_legacy:
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_DPP && dpp_ctrl_ >= amdgpu::dpp::ROW_SHARE_BASE &&',
@@ -4630,7 +4635,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         if older
         else (
             []
-            if arch == 'cdna4' and mnemonic in CDNA_MATH_F16
+            if arch in ('cdna3', 'cdna4') and mnemonic in CDNA_MATH_F16
             else (
                 cdna4_qualification_guard(e32_routed=not is_vop3)
                 if arch == 'cdna4' and mnemonic == 'V_FREXP_EXP_I16_F16'
