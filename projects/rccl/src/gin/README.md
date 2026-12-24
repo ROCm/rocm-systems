@@ -134,8 +134,13 @@ packet off the latency path (`nccl_device/gin/anvil_sdma/gin_anvil_sdma_armed.h`
   memory. `ncclGinAnvilArmedChannelDestroy` releases and drains it.
 - Device: `rcclGinArmedPost(gin, ch, dstWin, dstOff, srcWin, srcOff, bytes,
   ncclGin_SignalInc{sig})` posts a put (same window arguments as `gin.put`);
-  `rcclGinArmedSend(ch)` sends the next posted put; `rcclGinArmedDone(ch, seq)`
-  reports local completion. The receiver uses `gin.waitSignal` as usual.
+  `rcclGinArmedSend(ch)` sends the next posted put, and
+  `rcclGinArmedSendMany(chans, n, seqs)` the next one on each of several channels
+  with one fence (much cheaper than a send per peer: on MI450 each store to host
+  memory, where the triggers are, holds up the next). `rcclGinArmedDone(ch, seq)`
+  reports local completion and remembers it, so it reads the queue's read index
+  (about 3 us on MI450) only when it has to. The receiver uses `gin.waitSignal`
+  as usual.
 - Puts are sent in the order they were posted, and their source, destination
   and size are fixed when posted. Other GPUs refuse channel creation.
 

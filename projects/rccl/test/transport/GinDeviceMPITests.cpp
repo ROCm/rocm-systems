@@ -2969,6 +2969,9 @@ __global__ void anvilArmedPingPongKernel(ncclWindow_t srcWin, ncclWindow_t dstWi
       return;
     }
   }
+  // Every posted put has been sent, so there is nothing left to send.
+  uint64_t seq = 1;
+  if (rcclGinArmedSendMany(&ch, 1, &seq) != 0 || seq != 0) atomicAdd(&error[2], 1);
 }
 
 static std::string anvilArmedSkipReason() {
@@ -3250,7 +3253,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_PingPongLatency_SingleNode) {
 
 // Every rank exchanges with every other rank at once. Each round a rank sends one put to every peer,
 // then waits for every peer's put of that round and checks its first and last words. Armed mode uses
-// one channel per peer; put mode uses gin.put. The source for (round r, peer p) is slot
+// one channel per peer and sends a round with one rcclGinArmedSendMany; put mode uses gin.put. The source for (round r, peer p) is slot
 // (r % kAnvilAllPeersSlots, p) of the source window, and it lands in slot (r % kAnvilAllPeersSlots,
 // sender) of the peer's destination window. An armed put's source is rewritten only once that put is
 // done (rcclGinArmedDone); a destination slot is rewritten only after its owner has checked it, since
@@ -3297,12 +3300,16 @@ __global__ void anvilAllPeersKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ui
       if (mode == AnvilLatencyMode::Armed && r > kAnvilAllPeersSlots && !done(p, r - kAnvilAllPeersSlots)) return;
       uint64_t* s = src + slot(r, p) / sizeof(uint64_t);
       s[0] = s[last] = stamp(me, r);
-      if (mode == AnvilLatencyMode::Armed) {
-        if (rcclGinArmedSend(chans[p]) != (uint64_t)r) atomicAdd(&error[1], 1);
-      } else {
+      if (mode == AnvilLatencyMode::Put)
         gin.put(ncclTeamWorld(devComm), p, dstWin, slot(r, me), srcWin, slot(r, p), bytes,
                 ncclGin_SignalInc{(ncclGinSignal_t)me});
-      }
+    }
+    if (mode == AnvilLatencyMode::Armed) {
+      // One send for every peer; chans[me] is null and is skipped.
+      uint64_t seqs[8];
+      if (rcclGinArmedSendMany(chans, n, seqs) != n - 1) atomicAdd(&error[1], 1);
+      for (int p = 0; p < n; ++p)
+        if (seqs[p] != (p == me ? 0 : (uint64_t)r)) atomicAdd(&error[1], 1);
     }
     for (int p = 0; p < n; ++p) {
       if (p == me) continue;
@@ -3417,6 +3424,91 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_AllPeersExchange_SingleNode) {
     for (int e : errors) bad += e;
     ASSERT_MPI_EQ(0, bad);
   }
+}
+
+// rcclGinArmedDone follows the engine. Rank 0 posts a 64 MiB put and an 8 B put behind it and sends
+// the first: right after the send the copy is still running (it takes about a millisecond), so Done
+// must say no for it, and for the second, which is not sent yet. Once the second has been sent and
+// is done, the first must be done too (puts complete in order). error[]: 0 a post that failed, 1 a
+// send that returned the wrong count or sequence, 2 a put done too early, 3 the last put not done
+// in time, 4 an earlier put not done after a later one.
+constexpr size_t kAnvilArmedDoneBigBytes = size_t(64) << 20;
+
+__global__ void anvilArmedDoneKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ncclGinAnvilArmedChannel_t ch,
+                                     int* error, struct ncclDevComm devComm) {
+  if (threadIdx.x != 0) return;
+  constexpr uint64_t kTimeoutCycles = 2000000000ull;  // about a second of clock64
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (rcclGinArmedPost(gin, ch, dstWin, 0, srcWin, 0, kAnvilArmedDoneBigBytes, ncclGin_SignalInc{0}) != 1 ||
+      rcclGinArmedPost(gin, ch, dstWin, kAnvilArmedDoneBigBytes, srcWin, kAnvilArmedDoneBigBytes, 8,
+                       ncclGin_SignalInc{0}) != 2) {
+    atomicAdd(&error[0], 1);
+    return;
+  }
+  uint64_t seq = 0;
+  if (rcclGinArmedSendMany(&ch, 1, &seq) != 1 || seq != 1) atomicAdd(&error[1], 1);
+  if (rcclGinArmedDone(ch, 1)) atomicAdd(&error[2], 1);
+  if (rcclGinArmedDone(ch, 2)) atomicAdd(&error[2], 1);
+  if (rcclGinArmedSend(ch) != 2) atomicAdd(&error[1], 1);
+  const uint64_t t0 = clock64();
+  while (!rcclGinArmedDone(ch, 2)) {
+    if (clock64() - t0 > kTimeoutCycles) {
+      atomicAdd(&error[3], 1);
+      return;
+    }
+  }
+  if (!rcclGinArmedDone(ch, 1)) atomicAdd(&error[4], 1);
+  if (rcclGinArmedSendMany(&ch, 1, &seq) != 0 || seq != 0) atomicAdd(&error[1], 1);
+}
+
+TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFollowsTheCopy_SingleNode) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = anvilArmedSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = singleNodeReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
+    GTEST_SKIP() << "Requires exactly 2 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t comm = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+  const size_t windowBytes = kAnvilArmedDoneBigBytes + 8;
+  std::vector<uint8_t> zeros(windowBytes, 0);
+  ncclDevCommRequirements reqs = defaultGinReqs();
+  reqs.ginSignalCount = 1;
+  GinSymmetricBuffers buf;
+  auto setup = prepareGinSymmetricBuffers(&buf, comm, windowBytes, zeros.data(), reqs);
+  ASSERT_GIN_SYMMETRIC_SETUP(setup);
+  constexpr int kErrorKinds = 5;
+  int* dErrors = nullptr;
+  ASSERT_MPI_EQ(hipSuccess, hipMalloc(&dErrors, kErrorKinds * sizeof(int)));
+  ASSERT_MPI_EQ(hipSuccess, hipMemset(dErrors, 0, kErrorKinds * sizeof(int)));
+
+  // Only rank 0 sends; rank 1 provides the destination window.
+  const int rank = MPIEnvironment::world_rank;
+  ncclGinAnvilArmedChannel_t ch = nullptr;
+  ASSERT_MPI_EQ_ON_RANK(rank, 0, ncclSuccess, rank == 0 ? ncclGinAnvilArmedChannelCreate(comm, 1, 0, &ch) : ncclSuccess);
+  MPI_Barrier(MPI_COMM_WORLD);
+  if (rank == 0) anvilArmedDoneKernel<<<1, 1, 0, stream>>>(buf.srcWin, buf.dstWin, ch, dErrors, buf.devComm);
+  ASSERT_MPI_HIP_OK_ON_RANK(rank, 0, rank == 0 ? syncStreamWithinTimeout(stream, /*seconds=*/60) : hipSuccess);
+  MPI_Barrier(MPI_COMM_WORLD);
+  if (ch != nullptr) EXPECT_EQ(ncclSuccess, ncclGinAnvilArmedChannelDestroy(comm, ch));
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  int errors[kErrorKinds] = {};
+  ASSERT_MPI_EQ(hipSuccess, hipMemcpy(errors, dErrors, sizeof(errors), hipMemcpyDeviceToHost));
+  (void)hipFree(dErrors);
+  EXPECT_EQ(errors[0], 0) << "rcclGinArmedPost failed";
+  EXPECT_EQ(errors[1], 0) << "a send returned the wrong count or sequence number";
+  EXPECT_EQ(errors[2], 0) << "a put looked done while its copy was running, or before it was sent";
+  EXPECT_EQ(errors[3], 0) << "the last put did not complete";
+  EXPECT_EQ(errors[4], 0) << "an earlier put was not done after a later one";
+  int bad = 0;
+  for (int e : errors) bad += e;
+  ASSERT_MPI_EQ(0, bad);
 }
 
 // Channel creation refuses what it cannot serve: an out-of-range peer, and more channels on one GPU
