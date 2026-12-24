@@ -52,6 +52,14 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * When ML API trace analysis reports a warning or error, it now prints a short line and writes the details to ml_api_trace_diagnostics.txt in the current working directory.
 
+* Analyze lists unmatched kernel dispatches under Unattributed Dispatches
+  in the operator call tree. The unmatched-kernel warning includes duration
+  and percent of GPU kernel time.
+
+* Unmatched kernels whose GPU start falls in an empty jax.pmap or
+  jax.shard_map window appear under JAX worker threads. That warning says
+  no immediate user action is required.
+
 ### Removed
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.
