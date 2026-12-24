@@ -8,6 +8,7 @@
 #include "core/state.hpp"
 #include "logger/debug.hpp"
 #include "policies/papi_wrapper_policy.hpp"
+#include "policies/thread_id_policy.hpp"
 #include "services/cpu_hw_counter/probe_interface.hpp"
 #include "services/cpu_hw_counter/service_interface.hpp"
 #include "services/cpu_hw_counter/types.hpp"
@@ -51,8 +52,9 @@ namespace rocprofsys::services::cpu_hw_counter
  * causes is logged once per service.
  *
  * @tparam Wrapper raw PAPI policy (@c backends::papi::wrapper, or a fake in tests).
+ * @tparam Posix gives the thread id PAPI keys its per-thread state by.
  */
-template <policies::papi_wrapper_policy Wrapper>
+template <policies::papi_wrapper_policy Wrapper, policies::thread_id_policy Posix>
 class papi_service final
 : public service_interface
 , public probe_interface
@@ -280,13 +282,13 @@ private:
         std::vector<std::size_t> positions;  // in m_process_events
     };
 
-    using process_set_plan = backends::papi::backend<Wrapper>::process_set_plan;
+    using process_set_plan = backends::papi::backend<Wrapper, Posix>::process_set_plan;
 
     // PAPI initializes under the mutex, like every later PAPI call.
-    [[nodiscard]] backends::papi::backend<Wrapper> make_backend()
+    [[nodiscard]] backends::papi::backend<Wrapper, Posix> make_backend()
     {
         const internal_lock lock{ m_mutex };
-        return backends::papi::backend<Wrapper>{};
+        return backends::papi::backend<Wrapper, Posix>{};
     }
 
     void throw_if_abandoned() const
@@ -436,7 +438,7 @@ private:
     // destructor), the mutex outlives both.
     mutable std::mutex                      m_mutex;
     std::optional<internal_lock>            m_teardown_lock;
-    backends::papi::backend<Wrapper>        m_backend;
+    backends::papi::backend<Wrapper, Posix> m_backend;
     std::vector<backends::papi::event_info> m_thread_events;
     std::vector<std::string>                m_event_names;
     std::vector<counted_thread>             m_threads;  // in registration order
