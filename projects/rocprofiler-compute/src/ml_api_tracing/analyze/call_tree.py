@@ -29,6 +29,9 @@ from ml_api_tracing.constants import KNOWN_ML_API_BACKENDS, USER_REGION_BACKEND
 from ml_api_tracing.marker_format import split_operator_args
 from utils.utils_common import NS_TO_MS
 
+UNATTRIBUTED_DISPATCHES_NAME = "Unattributed Dispatches"
+UNATTRIBUTED_FOREST_KEY = "unattributed"
+
 
 def rollup_node_stats(node: CallTreeNode) -> None:
     """Set the inclusive totals on this node and all its descendants.
@@ -141,6 +144,21 @@ def prune_cpu_only_call_trees(forest: CallTreeForest) -> None:
             forest[thread_id] = kept_roots
             continue
         del forest[thread_id]
+
+
+def attach_unattributed_dispatches(
+    forest: CallTreeForest, unmatched_rows: pd.DataFrame
+) -> None:
+    """Add unmatched join-row dispatches under Unattributed Dispatches."""
+    if unmatched_rows.empty:
+        return
+    node = CallTreeNode(
+        name=UNATTRIBUTED_DISPATCHES_NAME,
+        kernels=_kernel_stats_from_join_rows(unmatched_rows),
+        backend=None,
+    )
+    rollup_node_stats(node)
+    forest[UNATTRIBUTED_FOREST_KEY] = [node]
 
 
 def record_missing_source_location_errors(
@@ -359,24 +377,62 @@ def _kernel_stats_from_marker_row(row: object) -> Dict[str, KernelStats]:
     for kernel_name, kernel_start, kernel_end, pmc_group_key in zip(
         kernel_names, kernel_starts, kernel_ends, pmc_group_keys
     ):
-        duration_ns = 0.0
-        try:
-            duration_ns = float(kernel_end) - float(kernel_start)
-        except (TypeError, ValueError):
-            duration_ns = 0.0
-        name = str(kernel_name)
-        if name not in kernels:
-            kernels[name] = KernelStats()
-        stats = kernels[name]
-        stats.launches += 1
-        stats.total_duration_ns += duration_ns
-        stats.pmc_group_keys.append(tuple(pmc_group_key))
-        if duration_ns > 0:
-            if stats.min_duration_ns is None or duration_ns < stats.min_duration_ns:
-                stats.min_duration_ns = duration_ns
-            if stats.max_duration_ns is None or duration_ns > stats.max_duration_ns:
-                stats.max_duration_ns = duration_ns
+        _record_kernel_dispatch(
+            kernels, str(kernel_name), kernel_start, kernel_end, pmc_group_key
+        )
     return kernels
+
+
+def _kernel_stats_from_join_rows(rows: pd.DataFrame) -> Dict[str, KernelStats]:
+    """Aggregate join-row dispatches by kernel name in row order."""
+    kernels: Dict[str, KernelStats] = {}
+    if rows.empty:
+        return kernels
+    for row in rows.itertuples(index=False):
+        kernel_name = row.Kernel_Name
+        if pd.isna(kernel_name):
+            continue
+        name = str(kernel_name)
+        _record_kernel_dispatch(
+            kernels,
+            name,
+            row.Kernel_Start_Timestamp,
+            row.Kernel_End_Timestamp,
+            (
+                row.Dispatch_ID,
+                name,
+                row.Grid_Size,
+                row.Workgroup_Size,
+                row.LDS_Per_Workgroup,
+            ),
+        )
+    return kernels
+
+
+def _record_kernel_dispatch(
+    kernels: Dict[str, KernelStats],
+    kernel_name: str,
+    kernel_start: object,
+    kernel_end: object,
+    pmc_group_key: object,
+) -> None:
+    """Add one kernel launch to the stats for that kernel name."""
+    duration_ns = 0.0
+    try:
+        duration_ns = float(kernel_end) - float(kernel_start)
+    except (TypeError, ValueError):
+        duration_ns = 0.0
+    if kernel_name not in kernels:
+        kernels[kernel_name] = KernelStats()
+    stats = kernels[kernel_name]
+    stats.launches += 1
+    stats.total_duration_ns += duration_ns
+    stats.pmc_group_keys.append(tuple(pmc_group_key))
+    if duration_ns > 0:
+        if stats.min_duration_ns is None or duration_ns < stats.min_duration_ns:
+            stats.min_duration_ns = duration_ns
+        if stats.max_duration_ns is None or duration_ns > stats.max_duration_ns:
+            stats.max_duration_ns = duration_ns
 
 
 def _call_tree_node_from_marker_row(row: object) -> CallTreeNode:
