@@ -29,6 +29,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
+- **Fixed `amd-smi set --clk-level` leaving the GPU in the `MANUAL` performance level when the request is refused**.  
+  - An invalid level no longer changes the performance level, and a level the GPU rejects restores the previous one (a GPU that was in `DETERMINISM` stays in `MANUAL`, and the output says so). A refused `sclk` request also points to `amd-smi set --clk-limit`.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added

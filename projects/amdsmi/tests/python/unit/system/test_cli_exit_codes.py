@@ -1627,10 +1627,10 @@ def _build_set_specs(set_value):
 
     def clk_level(cmd, mode):
         if mode == "fail":
-            # Fails at the first step (set perf level -> MANUAL), which is recorded.
-            return ClkLevel("sclk", [0]), {"amdsmi_set_gpu_perf_level": _raise_not_supported}
+            # Fails at the first step (read the levels), which is recorded.
+            return ClkLevel("sclk", [0]), {"amdsmi_get_clk_freq": _raise_not_supported}
         return ClkLevel("sclk", [0]), {
-            "amdsmi_set_gpu_perf_level": _noop,
+            "amdsmi_get_gpu_perf_level": lambda *a, **k: "AMDSMI_DEV_PERF_LEVEL_AUTO",
             "amdsmi_get_clk_freq": lambda *a, **k: {"num_supported": 8},
             "amdsmi_set_clk_freq": _noop,
         }
@@ -1904,6 +1904,170 @@ class TestSetGpuGAllFailureGuards(unittest.TestCase):
             messages and "accelerator partition" in messages[-1].lower(),
             f"compute_partition error message not surfaced to the user: {messages}",
         )
+
+
+class TestSetGpuClkLevelPerfLevel(unittest.TestCase):
+    """A ``--clk-level`` request that does not go through must not leave the
+    GPU in the MANUAL performance level."""
+
+    NOT_SUPPORTED = int(amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED)
+
+    def setUp(self):
+        if _CLI_DRIVE_SKIP:
+            self.skipTest(_CLI_DRIVE_SKIP)
+        self.set_value = _load_set_value()
+
+    def _drive(
+        self,
+        clk_type,
+        levels,
+        perf_level="AUTO",
+        refuse=None,
+        levels_readable=True,
+        perf_level_readable=True,
+        perf_level_writable=True,
+    ):
+        """Run ``set --clk-level`` against a fake GPU that has two levels.
+
+        ``refuse`` is ``"before"`` (the library rejects the request without
+        touching the perf level, as it does for a read-only clock file) or
+        ``"after"`` (it switches to MANUAL and the driver then rejects the
+        write). ``cli_writes`` in the result lists the perf levels the CLI
+        itself wrote.
+        """
+        import collections
+        import contextlib
+        import io
+        import types
+
+        state = {"level": perf_level}
+        cli_writes = []
+        masks = []
+
+        def get_perf_level(_gpu):
+            if not perf_level_readable:
+                _raise_not_supported()
+            return "AMDSMI_DEV_PERF_LEVEL_" + state["level"]
+
+        def set_perf_level(_gpu, level):
+            if not perf_level_writable:
+                _raise_not_supported()
+            cli_writes.append(level.name)
+            state["level"] = level.name
+
+        def get_levels(*_args, **_kwargs):
+            if not levels_readable:
+                _raise_not_supported()
+            return {"has_deep_sleep": False, "num_supported": 2, "current": 0}
+
+        def set_levels(_gpu, _clk_type, mask):
+            if refuse == "before":
+                _raise_not_supported()
+            masks.append(mask)
+            state["level"] = "MANUAL"
+            if refuse == "after":
+                _raise_not_supported()
+
+        def set_pcie(_gpu, mask):
+            masks.append(mask)
+            state["level"] = "MANUAL"
+            if refuse == "after":
+                state["level"] = "AUTO"  # the library puts AUTO back itself
+                _raise_not_supported()
+
+        clk_level = collections.namedtuple("ClkLevel", "clk_type perf_levels")(clk_type, levels)
+        cmd = _make_set_gpu_cmd(self.set_value)
+        args = _gpu_set_args(self.set_value, clk_level=clk_level)
+        with _patch_amdsmi_interface(
+            self.set_value,
+            amdsmi_get_gpu_device_bdf=_fake_bdf,
+            amdsmi_get_gpu_perf_level=get_perf_level,
+            amdsmi_set_gpu_perf_level=set_perf_level,
+            amdsmi_get_clk_freq=get_levels,
+            amdsmi_set_clk_freq=set_levels,
+            amdsmi_get_gpu_pci_bandwidth=lambda *a, **k: {"transfer_rate": {"num_supported": 2}},
+            amdsmi_set_gpu_pci_bandwidth=set_pcie,
+        ):
+            with contextlib.redirect_stdout(io.StringIO()):
+                cmd.set_gpu(args)
+        return types.SimpleNamespace(
+            lines=[v for (_d, key, v) in cmd.logger.stored if key == "clk_level"][-1],
+            cli_writes=cli_writes,
+            masks=masks,
+            level=state["level"],
+            exit_code=cmd.helpers.error_collector.resolve_exit_code(),
+        )
+
+    def test_invalid_level_leaves_perf_level_alone(self):
+        run = self._drive("sclk", [2])
+        self.assertEqual(run.cli_writes, [])
+        self.assertEqual(run.level, "AUTO")
+        self.assertEqual(run.lines["perf_level"], "Performance level not changed")
+        self.assertEqual(run.exit_code, int(cli_exc.AmdSmiExitCode.INVALID_PARAMETER_VALUE))
+
+    def test_unreadable_levels_leave_perf_level_alone(self):
+        run = self._drive("sclk", [0], levels_readable=False)
+        self.assertEqual(run.cli_writes, [])
+        self.assertEqual(run.level, "AUTO")
+        self.assertEqual(run.exit_code, self.NOT_SUPPORTED)
+
+    def test_read_only_clock_leaves_perf_level_alone(self):
+        run = self._drive("sclk", [0, 1], refuse="before")
+        self.assertEqual(run.cli_writes, [])
+        self.assertEqual(run.level, "AUTO")
+        self.assertEqual(run.lines["perf_level"], "Performance level not changed")
+        self.assertEqual(run.exit_code, self.NOT_SUPPORTED)
+
+    def test_refused_write_restores_perf_level(self):
+        for clk_type in ("sclk", "mclk", "pcie"):
+            for before in ("AUTO", "HIGH", "MANUAL"):
+                with self.subTest(clk_type=clk_type, before=before):
+                    run = self._drive(clk_type, [0, 1], perf_level=before, refuse="after")
+                    self.assertEqual(run.masks, [0b11], "the request never reached the library")
+                    self.assertEqual(run.level, before)
+                    self.assertEqual(run.exit_code, self.NOT_SUPPORTED)
+
+    def test_restored_perf_level_is_reported(self):
+        run = self._drive("sclk", [0, 1], perf_level="HIGH", refuse="after")
+        self.assertEqual(run.cli_writes, ["HIGH"])
+        self.assertEqual(run.lines["perf_level"], "Restored performance level to HIGH")
+
+    def test_determinism_is_reported_not_written_back(self):
+        """Writing DETERMINISM back would set the label without its clock."""
+        run = self._drive("mclk", [0], perf_level="DETERMINISM", refuse="after")
+        self.assertEqual(run.cli_writes, [])
+        self.assertEqual(run.level, "MANUAL")
+        self.assertEqual(
+            run.lines["perf_level"], "Performance level changed from DETERMINISM to MANUAL"
+        )
+
+    def test_failed_restore_is_reported(self):
+        run = self._drive("sclk", [0, 1], refuse="after", perf_level_writable=False)
+        self.assertEqual(run.level, "MANUAL")
+        self.assertIn("Unable to restore performance level to AUTO", run.lines["perf_level"])
+        self.assertEqual(run.exit_code, self.NOT_SUPPORTED)
+
+    def test_unreadable_perf_level_does_not_block_the_set(self):
+        run = self._drive("sclk", [0, 1], perf_level_readable=False)
+        self.assertEqual(run.masks, [0b11])
+        self.assertEqual(run.exit_code, 0)
+
+    def test_refused_sclk_request_points_to_clk_limit(self):
+        for clk_type, hinted in (("sclk", True), ("mclk", False)):
+            with self.subTest(clk_type=clk_type):
+                run = self._drive(clk_type, [0, 1], refuse="before")
+                self.assertEqual("--clk-limit sclk" in run.lines["set_clock"], hinted)
+
+    def test_success_leaves_manual_and_says_so(self):
+        for clk_type in ("sclk", "pcie"):
+            with self.subTest(clk_type=clk_type):
+                run = self._drive(clk_type, [0, 1])
+                self.assertEqual(run.cli_writes, [])
+                self.assertEqual(run.level, "MANUAL")
+                self.assertEqual(
+                    run.lines["perf_level"], "Successfully set performance level to MANUAL"
+                )
+                self.assertEqual(run.exit_code, 0)
 
 
 # ---------------------------------------------------------------------------
