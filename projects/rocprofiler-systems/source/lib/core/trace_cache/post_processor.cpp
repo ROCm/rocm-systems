@@ -30,7 +30,6 @@
 #include <sys/stat.h>
 
 #include <cstdint>
-#include <exception>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -196,16 +195,10 @@ process_buffered_storage(const std::shared_ptr<data::processor_config_t>& _confi
     {
         _parser.load(_coordinator, std::move(_progress_cb));
         LOG_TRACE("Successfully loaded buffered storage: {}", _storage_filename);
-    } catch(const std::exception& exp)
+    } catch(const std::runtime_error& exp)
     {
-        // Catch all exceptions (e.g. std::invalid_argument, std::runtime_error from
-        // the writer or parser) so finalize_processing() still runs and writes out
-        // any samples processed before the failure.
         LOG_WARNING("Error parsing buffered storage {}: {}", _storage_filename,
                     exp.what());
-    } catch(...)
-    {
-        LOG_WARNING("Unknown error parsing buffered storage {}", _storage_filename);
     }
     _coordinator->finalize_processing();
 
