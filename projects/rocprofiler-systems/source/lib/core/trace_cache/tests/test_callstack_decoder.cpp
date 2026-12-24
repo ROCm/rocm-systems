@@ -1,0 +1,416 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "common/path.hpp"
+#include "core/trace_cache/callstack_decoder.hpp"
+#include "core/trace_cache/sample_type.hpp"
+#include "services/callstack/dl_module_watcher.hpp"
+#include "services/callstack/records.hpp"
+#include "services/callstack/tests/captured_stack.hpp"
+#include "services/callstack/tests/elf_file.hpp"
+
+#include "stream_writer.hpp"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#include <nlohmann/json_fwd.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <stdlib.h>
+#include <sys/ucontext.h>
+#include <ucontext.h>
+
+namespace rocprofsys::trace_cache
+{
+namespace
+{
+using services::callstack::capture_stack;
+using services::callstack::captured_stack;
+using services::callstack::module_info;
+using services::callstack::symbols::elf_file;
+using ::testing::ElementsAre;
+using ::testing::HasSubstr;
+using ::testing::IsEmpty;
+
+constexpr std::uint32_t k_tid       = 7;
+constexpr std::uint32_t k_other_tid = 8;
+constexpr std::uint64_t k_address   = 0x1234'abcd;
+constexpr std::uint64_t k_base      = 0x7f00'0040'0000;
+// An address inside a library at k_base, and where the function there starts in its file.
+constexpr std::uint64_t k_offset   = 0x100;
+constexpr std::uint64_t k_function = 0x3100;
+// Sample times, ascending.
+constexpr std::uint64_t k_t1000 = 1000;
+constexpr std::uint64_t k_t1500 = 1500;
+constexpr std::uint64_t k_t2000 = 2000;
+constexpr std::uint64_t k_t2600 = 2600;
+constexpr std::uint64_t k_t3000 = 3000;
+constexpr std::uint64_t k_t3500 = 3500;
+constexpr std::uint64_t k_t4000 = 4000;
+constexpr std::uint64_t k_t5000 = 5000;
+constexpr std::uint64_t k_t6000 = 6000;
+constexpr std::uint64_t k_t7000 = 7000;
+constexpr std::uint64_t k_t9000 = 9000;
+constexpr std::uint64_t k_t9500 = 9500;
+
+/// A slice that owns its strings.
+struct slice
+{
+    std::uint64_t tid = 0;
+    std::string   track_name;
+    std::string   name;
+    std::uint64_t start = 0;
+    std::uint64_t end   = 0;
+    std::string   category;
+    std::string   call_stack;
+};
+
+/// Thread and time of a slice.
+struct span_of_thread
+{
+    std::uint64_t tid   = 0;
+    std::uint64_t start = 0;
+    std::uint64_t end   = 0;
+
+    bool operator==(const span_of_thread&) const = default;
+};
+
+std::vector<span_of_thread>
+times_of(const std::vector<slice>& slices)
+{
+    std::vector<span_of_thread> times;
+    times.reserve(slices.size());
+    for(const auto& entry : slices)
+    {
+        times.push_back({ .tid = entry.tid, .start = entry.start, .end = entry.end });
+    }
+    return times;
+}
+
+std::vector<std::string>
+names_of(const std::vector<slice>& slices)
+{
+    std::vector<std::string> names;
+    names.reserve(slices.size());
+    for(const auto& entry : slices)
+    {
+        names.push_back(entry.name);
+    }
+    return names;
+}
+
+/// The file name of the module of a slice's frame.
+std::string
+file_name_of(const slice& entry)
+{
+    return path::filename(
+        nlohmann::json::parse(entry.call_stack).at("file").get<std::string>());
+}
+
+bool
+is_libc(const slice& entry)
+{
+    return file_name_of(entry).starts_with("libc.");
+}
+
+/// Whether there are frames of libc, and only of libc, between sort_and_capture() and the
+/// innermost frame.
+bool
+has_libc_below_the_caller(const std::vector<slice>& slices)
+{
+    const auto caller = std::ranges::find_if(slices, [](const slice& entry) {
+        return entry.name.find("sort_and_capture") != std::string::npos;
+    });
+    return slices.end() - caller > 2 &&
+           std::all_of(caller + 1, slices.end() - 1, is_libc);
+}
+
+/// The library at @p path, loaded at k_base.
+module_info
+loaded_at_base(std::string path)
+{
+    return { .base_va     = k_base,
+             .size        = elf_file::k_code_size,
+             .file_offset = elf_file::k_code_offset,
+             .path        = std::move(path) };
+}
+
+// The asm statement after each call keeps it from becoming a tail call.
+__attribute__((noinline)) void
+chain_inner(captured_stack& captured)
+{
+    ucontext_t context{};
+    getcontext(&context);
+    captured = capture_stack(context);
+    asm volatile("" ::: "memory");
+}
+
+__attribute__((noinline)) void
+chain_middle(captured_stack& captured)
+{
+    chain_inner(captured);
+    asm volatile("" ::: "memory");
+}
+
+__attribute__((noinline)) void
+chain_outer(captured_stack& captured)
+{
+    chain_middle(captured);
+    asm volatile("" ::: "memory");
+}
+
+__attribute__((noinline)) int
+capture_in_comparator(const void* /*left*/, const void* /*right*/, void* argument)
+{
+    auto& captured = *static_cast<captured_stack*>(argument);
+    if(captured.stack.empty())
+    {
+        ucontext_t context{};
+        getcontext(&context);
+        captured = capture_stack(context);
+    }
+    asm volatile("" ::: "memory");
+    return 0;
+}
+
+/// A stack with frames of libc between two functions of this test.
+__attribute__((noinline)) void
+sort_and_capture(captured_stack& captured)
+{
+    std::array<int, 2> values{ 2, 1 };
+    ::qsort_r(values.data(), values.size(), sizeof(int), &capture_in_comparator,
+              &captured);
+    asm volatile("" ::: "memory");
+}
+
+class callstack_decoder_test_interface : public ::testing::Test
+{
+protected:
+    void build(std::vector<std::string>   skipped_module_prefixes = {},
+               std::vector<std::uint64_t> sampling_resumes        = {})
+    {
+        m_decoder = std::make_unique<callstack_decoder>(
+            [this](const backtrace_region_sample& sample) {
+                m_slices.push_back({ .tid        = sample.thread_id,
+                                     .track_name = std::string{ sample.track_name },
+                                     .name       = std::string{ sample.name },
+                                     .start      = sample.start_timestamp,
+                                     .end        = sample.end_timestamp,
+                                     .category   = std::string{ sample.category },
+                                     .call_stack = std::string{ sample.call_stack } });
+            },
+            std::move(skipped_module_prefixes), std::move(sampling_resumes));
+    }
+
+    /// Feeds what was written since the last call; returns the slices that it gave.
+    std::vector<slice> decode()
+    {
+        m_slices.clear();
+        for(const auto& chunk : m_stream.take_chunks())
+        {
+            m_decoder->feed(chunk);
+        }
+        return m_slices;
+    }
+
+    /// The slices of two samples of @p captured, with the modules of this process. The
+    /// first sample draws nothing, so these are the slices of the second one.
+    std::vector<slice> decode_own_stack(const captured_stack&    captured,
+                                        std::vector<std::string> skipped = {})
+    {
+        build(std::move(skipped));
+        testing::stream_writer stream;
+        const auto             list = services::callstack::dl_module_watcher{}.snapshot();
+        stream.modules(list);
+        m_first_ns  = list.wall_ns + 1;
+        m_second_ns = list.wall_ns + 2;
+        stream.snapshot(k_tid, m_first_ns, captured);
+        stream.snapshot(k_tid, m_second_ns, captured);
+        m_slices.clear();
+        for(const auto& chunk : stream.take_chunks())
+        {
+            m_decoder->feed(chunk);
+        }
+        return m_slices;
+    }
+
+    testing::stream_writer             m_stream;
+    std::unique_ptr<callstack_decoder> m_decoder;
+    std::vector<slice>                 m_slices;
+    std::uint64_t                      m_first_ns  = 0;
+    std::uint64_t                      m_second_ns = 0;
+};
+
+TEST_F(callstack_decoder_test_interface,
+       first_sample_draws_no_slice_the_second_starts_at_the_first)
+{
+    build();
+
+    m_stream.snapshot(k_tid, k_t1000, k_address);
+    EXPECT_THAT(decode(), IsEmpty());
+
+    m_stream.snapshot(k_tid, k_t2000, k_address);
+    const auto second = decode();
+    ASSERT_THAT(times_of(second), ElementsAre(span_of_thread{ k_tid, k_t1000, k_t2000 }));
+    EXPECT_EQ(second.front().track_name, "Thread 7");
+    EXPECT_EQ(second.front().category, "timer_sampling");
+
+    m_stream.snapshot(k_tid, k_t3500, k_address);
+    EXPECT_THAT(times_of(decode()),
+                ElementsAre(span_of_thread{ k_tid, k_t2000, k_t3500 }));
+}
+
+TEST_F(callstack_decoder_test_interface, threads_are_independent)
+{
+    build();
+
+    m_stream.snapshot(k_tid, k_t1000, k_address);
+    m_stream.snapshot(k_other_tid, k_t1500, k_address);
+    m_stream.snapshot(k_tid, k_t2000, k_address);
+    m_stream.snapshot(k_other_tid, k_t2600, k_address);
+
+    const auto slices = decode();
+    ASSERT_THAT(times_of(slices),
+                ElementsAre(span_of_thread{ k_tid, k_t1000, k_t2000 },
+                            span_of_thread{ k_other_tid, k_t1500, k_t2600 }));
+    EXPECT_EQ(slices.back().track_name, "Thread 8");
+}
+
+TEST_F(callstack_decoder_test_interface, a_pause_stays_empty)
+{
+    build({}, { k_t5000, k_t9000 });
+
+    for(const std::uint64_t time : { k_t1000, k_t2000, k_t6000, k_t7000, k_t9500 })
+    {
+        m_stream.snapshot(k_tid, time, k_address);
+    }
+
+    EXPECT_THAT(times_of(decode()),
+                ElementsAre(span_of_thread{ k_tid, k_t1000, k_t2000 },
+                            span_of_thread{ k_tid, k_t5000, k_t6000 },
+                            span_of_thread{ k_tid, k_t6000, k_t7000 },
+                            span_of_thread{ k_tid, k_t9000, k_t9500 }));
+}
+
+TEST_F(callstack_decoder_test_interface,
+       frames_come_outermost_first_with_the_same_start_and_end)
+{
+    captured_stack captured;
+    chain_outer(captured);
+
+    const auto slices = decode_own_stack(captured);
+
+    ASSERT_GE(slices.size(), 4U);
+    const auto names = names_of(slices);
+    const auto size  = names.size();
+    EXPECT_THAT(names[size - 1], HasSubstr("chain_inner"));
+    EXPECT_THAT(names[size - 2], HasSubstr("chain_middle"));
+    EXPECT_THAT(names[size - 3], HasSubstr("chain_outer"));
+    EXPECT_THAT(names[size - 4], HasSubstr("TestBody"));
+    const std::vector<span_of_thread> expected(
+        size, { .tid = k_tid, .start = m_first_ns, .end = m_second_ns });
+    EXPECT_EQ(times_of(slices), expected);
+}
+
+TEST_F(callstack_decoder_test_interface,
+       skipped_module_loses_its_frames_and_the_frames_around_them_stay)
+{
+    captured_stack captured;
+    sort_and_capture(captured);
+    ASSERT_FALSE(captured.stack.empty());
+
+    const auto all  = decode_own_stack(captured);
+    const auto kept = decode_own_stack(captured, { "no-such-library", "libc." });
+    // Only the start of a file name counts.
+    const auto mid_name = decode_own_stack(captured, { "ibc." });
+
+    ASSERT_TRUE(has_libc_below_the_caller(all));
+    EXPECT_THAT(all.back().name, HasSubstr("capture_in_comparator"));
+
+    auto expected = all;
+    std::erase_if(expected, is_libc);
+    EXPECT_EQ(names_of(kept), names_of(expected));
+    ASSERT_GE(kept.size(), 2U);
+    EXPECT_THAT(kept[kept.size() - 2].name, HasSubstr("sort_and_capture"));
+    EXPECT_THAT(kept.back().name, HasSubstr("capture_in_comparator"));
+    EXPECT_EQ(names_of(mid_name), names_of(all));
+}
+
+TEST_F(callstack_decoder_test_interface,
+       address_without_a_module_is_named_by_its_number_in_the_call_stack_json)
+{
+    build();
+
+    m_stream.snapshot(k_tid, k_t1000, k_address);
+    m_stream.snapshot(k_tid, k_t2000, k_address);
+    const auto slices = decode();
+
+    ASSERT_THAT(names_of(slices), ElementsAre("0x1234abcd"));
+    EXPECT_EQ(nlohmann::json::parse(slices.front().call_stack),
+              (nlohmann::json{
+                  { "name", "0x1234abcd" }, { "pc", "1234ABCD" }, { "file", "" } }));
+}
+
+TEST_F(callstack_decoder_test_interface, text_that_is_not_utf8_is_replaced_in_the_json)
+{
+    // A symbol and a path, each with a byte that no UTF-8 text holds.
+    const elf_file library{
+        { { .name = "bad\xff", .address = k_function, .size = 0x10 } }
+    };
+    const std::string missing = "/no/such/\xff.so";
+    build();
+    auto other    = loaded_at_base(missing);
+    other.base_va = k_base + elf_file::k_code_size;
+    m_stream.modules(
+        { .wall_ns = 1, .modules = { loaded_at_base(library.path()), other } });
+
+    for(const std::uint64_t time : { k_t1000, k_t2000 })
+    {
+        m_stream.snapshot(k_tid, time, k_base + k_offset);
+    }
+    for(const std::uint64_t time : { k_t3000, k_t4000 })
+    {
+        m_stream.snapshot(k_other_tid, time, other.base_va + k_offset);
+    }
+    const auto slices = decode();
+
+    ASSERT_THAT(names_of(slices), ElementsAre("bad\xff", "0x7f0000401100"));
+    const auto symbol = nlohmann::json::parse(slices.front().call_stack);
+    EXPECT_EQ(symbol.at("name"), "bad\uFFFD");
+    EXPECT_EQ(symbol.at("file"), library.path());
+    EXPECT_EQ(nlohmann::json::parse(slices.back().call_stack).at("file"),
+              "/no/such/\uFFFD.so");
+}
+
+TEST_F(callstack_decoder_test_interface, malformed_chunk_throws)
+{
+    build();
+    m_stream.snapshot(k_tid, k_t1000, k_address);
+    const auto first = m_stream.take_chunks();
+    m_stream.snapshot(k_tid, k_t2000, k_address);
+    const auto second = m_stream.take_chunks();
+    ASSERT_EQ(first.size(), 1U);
+    ASSERT_EQ(second.size(), 1U);
+
+    // The second chunk without the first.
+    EXPECT_THROW(m_decoder->feed(second.front()), std::runtime_error);
+
+    build();
+    auto cut = first.front();
+    cut.bytes.pop_back();
+    EXPECT_THROW(m_decoder->feed(cut), std::runtime_error);
+    EXPECT_THAT(m_slices, IsEmpty());
+}
+
+}  // namespace
+}  // namespace rocprofsys::trace_cache

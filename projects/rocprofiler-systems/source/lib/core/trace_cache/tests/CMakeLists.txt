@@ -8,6 +8,7 @@ set(trace_cache_tests_sources
     test_buffer_storage.cpp
     test_cache_integration.cpp
     test_cacheable.cpp
+    test_callstack_decoder.cpp
     test_collection_sink.cpp
     test_counter_records.cpp
     test_counter_schema_table.cpp
@@ -46,6 +47,7 @@ target_link_libraries(
     PRIVATE
         rocprofiler-systems-googletest-library
         rocprofiler-systems-core-library
+        rocprofiler-systems::rocprofiler-systems-callstack-service
         rocprofiler-systems-profiler-hub
         rocprofiler-systems-logger
         rocprofiler-systems-headers
