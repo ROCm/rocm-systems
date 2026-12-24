@@ -1105,9 +1105,12 @@ hipError_t hipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams* 
 }
 
 hipError_t ihipGetFuncBySymbol(hipFunction_t* functionPtr, const void* symbolPtr) {
+  if (functionPtr == nullptr || symbolPtr == nullptr) {
+    return hipErrorInvalidValue;
+  }
   hipError_t hip_error =
       PlatformState::Instance().StatCO().GetFunc(functionPtr, symbolPtr, ihipGetDevice());
-  if ((hip_error != hipSuccess) || (functionPtr == nullptr)) {
+  if (hip_error != hipSuccess) {
     return hipErrorInvalidDeviceFunction;
   }
   return hipSuccess;
