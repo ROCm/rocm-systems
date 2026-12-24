@@ -335,6 +335,7 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCa
 
     hipGraph_t graph = nullptr;
     HIP_CHECK_ERROR(hipStreamEndCapture(stream, &graph), hipErrorStreamCaptureInvalidated);
+    (void)hipGetLastError();
     REQUIRE(graph == nullptr);
   }
 
@@ -371,7 +372,17 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCa
     CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
   }
 
-  std::array<hipModule_t, kNumDevs> modules{};
+  const auto load_module_on = [](int dev) {
+    HIP_CHECK(hipSetDevice(dev));
+    return ModuleGuard::LoadModule("launch_kernel_module.code");
+  };
+
+  // Stream guards are declared last so they are destroyed first: destroying a stream ends any
+  // capture left active by a failed assertion, and hipFree/hipModuleUnload fail during capture.
+  std::array<ModuleGuard, kNumDevs> module_guards{{load_module_on(0), load_module_on(1)}};
+  std::array<LinearAllocGuard<int>, kNumDevs> output_guards;
+  std::array<StreamGuard, kNumDevs> stream_guards;
+
   std::array<hipStream_t, kNumDevs> streams{};
   std::array<int*, kNumDevs> outputs{};
   std::array<void*, kNumDevs> arg_ptrs{};
@@ -379,14 +390,13 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCa
 
   for (int dev = 0; dev < kNumDevs; ++dev) {
     HIP_CHECK(hipSetDevice(dev));
-    HIP_CHECK(hipModuleLoad(&modules[dev], "launch_kernel_module.code"));
-    HIP_CHECK(hipStreamCreate(&streams[dev]));
-    HIP_CHECK(hipMalloc(&outputs[dev], sizeof(int)));
+    output_guards[dev] = LinearAllocGuard<int>(LinearAllocs::hipMalloc, sizeof(int));
+    stream_guards[dev] = StreamGuard(Streams::created);
+    outputs[dev] = output_guards[dev].ptr();
+    streams[dev] = stream_guards[dev].stream();
     arg_ptrs[dev] = &outputs[dev];
 
-    hipFunction_t func = nullptr;
-    HIP_CHECK(hipModuleGetFunction(&func, modules[dev], "Kernel42"));
-    params_list[dev].function = func;
+    params_list[dev].function = GetKernel(module_guards[dev].module(), "Kernel42");
     params_list[dev].gridDimX = 1;
     params_list[dev].gridDimY = 1;
     params_list[dev].gridDimZ = 1;
@@ -426,6 +436,7 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCa
 
   hipGraph_t graph = nullptr;
   HIP_CHECK_ERROR(hipStreamEndCapture(streams[1], &graph), hipErrorStreamCaptureInvalidated);
+  (void)hipGetLastError();  // clear the sticky error left by the expected failures above
   REQUIRE(graph == nullptr);
 
   for (int dev = 0; dev < kNumDevs; ++dev) {
@@ -436,12 +447,6 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCa
     REQUIRE(host_val == 0);
   }
 
-  for (int dev = 0; dev < kNumDevs; ++dev) {
-    HIP_CHECK(hipSetDevice(dev));
-    HIP_CHECK(hipFree(outputs[dev]));
-    HIP_CHECK(hipStreamDestroy(streams[dev]));
-    HIP_CHECK(hipModuleUnload(modules[dev]));
-  }
   HIP_CHECK(hipSetDevice(0));
 }
 
