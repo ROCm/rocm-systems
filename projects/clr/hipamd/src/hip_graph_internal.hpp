@@ -1923,7 +1923,12 @@ class GraphKernelNode : public GraphNode {
       // capturehipExtModuleLaunchKernel() mixes host function with hipFunction_t, so we convert
       // here. If it's wrong, later functions will fail
       func = static_cast<hipFunction_t>(params.func);
-      (void)hip::ResolveLibraryFunctionForDevice(&func, device);
+      status = hip::ResolveLibraryFunctionForDevice(&func, device);
+      if (status != hipSuccess) {
+        ClPrint(amd::LOG_ERROR, amd::LOG_CODE,
+                "[hipGraph] Failed to resolve library kernel for device %u, err %d", device,
+                status);
+      }
     } else if (status != hipSuccess) {
       ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] getStatFunc() failed with err %d", status);
     }

@@ -211,4 +211,68 @@ HIP_TEST_CASE(Unit_hipLibraryGetModule_MultiDevice_MatchesKernelFunction) {
   HIP_CHECK(hipSetDevice(0));
   HIP_CHECK(hipLibraryUnload(library));
 }
+
+#if HT_AMD
+// The graph node or captured launch is the first use of the library on the second device.
+HIP_TEST_CASE(Unit_hipLibrary_MultiDevice_GraphOnSecondDevice) {
+  if (!HasTwoDevices()) {
+    HIP_SKIP_TEST("Requires at least two devices");
+  }
+  const bool capture = GENERATE(false, true);
+  INFO((capture ? "captured launch" : "kernel node"));
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryLoadFromFile(&library, "library_code_load.code", nullptr, nullptr, 0, nullptr,
+                                   nullptr, 0));
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "add_kernel"));
+
+  HIP_CHECK(hipSetDevice(1));
+  const std::vector<float> ones(kElements, 1.0f);
+  const size_t bytes = kElements * sizeof(float);
+  float* out = nullptr;
+  float* in = nullptr;
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipMalloc(&out, bytes));
+  HIP_CHECK(hipMalloc(&in, bytes));
+  HIP_CHECK(hipMemcpy(in, ones.data(), bytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipStreamCreate(&stream));
+  void* args[] = {&out, &in, &in};
+
+  hipGraph_t graph = nullptr;
+  if (capture) {
+    HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+    HIP_CHECK(hipModuleLaunchKernel(reinterpret_cast<hipFunction_t>(kernel), 1, 1, 1, kElements, 1,
+                                    1, 0, stream, args, nullptr));
+    HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  } else {
+    HIP_CHECK(hipGraphCreate(&graph, 0));
+    hipKernelNodeParams params{};
+    params.func = kernel;
+    params.gridDim = {1, 1, 1};
+    params.blockDim = {kElements, 1, 1};
+    params.kernelParams = args;
+    hipGraphNode_t node = nullptr;
+    HIP_CHECK(hipGraphAddKernelNode(&node, graph, nullptr, 0, &params));
+  }
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  std::vector<float> result(kElements);
+  HIP_CHECK(hipMemcpy(result.data(), out, bytes, hipMemcpyDeviceToHost));
+  for (float value : result) {
+    REQUIRE(value == 2.0f);
+  }
+
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipFree(out));
+  HIP_CHECK(hipFree(in));
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
+}
+#endif
 #endif

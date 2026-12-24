@@ -159,6 +159,9 @@ library:
   Unit_hipLibraryGetModule_MultiDevice_MatchesKernelFunction:
     <<: *level_2
     tags: [module]
+  Unit_hipLibrary_MultiDevice_GraphOnSecondDevice:
+    <<: *level_2
+    tags: [module]
   Unit_hipLibraryGetModule_Negative_Parameters:
     <<: *level_2
     tags: [module]
