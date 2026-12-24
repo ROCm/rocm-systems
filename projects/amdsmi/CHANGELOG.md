@@ -29,6 +29,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
+- **Fixed wrong values in event messages from `amdsmi_get_gpu_event_notification()` and `amd-smi event`**.  
+  - Queue eviction and restore events showed an invalid process ID and node, and migration, page fault and unmap events showed wrong or truncated addresses and sizes. A failed migration's error code showed as a large unsigned number. The Python and Rust interfaces return the corrected messages too.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
