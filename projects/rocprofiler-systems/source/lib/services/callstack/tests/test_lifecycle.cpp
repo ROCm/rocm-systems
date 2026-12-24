@@ -6,6 +6,9 @@
 
 #include "common/clocks.hpp"
 #include "services/callstack/lifecycle.hpp"
+#include "services/callstack/reader.hpp"
+#include "services/callstack/records.hpp"
+#include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/tests/sampled_stream.hpp"
 #include "services/threads/thread_registry.hpp"
 #include "services/threads/types.hpp"
@@ -13,14 +16,21 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <span>
 #include <stdexcept>
 #include <thread>
 #include <vector>
+
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace rocprofsys::services::callstack
 {
@@ -29,6 +39,14 @@ namespace
 constexpr double k_freq_hz = 1'000.0;
 // Some tens of periods, and more than one even when the machine is busy.
 constexpr auto k_run_time = std::chrono::milliseconds{ 100 };
+
+/// Ends a child process that hangs, for example in a deadlock: SIGALRM kills it.
+void
+limit_the_time()
+{
+    constexpr unsigned k_limit_s = 60;
+    ::alarm(k_limit_s);
+}
 
 /// The times that lifecycle passed to on_resume.
 std::vector<std::uint64_t>&
@@ -91,6 +109,7 @@ exit_with_the_result()
 void
 calls_before_setup()
 {
+    limit_the_time();
     pause();
     resume();
     stop();
@@ -112,6 +131,7 @@ calls_before_setup()
 void
 setup_with_threads_of_both_kinds()
 {
+    limit_the_time();
     stream_units units;
     setup_into(units);
 
@@ -160,6 +180,7 @@ pause_and_resume()
 {
     constexpr auto k_paused_time = std::chrono::milliseconds{ 30 };
 
+    limit_the_time();
     stream_units units;
     setup_into(units);
     threads::get_thread_registry().add_thread(current_tid(),
@@ -186,6 +207,7 @@ pause_and_resume()
 void
 setup_again()
 {
+    limit_the_time();
     stream_units first_units;
     stream_units unused_units;
     setup_into(first_units);
@@ -215,6 +237,7 @@ setup_again()
 void
 sink_error_in_stop()
 {
+    limit_the_time();
     int calls = 0;
     setup(
         k_freq_hz,
@@ -232,6 +255,114 @@ sink_error_in_stop()
     EXPECT_EQ(calls, 1);
     EXPECT_FALSE(has_timers());
     post_process();
+
+    exit_with_the_result();
+}
+
+/// Whether the words of @p stack hold @p marker.
+[[nodiscard]] bool
+holds_word(std::span<const std::byte> stack, std::uint64_t marker)
+{
+    for(std::size_t offset = 0; offset + sizeof(marker) <= stack.size();
+        offset += sizeof(marker))
+    {
+        std::uint64_t word = 0;
+        std::memcpy(&word, stack.subspan(offset).data(), sizeof(word));
+        if(word == marker)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Snapshots of the stream of @p units whose stack copy holds @p marker.
+[[nodiscard]] std::size_t
+snapshots_with_marker(const stream_units& units, std::uint64_t marker)
+{
+    struct counter : record_handler_interface
+    {
+        explicit counter(std::uint64_t wanted)
+        : marker{ wanted }
+        {}
+        void on_maps_init(const maps_init_record&) override {}
+        void on_maps_delta(const maps_delta_record&) override {}
+        void on_snapshot(const snapshot_record& record) override
+        {
+            found += holds_word(record.stack, marker) ? 1U : 0U;
+        }
+
+        std::uint64_t marker;
+        std::size_t   found = 0;
+    };
+
+    counter handler{ marker };
+    reader  stream_reader;
+    for(const auto& unit : units)
+    {
+        stream_reader.feed(unit, handler);
+    }
+    return handler.found;
+}
+
+/// Runs the calling thread for k_run_time of CPU time with @p marker on its stack.
+void
+spin_with_marker(std::uint64_t marker)
+{
+    constexpr std::size_t k_words = 1024;
+
+    std::array<volatile std::uint64_t, k_words> words{};
+    const auto                                  end = thread_cpu_time() + k_run_time;
+    while(thread_cpu_time() < end)
+    {
+        std::ranges::fill(words, marker);
+    }
+}
+
+/// In the forked child: samples its only thread and looks for that thread's stack.
+[[noreturn]] void
+sample_in_forked_child(stream_units& units)
+{
+    constexpr std::uint64_t k_marker_base = 0xC0C0'0000'0000'0000ULL;
+
+    limit_the_time();
+    postfork_child();
+    units.clear();
+    // The sampler of the parent starts again, with the sink of the first setup().
+    setup_into(units);
+    // Only this process has this value: the parent's memory at the same address, which
+    // a copy from the wrong process reads, does not.
+    const auto marker = k_marker_base | static_cast<std::uint64_t>(::getpid());
+    threads::get_thread_registry().add_thread(current_tid(),
+                                              threads::thread_kind::application);
+    spin_with_marker(marker);
+    stop();
+
+    EXPECT_GT(snapshots_with_marker(units, marker), 0U);
+
+    // Not std::exit(): the exit handlers belong to the parent.
+    std::fflush(nullptr);
+    ::_exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+}
+
+void
+forked_child_samples_its_own_stack()
+{
+    limit_the_time();
+    stream_units units;
+    setup_into(units);
+
+    std::fflush(nullptr);
+    const auto child = ::fork();
+    if(child == 0)
+    {
+        sample_in_forked_child(units);
+    }
+    int status = 0;
+    EXPECT_GT(child, 0);
+    EXPECT_EQ(::waitpid(child, &status, 0), child);
+    EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS) << status;
+    stop();
 
     exit_with_the_result();
 }
@@ -267,6 +398,13 @@ TEST_F(callstack_lifecycle_test_interface, resume_reports_a_time_only_after_a_pa
 TEST_F(callstack_lifecycle_test_interface, second_setup_restarts_the_same_sampler)
 {
     EXPECT_EXIT(setup_again(), ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST_F(callstack_lifecycle_test_interface,
+       forked_child_that_samples_again_gets_its_own_stack)
+{
+    EXPECT_EXIT(forked_child_samples_its_own_stack(),
+                ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
 TEST_F(callstack_lifecycle_test_interface, sink_error_in_stop_does_not_escape)

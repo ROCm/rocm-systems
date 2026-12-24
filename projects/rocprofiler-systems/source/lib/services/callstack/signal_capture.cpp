@@ -653,6 +653,8 @@ signal_capture::on_child_fork() noexcept
     // inside a ring. timer_delete() must not run: an id here can only be a timer that
     // the application created in the child.
     g_ring_table.clear();
+    // The handler copies the stack with process_vm_readv() of this process id.
+    g_own_pid.store(::getpid(), std::memory_order_relaxed);
     m_timers.clear();
     m_retired.clear();
 }
