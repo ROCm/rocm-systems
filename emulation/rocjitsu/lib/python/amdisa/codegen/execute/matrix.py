@@ -24,6 +24,51 @@ if TYPE_CHECKING:
 _F8_FIXED = frozenset({'FP8_FP8', 'FP8_BF8', 'BF8_FP8', 'BF8_BF8'})
 
 
+def sparse_factor_rejection(arch: str, name: str) -> str | None:
+    """Return the factor check applied before any register reads."""
+    if (
+        arch == 'cdna5'
+        and name.startswith('V_SWMMAC_')
+        and name.endswith(('_16X16X64_F16', '_16X16X64_BF16'))
+    ):
+        return '(inst_.neg | inst_.neg_hi) & 3u'
+    return None
+
+
+def _mixed_factor_formats(op_sel_hi_2: str) -> tuple[str, str]:
+    return 'inst_.opsel', f'({op_sel_hi_2} << 2) | inst_.opsel_hi'
+
+
+def _mixed_factor_rejection(a: str, b: str) -> str:
+    return f'{a} > 4 || {b} > 4'
+
+
+def _is_gfx1251_f64_wmma(arch: str, name: str) -> bool:
+    return arch == 'cdna5' and name == 'V_WMMA_F64_16X16X4_F64'
+
+
+def matrix_input_declaration(
+    arch: str, name: str, wider_tied: bool, op_sel_hi_2: str
+) -> str | None:
+    """Describe accepted accumulator reads and pre-read factor rejections."""
+    if _is_gfx1251_f64_wmma(arch, name):
+        return 'amdgpu::MatrixInputs::FullWave32'
+    rejected = sparse_factor_rejection(arch, name)
+    if (
+        arch == 'cdna5'
+        and name.startswith('V_WMMA_F32_')
+        and name.endswith(('_F8F6F4', '_F8_F6_F4'))
+    ):
+        a, b = _mixed_factor_formats(op_sel_hi_2)
+        rejected = _mixed_factor_rejection(a, f'({b})')
+    if not rejected and not wider_tied:
+        return None
+    accepted = 'amdgpu::MatrixInputs::' + ('WiderTied' if wider_tied else 'Ordinary')
+    if rejected:
+        return f'({rejected}) ? amdgpu::MatrixInputs::Rejected : {accepted}'
+    return accepted
+
+
 def _matrix_base(supports_gpr_idx: bool, base: str, role: str) -> str:
     """Apply MODE.GPR_IDX_EN to an architectural-VGPR MMA base."""
     if not supports_gpr_idx:
@@ -262,13 +307,7 @@ def gen_mfma(ctx: ExecuteContext) -> str:
             )
         )
     )
-    is_gfx1251_f64_wmma = (
-        arch == 'cdna5'
-        and is_dense_wmma
-        and result_type == 'F64'
-        and input_type == 'F64'
-        and (M, N, K) == (16, 16, 4)
-    )
+    is_gfx1251_f64_wmma = _is_gfx1251_f64_wmma(arch, name)
     if is_gfx1251_f64_wmma:
         # Reject an architecturally illegal execution state before resolving or
         # reading any instruction operand. Execution callbacks report failures
@@ -603,11 +642,11 @@ def gen_mfma(ctx: ExecuteContext) -> str:
                 '  uint32_t index_key = 0u;',
             )
         ]
-        if K == 64:
-            # CDNA5 specifies A/B NEG as MBZ; do not silently accept disputed encodings.
+        if rejected := sparse_factor_rejection(arch, name):
+            # CDNA5 reserves both A/B NEG fields on these encodings.
             L.extend(
                 [
-                    '  if ((inst_.neg | inst_.neg_hi) & 3u) {',
+                    f'  if ({rejected}) {{',
                     '    wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
                     '    return;',
                     '  }',
@@ -720,12 +759,12 @@ def gen_mfma(ctx: ExecuteContext) -> str:
                 L.append('  uint32_t matrix_a_fmt = 4, matrix_b_fmt = 4;')
                 L.append('  uint64_t controls = 0;')
             else:
-                L.append('  uint32_t matrix_a_fmt = inst_.opsel;')
+                a, b = _mixed_factor_formats(op_sel_hi_2_expr)
+                rejected = _mixed_factor_rejection('matrix_a_fmt', 'matrix_b_fmt')
+                L.append(f'  uint32_t matrix_a_fmt = {a};')
+                L.append(f'  uint32_t matrix_b_fmt = {b};')
                 L.append(
-                    f'  uint32_t matrix_b_fmt = ({op_sel_hi_2_expr} << 2) | inst_.opsel_hi;'
-                )
-                L.append(
-                    '  if (matrix_a_fmt > 4 || matrix_b_fmt > 4) { wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }'
+                    f'  if ({rejected}) {{ wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }}'
                 )
                 L.append(
                     '  uint64_t controls = matrix_a_fmt | (uint64_t(matrix_b_fmt) << 3);'

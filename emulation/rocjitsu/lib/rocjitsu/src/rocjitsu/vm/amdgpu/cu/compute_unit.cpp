@@ -2790,6 +2790,18 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
       return;
     }
   }
+  // A live built-in tensor transfer needs no lane routing or result tracking.
+  // Use the same event and admission policy as the general classifier.
+  if (!info && inst.amdgpu_memory_addressing() == MemoryAddressing::Tensor &&
+      config_.arch == IsaFamily::Cdna5 && wf.exec() && !wf.instruction_execution_failed()) {
+    if (const auto *event = WaitcheckTarget::tensor_access(inst);
+        event && inst.has_builtin_operands(config_.arch)) {
+      auto &scoreboard = wf.ensure_memory_wait_scoreboard();
+      bind_memory_wait(scoreboard, inst, wf);
+      scoreboard.issue(*event, config_.arch, scoreboard.issue_units(inst, *event, config_.arch));
+      return;
+    }
+  }
   const auto model = waitcnt_model(config_.arch);
   if (model.failed()) {
     return;

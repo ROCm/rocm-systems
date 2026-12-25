@@ -1722,6 +1722,10 @@ class VCubeidF32Vop3 : public Vop3 {
 public:
   VCubeidF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::WrittenLanes;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -1735,6 +1739,10 @@ class VCubescF32Vop3 : public Vop3 {
 public:
   VCubescF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::WrittenLanes;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -1748,6 +1756,10 @@ class VCubetcF32Vop3 : public Vop3 {
 public:
   VCubetcF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::WrittenLanes;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -1761,6 +1773,10 @@ class VCubemaF32Vop3 : public Vop3 {
 public:
   VCubemaF32Vop3(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::WrittenLanes;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;

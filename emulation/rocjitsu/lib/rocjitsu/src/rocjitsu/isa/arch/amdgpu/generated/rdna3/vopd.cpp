@@ -306,6 +306,12 @@ Vopd::Vopd(const MachineInst *inst)
   if (invalid) {
     flags_ |= INVALID_VOPD_OPERANDS;
   }
+  // Both slot lists include tied accumulators and explicit condition
+  // sources. Compact condition masks use the implicit VCC register.
+  if (!(flags_ & INVALID_VOPD_OPERANDS) && amdgpu_operation() != amdgpu::Operation::Unknown &&
+      amdgpu_secondary_operation() != amdgpu::Operation::Unknown) {
+    flags_ |= EXPLICIT_REGISTER_ACCESSES;
+  }
   mnemonic_storage_ = std::string(op_name(opx_)) + " :: " + op_name(opy_);
   mnemonic_ = mnemonic_storage_;
 }

@@ -62,6 +62,41 @@ TEST(WaitcheckTest, Gfx1250StreamDecodePreservesFourWordInstructionAtEnd) {
   EXPECT_EQ(diagnostic->reg, (RegisterRef{RegClass::VGPR, 16, 1}));
 }
 
+TEST(WaitcheckTest, Gfx1250ScaledWmmaIgnoresExecButChecksTheResultAllocation) {
+  // Full EXEC is required on hardware. Match the simulator's full-wave
+  // tuple accesses even if a kernel violates that precondition.
+  for (bool wide : {false, true}) {
+    for (bool crossing : {false, true}) {
+      const uint8_t dst = crossing ? 252 : 64;
+      for (bool write : {false, true}) {
+        const uint16_t pending = write ? dst : 16;
+        SCOPED_TRACE(wide);
+        SCOPED_TRACE(crossing);
+        SCOPED_TRACE(write);
+        std::vector<uint32_t> program;
+        append_inst(program, ds_load_b32(pending, 40));
+        append_inst(program, s_mov_b32(126, 128)); // EXEC_LO = 0
+        append_inst(program, cdna5::build_vop3p(0x35, {.src0 = 128, .src1 = 128, .src2 = 256}));
+        append_inst(program,
+                    cdna5::build_vop3p(wide ? cdna5::kVWmmaF3232x16x128F4Vop3p
+                                            : cdna5::kVWmmaF3216x16x128F8f6f4Vop3p,
+                                       {.vdst = dst, .src0 = 272, .src1 = 288, .src2 = 128}));
+        program.push_back(0xbfb00000u); // s_endpgm
+        const auto report = analyze_gfx12_with_vgpr_allocation(
+            program, EF_AMDGPU_MACH_AMDGCN_GFX1250, rocjitsu::IsaFamily::Cdna5, true, 256);
+        ASSERT_TRUE(report.complete && report.supported) << report.analysis_error;
+        ASSERT_EQ(report.diagnostics.size(), crossing ? 0u : 1u) << diagnostic_summary(report);
+        if (!crossing) {
+          EXPECT_EQ(report.diagnostics[0].reg.index, pending);
+          EXPECT_EQ(report.diagnostics[0].access,
+                    write ? WaitcheckAccessKind::Def : WaitcheckAccessKind::Use);
+          EXPECT_EQ(report.diagnostics[0].counter, WaitCounterKind::Ds);
+        }
+      }
+    }
+  }
+}
+
 TEST(WaitcheckTest, Gfx1250D16ResultsKeepThePhysicalDestinationBank) {
   for (bool high : {false, true}) {
     SCOPED_TRACE(high);

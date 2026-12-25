@@ -3185,10 +3185,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     const_acc = amdgpu::RegisterAccess(wf).read_scalar(src2);
   }
 
-  const uint32_t matrix_a_scale =
-      (scale_inst_.opsel & 0x1u) | (((scale_inst_.opsel >> 2u) & 0x1u) << 1u);
-  const uint32_t matrix_b_scale =
-      (scale_inst_.opsel_hi & 0x1u) | ((scale_inst_.opsel_hi_2 & 0x1u) << 1u);
+  const auto selection = scale_selection();
   const uint32_t matrix_a_scale_fmt = scale_inst_.neg & 0x3u;
   const uint32_t matrix_b_scale_fmt = scale_inst_.neg_hi & 0x3u;
   const bool scale16 = scale_inst_.op == 0x3a;
@@ -3211,7 +3208,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     return scale16 ? amdgpu::RegisterAccess(wf).read_lane64(operand, lane)
                    : amdgpu::RegisterAccess(wf).read_lane(operand, lane);
   };
-  const bool wide = inst_.op == 0x88;
+  const bool wide = selection.wide;
   if ((!wide && (matrix_a_fmt > 4 || matrix_b_fmt > 4)) ||
       (!scale0_inline_zero && matrix_a_scale_fmt == 3) ||
       (!scale1_inline_zero && matrix_b_scale_fmt == 3)) {
@@ -3223,12 +3220,12 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
   uint32_t scales_a[2][32] = {}, scales_b[2][32] = {};
   for (uint32_t lane = 0; lane < 32; ++lane) {
     // Only consumed lanes are reads: unused halves must not create races.
-    if (wide || lane / 16 == (matrix_a_scale & 1)) {
+    if (selection.a_lanes() & (1u << lane)) {
       uint64_t a = scale_word(scale_src0, lane);
       scales_a[0][lane] = uint32_t(a);
       scales_a[1][lane] = uint32_t(a >> 32);
     }
-    if (lane / 16 == (matrix_b_scale & 1)) {
+    if (selection.b_lanes() & (1u << lane)) {
       uint64_t b = scale_word(scale_src1, lane);
       scales_b[0][lane] = uint32_t(b);
       scales_b[1][lane] = uint32_t(b >> 32);
@@ -3245,8 +3242,8 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
   }
   controls |= uint64_t(scale0_inline_zero ? 0 : matrix_a_scale_fmt) << 8;
   controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
-  controls |= uint64_t(matrix_a_scale & 1) << 12;
-  controls |= uint64_t(matrix_b_scale & 1) << 13;
+  controls |= uint64_t(selection.upper_a) << 12;
+  controls |= uint64_t(selection.upper_b) << 13;
   auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                     const uint32_t *const *b, const uint32_t *const *c) {
     if (scale16) {

@@ -79,7 +79,8 @@ enum InstFlags : uint64_t {
   XCNT_DRAIN = (1ULL << 19),
   /// @brief This ISA suppresses issue of this instruction while MODE.VSKIP is set.
   VSKIP_AFFECTED = (1ULL << 20),
-  /// @brief Listed operands cover all possible VGPR accesses, including partial writes.
+  /// @brief Probe listed operands for VGPR accesses, including partial writes.
+  /// Built-in execution decoders clear this flag for a wider tied input.
   DIRECT_REGISTER_ACCESSES = (1ULL << 21),
   /// @brief Unconditional full-dword memory results described by the decoded destinations.
   SIMPLE_MEMORY_RESULT = (1ULL << 22),

@@ -116,13 +116,15 @@ enum class TrackedRegisterSource {
 };
 
 struct ClassifiedEvent {
-  ClassifiedEvent(WaitCounterKind counter = WaitCounterKind::Load,
-                  WaitEventKind kind = WaitEventKind::Unknown,
-                  TrackedRegisterSource registers = TrackedRegisterSource::Defs,
-                  bool check_uses = true, bool check_defs = true, bool check_exec_defs = false,
-                  std::optional<RegisterRef> special_reg = std::nullopt,
-                  std::optional<int64_t> barrier_id = std::nullopt, bool check_memory_order = false,
-                  bool check_program_end = false, bool check_counter_parity_order = false)
+  constexpr ClassifiedEvent(WaitCounterKind counter = WaitCounterKind::Load,
+                            WaitEventKind kind = WaitEventKind::Unknown,
+                            TrackedRegisterSource registers = TrackedRegisterSource::Defs,
+                            bool check_uses = true, bool check_defs = true,
+                            bool check_exec_defs = false,
+                            std::optional<RegisterRef> special_reg = std::nullopt,
+                            std::optional<int64_t> barrier_id = std::nullopt,
+                            bool check_memory_order = false, bool check_program_end = false,
+                            bool check_counter_parity_order = false)
       : counter(counter), kind(kind), registers(registers), check_uses(check_uses),
         check_defs(check_defs), check_exec_defs(check_exec_defs), special_reg(special_reg),
         barrier_id(barrier_id), check_memory_order(check_memory_order),
@@ -284,6 +286,9 @@ struct WaitcheckTarget : WaitCounterPolicy {
   [[nodiscard]] static bool is_tensor_lds_load(const Instruction &inst);
 
   [[nodiscard]] static bool is_tensor_lds_store(const Instruction &inst);
+
+  // Both tensor directions have one completion event without a register result.
+  [[nodiscard]] static const ClassifiedEvent *tensor_access(const Instruction &inst);
 
   [[nodiscard]] static util::FailureOr<std::vector<ClassifiedEvent>>
   classify_events(const Instruction &inst, rocjitsu::IsaFamily arch, bool include_expert = true);
