@@ -982,6 +982,14 @@ TEST(rocrtstFunc, TrapHandler_Generic) {
     RunCustomTestEpilog(&th);
 }
 
+TEST(rocrtstFunc, TrapHandler_Other) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerTest th;
+    if (!RunCustomTestProlog(&th)) return;
+    th.TestTrapOther();
+    RunCustomTestEpilog(&th);
+}
+
 // s_trap 3 with no debugger attached is serviced by advancing the PC and
 // resuming, so the kernel completes and no queue error is raised. The test
 // asserts that clean completion.

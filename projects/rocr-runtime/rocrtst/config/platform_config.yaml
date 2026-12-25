@@ -190,6 +190,7 @@ platforms:
       - rocrtstFunc.DebugBasicTests
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Other
       - rocrtstFunc.TrapHandler_Debugger
       - rocrtstFunc.TrapHandler_IllegalInstruction
       - rocrtstFunc.TrapHandler_MemoryViolation
@@ -260,6 +261,7 @@ platforms:
       - rocrtstNeg.*
       - rocrtstFunc.TrapHandler_Abort
       - rocrtstFunc.TrapHandler_Generic
+      - rocrtstFunc.TrapHandler_Other
       - rocrtstFunc.TrapHandler_Debugger
       - rocrtstFunc.TrapHandler_IllegalInstruction
       - rocrtstFunc.TrapHandler_MemoryViolation

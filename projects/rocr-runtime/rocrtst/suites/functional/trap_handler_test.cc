@@ -47,7 +47,19 @@ static void TrapErrorCallback(hsa_status_t status, hsa_queue_t* source, void* da
   }
 
   test_data->received_status.store(status, std::memory_order_release);
-  test_data->trap_triggered.store(true, std::memory_order_release);
+
+  // Ask the queue which wave exception fired. Query the queue handed to the
+  // callback (it may be an intercept queue when a tool is loaded).
+  uint32_t reason = 0;
+  hsa_status_t query = source == nullptr
+      ? HSA_STATUS_ERROR_INVALID_QUEUE
+      : hsa_amd_queue_get_info(source, HSA_AMD_QUEUE_INFO_EXCEPTION_REASON, &reason);
+  if (query == static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED)) {
+    test_data->reason_unsupported.store(true, std::memory_order_release);
+  } else if (query != HSA_STATUS_SUCCESS) {
+    test_data->reason_query_failed.store(true, std::memory_order_release);
+  }
+  test_data->exception_reason.store(reason, std::memory_order_release);
 
   // Verify queue pointer if available
   if (test_data->queue_pointer != nullptr) {
@@ -63,6 +75,9 @@ static void TrapErrorCallback(hsa_status_t status, hsa_queue_t* source, void* da
       }
     }
   }
+
+  // Set last, so the waiting thread sees every field above once it observes this.
+  test_data->trap_triggered.store(true, std::memory_order_release);
 }
 
 TrapHandlerTest::TrapHandlerTest() : TestBase() {
@@ -114,7 +129,8 @@ void TrapHandlerTest::Close() { TestBase::Close(); }
 
 bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
                                   const char* kernel_name, hsa_status_t expected_status,
-                                  bool pass_null_ptr, int out_multiplier) {
+                                  bool pass_null_ptr, int out_multiplier,
+                                  uint32_t expected_reason) {
   hsa_status_t err;
   hsa_queue_t* queue = nullptr;
   hsa_signal_t signal = {0};
@@ -362,6 +378,24 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
         std::cout << "FAILED (wrong status: expected 0x" << std::hex << expected_status << " got 0x"
                   << received << std::dec << ")" << std::endl;
         test_passed = false;
+      } else if (expected_reason != 0 &&
+                 test_data.reason_unsupported.load(std::memory_order_acquire)) {
+        // The runtime cannot identify wave exceptions here (no KFD or firmware support
+        // for exception debugging), so only the callback status can be checked.
+        std::cout << "PASSED (exception reason not supported; status checked only)"
+                  << std::endl;
+      } else if (expected_reason != 0) {
+        uint32_t reason = test_data.exception_reason.load(std::memory_order_acquire);
+        if (test_data.reason_query_failed.load(std::memory_order_acquire)) {
+          std::cout << "FAILED (HSA_AMD_QUEUE_INFO_EXCEPTION_REASON query failed)" << std::endl;
+          test_passed = false;
+        } else if (reason != expected_reason) {
+          std::cout << "FAILED (wrong exception reason: expected 0x" << std::hex
+                    << expected_reason << " got 0x" << reason << std::dec << ")" << std::endl;
+          test_passed = false;
+        } else {
+          std::cout << "PASSED" << std::endl;
+        }
       } else {
         std::cout << "PASSED" << std::endl;
       }
@@ -374,25 +408,42 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
     } else if (completion != 0) {
       std::cout << "FAILED (kernel did not complete)" << std::endl;
       test_passed = false;
-    } else if (out_multiplier != 0) {
-      // A clean completion means every work item ran to the end, so the
-      // output buffer must hold the values the kernel wrote.
-      int64_t bad_index = -1;
-      for (uint32_t i = 0; i < kNumWorkItems; ++i) {
-        if (out_buffer[i] != static_cast<int>(i) * out_multiplier) {
-          bad_index = static_cast<int64_t>(i);
-          break;
+    } else {
+      bool output_ok = true;
+      if (out_multiplier != 0) {
+        // A clean completion means every work item ran to the end, so the
+        // output buffer must hold the values the kernel wrote.
+        int64_t bad_index = -1;
+        for (uint32_t i = 0; i < kNumWorkItems; ++i) {
+          if (out_buffer[i] != static_cast<int>(i) * out_multiplier) {
+            bad_index = static_cast<int64_t>(i);
+            break;
+          }
+        }
+        if (bad_index >= 0) {
+          std::cout << "FAILED (out[" << bad_index << "] = " << out_buffer[bad_index]
+                    << ", expected " << (bad_index * out_multiplier) << ")" << std::endl;
+          test_passed = false;
+          output_ok = false;
         }
       }
-      if (bad_index >= 0) {
-        std::cout << "FAILED (out[" << bad_index << "] = " << out_buffer[bad_index]
-                  << ", expected " << (bad_index * out_multiplier) << ")" << std::endl;
-        test_passed = false;
-      } else {
-        std::cout << "PASSED" << std::endl;
+      if (output_ok) {
+        // A queue that completed normally must not report a wave exception.
+        uint32_t reason = 0;
+        err = hsa_amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_EXCEPTION_REASON, &reason);
+        if (err == static_cast<hsa_status_t>(HSA_STATUS_ERROR_NOT_SUPPORTED)) {
+          std::cout << "PASSED (exception reason not supported)" << std::endl;
+        } else if (err != HSA_STATUS_SUCCESS) {
+          std::cout << "FAILED (HSA_AMD_QUEUE_INFO_EXCEPTION_REASON query failed)" << std::endl;
+          test_passed = false;
+        } else if (reason != 0) {
+          std::cout << "FAILED (unexpected exception reason 0x" << std::hex << reason << std::dec
+                    << ")" << std::endl;
+          test_passed = false;
+        } else {
+          std::cout << "PASSED" << std::endl;
+        }
       }
-    } else {
-      std::cout << "PASSED" << std::endl;
     }
   }
 
@@ -408,7 +459,7 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
 
 void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t expected_status,
                                        bool pass_null_ptr, bool skip_gfx110x,
-                                       int out_multiplier) {
+                                       int out_multiplier, uint32_t expected_reason) {
   hsa_status_t err;
 
   // Find all CPU agents
@@ -438,7 +489,7 @@ void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t exp
 
     ++gpus_tested;
     bool passed = RunTrapTest(cpus[0], gpus[i], kernel_name, expected_status, pass_null_ptr,
-                              out_multiplier);
+                              out_multiplier, expected_reason);
     if (passed) {
       tests_passed_++;
     } else {
@@ -468,7 +519,8 @@ void TrapHandlerTest::RunTestOnAllGPUs(const char* kernel_name, hsa_status_t exp
 void TrapHandlerTest::TestTrapAbort() {
   std::cout << "\n--- Test: S_TRAP Abort (s_trap 2) ---" << std::endl;
   RunTestOnAllGPUs("trap_abort", HSA_STATUS_ERROR_EXCEPTION, false /* pass_null_ptr */,
-                   true /* skip_gfx110x */);
+                   true /* skip_gfx110x */, 0 /* out_multiplier */,
+                   HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT);
 }
 
 void TrapHandlerTest::TestTrapDebugger() {
@@ -484,7 +536,17 @@ void TrapHandlerTest::TestTrapDebugger() {
 
 void TrapHandlerTest::TestTrapGeneric() {
   std::cout << "\n--- Test: Generic Trap (__builtin_trap) ---" << std::endl;
-  RunTestOnAllGPUs("trap_generic", HSA_STATUS_ERROR_EXCEPTION);
+  RunTestOnAllGPUs("trap_generic", HSA_STATUS_ERROR_EXCEPTION, false /* pass_null_ptr */,
+                   false /* skip_gfx110x */, 0 /* out_multiplier */,
+                   HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT);
+}
+
+void TrapHandlerTest::TestTrapOther() {
+  std::cout << "\n--- Test: Other Trap (s_trap 1) ---" << std::endl;
+  // Like trap_abort, a bare s_trap is a no-op on gfx110X, so skip it there.
+  RunTestOnAllGPUs("trap_other", HSA_STATUS_ERROR_EXCEPTION, false /* pass_null_ptr */,
+                   true /* skip_gfx110x */, 0 /* out_multiplier */,
+                   HSA_AMD_QUEUE_EXCEPTION_WAVE_TRAP);
 }
 
 void TrapHandlerTest::TestTrapIllegalInstruction() {
