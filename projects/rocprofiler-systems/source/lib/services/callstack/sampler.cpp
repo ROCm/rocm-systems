@@ -309,7 +309,9 @@ sampler::push_request(const thread_request& request)
 void
 sampler::register_thread(threads::pid_type tid)
 {
-    // On the thread itself: the worker has no way to ask for the stack of another thread.
+    // Asked here, not on the worker: only the thread itself can ask for its stack. When
+    // another thread reports the main thread, this is the end of that other stack. It
+    // cannot cut a copy short: it is below the sampled stack and ignored, or above it.
     push_request(
         { .tid = tid, .kind = request_kind::attach, .stack_end = own_stack_end() });
 }

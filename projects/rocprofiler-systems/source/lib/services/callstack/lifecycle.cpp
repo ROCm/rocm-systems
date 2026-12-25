@@ -13,6 +13,7 @@
 #include <fmt/format.h>
 
 #include <cstdint>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include <utility>
@@ -21,13 +22,20 @@ namespace rocprofsys::services::callstack
 {
 namespace
 {
-// The process's one sampler, made by the first setup() on the main thread and started
-// again by any later one. It is never destroyed, not even at process exit: it is a
-// subscriber of the thread registry, which keeps a pointer to it and has no way to
-// unsubscribe. Before the first setup() sampler_object::get() is null. pause() and
-// resume() run on other threads only after it: the control session that calls them
-// subscribes after setup().
-using sampler_object = common::static_object<sampler>;
+// The process's one sampler, made by the first setup() and started again by any later
+// one. It is never destroyed, not even at process exit: a thread that ends then still
+// calls it through the thread registry. The registry holds its subscribers by weak_ptr,
+// hence the shared_ptr. pause() and resume() run on other threads only after the first
+// setup(): the control session that calls them subscribes after it.
+using sampler_object = common::static_object<std::shared_ptr<sampler>>;
+
+// The sampler, null before the first setup().
+[[nodiscard]] sampler*
+get_sampler()
+{
+    const auto* owner = sampler_object::get();
+    return owner == nullptr ? nullptr : owner->get();
+}
 
 // Set before the sampler is made, so it is valid whenever resume() finds a sampler. A
 // plain function pointer: like the sampler it is still there at process exit, which a
@@ -38,7 +46,7 @@ on_resume_fn g_on_resume = nullptr;
 void
 setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume, on_attach_fn on_attach)
 {
-    auto* instance = sampler_object::get();
+    auto* instance = get_sampler();
     if(instance == nullptr)
     {
         g_on_resume        = on_resume;
@@ -46,11 +54,14 @@ setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume, on_attach_fn 
         cfg.sample_freq_hz = sample_freq_hz;
         cfg.sink           = std::move(sink);
         cfg.on_attach      = std::move(on_attach);
-        instance = sampler_object::construct(common::do_not_destroy{}, std::move(cfg));
+        auto const owner   = std::make_shared<sampler>(std::move(cfg));
+        sampler_object::construct(common::do_not_destroy{}, owner);
+        instance = owner.get();
         // The registry tells the sampler which threads to sample: the application
         // threads that start from now on, and the main thread, which registers after
-        // setup(). Until start() the sampler ignores the calls.
-        threads::get_thread_registry().subscribe(*instance);
+        // setup(). Until start() the sampler ignores the calls, also those that
+        // subscribe() makes for the threads already listed.
+        threads::get_thread_registry().subscribe(owner);
     }
     instance->start();
     LOG_INFO("{}: sampling wall time (signal trigger) at {} Hz", k_display_name,
@@ -60,7 +71,7 @@ setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume, on_attach_fn 
 void
 pause() noexcept
 {
-    if(auto* instance = sampler_object::get())
+    if(auto* instance = get_sampler())
     {
         instance->pause();
     }
@@ -69,7 +80,7 @@ pause() noexcept
 void
 resume()
 {
-    auto* instance = sampler_object::get();
+    auto* instance = get_sampler();
     if(instance == nullptr)
     {
         return;
@@ -86,7 +97,7 @@ resume()
 void
 stop()
 {
-    auto* instance = sampler_object::get();
+    auto* instance = get_sampler();
     if(instance == nullptr)
     {
         return;
@@ -111,7 +122,7 @@ stop()
 void
 post_process()
 {
-    const auto* instance = sampler_object::get();
+    const auto* instance = get_sampler();
     if(instance == nullptr)
     {
         return;
@@ -156,7 +167,7 @@ post_process()
 void
 postfork_child() noexcept
 {
-    if(auto* instance = sampler_object::get())
+    if(auto* instance = get_sampler())
     {
         instance->on_child_fork();
     }

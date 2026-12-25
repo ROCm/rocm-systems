@@ -173,10 +173,11 @@ public:
     /**
      * @brief Queues an attach of @p tid; the worker arms its timer on its next turn.
      *
-     * Called by the thread registry on the new thread itself. Ignored while the
-     * sampler is not running.
+     * Called by the thread registry on the new thread itself. Only the main thread can
+     * be reported by another one, when the profiler attaches to a running process.
+     * Ignored while the sampler is not running.
      *
-     * @param tid System TID of the calling thread.
+     * @param tid System TID of the thread to sample.
      */
     void register_thread(threads::pid_type tid) override;
 

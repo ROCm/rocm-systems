@@ -103,13 +103,33 @@ spin_until_sampled(const sampler& instance)
     }
 }
 
+enum class registered_by
+{
+    itself,
+    another_thread
+};
+
+struct sampled_run
+{
+    sampler&      instance;
+    registered_by registrar;
+};
+
 template <std::size_t UsedBytes>
 void*
 run_sampled(void* argument)
 {
-    auto&      instance = *static_cast<sampler*>(argument);
-    const auto tid      = current_tid();
-    instance.register_thread(tid);
+    const auto& run      = *static_cast<sampled_run*>(argument);
+    auto&       instance = run.instance;
+    const auto  tid      = current_tid();
+    if(run.registrar == registered_by::itself)
+    {
+        instance.register_thread(tid);
+    }
+    else
+    {
+        std::thread{ [&instance, tid] { instance.register_thread(tid); } }.join();
+    }
     spin_until_sampled<UsedBytes>(instance);
     instance.unregister_thread(tid);
     return nullptr;
@@ -118,7 +138,7 @@ run_sampled(void* argument)
 /// Samples a thread that runs on @p stack.
 template <std::size_t UsedBytes>
 std::vector<sampled_snapshot>
-sample_thread(const stack_memory& stack)
+sample_thread(const stack_memory& stack, registered_by registrar = registered_by::itself)
 {
     stream_units units;
     const auto   store = [&units](std::span<const std::byte> unit) {
@@ -131,9 +151,9 @@ sample_thread(const stack_memory& stack)
     pthread_attr_t attributes{};
     ::pthread_attr_init(&attributes);
     ::pthread_attr_setstack(&attributes, stack.data(), stack_memory::k_size);
+    auto      run = sampled_run{ .instance = instance, .registrar = registrar };
     pthread_t thread{};
-    EXPECT_EQ(::pthread_create(&thread, &attributes, &run_sampled<UsedBytes>, &instance),
-              0);
+    EXPECT_EQ(::pthread_create(&thread, &attributes, &run_sampled<UsedBytes>, &run), 0);
     ::pthread_join(thread, nullptr);
     ::pthread_attr_destroy(&attributes);
     instance.stop();
@@ -1039,6 +1059,19 @@ TEST(callstack_sampler_test, deep_stack_is_copied_up_to_the_limit)
         EXPECT_EQ(range.stack_size,
                   std::min<std::uint64_t>(k_snapshot_stack_bytes,
                                           stack.end() - range.stack_begin));
+    }
+}
+
+TEST(callstack_sampler_test, stack_of_a_thread_registered_by_another_one_is_not_cut)
+{
+    const stack_memory stack;
+
+    const auto ranges = sample_thread<1'000>(stack, registered_by::another_thread);
+
+    ASSERT_GE(ranges.size(), k_samples);
+    for(const auto& range : ranges)
+    {
+        EXPECT_GE(range.stack_begin + range.stack_size, stack.end());
     }
 }
 
