@@ -41,11 +41,18 @@ class RdcLibraryLoader {
   RdcLibraryLoader();
 
   // throws RdcException if lib not found
+  //
+  // Calling this load() and then load_symbol() is not safe while another thread can call
+  // unload(): the unload() can run between the two, and load_symbol() then fails. The load()
+  // below does both in one step.
   rdc_status_t load(const char* filename, int dlopen_flags = RTLD_LAZY);
 
   template <typename T>
   rdc_status_t load_symbol(T* func_handler, const char* func_name);
 
+  // Loads the library and its make_handler in one step: an unload() on another thread runs
+  // before or after both. The function stays callable after such an unload() only if the
+  // library was opened with RTLD_NODELETE.
   template <typename T>
   rdc_status_t load(const char* filename, T* func_make_handler, int dlopen_flags = RTLD_LAZY);
 
@@ -54,6 +61,11 @@ class RdcLibraryLoader {
   ~RdcLibraryLoader();
 
  private:
+  // load() and load_symbol() for a caller that holds library_mutex_.
+  rdc_status_t load_locked(const char* filename, int dlopen_flags);
+  template <typename T>
+  rdc_status_t load_symbol_locked(T* func_handler, const char* func_name);
+
   void* libHandler_;
   std::string filename_;
   std::mutex library_mutex_;
@@ -66,6 +78,11 @@ rdc_status_t RdcLibraryLoader::load_symbol(T* func_handler, const char* func_nam
   }
 
   std::lock_guard<std::mutex> guard(library_mutex_);
+  return load_symbol_locked(func_handler, func_name);
+}
+
+template <typename T>
+rdc_status_t RdcLibraryLoader::load_symbol_locked(T* func_handler, const char* func_name) {
   if (!libHandler_) {
     RDC_LOG(RDC_ERROR, "Must load the library before loading the symbol");
     return RDC_ST_FAIL_LOAD_MODULE;
@@ -96,8 +113,11 @@ rdc_status_t RdcLibraryLoader::load(const char* filename, T* func_make_handler, 
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
+  // One lock for both steps, so that an unload(), as rdc_shutdown() on another thread does,
+  // cannot run between them and leave no library to take the symbol from.
+  std::lock_guard<std::mutex> guard(library_mutex_);
   try {
-    rdc_status_t status = load(filename, dlopen_flags);
+    rdc_status_t status = load_locked(filename, dlopen_flags);
     if (status != RDC_ST_OK) {
       return status;
     }
@@ -106,7 +126,7 @@ rdc_status_t RdcLibraryLoader::load(const char* filename, T* func_make_handler, 
     return e.error_code();
   }
 
-  return load_symbol(func_make_handler, "make_handler");
+  return load_symbol_locked(func_make_handler, "make_handler");
 }
 
 }  // namespace rdc

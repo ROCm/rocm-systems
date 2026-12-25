@@ -249,7 +249,7 @@ int cdna_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, c
   }
 }
 
-template <typename Mask>
+template <bool AllowOmod4 = false, typename Mask>
 int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
                      uint32_t *state) {
   const uint64_t core_flags =
@@ -262,7 +262,8 @@ int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
   const bool sdwa = (mode & RJ_INTERNAL_ARITH_ALU_SDWA) != 0;
   const uint64_t omod = mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
   const bool omod_captured =
-      !sdwa && (omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 || omod == RJ_INTERNAL_ARITH_ALU_OMOD_HALF);
+      !sdwa && (omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 || omod == RJ_INTERNAL_ARITH_ALU_OMOD_HALF ||
+                (AllowOmod4 && omod == RJ_INTERNAL_ARITH_ALU_OMOD_4));
   const bool active_omod = omod && !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
                            (!sdwa || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
@@ -347,12 +348,33 @@ int rj_internal_arith_v_rcp_iflag_f32_w64_gfx12(uint64_t flags, uint64_t exec_ma
   return rcp_iflag_wave64<FpArch::Gfx12>(flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
+// Older CDNA1/CDNA2 reciprocal-with-flags entry points retain the inherited CDNA model.
+int rj_internal_arith_v_rcp_iflag_f32_w32_gfx908(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                                 uint32_t *d, const uint32_t *a, uint32_t *state) {
+  const uint64_t core_flags =
+      mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
+  return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
+      flags, exec_mask, mode, d, [&](uint64_t core_mode) {
+        return cdna_rcp_iflag<false>(core_flags, exec_mask, core_mode, d, a, state);
+      });
+}
+
+int rj_internal_arith_v_rcp_iflag_f32_w64_gfx908(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                                 uint32_t *d, const uint32_t *a, uint32_t *state) {
+  const uint64_t core_flags =
+      mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
+  return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
+      flags, exec_mask, mode, d, [&](uint64_t core_mode) {
+        return cdna_rcp_iflag<false>(core_flags, exec_mask, core_mode, d, a, state);
+      });
+}
+
 // The GFX10 SDWA bridge passes encoded OMOD and CLAMP along with the fixed-rounding core.
 int rj_internal_arith_v_rcp_iflag_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                 uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  // Only Loose keeps the inherited gfx942 model; BestEffort prefers the exact RDNA result.
+  // Only Loose keeps the inherited legacy CDNA model; BestEffort prefers the exact RDNA result.
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
-    return rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(flags, exec_mask, mode, d, a, trapsts);
+    return rj_internal_arith_v_rcp_iflag_f32_w32_gfx908(flags, exec_mask, mode, d, a, trapsts);
   }
   if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (mode >> 32)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -364,9 +386,9 @@ int rj_internal_arith_v_rcp_iflag_f32_w32_gfx10(uint64_t flags, uint32_t exec_ma
 
 int rj_internal_arith_v_rcp_iflag_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                 uint32_t *d, const uint32_t *a, uint32_t *trapsts) {
-  // Only Loose keeps the inherited gfx942 model; BestEffort prefers the exact RDNA result.
+  // Only Loose keeps the inherited legacy CDNA model; BestEffort prefers the exact RDNA result.
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
-    return rj_internal_arith_v_rcp_iflag_f32_w64_gfx942(flags, exec_mask, mode, d, a, trapsts);
+    return rj_internal_arith_v_rcp_iflag_f32_w64_gfx908(flags, exec_mask, mode, d, a, trapsts);
   }
   if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (mode >> 32)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -376,26 +398,15 @@ int rj_internal_arith_v_rcp_iflag_f32_w64_gfx10(uint64_t flags, uint64_t exec_ma
       mode & ~uint64_t(RJ_INTERNAL_ARITH_ALU_SDWA), d, a, trapsts);
 }
 
-// Evaluate the inherited CDNA reciprocal and signed-zero status policy for active lanes.
+// MI300X (gfx942) calibrated reciprocal-with-flags entry points.
 int rj_internal_arith_v_rcp_iflag_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                  uint32_t *d, const uint32_t *a, uint32_t *state) {
-  const uint64_t core_flags =
-      mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
-  return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
-      flags, exec_mask, mode, d, [&](uint64_t core_mode) {
-        return cdna_rcp_iflag<false>(core_flags, exec_mask, core_mode, d, a, state);
-      });
+  return gfx950_rcp_iflag<true>(flags, exec_mask, mode, d, a, state);
 }
 
-// Evaluate the inherited CDNA reciprocal and signed-zero status policy for active lanes.
 int rj_internal_arith_v_rcp_iflag_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                  uint32_t *d, const uint32_t *a, uint32_t *state) {
-  const uint64_t core_flags =
-      mode & RJ_INTERNAL_ARITH_ALU_SDWA ? flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK : flags;
-  return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
-      flags, exec_mask, mode, d, [&](uint64_t core_mode) {
-        return cdna_rcp_iflag<false>(core_flags, exec_mask, core_mode, d, a, state);
-      });
+  return gfx950_rcp_iflag<true>(flags, exec_mask, mode, d, a, state);
 }
 
 // Evaluate the inherited CDNA reciprocal and signed-zero status policy for active lanes.

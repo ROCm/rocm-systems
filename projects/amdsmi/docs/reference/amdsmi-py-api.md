@@ -1322,7 +1322,13 @@ finally:
 ### amdsmi_get_gpu_activity
 
 Description: Returns the engine usage for the given GPU.
-It is not supported on virtual machine guest
+It is not supported on virtual machine guest.
+On a GPU split into compute partitions (a mode other than SPX), `gfx_activity` is the
+partition's own, the mean busy percentage of its XCCs, when its partition metrics hold at
+least one XCC busy value of 0-100; `umc_activity` and `mm_activity` are then the whole GPU's
+on the first partition and 'N/A' on the others. Otherwise it reads as on an unsplit GPU: the
+first partition returns the whole GPU's activity, not its own, and the others raise
+`AmdSmiLibraryException`.
 
 Input parameters:
 
@@ -4164,8 +4170,8 @@ Output: Dictionary with fields
 `pcie_l0_to_recov_count_acc` | PCIe L0 to recovery state transition accumulated count |
 `pcie_replay_count_acc` | PCIe replay accumulated count |
 `pcie_replay_rover_count_acc` | PCIe replay rollover accumulated count |
-`xgmi_read_data_acc` | XGMI accumulated read data transfer size (KiloBytes) | KB
-`xgmi_write_data_acc` | XGMI accumulated write data transfer size (KiloBytes) | KB
+`xgmi_read_data_acc` | XGMI accumulated read data transfer size (KiloBytes). MI450 uses only the first element, its xGMI link to the CPU; the others are N/A. With amdgpu drivers before 7.2.4, MI450's value is the driver's raw count, not KB | KB
+`xgmi_write_data_acc` | XGMI accumulated write data transfer size (KiloBytes). MI450 uses only the first element, its xGMI link to the CPU; the others are N/A. With amdgpu drivers before 7.2.4, MI450's value is the driver's raw count, not KB | KB
 `current_gfxclks` | List of current gfx clock frequencies | MHz
 `current_socclks` | List of current soc clock frequencies | MHz
 `current_vclk0s` | List of current v0 clock frequencies | MHz

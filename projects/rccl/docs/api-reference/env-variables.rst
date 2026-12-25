@@ -871,13 +871,18 @@ internal slot.
     * - | ``NCCL_IB_MERGE_NICS``
         | Enables RCCL to combine several physical IB NICs that are close to the
           same GPU into a single logical network device (NIC Fusion). This allows
-          RCCL to aggregate the bandwidth of those NICs. Use
+          RCCL to aggregate the bandwidth of those NICs. NIC Fusion is on by
+          default on every fabric, AINIC included. With the ``IB-CAST``
+          transport, creating a fused NIC disables CTS offload and CTS inline
+          data for the process; the IB inline data setting is left unchanged.
+          All ranks must
+          reach the same fusion outcome: on AINIC, different settings, or a
+          different NIC topology with identical settings, select incompatible
+          CTS layouts and can hang connections. Use
           ``NCCL_NET_MERGE_LEVEL`` and ``NCCL_NET_FORCE_MERGE`` to control which
           NICs are combined.
       - | ``1``: Enabled (default).
         | ``0``: Disabled.
-        | On AINIC with the ``IB-CAST`` transport, merging is off unless this
-          variable is explicitly set to ``1``.
 
     * - | ``NCCL_NET_MERGE_LEVEL``
         | Sets the maximum topological distance between two NICs that can be

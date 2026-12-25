@@ -122,7 +122,7 @@ HIP_TEST_CASE(Unit_hipDeviceGetPCIBusId_Negative_PartialFill) {
  *    -# When the length of the output buffer is 0
  *      - Expected output: do not return `hipSuccess`
  *    -# When the length of the output buffer is less than 0
- *      - Expected output: do not return `hipSuccess`
+ *      - Expected output: do not return `hipSuccess`, do not write to the buffer
  *    -# When the device ordinal is negative (-1)
  *      - Expected output: do not return `hipSuccess`
  *    -# When the device ordinal is out of bounds
@@ -149,7 +149,9 @@ HIP_TEST_CASE(Unit_hipDeviceGetPCIBusId_NegTst) {
 
   // len < 0
   SECTION("len is less than 0") {
+    std::fill_n(pciBusId, MAX_DEVICE_LENGTH, 'G');
     REQUIRE_FALSE(hipDeviceGetPCIBusId(pciBusId, -1, device) == hipSuccess);
+    REQUIRE(std::count(pciBusId, pciBusId + MAX_DEVICE_LENGTH, 'G') == MAX_DEVICE_LENGTH);
   }
 
   // device = -1

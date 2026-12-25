@@ -44,6 +44,9 @@ class ShmemPtrTester : public Tester {
 
   char* dest      = nullptr;
   int* _available = nullptr;
+  /* Set by the kernel: 1 if device rocshmem_ptr() returned NULL for a
+   * non-symmetric address, 0 otherwise. */
+  int* _nonsym_null = nullptr;
 };
 
 #endif

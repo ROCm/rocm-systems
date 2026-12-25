@@ -57,7 +57,9 @@ public:
 
     void* allocate(size_t size, kfd_memory_kind_t kind, size_t alignment = 4096);
     void  deallocate(void* ptr);
-    bool  is_device_pointer(const void* ptr) const;
+    /// Leave a live queue's backing allocation mapped for KFD process teardown.
+    void retain_until_exit(void* ptr);
+    bool is_device_pointer(const void* ptr) const;
 
     amd_signal_t* allocate_signal();
     void          deallocate_signal(amd_signal_t* signal);

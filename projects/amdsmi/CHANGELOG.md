@@ -6,16 +6,39 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Changed
+
+- **`amdsmi_get_gpu_activity()` returns a compute partition's own GFX activity**.  
+  - In a compute partition mode other than SPX, the first partition's `gfx_activity` now reports that partition's own activity (the average busy of its XCCs) instead of the whole GPU's, also in `amd-smi metric`, `amd-smi monitor` and the default `amd-smi` view. It stays the whole GPU's when the partition metrics report no XCC busy value, and `umc_activity` and `mm_activity` stay the whole GPU's.
+
 ### Resolved Issues
+
+- **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
+  - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
 - **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
   - Documentation only; returned values and CLI output are unchanged.
 
+- **Fixed per-partition GFX, VCN and JPEG busy values showing `N/A` on MI450 GPUs**.  
+  - `amdsmi_get_gpu_partition_metrics_info()` and `amd-smi metric --partition` now report the busy values of each compute partition's XCCs and media engines.
+
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2.4 and later drivers**.  
+  - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With drivers before 7.2.4, MI450 still reports the driver's raw counts in these fields, not KB.
+
+- **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
+  - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
+
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
+
+- **Fixed GFX activity showing `N/A` on compute partitions after the first**.  
+  - On partitions whose partition metrics report XCC busy values, `amdsmi_get_gpu_activity()` now succeeds, with `umc_activity` and `mm_activity` `N/A` after the first, and `amd-smi metric --usage`, `amd-smi monitor` and the default `amd-smi` view show the partition's own GFX activity.
+
+- **Fixed `amd-smi metric --usage` engine busy values on GPUs split into compute partitions**.  
+  - On bare metal, when the driver provides partition metrics, `GFX_BUSY_INST`, `JPEG_BUSY` and `VCN_BUSY` now list only the partition's own XCCs and engines instead of the whole GPU's or a sibling partition's. The usage section is no longer `N/A` as a whole when the GFX, memory and multimedia activity cannot be read.
 
 ## amd_smi_lib for ROCm 10.3.0
 

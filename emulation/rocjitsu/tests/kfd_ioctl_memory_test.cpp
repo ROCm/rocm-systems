@@ -3876,6 +3876,61 @@ TEST_F(KfdIoctlTest, LocalAliasAdmissionRechecksBackingAfterProtectionAndPteChan
   EXPECT_EQ(admit(8, VmAccessKind::Read), VmAccessOutcome::Complete);
 }
 
+TEST_F(KfdIoctlTest, LocalAliasBindingFollowsPinsOfTheSameLiveGeneration) {
+  using namespace rocjitsu::amdgpu;
+  kfd_ioctl_alloc_memory_of_gpu_args allocation{};
+  allocation.size = 4096;
+  allocation.gpu_id = kGpuId;
+  allocation.flags = KFD_IOC_ALLOC_MEM_FLAGS_VRAM | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocation), 0);
+  void *host = driver_->mmap(nullptr, allocation.size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                             static_cast<off_t>(allocation.mmap_offset));
+  ASSERT_NE(host, MAP_FAILED);
+  uint32_t gpu_id = kGpuId;
+  kfd_ioctl_map_memory_to_gpu_args map{};
+  map.handle = allocation.handle;
+  map.n_devices = 1;
+  map.device_ids_array_ptr = reinterpret_cast<uint64_t>(&gpu_id);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_MAP_MEMORY_TO_GPU, &map), 0);
+
+  const uint32_t pid = driver_->local_process_id();
+  auto &vm = soc_->gpu_vm();
+  const auto handle = vm.find_vmid(pid);
+  ASSERT_TRUE(handle);
+  const std::array spans{MemoryIngressSpan{allocation.va_addr, 4, VmAccessKind::Write}};
+  const auto admit = [&](const GpuVmAccess &pin) {
+    return driver_->admit_gpu_alias_ingress(pid, kGpuId, pin, spans);
+  };
+  const GpuVmAccessBatchGuard batch;
+  const auto first = vm.snapshot_pinned(*handle);
+  const auto second = vm.snapshot_pinned(*handle);
+  ASSERT_TRUE(first && second);
+  ASSERT_NE(first->cache_identity(), second->cache_identity());
+  for (const auto *pin : {&*first, &*second, &*first}) {
+    const auto admission = admit(*pin);
+    EXPECT_EQ(admission.outcome, VmAccessOutcome::Complete);
+    EXPECT_TRUE(admission.permit);
+  }
+  EXPECT_EQ(driver_->admit_gpu_alias_ingress(pid, kGpuId + 1, *second, spans).outcome,
+            VmAccessOutcome::Faulted);
+  ASSERT_TRUE(vm.invalidate(*handle));
+  const auto replacement = vm.snapshot_pinned(*handle);
+  ASSERT_TRUE(replacement);
+  EXPECT_EQ(admit(*second).outcome, VmAccessOutcome::Revoked);
+  EXPECT_EQ(admit(*replacement).outcome, VmAccessOutcome::Complete);
+  EXPECT_EQ(admit(*first).outcome, VmAccessOutcome::Revoked);
+
+  const auto closing = vm.snapshot_pinned(*handle);
+  ASSERT_TRUE(closing);
+  ASSERT_EQ(driver_->close(), 0);
+  EXPECT_EQ(admit(*closing).outcome, VmAccessOutcome::Revoked);
+  ASSERT_GE(driver_->open(), 0);
+  EXPECT_EQ(admit(*closing).outcome, VmAccessOutcome::Revoked);
+  EXPECT_EQ(driver_->admit_gpu_alias_ingress(driver_->local_process_id(), kGpuId, *closing, spans)
+                .outcome,
+            VmAccessOutcome::Revoked);
+}
+
 TEST_F(KfdIoctlTest, LocalCacheableVramSdmaWriteCompletesBeforeAliasRetirement) {
   using rocjitsu::amdgpu::MemoryIngressSpan;
   using rocjitsu::amdgpu::Mtype;

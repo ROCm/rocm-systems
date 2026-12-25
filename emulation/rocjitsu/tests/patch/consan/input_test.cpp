@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../../data_only_code_object.h"
+#include "../../rewritable_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "target_fixture.h"
 
@@ -1380,6 +1382,24 @@ TEST(ConSanInput, Gfx1100UsesConcreteModelOnlyDecoder) {
   EXPECT_EQ(decoded.value()->execute, nullptr);
 }
 
+// An object with no code has nothing to instrument, which the refusal names apart from an invalid
+// image.
+TEST(ConSanInput, RefusesAnObjectWithNoCodeAsNothingToRewrite) {
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> image =
+        test_support::make_data_only_code_object(kTarget.elf_machine, empty_text);
+    InputError error;
+    EXPECT_TRUE(build_input_program(image, kTarget, "target", error).failed());
+    EXPECT_EQ(error.code, InputErrorCode::NothingToRewrite);
+    EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::ContainsCode));
+    InputError prepared;
+    EXPECT_TRUE(prepare_image_best_effort(image, kTarget, {}, prepared).failed());
+    EXPECT_EQ(prepared.code, InputErrorCode::NothingToRewrite);
+    EXPECT_EQ(prepared.message, elf_assumption_message(ElfAssumption::ContainsCode));
+  }
+}
+
 TEST(ConSanInput, Gfx1100RequiresConcreteIdentityBeforeImageValidation) {
   const TargetProfile *profile = target_profile("gfx1100");
   ASSERT_NE(profile, nullptr);
@@ -1425,6 +1445,36 @@ TEST(ConSanInput, MissingEntryAndAdditionalKernelHaveDistinctDiagnostics) {
   EXPECT_TRUE(build_input_program(image, target, "test_kernel0", error).failed());
   EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
   EXPECT_EQ(error.message, "ConSan requires a single-kernel code object; found 2 kernels");
+}
+
+// Admission refuses an image that breaks an ELF layout assumption before any analysis. Here a
+// second allocated section is marked executable (ElfAssumption::OneExecutableText).
+TEST(ConSanInput, RejectsAnImageWithASecondExecutableSection) {
+  const test::TargetMode mode{.target = "gfx950", .wave_size = 64};
+  const TargetProfile &target = *target_profile(mode.target);
+  std::vector<uint8_t> image = test::read_fixture(test::target_fixture_path(mode, "group-1"));
+  ASSERT_FALSE(image.empty());
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  bool marked = false;
+  for (size_t index = 1; index < header.e_shnum && !marked; ++index) {
+    const uint64_t offset = header.e_shoff + index * sizeof(Elf64_Shdr);
+    Elf64_Shdr section{};
+    std::memcpy(&section, image.data() + offset, sizeof(section));
+    if (section.sh_type == SHT_PROGBITS && section.sh_size != 0 &&
+        (section.sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) == SHF_ALLOC) {
+      section.sh_flags |= SHF_EXECINSTR;
+      std::memcpy(image.data() + offset, &section, sizeof(section));
+      marked = true;
+    }
+  }
+  ASSERT_TRUE(marked);
+  InputError error;
+  EXPECT_TRUE(build_image_entry_program(image, target, "lds_producer_consumer", error, {},
+                                        FlatPolicy::Likely, ScopeKind::ExecutionTrace)
+                  .failed());
+  EXPECT_EQ(error.code, InputErrorCode::InvalidImage);
+  EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::OneExecutableText));
 }
 
 TEST(ConSanInputTrace, RejectsVgprOnlyMfmaAndSmfmacWithoutProvenSpacing) {
@@ -1667,7 +1717,7 @@ protected:
     for (uint32_t offset = sizeof(uint32_t); offset < first_size; offset += sizeof(uint32_t)) {
       std::memcpy(patched.data() + anchor + offset, &nop, sizeof(nop));
     }
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     ASSERT_TRUE(patcher.replace_text(patched));
     image = std::move(patcher).emit();
   }
@@ -2093,7 +2143,7 @@ TEST_F(ConSanInputFixture, LdsAccessOrderAtAJoinIncludesEveryPredecessor) {
       std::memcpy(words.data() + first + 10, text.data() + write, 8);
     }
     words[first + 12] = backward_branch.value();
-    CodeObjectPatcher patcher(source);
+    CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
     ASSERT_TRUE(patcher.replace_text(
         {reinterpret_cast<const uint8_t *>(words.data()), words.size() * sizeof(uint32_t)}));
     const std::vector<uint8_t> joined = std::move(patcher).emit();
@@ -2142,7 +2192,7 @@ TEST_F(ConSanInputFixture, MutuallyExclusiveArmsReceiveSourceOrderedSiteIds) {
   }
   words[4] = terminator.value();
   words[12] = terminator.value();
-  CodeObjectPatcher patcher(source);
+  CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(source);
   ASSERT_TRUE(patcher.replace_text(
       {reinterpret_cast<const uint8_t *>(words.data()), words.size() * sizeof(uint32_t)}));
   const std::vector<uint8_t> branched = std::move(patcher).emit();

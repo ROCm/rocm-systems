@@ -6,6 +6,8 @@
 #include "backends/posix/backend.hpp"
 #include "common/static_object.hpp"
 #include "core/state.hpp"
+#include "logger/debug.hpp"
+#include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/types.hpp"
 
 #include <fmt/format.h>
@@ -18,6 +20,7 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace rocprofsys::services::threads
@@ -53,6 +56,7 @@ join_sorted(const std::unordered_set<pid_type>& tids)
 void
 thread_registry::add_thread(pid_type tid, thread_kind kind)
 {
+    const std::lock_guard publish{ m_publish_mutex };
     {
         const auto            internal = state::thread::scoped(state::thread::Internal);
         const std::lock_guard lock{ m_mutex };
@@ -80,7 +84,7 @@ thread_registry::add_thread(pid_type tid, thread_kind kind)
     {
         return;
     }
-    for(auto* subscriber : subscribers_snapshot())
+    for(const auto& subscriber : live_subscribers())
     {
         subscriber->register_thread(tid);
     }
@@ -89,7 +93,8 @@ thread_registry::add_thread(pid_type tid, thread_kind kind)
 void
 thread_registry::remove_thread(pid_type tid)
 {
-    bool is_application = false;
+    const std::lock_guard publish{ m_publish_mutex };
+    bool                  is_application = false;
     {
         const auto            internal = state::thread::scoped(state::thread::Internal);
         const std::lock_guard lock{ m_mutex };
@@ -97,7 +102,7 @@ thread_registry::remove_thread(pid_type tid)
     }
     if(is_application)
     {
-        for(auto* subscriber : subscribers_snapshot())
+        for(const auto& subscriber : live_subscribers())
         {
             subscriber->unregister_thread(tid);
         }
@@ -119,6 +124,20 @@ thread_registry::remove_thread(pid_type tid)
     }
 }
 
+void
+thread_registry::register_main_thread()
+{
+    // Not created by pthread_create, so the gotcha never registers it; init may run on a
+    // helper thread (attach).
+    auto const tid = backends::posix::backend::current_pid();
+    if(contains(tid))
+    {
+        return;
+    }
+    add_thread(tid, thread_kind::application);
+    LOG_DEBUG("Thread {} registered as application (main thread)", tid);
+}
+
 bool
 thread_registry::contains(pid_type tid) const
 {
@@ -136,19 +155,40 @@ thread_registry::is_internal(pid_type tid) const
 }
 
 void
-thread_registry::subscribe(thread_subscriber_interface& subscriber)
+thread_registry::subscribe(std::weak_ptr<thread_subscriber_interface> subscriber)
 {
-    const auto            internal = state::thread::scoped(state::thread::Internal);
-    const std::lock_guard lock{ m_mutex };
-    m_subscribers.push_back(&subscriber);
+    const std::shared_ptr<thread_subscriber_interface> live{ subscriber };
+    const std::lock_guard                              publish{ m_publish_mutex };
+    std::vector<pid_type>                              existing;
+    {
+        const auto            internal = state::thread::scoped(state::thread::Internal);
+        const std::lock_guard lock{ m_mutex };
+        m_subscribers.push_back(std::move(subscriber));
+        existing.assign(m_application.begin(), m_application.end());
+    }
+    std::ranges::sort(existing);
+    for(const auto tid : existing)
+    {
+        live->register_thread(tid);
+    }
 }
 
-std::vector<thread_subscriber_interface*>
-thread_registry::subscribers_snapshot() const
+std::vector<std::shared_ptr<thread_subscriber_interface>>
+thread_registry::live_subscribers()
 {
+    std::vector<std::shared_ptr<thread_subscriber_interface>> live;
     const auto            internal = state::thread::scoped(state::thread::Internal);
     const std::lock_guard lock{ m_mutex };
-    return m_subscribers;
+    for(const auto& subscriber : m_subscribers)
+    {
+        if(auto alive = subscriber.lock())
+        {
+            live.push_back(std::move(alive));
+        }
+    }
+    std::erase_if(m_subscribers,
+                  [](const auto& subscriber) { return subscriber.expired(); });
+    return live;
 }
 
 void
@@ -156,9 +196,11 @@ thread_registry::reset_after_fork(pid_type forking_tid) noexcept
 {
     // fork() may have caught another thread inside insert/erase, so the inherited sets
     // can be torn: rebuild them in place instead of walking them with clear().
+    std::construct_at(&m_publish_mutex);
     std::construct_at(&m_mutex);
     std::construct_at(&m_internal);
     std::construct_at(&m_application);
+    std::construct_at(&m_subscribers);
 
     if(!g_current_kind.has_value())
     {

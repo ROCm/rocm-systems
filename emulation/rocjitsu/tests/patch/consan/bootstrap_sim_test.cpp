@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../../rewritable_test_util.h"
 #include "aql_queue.h"
 #include "config_test_util.h"
 #include "group_flat_oracle.h"
@@ -211,7 +212,7 @@ protected:
       ASSERT_TRUE(plan);
       result.context_sgpr = plan->storage.persistent_base;
       AmdGpuCodeObject object(image.data(), image.size());
-      CodeObjectPatcher patcher(object);
+      CodeObjectPatcher patcher = rocjitsu::test_support::rewritable_patcher(object);
       std::vector<uint8_t> text(patcher.text_bytes().begin(), patcher.text_bytes().end());
       ASSERT_TRUE(
           append_nop_padding(text,

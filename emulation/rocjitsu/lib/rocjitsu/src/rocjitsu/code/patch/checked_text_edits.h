@@ -19,6 +19,7 @@ class CodeObjectPatcher;
 class Decoder;
 class InstructionBoundaries;
 class Instrumentor;
+class RewritableCodeObject;
 
 enum class CheckedTextEditKind { Instruction, Cdna5TerminalExit };
 
@@ -47,9 +48,10 @@ private:
   CheckedTextEdits(const AmdGpuCodeObject &source, Decoder &decoder,
                    const InstructionBoundaries &boundaries, const TextEditReferences &references,
                    rocjitsu::IsaFamily architecture);
-  static Result validate_source_extent(const AmdGpuCodeObject &source, TextEditError &error);
+  static Result validate_source_extent(const RewritableCodeObject &rewritable,
+                                       TextEditError &error);
   static FailureOr<TextEditReferences>
-  collect_references(const AmdGpuCodeObject &source, rocjitsu::IsaFamily architecture,
+  collect_references(const RewritableCodeObject &rewritable, rocjitsu::IsaFamily architecture,
                      const InstructionBoundaries &boundaries, const CodeObjectPatcher &patcher,
                      std::span<const uint64_t> kernel_entries, TextEditError &error);
   Result validate_source_edits(std::span<const CheckedTextEdit> edits, TextEditError &error) const;

@@ -158,6 +158,10 @@ class _FakeHelpers:
     def is_linux(self):
         return True
 
+    # A GPU that is not split into compute partitions.
+    def is_split_compute_partition(self, _handle, _partition_id=None):
+        return False
+
     def check_required_groups(self):
         pass
 
@@ -168,7 +172,7 @@ class _FakeHelpers:
         return "mock-os"
 
     def _get_metric_version_and_partition_info(self, *args, **kwargs):
-        return {"num_partition": self._num_partition}
+        return {"num_partition": self._num_partition, "partition_id": 0}
 
     def unit_format(self, logger, value, unit):
         if isinstance(value, list):

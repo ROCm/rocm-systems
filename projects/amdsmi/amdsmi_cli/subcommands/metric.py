@@ -33,6 +33,15 @@ def _flatten_with_prefix(node: dict, prefix: str) -> dict:
     return flat
 
 
+def _holds_a_value(node) -> bool:
+    """Whether ``node``, or any item of its nested lists and dicts, is not "N/A"."""
+    if isinstance(node, dict):
+        return any(_holds_a_value(item) for item in node.values())
+    if isinstance(node, list):
+        return any(_holds_a_value(item) for item in node)
+    return node != "N/A"
+
+
 # hwmon native integer -> (divisor, display unit); shown as C, V and W like `sensors`.
 _NIC_SENSOR_DISPLAY = {
     "MILLIDEGREE_CELSIUS": (1000, "C"),
@@ -386,17 +395,42 @@ class MetricCommands:
 
         # Fetch partition metrics once per GPU; the sections below reuse this result.
         # --partition is only registered on baremetal Linux, so gate on the same
-        # platform condition before reading args.partition.
+        # platform condition before reading args.partition. Without --partition,
+        # only the usage section reads them, and only for one compute partition of
+        # a split GPU.
         gpu_partition_metrics = None
-        if self.helpers.is_baremetal() and self.helpers.is_linux() and args.partition:
-            try:
-                gpu_partition_metrics = amdsmi_interface.amdsmi_get_gpu_partition_metrics_info(
-                    args.gpu
-                )
-            except amdsmi_exception.AmdSmiLibraryException as e:
-                logging.debug(
-                    "Failed to get partition metrics for gpu %s | %s", gpu_id, e.get_error_info()
-                )
+        split_partition_metrics = None
+        # If a split GPU's partition metrics exist but cannot be read, its busy rows are N/A,
+        # like the library's GFX activity.
+        split_partition_metrics_unreadable = False
+        if (
+            self.helpers.is_baremetal()
+            and self.helpers.is_linux()
+            and (args.partition or args.usage)
+        ):
+            split = args.usage and self.helpers.is_split_compute_partition(
+                args.gpu, partition_metric_info["partition_id"]
+            )
+            if args.partition or split:
+                partition_metrics = None
+                try:
+                    partition_metrics = amdsmi_interface.amdsmi_get_gpu_partition_metrics_info(
+                        args.gpu
+                    )
+                except amdsmi_exception.AmdSmiLibraryException as e:
+                    split_partition_metrics_unreadable = split and (
+                        e.get_error_code()
+                        != amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                    )
+                    logging.debug(
+                        "Failed to get partition metrics for gpu %s | %s",
+                        gpu_id,
+                        e.get_error_info(),
+                    )
+                if args.partition:
+                    gpu_partition_metrics = partition_metrics
+                else:
+                    split_partition_metrics = partition_metrics
 
         if self.logger.is_json_format():
             values_dict["gpu"] = int(gpu_id)
@@ -513,7 +547,19 @@ class MetricCommands:
         if "usage" in current_platform_args:
             if args.usage:
                 try:
-                    engine_usage = amdsmi_interface.amdsmi_get_gpu_activity(args.gpu)
+                    # A failed activity read leaves its three fields N/A rather than
+                    # dropping what the other reads below return.
+                    activity_read = True
+                    try:
+                        engine_usage = amdsmi_interface.amdsmi_get_gpu_activity(args.gpu)
+                    except amdsmi_exception.AmdSmiLibraryException as e:
+                        activity_read = False
+                        engine_usage = dict.fromkeys(
+                            ("gfx_activity", "umc_activity", "mm_activity"), "N/A"
+                        )
+                        logging.debug(
+                            "Failed to get gpu activity for gpu %s | %s", gpu_id, e.get_error_info()
+                        )
                     logging.debug(f"engine_usage dictionary = {engine_usage}")
 
                     # TODO: move vcn_activity and jpeg_activity into amdsmi_get_gpu_activity
@@ -552,6 +598,19 @@ class MetricCommands:
                                     list(vcn_busy) if isinstance(vcn_busy, list) else vcn_busy
                                 )
                             engine_usage["vcn_busy"] = new_xcp_dict
+                    elif split_partition_metrics is not None:
+                        # Row 0 of a compute partition's own metrics holds its own XCCs
+                        # and engines. The whole GPU's rows match partition indexes only
+                        # in tables that keep one row per partition.
+                        for key in ("gfx_busy_inst", "jpeg_busy", "vcn_busy"):
+                            rows = split_partition_metrics.get(f"xcp_stats.{key}", "N/A")
+                            if isinstance(rows, list) and rows:
+                                own_row = rows[0]
+                                engine_usage[key] = {
+                                    "xcp_0": list(own_row) if isinstance(own_row, list) else own_row
+                                }
+                    elif split_partition_metrics_unreadable:
+                        pass
                     elif num_partition != "N/A":
                         # Socket-level metrics with partition support (existing behavior)
                         new_xcp_dict = {}
@@ -591,6 +650,9 @@ class MetricCommands:
                             engine_usage["vcn_busy"] = "N/A"
 
                     logging.debug(f"After updates to engine_usage dictionary = {engine_usage}")
+                    # The section is N/A as a whole when the activity read failed and no
+                    # other read returned a value.
+                    section_has_value = activity_read or _holds_a_value(engine_usage)
 
                     for key, value in engine_usage.items():
                         activity_unit = "%"
@@ -637,7 +699,7 @@ class MetricCommands:
                             elif value != "N/A":
                                 engine_usage[key] = {"value": value, "unit": activity_unit}
 
-                    values_dict["usage"] = engine_usage
+                    values_dict["usage"] = engine_usage if section_has_value else "N/A"
                 except Exception as e:
                     values_dict["usage"] = "N/A"
                     logging.debug("Failed to get gpu activity for gpu %s | %s", gpu_id, e)
