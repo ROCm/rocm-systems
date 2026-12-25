@@ -1243,7 +1243,7 @@ For attachment profiling of running processes:
 
     advanced_options.add_argument(
         "--attach-duration-msec",
-        help="""When --pid is used, sets the amount of time in milliseconds the profiler will be attached before detaching. When unset, the profiler will wait until Enter is pressed to detach.""",
+        help="""When --pid is used, sets the amount of time in milliseconds the profiler will be attached before detaching. When unset, the profiler will wait until Enter is pressed to detach. If standard input reaches end-of-file first, for example when run from a script, the profiler stays attached until the target exits.""",
         type=int,
         default=None,
     )
