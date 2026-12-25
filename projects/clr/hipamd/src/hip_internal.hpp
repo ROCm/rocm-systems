@@ -695,6 +695,15 @@ namespace hip {
     void RemoveStream(Stream* stream);
     /// Returns true if stream belongs to this device
     bool StreamExists(const Stream* stream);
+    /// Keeps an idle internal stream of a destroyed graph exec, for the next exec to reuse.
+    /// Doesn't wait for queue work, so a completion callback can call it.
+    void ParkGraphStream(Stream* stream);
+    /// Takes a stream kept by ParkGraphStream(), or returns nullptr
+    Stream* TakeGraphStream();
+    /// Counts a graph launch as in flight on this device, until EndGraphLaunch()
+    void BeginGraphLaunch() { ++graph_launches_; }
+    /// Called once the launch's completion callback is done with the device
+    void EndGraphLaunch() { --graph_launches_; }
     /// Synchronize all streams (optionally only blocking ones)
     void SyncAllStreams(bool cpu_wait = true, bool wait_blocking_streams_only = false);
     /// Returns and clears an async error from blocking streams on this device
@@ -766,6 +775,8 @@ namespace hip {
     std::recursive_mutex lock_;                //!< Device-wide lock
     std::shared_mutex streamSetLock_;          //!< Guards streamSet_ (reader-writer)
     std::unordered_set<hip::Stream*> streamSet_; //!< Active streams on this device
+    std::vector<hip::Stream*> idle_graph_streams_; //!< Kept by ParkGraphStream(); in streamSet_
+    std::atomic<uint32_t> graph_launches_{0};  //!< Graph launches whose callback hasn't returned
     amd::Context* context_;                    //!< ROCclr context
     int deviceId_;                             //!< Cached device ID (avoids linear scan)
     Stream* null_stream_ = nullptr;            //!< Default (null/legacy) stream

@@ -132,6 +132,12 @@ void Device::AddSafeStream(Stream* event_stream, Stream* wait_stream) {
 
 // ================================================================================================
 void Device::Reset() {
+  // The completion callback of a graph launch can delete its exec, which uses the pools and
+  // streams deleted below. Wait for the callbacks, as hipDeviceGraphMemTrim does, unless the GPU
+  // is in an error state (HIP_SKIP_ABORT_ON_GPU_ERROR): they may then never run.
+  while (graph_launches_ != 0 && !amd::Device::IsGPUInError()) {
+    amd::Os::yield();
+  }
   // Free any deferred IPC-event signals before tearing the device down.
   DrainDeferredIpcSignals();
   {
@@ -257,10 +263,29 @@ bool Device::StreamExists(const Stream* stream) {
 }
 
 // ================================================================================================
+void Device::ParkGraphStream(Stream* stream) {
+  std::unique_lock lock(streamSetLock_);
+  idle_graph_streams_.push_back(stream);
+}
+
+// ================================================================================================
+Stream* Device::TakeGraphStream() {
+  std::unique_lock lock(streamSetLock_);
+  if (idle_graph_streams_.empty()) {
+    return nullptr;
+  }
+  Stream* stream = idle_graph_streams_.back();
+  idle_graph_streams_.pop_back();
+  return stream;
+}
+
+// ================================================================================================
 void Device::destroyAllStreams() {
   std::vector<Stream*> toBeDeleted;
   {
-    std::shared_lock lock(streamSetLock_);
+    std::unique_lock lock(streamSetLock_);
+    // The idle graph streams are in streamSet_ and destroyed with the rest.
+    idle_graph_streams_.clear();
     toBeDeleted.reserve(streamSet_.size());
     for (auto* stream : streamSet_) {
       if (!stream->Null()) {

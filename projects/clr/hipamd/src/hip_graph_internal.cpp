@@ -6,6 +6,8 @@
 
 #include "hip_graph_internal.hpp"
 
+#include <utility>
+
 #define CASE_STRING(X, C)                                                                          \
   case X:                                                                                          \
     case_string = #C;                                                                              \
@@ -52,6 +54,39 @@ std::unordered_set<GraphExecBase*> GraphExecBase::graphExecSet_;
 // Guards global exec graph set
 // we have graphExec object as part of child graph and we need recursive lock
 std::recursive_mutex GraphExecBase::graphExecSetLock_;
+
+namespace {
+thread_local bool tls_in_launch_complete = false;
+
+// Marks the thread as dropping a launch's reference, for GraphExecBase::InLaunchComplete().
+class ScopedLaunchComplete {
+ public:
+  ScopedLaunchComplete() : outer_(std::exchange(tls_in_launch_complete, true)) {}
+  ~ScopedLaunchComplete() { tls_in_launch_complete = outer_; }
+
+ private:
+  const bool outer_;
+};
+
+// Returns an internal stream on dev_id for a graph exec: an idle one a destroyed exec left, or
+// a new one. Returns nullptr if the stream can't be created.
+hip::Stream* AcquireInternalStream(int dev_id) {
+  if (hip::Stream* idle = g_devices[dev_id]->TakeGraphStream()) {
+    return idle;
+  }
+  auto* stream = new hip::Stream(g_devices[dev_id], hip::Stream::Priority::Normal,
+                                 hipStreamNonBlocking);
+  if (!stream->Create()) {
+    hip::Stream::Destroy(stream);
+    return nullptr;
+  }
+  return stream;
+}
+}  // namespace
+
+// ================================================================================================
+bool GraphExecBase::InLaunchComplete() { return tls_in_launch_complete; }
+
 // Serialize the creation of internal streams from multiple threads, ensuring that each stream is
 // mapped to different HSA queues.
 std::recursive_mutex GraphExecBase::graphExecStreamCreateLock_;
@@ -1388,13 +1423,10 @@ hipError_t GraphExecBase::CreateStreams(uint32_t num_streams, int devId) {
   // stream avoids colliding with them at creation time.
   std::unordered_set<uint64_t> used_qids;
   for (uint32_t i = 0; i < max_streams; ++i) {
-    auto stream = new hip::Stream(g_devices[devId], hip::Stream::Priority::Normal,
-                                  hipStreamNonBlocking);
-
-    if (!stream->Create()) {
+    hip::Stream* stream = AcquireInternalStream(devId);
+    if (stream == nullptr) {
       ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] Failed to create stream %u for device %d",
               i, devId);
-      hip::Stream::Destroy(stream);
       for (auto& created_stream : parallel_streams_[devId]) {
         created_stream->vdev()->UnpinQueue();
         hip::Stream::Destroy(created_stream);
@@ -1436,12 +1468,10 @@ hipError_t GraphExecBase::EnsureCrossDeviceStream() {
     return hipErrorInvalidDevice;
   }
 
-  auto stream = new hip::Stream(g_devices[captureDeviceId_], hip::Stream::Priority::Normal,
-                                hipStreamNonBlocking);
-  if (!stream->Create()) {
+  hip::Stream* stream = AcquireInternalStream(captureDeviceId_);
+  if (stream == nullptr) {
     ClPrint(amd::LOG_ERROR, amd::LOG_CODE,
             "[hipGraph] Failed to create cross-device stream for device %d", captureDeviceId_);
-    hip::Stream::Destroy(stream);
     return hipErrorOutOfMemory;
   }
 
@@ -1981,8 +2011,30 @@ bool GraphExecSegmented::ShouldCollapseToSingleStream() const {
 // whose refcount to drop and all root/child signal sets to recycle.
 struct GraphLaunchCleanup {
   GraphExecBase* exec;
+  //! The devices whose graph memory pool or streams deleting exec uses. They count the launch
+  //! as in flight until OnLaunchComplete returns, because it can delete the exec.
+  hip::Device* devices[2] = {};
   std::vector<GraphLaunchSignalSet> signal_sets;
 };
+
+// ================================================================================================
+GraphLaunchCleanup* GraphExecBase::NewLaunchCleanup() {
+  auto* cleanup = new GraphLaunchCleanup();
+  cleanup->exec = this;
+  cleanup->devices[0] = Device();
+  // The internal streams are on the capture device, which is another device if the graph was
+  // captured on one device and instantiated on another.
+  if (captureDeviceId_ >= 0 && static_cast<size_t>(captureDeviceId_) < g_devices.size() &&
+      g_devices[captureDeviceId_] != Device()) {
+    cleanup->devices[1] = g_devices[captureDeviceId_];
+  }
+  for (auto* device : cleanup->devices) {
+    if (device != nullptr) {
+      device->BeginGraphLaunch();
+    }
+  }
+  return cleanup;
+}
 
 // ================================================================================================
 // GraphExecClassic — PAL/Windows path: classic topological enqueue, no AQL capture.
@@ -2120,8 +2172,7 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   marker->setCommandEntryScope(amd::Device::kCacheStateIgnore);
   amd::Event& event = marker->event();
   constexpr bool kBlocking = false;
-  auto* cleanup = new GraphLaunchCleanup();
-  cleanup->exec = this;
+  auto* cleanup = NewLaunchCleanup();
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     launch_stream->finish();
     GraphExecBase::OnLaunchComplete(nullptr, CL_COMPLETE, cleanup);
@@ -3127,8 +3178,19 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
   for (auto& signal_set : cleanup->signal_sets) {
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
+  hip::Device* devices[2] = {cleanup->devices[0], cleanup->devices[1]};
   delete cleanup;
-  execBase->release();
+  {
+    // This is the last reference if hipGraphExecDestroy was called while the launch was in
+    // flight. The exec is then deleted here, without waiting for queue work.
+    ScopedLaunchComplete in_launch_complete;
+    execBase->release();
+  }
+  for (auto* device : devices) {
+    if (device != nullptr) {
+      device->EndGraphLaunch();
+    }
+  }
 }
 
 // ================================================================================================
@@ -4052,8 +4114,7 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   }
   amd::Event& event = CallbackCommand->event();
   constexpr bool kBlocking = false;
-  auto* cleanup = new GraphLaunchCleanup();
-  cleanup->exec = this;
+  auto* cleanup = NewLaunchCleanup();
   cleanup->signal_sets = std::move(launch_signal_sets);
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
     // setCallback essentially never fails, but if it does the launch's GPU work

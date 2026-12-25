@@ -12,6 +12,7 @@
 #include "platform/vmheap.hpp"
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace hip {
 
@@ -298,7 +299,7 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
 
   /// Add a safe stream for quick looks-ups if event dependencies option is enabled
   void AddSafeStream(Stream* event_stream, Stream* wait_stream) {
-    std::scoped_lock lock(lock_pool_ops_);
+    auto lock = LockOps();
     if (EventDependencies()) {
       free_heap_.AddSafeStream(event_stream, wait_stream);
     }
@@ -343,22 +344,44 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
 
   /// Increments refcount for the given memory in either busy or free heap
   void IncrementRefCount(amd::Memory* memory) {
-    std::scoped_lock lock(lock_pool_ops_);
+    auto lock = LockOps();
     busy_heap_.IncrementRefCount(memory);
     free_heap_.IncrementRefCount(memory);
   }
 
   /// Decrements refcount for the given memory in either busy or free heap
   void DecrementRefCount(amd::Memory* memory) {
-    std::scoped_lock lock(lock_pool_ops_);
+    auto lock = LockOps();
     busy_heap_.DecrementRefCount(memory);
     free_heap_.DecrementRefCount(memory);
+  }
+
+  /// As DecrementRefCount, but applied at the next pool operation. For a caller that must not
+  /// wait for lock_pool_ops_: its holder can wait for GPU work (Heap::FindMemory).
+  void DeferDecrementRefCount(amd::Memory* memory) {
+    std::scoped_lock lock(lock_deferred_);
+    deferred_decrements_.push_back(memory);
   }
 
  private:
   MemoryPool() = delete;
   MemoryPool(const MemoryPool&) = delete;
   MemoryPool& operator=(const MemoryPool&) = delete;
+
+  /// Locks lock_pool_ops_ and applies the decrements DeferDecrementRefCount queued.
+  std::unique_lock<std::recursive_mutex> LockOps() {
+    std::unique_lock<std::recursive_mutex> lock(lock_pool_ops_);
+    std::vector<amd::Memory*> deferred;
+    {
+      std::scoped_lock deferred_lock(lock_deferred_);
+      deferred.swap(deferred_decrements_);
+    }
+    for (auto* memory : deferred) {
+      busy_heap_.DecrementRefCount(memory);
+      free_heap_.DecrementRefCount(memory);
+    }
+    return lock;
+  }
 
   Heap busy_heap_;  //!< Heap of busy allocations
   Heap free_heap_;  //!< Heap of freed allocations
@@ -384,6 +407,10 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   hip::Device* device_;      //!< Hip device the heap will reside
   SharedMemPool* shared_;    //!< Pointer to shared memory for IPC
   uint64_t max_total_size_;  //!< Max of total reserved memory in the pool since last reset
+
+  // DeferDecrementRefCount() queues here; LockOps() applies the queue.
+  std::mutex lock_deferred_;
+  std::vector<amd::Memory*> deferred_decrements_;
 };
 
 
