@@ -437,9 +437,9 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_HierLsaLDST(ncclSymkDe
   int nSendWarps = min(max((2 * nWarps * sendReads + allReads) / (2 * allReads), 1), nWarps - 1);
   int warp = threadIdx.x / WARP_SIZE;
   bool sender = warp < nSendWarps;
-  ncclCoopWarpSpan role(sender ? 0 : nSendWarps, sender ? nSendWarps : nWarps - nSendWarps, sender ? 0 : 1);
+  ncclSymkWarpSpan role(sender ? 0 : nSendWarps, sender ? nSendWarps : nWarps - nSendWarps, sender ? 0 : 1);
 
-  ncclCoopNamedBarrierInit();
+  ncclSymkWarpSpanInit();
   bar.sync(ncclCoopCta(), cuda::memory_order_acquire);
   if NCCL_IF_CONSTEXPR (EnableProfiler) ncclSymkProfilerPhase(args, NCCL_KERNEL_PHASE_AFTER_OPEN);
 
