@@ -159,6 +159,17 @@ else()
     target_link_libraries(rocprofiler-sdk-yaml-cpp INTERFACE yaml-cpp::yaml-cpp)
 endif()
 
+# an external yaml-cpp archive may not be built with hidden visibility, so keep its
+# symbols out of the dynamic symbol table of every shared library that links it
+get_target_property(_yaml_cpp_type yaml-cpp::yaml-cpp TYPE)
+if(_yaml_cpp_type STREQUAL "STATIC_LIBRARY")
+    target_link_options(
+        rocprofiler-sdk-yaml-cpp
+        INTERFACE
+        $<BUILD_INTERFACE:LINKER:--exclude-libs,$<TARGET_LINKER_FILE_NAME:yaml-cpp::yaml-cpp>>
+        )
+endif()
+
 # checkout submodule if not already checked out or clone repo if no .gitmodules file
 rocprofiler_checkout_git_submodule(
     RECURSIVE

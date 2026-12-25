@@ -55,6 +55,10 @@ target_link_libraries(
         $<BUILD_INTERFACE:Threads::Threads>
 )
 
+# static archives linked in here (spdlog, fmt, ...) may not be built with hidden
+# visibility, so keep their symbols out of the dynamic symbol table
+target_link_options(rocprofiler-systems-dl-library PRIVATE "LINKER:--exclude-libs=ALL")
+
 add_target_cxx_flag_if_avail(rocprofiler-systems-dl-library "-ftls-model=global-dynamic")
 add_target_cxx_flag_if_avail(rocprofiler-systems-dl-library "-g3")
 
