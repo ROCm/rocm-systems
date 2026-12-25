@@ -63,6 +63,7 @@ typedef struct BlitCodeInfo {
   uint64_t code_handle_;
   uint32_t group_segment_size_;
   uint32_t private_segment_size_;
+  uint32_t kernarg_segment_size_;
 } BlitCodeInfo;
 
 class BlitKernel {
