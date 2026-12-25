@@ -1362,6 +1362,36 @@ TEST(MemoryWaitExecutionTest, CheckedLdsLoadPreservesPartialWaitsAndDeclinesOver
     state.wait(km, 0);
   }
   EXPECT_TRUE(state.empty());
+  for (const auto opcode : {cdna5::kDsLoad2addrB32Vds, cdna5::kDsLoad2addrStride64B32Vds,
+                            cdna5::kDsLoad2addrB64Vds, cdna5::kDsLoad2addrStride64B64Vds}) {
+    SCOPED_TRACE(opcode);
+    const uint8_t width =
+        opcode == cdna5::kDsLoad2addrB32Vds || opcode == cdna5::kDsLoad2addrStride64B32Vds ? 2 : 4;
+    auto dual =
+        decoder->decode_window(cdna5::build_vds(opcode, {.offset1 = 1, .addr = 2, .vdst = 8}));
+    ASSERT_TRUE(dual.succeeded());
+    ASSERT_TRUE(issue(a));
+    ASSERT_TRUE(issue(dual));
+    EXPECT_EQ(state.outstanding(ds), 2u);
+    state.wait(ds, 1);
+    ASSERT_EQ(state.events().size(), 1u);
+    EXPECT_EQ(state.events().front().reg, (RegisterRef{RegClass::VGPR, 8, width}));
+    EXPECT_EQ(state.events().front().lanes, lanes);
+    auto conflict = load(8 + width - 1, 4);
+    ASSERT_TRUE(conflict.succeeded());
+    EXPECT_FALSE(issue(conflict));
+    state.wait(ds, 0);
+    EXPECT_TRUE(state.empty());
+
+    auto outside = decoder->decode_window(
+        cdna5::build_vds(opcode, {.addr = 2, .vdst = static_cast<uint8_t>(17 - width)}));
+    ASSERT_TRUE(outside.succeeded());
+    EXPECT_FALSE(issue(outside));
+    cu->track_memory_wait(*outside.value(), *wf);
+    EXPECT_EQ(state.outstanding(ds), 1u);
+    EXPECT_TRUE(state.events().empty());
+    state.wait(ds, 0);
+  }
   ASSERT_TRUE(issue(a));
   wf->halt();
 }
