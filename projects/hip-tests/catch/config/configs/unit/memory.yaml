@@ -370,6 +370,9 @@ memory:
   Unit_hipHostRegister_SharedLockDeviceSubset:
     <<: *level_default
     tags: [multigpu, P1]
+  Unit_hipHostRegister_CanUseHostPointerAttribute:
+    <<: *level_default
+    tags: [alloc]
   Unit_hipHostRegister_SameChunkRepeat:
     <<: *level_default
     tags: [alloc, P1]

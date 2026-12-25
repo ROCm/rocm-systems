@@ -836,7 +836,8 @@ hipError_t ihipGetDeviceProperties(hipDeviceProp_t* props, int device) {
   deviceProps.managedMemory = info.hmmSupported_;
   deviceProps.concurrentManagedAccess = info.hmmSupported_;
   deviceProps.directManagedMemAccessFromHost = info.hmmDirectHostAccess_;
-  deviceProps.canUseHostPointerForRegisteredMem = info.hostUnifiedMemory_;
+  // With SVM, hipHostRegister maps ordinary host memory at the host address on discrete GPUs too.
+  deviceProps.canUseHostPointerForRegisteredMem = info.hostUnifiedMemory_ || info.hmmSupported_;
   deviceProps.pageableMemoryAccess = info.hmmCpuMemoryAccessible_;
   deviceProps.hostRegisterSupported = true;
   deviceProps.pageableMemoryAccessUsesHostPageTables = info.iommuv2_;
