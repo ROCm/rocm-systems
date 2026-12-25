@@ -107,6 +107,12 @@ hiprtcResult hiprtcCompileProgram(hiprtcProgram prog, int numOptions, const char
   opt.reserve(numOptions);
   compile_options.reserve(numOptions + 4);
   for (int i = 0; i < numOptions; i++) {
+    // The compiler reads the source from the standard input of the application for "-", and
+    // takes all the options after "--" as names of source files. Only the source given to
+    // hiprtcCreateProgram is compiled.
+    if (std::string(options[i]) == "-" || std::string(options[i]) == "--") {
+      HIPRTC_RETURN(HIPRTC_ERROR_INVALID_OPTION);
+    }
     if (std::string(options[i]) == std::string("-fgpu-rdc")) {
       fgpu_rdc = true;
     }
