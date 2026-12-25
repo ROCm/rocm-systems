@@ -292,7 +292,7 @@ backtrace_metrics::sample(int)
     }
 
     auto const _cache = tim::rusage_cache{ RUSAGE_THREAD };
-    m_cpu_time        = clocks::thread_cpu::now();
+    m_cpu_time        = clocks::read(CLOCK_THREAD_CPUTIME_ID);
     m_mem_peak        = _cache.get_peak_rss();
     m_ctx_swch        = _cache.get_num_priority_context_switch() +
                  _cache.get_num_voluntary_context_switch();

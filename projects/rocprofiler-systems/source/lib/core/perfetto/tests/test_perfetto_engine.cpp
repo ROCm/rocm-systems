@@ -11,10 +11,15 @@
 #include "recording_sink.hpp"
 
 #include <algorithm>
-#include <cstddef>
+#include <array>
 #include <cstdint>
+#include <fmt/format.h>
 #include <functional>
+#include <iterator>
+#include <latch>
+#include <map>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <string>
 #include <thread>
@@ -24,6 +29,8 @@
 
 namespace
 {
+constexpr std::uint32_t k_test_machine_id = 0x1234'5678;
+
 rocprofsys::core::engine_config
 make_test_config()
 {
@@ -33,9 +40,52 @@ make_test_config()
     cfg.flush_period_ms    = 0;
     cfg.fill_policy        = rocprofsys::core::engine_config::fill_policy_t::discard;
     cfg.backend            = rocprofsys::core::engine_config::backend_t::inprocess;
+    cfg.machine_id         = k_test_machine_id;
     return cfg;
 }
 }  // namespace
+
+// ----------------------------------------------------------------------------
+// perfetto_machine_id
+// ----------------------------------------------------------------------------
+
+TEST(perfetto_machine_id, uses_the_low_32_bits_of_the_hash)
+{
+    constexpr std::uint32_t k_low_bits  = 0x2345'6789;
+    constexpr std::uint64_t k_high_bits = 0xABCD'EF01'0000'0000;
+
+    const auto machine_id =
+        rocprofsys::core::perfetto_machine_id(k_high_bits | k_low_bits);
+
+    EXPECT_EQ(machine_id, k_low_bits);
+}
+
+TEST(perfetto_machine_id, replaces_zero_low_bits_with_a_fallback)
+{
+    constexpr std::uint64_t k_machine_hash = 0xABCD'EF01'0000'0000;
+
+    const auto machine_id = rocprofsys::core::perfetto_machine_id(k_machine_hash);
+
+    EXPECT_EQ(machine_id, rocprofsys::core::k_fallback_machine_id);
+}
+
+// ----------------------------------------------------------------------------
+// serialize_machine_id
+// ----------------------------------------------------------------------------
+
+TEST(serialize_machine_id, writes_tag_and_value_as_varints)
+{
+    // 0x1111: its varint takes two bytes, like the tag of field 98.
+    constexpr std::uint32_t k_machine_id = 0x1111;
+    // Tag of field 98 with wire type varint (0x90 0x06), then 0x1111 (0x91 0x22).
+    constexpr std::array<unsigned char, 4> k_expected_bytes{ 0x90, 0x06, 0x91, 0x22 };
+
+    const auto bytes = rocprofsys::core::serialize_machine_id(k_machine_id);
+
+    EXPECT_EQ(
+        std::vector<unsigned char>(bytes.begin(), bytes.end()),
+        std::vector<unsigned char>(k_expected_bytes.begin(), k_expected_bytes.end()));
+}
 
 // ----------------------------------------------------------------------------
 // basic_cached_perfetto_engine policy backend seam
@@ -131,15 +181,17 @@ TEST_F(perfetto_engine_backend_policy_test,
         EXPECT_CALL(*g_mock_perfetto_backend, flush_and_stop(&m_session));
     }
 
+    constexpr int k_pid = 42;
+
     engine.start(sink);
-    engine.preregister_pids({ 42 });
+    engine.preregister_pids({ k_pid });
     const std::vector<char> payload{ 'm', 'o', 'c', 'k' };
-    engine.collect_packet_bytes(42, payload.data(), payload.size());
+    engine.collect_packet_bytes(k_pid, payload.data(), payload.size());
 
     engine.stop();
 
     ASSERT_EQ(sink->records().size(), 1u);
-    EXPECT_EQ(sink->records()[0].first, 42);
+    EXPECT_EQ(sink->records()[0].first, k_pid);
     EXPECT_TRUE(sink->finalized());
 }
 
@@ -284,20 +336,26 @@ TEST(perfetto_engine_cached, start_then_stop_with_no_emission_drains_empty)
     EXPECT_TRUE(sink->records().empty());
 }
 
-// Builds the expected framed byte sequence for a raw TracePacket payload
-// by reusing the production helpers — keeps the test in lockstep with the
-// engine's framing rather than re-deriving the protobuf wire format here.
 namespace
 {
+// Builds the bytes that cached_perfetto_engine::collect_packet_bytes stores
+// for one packet: Trace.packets tag, length, payload, machine ID field. Reuses the
+// production encoders instead of re-deriving the protobuf wire format.
 std::vector<char>
 frame_packet(const std::vector<char>& payload)
 {
+    auto       packet = payload;
+    const auto serialized_machine_id =
+        rocprofsys::core::serialize_machine_id(k_test_machine_id);
+    packet.insert(packet.end(), serialized_machine_id.begin(),
+                  serialized_machine_id.end());
+
     std::vector<char> out;
-    out.reserve(payload.size() + rocprofsys::core::TRACE_PACKETS_TAG_BYTES +
+    out.reserve(packet.size() + rocprofsys::core::TRACE_PACKETS_TAG_BYTES +
                 rocprofsys::core::VARINT_MAX_BYTES);
     out.push_back(static_cast<char>(rocprofsys::core::TRACE_PACKETS_TAG));
-    rocprofsys::core::append_varint(out, static_cast<std::uint64_t>(payload.size()));
-    out.insert(out.end(), payload.begin(), payload.end());
+    rocprofsys::core::append_varint(out, static_cast<std::uint64_t>(packet.size()));
+    out.insert(out.end(), packet.begin(), packet.end());
     return out;
 }
 }  // namespace
@@ -583,84 +641,61 @@ TEST(perfetto_engine_cached, concurrent_collect_packet_bytes_no_loss_or_bleed)
     const auto sink = std::make_shared<rocprofsys::core::recording_sink>();
     engine.start(sink);
 
-    constexpr int pid_count       = 4;
-    constexpr int packets_per_pid = 64;
+    constexpr int k_pid_count       = 4;
+    constexpr int k_packets_per_pid = 64;
+    constexpr int k_first_pid       = 1000;
 
-    std::vector<int> pids;
-    pids.reserve(pid_count);
-    for(int i = 0; i < pid_count; ++i)
-    {
-        pids.push_back(1000 + i);
-    }
+    std::vector<int> pids(k_pid_count);
+    std::iota(pids.begin(), pids.end(), k_first_pid);
     engine.preregister_pids(pids);
 
-    // Per-pid payloads are tagged with (pid, index) so cross-pid bleed
-    // is detectable by inspecting any single byte of any record.
+    // Each payload is readable text "<pid>#<index>", so a failed comparison shows
+    // which packet went missing or which pid it came from.
     auto make_payload = [](int pid, int idx) {
-        std::vector<char> payload;
-        payload.reserve(8);
-        payload.push_back(static_cast<char>('P'));
-        payload.push_back(static_cast<char>((pid >> 8) & 0xff));
-        payload.push_back(static_cast<char>(pid & 0xff));
-        payload.push_back(static_cast<char>('#'));
-        payload.push_back(static_cast<char>((idx >> 8) & 0xff));
-        payload.push_back(static_cast<char>(idx & 0xff));
-        return payload;
+        const auto text = fmt::format("{}#{}", pid, idx);
+        return std::vector<char>(text.begin(), text.end());
     };
 
-    std::atomic<int>         ready{ 0 };
-    std::atomic<bool>        go{ false };
-    std::vector<std::thread> threads;
-    threads.reserve(pid_count);
+    // The latch holds every thread until all have started, so their append loops overlap.
+    std::latch start{ k_pid_count };
+    const auto produce = [&](int pid) {
+        start.arrive_and_wait();
+        for(int i = 0; i < k_packets_per_pid; ++i)
+        {
+            const auto payload = make_payload(pid, i);
+            engine.collect_packet_bytes(pid, payload.data(), payload.size());
+        }
+    };
+    std::vector<std::jthread> threads;
+    threads.reserve(k_pid_count);
     for(const int pid : pids)
     {
-        threads.emplace_back([&, pid]() {
-            ++ready;
-            while(!go.load(std::memory_order_acquire))
-            {
-            }
-            for(int i = 0; i < packets_per_pid; ++i)
-            {
-                const auto payload = make_payload(pid, i);
-                engine.collect_packet_bytes(pid, payload.data(), payload.size());
-            }
-        });
+        threads.emplace_back(produce, pid);
     }
-    while(ready.load() < pid_count)
-    {
-    }
-    go.store(true, std::memory_order_release);
-    for(auto& t : threads)
-    {
-        t.join();
-    }
+    threads.clear();  // std::jthread joins on destruction
 
     engine.stop();
 
-    ASSERT_EQ(sink->records().size(), static_cast<std::size_t>(pid_count));
-
-    // Build the expected per-pid concatenated framed bytes and check
-    // that every preregistered pid shows up exactly once with exactly
-    // its payloads, in submission order, with no other pid's bytes
-    // mixed in. Records come out in unordered_map iteration order, so
-    // we lookup-by-pid rather than asserting index order.
-    for(int pid : pids)
+    // Every preregistered pid is drained exactly once, with exactly its
+    // payloads in submission order. The bytes are compared as strings: gtest then
+    // prints a line diff, and every framed packet starts with 0x0a ('\n'), so each
+    // diff line is one packet.
+    EXPECT_EQ(sink->records().size(), pids.size());
+    std::map<int, std::string> drained_by_pid;
+    for(const auto& [pid, bytes] : sink->records())
     {
-        const auto itr =
-            std::find_if(sink->records().begin(), sink->records().end(),
-                         [pid](const auto& record) { return record.first == pid; });
-        ASSERT_NE(itr, sink->records().end())
-            << "no record drained for preregistered pid " << pid;
-
-        std::vector<char> expected;
-        for(int i = 0; i < packets_per_pid; ++i)
-        {
-            const auto framed = frame_packet(make_payload(pid, i));
-            expected.insert(expected.end(), framed.begin(), framed.end());
-        }
-        EXPECT_EQ(itr->second, expected) << "drained bytes for pid " << pid
-                                         << " do not match the concatenated submission";
+        drained_by_pid.emplace(pid, std::string(bytes.begin(), bytes.end()));
     }
-
+    for(const int pid : pids)
+    {
+        std::string expected;
+        for(int i = 0; i < k_packets_per_pid; ++i)
+        {
+            std::ranges::copy(frame_packet(make_payload(pid, i)),
+                              std::back_inserter(expected));
+        }
+        // A pid that was never drained gets an empty string from operator[].
+        EXPECT_EQ(drained_by_pid[pid], expected) << "drained bytes for pid " << pid;
+    }
     EXPECT_TRUE(sink->finalized());
 }

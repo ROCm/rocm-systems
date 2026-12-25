@@ -56,6 +56,18 @@ ensure_synthetic_process_track_emitted(int pid);
 void
 emit_system_info_packet(const node_info& info);
 
+/// @brief Fills @p packet with a ClockSnapshot that pairs a BOOTTIME reading with a
+/// REALTIME reading taken at the same instant. Perfetto uses the pair to place traces
+/// from different machines on one timeline.
+void
+fill_clock_snapshot_packet(::perfetto::protos::pbzero::TracePacket& packet,
+                           std::uint64_t boottime_ns, std::uint64_t realtime_ns);
+
+/// @brief Writes the packet of fill_clock_snapshot_packet() to the sink bound to the
+/// calling thread's emitting pid.
+void
+emit_clock_snapshot_packet(std::uint64_t boottime_ns, std::uint64_t realtime_ns);
+
 template <typename T>
     requires std::is_const_v<T>
 auto
