@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -87,7 +88,7 @@ names_of(const std::vector<event_info>& events)
 }
 
 inline fake_component
-disabled_component(const std::string& name, std::string reason, int code)
+disabled_component(const std::string& name, std::string reason, std::int32_t code)
 {
     return { .name            = name,
              .disabled        = true,

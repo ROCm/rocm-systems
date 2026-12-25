@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <optional>
 #include <span>
@@ -125,7 +126,8 @@ public:
     {
         std::vector<component_status>   unavailable;
         std::unordered_set<std::string> seen;
-        for(int component = 0; component < Wrapper::num_components(); ++component)
+        for(std::int32_t component = 0; component < Wrapper::num_components();
+            ++component)
         {
             const auto* info = Wrapper::get_component_info(component);
             if(info == nullptr || !seen.insert(info->name).second)
@@ -188,7 +190,7 @@ public:
         std::vector<std::string>      components;
         for(std::size_t position = 0; position < names.size(); ++position)
         {
-            int code = 0;
+            std::int32_t code = 0;
             check(Wrapper::event_name_to_code(names[position].c_str(), &code),
                   fmt::format("PAPI_event_name_to_code({})", names[position]).c_str());
             const auto component = component_of(code);
@@ -212,19 +214,23 @@ public:
     // most once per PAPI_NET_REFRESH_LATENCY microseconds (one second unless that
     // variable is set before PAPI is initialized). Throws std::runtime_error, leaving
     // nothing allocated.
-    [[nodiscard]] int start_process_set(const std::vector<std::string>& names) const
+    [[nodiscard]] std::int32_t start_process_set(
+        const std::vector<std::string>& names) const
     {
         return start_set(names, multiplexing::off);
     }
 
     // Stops and releases a set of start_process_set, from any thread. Failures are
     // logged.
-    void release_process_set(int event_set) const noexcept { release(event_set); }
+    void release_process_set(std::int32_t event_set) const noexcept
+    {
+        release(event_set);
+    }
 
     // Counts of a set of start_process_set, as PAPI reports them (see the value_kind of
     // each event). Not async-signal-safe: the net, io and coretemp components open files
     // while reading. No exception; false if PAPI_read fails.
-    [[nodiscard]] bool read(int event_set, counter_values& values) const noexcept
+    [[nodiscard]] bool read(std::int32_t event_set, counter_values& values) const noexcept
     {
         return Wrapper::read(event_set, values.data()) == Wrapper::k_ok;
     }
@@ -235,15 +241,15 @@ public:
     // the events, start. Returns nothing
     // if the thread is gone (PAPI_attach says PAPI_ESYS), with nothing allocated. Throws
     // std::runtime_error on any other failure, also leaving nothing allocated.
-    [[nodiscard]] std::optional<int> start_attached_set(
+    [[nodiscard]] std::optional<std::int32_t> start_attached_set(
         pid_t tid, const std::vector<std::string>& names,
         multiplexing mode = multiplexing::off) const
     {
-        const int event_set = create_assigned_set(names, mode);
+        const std::int32_t event_set = create_assigned_set(names, mode);
         try
         {
-            const int attached =
-                Wrapper::attach(event_set, static_cast<unsigned long>(tid));
+            const std::int32_t attached =
+                Wrapper::attach(event_set, static_cast<std::uint64_t>(tid));
             if(attached == Wrapper::k_esys)
             {
                 release(event_set);
@@ -262,15 +268,18 @@ public:
     // Counts of an attached set since start_attached_set, as a PAPI status: PAPI_OK also
     // for a thread that has exited (the kernel keeps its final counts); anything else
     // means values were not read. Never detaches.
-    [[nodiscard]] int read_attached_set(int             event_set,
-                                        counter_values& values) const noexcept
+    [[nodiscard]] std::int32_t read_attached_set(std::int32_t    event_set,
+                                                 counter_values& values) const noexcept
     {
         return Wrapper::read(event_set, values.data());
     }
 
     // Stops and releases an attached set without its counts, from any thread. Failures
     // are logged.
-    void release_attached_set(int event_set) const noexcept { release(event_set); }
+    void release_attached_set(std::int32_t event_set) const noexcept
+    {
+        release(event_set);
+    }
 
 private:
     using event_info_t     = Wrapper::event_info_t;
@@ -301,9 +310,9 @@ private:
 
     struct process_component
     {
-        int         index;
-        std::string name;
-        placement   how;
+        std::int32_t index;
+        std::string  name;
+        placement    how;
     };
 
     // The events of one event set: those of one component, or all per-thread ones.
@@ -335,17 +344,17 @@ private:
         return (Wrapper::is_initialized() & Wrapper::k_thread_level_inited) != 0;
     }
 
-    static unsigned long current_thread_id() noexcept
+    static std::uint64_t current_thread_id() noexcept
     {
-        return static_cast<unsigned long>(Posix::current_tid());
+        return static_cast<std::uint64_t>(Posix::current_tid());
     }
 
-    static bool is_preset(int code) noexcept
+    static bool is_preset(std::int32_t code) noexcept
     {
         return (code & Wrapper::k_preset_mask) != 0;
     }
 
-    static void check(int status, const char* call)
+    static void check(std::int32_t status, const char* call)
     {
         if(status != Wrapper::k_ok)
         {
@@ -396,7 +405,8 @@ private:
     {
         std::vector<process_component>  found;
         std::unordered_set<std::string> seen;
-        for(int component = 0; component < Wrapper::num_components(); ++component)
+        for(std::int32_t component = 0; component < Wrapper::num_components();
+            ++component)
         {
             const auto* info = Wrapper::get_component_info(component);
             if(info == nullptr || !seen.insert(info->name).second)
@@ -449,9 +459,11 @@ private:
     // The first component called name, if it is enabled. Some PAPI builds register
     // perf_event twice (rocprofiler-systems passes it in --with-components although
     // configure adds it); only the first one is enumerated.
-    [[nodiscard]] std::optional<int> enabled_component(std::string_view name) const
+    [[nodiscard]] std::optional<std::int32_t> enabled_component(
+        std::string_view name) const
     {
-        for(int component = 0; component < Wrapper::num_components(); ++component)
+        for(std::int32_t component = 0; component < Wrapper::num_components();
+            ++component)
         {
             const auto* info = Wrapper::get_component_info(component);
             if(info != nullptr && info->name == name)
@@ -463,7 +475,7 @@ private:
     }
 
     // The component that defines an event; empty if PAPI does not tell.
-    [[nodiscard]] const component_info_t* component_info_of(int code) const
+    [[nodiscard]] const component_info_t* component_info_of(std::int32_t code) const
     {
         event_info_t info = {};
         if(Wrapper::get_event_info(code, &info) != Wrapper::k_ok)
@@ -474,7 +486,7 @@ private:
     }
 
     // Name of the component that defines an event; empty if PAPI does not tell.
-    [[nodiscard]] std::string component_of(int code) const
+    [[nodiscard]] std::string component_of(std::int32_t code) const
     {
         const auto* component = component_info_of(code);
         return component != nullptr ? std::string{ component->name } : std::string{};
@@ -483,7 +495,7 @@ private:
     // How an event is counted; empty for an event of a component that is not counted.
     // Decided by the component's name: an event may resolve to either perf_event
     // component.
-    [[nodiscard]] std::optional<placement> placement_of(int code) const
+    [[nodiscard]] std::optional<placement> placement_of(std::int32_t code) const
     {
         if(is_preset(code))
         {
@@ -496,7 +508,7 @@ private:
     // Presets show up twice as well when perf_event is registered twice.
     void append_presets(listing& found) const
     {
-        int code = Wrapper::k_preset_mask;
+        std::int32_t code = Wrapper::k_preset_mask;
         if(Wrapper::enum_event(&code, Wrapper::k_enum_first) != Wrapper::k_ok)
         {
             return;
@@ -508,9 +520,9 @@ private:
                 Wrapper::k_ok);
     }
 
-    void append_natives(int component, placement how, listing& found) const
+    void append_natives(std::int32_t component, placement how, listing& found) const
     {
-        int code = Wrapper::k_native_mask;
+        std::int32_t code = Wrapper::k_native_mask;
         if(Wrapper::enum_cmp_event(&code, Wrapper::k_enum_first, component) !=
            Wrapper::k_ok)
         {
@@ -524,10 +536,10 @@ private:
                 Wrapper::k_ok);
     }
 
-    void append_unit_masks(int event_code, int component, placement how,
+    void append_unit_masks(std::int32_t event_code, std::int32_t component, placement how,
                            listing& found) const
     {
-        int code = event_code;
+        std::int32_t code = event_code;
         if(Wrapper::enum_cmp_event(&code, Wrapper::k_ntv_enum_umask, component) !=
            Wrapper::k_ok)
         {
@@ -540,7 +552,7 @@ private:
                 Wrapper::k_ok);
     }
 
-    void consider(int code, placement how, listing& found) const
+    void consider(std::int32_t code, placement how, listing& found) const
     {
         std::array<char, Wrapper::k_max_str_len> buffer = {};
         if(Wrapper::event_code_to_name(code, buffer.data()) != Wrapper::k_ok)
@@ -559,10 +571,10 @@ private:
     // says so. PAPI multiplexes a set only once it is tied to a component, which must be
     // the one of its events (presets and perf:: natives can be in different perf_event
     // components). Throws std::runtime_error, leaving nothing allocated.
-    [[nodiscard]] int create_set(const std::vector<std::string>& names,
-                                 multiplexing                    mode) const
+    [[nodiscard]] std::int32_t create_set(const std::vector<std::string>& names,
+                                          multiplexing                    mode) const
     {
-        int event_set = Wrapper::k_null;
+        std::int32_t event_set = Wrapper::k_null;
         check(Wrapper::create_eventset(&event_set), "PAPI_create_eventset");
         if(mode == multiplexing::off || names.empty())
         {
@@ -582,10 +594,10 @@ private:
 
     // Ties event_set to the component of names.front(), looked up by its index: with two
     // perf_event components, component 0 is not always the one of the events.
-    void assign_component_of_first(int                             event_set,
+    void assign_component_of_first(std::int32_t                    event_set,
                                    const std::vector<std::string>& names) const
     {
-        int          code = 0;
+        std::int32_t code = 0;
         event_info_t info = {};
         check(Wrapper::event_name_to_code(names.front().c_str(), &code),
               "PAPI_event_name_to_code");
@@ -597,10 +609,10 @@ private:
     // Like create_set, but the set is always tied to the component of the first event,
     // which PAPI_attach needs before events are added. Throws std::runtime_error,
     // leaving nothing allocated.
-    [[nodiscard]] int create_assigned_set(const std::vector<std::string>& names,
-                                          multiplexing                    mode) const
+    [[nodiscard]] std::int32_t create_assigned_set(const std::vector<std::string>& names,
+                                                   multiplexing mode) const
     {
-        int event_set = Wrapper::k_null;
+        std::int32_t event_set = Wrapper::k_null;
         check(Wrapper::create_eventset(&event_set), "PAPI_create_eventset");
         if(names.empty())
         {
@@ -621,7 +633,8 @@ private:
         return event_set;
     }
 
-    void add_and_start(int event_set, const std::vector<std::string>& names) const
+    void add_and_start(std::int32_t                    event_set,
+                       const std::vector<std::string>& names) const
     {
         for(const auto& name : names)
         {
@@ -633,10 +646,10 @@ private:
 
     // Creates an event set of the calling thread with names and starts it. Throws
     // std::runtime_error, leaving nothing allocated.
-    [[nodiscard]] int start_set(const std::vector<std::string>& names,
-                                multiplexing                    mode) const
+    [[nodiscard]] std::int32_t start_set(const std::vector<std::string>& names,
+                                         multiplexing                    mode) const
     {
-        const int event_set = create_set(names, mode);
+        const std::int32_t event_set = create_set(names, mode);
         try
         {
             add_and_start(event_set, names);
@@ -652,7 +665,7 @@ private:
     // is not: it answers "does not exist", then PAPI_OK, for an event that never adds.
     [[nodiscard]] bool can_count_alone(const std::string& name) const
     {
-        int event_set = Wrapper::k_null;
+        std::int32_t event_set = Wrapper::k_null;
         check(Wrapper::create_eventset(&event_set), "PAPI_create_eventset");
         const bool added =
             Wrapper::add_named_event(event_set, name.c_str()) == Wrapper::k_ok;
@@ -662,12 +675,12 @@ private:
 
     // Never throws: it runs on error paths, where a new error must not replace the one
     // being handled. Failures are logged instead.
-    void release(int event_set) const noexcept
+    void release(std::int32_t event_set) const noexcept
     {
         static_cast<void>(
             Wrapper::stop(event_set, nullptr));  // PAPI_ENOTRUN if not started
-        const int cleaned   = Wrapper::cleanup_eventset(event_set);
-        const int destroyed = Wrapper::destroy_eventset(&event_set);
+        const std::int32_t cleaned   = Wrapper::cleanup_eventset(event_set);
+        const std::int32_t destroyed = Wrapper::destroy_eventset(&event_set);
         if(cleaned != Wrapper::k_ok || destroyed != Wrapper::k_ok)
         {
             LOG_ERROR("PAPI event set not released: cleanup {}, destroy {}",
@@ -732,7 +745,7 @@ private:
         events.reserve(names.size());
         for(const auto& name : names)
         {
-            int code = 0;
+            std::int32_t code = 0;
             check(Wrapper::event_name_to_code(name.c_str(), &code),
                   fmt::format("PAPI_event_name_to_code({})", name).c_str());
             if(const auto how = placement_of(code))
@@ -796,10 +809,11 @@ private:
         {
             return;
         }
-        const int event_set = create_set(names, mode);
+        const std::int32_t event_set = create_set(names, mode);
         for(std::size_t index = 0; index < names.size(); ++index)
         {
-            const int added = Wrapper::add_named_event(event_set, names[index].c_str());
+            const std::int32_t added =
+                Wrapper::add_named_event(event_set, names[index].c_str());
             if(added != Wrapper::k_ok)
             {
                 release(event_set);
@@ -812,7 +826,7 @@ private:
     }
 
     // name is the string the user passes; PAPI's own symbol may be spelled differently.
-    [[nodiscard]] event_info describe_code(int code, const std::string& name,
+    [[nodiscard]] event_info describe_code(std::int32_t code, const std::string& name,
                                            placement how) const
     {
         event_info_t info = {};

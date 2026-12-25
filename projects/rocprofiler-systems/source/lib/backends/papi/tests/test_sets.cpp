@@ -12,6 +12,7 @@
 #include <sys/types.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -28,10 +29,10 @@ TEST(papi_backend, process_set_is_plain_and_running)
     const auto papi    = papi_with_components();
     const auto backend = papi.make_backend();
 
-    const int event_set = backend.start_process_set({ "net:::lo:rx:byte" });
+    const std::int32_t event_set = backend.start_process_set({ "net:::lo:rx:byte" });
 
     EXPECT_TRUE(papi.state.multiplexed.empty());
-    EXPECT_EQ(papi.state.running, (std::set<int>{ event_set }));
+    EXPECT_EQ(papi.state.running, (std::set<std::int32_t>{ event_set }));
     counter_values values = {};
     ASSERT_TRUE(backend.read(event_set, values));
     EXPECT_EQ(values.at(0), fake_wrapper::value_of(0));
@@ -39,9 +40,9 @@ TEST(papi_backend, process_set_is_plain_and_running)
 
 TEST(papi_backend, release_process_set_releases_the_set)
 {
-    const auto papi      = papi_with_components();
-    const auto backend   = papi.make_backend();
-    const int  event_set = backend.start_process_set({ "net:::lo:rx:byte" });
+    const auto         papi      = papi_with_components();
+    const auto         backend   = papi.make_backend();
+    const std::int32_t event_set = backend.start_process_set({ "net:::lo:rx:byte" });
 
     backend.release_process_set(event_set);
 
@@ -94,7 +95,7 @@ TEST(papi_backend, attached_set_calls_are_in_adr_015_order)
                                     "add_named_event(perf::BRANCHES)", "start" }))
         << "attach comes after the component is assigned and before any event is added";
     EXPECT_EQ(papi.state.attached.at(*event_set),
-              static_cast<unsigned long>(k_target_tid));
+              static_cast<std::uint64_t>(k_target_tid));
 }
 
 TEST(papi_backend, component_index_of_first_event_is_used_not_zero)
@@ -124,7 +125,7 @@ TEST(papi_backend, attach_esys_reports_thread_gone_without_leaking_the_set)
     papi.state.attach_results[k_target_tid] = k_system_error;
     const auto backend                      = papi.make_backend();
 
-    std::optional<int> event_set;
+    std::optional<std::int32_t> event_set;
     EXPECT_NO_THROW(event_set =
                         backend.start_attached_set(k_target_tid, { "perf::CYCLES" }));
 
@@ -176,7 +177,7 @@ TEST(papi_backend, read_of_exited_target_returns_final_values)
     {
         FAIL() << "no event set";
     }
-    papi.state.exited_targets.insert(static_cast<unsigned long>(k_target_tid));
+    papi.state.exited_targets.insert(static_cast<std::uint64_t>(k_target_tid));
     papi.state.read_result = k_system_error;  // the kernel keeps the final count anyway
 
     counter_values values = {};
@@ -236,6 +237,6 @@ TEST(papi_backend, multiplex_set_orders_assign_multiplex_attach)
                   "assign_eventset_component(0)", "set_multiplex", "attach(4242)",
                   "add_named_event(perf::CYCLES)", "add_named_event(perf::BRANCHES)",
                   "start" }));
-    EXPECT_EQ(papi.state.multiplexed, (std::set<int>{ *event_set }));
+    EXPECT_EQ(papi.state.multiplexed, (std::set<std::int32_t>{ *event_set }));
 }
 }  // namespace

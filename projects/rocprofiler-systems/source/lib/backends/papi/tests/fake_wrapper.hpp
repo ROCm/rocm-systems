@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
@@ -26,12 +27,14 @@
 namespace rocprofsys::backends::papi::testing
 {
 // The fake's error statuses; the values only have to differ from fake_wrapper::k_ok.
-inline constexpr int k_no_event     = -7;   // unknown, or it cannot be added
-inline constexpr int k_conflict     = -8;   // no counter left for the event
-inline constexpr int k_invalid      = -1;   // event of another component than the set's
-inline constexpr int k_not_running  = -9;   // stop of a set that was not started
-inline constexpr int k_no_component = -17;  // multiplexing a set tied to no component
-inline constexpr int k_system_error = -3;   // for tests to script a failing call
+inline constexpr std::int32_t k_no_event = -7;  // unknown, or it cannot be added
+inline constexpr std::int32_t k_conflict = -8;  // no counter left for the event
+inline constexpr std::int32_t k_invalid =
+    -1;  // event of another component than the set's
+inline constexpr std::int32_t k_not_running = -9;  // stop of a set that was not started
+inline constexpr std::int32_t k_no_component =
+    -17;  // multiplexing a set tied to no component
+inline constexpr std::int32_t k_system_error = -3;  // for tests to script a failing call
 
 struct fake_event
 {
@@ -47,7 +50,7 @@ struct fake_component
     bool                    disabled = false;
     std::vector<fake_event> natives;
     std::string             disabled_reason;        // reported by PAPI if disabled
-    int                     disabled_code = 0;      // PAPI's error code if disabled
+    std::int32_t            disabled_code = 0;      // PAPI's error code if disabled
     bool                    attach        = false;  // supports PAPI_attach
 };
 
@@ -55,16 +58,17 @@ struct fake_papi_state
 {
     static constexpr std::size_t k_unlimited = 1024;
 
-    bool library_initialized   = false;
-    bool threads_initialized   = false;
-    bool library_init_succeeds = true;
-    int  thread_init_result    = 0;
-    int  read_result           = 0;
+    bool         library_initialized   = false;
+    bool         threads_initialized   = false;
+    bool         library_init_succeeds = true;
+    std::int32_t thread_init_result    = 0;
+    std::int32_t read_result           = 0;
     // Added to every value a read or stop of a live target reports, so a test can make
     // the counts grow between reads.
     long long value_bias = 0;
 
-    std::optional<int> paranoid;  // what perf_event_paranoid() reads; empty = unreadable
+    std::optional<std::int32_t>
+        paranoid;  // what perf_event_paranoid() reads; empty = unreadable
 
     std::vector<fake_event>     presets;
     std::vector<fake_component> components;
@@ -75,42 +79,43 @@ struct fake_papi_state
     std::vector<std::string> calls;
 
     // Tids that PAPI_attach rejects with this status (default: ok).
-    std::map<unsigned long, int> attach_results;
+    std::map<std::uint64_t, std::int32_t> attach_results;
     // Tids of threads that have exited: their attached sets keep answering with the final
     // counts (the kernel keeps them), whatever read_result says.
-    std::set<unsigned long>      exited_targets;
-    std::map<int, unsigned long> attached;  // live sets and the tid they count
+    std::set<std::uint64_t>               exited_targets;
+    std::map<std::int32_t, std::uint64_t> attached;  // live sets and the tid they count
 
-    int shutdown_calls = 0;
+    std::int32_t shutdown_calls = 0;
 
     // Event sets created and destroyed: equal once everything is torn down.
-    int event_sets_created   = 0;
-    int event_sets_destroyed = 0;
+    std::int32_t event_sets_created   = 0;
+    std::int32_t event_sets_destroyed = 0;
 
     // Violations of PAPI's rules that crash or corrupt the real library, recorded
     // instead of crashing; a test asserts they are all empty/false.
     // A set was destroyed or left alive across PAPI_shutdown.
-    int shutdown_with_live_sets = 0;
+    std::int32_t shutdown_with_live_sets = 0;
     // The event-set table (PAPI grows it with realloc) grew while another call ran: a
     // reader could have looked up a set in freed memory.
-    int table_grown_during_call = 0;
+    std::int32_t table_grown_during_call = 0;
 
     // Set when two wrapper calls ran at the same time (the backend's user must
     // serialise them).
-    std::atomic<int>  calls_in_progress{ 0 };
-    std::atomic<bool> calls_overlapped{ false };
+    std::atomic<std::int32_t> calls_in_progress{ 0 };
+    std::atomic<bool>         calls_overlapped{ false };
 
-    int library_init_calls         = 0;
-    int thread_init_calls          = 0;
-    unsigned long (*id_function)() = nullptr;  // handed to thread_init
+    std::int32_t library_init_calls = 0;
+    std::int32_t thread_init_calls  = 0;
+    std::uint64_t (*id_function)()  = nullptr;  // handed to thread_init
 
-    std::map<int, std::vector<std::string>> event_sets;  // live sets and their events
-    std::size_t                             table_capacity = 0;  // grows by doubling
-    std::map<int, int>                      assigned;     // component of each live set
-    std::set<int>                           multiplexed;  // live sets, no counter limit
-    std::set<int>                           running;
-    int                                     next_event_set      = 1;
-    std::size_t                             max_live_event_sets = 0;
+    std::map<std::int32_t, std::vector<std::string>>
+                                         event_sets;  // live sets and their events
+    std::size_t                          table_capacity = 0;  // grows by doubling
+    std::map<std::int32_t, std::int32_t> assigned;     // component of each live set
+    std::set<std::int32_t>               multiplexed;  // live sets, no counter limit
+    std::set<std::int32_t>               running;
+    std::int32_t                         next_event_set      = 1;
+    std::size_t                          max_live_event_sets = 0;
 
     // Backing text of the const char* fields handed out in event_info_t and
     // component_info_t; a deque never moves its elements.
@@ -168,33 +173,33 @@ struct fake_wrapper
 {
     struct event_info_t
     {
-        const char* short_descr     = "";
-        const char* long_descr      = "";
-        int         component_index = 0;
+        const char*  short_descr     = "";
+        const char*  long_descr      = "";
+        std::int32_t component_index = 0;
     };
     struct component_info_t
     {
-        const char* name              = "";
-        int         disabled          = 0;
-        const char* disabled_reason   = "";
-        int         attach            = 0;
-        int         num_native_events = 0;
+        const char*  name              = "";
+        std::int32_t disabled          = 0;
+        const char*  disabled_reason   = "";
+        std::int32_t attach            = 0;
+        std::int32_t num_native_events = 0;
     };
-    using thread_id_fn_t = unsigned long (*)();
+    using thread_id_fn_t = std::uint64_t (*)();
 
-    static constexpr int k_ok                     = 0;
-    static constexpr int k_null                   = -1;
-    static constexpr int k_ver_current            = 1;
-    static constexpr int k_esys                   = k_system_error;
-    static constexpr int k_enum_first             = 1;
-    static constexpr int k_enum_events            = 0;
-    static constexpr int k_enum_available_presets = 3;
-    static constexpr int k_ntv_enum_umask         = 4;
-    static constexpr int k_preset_mask            = static_cast<int>(0x80000000U);
-    static constexpr int k_native_mask            = 0x40000000;
-    static constexpr int k_max_str_len            = 128;
-    static constexpr int k_low_level_inited       = 1;
-    static constexpr int k_thread_level_inited    = 4;
+    static constexpr std::int32_t k_ok                     = 0;
+    static constexpr std::int32_t k_null                   = -1;
+    static constexpr std::int32_t k_ver_current            = 1;
+    static constexpr std::int32_t k_esys                   = k_system_error;
+    static constexpr std::int32_t k_enum_first             = 1;
+    static constexpr std::int32_t k_enum_events            = 0;
+    static constexpr std::int32_t k_enum_available_presets = 3;
+    static constexpr std::int32_t k_ntv_enum_umask         = 4;
+    static constexpr std::int32_t k_preset_mask = static_cast<std::int32_t>(0x80000000U);
+    static constexpr std::int32_t k_native_mask = 0x40000000;
+    static constexpr std::int32_t k_max_str_len = 128;
+    static constexpr std::int32_t k_low_level_inited    = 1;
+    static constexpr std::int32_t k_thread_level_inited = 4;
 
     // Value the fake reports for the event at index of a read or stop.
     static constexpr long long value_of(std::size_t index)
@@ -208,20 +213,20 @@ struct fake_wrapper
         return k_final_offset + value_of(index);
     }
 
-    static int is_initialized() noexcept
+    static std::int32_t is_initialized() noexcept
     {
         const auto call = log("is_initialized");
         return (get_state().library_initialized ? k_low_level_inited : 0) |
                (get_state().threads_initialized ? k_thread_level_inited : 0);
     }
-    static int library_init(int version) noexcept
+    static std::int32_t library_init(std::int32_t version) noexcept
     {
         const auto call = log("library_init");
         ++get_state().library_init_calls;
         get_state().library_initialized = get_state().library_init_succeeds;
         return get_state().library_init_succeeds ? version : k_system_error;
     }
-    static int thread_init(thread_id_fn_t id_function) noexcept
+    static std::int32_t thread_init(thread_id_fn_t id_function) noexcept
     {
         const auto call = log("thread_init");
         ++get_state().thread_init_calls;
@@ -229,14 +234,14 @@ struct fake_wrapper
         get_state().threads_initialized = get_state().thread_init_result == k_ok;
         return get_state().thread_init_result;
     }
-    static int num_components() noexcept
+    static std::int32_t num_components() noexcept
     {
         const auto call = log("num_components");
         return component_count();
     }
     // Points into storage that lives as long as the state: the info objects are
     // refreshed on every call, never reallocated while the component count is unchanged.
-    static const component_info_t* get_component_info(int component) noexcept
+    static const component_info_t* get_component_info(std::int32_t component) noexcept
     {
         const auto call = log("get_component_info(" + std::to_string(component) + ")");
         if(component < 0 || component >= component_count())
@@ -250,19 +255,20 @@ struct fake_wrapper
                        .disabled          = source.disabled ? disabled_status(source) : k_ok,
                        .disabled_reason   = intern(source.disabled_reason),
                        .attach            = source.attach ? 1 : 0,
-                       .num_native_events = static_cast<int>(source.natives.size()) };
+                       .num_native_events = static_cast<std::int32_t>(source.natives.size()) };
         return &info;
     }
-    static std::optional<int> perf_event_paranoid()
+    static std::optional<std::int32_t> perf_event_paranoid()
     {
         const auto call = log("perf_event_paranoid");
         return get_state().paranoid;
     }
-    static int enum_event(int* code, int modifier) noexcept
+    static std::int32_t enum_event(std::int32_t* code, std::int32_t modifier) noexcept
     {
-        const auto call  = log("enum_event");
-        const auto count = static_cast<int>(get_state().presets.size());
-        const int  next  = (modifier == k_enum_first) ? 0 : (*code & k_index_mask) + 1;
+        const auto         call  = log("enum_event");
+        const auto         count = static_cast<std::int32_t>(get_state().presets.size());
+        const std::int32_t next =
+            (modifier == k_enum_first) ? 0 : (*code & k_index_mask) + 1;
         if(next >= count)
         {
             return k_no_event;
@@ -270,7 +276,8 @@ struct fake_wrapper
         *code = k_preset_mask | next;
         return k_ok;
     }
-    static int enum_cmp_event(int* code, int modifier, int component) noexcept
+    static std::int32_t enum_cmp_event(std::int32_t* code, std::int32_t modifier,
+                                       std::int32_t component) noexcept
     {
         const auto  call = log("enum_cmp_event(" + std::to_string(component) + ")");
         const auto& natives =
@@ -301,7 +308,7 @@ struct fake_wrapper
         *code = native_code(component, event + 1, 0);
         return k_ok;
     }
-    static int event_code_to_name(int code, char* name) noexcept
+    static std::int32_t event_code_to_name(std::int32_t code, char* name) noexcept
     {
         const auto call  = log("event_code_to_name");
         const auto found = find(code);
@@ -314,12 +321,12 @@ struct fake_wrapper
         name[length] = '\0';
         return k_ok;
     }
-    static int event_name_to_code(const char* name, int* code) noexcept
+    static std::int32_t event_name_to_code(const char* name, std::int32_t* code) noexcept
     {
         const auto call = log(std::string{ "event_name_to_code(" } + name + ")");
         return lookup_code(name, code);
     }
-    static int get_event_info(int code, event_info_t* info) noexcept
+    static std::int32_t get_event_info(std::int32_t code, event_info_t* info) noexcept
     {
         const auto call  = log("get_event_info");
         const auto found = find(code);
@@ -333,7 +340,7 @@ struct fake_wrapper
         return k_ok;
     }
 
-    static int create_eventset(int* event_set) noexcept
+    static std::int32_t create_eventset(std::int32_t* event_set) noexcept
     {
         const auto call                    = log("create_eventset");
         *event_set                         = get_state().next_event_set++;
@@ -344,14 +351,15 @@ struct fake_wrapper
             std::max(get_state().max_live_event_sets, get_state().event_sets.size());
         return k_ok;
     }
-    static int assign_eventset_component(int event_set, int component) noexcept
+    static std::int32_t assign_eventset_component(std::int32_t event_set,
+                                                  std::int32_t component) noexcept
     {
         const auto call =
             log("assign_eventset_component(" + std::to_string(component) + ")");
         get_state().assigned[event_set] = component;
         return k_ok;
     }
-    static int set_multiplex(int event_set) noexcept
+    static std::int32_t set_multiplex(std::int32_t event_set) noexcept
     {
         const auto call = log("set_multiplex");
         if(!get_state().assigned.contains(event_set))
@@ -361,7 +369,7 @@ struct fake_wrapper
         get_state().multiplexed.insert(event_set);
         return k_ok;
     }
-    static int attach(int event_set, unsigned long tid) noexcept
+    static std::int32_t attach(std::int32_t event_set, std::uint64_t tid) noexcept
     {
         const auto call     = log("attach(" + std::to_string(tid) + ")");
         const auto scripted = get_state().attach_results.find(tid);
@@ -372,10 +380,10 @@ struct fake_wrapper
         get_state().attached[event_set] = tid;
         return k_ok;
     }
-    static int add_named_event(int event_set, const char* name) noexcept
+    static std::int32_t add_named_event(std::int32_t event_set, const char* name) noexcept
     {
-        const auto call = log(std::string{ "add_named_event(" } + name + ")");
-        int        code = 0;
+        const auto   call = log(std::string{ "add_named_event(" } + name + ")");
+        std::int32_t code = 0;
         if(lookup_code(name, &code) != k_ok || get_state().uncountable.contains(name))
         {
             return k_no_event;
@@ -397,13 +405,13 @@ struct fake_wrapper
         events.emplace_back(name);
         return k_ok;
     }
-    static int cleanup_eventset(int event_set) noexcept
+    static std::int32_t cleanup_eventset(std::int32_t event_set) noexcept
     {
         const auto call = log("cleanup_eventset");
         get_state().event_sets.at(event_set).clear();
         return k_ok;
     }
-    static int destroy_eventset(int* event_set) noexcept
+    static std::int32_t destroy_eventset(std::int32_t* event_set) noexcept
     {
         const auto call = log("destroy_eventset");
         get_state().event_sets.erase(*event_set);
@@ -414,13 +422,13 @@ struct fake_wrapper
         *event_set = k_null;
         return k_ok;
     }
-    static int start(int event_set) noexcept
+    static std::int32_t start(std::int32_t event_set) noexcept
     {
         const auto call = log("start");
         get_state().running.insert(event_set);
         return k_ok;
     }
-    static int read(int event_set, long long* values) noexcept
+    static std::int32_t read(std::int32_t event_set, long long* values) noexcept
     {
         const auto call = log("read");
         if(is_exited_target(event_set))
@@ -435,7 +443,7 @@ struct fake_wrapper
         fill_values(event_set, values);
         return k_ok;
     }
-    static int stop(int event_set, long long* values) noexcept
+    static std::int32_t stop(std::int32_t event_set, long long* values) noexcept
     {
         const auto call = log("stop");
         if(get_state().running.erase(event_set) == 0)
@@ -466,7 +474,7 @@ struct fake_wrapper
         }
     }
 
-    static const char* strerror(int code) noexcept
+    static const char* strerror(std::int32_t code) noexcept
     {
         const auto call = log("strerror");
         switch(code)
@@ -479,12 +487,12 @@ struct fake_wrapper
     }
 
 private:
-    static constexpr long long k_final_offset    = 5000;
-    static constexpr int       k_index_mask      = 0xFF;
-    static constexpr int       k_umask_shift     = 0;
-    static constexpr int       k_event_shift     = 8;
-    static constexpr int       k_component_shift = 20;
-    static constexpr long long k_value_step      = 100;
+    static constexpr long long    k_final_offset    = 5000;
+    static constexpr std::int32_t k_index_mask      = 0xFF;
+    static constexpr std::int32_t k_umask_shift     = 0;
+    static constexpr std::int32_t k_event_shift     = 8;
+    static constexpr std::int32_t k_component_shift = 20;
+    static constexpr long long    k_value_step      = 100;
 
     struct decoded
     {
@@ -515,7 +523,7 @@ private:
     }
 
     // PAPI reports a disabled component with a nonzero code; the fake scripts it.
-    static int disabled_status(const fake_component& component)
+    static std::int32_t disabled_status(const fake_component& component)
     {
         return component.disabled_code != 0 ? component.disabled_code : k_invalid;
     }
@@ -536,19 +544,19 @@ private:
         }
     }
 
-    static int component_count() noexcept
+    static std::int32_t component_count() noexcept
     {
-        return static_cast<int>(get_state().components.size());
+        return static_cast<std::int32_t>(get_state().components.size());
     }
 
-    static bool is_exited_target(int event_set)
+    static bool is_exited_target(std::int32_t event_set)
     {
         const auto target = get_state().attached.find(event_set);
         return target != get_state().attached.end() &&
                get_state().exited_targets.contains(target->second);
     }
 
-    static void fill_final_values(int event_set, long long* values)
+    static void fill_final_values(std::int32_t event_set, long long* values)
     {
         const auto count = get_state().event_sets.at(event_set).size();
         for(std::size_t index = 0; index < count; ++index)
@@ -557,7 +565,7 @@ private:
         }
     }
 
-    static void fill_values(int event_set, long long* values)
+    static void fill_values(std::int32_t event_set, long long* values)
     {
         const auto count = get_state().event_sets.at(event_set).size();
         for(std::size_t index = 0; index < count; ++index)
@@ -566,7 +574,7 @@ private:
         }
     }
 
-    static int lookup_code(const char* name, int* code) noexcept
+    static std::int32_t lookup_code(const char* name, std::int32_t* code) noexcept
     {
         for(const auto& [candidate, event] : all_events())
         {
@@ -579,28 +587,29 @@ private:
         return k_no_event;
     }
 
-    static int native_code(int component, std::size_t event, std::size_t umask)
+    static std::int32_t native_code(std::int32_t component, std::size_t event,
+                                    std::size_t umask)
     {
         return k_native_mask | (component << k_component_shift) |
-               (static_cast<int>(event) << k_event_shift) |
-               (static_cast<int>(umask) << k_umask_shift);
+               (static_cast<std::int32_t>(event) << k_event_shift) |
+               (static_cast<std::int32_t>(umask) << k_umask_shift);
     }
 
     // Presets belong to component 0, as in PAPI (the CPU component comes first).
-    static int component_of(int code)
+    static std::int32_t component_of(std::int32_t code)
     {
         return (code & k_preset_mask) != 0 ? 0
                                            : (code >> k_component_shift) & k_index_mask;
     }
 
-    static int component_of(const std::string& name)
+    static std::int32_t component_of(const std::string& name)
     {
-        int code = 0;
+        std::int32_t code = 0;
         static_cast<void>(lookup_code(name.c_str(), &code));
         return component_of(code);
     }
 
-    static decoded decode_native(int code)
+    static decoded decode_native(std::int32_t code)
     {
         return { .event =
                      static_cast<std::size_t>((code >> k_event_shift) & k_index_mask),
@@ -609,24 +618,24 @@ private:
     }
 
     // Every event the fake knows, with umasks spelled out, keyed by code.
-    static std::vector<std::pair<int, fake_event>> all_events()
+    static std::vector<std::pair<std::int32_t, fake_event>> all_events()
     {
-        std::vector<std::pair<int, fake_event>> events;
+        std::vector<std::pair<std::int32_t, fake_event>> events;
         events.reserve(get_state().presets.size());
         for(std::size_t index = 0; index < get_state().presets.size(); ++index)
         {
-            events.emplace_back(k_preset_mask | static_cast<int>(index),
+            events.emplace_back(k_preset_mask | static_cast<std::int32_t>(index),
                                 get_state().presets.at(index));
         }
         for(std::size_t cid = 0; cid < get_state().components.size(); ++cid)
         {
-            append_natives(static_cast<int>(cid), events);
+            append_natives(static_cast<std::int32_t>(cid), events);
         }
         return events;
     }
 
-    static void append_natives(int                                      component,
-                               std::vector<std::pair<int, fake_event>>& events)
+    static void append_natives(std::int32_t component,
+                               std::vector<std::pair<std::int32_t, fake_event>>& events)
     {
         const auto& natives =
             get_state().components.at(static_cast<std::size_t>(component)).natives;
@@ -646,7 +655,7 @@ private:
         }
     }
 
-    static std::optional<fake_event> find(int code)
+    static std::optional<fake_event> find(std::int32_t code)
     {
         for(auto& [candidate, event] : all_events())
         {

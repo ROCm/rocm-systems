@@ -10,6 +10,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 
@@ -36,7 +37,7 @@ TEST(papi_backend, thread_id_callback_given_to_papi_returns_the_posix_thread_id)
 
     ASSERT_NE(papi.state.id_function, nullptr);
     EXPECT_EQ(papi.state.id_function(),
-              static_cast<unsigned long>(fake_posix::k_thread_id));
+              static_cast<std::uint64_t>(fake_posix::k_thread_id));
 }
 
 TEST(papi_backend, papi_initialized_elsewhere_only_gets_thread_support)
@@ -96,10 +97,10 @@ TEST(papi_backend, thread_init_failure_throws)
 
 TEST(papi_backend, read_failure_returns_false_without_throwing)
 {
-    const auto papi        = papi_with_components();
-    const auto backend     = papi.make_backend();
-    const int  event_set   = backend.start_process_set({ "net:::lo:rx:byte" });
-    papi.state.read_result = k_system_error;
+    const auto         papi      = papi_with_components();
+    const auto         backend   = papi.make_backend();
+    const std::int32_t event_set = backend.start_process_set({ "net:::lo:rx:byte" });
+    papi.state.read_result       = k_system_error;
 
     counter_values values = {};
     static_assert(noexcept(backend.read(event_set, values)), "read is signal-safe");

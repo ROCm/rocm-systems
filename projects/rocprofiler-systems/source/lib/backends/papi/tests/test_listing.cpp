@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -19,7 +20,7 @@ using namespace rocprofsys::backends::papi;
 using namespace rocprofsys::backends::papi::testing;
 
 // PAPI_EBUF, the code PAPI gives a component it disabled; backend<> passes it through.
-constexpr int k_buffer_exceeded = -20;
+constexpr std::int32_t k_buffer_exceeded = -20;
 
 TEST(papi_backend, countable_preset_uses_its_short_description_as_title)
 {
@@ -283,7 +284,7 @@ TEST(papi_backend, validate_set_of_each_countable_event_returns_its_listing)
 
 TEST(papi_backend, paranoid_0_1_2_perf_event_enabled)
 {
-    for(const int level : { 0, 1, 2 })
+    for(const std::int32_t level : { 0, 1, 2 })
     {
         SCOPED_TRACE(level);
         const fake_papi papi;
@@ -299,7 +300,7 @@ TEST(papi_backend, paranoid_0_1_2_perf_event_enabled)
 
 TEST(papi_backend, paranoid_3_and_4_perf_event_disabled_with_reason)
 {
-    for(const int level : { 3, 4 })
+    for(const std::int32_t level : { 3, 4 })
     {
         SCOPED_TRACE(level);
         const fake_papi papi;
