@@ -155,6 +155,8 @@ HSAKMT_STATUS hsakmt_fmm_advance_vm_timeline(HsaKFDContext *ctx,
 		HSAuint32 node_id, int *drm_render_fd,
 		uint32_t *vm_timeline_syncobj, uint64_t *vm_timeline_point);
 
+HSAKMT_STATUS hsakmt_fmm_wait_vm_update(HsaKFDContext *ctx, HSAuint32 node_id);
+
 int hsakmt_fmm_get_drm_render_fd(HsaKFDContext *ctx, HSAuint32 node_id);
 
 int hsakmt_open_drm_render_device(HsaKFDContext *ctx, int minor);
