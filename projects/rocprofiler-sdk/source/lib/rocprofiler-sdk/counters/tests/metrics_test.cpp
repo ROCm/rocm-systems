@@ -27,6 +27,7 @@
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/counters/dimensions.hpp"
+#include "lib/rocprofiler-sdk/counters/evaluate_ast.hpp"
 #include "lib/rocprofiler-sdk/counters/metrics.hpp"
 
 #include <rocprofiler-sdk/fwd.h>
@@ -102,9 +103,13 @@ TEST(metrics, base_load)
     ASSERT_EQ(test_data.count("gfx908"), 1);
     auto rocp_data_v = rocp_data.at("gfx908");
     auto test_data_v = test_data.at("gfx908");
-    // get_agent_available_properties() is the metrics added for fields in agent.hpp
-    EXPECT_EQ(rocp_data_v.size(),
-              test_data_v.size() + rocprofiler::agent::get_agent_available_properties().size());
+    // constants are added for the fields in agent.hpp that have a value mapping
+    const auto& agent_props = rocprofiler::agent::get_agent_available_properties();
+    const auto  num_constants =
+        std::count_if(agent_props.begin(), agent_props.end(), [](const auto& prop) {
+            return counters::has_agent_property(prop);
+        });
+    EXPECT_EQ(rocp_data_v.size(), test_data_v.size() + num_constants);
     auto find = [&rocp_data_v](const auto& v) -> std::optional<counters::Metric> {
         for(const auto& ditr : rocp_data_v)
         {

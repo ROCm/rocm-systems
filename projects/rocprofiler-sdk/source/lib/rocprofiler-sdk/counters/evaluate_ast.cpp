@@ -698,19 +698,29 @@ EvaluateAST::validate_raw_ast(const std::unordered_map<std::string, Metric>& met
 namespace
 {
 using property_function_t = int64_t (*)(const rocprofiler_agent_t&);
+using map_t               = std::unordered_map<std::string_view, property_function_t>;
 #define GEN_MAP_ENTRY(name, value)                                                                 \
     {                                                                                              \
         name, property_function_t([](const rocprofiler_agent_t& agent_info) {                      \
             return static_cast<int64_t>(value);                                                    \
         })                                                                                         \
     }
-}  // namespace
 
-int64_t
-get_agent_property(std::string_view property, const rocprofiler_agent_t& agent)
+// Must match the compute firmware version reported in the agent info output (generateCSV.cpp).
+uint32_t
+get_compute_fw_version(const rocprofiler_agent_t& agent)
 {
-    using map_t = std::unordered_map<std::string_view, property_function_t>;
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    if(agent.sdma_fw_version.uCodeCompute != 0) return agent.sdma_fw_version.uCodeCompute;
+#endif
+    return agent.fw_version.Value;
+}
 
+// unique_id is deliberately absent: counter values are doubles, which cannot hold a 64-bit
+// identifier exactly. It is reported through rocprofiler_agent_t::uuid instead.
+auto*
+get_agent_property_map()
+{
     static auto*& _props = common::static_object<common::Synchronized<map_t>>::construct(map_t{
         GEN_MAP_ENTRY("cpu_cores_count", agent_info.cpu_cores_count),
         GEN_MAP_ENTRY("simd_count", agent_info.simd_count),
@@ -741,15 +751,36 @@ get_agent_property(std::string_view property, const rocprofiler_agent_t& agent)
         GEN_MAP_ENTRY("num_sdma_queues_per_engine", agent_info.num_sdma_queues_per_engine),
         GEN_MAP_ENTRY("num_cp_queues", agent_info.num_cp_queues),
         GEN_MAP_ENTRY("max_engine_clk_ccompute", agent_info.max_engine_clk_ccompute),
+        GEN_MAP_ENTRY("num_xcc", agent_info.num_xcc),
+        GEN_MAP_ENTRY("max_engine_clk_fcompute", agent_info.max_engine_clk_fcompute),
+        GEN_MAP_ENTRY("local_mem_size", agent_info.local_mem_size),
+        GEN_MAP_ENTRY("fw_version", get_compute_fw_version(agent_info)),
+        GEN_MAP_ENTRY("sdma_fw_version", agent_info.sdma_fw_version.uCodeSDMA),
+        GEN_MAP_ENTRY("capability", agent_info.capability.Value),
     });
 
-    return CHECK_NOTNULL(_props)->wlock([&property, &agent](map_t& props) -> int64_t {
-        if(const auto* func = rocprofiler::common::get_val(props, property))
-        {
-            return (*func)(agent);
-        }
-        return 0;
-    });
+    return CHECK_NOTNULL(_props);
+}
+}  // namespace
+
+std::optional<int64_t>
+get_agent_property(std::string_view property, const rocprofiler_agent_t& agent)
+{
+    return get_agent_property_map()->rlock(
+        [&property, &agent](const map_t& props) -> std::optional<int64_t> {
+            if(const auto* func = rocprofiler::common::get_val(props, property))
+            {
+                return (*func)(agent);
+            }
+            return std::nullopt;
+        });
+}
+
+bool
+has_agent_property(std::string_view property)
+{
+    return get_agent_property_map()->rlock(
+        [&property](const map_t& props) { return props.count(property) > 0; });
 }
 
 void
@@ -760,11 +791,23 @@ EvaluateAST::read_special_counters(
 {
     for(const auto& metric : required_special_counters)
     {
-        if(!out_map[metric.id()].empty()) out_map[metric.id()].clear();
-        auto& record = out_map[metric.id()].emplace_back();
-        set_counter_in_rec(record.id, {.handle = metric.id()});
+        auto& records = out_map[metric.id()];
+        records.clear();
 
-        record.counter_value = get_agent_property(metric.name(), agent);
+        // Emitting no record is preferable to a fabricated 0, which downstream consumers cannot
+        // distinguish from a real reading.
+        auto value = get_agent_property(metric.name(), agent);
+        if(!value)
+        {
+            ROCP_CI_LOG(ERROR) << fmt::format(
+                "constant counter '{}' has no agent property mapping; no value recorded",
+                metric.name());
+            continue;
+        }
+
+        auto& record = records.emplace_back();
+        set_counter_in_rec(record.id, {.handle = metric.id()});
+        record.counter_value = *value;
     }
 }
 
