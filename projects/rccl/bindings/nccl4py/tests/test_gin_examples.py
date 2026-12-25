@@ -3,9 +3,9 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both and 02 over two
-launchers, each in a subprocess since the GIN backend environment is read at init; and the
-harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
+"""GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both, 02 over two
+launchers and 05's pair checks, each in a subprocess since the GIN backend environment is read
+at init; and the harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
 from __future__ import annotations
 
@@ -245,6 +245,62 @@ def test_pingpong_two_launchers(tmp_path):
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
     for log in logs:
         assert "lsa needs both ranks in one LSA team" in log, _report(logs)
+
+
+VPOD_PAIR = os.path.join(EXAMPLES_DIR, "05_gin_vpod_pair.py")
+VPOD_PAIR_QUICK = ["--sizes", "8,4096,1048576", "--lat-budget", "1048576",
+                   "--bw-budget", "16777216", "--timeout", str(EXAMPLE_TIMEOUT_S)]
+
+
+def test_vpod_pair_same_host():
+    """05 on two GPUs of one node: every path, both GIN device communicators on one
+    communicator, data and signal checks."""
+    _require_proxy_and_sdma()
+    cmd = [sys.executable, VPOD_PAIR, "--same-host", "--paths", "store,load,sdma,proxy",
+           "--require", *VPOD_PAIR_QUICK]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    assert r.returncode == 0 and "PASS: vPOD pair" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert "store one-way (us)" in r.stdout and "proxy (GB/s)" in r.stdout, r.stdout[-6000:]
+
+
+def test_vpod_pair_refuses_one_host():
+    """Without --same-host, 05 refuses a single launcher before it starts any rank."""
+    _require_proxy_and_sdma()
+    r = subprocess.run([sys.executable, VPOD_PAIR, "--timeout", "120"], cwd=EXAMPLES_DIR,
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "start one per host" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_vpod_pair_two_launchers_one_host(tmp_path):
+    """Two launchers on one host, no NCCL_HOSTID: both ranks see the same host and fail."""
+    _require_proxy_and_sdma()
+    rendezvous = f"127.0.0.1:{_free_port()}"
+    cmds = [[sys.executable, VPOD_PAIR, "--nodes", "2", "--node-rank", str(n),
+             "--rendezvous", rendezvous, *VPOD_PAIR_QUICK] for n in range(2)]
+    codes, logs = _run_launchers(tmp_path, cmds, [None, None])
+    assert codes == [1, 1], _report(logs)
+    for log in logs:
+        assert "both GPUs are on host" in log, _report(logs)
+
+
+def test_vpod_pair_outside_one_vpod(tmp_path):
+    """Two launchers that NCCL_HOSTID makes two hosts without a fabric between them: no LSA
+    team spans the pair, so 05 skips; with --require it fails."""
+    _require_proxy_and_sdma()
+    rendezvous = f"127.0.0.1:{_free_port()}"
+    envs = [dict(os.environ, NCCL_HOSTID=f"vpod-pair-node-{n}") for n in range(2)]
+    for require, want_code in (([], 0), (["--require"], 1)):
+        cmds = [[sys.executable, VPOD_PAIR, "--nodes", "2", "--node-rank", str(n),
+                 "--rendezvous", rendezvous, *require, *VPOD_PAIR_QUICK] for n in range(2)]
+        codes, logs = _run_launchers(tmp_path, cmds, envs)
+        assert codes == [want_code] * 2, _report(logs)
+        for log in logs:
+            assert "are not in one LSA team" in log, _report(logs)
+            assert ("SKIP:" in log) == (not require), _report(logs)
+        rendezvous = f"127.0.0.1:{_free_port()}"
 
 
 def _harness(monkeypatch):
