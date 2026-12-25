@@ -4,12 +4,12 @@
 #pragma once
 
 #include "backends/papi/types.hpp"
-#include "services/cpu_hw_counter/types.hpp"
+#include "services/papi_counter/types.hpp"
 
 #include <string>
 #include <vector>
 
-namespace rocprofsys::services::cpu_hw_counter
+namespace rocprofsys::services::papi_counter
 {
 
 /**
@@ -111,4 +111,4 @@ public:
     virtual void abandon() noexcept = 0;
 };
 
-}  // namespace rocprofsys::services::cpu_hw_counter
+}  // namespace rocprofsys::services::papi_counter

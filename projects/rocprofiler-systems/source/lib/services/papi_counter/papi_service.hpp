@@ -9,9 +9,9 @@
 #include "logger/debug.hpp"
 #include "policies/papi_wrapper_policy.hpp"
 #include "policies/thread_id_policy.hpp"
-#include "services/cpu_hw_counter/probe_interface.hpp"
-#include "services/cpu_hw_counter/service_interface.hpp"
-#include "services/cpu_hw_counter/types.hpp"
+#include "services/papi_counter/probe_interface.hpp"
+#include "services/papi_counter/service_interface.hpp"
+#include "services/papi_counter/types.hpp"
 #include "services/threads/thread_subscriber_interface.hpp"
 
 #include <fmt/format.h>
@@ -29,7 +29,7 @@
 #include <utility>
 #include <vector>
 
-namespace rocprofsys::services::cpu_hw_counter
+namespace rocprofsys::services::papi_counter
 {
 
 /**
@@ -87,7 +87,7 @@ public:
         {
             if(counted.event_set)
             {
-                m_backend.release_attached_set(*counted.event_set);
+                m_backend.release_set(*counted.event_set);
             }
         }
     }
@@ -318,7 +318,7 @@ private:
     {
         if(m_abandoned)
         {
-            throw std::logic_error("CPU HW counter service used after abandon()");
+            throw std::logic_error("PAPI counter service used after abandon()");
         }
     }
 
@@ -361,7 +361,7 @@ private:
         if(counted->event_set)
         {
             rows.push_back(read_thread(*counted));
-            m_backend.release_attached_set(*counted->event_set);
+            m_backend.release_set(*counted->event_set);
         }
         m_threads.erase(counted);
     }
@@ -383,7 +383,7 @@ private:
         {
             if(counted.event_set)
             {
-                m_backend.release_attached_set(*counted.event_set);
+                m_backend.release_set(*counted.event_set);
             }
             return;
         }
@@ -391,7 +391,7 @@ private:
         bool& is_cause_warned = is_full ? m_capacity_warned : m_backend_warned;
         if(!counted.event_set && !std::exchange(is_cause_warned, true))
         {
-            LOG_WARNING("CPU HW counters: thread {} is not counted: {}", thread.tid,
+            LOG_WARNING("PAPI counters: thread {} is not counted: {}", thread.tid,
                         reason);
         }
     }
@@ -416,10 +416,10 @@ private:
         // A set that starts but cannot be read is found, and warned about, here instead
         // of failing silently in every later read.
         backends::papi::counter_values values = {};
-        const int status = m_backend.read_attached_set(*event_set, values);
+        const int                      status = m_backend.read(*event_set, values);
         if(status != Wrapper::k_ok)
         {
-            m_backend.release_attached_set(*event_set);
+            m_backend.release_set(*event_set);
             return fmt::format("{}: first read failed with status {}", k_failed, status);
         }
         counted.event_set = event_set;
@@ -437,7 +437,7 @@ private:
             return row;
         }
         backends::papi::counter_values values = {};
-        if(m_backend.read_attached_set(*counted.event_set, values) != Wrapper::k_ok)
+        if(m_backend.read(*counted.event_set, values) != Wrapper::k_ok)
         {
             row.status = row_status::read_failed;
             return row;
@@ -475,7 +475,7 @@ private:
         for(const auto& set : m_process_sets)
         {
             backends::papi::counter_values values = {};
-            if(!m_backend.read(set.event_set, values))
+            if(m_backend.read(set.event_set, values) != Wrapper::k_ok)
             {
                 throw std::runtime_error(fmt::format(
                     "PAPI_read failed for the process-wide event set {}", set.event_set));
@@ -493,7 +493,7 @@ private:
     {
         for(const auto& set : m_process_sets)
         {
-            m_backend.release_process_set(set.event_set);
+            m_backend.release_set(set.event_set);
         }
         m_process_sets.clear();
     }
@@ -523,4 +523,4 @@ private:
     bool                         m_backend_warned     = false;
 };
 
-}  // namespace rocprofsys::services::cpu_hw_counter
+}  // namespace rocprofsys::services::papi_counter

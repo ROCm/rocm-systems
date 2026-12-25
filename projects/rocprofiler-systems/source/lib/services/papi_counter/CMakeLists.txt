@@ -2,21 +2,21 @@
 # SPDX-License-Identifier: MIT
 
 if(ROCPROFSYS_USE_PAPI)
-    add_library(rocprofiler-systems-cpu-hw-counter-service INTERFACE)
+    add_library(rocprofiler-systems-papi-counter-service INTERFACE)
     add_library(
-        rocprofiler-systems::rocprofiler-systems-cpu-hw-counter-service
-        ALIAS rocprofiler-systems-cpu-hw-counter-service
+        rocprofiler-systems::rocprofiler-systems-papi-counter-service
+        ALIAS rocprofiler-systems-papi-counter-service
     )
 
     target_include_directories(
-        rocprofiler-systems-cpu-hw-counter-service
+        rocprofiler-systems-papi-counter-service
         INTERFACE
             $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/source/lib>
             $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/source/lib>
     )
 
     target_link_libraries(
-        rocprofiler-systems-cpu-hw-counter-service
+        rocprofiler-systems-papi-counter-service
         INTERFACE
             rocprofiler-systems::rocprofiler-systems-papi-backend
             rocprofiler-systems::rocprofiler-systems-threads-service

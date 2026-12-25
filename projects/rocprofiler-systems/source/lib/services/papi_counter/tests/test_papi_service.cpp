@@ -10,8 +10,8 @@
 #include "backends/papi/types.hpp"
 #include "core/state.hpp"
 #include "logger/logger.hpp"
-#include "services/cpu_hw_counter/papi_service.hpp"
-#include "services/cpu_hw_counter/types.hpp"
+#include "services/papi_counter/papi_service.hpp"
+#include "services/papi_counter/types.hpp"
 #include "services/threads/thread_registry.hpp"
 #include "services/threads/types.hpp"
 
@@ -38,7 +38,7 @@
 namespace
 {
 namespace papi = rocprofsys::backends::papi;
-namespace cpu  = rocprofsys::services::cpu_hw_counter;
+namespace cpu  = rocprofsys::services::papi_counter;
 
 using papi::testing::fake_papi_state;
 using papi::testing::fake_posix;
@@ -142,14 +142,14 @@ captured_log(const std::function<void()>& action)
     return testing::internal::GetCapturedStdout();
 }
 
-TEST(cpu_hw_counter_papi_service, register_before_configure_throws_logic_error)
+TEST(papi_counter_papi_service, register_before_configure_throws_logic_error)
 {
     const rig_type rig;
 
     EXPECT_THROW(rig.service->register_thread(k_first_tid), std::logic_error);
 }
 
-TEST(cpu_hw_counter_papi_service, configure_after_a_thread_registered_throws_logic_error)
+TEST(papi_counter_papi_service, configure_after_a_thread_registered_throws_logic_error)
 {
     const rig_type rig;
     rig.configure();
@@ -159,7 +159,7 @@ TEST(cpu_hw_counter_papi_service, configure_after_a_thread_registered_throws_log
     EXPECT_THROW(rig.configure(), std::logic_error);
 }
 
-TEST(cpu_hw_counter_papi_service, configure_of_uncountable_event_throws_invalid_argument)
+TEST(papi_counter_papi_service, configure_of_uncountable_event_throws_invalid_argument)
 {
     const rig_type rig;
 
@@ -168,7 +168,7 @@ TEST(cpu_hw_counter_papi_service, configure_of_uncountable_event_throws_invalid_
     EXPECT_TRUE(rig.service->thread_events().empty());
 }
 
-TEST(cpu_hw_counter_papi_service,
+TEST(papi_counter_papi_service,
      register_attaches_a_set_in_the_component_of_the_first_event)
 {
     const rig_type rig;
@@ -183,7 +183,7 @@ TEST(cpu_hw_counter_papi_service,
               static_cast<unsigned long>(k_first_tid));
 }
 
-TEST(cpu_hw_counter_papi_service, register_of_exited_thread_is_not_counted)
+TEST(papi_counter_papi_service, register_of_exited_thread_is_not_counted)
 {
     const rig_type rig;
     rig.configure();
@@ -199,7 +199,7 @@ TEST(cpu_hw_counter_papi_service, register_of_exited_thread_is_not_counted)
     EXPECT_EQ(rows[0].values, papi::counter_values{});
 }
 
-TEST(cpu_hw_counter_papi_service, register_attach_failure_is_not_counted)
+TEST(papi_counter_papi_service, register_attach_failure_is_not_counted)
 {
     const rig_type rig;
     rig.configure();
@@ -214,7 +214,7 @@ TEST(cpu_hw_counter_papi_service, register_attach_failure_is_not_counted)
     EXPECT_EQ(rows[0].values, papi::counter_values{});
 }
 
-TEST(cpu_hw_counter_papi_service, duplicate_register_throws_logic_error)
+TEST(papi_counter_papi_service, duplicate_register_throws_logic_error)
 {
     const rig_type rig;
     rig.configure();
@@ -226,7 +226,7 @@ TEST(cpu_hw_counter_papi_service, duplicate_register_throws_logic_error)
     EXPECT_EQ(rig.state.event_sets.size(), 1U);
 }
 
-TEST(cpu_hw_counter_papi_service, reused_tid_has_a_new_incarnation)
+TEST(papi_counter_papi_service, reused_tid_has_a_new_incarnation)
 {
     const rig_type rig;
     rig.configure();
@@ -240,7 +240,7 @@ TEST(cpu_hw_counter_papi_service, reused_tid_has_a_new_incarnation)
     EXPECT_GT(rig.service->read_threads().back().incarnation, first);
 }
 
-TEST(cpu_hw_counter_papi_service, unregister_of_unknown_tid_terminates)
+TEST(papi_counter_papi_service, unregister_of_unknown_tid_terminates)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     const rig_type rig;
@@ -250,7 +250,7 @@ TEST(cpu_hw_counter_papi_service, unregister_of_unknown_tid_terminates)
     EXPECT_DEATH(rig.service->unregister_thread(k_first_tid + 1), "not registered");
 }
 
-TEST(cpu_hw_counter_papi_service, unregister_releases_the_set_at_the_next_read)
+TEST(papi_counter_papi_service, unregister_releases_the_set_at_the_next_read)
 {
     const rig_type rig;
     rig.configure();
@@ -264,7 +264,7 @@ TEST(cpu_hw_counter_papi_service, unregister_releases_the_set_at_the_next_read)
     EXPECT_TRUE(rig.service->read_threads().empty());
 }
 
-TEST(cpu_hw_counter_papi_service, is_driven_by_the_thread_registry_as_a_subscriber)
+TEST(papi_counter_papi_service, is_driven_by_the_thread_registry_as_a_subscriber)
 {
     const rig_type rig;
     rig.configure();
@@ -286,7 +286,7 @@ TEST(cpu_hw_counter_papi_service, is_driven_by_the_thread_registry_as_a_subscrib
     EXPECT_TRUE(rig.service->read_threads().empty());
 }
 
-TEST(cpu_hw_counter_papi_service, rows_are_in_registration_order_with_papi_totals)
+TEST(papi_counter_papi_service, rows_are_in_registration_order_with_papi_totals)
 {
     constexpr pid_t          k_third  = 30;
     constexpr pid_t          k_first  = 10;
@@ -311,7 +311,7 @@ TEST(cpu_hw_counter_papi_service, rows_are_in_registration_order_with_papi_total
     }
 }
 
-TEST(cpu_hw_counter_papi_service, capacity_overflow_is_not_counted_and_warns_once)
+TEST(papi_counter_papi_service, capacity_overflow_is_not_counted_and_warns_once)
 {
     constexpr pid_t k_over      = ROCPROFSYS_MAX_THREADS + 1;
     constexpr pid_t k_over_next = ROCPROFSYS_MAX_THREADS + 2;
@@ -340,7 +340,7 @@ TEST(cpu_hw_counter_papi_service, capacity_overflow_is_not_counted_and_warns_onc
         << "room again";
 }
 
-TEST(cpu_hw_counter_papi_service, read_of_exited_thread_reports_final_counts_as_ok)
+TEST(papi_counter_papi_service, read_of_exited_thread_reports_final_counts_as_ok)
 {
     const rig_type rig;
     rig.configure();
@@ -354,7 +354,7 @@ TEST(cpu_hw_counter_papi_service, read_of_exited_thread_reports_final_counts_as_
     EXPECT_EQ(rows[0].values[0], fake_wrapper::final_value_of(0));
 }
 
-TEST(cpu_hw_counter_papi_service, failed_read_has_zeros_never_stale_counts)
+TEST(papi_counter_papi_service, failed_read_has_zeros_never_stale_counts)
 {
     const rig_type rig;
     rig.configure();
@@ -371,7 +371,7 @@ TEST(cpu_hw_counter_papi_service, failed_read_has_zeros_never_stale_counts)
     EXPECT_EQ(rows[0].values, papi::counter_values{});
 }
 
-TEST(cpu_hw_counter_papi_service, probe_lists_countable_events_and_nothing_is_unavailable)
+TEST(papi_counter_papi_service, probe_lists_countable_events_and_nothing_is_unavailable)
 {
     const rig_type rig;
 
@@ -404,7 +404,7 @@ tear_down_three_threads()
     return rig.state;
 }
 
-TEST(cpu_hw_counter_papi_service, teardown_destroys_every_set_and_shuts_down_once)
+TEST(papi_counter_papi_service, teardown_destroys_every_set_and_shuts_down_once)
 {
     const auto& state = tear_down_three_threads();
     for(const auto* attach : { "attach(1)", "attach(2)", "attach(3)" })
@@ -417,7 +417,7 @@ TEST(cpu_hw_counter_papi_service, teardown_destroys_every_set_and_shuts_down_onc
     EXPECT_EQ(state.shutdown_calls, 1);
 }
 
-TEST(cpu_hw_counter_papi_service, teardown_destroys_every_set_before_shutdown)
+TEST(papi_counter_papi_service, teardown_destroys_every_set_before_shutdown)
 {
     const auto& state = tear_down_three_threads();
 
@@ -454,7 +454,7 @@ poll_rows(const rig_type& rig)
     }
 }
 
-TEST(cpu_hw_counter_papi_service,
+TEST(papi_counter_papi_service,
      concurrent_register_unregister_and_read_never_overlap_in_papi)
 {
     const rig_type rig;
@@ -478,7 +478,7 @@ TEST(cpu_hw_counter_papi_service,
     EXPECT_TRUE(rig.state.event_sets.empty());
 }
 
-TEST(cpu_hw_counter_papi_service, stress_teardown_balances_creations_and_shuts_down_once)
+TEST(papi_counter_papi_service, stress_teardown_balances_creations_and_shuts_down_once)
 {
     rig_type rig;
     rig.configure();
@@ -491,7 +491,7 @@ TEST(cpu_hw_counter_papi_service, stress_teardown_balances_creations_and_shuts_d
     EXPECT_EQ(rig.state.shutdown_with_live_sets, 0);
 }
 
-TEST(cpu_hw_counter_papi_service, register_from_the_counted_thread_counts_it)
+TEST(papi_counter_papi_service, register_from_the_counted_thread_counts_it)
 {
     const rig_type rig;
     rig.configure();
@@ -518,7 +518,7 @@ TEST(cpu_hw_counter_papi_service, register_from_the_counted_thread_counts_it)
     EXPECT_TRUE(rig.state.event_sets.empty());
 }
 
-TEST(cpu_hw_counter_papi_service, public_calls_restore_the_thread_state)
+TEST(papi_counter_papi_service, public_calls_restore_the_thread_state)
 {
     const auto     before = rocprofsys::state::thread::get();
     const rig_type rig;
@@ -536,7 +536,7 @@ TEST(cpu_hw_counter_papi_service, public_calls_restore_the_thread_state)
     EXPECT_EQ(rocprofsys::state::thread::get(), before) << "unregister_thread";
 }
 
-TEST(cpu_hw_counter_papi_service, multiplexed_configure_multiplexes_every_attached_set)
+TEST(papi_counter_papi_service, multiplexed_configure_multiplexes_every_attached_set)
 {
     const rig_type rig;
     rig.service->configure({ "perf::CYCLES", "perf::INSTRUCTIONS" },
@@ -553,7 +553,7 @@ TEST(cpu_hw_counter_papi_service, multiplexed_configure_multiplexes_every_attach
     }
 }
 
-TEST(cpu_hw_counter_papi_service, abandoned_service_destructor_makes_no_wrapper_call)
+TEST(papi_counter_papi_service, abandoned_service_destructor_makes_no_wrapper_call)
 {
     rig_type rig;
     rig.configure();
@@ -568,7 +568,7 @@ TEST(cpu_hw_counter_papi_service, abandoned_service_destructor_makes_no_wrapper_
     EXPECT_EQ(rig.state.shutdown_calls, 0);
 }
 
-TEST(cpu_hw_counter_papi_service, abandoned_service_rejects_calls_that_reach_papi)
+TEST(papi_counter_papi_service, abandoned_service_rejects_calls_that_reach_papi)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     const rig_type rig;
@@ -589,7 +589,7 @@ TEST(cpu_hw_counter_papi_service, abandoned_service_rejects_calls_that_reach_pap
     EXPECT_DEATH(rig.service->unregister_thread(k_first_tid), "abandon");
 }
 
-TEST(cpu_hw_counter_papi_service, failed_first_read_at_attach_is_not_counted)
+TEST(papi_counter_papi_service, failed_first_read_at_attach_is_not_counted)
 {
     const rig_type rig;
     rig.configure();
@@ -603,7 +603,7 @@ TEST(cpu_hw_counter_papi_service, failed_first_read_at_attach_is_not_counted)
     EXPECT_EQ(rows[0].status, cpu::row_status::not_counted);
 }
 
-TEST(cpu_hw_counter_papi_service, add_failure_after_attach_is_not_counted)
+TEST(papi_counter_papi_service, add_failure_after_attach_is_not_counted)
 {
     const rig_type rig;
     rig.configure();
@@ -619,7 +619,7 @@ TEST(cpu_hw_counter_papi_service, add_failure_after_attach_is_not_counted)
     EXPECT_EQ(rows[0].status, cpu::row_status::not_counted);
 }
 
-TEST(cpu_hw_counter_papi_service, each_warning_cause_is_logged_once)
+TEST(papi_counter_papi_service, each_warning_cause_is_logged_once)
 {
     constexpr pid_t k_gone      = ROCPROFSYS_MAX_THREADS + 1;
     constexpr pid_t k_gone_next = ROCPROFSYS_MAX_THREADS + 2;
@@ -643,7 +643,7 @@ TEST(cpu_hw_counter_papi_service, each_warning_cause_is_logged_once)
     EXPECT_EQ(count_of(log, k_capacity_warning), 1U) << log;
 }
 
-TEST(cpu_hw_counter_papi_service, unregister_of_not_counted_tid_releases_nothing)
+TEST(papi_counter_papi_service, unregister_of_not_counted_tid_releases_nothing)
 {
     const rig_type rig;
     rig.configure();
@@ -690,7 +690,7 @@ struct hooked_rig_type
         std::make_shared<cpu::papi_service<hooked_wrapper, fake_posix>>();
 };
 
-TEST(cpu_hw_counter_papi_service, register_and_unregister_make_no_papi_call)
+TEST(papi_counter_papi_service, register_and_unregister_make_no_papi_call)
 {
     const rig_type rig;
     rig.configure();
@@ -705,7 +705,7 @@ TEST(cpu_hw_counter_papi_service, register_and_unregister_make_no_papi_call)
     EXPECT_EQ(rig.state.calls.size(), calls_before);
 }
 
-TEST(cpu_hw_counter_papi_service, register_and_unregister_do_not_wait_for_a_read)
+TEST(papi_counter_papi_service, register_and_unregister_do_not_wait_for_a_read)
 {
     constexpr auto        k_timeout = std::chrono::seconds{ 10 };
     const hooked_rig_type rig;
@@ -730,7 +730,7 @@ TEST(cpu_hw_counter_papi_service, register_and_unregister_do_not_wait_for_a_read
     EXPECT_EQ(status, std::future_status::ready);
 }
 
-TEST(cpu_hw_counter_papi_service, unregister_of_a_pending_tid_attaches_nothing)
+TEST(papi_counter_papi_service, unregister_of_a_pending_tid_attaches_nothing)
 {
     const rig_type rig;
     rig.configure();
@@ -742,7 +742,7 @@ TEST(cpu_hw_counter_papi_service, unregister_of_a_pending_tid_attaches_nothing)
     EXPECT_EQ(std::ranges::count(rig.state.calls, "attach(1001)"), 0);
 }
 
-TEST(cpu_hw_counter_papi_service, unregistered_thread_gets_one_last_row)
+TEST(papi_counter_papi_service, unregistered_thread_gets_one_last_row)
 {
     const rig_type rig;
     rig.configure();
@@ -762,7 +762,7 @@ TEST(cpu_hw_counter_papi_service, unregistered_thread_gets_one_last_row)
     EXPECT_TRUE(rig.service->read_threads().empty());
 }
 
-TEST(cpu_hw_counter_papi_service, tid_reused_between_reads_gives_old_row_then_new_row)
+TEST(papi_counter_papi_service, tid_reused_between_reads_gives_old_row_then_new_row)
 {
     const rig_type rig;
     rig.configure();
@@ -779,7 +779,7 @@ TEST(cpu_hw_counter_papi_service, tid_reused_between_reads_gives_old_row_then_ne
     EXPECT_EQ(rig.state.event_sets.size(), 1U);
 }
 
-TEST(cpu_hw_counter_papi_service, unregister_during_attach_drops_the_thread_silently)
+TEST(papi_counter_papi_service, unregister_during_attach_drops_the_thread_silently)
 {
     const hooked_rig_type rig;
     for(const int attach_result : { fake_wrapper::k_ok, k_system_error })
@@ -800,7 +800,7 @@ TEST(cpu_hw_counter_papi_service, unregister_during_attach_drops_the_thread_sile
     }
 }
 
-TEST(cpu_hw_counter_papi_service, tid_reused_during_attach_is_attached_by_the_next_read)
+TEST(papi_counter_papi_service, tid_reused_during_attach_is_attached_by_the_next_read)
 {
     const hooked_rig_type rig;
     hooked_wrapper::on_attach() = [&rig] {
@@ -872,7 +872,7 @@ read_process_throws_runtime_error(const process_rig_type& process)
     return false;
 }
 
-TEST(cpu_hw_counter_papi_service,
+TEST(papi_counter_papi_service,
      process_events_keep_configure_order_with_their_value_kinds)
 {
     const process_rig_type process;
@@ -888,8 +888,7 @@ TEST(cpu_hw_counter_papi_service,
     EXPECT_TRUE(process.rig.service->thread_events().empty());
 }
 
-TEST(cpu_hw_counter_papi_service,
-     configure_rejects_more_events_than_one_process_set_holds)
+TEST(papi_counter_papi_service, configure_rejects_more_events_than_one_process_set_holds)
 {
     const rig_type rig;
     rig.state.components.push_back(
@@ -901,7 +900,7 @@ TEST(cpu_hw_counter_papi_service,
                  std::invalid_argument);
 }
 
-TEST(cpu_hw_counter_papi_service,
+TEST(papi_counter_papi_service,
      first_read_creates_one_set_per_component_in_the_reading_thread)
 {
     const process_rig_type process;
@@ -913,7 +912,7 @@ TEST(cpu_hw_counter_papi_service,
     EXPECT_EQ(values, process_totals());
 }
 
-TEST(cpu_hw_counter_papi_service, every_process_read_reports_papi_totals_of_all_kinds)
+TEST(papi_counter_papi_service, every_process_read_reports_papi_totals_of_all_kinds)
 {
     const process_rig_type process;
     static_cast<void>(process.rig.service->read_process());
@@ -923,7 +922,7 @@ TEST(cpu_hw_counter_papi_service, every_process_read_reports_papi_totals_of_all_
     EXPECT_EQ(process.rig.service->read_process(), process_totals(k_bias_process));
 }
 
-TEST(cpu_hw_counter_papi_service, configure_after_a_process_read_throws_logic_error)
+TEST(papi_counter_papi_service, configure_after_a_process_read_throws_logic_error)
 {
     const process_rig_type process;
     static_cast<void>(process.rig.service->read_process());
@@ -933,7 +932,7 @@ TEST(cpu_hw_counter_papi_service, configure_after_a_process_read_throws_logic_er
         std::logic_error);
 }
 
-TEST(cpu_hw_counter_papi_service, read_process_without_process_events_is_empty)
+TEST(papi_counter_papi_service, read_process_without_process_events_is_empty)
 {
     const rig_type rig;
     rig.configure();
@@ -942,7 +941,7 @@ TEST(cpu_hw_counter_papi_service, read_process_without_process_events_is_empty)
     EXPECT_TRUE(rig.state.event_sets.empty());
 }
 
-TEST(cpu_hw_counter_papi_service, failed_creation_of_a_process_set_leaves_no_set_behind)
+TEST(papi_counter_papi_service, failed_creation_of_a_process_set_leaves_no_set_behind)
 {
     const process_rig_type process;
     process.rig.state.uncountable.insert("coretemp:::temp1");  // the last of three sets
@@ -955,7 +954,7 @@ TEST(cpu_hw_counter_papi_service, failed_creation_of_a_process_set_leaves_no_set
         << "a later read recovers";
 }
 
-TEST(cpu_hw_counter_papi_service,
+TEST(papi_counter_papi_service,
      failed_read_of_a_process_set_throws_and_keeps_the_set_for_the_next_read)
 {
     const process_rig_type process;
@@ -972,7 +971,7 @@ TEST(cpu_hw_counter_papi_service,
     EXPECT_EQ(process.rig.state.event_sets, sets_before);
 }
 
-TEST(cpu_hw_counter_papi_service,
+TEST(papi_counter_papi_service,
      release_process_counters_destroys_sets_and_next_read_recreates)
 {
     const process_rig_type process;
@@ -987,7 +986,7 @@ TEST(cpu_hw_counter_papi_service,
         << "the next read creates new counters";
 }
 
-TEST(cpu_hw_counter_papi_service, release_process_counters_without_a_reader_does_nothing)
+TEST(papi_counter_papi_service, release_process_counters_without_a_reader_does_nothing)
 {
     const rig_type rig;
 
@@ -996,7 +995,7 @@ TEST(cpu_hw_counter_papi_service, release_process_counters_without_a_reader_does
     EXPECT_TRUE(rig.state.event_sets.empty());
 }
 
-TEST(cpu_hw_counter_papi_service, teardown_destroys_process_sets_before_shutdown)
+TEST(papi_counter_papi_service, teardown_destroys_process_sets_before_shutdown)
 {
     process_rig_type process;
     static_cast<void>(process.rig.service->read_process());
@@ -1011,8 +1010,7 @@ TEST(cpu_hw_counter_papi_service, teardown_destroys_process_sets_before_shutdown
     EXPECT_EQ(state.shutdown_with_live_sets, 0);
 }
 
-TEST(cpu_hw_counter_papi_service,
-     reader_thread_ends_its_generation_before_the_service_goes)
+TEST(papi_counter_papi_service, reader_thread_ends_its_generation_before_the_service_goes)
 {
     process_rig_type process;
     std::thread      reader([&process] {
@@ -1053,7 +1051,7 @@ stress_read(const rig_type& rig)
 // Registering and unregistering threads while a reader polls both parts and renews its
 // process generation must never run two PAPI calls at once (so a read never sees PAPI's
 // event-set table grow).
-TEST(cpu_hw_counter_papi_service, service_stress_register_unregister_read)
+TEST(papi_counter_papi_service, service_stress_register_unregister_read)
 {
     const rig_type rig;
     add_process_components(rig.state);
@@ -1079,7 +1077,7 @@ TEST(cpu_hw_counter_papi_service, service_stress_register_unregister_read)
     EXPECT_TRUE(rig.state.event_sets.empty());
 }
 
-TEST(cpu_hw_counter_papi_service, register_with_only_process_events_throws_logic_error)
+TEST(papi_counter_papi_service, register_with_only_process_events_throws_logic_error)
 {
     const rig_type rig;
     add_process_components(rig.state);
@@ -1088,7 +1086,7 @@ TEST(cpu_hw_counter_papi_service, register_with_only_process_events_throws_logic
     EXPECT_THROW(rig.service->register_thread(k_first_tid), std::logic_error);
 }
 
-TEST(cpu_hw_counter_papi_service, multiplexed_configure_never_multiplexes_a_process_set)
+TEST(papi_counter_papi_service, multiplexed_configure_never_multiplexes_a_process_set)
 {
     const rig_type rig;
     add_process_components(rig.state);
@@ -1108,7 +1106,7 @@ TEST(cpu_hw_counter_papi_service, multiplexed_configure_never_multiplexes_a_proc
     }
 }
 
-TEST(cpu_hw_counter_papi_service, abandoned_service_rejects_process_calls)
+TEST(papi_counter_papi_service, abandoned_service_rejects_process_calls)
 {
     GTEST_FLAG_SET(death_test_style, "threadsafe");
     const process_rig_type process;
