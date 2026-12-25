@@ -34,6 +34,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   application code, instrumenting them is very slow, and OpenMP and Fortran runtime
   activity is already traced through OMPT. The exclusions are reported at verbosity 3.
 
+### Changed
+
+- Builds without `ROCPROFSYS_BUILD_ELFUTILS` or `ROCPROFSYS_BUILD_LIBIBERTY` now prefer the
+  elfutils (`libdw`, `libelf`) and libiberty shipped in the ROCm install under
+  `lib/rocm_sysdeps` over the system copies. This also fixes configure failing when no system
+  libiberty is installed. Installs without `rocm_sysdeps` still use the system copies.
+
 ### Resolved issues
 
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
