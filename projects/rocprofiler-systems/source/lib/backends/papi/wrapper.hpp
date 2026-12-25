@@ -35,6 +35,7 @@ struct wrapper
     static constexpr std::int32_t k_null                   = PAPI_NULL;
     static constexpr std::int32_t k_ver_current            = PAPI_VER_CURRENT;
     static constexpr std::int32_t k_esys                   = PAPI_ESYS;
+    static constexpr std::int32_t k_enotrun                = PAPI_ENOTRUN;
     static constexpr std::int32_t k_enum_first             = PAPI_ENUM_FIRST;
     static constexpr std::int32_t k_enum_events            = PAPI_ENUM_EVENTS;
     static constexpr std::int32_t k_enum_available_presets = PAPI_PRESET_ENUM_AVAIL;

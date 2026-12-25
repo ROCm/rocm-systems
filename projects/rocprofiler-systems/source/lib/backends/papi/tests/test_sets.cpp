@@ -34,17 +34,17 @@ TEST(papi_backend, process_set_is_plain_and_running)
     EXPECT_TRUE(papi.state.multiplexed.empty());
     EXPECT_EQ(papi.state.running, (std::set<std::int32_t>{ event_set }));
     counter_values values = {};
-    ASSERT_TRUE(backend.read(event_set, values));
+    ASSERT_EQ(backend.read(event_set, values), fake_wrapper::k_ok);
     EXPECT_EQ(values.at(0), fake_wrapper::value_of(0));
 }
 
-TEST(papi_backend, release_process_set_releases_the_set)
+TEST(papi_backend, release_set_releases_a_process_set)
 {
     const auto         papi      = papi_with_components();
     const auto         backend   = papi.make_backend();
     const std::int32_t event_set = backend.start_process_set({ "net:::lo:rx:byte" });
 
-    backend.release_process_set(event_set);
+    backend.release_set(event_set);
 
     EXPECT_TRUE(papi.state.running.empty());
     EXPECT_TRUE(papi.state.event_sets.empty());
@@ -181,7 +181,7 @@ TEST(papi_backend, read_of_exited_target_returns_final_values)
     papi.state.read_result = k_system_error;  // the kernel keeps the final count anyway
 
     counter_values values = {};
-    EXPECT_EQ(backend.read_attached_set(*event_set, values), fake_wrapper::k_ok);
+    EXPECT_EQ(backend.read(*event_set, values), fake_wrapper::k_ok);
     EXPECT_EQ(values.at(0), fake_wrapper::final_value_of(0));
     EXPECT_EQ(values.at(1), fake_wrapper::final_value_of(1));
 }
@@ -197,13 +197,13 @@ TEST(papi_backend, read_of_a_live_attached_set_returns_the_status_and_counts)
     }
 
     counter_values values = {};
-    EXPECT_EQ(backend.read_attached_set(*event_set, values), fake_wrapper::k_ok);
+    EXPECT_EQ(backend.read(*event_set, values), fake_wrapper::k_ok);
     EXPECT_EQ(values.at(0), fake_wrapper::value_of(0));
     papi.state.read_result = k_system_error;
-    EXPECT_EQ(backend.read_attached_set(*event_set, values), k_system_error);
+    EXPECT_EQ(backend.read(*event_set, values), k_system_error);
 }
 
-TEST(papi_backend, release_attached_set_destroys_the_set)
+TEST(papi_backend, release_set_destroys_an_attached_set)
 {
     const auto papi      = papi_for_attach();
     const auto backend   = papi.make_backend();
@@ -213,7 +213,7 @@ TEST(papi_backend, release_attached_set_destroys_the_set)
         FAIL() << "no event set";
     }
 
-    backend.release_attached_set(*event_set);
+    backend.release_set(*event_set);
 
     EXPECT_TRUE(papi.state.event_sets.empty());
 }
@@ -239,4 +239,23 @@ TEST(papi_backend, multiplex_set_orders_assign_multiplex_attach)
                   "start" }));
     EXPECT_EQ(papi.state.multiplexed, (std::set<std::int32_t>{ *event_set }));
 }
+
+TEST(papi_backend, no_thread_is_attached_after_a_failed_stop)
+{
+    auto       papi      = papi_for_attach();
+    const auto backend   = papi.make_backend();
+    const auto event_set = backend.start_attached_set(k_target_tid, { "perf::CYCLES" });
+    ASSERT_TRUE(event_set.has_value());
+    papi.state.stop_result = k_system_error;
+
+    backend.release_set(*event_set);
+    papi.state.stop_result = fake_wrapper::k_ok;
+    papi.state.calls.clear();
+
+    EXPECT_THROW(
+        static_cast<void>(backend.start_attached_set(k_target_tid, { "perf::CYCLES" })),
+        std::runtime_error);
+    EXPECT_TRUE(papi.state.calls.empty());
+}
+
 }  // namespace

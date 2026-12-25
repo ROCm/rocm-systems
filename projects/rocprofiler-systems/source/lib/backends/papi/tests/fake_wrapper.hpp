@@ -63,6 +63,7 @@ struct fake_papi_state
     bool         library_init_succeeds = true;
     std::int32_t thread_init_result    = 0;
     std::int32_t read_result           = 0;
+    std::int32_t stop_result           = 0;  // nonzero: stop fails, the set keeps running
     // Added to every value a read or stop of a live target reports, so a test can make
     // the counts grow between reads.
     long long value_bias = 0;
@@ -191,6 +192,7 @@ struct fake_wrapper
     static constexpr std::int32_t k_null                   = -1;
     static constexpr std::int32_t k_ver_current            = 1;
     static constexpr std::int32_t k_esys                   = k_system_error;
+    static constexpr std::int32_t k_enotrun                = k_not_running;
     static constexpr std::int32_t k_enum_first             = 1;
     static constexpr std::int32_t k_enum_events            = 0;
     static constexpr std::int32_t k_enum_available_presets = 3;
@@ -446,6 +448,10 @@ struct fake_wrapper
     static std::int32_t stop(std::int32_t event_set, long long* values) noexcept
     {
         const auto call = log("stop");
+        if(get_state().stop_result != k_ok)
+        {
+            return get_state().stop_result;
+        }
         if(get_state().running.erase(event_set) == 0)
         {
             return k_not_running;

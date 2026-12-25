@@ -34,6 +34,12 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   application code, instrumenting them is very slow, and OpenMP and Fortran runtime
   activity is already traced through OMPT. The exclusions are reported at verbosity 3.
 
+### Removed
+
+- The `ROCPROFSYS_USE_PAPI` CMake option. PAPI support is now always built, and
+  `-DROCPROFSYS_USE_PAPI=OFF` is ignored. `ROCPROFSYS_BUILD_PAPI` still selects between
+  the bundled submodule (`ON`, default) and an installed PAPI (`OFF`).
+
 ### Resolved issues
 
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a

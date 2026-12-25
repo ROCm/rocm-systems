@@ -9,6 +9,7 @@
 #include "policies/thread_id_policy.hpp"
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 #include <sys/types.h>
 
 #include <algorithm>
@@ -120,7 +121,7 @@ public:
 
     // The components whose events countable_events() leaves out, with the reason: PAPI
     // disabled them (perf_event also names the kernel's perf_event_paranoid level), or
-    // this service cannot count them (appio, or a component of unknown value semantics).
+    // this service does not count them (appio, or a component that is not known).
     // A component that is enabled but has nothing to count is not listed.
     [[nodiscard]] std::vector<component_status> unavailable_components() const
     {
@@ -210,75 +211,79 @@ public:
 
     // Starts counting names, process-wide events of one component that passed
     // validate_set, and returns the event set, which any thread can read with read().
-    // PAPI's net component refreshes its counts at
-    // most once per PAPI_NET_REFRESH_LATENCY microseconds (one second unless that
-    // variable is set before PAPI is initialized). Throws std::runtime_error, leaving
-    // nothing allocated.
+    // PAPI's net component refreshes its counts at most once per PAPI_NET_REFRESH_LATENCY
+    // microseconds (one second unless that variable is set before PAPI is initialized).
+    // Throws std::runtime_error, leaving nothing allocated.
     [[nodiscard]] std::int32_t start_process_set(
         const std::vector<std::string>& names) const
     {
-        return start_set(names, multiplexing::off);
+        return start_set(names);
     }
 
-    // Stops and releases a set of start_process_set, from any thread. Failures are
-    // logged.
-    void release_process_set(std::int32_t event_set) const noexcept
+    // Stops and releases a set of start_process_set or start_attached_set, without its
+    // counts, from any thread. Never throws (it runs on error paths); failures are
+    // logged. A set PAPI_stop fails on stays open, and no more threads are attached.
+    void release_set(std::int32_t event_set) const noexcept
     {
-        release(event_set);
+        const std::int32_t stopped = Wrapper::stop(event_set, nullptr);
+        if(stopped != Wrapper::k_ok && stopped != Wrapper::k_enotrun)
+        {
+            m_stop_failed = true;
+            LOG_ERROR("PAPI_stop failed: {}; no more threads will be attached",
+                      Wrapper::strerror(stopped));
+        }
+        const std::int32_t cleaned   = Wrapper::cleanup_eventset(event_set);
+        const std::int32_t destroyed = Wrapper::destroy_eventset(&event_set);
+        if(cleaned != Wrapper::k_ok || destroyed != Wrapper::k_ok)
+        {
+            LOG_ERROR("PAPI event set not released: cleanup {}, destroy {}",
+                      Wrapper::strerror(cleaned), Wrapper::strerror(destroyed));
+        }
     }
 
-    // Counts of a set of start_process_set, as PAPI reports them (see the value_kind of
-    // each event). Not async-signal-safe: the net, io and coretemp components open files
-    // while reading. No exception; false if PAPI_read fails.
-    [[nodiscard]] bool read(std::int32_t event_set, counter_values& values) const noexcept
+    // Counts of a set of start_process_set (as PAPI reports them, see the value_kind of
+    // each event) or of start_attached_set (since its start), as a PAPI status: PAPI_OK
+    // also for an attached thread that has exited (the kernel keeps its final counts);
+    // anything else means values were not read. Not async-signal-safe: the net, io and
+    // coretemp components open files while reading. Never detaches.
+    [[nodiscard]] std::int32_t read(std::int32_t    event_set,
+                                    counter_values& values) const noexcept
     {
-        return Wrapper::read(event_set, values.data()) == Wrapper::k_ok;
+        return Wrapper::read(event_set, values.data());
     }
 
     // Starts counting names of the thread tid, from any thread, and returns the event
     // set; counts start at zero. Follows the PAPI_attach order: create the set, tie it to
     // the component of the first event, multiplex it if mode says so, PAPI_attach, add
-    // the events, start. Returns nothing
-    // if the thread is gone (PAPI_attach says PAPI_ESYS), with nothing allocated. Throws
-    // std::runtime_error on any other failure, also leaving nothing allocated.
+    // the events, start. Returns nothing if the thread is gone (PAPI_attach says
+    // PAPI_ESYS), with nothing allocated. Throws std::runtime_error on any other failure,
+    // also leaving nothing allocated, and on every call after a failed PAPI_stop.
     [[nodiscard]] std::optional<std::int32_t> start_attached_set(
         pid_t tid, const std::vector<std::string>& names,
         multiplexing mode = multiplexing::off) const
     {
-        const std::int32_t event_set = create_assigned_set(names, mode);
+        if(m_stop_failed)
+        {
+            throw std::runtime_error("not attaching: an earlier PAPI_stop failed");
+        }
+        const std::int32_t event_set = create_set(names, mode, true);
         try
         {
             const std::int32_t attached =
                 Wrapper::attach(event_set, static_cast<std::uint64_t>(tid));
             if(attached == Wrapper::k_esys)
             {
-                release(event_set);
+                release_set(event_set);
                 return std::nullopt;
             }
             check(attached, fmt::format("PAPI_attach({})", tid).c_str());
             add_and_start(event_set, names);
         } catch(...)
         {
-            release(event_set);
+            release_set(event_set);
             throw;
         }
         return event_set;
-    }
-
-    // Counts of an attached set since start_attached_set, as a PAPI status: PAPI_OK also
-    // for a thread that has exited (the kernel keeps its final counts); anything else
-    // means values were not read. Never detaches.
-    [[nodiscard]] std::int32_t read_attached_set(std::int32_t    event_set,
-                                                 counter_values& values) const noexcept
-    {
-        return Wrapper::read(event_set, values.data());
-    }
-
-    // Stops and releases an attached set without its counts, from any thread. Failures
-    // are logged.
-    void release_attached_set(std::int32_t event_set) const noexcept
-    {
-        release(event_set);
     }
 
 private:
@@ -449,11 +454,13 @@ private:
             return "excluded: its counts are thread-local and cannot be read from "
                    "another thread";
         }
-        if(info.attach == 0 && info.num_native_events > 0)
+        if(info.num_native_events <= 0)
         {
-            return "unknown value semantics";
+            return std::nullopt;
         }
-        return std::nullopt;
+        return info.attach != 0 ? "not supported: not one of the components that are "
+                                  "counted"
+                                : "unknown value semantics";
     }
 
     // The first component called name, if it is enabled. Some PAPI builds register
@@ -568,25 +575,30 @@ private:
     }
 
     // Creates an empty event set of the calling thread for names, multiplexed if mode
-    // says so. PAPI multiplexes a set only once it is tied to a component, which must be
-    // the one of its events (presets and perf:: natives can be in different perf_event
-    // components). Throws std::runtime_error, leaving nothing allocated.
+    // says so. PAPI multiplexes a set, and attaches it, only once it is tied to a
+    // component, which must be the one of its events (presets and perf:: natives can be
+    // in different perf_event components). Throws std::runtime_error, leaving nothing
+    // allocated.
     [[nodiscard]] std::int32_t create_set(const std::vector<std::string>& names,
-                                          multiplexing                    mode) const
+                                          multiplexing                    mode,
+                                          bool for_attach = false) const
     {
         std::int32_t event_set = Wrapper::k_null;
         check(Wrapper::create_eventset(&event_set), "PAPI_create_eventset");
-        if(mode == multiplexing::off || names.empty())
+        if(names.empty() || (!for_attach && mode == multiplexing::off))
         {
             return event_set;
         }
         try
         {
             assign_component_of_first(event_set, names);
-            check(Wrapper::set_multiplex(event_set), "PAPI_set_multiplex");
+            if(mode == multiplexing::on)
+            {
+                check(Wrapper::set_multiplex(event_set), "PAPI_set_multiplex");
+            }
         } catch(...)
         {
-            release(event_set);
+            release_set(event_set);
             throw;
         }
         return event_set;
@@ -627,7 +639,7 @@ private:
             }
         } catch(...)
         {
-            release(event_set);
+            release_set(event_set);
             throw;
         }
         return event_set;
@@ -646,16 +658,15 @@ private:
 
     // Creates an event set of the calling thread with names and starts it. Throws
     // std::runtime_error, leaving nothing allocated.
-    [[nodiscard]] std::int32_t start_set(const std::vector<std::string>& names,
-                                         multiplexing                    mode) const
+    [[nodiscard]] std::int32_t start_set(const std::vector<std::string>& names) const
     {
-        const std::int32_t event_set = create_set(names, mode);
+        const std::int32_t event_set = create_set(names, multiplexing::off);
         try
         {
             add_and_start(event_set, names);
         } catch(...)
         {
-            release(event_set);
+            release_set(event_set);
             throw;
         }
         return event_set;
@@ -669,33 +680,8 @@ private:
         check(Wrapper::create_eventset(&event_set), "PAPI_create_eventset");
         const bool added =
             Wrapper::add_named_event(event_set, name.c_str()) == Wrapper::k_ok;
-        release(event_set);
+        release_set(event_set);
         return added;
-    }
-
-    // Never throws: it runs on error paths, where a new error must not replace the one
-    // being handled. Failures are logged instead.
-    void release(std::int32_t event_set) const noexcept
-    {
-        static_cast<void>(
-            Wrapper::stop(event_set, nullptr));  // PAPI_ENOTRUN if not started
-        const std::int32_t cleaned   = Wrapper::cleanup_eventset(event_set);
-        const std::int32_t destroyed = Wrapper::destroy_eventset(&event_set);
-        if(cleaned != Wrapper::k_ok || destroyed != Wrapper::k_ok)
-        {
-            LOG_ERROR("PAPI event set not released: cleanup {}, destroy {}",
-                      Wrapper::strerror(cleaned), Wrapper::strerror(destroyed));
-        }
-    }
-
-    static std::string join(std::span<const std::string> names)
-    {
-        std::string joined;
-        for(const auto& name : names)
-        {
-            joined += joined.empty() ? name : ", " + name;
-        }
-        return joined;
     }
 
     static void reject_repeated(const std::vector<std::string>& names)
@@ -712,8 +698,8 @@ private:
         }
         if(!repeated.empty())
         {
-            throw std::invalid_argument(
-                fmt::format("events listed more than once: {}", join(repeated)));
+            throw std::invalid_argument(fmt::format("events listed more than once: {}",
+                                                    fmt::join(repeated, ", ")));
         }
     }
 
@@ -729,8 +715,8 @@ private:
         }
         if(!uncountable.empty())
         {
-            throw std::invalid_argument(
-                fmt::format("events that cannot be counted here: {}", join(uncountable)));
+            throw std::invalid_argument(fmt::format(
+                "events that cannot be counted here: {}", fmt::join(uncountable, ", ")));
         }
     }
 
@@ -762,8 +748,9 @@ private:
         }
         if(!rejected.empty())
         {
-            throw std::invalid_argument(fmt::format(
-                "events of a component that cannot be counted here: {}", join(rejected)));
+            throw std::invalid_argument(
+                fmt::format("events of a component that cannot be counted here: {}",
+                            fmt::join(rejected, ", ")));
         }
         return events;
     }
@@ -796,7 +783,8 @@ private:
         {
             throw std::invalid_argument(fmt::format(
                 "{} events of {} do not fit in one event set of at most {}: {}",
-                set.names.size(), set.component, k_max_events, join(set.names)));
+                set.names.size(), set.component, k_max_events,
+                fmt::join(set.names, ", ")));
         }
     }
 
@@ -816,13 +804,14 @@ private:
                 Wrapper::add_named_event(event_set, names[index].c_str());
             if(added != Wrapper::k_ok)
             {
-                release(event_set);
+                release_set(event_set);
                 throw std::invalid_argument(fmt::format(
                     "event '{}' cannot be counted together with {}: {}", names[index],
-                    join(std::span{ names }.first(index)), Wrapper::strerror(added)));
+                    fmt::join(std::span{ names }.first(index), ", "),
+                    Wrapper::strerror(added)));
             }
         }
-        release(event_set);
+        release_set(event_set);
     }
 
     // name is the string the user passes; PAPI's own symbol may be spelled differently.
@@ -848,5 +837,7 @@ private:
 
     bool m_owns_library = false;
     bool m_abandoned    = false;
+    // Set by release_set(), which is const; calls are serialized by the caller.
+    mutable bool m_stop_failed = false;
 };
 }  // namespace rocprofsys::backends::papi

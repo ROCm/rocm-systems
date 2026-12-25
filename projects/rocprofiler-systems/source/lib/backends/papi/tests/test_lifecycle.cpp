@@ -104,7 +104,7 @@ TEST(papi_backend, read_failure_returns_false_without_throwing)
 
     counter_values values = {};
     static_assert(noexcept(backend.read(event_set, values)), "read is signal-safe");
-    EXPECT_FALSE(backend.read(event_set, values));
+    EXPECT_NE(backend.read(event_set, values), fake_wrapper::k_ok);
 }
 
 TEST(papi_backend, destructor_shuts_papi_down_when_the_backend_initialized_it)

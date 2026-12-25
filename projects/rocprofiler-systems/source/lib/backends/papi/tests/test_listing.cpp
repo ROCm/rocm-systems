@@ -250,6 +250,21 @@ TEST(papi_backend, unknown_process_component_is_reported_unavailable)
                   { .name = "rapl", .reason = "unknown value semantics" } }));
 }
 
+TEST(papi_backend, uncounted_attachable_component_is_reported_unavailable)
+{
+    const fake_papi papi;
+    auto uncore   = component("perf_event_uncore", { event("amd_l3:::REQUESTS") });
+    uncore.attach = true;
+    papi.state.components = { perf_event({ event("perf::CYCLES") }), uncore };
+    const auto backend    = papi.make_backend();
+
+    const auto unavailable = backend.unavailable_components();
+
+    ASSERT_EQ(unavailable.size(), 1U);
+    EXPECT_EQ(unavailable.at(0).name, "perf_event_uncore");
+    EXPECT_NE(unavailable.at(0).reason.find("not supported"), std::string::npos);
+}
+
 TEST(papi_backend, io_reports_absolute_value_kind_net_counter_coretemp_gauge)
 {
     auto papi = papi_with_components();
