@@ -107,6 +107,7 @@ if(HIP_PLATFORM MATCHES "amd")
     # Should be compiled for NVIDIA as well after EXSWHTEC-346 is addressed
     # For windows build error occurs undefined symbol: hipPointerSetAttribute
     set(TEST_SRC ${TEST_SRC} hipPointerSetAttribute.cc)
+    set(TEST_SRC ${TEST_SRC} hipImportExternalMemoryDmaBuf.cc)
   endif()
 endif()
 set(TEST_SRC ${TEST_SRC} hipGetSymbolSizeAddress.cc)
