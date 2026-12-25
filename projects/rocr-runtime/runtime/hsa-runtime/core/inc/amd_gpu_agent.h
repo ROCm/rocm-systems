@@ -1216,6 +1216,13 @@ class GpuAgent : public GpuAgentInt {
                                         pcs_sampling_data_t* pcs_stochastic_buffers,
                                         uint32_t per_xcc_size);
 
+  // @brief Tear down the per-XCC buffers, signals and trap-handler binding for one
+  // PC sampling method and clear its session pointer. Shared by PcSamplingDestroy and
+  // by PcSamplingCreate's failure path, which must undo a PcSamplingCreateFromId that
+  // already succeeded before the thunk create ioctl failed.
+  void ReleasePcSamplingResources(pcs_data_t* pcs_data,
+                                  hsa_ven_amd_pcs_method_kind_t sampling_method);
+
   // @brief Per-XCC thread function (flushes device->host only, notifies consumer)
   void PcSamplingThreadPerXCC(pcs_data_t& pcs_data, uint32_t xcc_id, const char* thread_name);
 
