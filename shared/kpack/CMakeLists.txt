@@ -41,4 +41,9 @@ endif()
 # Add runtime subdirectory
 if(BUILD_RUNTIME)
     add_subdirectory(runtime)
+
+    include(GNUInstallDirs)
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CMAKE_INSTALL_DOCDIR}"
+    )
 endif()
