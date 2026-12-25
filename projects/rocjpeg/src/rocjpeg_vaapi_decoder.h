@@ -115,6 +115,8 @@ struct RocJpegVaapiMemPoolEntry {
     std::vector<HipInteropDeviceMem> hip_interops;
     // Status of each surface in va_surface_ids. Surfaces are released one at a time, so the entry only
     // becomes idle once all of them are idle; otherwise it could be reused while some are still in flight.
+    // GetEntry can hand out an entry for fewer images than it has surfaces. It then hands out, and marks busy,
+    // only the first surfaces; the others stay idle, so releasing the surfaces handed out makes the entry idle.
     std::vector<MemPoolEntryStatus> surface_status;
 };
 
@@ -158,11 +160,14 @@ class RocJpegVaapiMemoryPool {
         bool FindSurfaceId(VASurfaceID surface_id);
 
         /**
-         * @brief Gets a pool entry based on the surface format, image width, and image height.
+         * @brief Gets an idle pool entry with the surface format, surfaces of at least the image width and height, and
+         *        at least num_surfaces surfaces, preferring the entry with the fewest surfaces.
+         *
+         * Only the first num_surfaces surfaces of the entry are marked busy, and the caller must use only those.
          * @param surface_format The surface format of the pool entry.
-         * @param image_width The image width of the pool entry.
-         * @param image_height The image height of the pool entry.
-         * @param num_surfaces The number of surfaces of the entry to retrieve.
+         * @param image_width The minimum surface width.
+         * @param image_height The minimum surface height.
+         * @param num_surfaces The number of surfaces to hand out; the entry can have more.
          * @return The RocJpegVaapiMemPoolEntry object if found, otherwise a default-constructed object.
          */
         RocJpegVaapiMemPoolEntry GetEntry(uint32_t surface_format, uint32_t image_width, uint32_t image_height, uint32_t num_surfaces);

@@ -11,6 +11,11 @@ Documentation for rocJPEG is available at
 * Support for gfx1251
 * Added the `-md5` and `-md5_check` options to the `jpegDecode`, `jpegDecodeBatched`, `jpegDecodeAsync`, and `jpegDecodeBatchedAsync` samples to generate the MD5 digest of each decoded image and compare it to a reference digest. The options need the FFmpeg development libraries when the samples are built, and the `md5.h` header that is installed with the rocJPEG tests in `share/rocjpeg/test/utils`.
 * Added the `jpeg-decode-md5-fmt-native`, `jpeg-decode-batch-md5-fmt-native`, `jpeg-decode-async-md5-fmt-native`, and `jpeg-decode-batch-async-md5-fmt-native` CTests. They decode the images in `share/rocjpeg/images` to the native output format with `rocJpegDecode`, `rocJpegDecodeBatched`, `rocJpegDecodeAsync`, and `rocJpegDecodeBatchedAsync`, and compare their MD5 digests to the reference digests installed in `share/rocjpeg/md5`. The tests run only when FFmpeg is found.
+* Added the `jpeg-decode-mixed-api` CTest. It decodes the images in `share/rocjpeg/images` on one handle with `rocJpegDecode`, `rocJpegDecodeAsync`, `rocJpegDecodeBatched`, and `rocJpegDecodeBatchedAsync` in a mixed sequence, and compares every output to a reference decode.
+
+### Optimized
+
+* Improved the performance and reduced the GPU memory use of `rocJpegDecodeBatched` and `rocJpegDecodeBatchedAsync` when the batches decoded on a handle vary in their number of images, or in how many images of each chroma subsampling they hold. A decode now reuses GPU memory that the handle kept from an earlier decode of more images, instead of allocating more.
 
 ### Resolved issues
 
