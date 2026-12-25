@@ -450,6 +450,13 @@ bool PrintfDbg::output(VirtualGPU& gpu, bool printfEnabled,
 
         uint64_t nextOffset = controlDword >> 2;
 
+        // A valid record has the control DWord and at least 8 bytes: the format string hash or the
+        // format string.
+        if (nextOffset < 12) {
+          LogError("Printf record is too small, printf buffer ill formed");
+          return false;
+        }
+
         std::vector<uint8_t> PBuffer;
         uint64_t BufferLen = 0;
         if (controlDword & 2U) {
@@ -463,9 +470,9 @@ bool PrintfDbg::output(VirtualGPU& gpu, bool printfEnabled,
           auto Str = StrMap[*PB++];
           auto StrLenWithNull = Str.size() + 1;
           BufferLen = ArgsLen + amd::alignUp(StrLenWithNull, sizeof(uint64_t));
+          // resize() zeroes the padding after the format string
           PBuffer.resize(BufferLen);
           memcpy(PBuffer.data(), Str.c_str(), StrLenWithNull);
-          memset(PBuffer.data() + Str.size(), 0, 8 - (StrLenWithNull % 8));
           memcpy(PBuffer.data() + amd::alignUp(StrLenWithNull, sizeof(uint64_t)), PB, ArgsLen);
         } else {
           // Process Non constant format string case.
@@ -475,7 +482,7 @@ bool PrintfDbg::output(VirtualGPU& gpu, bool printfEnabled,
           // buffer
           BufferLen = nextOffset - /*ControlDWord*/ 4;
           PBuffer.resize(BufferLen);
-          memcpy(PBuffer.data(), BufferForHIP, nextOffset);
+          memcpy(PBuffer.data(), BufferForHIP, BufferLen);
         }
 
         // Handle printing
