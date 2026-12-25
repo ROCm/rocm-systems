@@ -1289,7 +1289,13 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   void FindStreamsReqPerDev();
   //! Update streams_ for a launch and resolve HW queue collisions.
   //! If launch_stream is null, streams_ is built from captureDeviceId_ internal streams only.
-  void UpdateStreams(hip::Stream* launch_stream);
+  //! can_move allows the internal streams to change HW queues.
+  void UpdateStreams(hip::Stream* launch_stream, bool can_move = false);
+
+  std::atomic<uint32_t> pending_replays_{0};       //!< Launches still running on the GPU
+  std::atomic<bool> queue_moves_disabled_{false};  //!< Set if a launch failed
+  uint64_t replay_stream_id_ = 0;                  //!< Launch stream of the replays in flight
+  bool replay_streams_mixed_ = false;  //!< Replays in flight came from several launch streams
 };
 
 // ================================================================================================

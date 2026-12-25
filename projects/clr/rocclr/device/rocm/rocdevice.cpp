@@ -58,6 +58,7 @@
 #include <memory>
 #include <sstream>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #define OPENCL_VERSION_STR XSTR(OPENCL_MAJOR) "." XSTR(OPENCL_MINOR)
@@ -3718,7 +3719,10 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
       bool preferred_excluded = excluded_ids && excluded_ids->count(preferred->id) > 0;
       if (!preferred_excluded) {
         auto it = queuePool_[qIndex].find(preferred);
-        if (it != queuePool_[qIndex].end()) {
+        // The stream was idle when it released the queue. Compare all queues again if another
+        // regular stream took it since then.
+        if (it != queuePool_[qIndex].end() &&
+            (settings().dynamic_queues_ == 0 || it->second.RegularRefs() == 0)) {
           it->second.refCount++;
           ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
                   "Reusing preferred queue: %p refCount: %d",
@@ -3752,21 +3756,23 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
           // Always use an unshared regular queue before sharing an active queue. On devices
           // with coarse-grained read pointer updates, an idle queue can retain a nonzero
           // apparent depth and must not lose to a blocked queue with a smaller reported depth.
-          bool first_is_unshared =
-              first_candidate.second.refCount == 0 &&
-              !first_candidate.second.hasDedicatedQueue_;
-          bool second_is_unshared =
-              second_candidate.second.refCount == 0 &&
-              !second_candidate.second.hasDedicatedQueue_;
+          bool first_is_unshared = (mode >= 1 ? first_candidate.second.RegularRefs()
+                                              : first_candidate.second.refCount) == 0 &&
+                                   !first_candidate.second.hasDedicatedQueue_;
+          bool second_is_unshared = (mode >= 1 ? second_candidate.second.RegularRefs()
+                                               : second_candidate.second.refCount) == 0 &&
+                                    !second_candidate.second.hasDedicatedQueue_;
           if (first_is_unshared != second_is_unshared) return first_is_unshared;
 
           if (mode >= 1) {
             // Mode 1+: Advanced weighted metric with dedicated queue penalty
             // Metric = dedicated_queue_penalty + (depth << 4) + refCount
             uint64_t first_metric =
-                first_candidate.second.GetLoadMetric(first_candidate.first, mode);
+                first_candidate.second.GetLoadMetric(first_candidate.first, mode) -
+                (excluded_ids ? 0 : first_candidate.second.graphBindings);
             uint64_t second_metric =
-                second_candidate.second.GetLoadMetric(second_candidate.first, mode);
+                second_candidate.second.GetLoadMetric(second_candidate.first, mode) -
+                (excluded_ids ? 0 : second_candidate.second.graphBindings);
 
             if (first_metric == second_metric && pipe_dist) {
               // gfx9XX pipe distribution: prefer lower pipe IDs for consistent distribution
@@ -4021,6 +4027,7 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
     QueueExtras extras;
     extras.deviceMemRingBuf = (desc.flags & HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF) != 0;
     extras.largestAqlBarrierBitSlot = std::make_shared<std::atomic<uint64_t>>(kInvalidAqlSlot);
+    extras.regularWork = std::make_shared<RegularWork>();
     if (DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH) {
       extras.serializeAqlHeaderPublish =
           std::make_shared<std::atomic<uint64_t>>(Hsa::queue_load_write_index_relaxed(queue));
@@ -4072,6 +4079,130 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
 }
 
 // ================================================================================================
+RegularWork::~RegularWork() {
+  for (auto& [gpu, signal] : lastSignals) {
+    if (signal != nullptr) signal->release();
+  }
+}
+
+// ================================================================================================
+void RegularWork::SetLastSignal(const VirtualGPU* gpu, ProfilingSignal* signal) {
+  if (signal != nullptr) signal->retain();
+  std::scoped_lock l(lock);
+  auto& last = lastSignals[gpu];
+  if (last != nullptr) last->release();
+  last = signal;
+}
+
+// ================================================================================================
+void RegularWork::RemoveStream(const VirtualGPU* gpu) {
+  std::scoped_lock l(lock);
+  auto it = lastSignals.find(gpu);
+  if (it != lastSignals.end()) {
+    if (it->second != nullptr) it->second->release();
+    lastSignals.erase(it);
+  }
+}
+
+// ================================================================================================
+bool RegularWork::IsPending(uint64_t read_index, uint64_t waited_slot) {
+  const uint64_t slot = lastSlot.load(std::memory_order_acquire);
+  if (slot == kInvalidAqlSlot) return false;
+  if (waited_slot != kInvalidAqlSlot && slot <= waited_slot) return false;
+  if (slot >= read_index) return true;
+  if (!amd::activity_prof::tool_attached.load(std::memory_order_relaxed)) return false;
+  std::scoped_lock l(lock);
+  for (const auto& [gpu, signal] : lastSignals) {
+    if (signal == nullptr || Hsa::signal_load_relaxed(signal->signal_) > 0) return true;
+  }
+  return false;
+}
+
+// ================================================================================================
+void Device::AdjustGraphBindings(hsa_queue_t* queue, int delta) {
+  if (queue == nullptr) return;
+  amd::ScopedLock l(active_queue_access_);
+  for (auto& pool : queuePool_) {
+    auto it = pool.find(queue);
+    if (it != pool.end()) {
+      it->second.graphBindings += delta;
+      assert(it->second.graphBindings >= 0 && it->second.graphBindings <= it->second.refCount);
+      return;
+    }
+  }
+}
+
+// ================================================================================================
+hsa_queue_t* Device::SelectGraphQueue(hsa_queue_t* current, uint64_t last_slot,
+                                      const std::unordered_set<uint64_t>& avoid,
+                                      uint64_t launch_qid,
+                                      const std::unordered_map<uint64_t, uint64_t>& waited_slots) {
+  amd::ScopedLock l(active_queue_access_);
+  for (auto& pool : queuePool_) {
+    auto src = pool.find(current);
+    if (src == pool.end()) continue;
+    if (src->second.hasDedicatedQueue_ || src->second.graphBindings <= 0) return nullptr;
+
+    // A replay can only be delayed by the packets which are already in the queue. The launch
+    // stream may wait for these packets anyway, then they are done before the replay starts.
+    enum Pending : int { kNone, kGraph, kRegular };
+    auto pending = [&](hsa_queue_t* queue) {
+      const uint64_t read = Hsa::queue_load_read_index_scacquire(queue);
+      const auto extras = queue_extras_.find(queue);
+      const auto waited = waited_slots.find(queue->id);
+      if (extras != queue_extras_.end() &&
+          extras->second.regularWork->IsPending(
+              read, (waited != waited_slots.end()) ? waited->second : kInvalidAqlSlot)) {
+        return kRegular;
+      }
+      return (Hsa::queue_load_write_index_relaxed(queue) > read) ? kGraph : kNone;
+    };
+
+    const bool on_launch_queue = current->id == launch_qid;
+    const Pending from = pending(current);
+    // Stay if the graph packets are from earlier replays of this stream
+    const bool own_pending =
+        last_slot != kInvalidAqlSlot && last_slot >= Hsa::queue_load_read_index_relaxed(current);
+    if (!on_launch_queue && (from == kNone || (from == kGraph && own_pending))) return nullptr;
+
+    auto best = pool.end();
+    auto launch = pool.end();
+    std::tuple<Pending, int, int> best_rank;
+    for (auto it = pool.begin(); it != pool.end(); ++it) {
+      if (it->second.hasDedicatedQueue_) continue;
+      if (it->first->id == launch_qid) launch = it;
+      if (it == src || avoid.count(it->first->id) > 0) continue;
+      const auto rank =
+          std::make_tuple(pending(it->first), it->second.RegularRefs(), it->second.refCount);
+      if (best == pool.end() || rank < best_rank) {
+        best = it;
+        best_rank = rank;
+      }
+    }
+
+    auto dst = pool.end();
+    if (best != pool.end() && std::get<0>(best_rank) != kRegular &&
+        (on_launch_queue || std::get<0>(best_rank) < from)) {
+      dst = best;
+    } else if (!on_launch_queue && from == kRegular) {
+      // Every other queue has unrelated work. Run the branch in order with the launch stream:
+      // that loses the overlap inside of the graph, but the graph waits only for its own stream.
+      dst = launch;
+    }
+    if (dst == pool.end()) return nullptr;
+
+    src->second.refCount--;
+    src->second.graphBindings--;
+    dst->second.refCount++;
+    dst->second.graphBindings++;
+    ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "Moved graph stream: queue id %lu -> %lu%s", current->id,
+            dst->first->id, (dst == launch) ? " (launch queue)" : "");
+    return dst->first;
+  }
+  return nullptr;
+}
+
+// ================================================================================================
 bool Device::ReleaseActiveQueue(hsa_queue_t* queue, amd::CommandQueue::Priority priority) {
   uint qIndex;
   switch (priority) {
@@ -4112,6 +4243,7 @@ void Device::releaseQueue(hsa_queue_t* queue, const std::vector<uint32_t>& cuMas
         auto& qInfo = qIter->second;
         assert(qInfo.refCount > 0);
         qInfo.refCount--;
+        assert(qInfo.graphBindings <= qInfo.refCount);
         ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "releaseQueue refCount:%p (%d)",
                 qIter->first->base_address, qIter->second.refCount);
         break;  // Found and processed the queue

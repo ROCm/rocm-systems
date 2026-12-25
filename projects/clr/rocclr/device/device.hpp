@@ -1380,13 +1380,18 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   virtual void AcquireQueueWithPreference() {}
 
   //! Pin the current HW queue so ReleaseHwQueue() becomes a no-op (used by graph internal streams)
-  virtual void PinQueue() {}
+  //! graph_stream marks an internal stream of a graph.
+  virtual void PinQueue(bool graph_stream = false) {}
   //! Unpin the HW queue, allowing ReleaseHwQueue() to release it again
   virtual void UnpinQueue() {}
   //! Release current HW queue and acquire a new one, avoiding queues with IDs in the excluded set
   virtual bool ReacquireQueueExcluding(const std::unordered_set<uint64_t>& excluded_ids) {
     return false;
   }
+  //! Pick the HW queue of a pinned graph stream for the next replay from the launch stream, so
+  //! that the replay doesn't wait for unrelated work. Queues in the avoid set are used by other
+  //! streams of the graph. Falls back to the queue of the launch stream.
+  virtual void SelectGraphQueue(const std::unordered_set<uint64_t>& avoid, VirtualDevice& launch) {}
 
   virtual void submitReadMemory(amd::ReadMemoryCommand& cmd) = 0;
   virtual void submitWriteMemory(amd::WriteMemoryCommand& cmd) = 0;
