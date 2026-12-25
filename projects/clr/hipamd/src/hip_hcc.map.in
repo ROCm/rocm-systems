@@ -720,6 +720,7 @@ global:
     hipArrayGetPlane;
     hipArrayGetMemoryRequirements;
     hipGraphNodeGetParams;
+    hipStreamBeginRecaptureToGraph;
 local:
     *;
 } hip_7.17;
