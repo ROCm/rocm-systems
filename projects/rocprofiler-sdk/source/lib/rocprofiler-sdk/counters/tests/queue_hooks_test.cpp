@@ -471,4 +471,75 @@ TEST(counters_queue_hooks, stop_context_completes_when_queue_drain_times_out)
     context::pop_client(1);
     get_client_ctx() = rocprofiler_context_id_t{0};
 }
+
+// Runtime queue destruction can synchronously emit callbacks (e.g. scratch memory free events)
+// that look up the queue's agent. Ensure destroy_queue releases the runtime queue while the
+// wrapper is still reachable through iterate_retiring_queues(), and drops it afterwards.
+TEST(counters_queue_hooks, destroy_queue_releases_runtime_queue_while_retiring)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+
+    registration::init_logging();
+    registration::set_init_status(-1);
+
+    auto* controller = hsa::get_queue_controller();
+    ASSERT_NE(controller, nullptr);
+
+    auto agents = controller->get_supported_agents();
+    ASSERT_FALSE(agents.empty());
+    const auto& [_, agent] = *agents.begin();
+    ASSERT_TRUE(agent.get_rocp_agent());
+    const auto expected_agent_id = agent.get_rocp_agent()->id;
+
+    constexpr uint64_t kQueueId       = 88;
+    auto               fake_hsa_queue = hsa_queue_t{};
+    fake_hsa_queue.id                 = kQueueId;
+    auto fq = std::make_unique<hsa::QueueHooksFakeQueue>(agent, rocprofiler_queue_id_t{kQueueId});
+    controller->add_queue(
+        &fake_hsa_queue, std::move(fq), /*is_compute=*/false, /*is_attach=*/false);
+
+    struct ProbeState
+    {
+        hsa::QueueController*  controller  = nullptr;
+        hsa_queue_t*           expected_q  = nullptr;
+        bool                   called      = false;
+        bool                   found_in_cb = false;
+        rocprofiler_agent_id_t resolved_id = {.handle = 0};
+    };
+    static ProbeState* active_probe = nullptr;
+    ProbeState         probe{controller, &fake_hsa_queue};
+    active_probe = &probe;
+
+    auto fake_destroy = +[](hsa_queue_t* q) -> hsa_status_t {
+        if(active_probe == nullptr || q != active_probe->expected_q) return HSA_STATUS_ERROR;
+        active_probe->called = true;
+        active_probe->controller->iterate_retiring_queues([&](const hsa::Queue* queue_ptr) {
+            if(queue_ptr->get_id().handle == q->id)
+            {
+                active_probe->found_in_cb = true;
+                active_probe->resolved_id = queue_ptr->get_agent().get_rocp_agent()->id;
+            }
+        });
+        return HSA_STATUS_SUCCESS;
+    };
+
+    EXPECT_EQ(controller->destroy_queue(&fake_hsa_queue, fake_destroy), HSA_STATUS_SUCCESS);
+    active_probe = nullptr;
+
+    EXPECT_TRUE(probe.called);
+    EXPECT_TRUE(probe.found_in_cb);
+    EXPECT_EQ(probe.resolved_id.handle, expected_agent_id.handle);
+
+    bool       still_present = false;
+    const auto check         = [&](const hsa::Queue* queue_ptr) {
+        if(queue_ptr->get_id().handle == kQueueId) still_present = true;
+    };
+    controller->iterate_queues(check);
+    controller->iterate_retiring_queues(check);
+    EXPECT_FALSE(still_present);
+
+    registration::set_init_status(1);
+    registration::finalize();
+}
 }  // namespace
