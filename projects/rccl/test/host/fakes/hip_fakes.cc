@@ -311,6 +311,13 @@ static hipError_t DefaultHipDeviceCanAccessPeer(int* canAccessPeer, int, int)
 }
 std::function<hipError_t(int*, int, int)> g_hipDeviceCanAccessPeer = DefaultHipDeviceCanAccessPeer;
 
+static hipError_t DefaultHipDeviceGetP2PAttribute(int* value, hipDeviceP2PAttr, int, int)
+{
+    if (value) *value = 0;
+    return hipErrorInvalidValue;
+}
+std::function<hipError_t(int*, hipDeviceP2PAttr, int, int)> g_hipDeviceGetP2PAttribute = DefaultHipDeviceGetP2PAttribute;
+
 static hipError_t DefaultHipDeviceEnablePeerAccess(int, unsigned int) { return hipErrorInvalidValue; }
 std::function<hipError_t(int, unsigned int)> g_hipDeviceEnablePeerAccess = DefaultHipDeviceEnablePeerAccess;
 
@@ -756,6 +763,7 @@ void ResetHipFakes()
     g_hipGetDeviceCount             = DefaultHipGetDeviceCount;
     g_hipFuncSetAttribute           = DefaultHipFuncSetAttribute;
     g_hipDeviceCanAccessPeer        = DefaultHipDeviceCanAccessPeer;
+    g_hipDeviceGetP2PAttribute      = DefaultHipDeviceGetP2PAttribute;
     g_hipDeviceEnablePeerAccess     = DefaultHipDeviceEnablePeerAccess;
     g_hipDeviceDisablePeerAccess    = DefaultHipDeviceDisablePeerAccess;
     g_deviceCount                   = 8;
@@ -856,6 +864,11 @@ hipError_t hipMemRelease(hipMemGenericAllocationHandle_t handle)
 hipError_t hipDeviceCanAccessPeer(int* canAccessPeer, int dev1, int dev2)
 {
     return g_hipDeviceCanAccessPeer(canAccessPeer, dev1, dev2);
+}
+
+hipError_t hipDeviceGetP2PAttribute(int* value, hipDeviceP2PAttr attr, int src, int dst)
+{
+    return g_hipDeviceGetP2PAttribute(value, attr, src, dst);
 }
 
 hipError_t hipDeviceEnablePeerAccess(int peerDevice, unsigned int flags)
