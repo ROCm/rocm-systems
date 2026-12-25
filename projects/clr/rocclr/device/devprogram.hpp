@@ -268,8 +268,8 @@ class Program {
   void enableCodeObjSymbolCache() { codeObjSymbolCache_ = CodeObjSymbolCache::kRequested; }
   void releaseCodeObjSymbolCache();
 
-  virtual bool createGlobalVarObj(amd::Memory** amd_mem_obj, void** dptr, size_t* bytes,
-                                  const char* globalName) const {
+  virtual bool createGlobalVarObj(amd::Memory** /*amd_mem_obj*/, void** /*dptr*/, size_t* /*bytes*/,
+                                  const char* /*globalName*/) const {
     ShouldNotReachHere();
     return false;
   }
@@ -317,14 +317,14 @@ class Program {
   //! Release the Binary
   void releaseClBinary();
 
-  virtual bool createKernels(void* binary, size_t binSize, bool useUniformWorkGroupSize,
-                             bool internalKernel) {
+  virtual bool createKernels(void* /*binary*/, size_t /*binSize*/, bool /*useUniformWorkGroupSize*/,
+                             bool /*internalKernel*/) {
     return true;
   }
 
-  virtual bool setKernels(void* binary, size_t binSize,
-                          amd::Os::FileDesc fdesc = amd::Os::FDescInit(), size_t foffset = 0,
-                          std::string uri = std::string()) {
+  virtual bool setKernels(void* /*binary*/, size_t /*binSize*/,
+                          amd::Os::FileDesc /*fdesc*/ = amd::Os::FDescInit(),
+                          size_t /*foffset*/ = 0, std::string /*uri*/ = std::string()) {
     return true;
   }
 
@@ -358,7 +358,7 @@ class Program {
 
   bool isElf(const char* bin) const { return amd::Elf::isElfMagic(bin); }
 
-  virtual bool defineGlobalVar(const char* name, void* dptr) {
+  virtual bool defineGlobalVar(const char* /*name*/, void* /*dptr*/) {
     ShouldNotReachHere();
     return false;
   }
