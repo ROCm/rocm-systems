@@ -97,10 +97,6 @@ MemoryPipeline::~MemoryPipeline() {
     delete issued_.front().inst;
     issued_.pop();
   }
-  while (!returned_.empty()) {
-    delete returned_.front().inst;
-    returned_.pop();
-  }
 }
 
 MemoryPipeline::WaitCounterTokens
@@ -277,7 +273,7 @@ VmAccessOutcome MemoryPipeline::handle_incomplete_issue(const PipelineEntry &ent
   if (access == VmAccessOutcome::Unavailable) {
     statistics_.unavailable();
     if (retain_unavailable) {
-      issued_.push(entry);
+      enqueue_retry(entry);
       inst.release();
       statistics_.retry_depth(issued_.size());
       wf.set_state(WfState::VM_RETRY);
@@ -340,11 +336,11 @@ void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
   record_issue_charges(wf, counters);
-  issued_.push({.inst = inst,
-                .wf = &wf,
-                .counters = counters,
-                .wave_generation = wf.dispatch_generation(),
-                .issue_pc = wf.pc});
+  enqueue_retry({.inst = inst,
+                 .wf = &wf,
+                 .counters = counters,
+                 .wave_generation = wf.dispatch_generation(),
+                 .issue_pc = wf.pc});
   statistics_.retry_depth(issued_.size());
   wf.set_state(WfState::VM_RETRY);
   wf.cu().request_functional_yield();
@@ -395,7 +391,7 @@ bool MemoryPipeline::rewind_unavailable_load(Wavefront &wf) {
     auto entry = issued_.front();
     issued_.pop();
     if (entry.inst != load) {
-      issued_.push(entry);
+      enqueue_retry(entry);
       continue;
     }
     finish_statistics(entry.inst, MemoryPipelineStatistics::Terminal::Cancelled);
@@ -478,6 +474,9 @@ void MemoryPipeline::cancel(Wavefront &wf) {
     retained.push(entry);
   }
   issued_.swap(retained);
+  if (retry_hint_ && !issued_.empty()) {
+    *retry_hint_ = true;
+  }
   statistics_.retry_depth(issued_.size());
 }
 
@@ -494,7 +493,7 @@ void MemoryPipeline::retry_entries(bool all_queues, uint32_t process_id, uint32_
     issued_.pop();
     statistics_.retry_depth(issued_.size());
     if (!all_queues && (entry.wf->process_id() != process_id || entry.wf->queue_id() != queue_id)) {
-      issued_.push(entry);
+      enqueue_retry(entry);
       statistics_.retry_depth(issued_.size());
       continue;
     }
@@ -507,7 +506,7 @@ void MemoryPipeline::retry_entries(bool all_queues, uint32_t process_id, uint32_
     const VmAccessOutcome access = initiate_access(*entry.inst, *entry.wf);
     if (access == VmAccessOutcome::Unavailable) {
       statistics_.unavailable();
-      issued_.push(entry);
+      enqueue_retry(entry);
       statistics_.retry_depth(issued_.size());
       if (all_queues) {
         entry.wf->cu().request_functional_yield();

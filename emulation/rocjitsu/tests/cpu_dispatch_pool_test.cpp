@@ -3,10 +3,14 @@
 
 #include "compute_unit_test_util.h"
 #include "instruction_failure_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
+#include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
+#include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 
 #include <gtest/gtest.h>
@@ -41,6 +45,89 @@ public:
     return static_cast<CpuDispatchPool::Submission *>(nullptr);
   }
 
+  // Force a transfer before the second worker takes the only pending slot.
+  template <typename Checkpoint>
+  static void run_interleaved(std::span<ComputeUnitCore *> tasks,
+                              std::span<FunctionalQuantumResult> results, Checkpoint checkpoint) {
+    CpuDispatchPool::Submission batch(tasks, results, 1);
+    ASSERT_TRUE(batch.shareable);
+    ASSERT_EQ(CpuDispatchPool::claim_local(batch, 0), 0u);
+    ASSERT_FALSE(CpuDispatchPool::advance_task(batch, 0, 1, 8));
+    ASSERT_GT(results[0].iterations, 0u);
+    EXPECT_FALSE(results[0].yielded);
+    ASSERT_NO_FATAL_FAILURE(checkpoint());
+    ASSERT_EQ(CpuDispatchPool::exchange_task(batch, 0), 1u);
+    auto peer = std::async(std::launch::async, [&] {
+      ASSERT_EQ(CpuDispatchPool::claim_local(batch, 1), 0u);
+      EXPECT_TRUE(CpuDispatchPool::advance_task(batch, 0, 1, 8));
+    });
+    peer.get();
+    EXPECT_TRUE(CpuDispatchPool::advance_task(batch, 1, 1, 8));
+  }
+
+  static void finish_after_lost_exchange(std::span<ComputeUnitCore *> tasks) {
+    std::array<FunctionalQuantumResult, 2> results;
+    CpuDispatchPool::Submission batch(tasks, results, 1);
+    ASSERT_TRUE(batch.shareable);
+    ASSERT_EQ(CpuDispatchPool::claim_local(batch, 0), 0u);
+    ASSERT_FALSE(CpuDispatchPool::advance_task(batch, 0, 1, 8));
+    ASSERT_EQ(CpuDispatchPool::claim_local(batch, 1), 1u);
+    EXPECT_EQ(CpuDispatchPool::exchange_task(batch, 0), 0u);
+    EXPECT_TRUE(CpuDispatchPool::advance_task(batch, 0, 1, 8));
+    EXPECT_TRUE(CpuDispatchPool::advance_task(batch, 1, 1, 8));
+    EXPECT_EQ(results[0].iterations, results[1].iterations);
+  }
+
+  static void run_staggered(std::span<ComputeUnitCore *> tasks,
+                            std::span<FunctionalQuantumResult> results) {
+    ASSERT_EQ(tasks.size(), 5u);
+    CpuDispatchPool::Submission batch(tasks, results, 4);
+    ASSERT_TRUE(batch.shareable);
+    for (unsigned i = 0; i < 4; ++i) {
+      ASSERT_EQ(CpuDispatchPool::claim_local(batch, i), i);
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+      ASSERT_FALSE(CpuDispatchPool::advance_task(batch, i, i + 1, 4));
+      EXPECT_EQ(results[i].iterations, 32u * (i + 1));
+      const unsigned next = CpuDispatchPool::exchange_task(batch, i);
+      ASSERT_EQ(next, i == 0 ? 4u : i - 1);
+      ASSERT_TRUE(CpuDispatchPool::advance_task(batch, next, 4, 4));
+    }
+    EXPECT_TRUE(CpuDispatchPool::advance_task(batch, 3, 4, 4));
+    ASSERT_EQ(CpuDispatchPool::claim_local(batch, 0), 2u);
+    EXPECT_TRUE(CpuDispatchPool::advance_task(batch, 2, 5, 4));
+  }
+
+  static bool can_finish_without_exchange(std::span<ComputeUnitCore *> tasks) {
+    std::array<FunctionalQuantumResult, 2> results;
+    CpuDispatchPool::Submission batch(tasks, results, 1);
+    const auto slot = CpuDispatchPool::claim_local(batch, 0);
+    return CpuDispatchPool::advance_task(batch, slot, 1, 8);
+  }
+
+  static void check_group_lifetime() {
+    CpuDispatchPool pool;
+    pool.preferred_.resize(7);
+    CpuDispatchPool::Submission first({}, {}, 2);
+    CpuDispatchPool::Submission second({}, {}, 4);
+    first.group = CpuDispatchPool::worker_group(7, 1, 2, 2);
+    second.group = CpuDispatchPool::worker_group(7, 1, 2, 4);
+    std::lock_guard lock(pool.mutex_);
+    pool.enqueue(first);
+    pool.register_group(first);
+    pool.enqueue(second);
+    pool.register_group(second);
+    EXPECT_EQ(pool.preferred_[3], &first);
+    EXPECT_EQ(pool.preferred_[6], &second);
+    pool.cancel_pending_assignments(second);
+    EXPECT_EQ(pool.preferred_[4], &first);
+    EXPECT_EQ(pool.preferred_[5], nullptr);
+    pool.cancel_pending_assignments(first);
+    for (const auto *slot : pool.preferred_) {
+      EXPECT_EQ(slot, nullptr);
+    }
+  }
+
   struct Progress {
     size_t next_task;
     uint32_t active_workers;
@@ -62,9 +149,10 @@ constexpr uint32_t kSMovB32 = 0xBE800000u; // s_mov_b32 s0, s0
 constexpr uint64_t kProgramBase = 0x100000;
 
 struct DispatchPoolFixture {
-  void initialize(uint32_t cu_count, uint32_t functional_quantum = 1) {
+  void initialize(uint32_t cu_count, uint32_t functional_quantum = 1,
+                  IsaFamily arch = IsaFamily::Cdna4) {
     amdgpu::ComputeUnitCore::Config cfg{};
-    cfg.arch = rocjitsu::IsaFamily::Cdna4;
+    cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 104;
     cfg.vgprs_per_wf = 256;
@@ -210,7 +298,7 @@ private:
   bool all_released_ = false;
 };
 
-TEST(CpuDispatchPoolTest, WorkerCancelsUnusedTicketsWhileCallerAndPeerAreGated) {
+void check_gated_submission(uint32_t partitions, bool expect_handoff) {
   using Access = amdgpu::CpuDispatchPoolTestAccess;
   amdgpu::CpuDispatchPool pool(/*threads=*/5);
   DispatchPoolFixture foreign, target, probe;
@@ -242,13 +330,15 @@ TEST(CpuDispatchPoolTest, WorkerCancelsUnusedTicketsWhileCallerAndPeerAreGated) 
   }
   auto target_run = std::async(std::launch::async, [&] {
     target_gate->set_caller();
-    pool.run(target.tasks, 4);
+    std::array<amdgpu::FunctionalQuantumResult, 4> results;
+    pool.run(target.tasks, 4, results, partitions);
   });
   const bool held = target_gate->wait_for_all_roles();
   EXPECT_TRUE(held);
   auto *submission = held ? Access::pending_submission(pool, target.tasks) : nullptr;
   EXPECT_NE(submission, nullptr);
   if (submission) {
+    EXPECT_EQ(submission->shareable, expect_handoff);
     target_gate->release_draining();
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (Access::progress(pool, submission).active_workers != 1 &&
@@ -282,6 +372,17 @@ TEST(CpuDispatchPoolTest, WorkerCancelsUnusedTicketsWhileCallerAndPeerAreGated) 
       EXPECT_EQ(wf->pc, kProgramBase + sizeof(uint32_t));
     }
   }
+}
+
+TEST(CpuDispatchPoolTest, WorkerCancelsUnusedTicketsWhileCallerAndPeerAreGated) {
+  check_gated_submission(1, true);
+}
+
+TEST(CpuDispatchPoolTest, HandoffStopsBeyondOneWorkerShortWithoutReducingTickets) {
+  // The target requests three of four workers. An even share gives it
+  // two workers across two partitions and only one across three.
+  check_gated_submission(2, true);
+  check_gated_submission(3, false);
 }
 
 TEST(CpuDispatchPoolTest, ConcurrentSubmissionsUseWorkersAndCompleteIndependently) {
@@ -366,6 +467,53 @@ TEST(CpuDispatchPoolTest, ConcurrentReusedSubmissionsRunEveryCuOnce) {
   }
 }
 
+TEST(CpuDispatchPoolTest, CancellingOverlappingHintsKeepsEarlierWorkers) {
+  amdgpu::CpuDispatchPoolTestAccess::check_group_lifetime();
+}
+
+TEST(CpuDispatchPoolTest, PartitionHintsPreserveConcurrentResults) {
+  DispatchPoolFixture first;
+  DispatchPoolFixture second;
+  ASSERT_NO_FATAL_FAILURE(first.initialize(8));
+  ASSERT_NO_FATAL_FAILURE(second.initialize(8));
+  amdgpu::CpuDispatchPool pool(8);
+  std::barrier start(2);
+  auto run = [&](DispatchPoolFixture &fixture, uint32_t id) {
+    std::array<amdgpu::FunctionalQuantumResult, 8> results;
+    uint32_t rounds = 0;
+    // Include unequal shares, overlapping hints and more partitions than workers.
+    for (uint32_t partitions : {1u, 2u, 3u, 7u, 8u, UINT32_MAX}) {
+      for (uint32_t partition : {id, 0u, UINT32_MAX}) {
+        start.arrive_and_wait();
+        auto result = pool.run(fixture.tasks, 8, results, partitions, partition);
+        EXPECT_TRUE(result.ran);
+        ++rounds;
+        for (size_t i = 0; i < results.size(); ++i) {
+          EXPECT_TRUE(results[i].ran);
+          EXPECT_EQ(results[i].iterations, 1u);
+          EXPECT_EQ(fixture.wfs[i]->trace_inst_count_, rounds);
+        }
+      }
+    }
+    // Seven workers share eight tickets. Both hinted submissions can
+    // hand off work after a full batch of synchronous steps.
+    auto tasks = std::span(fixture.tasks).first(5);
+    for (auto *cu : tasks) {
+      cu->set_functional_quantum(128);
+    }
+    start.arrive_and_wait();
+    auto batch = std::span(results).first(tasks.size());
+    EXPECT_TRUE(pool.run(tasks, 5, batch, 2, id).ran);
+    for (size_t i = 0; i < batch.size(); ++i) {
+      EXPECT_EQ(batch[i].iterations, 128u);
+      EXPECT_EQ(fixture.wfs[i]->trace_inst_count_, rounds + 128);
+    }
+  };
+  auto peer = std::async(std::launch::async, [&] { run(second, 1); });
+  run(first, 0);
+  peer.get();
+}
+
 TEST(CpuDispatchPoolTest, ReusedBatchesRunEachCuOnceAtRequestedThreadCounts) {
   DispatchPoolFixture fixture;
   ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*cu_count=*/8));
@@ -410,6 +558,159 @@ TEST(CpuDispatchPoolTest, ZeroThreadsFallsBackToCallingThread) {
   EXPECT_EQ(pool.thread_count(), 1u);
   pool.run(std::span<amdgpu::ComputeUnitCore *>(fixture.tasks), /*threads=*/0);
   EXPECT_EQ(fixture.wfs.front()->trace_inst_count_, 1u);
+}
+
+TEST(CpuDispatchPoolTest, ResumedQuantumMatchesNormalCompletionYieldAndHalt) {
+  constexpr uint32_t kSSleep = 0xBF8E0001u;
+  constexpr uint32_t kSEndpgm = 0xBF810000u;
+  for (uint32_t op : {kSNop, kSSleep, kSEndpgm}) {
+    SCOPED_TRACE(op);
+    DispatchPoolFixture normal, migrated;
+    ASSERT_NO_FATAL_FAILURE(normal.initialize(1, 128));
+    ASSERT_NO_FATAL_FAILURE(migrated.initialize(2, 128));
+    for (auto *fixture : {&normal, &migrated}) {
+      fixture->memory.write32(kProgramBase + 64 * sizeof(uint32_t), op);
+    }
+    const auto expected = normal.cus[0]->run_quantum();
+    std::array<amdgpu::FunctionalQuantumResult, 2> results;
+    ASSERT_NO_FATAL_FAILURE(
+        amdgpu::CpuDispatchPoolTestAccess::run_interleaved(migrated.tasks, results, [&] {
+          if (op == kSNop) {
+            migrated.tasks[0]->set_debug_active(true);
+          }
+        }));
+    for (size_t i = 0; i < results.size(); ++i) {
+      EXPECT_EQ(results[i].ran, expected.ran);
+      EXPECT_EQ(results[i].yielded, expected.yielded);
+      EXPECT_EQ(results[i].iterations, expected.iterations);
+      EXPECT_EQ(results[i].retry_delay, expected.retry_delay);
+      EXPECT_EQ(migrated.wfs[i]->pc, normal.wfs[0]->pc);
+      EXPECT_EQ(migrated.wfs[i]->trace_inst_count_, normal.wfs[0]->trace_inst_count_);
+      EXPECT_EQ(migrated.wfs[i]->state(), normal.wfs[0]->state());
+    }
+  }
+}
+
+TEST(CpuDispatchPoolTest, StaggeredHandoffsPreserveEveryCUsBudget) {
+  for (uint32_t quantum : {127u, 128u}) {
+    SCOPED_TRACE(quantum);
+    DispatchPoolFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(5, quantum));
+    std::array<amdgpu::FunctionalQuantumResult, 5> results;
+    ASSERT_NO_FATAL_FAILURE(
+        amdgpu::CpuDispatchPoolTestAccess::run_staggered(fixture.tasks, results));
+    for (size_t i = 0; i < results.size(); ++i) {
+      EXPECT_TRUE(results[i].ran);
+      EXPECT_FALSE(results[i].yielded);
+      EXPECT_EQ(results[i].iterations, quantum);
+      EXPECT_EQ(fixture.wfs[i]->trace_inst_count_, quantum);
+    }
+  }
+}
+
+TEST(CpuDispatchPoolTest, ResumeInPlaceWhenAnotherWorkerClaimsTheLastCu) {
+  DispatchPoolFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, 128));
+  ASSERT_NO_FATAL_FAILURE(
+      amdgpu::CpuDispatchPoolTestAccess::finish_after_lost_exchange(fixture.tasks));
+  for (const auto *wave : fixture.wfs) {
+    EXPECT_EQ(wave->trace_inst_count_, 128u);
+  }
+}
+
+void check_resume_lds_wait(bool wait_first) {
+  DispatchPoolFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, 128, IsaFamily::Cdna5));
+  const auto load = cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 0, .vdst = 1});
+  const auto wait = cdna5::build_sopp(cdna5::kSWaitDscntSopp);
+  const auto read = cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 256 + 1, .vdst = 2});
+  const uint64_t pc = kProgramBase + 15 * sizeof(uint32_t);
+  fixture.memory.write32(pc, load[0]);
+  fixture.memory.write32(pc + 4, load[1]);
+  fixture.memory.write32(pc + 8, wait_first ? wait[0] : read[0]);
+  fixture.memory.write32(pc + 12, wait_first ? read[0] : wait[0]);
+  for (auto *wave : fixture.wfs) {
+    wave->ensure_memory_wait_scoreboard();
+    wave->set_lds_size(256);
+    wave->set_exec(UINT64_MAX);
+    wave->lds().write32(0, 42);
+  }
+  std::array<amdgpu::FunctionalQuantumResult, 2> results;
+  ASSERT_NO_FATAL_FAILURE(
+      amdgpu::CpuDispatchPoolTestAccess::run_interleaved(fixture.tasks, results, [&] {
+        auto &wave = *fixture.wfs[0];
+        EXPECT_EQ(wave.pc, pc + 8);
+        EXPECT_EQ(wave.memory_wait_scoreboard()->outstanding(amdgpu::WaitCounterKind::Ds), 1u);
+      }));
+  for (size_t i = 0; i < results.size(); ++i) {
+    auto &wave = *fixture.wfs[i];
+    EXPECT_EQ(results[i].iterations, 128u);
+    EXPECT_EQ(wave.memory_wait_scoreboard()->outstanding(amdgpu::WaitCounterKind::Ds), 0u);
+    EXPECT_EQ(fixture.cus[i]->memory_wait_diagnostic_count(), wait_first ? 0u : 1u);
+    for (uint32_t lane = 0; lane < wave.kernel_wave_size(); ++lane) {
+      EXPECT_EQ(fixture.cus[i]->read_vgpr_storage(wave.vgpr_alloc().base + 2, lane), 42u);
+    }
+  }
+}
+
+TEST(CpuDispatchPoolTest, ResumePreservesPendingLdsWait) { check_resume_lds_wait(true); }
+
+TEST(CpuDispatchPoolTest, ResumeDiagnosesReadBeforePendingLdsWait) { check_resume_lds_wait(false); }
+
+TEST(CpuDispatchPoolTest, RevocationBetweenWorkersYieldsBeforeIssuingAnotherInstruction) {
+  amdgpu::GpuVm vm;
+  DispatchPoolFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, 128));
+  const auto handle =
+      vm.register_translated(7, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
+                             std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(fixture.memory));
+  ASSERT_TRUE(handle);
+  auto pin = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(pin);
+  fixture.cus[0]->set_gpu_vm(&vm);
+  auto &wave = *fixture.wfs[0];
+  wave.set_process_id(7);
+  wave.set_address_space(handle);
+  wave.set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*pin));
+  std::array<amdgpu::FunctionalQuantumResult, 2> results;
+  ASSERT_NO_FATAL_FAILURE(amdgpu::CpuDispatchPoolTestAccess::run_interleaved(
+      fixture.tasks, results, [&] { ASSERT_TRUE(vm.invalidate(handle)); }));
+  EXPECT_TRUE(results[0].yielded);
+  EXPECT_EQ(wave.pc, kProgramBase + 16 * sizeof(uint32_t));
+  EXPECT_EQ(wave.trace_inst_count_, 16u);
+  EXPECT_EQ(wave.vm_access(), nullptr);
+  // A fresh fetch snapshot belongs to the scope that opened it.
+  EXPECT_TRUE(amdgpu::CpuDispatchPoolTestAccess::can_finish_without_exchange(fixture.tasks));
+  EXPECT_EQ(wave.trace_inst_count_, 16u + 128u);
+}
+
+TEST(CpuDispatchPoolTest, ObserverKeepsTheQuantumOnItsOriginalWorker) {
+  DispatchPoolFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, 128));
+  auto *gate = gate_fixture(fixture);
+  ASSERT_NE(gate, nullptr);
+  gate->release();
+  EXPECT_TRUE(amdgpu::CpuDispatchPoolTestAccess::can_finish_without_exchange(fixture.tasks));
+  EXPECT_EQ(fixture.wfs[0]->trace_inst_count_, 128u);
+}
+
+TEST(CpuDispatchPoolTest, CallerCompletesBothQuantaWhileWorkerIsBusyElsewhere) {
+  amdgpu::CpuDispatchPool pool(2);
+  DispatchPoolFixture busy, own;
+  ASSERT_NO_FATAL_FAILURE(busy.initialize(2));
+  ASSERT_NO_FATAL_FAILURE(own.initialize(2, 128));
+  auto *gate = gate_fixture(busy);
+  ASSERT_NE(gate, nullptr);
+  auto other = std::async(std::launch::async, [&] { pool.run(busy.tasks, 2); });
+  EXPECT_TRUE(gate->wait_for_entries(2));
+  auto result = std::async(std::launch::async, [&] { return pool.run(own.tasks, 2); });
+  EXPECT_EQ(result.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  gate->release();
+  other.get();
+  EXPECT_EQ(result.get().iterations, 128u);
+  for (const auto *wave : own.wfs) {
+    EXPECT_EQ(wave->trace_inst_count_, 128u);
+  }
 }
 
 TEST(CpuDispatchPoolTest, ZeroFunctionalQuantumRunsUntilWavefrontHalts) {

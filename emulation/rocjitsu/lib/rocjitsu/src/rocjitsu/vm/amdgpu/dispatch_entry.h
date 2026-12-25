@@ -886,6 +886,8 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   /// Read-pointer retirement retained with the exact VM snapshot that observed
   /// the consumed packets, so a retry cannot publish through a replacement root.
   ConsumerCursorJournal read_pointer_journal;
+  /// Legacy AQL pin used only to read the two queue indices on idle passes.
+  std::optional<GpuVmAccess> idle_cursor_access;
 
   /// @brief Append an entry, maintaining accepted_entries.
   /// @details The single ordered push site, so the acceptance count tracks the number

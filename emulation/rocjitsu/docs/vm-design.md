@@ -547,6 +547,11 @@ future. The quantum allows CU events to interleave, guaranteeing forward
 progress for inter-CU synchronization patterns such as spin-locks or semaphore
 acquire/release on global memory.
 
+In the built-in synchronous CU, a worker can advance up to 16 steps under
+one wave-state lock. A pending notification, a yield or debugger activity
+ends the batch. Workgroup completions and execution failures are delivered
+after the lock is released.
+
 A wavefront that reaches `s_endpgm` halts: it frees its SGPR/VGPR
 resources immediately and notifies the CP of workgroup completion (there
 is no separate lazy retirement pass). When a CU has no resident
