@@ -210,6 +210,12 @@ module:
   Unit_hipModuleLoad_Negative_MalformedFatBinaryBounds:
     <<: *level_default
     tags: [load]
+  Unit_hipModuleLoadData_UnknownMetadataVersion_WithLogging:
+    <<: *level_default
+    disabled:
+      targets: [nvidia_linux, nvidia_windows]
+      reason: "ROCM-37000 - patches the metadata of an AMD code object and sets AMD_LOG_LEVEL; the test is built only on the amd platform."
+    tags: [load]
   Unit_hipModuleLoad_Negative_Load_From_A_File_That_Is_Not_A_Module:
     <<: *level_default
     disabled:

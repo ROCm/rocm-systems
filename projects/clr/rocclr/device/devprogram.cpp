@@ -1942,11 +1942,11 @@ bool Program::createKernelMetadataMap(void* binary, size_t binSize) {
         codeObjectVer_ = 5;
       } else {
         ClPrint(amd::LOG_ERROR, amd::LOG_CODE,
-                "Unknown code object metadata minor version [%s.%s].", major_version,
+                "Unknown code object metadata minor version [%c.%c].", major_version,
                 minor_version);
       }
     } else {
-      ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "Unknown code object metadata major version [%s.%s].",
+      ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "Unknown code object metadata major version [%c.%c].",
               major_version, minor_version);
     }
 
