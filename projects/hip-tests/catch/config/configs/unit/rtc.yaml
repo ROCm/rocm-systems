@@ -69,6 +69,9 @@ rtc:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
     tags: [link]
+  Unit_RTC_LinkAdd_Negative_UnknownInputType:
+    <<: *level_default
+    tags: [link]
   Unit_RTC_LinkerAPI:
     level: [*level_0, *level_default]
     tags: [link]
