@@ -36,11 +36,15 @@ THE SOFTWARE.
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <condition_variable>  // NOLINT(build/c++11)
 #include <cstdint>
+#include <functional>
+#include <future>  // NOLINT(build/c++11)
 #include <limits>
 #include <mutex>  // NOLINT(build/c++11)
 #include <set>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
@@ -328,17 +332,36 @@ amdsmi_status_t amdsmi_get_gpu_available_counters(amdsmi_processor_handle, amdsm
   return AMDSMI_STATUS_SUCCESS;
 }
 
-// Each counter gets a handle of its own; reading a destroyed one is counted.
+// Each counter gets a handle of its own; reading a destroyed one is counted. A call that the
+// test holds (the reads of g_held_read, the destroy of g_held_destroy, the next create when
+// g_hold_next_create) waits at the gate until the test opens it; g_held_calls counts those
+// that wait.
 namespace {
 std::mutex g_counters_mutex;
 amdsmi_event_handle_t g_next_counter = 1;
 std::set<amdsmi_event_handle_t> g_destroyed_counters;
 int g_reads_of_destroyed_counters = 0;
+std::condition_variable g_gate;
+bool g_gate_open = false;
+int g_held_calls = 0;
+amdsmi_event_handle_t g_held_read = 0;
+amdsmi_event_handle_t g_held_destroy = 0;
+bool g_hold_next_create = false;
+
+void wait_at_gate(std::unique_lock<std::mutex>& lock) {
+  g_held_calls++;
+  g_gate.notify_all();
+  g_gate.wait(lock, [] { return g_gate_open; });
+}
 }  // namespace
 
 amdsmi_status_t amdsmi_gpu_create_counter(amdsmi_processor_handle, amdsmi_event_type_t type,
                                           amdsmi_event_handle_t* handle) {
-  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  std::unique_lock<std::mutex> lock(g_counters_mutex);
+  if (g_hold_next_create) {
+    g_hold_next_create = false;
+    wait_at_gate(lock);
+  }
   g_counter_type = type;
   *handle = g_next_counter++;
   return AMDSMI_STATUS_SUCCESS;
@@ -349,14 +372,20 @@ amdsmi_status_t amdsmi_gpu_control_counter(amdsmi_event_handle_t, amdsmi_counter
 }
 
 amdsmi_status_t amdsmi_gpu_destroy_counter(amdsmi_event_handle_t handle) {
-  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  std::unique_lock<std::mutex> lock(g_counters_mutex);
+  if (handle == g_held_destroy) {
+    wait_at_gate(lock);
+  }
   g_destroyed_counters.insert(handle);
   return AMDSMI_STATUS_SUCCESS;
 }
 
 amdsmi_status_t amdsmi_gpu_read_counter(amdsmi_event_handle_t handle,
                                         amdsmi_counter_value_t* value) {
-  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  std::unique_lock<std::mutex> lock(g_counters_mutex);
+  if (handle == g_held_read) {
+    wait_at_gate(lock);
+  }
   if (g_destroyed_counters.count(handle) != 0) {
     g_reads_of_destroyed_counters++;
   }
@@ -372,6 +401,14 @@ class FieldReadTest : public ::testing::Test {
   void TearDown() override {
     g_ecc_without_status = AMDSMI_GPU_BLOCK_INVALID;
     g_memory_status = AMDSMI_STATUS_SUCCESS;
+    std::lock_guard<std::mutex> lock(g_counters_mutex);
+    g_destroyed_counters.clear();
+    g_reads_of_destroyed_counters = 0;
+    g_gate_open = false;
+    g_held_calls = 0;
+    g_held_read = 0;
+    g_held_destroy = 0;
+    g_hold_next_create = false;
   }
   rdc_field_value fetch(rdc_field_t field) {
     rdc_field_value value = {};
@@ -460,11 +497,27 @@ TEST_F(FieldReadTest, NoCounterIsReadAfterItIsDestroyed) {
       fetcher_.acquire_smi_handle(key);
     }
   });
-  for (int i = 0; i < 100000; i++) {
-    fetch(RDC_EVNT_XGMI_0_NOP_TX);
+  // Several readers, so that a read often waits for another read of the counter while the
+  // unwatch removes it. A read gives the fake's value, or none once the counter is unwatched.
+  std::atomic<int> bad_reads{0};
+  std::vector<std::thread> readers;
+  for (int r = 0; r < 4; r++) {
+    readers.emplace_back([this, &bad_reads] {
+      for (int i = 0; i < 25000; i++) {
+        const rdc_field_value value = fetch(RDC_EVNT_XGMI_0_NOP_TX);
+        if (value.status != RDC_ST_NOT_SUPPORTED &&
+            (value.status != RDC_ST_OK || value.value.l_int != 1)) {
+          bad_reads++;
+        }
+      }
+    });
+  }
+  for (auto& reader : readers) {
+    reader.join();
   }
   stop = true;
   watches.join();
+  EXPECT_EQ(bad_reads, 0);
   EXPECT_EQ(fetcher_.delete_smi_handle(key), RDC_ST_OK);
   std::lock_guard<std::mutex> lock(g_counters_mutex);
   EXPECT_EQ(g_reads_of_destroyed_counters, 0);
@@ -505,4 +558,269 @@ TEST_F(FieldReadTest, EachXgmiEventFieldCountsItsOwnEvent) {
     EXPECT_EQ(g_counter_type, e.type) << "field " << e.field;
     EXPECT_EQ(fetcher_.delete_smi_handle({0, e.field}), RDC_ST_OK) << "field " << e.field;
   }
+}
+
+namespace {
+// The handle that the fake gives the next counter it creates.
+amdsmi_event_handle_t next_counter() {
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  return g_next_counter;
+}
+
+// Whether n held calls wait at the gate within 10 s.
+bool calls_are_held(int n) {
+  std::unique_lock<std::mutex> lock(g_counters_mutex);
+  return g_gate.wait_for(lock, std::chrono::seconds(10), [n] { return g_held_calls == n; });
+}
+
+void open_gate() {
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  g_gate_open = true;
+  g_gate.notify_all();
+}
+
+// A thread whose destructor opens the gate before it joins, so that no call stays held, also
+// after a failed ASSERT.
+class Thread {
+ public:
+  explicit Thread(std::function<void()> body) : thread_(std::move(body)) {}
+  ~Thread() {
+    open_gate();
+    thread_.join();
+  }
+
+ private:
+  std::thread thread_;
+};
+
+// Whether the call ends within 10 s, run on a thread of its own.
+template <typename T>
+bool ends(std::future<T>& call) {
+  return call.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+}
+}  // namespace
+
+// A read of a counter that AMD SMI holds up holds up no read, watch or unwatch of another
+// counter.
+TEST_F(FieldReadTest, AHeldCounterReadHoldsUpNoOtherCounter) {
+  const amdsmi_event_handle_t held = next_counter();
+  const rdc_status_t first = fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_NOP_TX});
+  if (first == RDC_ST_PERM_ERROR) {
+    GTEST_SKIP() << "Creating a counter needs CAP_DAC_OVERRIDE";
+  }
+  ASSERT_EQ(first, RDC_ST_OK);
+  ASSERT_EQ(fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX}), RDC_ST_OK);
+  {
+    std::lock_guard<std::mutex> lock(g_counters_mutex);
+    g_held_read = held;
+  }
+  std::promise<rdc_field_value> other;
+  std::promise<rdc_status_t> watched;
+  std::promise<rdc_status_t> unwatched;
+  auto other_read = other.get_future();
+  auto watch = watched.get_future();
+  auto unwatch = unwatched.get_future();
+  {
+    Thread held_read([this] { fetch(RDC_EVNT_XGMI_0_NOP_TX); });
+    ASSERT_TRUE(calls_are_held(1));
+    Thread read([this, &other] { other.set_value(fetch(RDC_EVNT_XGMI_0_REQ_TX)); });
+    ASSERT_TRUE(ends(other_read)) << "the read waited for the held read of another counter";
+    EXPECT_EQ(other_read.get().status, RDC_ST_OK);
+    Thread watch_thread([this, &watched] {
+      watched.set_value(fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_RESP_TX}));
+    });
+    ASSERT_TRUE(ends(watch)) << "the watch waited for the held read of another counter";
+    EXPECT_EQ(watch.get(), RDC_ST_OK);
+    Thread unwatch_thread([this, &unwatched] {
+      unwatched.set_value(fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX}));
+    });
+    ASSERT_TRUE(ends(unwatch)) << "the unwatch waited for the held read of another counter";
+    EXPECT_EQ(unwatch.get(), RDC_ST_OK);
+  }
+  EXPECT_EQ(fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_NOP_TX}), RDC_ST_OK);
+  EXPECT_EQ(fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_RESP_TX}), RDC_ST_OK);
+}
+
+// The unwatch of a field waits for a read of its counter that began before it: the counter is
+// destroyed after the read. Meanwhile, another counter is read.
+TEST_F(FieldReadTest, AnUnwatchWaitsForAReadOfItsCounter) {
+  const RdcFieldKey key{0, RDC_EVNT_XGMI_0_NOP_TX};
+  const amdsmi_event_handle_t held = next_counter();
+  const rdc_status_t first = fetcher_.acquire_smi_handle(key);
+  if (first == RDC_ST_PERM_ERROR) {
+    GTEST_SKIP() << "Creating a counter needs CAP_DAC_OVERRIDE";
+  }
+  ASSERT_EQ(first, RDC_ST_OK);
+  ASSERT_EQ(fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX}), RDC_ST_OK);
+  {
+    std::lock_guard<std::mutex> lock(g_counters_mutex);
+    g_held_read = held;
+  }
+  std::promise<void> unwatch_started;
+  std::promise<rdc_status_t> unwatched;
+  std::promise<rdc_field_value> other;
+  auto started = unwatch_started.get_future();
+  auto unwatch = unwatched.get_future();
+  auto other_read = other.get_future();
+  {
+    Thread held_read([this] { fetch(RDC_EVNT_XGMI_0_NOP_TX); });
+    ASSERT_TRUE(calls_are_held(1));
+    Thread unwatch_thread([this, &key, &unwatch_started, &unwatched] {
+      unwatch_started.set_value();
+      unwatched.set_value(fetcher_.delete_smi_handle(key));
+    });
+    ASSERT_TRUE(ends(started));
+    EXPECT_EQ(unwatch.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout)
+        << "the counter was destroyed during its read";
+    Thread read([this, &other] { other.set_value(fetch(RDC_EVNT_XGMI_0_REQ_TX)); });
+    ASSERT_TRUE(ends(other_read)) << "the read waited for the unwatch of another counter";
+    EXPECT_EQ(other_read.get().status, RDC_ST_OK);
+    open_gate();
+    ASSERT_TRUE(ends(unwatch));
+    EXPECT_EQ(unwatch.get(), RDC_ST_OK);
+  }
+  EXPECT_EQ(fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX}), RDC_ST_OK);
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  EXPECT_EQ(g_destroyed_counters.count(held), 1u);
+  EXPECT_EQ(g_reads_of_destroyed_counters, 0);
+}
+
+// A counter that AMD SMI is slow to destroy holds up no read of another counter.
+TEST_F(FieldReadTest, AHeldCounterDestroyHoldsUpNoRead) {
+  const amdsmi_event_handle_t destroyed = next_counter();
+  const rdc_status_t first = fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_NOP_TX});
+  if (first == RDC_ST_PERM_ERROR) {
+    GTEST_SKIP() << "Creating a counter needs CAP_DAC_OVERRIDE";
+  }
+  ASSERT_EQ(first, RDC_ST_OK);
+  ASSERT_EQ(fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX}), RDC_ST_OK);
+  {
+    std::lock_guard<std::mutex> lock(g_counters_mutex);
+    g_held_destroy = destroyed;
+  }
+  std::promise<rdc_field_value> other;
+  auto other_read = other.get_future();
+  {
+    Thread unwatch([this] { fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_NOP_TX}); });
+    ASSERT_TRUE(calls_are_held(1));
+    Thread read([this, &other] { other.set_value(fetch(RDC_EVNT_XGMI_0_REQ_TX)); });
+    ASSERT_TRUE(ends(other_read)) << "the read waited for a held destroy";
+    EXPECT_EQ(other_read.get().status, RDC_ST_OK);
+  }
+  EXPECT_EQ(fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX}), RDC_ST_OK);
+}
+
+// A counter that AMD SMI is slow to create holds up no read of another counter.
+TEST_F(FieldReadTest, AHeldCounterCreateHoldsUpNoRead) {
+  const rdc_status_t first = fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX});
+  if (first == RDC_ST_PERM_ERROR) {
+    GTEST_SKIP() << "Creating a counter needs CAP_DAC_OVERRIDE";
+  }
+  ASSERT_EQ(first, RDC_ST_OK);
+  {
+    std::lock_guard<std::mutex> lock(g_counters_mutex);
+    g_hold_next_create = true;
+  }
+  std::promise<rdc_field_value> other;
+  auto other_read = other.get_future();
+  {
+    Thread watch([this] { fetcher_.acquire_smi_handle({0, RDC_EVNT_XGMI_0_RESP_TX}); });
+    ASSERT_TRUE(calls_are_held(1));
+    Thread read([this, &other] { other.set_value(fetch(RDC_EVNT_XGMI_0_REQ_TX)); });
+    ASSERT_TRUE(ends(other_read)) << "the read waited for a held create";
+    EXPECT_EQ(other_read.get().status, RDC_ST_OK);
+  }
+  EXPECT_EQ(fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_REQ_TX}), RDC_ST_OK);
+  EXPECT_EQ(fetcher_.delete_smi_handle({0, RDC_EVNT_XGMI_0_RESP_TX}), RDC_ST_OK);
+}
+
+// A watch of a field during another watch of it waits for that watch, then finds the field's
+// counter: the field gets one counter.
+TEST_F(FieldReadTest, TwoWatchesOfAFieldAtOnceCreateOneCounter) {
+  const RdcFieldKey key{0, RDC_EVNT_XGMI_0_NOP_TX};
+  // A first watch finds whether this run can create counters.
+  const rdc_status_t first = fetcher_.acquire_smi_handle(key);
+  if (first == RDC_ST_PERM_ERROR) {
+    GTEST_SKIP() << "Creating a counter needs CAP_DAC_OVERRIDE";
+  }
+  ASSERT_EQ(first, RDC_ST_OK);
+  ASSERT_EQ(fetcher_.delete_smi_handle(key), RDC_ST_OK);
+  {
+    std::lock_guard<std::mutex> lock(g_counters_mutex);
+    g_hold_next_create = true;
+  }
+  const amdsmi_event_handle_t created = next_counter();
+  std::promise<rdc_status_t> held_watch;
+  std::promise<void> second_started;
+  std::promise<rdc_status_t> second_watch;
+  auto held = held_watch.get_future();
+  auto started = second_started.get_future();
+  auto second = second_watch.get_future();
+  {
+    Thread watch(
+        [this, &key, &held_watch] { held_watch.set_value(fetcher_.acquire_smi_handle(key)); });
+    ASSERT_TRUE(calls_are_held(1));
+    Thread other([this, &key, &second_started, &second_watch] {
+      second_started.set_value();
+      second_watch.set_value(fetcher_.acquire_smi_handle(key));
+    });
+    ASSERT_TRUE(ends(started));
+    EXPECT_EQ(second.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout)
+        << "the second watch did not wait for the first";
+    open_gate();
+    ASSERT_TRUE(ends(held));
+    ASSERT_TRUE(ends(second));
+    EXPECT_EQ(held.get(), RDC_ST_OK);
+    EXPECT_EQ(second.get(), RDC_ST_ALREADY_EXIST);
+  }
+  EXPECT_EQ(next_counter(), created + 1) << "the second watch created a counter";
+  EXPECT_EQ(fetch(RDC_EVNT_XGMI_0_NOP_TX).status, RDC_ST_OK);
+  EXPECT_EQ(fetcher_.delete_smi_handle(key), RDC_ST_OK);
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  EXPECT_EQ(g_destroyed_counters.count(created), 1u);
+  EXPECT_EQ(g_reads_of_destroyed_counters, 0);
+}
+
+// An unwatch of a field during a watch of it waits for the watch, then destroys the counter
+// that the watch created.
+TEST_F(FieldReadTest, AnUnwatchDuringAWatchOfItsFieldDestroysTheCounter) {
+  const RdcFieldKey key{0, RDC_EVNT_XGMI_0_NOP_TX};
+  // A first watch finds whether this run can create counters.
+  const rdc_status_t first = fetcher_.acquire_smi_handle(key);
+  if (first == RDC_ST_PERM_ERROR) {
+    GTEST_SKIP() << "Creating a counter needs CAP_DAC_OVERRIDE";
+  }
+  ASSERT_EQ(first, RDC_ST_OK);
+  ASSERT_EQ(fetcher_.delete_smi_handle(key), RDC_ST_OK);
+  {
+    std::lock_guard<std::mutex> lock(g_counters_mutex);
+    g_hold_next_create = true;
+  }
+  const amdsmi_event_handle_t created = next_counter();
+  std::promise<rdc_status_t> watched;
+  std::promise<void> unwatch_started;
+  std::promise<rdc_status_t> unwatched;
+  auto watch = watched.get_future();
+  auto started = unwatch_started.get_future();
+  auto unwatch = unwatched.get_future();
+  {
+    Thread watch_thread(
+        [this, &key, &watched] { watched.set_value(fetcher_.acquire_smi_handle(key)); });
+    ASSERT_TRUE(calls_are_held(1));
+    Thread unwatch_thread([this, &key, &unwatch_started, &unwatched] {
+      unwatch_started.set_value();
+      unwatched.set_value(fetcher_.delete_smi_handle(key));
+    });
+    ASSERT_TRUE(ends(started));
+    EXPECT_EQ(unwatch.wait_for(std::chrono::milliseconds(200)), std::future_status::timeout)
+        << "the unwatch did not wait for the watch";
+    open_gate();
+    ASSERT_TRUE(ends(watch));
+    ASSERT_TRUE(ends(unwatch));
+    EXPECT_EQ(watch.get(), RDC_ST_OK);
+    EXPECT_EQ(unwatch.get(), RDC_ST_OK);
+  }
+  EXPECT_EQ(fetch(RDC_EVNT_XGMI_0_NOP_TX).status, RDC_ST_NOT_SUPPORTED);
+  std::lock_guard<std::mutex> lock(g_counters_mutex);
+  EXPECT_EQ(g_destroyed_counters.count(created), 1u);
 }

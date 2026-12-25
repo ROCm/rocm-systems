@@ -781,13 +781,21 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
 
   auto read_smi_counter = [&](void) {
     RdcFieldKey f_key(gpu_index, field_id);
-    std::lock_guard<std::mutex> guard(smi_data_mutex_);
-    std::shared_ptr<FieldSMIData> smi_data = get_smi_data(f_key);
+    std::shared_ptr<FieldSMIData> smi_data;
+    {
+      std::lock_guard<std::mutex> guard(smi_data_mutex_);
+      smi_data = get_smi_data(f_key);
+    }
     if (smi_data == nullptr) {
       value->status = AMDSMI_STATUS_NOT_SUPPORTED;
       return;
     }
 
+    std::lock_guard<std::mutex> counter_guard(smi_data->mutex);
+    if (smi_data->destroyed) {  // unwatched since it was found
+      value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+      return;
+    }
     value->status = amdsmi_gpu_read_counter(smi_data->evt_handle, &counter_val);
     // Only a read that succeeds gives a value.
     if (value->status != AMDSMI_STATUS_SUCCESS) {
@@ -2304,17 +2312,24 @@ rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
   if (rdc_evnt_2_smi_field.count(fk.second) == 0) {
     return RDC_ST_OK;  // not an event field: no counter
   }
-  std::lock_guard<std::mutex> guard(smi_data_mutex_);
-  if (smi_data_.find(fk) == smi_data_.end()) {
-    return RDC_ST_OK;  // no counter to stop
+  std::lock_guard<std::mutex> watch_guard(smi_watch_mutex_);
+  std::shared_ptr<FieldSMIData> smi_data;
+  {
+    std::lock_guard<std::mutex> guard(smi_data_mutex_);
+    auto found = smi_data_.find(fk);
+    if (found == smi_data_.end()) {
+      return RDC_ST_OK;  // no counter to stop
+    }
+    smi_data = found->second;
+    smi_data_.erase(found);
   }
 
-  amdsmi_event_handle_t h = smi_data_[fk]->evt_handle;
-  smi_data_.erase(fk);
-
+  // Waits for a read of the counter that found it before the erase.
+  std::lock_guard<std::mutex> counter_guard(smi_data->mutex);
+  smi_data->destroyed = true;
   // Stop counting, and release all resources (e.g., counter and memory resources)
   // associated with evnt_handle, also when it did not stop: the field is no longer watched.
-  return Smi2RdcError(release_smi_counter(h, true));
+  return Smi2RdcError(release_smi_counter(smi_data->evt_handle, true));
 }
 
 rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
@@ -2324,11 +2339,15 @@ rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
     amdsmi_event_handle_t handle = 0L;
     rdc_status_t result = RDC_ST_UNKNOWN_ERROR;
 
-    if (get_smi_data(fk) != nullptr) {
-      // This event has already been initialized.
-      return RDC_ST_ALREADY_EXIST;
+    {
+      std::lock_guard<std::mutex> guard(smi_data_mutex_);
+      if (get_smi_data(fk) != nullptr) {
+        // This event has already been initialized.
+        return RDC_ST_ALREADY_EXIST;
+      }
     }
 
+    // Without smi_data_mutex_: no read finds the counter before it is in smi_data_.
     result = init_smi_counter(fk, grp, &handle);
     if (result != RDC_ST_OK) {
       RDC_LOG(RDC_ERROR, "Failed to init SMI counter. Return:" << result);
@@ -2342,6 +2361,7 @@ rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
 
     fsh->evt_handle = handle;
 
+    std::lock_guard<std::mutex> guard(smi_data_mutex_);
     smi_data_[fk] = fsh;
 
     return RDC_ST_OK;
@@ -2349,7 +2369,7 @@ rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
 
   const auto event = rdc_evnt_2_smi_field.find(fk.second);
   if (event != rdc_evnt_2_smi_field.end()) {
-    std::lock_guard<std::mutex> guard(smi_data_mutex_);
+    std::lock_guard<std::mutex> watch_guard(smi_watch_mutex_);
     ret = get_evnt_handle(event->second.group);
   }
 

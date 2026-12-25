@@ -62,6 +62,11 @@ struct FieldSMIData {
   union {
     amdsmi_event_handle_t evt_handle;
   };
+  //!< Held across the AMD SMI calls on the counter once it is in smi_data_, so that its unwatch
+  //!< waits for a read of this counter only.
+  std::mutex mutex;
+  //!< Set under mutex when the counter is destroyed: a read that found it before reads nothing.
+  bool destroyed = false;
   ~FieldSMIData() {}
   FieldSMIData() : evt_handle(0) {}
 };
@@ -119,10 +124,16 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   //!< Async metric retrieve
   std::map<RdcFieldKey, MetricValue> async_metrics_;
   // The event counters. A field's unwatch can destroy its counter while the fields are read
-  // (RdcWatchTableImpl reads them without its watch_mutex_), so a counter is read, created and
-  // destroyed under smi_data_mutex_.
+  // (RdcWatchTableImpl reads them without its watch_mutex_). smi_data_mutex_ guards the map
+  // only: each counter is read and destroyed under its own mutex, and created before it is
+  // in the map, so the fetcher holds up no read of a counter for an AMD SMI call on another.
   std::map<RdcFieldKey, std::shared_ptr<FieldSMIData>> smi_data_;
   std::mutex smi_data_mutex_;
+  // Held by acquire_smi_handle() and delete_smi_handle() of an event field: counters are
+  // created and destroyed one at a time, as RdcWatchTableImpl's watch_mutex_ already has them,
+  // so that a field has one counter and an unwatch waits for a watch of its field. Taken
+  // before smi_data_mutex_ and a counter's mutex.
+  std::mutex smi_watch_mutex_;
   std::queue<MetricTask> updated_tasks_;
   std::mutex task_mutex_;
   std::future<void> updater_;  // keep the future of updater
