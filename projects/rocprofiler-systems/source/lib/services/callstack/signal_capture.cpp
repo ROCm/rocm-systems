@@ -305,9 +305,10 @@ make_capture_action() noexcept
     // No handler of the application may interrupt ours: it could leave with siglongjmp()
     // and the ring would stay in use for ever, or call fork() with the ring half written.
     // The signals of a fault stay deliverable: the kernel ends the process when a fault
-    // raises a blocked one, and the application's handler for it would not run.
+    // raises a blocked one, and the application's handler for it would not run. SIGSYS is
+    // one of them: a seccomp filter can answer our own system calls with it.
     ::sigfillset(&action.sa_mask);
-    for(const int fault : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP })
+    for(const int fault : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP, SIGSYS })
     {
         ::sigdelset(&action.sa_mask, fault);
     }

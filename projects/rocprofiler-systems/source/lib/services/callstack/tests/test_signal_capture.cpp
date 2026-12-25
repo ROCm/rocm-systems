@@ -19,8 +19,10 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <new>
@@ -28,13 +30,20 @@
 #include <system_error>
 #include <vector>
 
+#include <linux/bpf_common.h>
+#include <linux/filter.h>
+#include <linux/prctl.h>
+#include <linux/seccomp.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/select.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/ucontext.h>
 #include <unistd.h>
 
 // Functions that count %rdi down to 0 and are sampled meanwhile. The labels around each
@@ -385,6 +394,87 @@ run_and_jump_out()
     ::sigaction(SIGALRM, &previous, nullptr);
 }
 
+std::atomic<int> g_refused_calls{ 0 };
+
+/// The application's handler for SIGSYS: the system call that raised it fails with EPERM.
+void
+refuse_system_call(int /*signal_number*/, siginfo_t* /*info*/, void* context)
+{
+    g_refused_calls.fetch_add(1);
+    static_cast<ucontext_t*>(context)->uc_mcontext.gregs[REG_RAX] = -EPERM;
+}
+
+/// Makes the kernel answer process_vm_readv() of the calling thread with SIGSYS, until
+/// the thread ends. False when the system refuses the filter.
+[[nodiscard]] bool
+trap_process_vm_readv()
+{
+    std::array<sock_filter, 4> program{ {
+        { .code = BPF_LD | BPF_W | BPF_ABS,
+          .jt   = 0,
+          .jf   = 0,
+          .k    = offsetof(seccomp_data, nr) },
+        // Another system call skips the next instruction.
+        { .code = BPF_JMP | BPF_JEQ | BPF_K,
+          .jt   = 0,
+          .jf   = 1,
+          .k    = SYS_process_vm_readv },
+        { .code = BPF_RET | BPF_K, .jt = 0, .jf = 0, .k = SECCOMP_RET_TRAP },
+        { .code = BPF_RET | BPF_K, .jt = 0, .jf = 0, .k = SECCOMP_RET_ALLOW },
+    } };
+    const sock_fprog           filter{ .len = program.size(), .filter = program.data() };
+    // Without new privileges a filter needs no capability.
+    return ::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 &&
+           ::prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0;
+}
+
+/// The exit code of a child process that got no filter.
+constexpr int k_exit_no_filter = 77;
+
+/// Samples the calling thread while each stack copy of the signal handler raises SIGSYS,
+/// then ends the process.
+[[noreturn]] void
+sample_with_trapped_copies()
+{
+    limit_the_time();
+    struct sigaction action
+    {};
+    action.sa_sigaction = &refuse_system_call;
+    action.sa_flags     = SA_SIGINFO;
+    ::sigemptyset(&action.sa_mask);
+    ::sigaction(SIGSYS, &action, nullptr);
+
+    sampler instance{ sampler::config{ .sample_freq_hz = k_freq_hz,
+                                       .sink           = [](auto /*unit*/) {},
+                                       .on_attach      = [](auto /*tid*/) {} } };
+    instance.start();
+    // Before the thread is registered: each of its samples then meets the filter.
+    if(!trap_process_vm_readv())
+    {
+        std::exit(k_exit_no_filter);
+    }
+    instance.register_thread(current_tid());
+    const bool is_sampled = wait_until([&instance] {
+        return instance.total_samples() > 0 && g_refused_calls.load() > 0;
+    });
+    instance.stop();
+
+    std::exit(is_sampled && !instance.worker_failed() ? EXIT_SUCCESS : EXIT_FAILURE);
+}
+
+/// Accepts the end of a process of sample_with_trapped_copies(): a success, or no filter,
+/// which it notes in has_filter.
+struct success_or_no_filter
+{
+    bool& has_filter;
+
+    bool operator()(int status) const
+    {
+        has_filter = !::testing::ExitedWithCode(k_exit_no_filter)(status);
+        return !has_filter || ::testing::ExitedWithCode(EXIT_SUCCESS)(status);
+    }
+};
+
 /// The eventfds of the process.
 [[nodiscard]] std::ptrdiff_t
 eventfd_count()
@@ -435,6 +525,22 @@ TEST(callstack_signal_capture_test, handler_that_jumps_away_leaves_no_ring_in_us
     // The capture keeps its eventfd open for ever when a slot of the ring table is still
     // in use at the end: when the signal handler entered it and never left.
     EXPECT_EQ(eventfd_count(), eventfds);
+}
+
+TEST(callstack_signal_capture_test, stack_copy_that_raises_sigsys_reaches_the_application)
+{
+    // The test binary has threads when the test starts: a child that is only forked
+    // could wait forever for a lock of one of them.
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    bool has_filter = true;
+
+    // In a process of its own: a filter of system calls cannot be removed.
+    EXPECT_EXIT(sample_with_trapped_copies(), success_or_no_filter{ has_filter }, "");
+
+    if(!has_filter)
+    {
+        GTEST_SKIP() << "the system refuses a filter of system calls";
+    }
 }
 
 TEST(callstack_signal_capture_test, sample_between_pop_rbp_and_ret_keeps_the_callers)
