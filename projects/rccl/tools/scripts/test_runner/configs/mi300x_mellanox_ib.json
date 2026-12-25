@@ -1318,6 +1318,11 @@
           "test_filter": "ChannelDefaults.*"
         },
         {
+          "name": "P2pChannelBase",
+          "description": "Round to P2P channel base mapping, including Gray-coded unbatched rounds when a peer gets half the pool",
+          "test_filter": "P2pChannelBase.*"
+        },
+        {
           "name": "P2pMaxNchannels",
           "description": "NCCL_MAX_P2P_NCHANNELS resolution, p2pnChannels upper bound, and the multi-node maxP2pPeers per-peer reduction",
           "test_filter": "P2pMaxNchannels*"
