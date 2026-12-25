@@ -475,6 +475,7 @@ fn substitute(pattern: &str) -> io::Result<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::core_dump::pipe::tests::group_signaling_supported;
     use crate::core_dump::pipe::{command_args, write_pipe_with_timeout};
     use rocddi::device::gpu::diagnostic::CoreRuntimeInfo;
     use std::time::{Duration, Instant};
@@ -519,10 +520,18 @@ mod tests {
         // dump supplies its sampled CORE value to write_file. Passing it here
         // avoids raising an inherited hard CORE limit just to run this test.
         if case == "pipe" {
-            write_pipe("sh -c \"cat >/dev/null\"", |writer| {
+            let supported = group_signaling_supported();
+            let mut emitted = false;
+            let result = write_pipe("sh -c \"cat >/dev/null\"", |writer| {
+                emitted = true;
                 emit_elf(writer, &[], vec![memory], u64::MAX)
-            })
-            .unwrap();
+            });
+            if supported {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+                assert!(!emitted);
+            }
         } else {
             let result = write_file(path, core_limit, |writer, limit| {
                 emit_elf(writer, &[], vec![memory], limit)
@@ -859,6 +868,9 @@ mod tests {
             match case.as_str() {
                 "short" => assert!(result.is_err()),
                 "disabled" | "zero" => result.unwrap(),
+                "pipe" if !group_signaling_supported() => {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+                }
                 _ => {
                     result.unwrap();
                     let elf = std::fs::read(&output).unwrap();
@@ -938,15 +950,23 @@ mod tests {
             unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &raw mut before) },
             0
         );
-        write_pipe("sh -c \"cat >/dev/null\"", |writer| {
+        let supported = group_signaling_supported();
+        let mut emitted = false;
+        let result = write_pipe("sh -c \"cat >/dev/null\"", |writer| {
+            emitted = true;
             writer.write_all(&vec![0xA5; 65536])
-        })
-        .unwrap();
-        assert!(
-            write_pipe("sh -c \"exit 7\"", |writer| writer
-                .write_all(&vec![0; 65536]))
-            .is_err()
-        );
+        });
+        if supported {
+            result.unwrap();
+            assert!(
+                write_pipe("sh -c \"exit 7\"", |writer| writer
+                    .write_all(&vec![0; 65536]))
+                .is_err()
+            );
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
+            assert!(!emitted);
+        }
         let mut after: libc::sigset_t = unsafe { std::mem::zeroed() };
         // SAFETY: Both masks are initialized; sigismember only reads them.
         unsafe {
@@ -967,10 +987,16 @@ mod tests {
             std::env::temp_dir().join(format!("libhsa-core-pipe-{}.pid", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let command = format!("sh -c \"sleep 60 & echo $! > {}; wait\"", path.display());
+        let supported = group_signaling_supported();
         let error = write_pipe_with_timeout(&command, Duration::from_millis(100), |writer| {
             writer.write_all(&vec![0; 65536])
         })
         .unwrap_err();
+        if !supported {
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(!path.exists(), "handler ran without group signaling");
+            return;
+        }
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         let pid: u32 = std::fs::read_to_string(&path)
             .unwrap()
