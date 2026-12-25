@@ -167,7 +167,7 @@ struct testColl {
   // message of `count` elements, given the env-resolved thresholds the kernel uses.
   // Writes both columns (each <=8 chars, fitting the fixed layout): algo names the
   // movement pattern with a "T-" prefix marking a rccl-Test device kernel (e.g.
-  // T-DIRECT / T-SAG / T-RING), proto names the transport (GIN / LSA / LL /
+  // T-DIRECT / T-SAG / T-PSAG / T-RING), proto names the transport (GIN / LSA / LL /
   // LSA/GIN). NULL for collectives without a tiered device kernel. deviceImpl is
   // the -D value.
   testResult_t (*getDeviceImplInfo)(int deviceImpl, size_t count, ncclDataType_t type,
