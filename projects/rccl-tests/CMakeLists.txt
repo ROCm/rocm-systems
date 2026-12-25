@@ -21,7 +21,6 @@ enable_testing()
 #==================================================================================================
 option(USE_MPI                     "Build RCCL-tests with MPI support."           OFF)
 option(ENABLE_DEVICE_API           "Build with NCCL Device API support (GIN)."    OFF)
-option(ENABLE_ROCSHMEM_GIN         "Build with rocshmem GIN backend support."     OFF)
 option(BUILD_LOCAL_GPU_TARGET_ONLY "Build only for GPUs detected on this machine" OFF)
 option(BUILD_RCCL_TESTS_HOST_UNIT_TESTS
        "Build CPU-only host unit tests under test/ (standalone builds only)"   ON)
@@ -112,7 +111,7 @@ endif()
 # Set CMAKE flags
 #==================================================================================================
 set(CMAKE_INSTALL_PREFIX "${ROCM_PATH}" CACHE PATH "")
-set(CMAKE_CXX_STANDARD   17)   # rocshmem GIN QP device headers require C++17
+set(CMAKE_CXX_STANDARD   17)   # RCCL Device API (GIN) headers require C++17
 set(CMAKE_CXX_EXTENSIONS OFF)  # Without this line, it will add -std=gnu++14 instead, which has some issues.
 set(CPACK_PACKAGING_INSTALL_PREFIX "${ROCM_PATH}" CACHE PATH "Path to install to when packaged.")
 if(ROCM_PATH)
@@ -232,15 +231,6 @@ endif()
 if (ENABLE_DEVICE_API)
     message(STATUS "NCCL Device API (GIN) support enabled")
     add_definitions(-DENABLE_DEVICE_API)
-endif()
-
-if (ENABLE_ROCSHMEM_GIN)
-    message(STATUS "rocshmem GIN backend support enabled")
-    # Factory test reaches gin_rocshmem_gda_factory.h (not yet installed) via RCCL_SOURCE_DIR.
-    get_filename_component(_mono_root "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
-    if (NOT RCCL_SOURCE_DIR AND EXISTS "${_mono_root}/projects/rccl/CMakeLists.txt")
-        set(RCCL_SOURCE_DIR "${_mono_root}/projects/rccl")
-    endif()
 endif()
 
 set(ROCM_USE_DEV_COMPONENT OFF)  # This repo doesn't have a dev component
