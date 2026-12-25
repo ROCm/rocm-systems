@@ -28,6 +28,7 @@ set(TEST_SRC
 
 set(AMD_TEST_SRC 
   multi_grid_group.cc
+  reduce_float_bits.cc
   hipCGMultiGridGroupType_old.cc
   hipLaunchCooperativeKernelMultiDevice_old.cc
 )
