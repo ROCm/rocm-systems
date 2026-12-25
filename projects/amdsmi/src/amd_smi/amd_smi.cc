@@ -7640,6 +7640,8 @@ amdsmi_status_t amdsmi_get_threads_per_core(uint32_t* threads_per_core) {
 
   AMDSMI_CHECK_INIT();
 
+  if (threads_per_core == nullptr) return AMDSMI_STATUS_INVAL;
+
   status = static_cast<amdsmi_status_t>(esmi_threads_per_core_get(&esmi_threads_per_core));
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
 
@@ -7655,7 +7657,7 @@ amdsmi_status_t amdsmi_get_cpu_hsmp_proto_ver(amdsmi_processor_handle processor_
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || proto_ver == nullptr) return AMDSMI_STATUS_INVAL;
 
   status = static_cast<amdsmi_status_t>(esmi_hsmp_proto_ver_get(&hsmp_proto_ver));
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
@@ -7673,7 +7675,7 @@ amdsmi_status_t amdsmi_get_cpu_hsmp_driver_version(
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || amdsmi_hsmp_driver_ver == nullptr) return AMDSMI_STATUS_INVAL;
 
   status = static_cast<amdsmi_status_t>(esmi_hsmp_driver_version_get(&hsmp_driver_ver));
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
@@ -7691,7 +7693,7 @@ amdsmi_status_t amdsmi_get_cpu_smu_fw_version(amdsmi_processor_handle processor_
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || amdsmi_smu_fw == nullptr) return AMDSMI_STATUS_INVAL;
 
   status = static_cast<amdsmi_status_t>(esmi_smu_fw_version_get(&smu_fw));
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
@@ -7757,7 +7759,7 @@ amdsmi_status_t amdsmi_get_cpu_prochot_status(amdsmi_processor_handle processor_
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || prochot == nullptr) return AMDSMI_STATUS_INVAL;
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -7780,7 +7782,7 @@ amdsmi_status_t amdsmi_get_cpu_fclk_mclk(amdsmi_processor_handle processor_handl
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || fclk == nullptr || mclk == nullptr) return AMDSMI_STATUS_INVAL;
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -7804,7 +7806,7 @@ amdsmi_status_t amdsmi_get_cpu_cclk_limit(amdsmi_processor_handle processor_hand
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || cclk == nullptr) return AMDSMI_STATUS_INVAL;
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -7968,7 +7970,7 @@ amdsmi_status_t amdsmi_get_cpu_pwr_svi_telemetry_all_rails(amdsmi_processor_hand
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || power == nullptr) return AMDSMI_STATUS_INVAL;
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -8125,7 +8127,7 @@ amdsmi_status_t amdsmi_get_cpu_socket_c0_residency(amdsmi_processor_handle proce
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || pc0_residency == nullptr) return AMDSMI_STATUS_INVAL;
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -8584,7 +8586,7 @@ amdsmi_status_t amdsmi_first_online_core_on_cpu_socket(amdsmi_processor_handle p
 
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (processor_handle == nullptr || pcore_ind == nullptr) return AMDSMI_STATUS_INVAL;
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -8605,6 +8607,8 @@ amdsmi_status_t amdsmi_get_cpu_family(uint32_t* cpu_family) {
 
   AMDSMI_CHECK_INIT();
 
+  if (cpu_family == nullptr) return AMDSMI_STATUS_INVAL;
+
   status = amd::smi::AMDSmiSystem::getInstance().get_cpu_family(&family);
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
 
@@ -8618,6 +8622,8 @@ amdsmi_status_t amdsmi_get_cpu_model(uint32_t* cpu_model) {
   uint32_t model;
 
   AMDSMI_CHECK_INIT();
+
+  if (cpu_model == nullptr) return AMDSMI_STATUS_INVAL;
 
   status = amd::smi::AMDSmiSystem::getInstance().get_cpu_model(&model);
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
@@ -8655,6 +8661,7 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
                                                 amdsmi_sock_info_t* sock_info) {
   (void)(sock_count);
   amdsmi_status_t status;
+  if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
   uint32_t core_num;
   if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
 
@@ -8670,6 +8677,7 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
 
 amdsmi_status_t amdsmi_get_cpu_socket_count(uint32_t* sock_count) {
   amdsmi_status_t status;
+  if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   uint32_t sock_num;
   if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&sock_num);
