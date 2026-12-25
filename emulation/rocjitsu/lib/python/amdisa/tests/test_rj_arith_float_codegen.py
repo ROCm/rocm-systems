@@ -1997,6 +1997,7 @@ def test_packed_f32_fma_pair_selectors(arch):
     assert routes_symbol(body, f'rj_internal_arith_v_pk_fma_f32_w64_{target}') == (
         arch != 'cdna5'
     )
+    assert ('RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT' in body) == (arch == 'cdna2')
     for binary_name in ('V_PK_ADD_F32', 'V_PK_MUL_F32'):
         binary_body = gen_packed_f32(
             context(
@@ -2014,6 +2015,9 @@ def test_packed_f32_fma_pair_selectors(arch):
         assert routes_symbol(
             binary_body, f'rj_internal_arith_{binary_name.lower()}_w64_{target}'
         ) == (arch != 'cdna5')
+        assert ('RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT' in binary_body) == (
+            arch == 'cdna2'
+        )
     assert (
         gen_packed_f32(context(arch, 'V_PK_FMA_F32', ['dst'], ['a', 'b', 'c'])) is None
     )

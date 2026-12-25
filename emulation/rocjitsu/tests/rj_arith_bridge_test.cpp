@@ -16618,6 +16618,125 @@ TEST(ArithBridgeTest, CdnaPackedFp32SelectorsAndAliases) {
   }
 }
 
+// MI300X (Cdna3) and MI350X (Cdna4) Wave-8 qualification for V_PK_{ADD,MUL,FMA}_F32 in
+// BitExactStrict and BitExactStrictWithFpStatus, plus strict-mode rejection on Cdna2 and Cdna5.
+TEST(ArithBridgeTest, Cdna3And4PackedFp32StrictAndTrapsts) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3,
+                    rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
+    const unsigned lanes = arch == rocjitsu::IsaFamily::Cdna5 ? 32 : 64;
+    const bool qualified = arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4;
+    for (auto semantics :
+         {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      const bool mode3 = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+      BridgeFixture f(arch, lanes, ArithmeticPolicy{semantics});
+      auto build_op = [&](int op_idx, uint8_t clamp = 0, uint8_t op_sel = 0,
+                          uint8_t op_sel_hi = 3) {
+        if (arch == rocjitsu::IsaFamily::Cdna2) {
+          const uint16_t ops[] = {cdna2::kVPkAddF32Vop3p, cdna2::kVPkMulF32Vop3p,
+                                  cdna2::kVPkFmaF32Vop3p};
+          return cdna2::build_vop3p(ops[op_idx], {.vdst = 6,
+                                                  .op_sel = op_sel,
+                                                  .op_sel_hi_2 = 1,
+                                                  .clamp = clamp,
+                                                  .src0 = 256,
+                                                  .src1 = 258,
+                                                  .src2 = uint16_t(op_idx == 2 ? 260 : 0),
+                                                  .op_sel_hi = op_sel_hi});
+        }
+        if (arch == rocjitsu::IsaFamily::Cdna3) {
+          const uint16_t ops[] = {cdna3::kVPkAddF32Vop3p, cdna3::kVPkMulF32Vop3p,
+                                  cdna3::kVPkFmaF32Vop3p};
+          return cdna3::build_vop3p(ops[op_idx], {.vdst = 6,
+                                                  .op_sel = op_sel,
+                                                  .op_sel_hi_2 = 1,
+                                                  .clamp = clamp,
+                                                  .src0 = 256,
+                                                  .src1 = 258,
+                                                  .src2 = uint16_t(op_idx == 2 ? 260 : 0),
+                                                  .op_sel_hi = op_sel_hi});
+        }
+        if (arch == rocjitsu::IsaFamily::Cdna4) {
+          const uint16_t ops[] = {cdna4::kVPkAddF32Vop3p, cdna4::kVPkMulF32Vop3p,
+                                  cdna4::kVPkFmaF32Vop3p};
+          return cdna4::build_vop3p(ops[op_idx], {.vdst = 6,
+                                                  .op_sel = op_sel,
+                                                  .op_sel_hi_2 = 1,
+                                                  .clamp = clamp,
+                                                  .src0 = 256,
+                                                  .src1 = 258,
+                                                  .src2 = uint16_t(op_idx == 2 ? 260 : 0),
+                                                  .op_sel_hi = op_sel_hi});
+        }
+        const uint16_t ops[] = {cdna5::kVPkAddF32Vop3p, cdna5::kVPkMulF32Vop3p,
+                                cdna5::kVPkFmaF32Vop3p};
+        return cdna5::build_vop3p(ops[op_idx], {.vdst = 6,
+                                                .opsel = op_sel,
+                                                .opsel_hi_2 = 1,
+                                                .clamp = clamp,
+                                                .src0 = 256,
+                                                .src1 = 258,
+                                                .src2 = uint16_t(op_idx == 2 ? 260 : 0),
+                                                .opsel_hi = op_sel_hi});
+      };
+
+      for (int op_idx = 0; op_idx < 3; ++op_idx) {
+        auto inst = f.decoder->decode_window(build_op(op_idx));
+        ASSERT_TRUE(inst.succeeded());
+        // Empty EXEC is a silent no-op on every target, including unqualified Cdna2/Cdna5.
+        f.wave->set_exec(0);
+        f.wave->set_trapsts(0x55U);
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.wave->trapsts(), 0x55U);
+
+        f.wave->set_exec(1);
+        f.wave->set_mode_raw(0x0f0U); // IEEE=0, DX10_CLAMP=0, denorms preserved.
+        f.wave->set_trapsts(0x55U);
+        // Low word: (1 - 2^-24) op 2^-126 (+ -1 on FMA); High word: sNaN 0x7f800123 op 1 (+ 0).
+        f.cu->write_vgpr(f.base() + 0, 0, 0x3f7fffffU);
+        f.cu->write_vgpr(f.base() + 1, 0, 0x7f800123U);
+        f.cu->write_vgpr(f.base() + 2, 0, 0x00800000U);
+        f.cu->write_vgpr(f.base() + 3, 0, 0x3f800000U);
+        f.cu->write_vgpr(f.base() + 4, 0, 0xbf800000U);
+        f.cu->write_vgpr(f.base() + 5, 0, 0x00000000U);
+        f.cu->write_vgpr(f.base() + 6, 0, 0xdeadbeefU);
+        f.cu->write_vgpr(f.base() + 7, 0, 0xdeadbeefU);
+        const auto res = f.cu->execute_instruction(inst.value().get(), *f.wave);
+        if (!qualified) {
+          EXPECT_TRUE(res.failed());
+          f.wave->clear_instruction_execution_error();
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0xdeadbeefU);
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0xdeadbeefU);
+          EXPECT_EQ(f.wave->trapsts(), 0x55U);
+          continue;
+        }
+        ASSERT_TRUE(res.succeeded());
+        const uint32_t exp_lo = op_idx == 0 ? 0x3f7fffffU : op_idx == 1 ? 0x00800000U : 0xbf800000U;
+        const uint32_t exp_causes =
+            op_idx == 1 ? (0x30U | 0x01U) : (0x20U | 0x01U); // MUL raises UNDERFLOW|INEXACT|INVALID
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), exp_lo);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7f800123U); // IEEE=0 preserves sNaN
+        EXPECT_EQ(f.wave->trapsts(), mode3 ? (0x55U | exp_causes) : 0x55U);
+
+        // DX10_CLAMP = 1 (0x3f0) quiets sNaN (IEEE=1) and suppresses all TRAPSTS causes.
+        f.wave->set_mode_raw(0x3f0U);
+        f.wave->set_trapsts(0U);
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7fc00123U);
+        EXPECT_EQ(f.wave->trapsts(), 0U);
+
+        // CLAMP = 1 suppresses TRAPSTS even when DX10_CLAMP = 0 (0x0f0), preserving NaN.
+        auto clamped = f.decoder->decode_window(build_op(op_idx, /*clamp=*/1));
+        ASSERT_TRUE(clamped.succeeded());
+        f.wave->set_mode_raw(0x0f0U);
+        f.wave->set_trapsts(0U);
+        ASSERT_TRUE(f.cu->execute_instruction(clamped.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7f800123U);
+        EXPECT_EQ(f.wave->trapsts(), 0U);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaFloatDotPairSumAndAccumulation) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     for (bool bf16 : {false, true}) {
@@ -26972,11 +27091,13 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
       EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
     }
 
-    // 3. V_PK_FMA_F32, V_MUL_LEGACY_F32, and V_TRIG_PREOP_F64 accept mode 2 and reject mode 3.
+    // 3. V_PK_FMA_F32 accepts modes 2 and 3 (raising INVALID 0x01 in mode 3 when DX10_CLAMP = 0);
+    //    V_MUL_LEGACY_F32 and V_TRIG_PREOP_F64 accept mode 2 and reject mode 3.
     {
       BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
       f.wave->set_exec(1);
-      f.wave->set_mode_raw(0xf0); // IEEE=0
+      f.wave->set_mode_raw(0xf0); // IEEE=0, DX10_CLAMP=0
+      f.wave->set_trapsts(0U);
       f.cu->write_vgpr(f.base(), 0, 0x00000000U);
       f.cu->write_vgpr(f.base() + 1, 0, 0x7f800123U);
       f.cu->write_vgpr(f.base() + 2, 0, 0x7f800000U);
@@ -26988,11 +27109,10 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
           {.vdst = 6, .op_sel_hi_2 = 1, .src0 = 256, .src1 = 258, .src2 = 260, .op_sel_hi = 3});
       auto inst = f.decoder->decode_window(pk_fma);
       ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
-      if (!mode3) {
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0xffc00000U);
-        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7f800123U);
-      }
+      EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0xffc00000U);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x7f800123U);
+      EXPECT_EQ(f.wave->trapsts(), mode3 ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID : 0U);
 
       const auto mul_leg =
           cdna4::build_vop3(cdna4::kVMulLegacyF32Vop3, {.vdst = 6, .src0 = 256, .src1 = 258});

@@ -69,14 +69,22 @@ template <int Lanes, typename Function> void check(Function function, bool legac
       const uint32_t *b[] = {b_words[0], b_words[1]};
       const uint32_t *c[] = {c_words[0], c_words[1]};
       uint32_t *d[] = {result[0], result[1]};
-      ASSERT_EQ(function(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | ieee, 1, 0, d, a,
-                         b, c, nullptr),
-                RJ_INTERNAL_ARITH_SUCCESS);
+      uint32_t status = 0x55U;
+      const uint64_t flags =
+          cpu |
+          (legacy_ieee_mode ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                  RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF
+                            : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) |
+          ieee;
+      ASSERT_EQ(function(flags, 1, 0, d, a, b, c, &status), RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_GT(result[0][0] & 0x7fffffffU, 0x7f800000U);
-      if (!legacy_ieee_mode || ieee != 0) {
+      if (legacy_ieee_mode && ieee == 0) {
+        EXPECT_EQ(result[0][0], 0x7f800123U);
+      } else {
         EXPECT_NE(result[0][0] & 0x00400000U, 0u);
       }
       EXPECT_GT(result[1][0] & 0x7fffffffU, 0x7f800000U);
+      EXPECT_EQ(status, legacy_ieee_mode ? (0x55U | RJ_INTERNAL_ARITH_EXCEPTION_INVALID) : 0x55U);
     }
   }
   EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, 0, nullptr, nullptr,
@@ -88,11 +96,19 @@ template <int Lanes, typename Function> void check(Function function, bool legac
   for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     EXPECT_EQ(function(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+              legacy_ieee_mode ? RJ_INTERNAL_ARITH_SUCCESS
+                               : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+  }
+  if (legacy_ieee_mode) {
+    EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, 0, nullptr,
+                       nullptr, nullptr, nullptr, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   }
 }
 } // namespace
 
 TEST(PackedFmaF32, Gfx942Wave32) { check<32>(rj_internal_arith_v_pk_fma_f32_w32_gfx942, true); }
 TEST(PackedFmaF32, Gfx942Wave64) { check<64>(rj_internal_arith_v_pk_fma_f32_w64_gfx942, true); }
+TEST(PackedFmaF32, Gfx950Wave32) { check<32>(rj_internal_arith_v_pk_fma_f32_w32_gfx950, true); }
+TEST(PackedFmaF32, Gfx950Wave64) { check<64>(rj_internal_arith_v_pk_fma_f32_w64_gfx950, true); }
 TEST(PackedFmaF32, Gfx1250Wave32) { check<32>(rj_internal_arith_v_pk_fma_f32_w32_gfx1250, false); }
