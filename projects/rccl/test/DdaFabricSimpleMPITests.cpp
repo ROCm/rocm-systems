@@ -46,8 +46,11 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -96,6 +99,44 @@ constexpr char kAllToAllPeerTdmPushNeedle[] =
     "DDA fabric AllToAll: launching peer-major TDM push kernel";
 constexpr char kAllToAllLLNeedle[] =
     "DDA fabric AllToAll LL:";
+
+// bf16 bits of an fp32 value, rounded to nearest even.
+uint16_t bf16Rne(float v)
+{
+    uint32_t x = 0;
+    std::memcpy(&x, &v, sizeof(x));
+    return static_cast<uint16_t>((x + 0x7fffu + ((x >> 16) & 1u)) >> 16);
+}
+
+float bf16ToFloat(uint16_t b)
+{
+    const uint32_t x = static_cast<uint32_t>(b) << 16;
+    float          v = 0.0f;
+    std::memcpy(&v, &x, sizeof(v));
+    return v;
+}
+
+// bf16 input of rank r at index j: rank 0 a value of 1 to 4, the others small terms a per-add bf16 round drops.
+uint16_t bf16Input(int r, size_t j)
+{
+    if(r == 0)
+        return bf16Rne(static_cast<float>(1 + j % 4) * (1.0f + static_cast<float>(j % 7) / 128.0f));
+    const float small = std::ldexp(1.0f + static_cast<float>((j + r) % 4) / 4.0f, -9 + static_cast<int>(j % 3));
+    return bf16Rne((j + r) % 5 == 0 ? -small : small);
+}
+
+// Bits of element j summed over nRanks in rank order: in fp32 and rounded once, or rounded after every add.
+uint16_t bf16Want(int nRanks, size_t j, bool perAdd)
+{
+    float sum = 0.0f;
+    for(int r = 0; r < nRanks; ++r)
+    {
+        sum += bf16ToFloat(bf16Input(r, j));
+        if(perAdd)
+            sum = bf16ToFloat(bf16Rne(sum));
+    }
+    return bf16Rne(sum);
+}
 } // namespace
 
 class DdaFabricSimpleMPITest : public MPITestBase
@@ -368,6 +409,73 @@ protected:
         expectLog(kReduceScatterNeedle);
     }
 
+    // bf16 AllReduce (tree kernel) or ReduceScatter on inputs where rounding after every add gives other bits than
+    // an fp32 sum rounded once. The 4- and 8-rank kernels must round once, so every rank holds the same bits.
+    void runBf16Reduce(ncclFunc_t func, bool inPlace)
+    {
+        if(nRanks_ != 4 && nRanks_ != 8)
+            GTEST_SKIP() << "only the 4- and 8-rank kernels sum bf16 in fp32";
+        const bool   rs    = func == ncclFuncReduceScatter;
+        const size_t align = static_cast<size_t>(nRanks_) * 16;
+        std::string  why;
+        const size_t sendBytes =
+            rs ? simpleBytes("ReduceScatter", func,
+                             kReduceScatterCount * static_cast<size_t>(nRanks_) * sizeof(float), 0, align, why)
+               : simpleBytes("AllReduce", func, kAllReduceCount * sizeof(float), kAllReduceFlatMaxBytes, align, why);
+        if(sendBytes == 0)
+            GTEST_SKIP() << why;
+        const size_t sendCount = sendBytes / sizeof(uint16_t);
+        const size_t count     = rs ? sendCount / static_cast<size_t>(nRanks_) : sendCount;
+        const size_t base      = rs ? static_cast<size_t>(rank_) * count : 0;
+
+        std::vector<uint16_t> host(sendCount);
+        for(size_t j = 0; j < sendCount; ++j)
+            host[j] = bf16Input(rank_, j);
+
+        void* sendBuf = nullptr;
+        ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendBuf, sendBytes));
+        DeviceBufferAutoGuard sendGuard(sendBuf);
+        void* recvBuf         = static_cast<uint16_t*>(sendBuf) + base;
+        void* separateRecvBuf = nullptr;
+        if(!inPlace)
+        {
+            ASSERT_MPI_EQ(hipSuccess, hipMalloc(&separateRecvBuf, count * sizeof(uint16_t)));
+            recvBuf = separateRecvBuf;
+        }
+        DeviceBufferAutoGuard recvGuard(separateRecvBuf);
+        ASSERT_MPI_EQ(hipSuccess, hipMemcpy(sendBuf, host.data(), sendBytes, hipMemcpyHostToDevice));
+        // 0xFF is a bf16 NaN, so an element the kernel never writes cannot match.
+        if(!inPlace)
+            ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0xFF, count * sizeof(uint16_t)));
+
+        ASSERT_MPI_EQ(ncclSuccess,
+                      rs ? ncclReduceScatter(sendBuf, recvBuf, count, ncclBfloat16, ncclSum,
+                                             getActiveCommunicator(), getActiveStream())
+                         : ncclAllReduce(sendBuf, recvBuf, count, ncclBfloat16, ncclSum,
+                                         getActiveCommunicator(), getActiveStream()));
+        ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
+        std::vector<uint16_t> got(count);
+        ASSERT_MPI_EQ(hipSuccess,
+                      hipMemcpy(got.data(), recvBuf, count * sizeof(uint16_t), hipMemcpyDeviceToHost));
+
+        size_t   bad     = count;
+        size_t   differs = 0; // elements where rounding after every add gives other bits
+        uint16_t want    = 0;
+        for(size_t i = 0; i < count && bad == count; ++i)
+        {
+            want = bf16Want(nRanks_, base + i, false);
+            differs += bf16Want(nRanks_, base + i, true) != want;
+            if(got[i] != want)
+                bad = i;
+        }
+        EXPECT_EQ(count, bad) << "Rank " << rank_ << ": element " << bad << " = 0x" << std::hex
+                              << (bad < count ? got[bad] : 0) << ", expected 0x" << want;
+        // The inputs must make fp32 accumulation observable, or the case checks nothing new.
+        EXPECT_GT(differs, count / 4) << "too few elements where the rounding differs";
+        ASSERT_MPI_TRUE(!HasFailure());
+        expectLog(rs ? kReduceScatterNeedle : kAllReduceNeedle);
+    }
+
     // Why this process cannot run the AllToAll kernel a test needs, or empty if it can: the
     // AllToAll DDA SIMPLE tier must cover simpleAllToAllCount(), and the cached AllToAll CVARs
     // must match (-1 accepts any value).
@@ -548,6 +656,22 @@ TEST_F(DdaFabricSimple, ReduceScatterOutOfPlace)
 TEST_F(DdaFabricSimple, ReduceScatterInPlace)
 {
     runReduceScatter(true);
+}
+
+TEST_F(DdaFabricSimple, AllReduceBf16)
+{
+    runBf16Reduce(ncclFuncAllReduce, false);
+    if(HasFatalFailure() || IsSkipped())
+        return;
+    runBf16Reduce(ncclFuncAllReduce, true);
+}
+
+TEST_F(DdaFabricSimple, ReduceScatterBf16)
+{
+    runBf16Reduce(ncclFuncReduceScatter, false);
+    if(HasFatalFailure() || IsSkipped())
+        return;
+    runBf16Reduce(ncclFuncReduceScatter, true);
 }
 
 TEST_F(DdaFabricSimple, AllToAllOutOfPlace)

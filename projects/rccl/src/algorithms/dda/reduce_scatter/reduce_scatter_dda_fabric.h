@@ -43,7 +43,8 @@ __launch_bounds__(512)
   const auto idxEnd = count;
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
-  reduceScatter<T, NRANKS_CT, hasAcc>(ipcbuffs, recvbuff, acc, selfRank, nRanks, idxStart, idxEnd, idxStride, 0);
+  reduceScatter<T, NRANKS_CT, hasAcc, /*kBatchPeers=*/(NRANKS_CT > 0)>(ipcbuffs, recvbuff, acc, selfRank, nRanks,
+                                                                       idxStart, idxEnd, idxStride, 0);
 
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>();
 }
