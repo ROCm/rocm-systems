@@ -32,7 +32,7 @@ areas edit different files.
 | `prepare-tasks.inc` | `ncclPrepareTasks`, including `rcclSimulateDirectAllGather` for `ncclGroupSimulateEnd` |
 | `proxy-ops.inc` | `geteActivationMask`, `gettaskEventHandle`, `addProxyOpIfNeeded` |
 | `redop.inc` | `hostToDevRedOp`, `ncclRedOpCreatePreMulSum_impl`, `ncclRedOpDestroy_impl` |
-| `task-append.inc` | `collTaskAppend`, `ceCollTaskAppend`, `rawTaskAppend`, `ncclCeInitJob`, `rmaTaskAppend`, `ncclPlannerSetCapturingGraph` |
+| `task-append.inc` | `collTaskAppend`, `ceCollTaskAppend`, `rawTaskAppend`, `ncclCeInitJob`, `rmaTaskAppend`, `ncclPlannerSetCapturingGraph`, `p2pTaskAppend` (halved-comm preconnect) |
 | `tasks-reg-enqueue.inc` | `ncclTasksRegAndEnqueue` |
 | `work-batch.inc` | `addWorkBatchToPlan` |
 
