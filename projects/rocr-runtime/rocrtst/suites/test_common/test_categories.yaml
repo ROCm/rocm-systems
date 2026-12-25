@@ -102,6 +102,8 @@ test_categories:
       - "BroadcastCapabilityQuery.*"
       - "DepSignalOverflowRegression.*"
       - "AgentIsaValidation.*"
+      - "ImageBlitKernargs.Copy2D_SRGBA_To_RGBA"
+      - "ImageBlitKernargs.Clear1DB_IntegerFormats"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
