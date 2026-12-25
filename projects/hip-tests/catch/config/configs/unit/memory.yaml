@@ -2025,6 +2025,27 @@ memory:
   Unit_hipMemcpyAsync_Regression_PageableStaging_ConsecutiveSmallCopies:
     <<: *level_2
     tags: [transfer]
+  Unit_hipMemcpyAsync_Regression_DeviceToHost_VisibleToNextKernel:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_Regression_DeviceToHost_VisibleToNextKernel:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemsetAsync_Regression_HostMemory_VisibleToNextKernel:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemcpy2DAsync_Regression_DeviceToHost_VisibleToNextKernel:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemset2DAsync_Regression_HostMemory_VisibleToNextKernel:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemset3DAsync_Regression_HostMemory_VisibleToNextKernel:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemcpy2DFromArrayAsync_Regression_ToHost_VisibleToNextKernel:
+    <<: *level_default
+    tags: [transfer, image]
   Unit_hipMemcpyAsync_H2H_H2D_D2H_H2PinMem:
     <<: *level_default
     tags: [P1]
