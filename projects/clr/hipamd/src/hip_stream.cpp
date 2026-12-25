@@ -590,7 +590,11 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
     return hipSuccess;
   }
 
-  hip::Stream* eventStream = reinterpret_cast<hip::Stream*>(eventStreamHandle);
+  // An event recorded on hipStreamLegacy keeps that handle, which is not a hip::Stream pointer.
+  // Treat it like an event recorded on the null stream.
+  hip::Stream* eventStream = (eventStreamHandle == hipStreamLegacy)
+                                 ? nullptr
+                                 : reinterpret_cast<hip::Stream*>(eventStreamHandle);
 
   // The legacy stream can never record into a graph. This is decided before
   // hip::getStream resolves the handle, because resolving the null stream synchronises it
