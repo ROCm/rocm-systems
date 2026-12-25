@@ -134,7 +134,7 @@ stream:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
+      reason: "Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
     disabled:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - internal helper, only invoked by the parent test via re-exec (by exact name, which still runs hidden [.] cases); enabled on amd_linux where it runs as a harmless standalone no-op, disabled on other platforms; needs to be re-triaged on nvidia_linux, nvidia_windows"
@@ -143,7 +143,7 @@ stream:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
+      reason: "Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
     disabled:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - verifies AQL packet trace reports stream priority next to HWq; relies on AMD_LOG AQL output, so AMD/Linux only; needs to be re-triaged on nvidia_linux, nvidia_windows"
@@ -152,7 +152,7 @@ stream:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
+      reason: "Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
     disabled:
       targets: [amd_linux, nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - internal helper invoked by the parent test via re-exec; needs to be re-triaged on amd_linux, nvidia_linux, nvidia_windows"
@@ -161,7 +161,7 @@ stream:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
+      reason: "Linux-only test (unit/stream/hipStreamPriorityAqlLog.cc is wrapped in #if HT_AMD && HT_LINUX); never built or run on native Windows"
     disabled:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - parses AMD AQL logs and requires fork/exec; needs to be re-triaged on nvidia_linux, nvidia_windows"
@@ -233,7 +233,7 @@ stream:
     <<: *level_default
     unsupported:
       targets: [amd_linux]
-      reason: "AIRUNTIME-2744 - Windows-only test (unit/stream/CMakeLists.txt if(WIN32)); never built or run on Linux"
+      reason: "Windows-only test (unit/stream/CMakeLists.txt if(WIN32)); never built or run on Linux"
     tags: [synchronization]
   Unit_hipStreamQuery_WithNoWork:
     <<: *level_default

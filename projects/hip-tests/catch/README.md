@@ -80,8 +80,9 @@ enforced by `check_config.py` in CI. The known
 project keys are an allowlist; add a new one by editing the `JIRA_PROJECTS` tuple in
 `check_config.py`. The bare flat-list form (`disabled: [amd_wsl]`) is no longer accepted for a
 non-empty skip. An empty section (`targets: []`) is a no-op and needs no reason. If a
-skip has not yet been triaged, lead the reason with the tracking ticket, e.g.
-`AIRUNTIME-2744 - needs to be re-triaged`.
+`disabled` skip has not yet been triaged, lead the reason with the tracking ticket, e.g.
+`AIRUNTIME-2744 - needs to be re-triaged`. An `unsupported` reason should simply explain
+why the target cannot run the case, without a tracker reference.
 Besides the per-platform, per-architecture and `asan` targets, a field may name a group:
 - `all` : every build (only for disabled). Use it to switch a case off everywhere for a while.
   'all' is not permitted to be used with unsupported, just remove the test; `check_config.py`

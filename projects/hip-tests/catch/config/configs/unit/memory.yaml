@@ -1555,7 +1555,7 @@ memory:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; unit/memory/CMakeLists.txt adds hipPointerSetAttribute.cc only under if(UNIX) because of a Windows build error (undefined symbol hipPointerSetAttribute), so it is never built or run on native Windows."
+      reason: "Linux-only test; unit/memory/CMakeLists.txt adds hipPointerSetAttribute.cc only under if(UNIX) because of a Windows build error (undefined symbol hipPointerSetAttribute), so it is never built or run on native Windows."
     tags: [query, P1]
   Unit_hipPointerSetAttribute_Negative_Parameters:
     <<: *level_default

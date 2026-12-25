@@ -130,12 +130,12 @@ virtualMemoryManagement:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
   Unit_hipMemCreate_HostNuma_BasicAllocDealloc:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
@@ -143,7 +143,7 @@ virtualMemoryManagement:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
@@ -151,7 +151,7 @@ virtualMemoryManagement:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
@@ -159,7 +159,7 @@ virtualMemoryManagement:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
@@ -167,7 +167,7 @@ virtualMemoryManagement:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
@@ -175,12 +175,12 @@ virtualMemoryManagement:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
   Unit_hipMemCreate_HostNuma_ExportImport:
     <<: *level_default
     unsupported:
       targets: [amd_windows]
-      reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
+      reason: "Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
     disabled:
       targets: [asan, amd_wsl]
       reason: "AIRUNTIME-2744 - gfx1201 (amd_wsl) self-skips the variant; needs to be re-triaged. AIRUNTIME-2892 - fails under device-side ASAN on gfx942 (heap-use-after-free in libamdhip64 / LeakSanitizer leaks); needs re-triage on asan."
