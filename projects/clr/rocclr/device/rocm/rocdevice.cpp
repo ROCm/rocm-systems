@@ -4482,6 +4482,9 @@ amd::Memory* Device::GetArenaMemObj(const void* ptr, size_t& offset, size_t size
           ->virtualAddress());
   offset = reinterpret_cast<size_t>(ptr) - reinterpret_cast<size_t>(dev_ptr);
 
+  // Returns an unretained reference (the arena object lives until device
+  // teardown). Callers that need the object to outlive a concurrent free must
+  // retain it themselves (see hip::getMemoryObjectRetained).
   return arena_mem_obj_;
 }
 

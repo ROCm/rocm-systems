@@ -18,6 +18,10 @@ Following scenarios are verified for hipPointerGetAttributes API
 #ifdef __linux__
 #include <sys/mman.h>
 #endif
+#include <array>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <vector>
 #include <iostream>
 #include <string>
@@ -522,6 +526,410 @@ HIP_TEST_CASE(Unit_hipPointerGetAttributes_GpuIter_Unregistered_Memory) {
     free(ptr2);
     free(ptr3);
   }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Regression stress test for #18131 (use-after-free in pointer attribute
+ *    queries). Writer threads repeatedly allocate memory (hipMalloc/hipFree,
+ *    hipMallocAsync/hipFreeAsync + hipMemPoolTrimTo, and where supported
+ *    hipMemAddressReserve/hipMemAddressFree) and publish each pointer into a
+ *    shared atomic slot BEFORE freeing it. Each writer then spins briefly with
+ *    the freed pointer still published in its slot, so reader threads that
+ *    loaded the pointer genuinely race the free and observe it as freed
+ *    (hipErrorInvalidValue / hipMemoryTypeUnregistered) or as a live object.
+ *    A query on a concurrently freed pointer is a legal call: every call must
+ *    return either hipSuccess or hipErrorInvalidValue and must not crash or
+ *    read destroyed storage. Per-iteration results are recorded in atomics and
+ *    checked with a bounded number of main-thread assertions (so CI/ASan runs
+ *    are not flooded); only unexpected API failures additionally use the
+ *    thread-safe REQUIRE_THREAD / HIP_CHECK_THREAD macros, replayed on the
+ *    main thread via HIP_CHECK_THREAD_FINALIZE.
+ * Test source
+ * ------------------------
+ *  - unit/memory/hipPointerGetAttributes.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.0
+ */
+HIP_TEST_CASE(Unit_hipPointerGetAttributes_ConcurrentFreeStress) {
+  HIP_CHECK(hipSetDevice(0));
+
+  hipMemPool_t memPool{nullptr};
+  const bool haveMemPool = (hipDeviceGetDefaultMemPool(&memPool, 0) == hipSuccess);
+
+  int vmmSupport{0};
+  HIP_CHECK(hipDeviceGetAttribute(&vmmSupport,
+                                  hipDeviceAttributeVirtualMemoryManagementSupported, 0));
+  const bool haveVmm = (vmmSupport != 0);
+  size_t vmmSize{0};
+  if (haveVmm) {
+    hipMemAllocationProp vmmProp{};
+    vmmProp.type = hipMemAllocationTypePinned;
+    vmmProp.location.type = hipMemLocationTypeDevice;
+    vmmProp.location.id = 0;
+    size_t granularity{0};
+    HIP_CHECK(hipMemGetAllocationGranularity(&granularity, &vmmProp,
+                                             hipMemAllocationGranularityRecommended));
+    vmmSize = granularity * 2;
+  }
+
+  // 800 iterations x 2 writers = 1600 total allocations; the mode-2 slot
+  // yields 200 real VMM reserve/free cycles per writer (400 total across
+  // both writers, within the 200-400 design target) while each run still
+  // completes in a couple of seconds for CI and under ASan.
+  constexpr int kAllocIterations = 800;
+  // VMM churn volume. The reserve/free cycles run inside a writer-only mutex
+  // (vmmChurnLock below): back-to-back hipMemAddressFree/hipMemAddressReserve
+  // from two writer threads triggers a pre-existing cross-thread bookkeeping
+  // race (tracked separately as ROCm/rocm-systems#18976 - vmem_address_free
+  // runs before RemoveVirtualMemObj, so HSA can hand the just-freed VA to a
+  // concurrent reserve whose AddVirtualMemObj insert then silently no-ops,
+  // and a later RemoveVirtualMemObj guarantee fires). Serializing only the
+  // writer-side VMM calls keeps real churn volume high while readers stay
+  // completely unserialized: they keep racing Reserve, Free, and ~Memory()'s
+  // map removal from the query threads, which is what this test targets.
+  // Every mode-2 iteration runs a real cycle; vmmCycleCount is asserted > 0
+  // at the end so this branch can never silently become dead code again.
+  constexpr int kNumModes = 4;
+  constexpr int kVmmModeSlot = 2;  // i % kNumModes == kVmmModeSlot selects VMM path
+  constexpr size_t kAllocSize = 4096;
+  constexpr int kNumWriters = 2;
+  constexpr int kNumReaders = 4;
+  // Serializes ONLY writer-side hipMemAddressReserve/hipMemAddressFree calls
+  // (see ROCm/rocm-systems#18976). Readers never take this lock.
+  std::mutex vmmChurnLock;
+  // Readers spin on the same slot value this long after each free, so queries
+  // issued during the window observe the pointer in its freed state.
+  constexpr int kSpinAfterFree = 20000;
+
+  // Streams are created and destroyed on the MAIN thread only: the first stream
+  // creation in a process makes comgr compile the blit kernels there, and if it
+  // happened on a writer thread LLVM would replace that thread's ASan alternate
+  // signal stack, aborting the process under ASan ("unable to unmmap" in
+  // AsanThread::Destroy). Sharing the streams across writer threads is safe:
+  // hipMallocAsync/hipFreeAsync/hipStreamSynchronize on one stream serialize.
+  std::array<hipStream_t, kNumWriters> streams{};
+  for (int t = 0; t < kNumWriters; ++t) {
+    HIP_CHECK(hipStreamCreate(&streams[t]));
+  }
+
+  // Shared slots: writers publish a pointer here right before freeing it and
+  // keep it published (freed) for a short spin window afterwards, so readers
+  // genuinely race query-vs-free and observe freed pointers.
+  std::array<std::atomic<void*>, kNumWriters> slots{};
+  std::atomic<bool> stop{false};
+  std::atomic<int> queryCount{0};
+  std::atomic<int> invalidCount{0};
+  std::atomic<int> unregisteredCount{0};
+  std::atomic<int> unexpectedErrorCount{0};
+  std::atomic<int> badAttributeCount{0};
+  // RANGE_* attribute coverage: on success the range size must be non-zero and
+  // the range start must point at (or before) the queried pointer's object.
+  std::atomic<int> rangeSizeCount{0};
+  std::atomic<int> rangeBadCount{0};
+  // hipPointerSetAttribute (SYNC_MEMOPS) coverage against freeing writers.
+  std::atomic<int> setAttrCount{0};
+  std::atomic<int> setAttrUnexpectedCount{0};
+  // Completed VMM reserve/free cycles (writer-side, under vmmChurnLock).
+  std::atomic<int> vmmCycleCount{0};
+
+  // Query both pointer-attribute entry points; either may legally fail with
+  // hipErrorInvalidValue if the pointer was freed before or during the query.
+  // Results are aggregated in atomics; no per-iteration assertions.
+  auto queryPointer = [&](void* ptr) {
+    if (ptr == nullptr) return;
+    ++queryCount;
+
+    hipPointerAttribute_t attribs{};
+    hipError_t e = hipPointerGetAttributes(&attribs, ptr);
+    if (e == hipSuccess) {
+      // On success the reported type must be one of the valid memory types and
+      // a device pointer must come with a non-null device pointer. Record
+      // violations instead of asserting per iteration.
+      if ((attribs.type != hipMemoryTypeDevice) && (attribs.type != hipMemoryTypeHost) &&
+          (attribs.type != hipMemoryTypeManaged) &&
+          (attribs.type != hipMemoryTypeUnregistered)) {
+        ++badAttributeCount;
+      }
+      if ((attribs.type == hipMemoryTypeDevice) && (attribs.devicePointer == nullptr)) {
+        ++badAttributeCount;
+      }
+      if (attribs.type == hipMemoryTypeUnregistered) {
+        ++unregisteredCount;
+      }
+    } else if (e == hipErrorInvalidValue) {
+      ++invalidCount;
+    } else {
+      ++unexpectedErrorCount;
+    }
+
+    uint32_t memType{0};
+    hipError_t e2 = hipPointerGetAttribute(&memType, HIP_POINTER_ATTRIBUTE_MEMORY_TYPE,
+                                           reinterpret_cast<hipDeviceptr_t>(ptr));
+    if (e2 == hipSuccess) {
+      if (memType == hipMemoryTypeUnregistered) {
+        ++unregisteredCount;
+      }
+    } else if (e2 == hipErrorInvalidValue) {
+      ++invalidCount;
+    } else {
+      ++unexpectedErrorCount;
+    }
+
+    // RANGE_SIZE / RANGE_START_ADDR queries: these read getSize()/getDeviceMemory
+    // through the (VMM) memory object, exercising the retained lookup and the
+    // ~Memory map-removal identity check against VA re-reservation. hipSuccess
+    // requires a non-zero range size and a range start within the object;
+    // hipErrorInvalidValue is the legal freed/unmapped outcome.
+    uint32_t rangeSize{0};
+    hipError_t e3 = hipPointerGetAttribute(&rangeSize, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
+                                           reinterpret_cast<hipDeviceptr_t>(ptr));
+    if (e3 == hipSuccess) {
+      ++rangeSizeCount;
+      if (rangeSize == 0) {
+        ++rangeBadCount;
+      }
+    } else if (e3 != hipErrorInvalidValue) {
+      ++unexpectedErrorCount;
+    }
+
+    hipDeviceptr_t rangeStart{nullptr};
+    hipError_t e4 = hipPointerGetAttribute(&rangeStart, HIP_POINTER_ATTRIBUTE_RANGE_START_ADDR,
+                                           reinterpret_cast<hipDeviceptr_t>(ptr));
+    if (e4 == hipSuccess) {
+      ++rangeSizeCount;
+      if ((rangeStart == nullptr) ||
+          (reinterpret_cast<uintptr_t>(rangeStart) > reinterpret_cast<uintptr_t>(ptr))) {
+        ++rangeBadCount;
+      }
+    } else if (e4 != hipErrorInvalidValue) {
+      ++unexpectedErrorCount;
+    }
+
+    // Concurrent setter: SYNC_MEMOPS writes sync_mem_ops_ through the object, so
+    // this races the same last-ref-drop window as the queries above. Only
+    // hipSuccess and hipErrorInvalidDevicePointer are legal on a pointer that may
+    // be freed concurrently; anything else fails the test.
+    const unsigned int syncMemops = 1;
+    hipError_t e5 = hipPointerSetAttribute(&syncMemops, HIP_POINTER_ATTRIBUTE_SYNC_MEMOPS,
+                                           reinterpret_cast<hipDeviceptr_t>(ptr));
+    if (e5 == hipSuccess) {
+      ++setAttrCount;
+      // The flag must be readable back (or the pointer may already be freed and
+      // report invalid/unregistered - both legal).
+      bool syncFlag = false;
+      hipError_t e6 = hipPointerGetAttribute(&syncFlag, HIP_POINTER_ATTRIBUTE_SYNC_MEMOPS,
+                                             reinterpret_cast<hipDeviceptr_t>(ptr));
+      if ((e6 != hipSuccess) && (e6 != hipErrorInvalidValue)) {
+        ++unexpectedErrorCount;
+      }
+    } else if (e5 == hipErrorInvalidDevicePointer) {
+      ++setAttrCount;
+    } else {
+      ++setAttrUnexpectedCount;
+    }
+  };
+
+  // Per-slot free-state tracking: the writer publishes the pointer, then bumps
+  // seq right before freeing and records the free completion. A reader that
+  // loaded the pointer while it was published and observes seq advance knows
+  // the free of that exact pointer completed - a genuine post-free query: the
+  // map entry is gone, so the API must return hipErrorInvalidValue (or report
+  // hipMemoryTypeUnregistered); any other result means the query observed
+  // inconsistent state.
+  std::array<std::atomic<uint64_t>, kNumWriters> seqs{};
+  std::array<std::atomic<void*>, kNumWriters> published{};
+  std::atomic<int> postFreeInvalidCount{0};
+  std::atomic<int> postFreeUnregisteredCount{0};
+  std::atomic<int> postFreeSuccessAliveCount{0};
+  std::atomic<int> postFreeOtherCount{0};
+  std::atomic<int> postFreeOtherError{0};
+
+  // Reader threads: hammer the pointer-attribute APIs on whatever the writers
+  // last published - which is kept published across the free, so most queries
+  // in the window race a freed pointer. After each query round, if the writer
+  // freed the published pointer during the round, issue one strictly-after
+  // query: the entry is guaranteed removed by then, so it MUST be reported as
+  // invalid/unregistered.
+  std::vector<std::thread> readers;
+  for (int t = 0; t < kNumReaders; ++t) {
+    readers.emplace_back([&, t] {
+      const int slot = t % kNumWriters;
+      while (!stop) {
+        void* ptr = slots[slot].load();
+        if (ptr == nullptr) continue;
+        const uint64_t seqBefore = seqs[slot].load(std::memory_order_acquire);
+        queryPointer(ptr);
+        const uint64_t seqAfter = seqs[slot].load(std::memory_order_acquire);
+        if (seqAfter > seqBefore && published[slot].load() == ptr) {
+          // The free of this exact pointer completed during/after the racing
+          // query above. Classify the follow-up queries: the freed pointer may
+          // still be reported invalid/unregistered (entry gone), or a writer
+          // may already have re-allocated the same VA (hipSuccess with a live
+          // type - legal, not a bug). Anything else is unexpected.
+          auto classify = [&](hipError_t e, uint32_t type) {
+            if (e == hipErrorInvalidValue) {
+              ++postFreeInvalidCount;
+            } else if (e == hipSuccess && type == hipMemoryTypeUnregistered) {
+              ++postFreeUnregisteredCount;
+            } else if (e == hipSuccess && (type == hipMemoryTypeDevice ||
+                                           type == hipMemoryTypeHost ||
+                                           type == hipMemoryTypeManaged)) {
+              ++postFreeSuccessAliveCount;
+            } else if (e == hipSuccess) {
+              ++postFreeOtherCount;
+            } else {
+              ++postFreeOtherError;
+            }
+          };
+
+          hipPointerAttribute_t attribs{};
+          hipError_t e = hipPointerGetAttributes(&attribs, ptr);
+          classify(e, attribs.type);
+
+          uint32_t memType{0};
+          hipError_t e2 = hipPointerGetAttribute(
+              &memType, HIP_POINTER_ATTRIBUTE_MEMORY_TYPE,
+              reinterpret_cast<hipDeviceptr_t>(ptr));
+          classify(e2, memType);
+        }
+      }
+    });
+  }
+
+  // Writer threads: churn every allocation path, publishing each pointer and
+  // freeing it while it stays published in the slot for a short spin window,
+  // so readers observe the freed state. Streams were created on the main thread.
+  std::vector<std::thread> writers;
+  for (int t = 0; t < kNumWriters; ++t) {
+    writers.emplace_back([&, t] {
+      // Clear the published slot on every exit path (including the early
+      // hasErrorOccured() return and HIP_CHECK_THREAD throws) so readers
+      // never spin on a stale pointer after this writer is gone.
+      struct SlotCleanup {
+        std::atomic<void*>& publishedSlot;
+        std::atomic<void*>& freedSlot;
+        ~SlotCleanup() {
+          publishedSlot.store(nullptr);
+          freedSlot.store(nullptr);
+        }
+      } slotCleanup{published[t], slots[t]};
+      for (int i = 0; i < kAllocIterations; ++i) {
+        if (TestContext::get().hasErrorOccured()) return;
+        void* ptr{nullptr};
+        const int mode = i % kNumModes;
+        // Publish helper: record what is published, then bump seq so readers
+        // know the published pointer is about to be freed.
+        const auto publish = [&](void* p) {
+          published[t].store(p);
+          seqs[t].fetch_add(1, std::memory_order_release);
+          slots[t].store(p);
+        };
+        if (mode == 0) {
+          HIP_CHECK_THREAD(hipMalloc(&ptr, kAllocSize));
+          publish(ptr);
+          HIP_CHECK_THREAD(hipFree(ptr));
+          for (int s = 0; s < kSpinAfterFree; ++s) {
+          }
+        } else if (mode == 1) {
+          if (!haveMemPool) continue;
+          HIP_CHECK_THREAD(hipMallocAsync(&ptr, kAllocSize, streams[t]));
+          publish(ptr);
+          HIP_CHECK_THREAD(hipFreeAsync(ptr, streams[t]));
+          HIP_CHECK_THREAD(hipStreamSynchronize(streams[t]));
+          // Trim the pool so the freed memory is returned and reused.
+          HIP_CHECK_THREAD(hipMemPoolTrimTo(memPool, 0));
+          for (int s = 0; s < kSpinAfterFree; ++s) {
+          }
+        } else if (mode == kVmmModeSlot) {
+          // VMM churns beyond the heap paths so VA re-reservation genuinely races
+          // the query threads. Writer-side reserve/free are serialized by
+          // vmmChurnLock to stay out of the pre-existing cross-thread
+          // hipMemAddressFree/Reserve bookkeeping race (#18976); readers never
+          // take the lock and keep racing Reserve, Free and the ~Memory map
+          // removal from the query threads.
+          if (!haveVmm) continue;
+          {
+            std::lock_guard<std::mutex> churnLock(vmmChurnLock);
+            void* vmmPtr{nullptr};
+            HIP_CHECK_THREAD(hipMemAddressReserve(&vmmPtr, vmmSize, 0, nullptr, 0));
+            publish(vmmPtr);
+            HIP_CHECK_THREAD(hipMemAddressFree(vmmPtr, vmmSize));
+            vmmCycleCount.fetch_add(1);
+          }
+          for (int s = 0; s < kSpinAfterFree; ++s) {
+          }
+        } else {
+          HIP_CHECK_THREAD(hipMalloc(&ptr, kAllocSize));
+          publish(ptr);
+          // Leave the pointer live briefly so readers may observe both live
+          // and freed states for the same slot value.
+          std::this_thread::yield();
+          HIP_CHECK_THREAD(hipFree(ptr));
+          for (int s = 0; s < kSpinAfterFree; ++s) {
+          }
+        }
+      }
+    });
+  }
+
+  for (auto& w : writers) {
+    w.join();
+  }
+  stop = true;
+  for (auto& r : readers) {
+    r.join();
+  }
+
+  // Streams are destroyed on the main thread (mirrors their creation above).
+  for (int t = 0; t < kNumWriters; ++t) {
+    HIP_CHECK(hipStreamDestroy(streams[t]));
+  }
+
+  // Replays every recorded worker-thread check on the main thread.
+  HIP_CHECK_THREAD_FINALIZE();
+
+  INFO("pointer attribute queries completed: " << queryCount.load()
+       << ", hipErrorInvalidValue results: " << invalidCount.load()
+       << ", unregistered results: " << unregisteredCount.load()
+       << ", unexpected API errors: " << unexpectedErrorCount.load()
+       << ", bad attribute results: " << badAttributeCount.load());
+  INFO("RANGE_* queries succeeded: " << rangeSizeCount.load()
+       << ", inconsistent range results: " << rangeBadCount.load());
+  INFO("VMM reserve/free cycles completed: " << vmmCycleCount.load());
+  INFO("hipPointerSetAttribute calls succeeded/invalid: " << setAttrCount.load()
+       << ", unexpected setter errors: " << setAttrUnexpectedCount.load());
+  INFO("post-free observations: hipErrorInvalidValue: " << postFreeInvalidCount.load()
+       << ", unregistered: " << postFreeUnregisteredCount.load()
+       << ", hipSuccess (ptr already re-allocated - legal): " << postFreeSuccessAliveCount.load()
+       << ", other/unknown-type: " << postFreeOtherCount.load()
+       << ", unexpected API errors: " << postFreeOtherError.load());
+  REQUIRE(queryCount.load() > 0);
+  // The race window must have been exercised: freed pointers stay published in
+  // the slots across the free, so readers must observe post-free states. Every
+  // post-free result must be one of the legal outcomes above; any unexpected
+  // API error or unknown memory type fails the test.
+  REQUIRE((postFreeInvalidCount.load() + postFreeUnregisteredCount.load() +
+           postFreeSuccessAliveCount.load()) > 0);
+  REQUIRE(postFreeOtherCount.load() == 0);
+  REQUIRE(postFreeOtherError.load() == 0);
+  REQUIRE(unexpectedErrorCount.load() == 0);
+  REQUIRE(badAttributeCount.load() == 0);
+  // RANGE_* coverage: the VMM churn must have produced at least some successful
+  // RANGE queries on live objects, and every observed RANGE result must have
+  // been legal. The VMM branch must actually have run - guard against the
+  // branch silently becoming dead code.
+  if (haveVmm) {
+    REQUIRE(rangeSizeCount.load() > 0);
+    REQUIRE(vmmCycleCount.load() > 0);
+  }
+  // The setter runs across ALL allocation modes (readers call it on every
+  // queried pointer), not just VMM, so its check is not VMM-gated; every
+  // observed setter result must have been legal.
+  REQUIRE(setAttrUnexpectedCount.load() == 0);
+  REQUIRE(rangeBadCount.load() == 0);
 }
 
 /**

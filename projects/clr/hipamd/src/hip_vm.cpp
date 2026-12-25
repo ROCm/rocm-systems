@@ -49,7 +49,12 @@ hipError_t hipMemAddressFree(void* devPtr, size_t size) {
   if (devPtr == nullptr || size == 0) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  amd::Memory* memObj = amd::MemObjMap::FindVirtualMemObj(devPtr);
+  // Retain across the lookup: a concurrent pointer attribute query may hold a
+  // retained reference to this object (FindVirtualMemObjRetained, #18131) and
+  // would otherwise race the final release() below. The handle releases the
+  // reference on scope exit, after the map entry has already been removed.
+  amd::MemObjMap::FindMemObjRef memObjRef = amd::MemObjMap::FindVirtualMemObjRetained(devPtr);
+  amd::Memory* memObj = memObjRef.get();
   if (memObj == nullptr) {
     LogPrintfError("Cannot find the Virtual MemObj entry for this addr %p", devPtr);
     HIP_RETURN(hipErrorInvalidValue);
@@ -58,6 +63,15 @@ hipError_t hipMemAddressFree(void* devPtr, size_t size) {
   if (!(g_devices[0]->devices()[0]->virtualFree(devPtr))) {
     status = hipErrorUnknown;
   }
+  // Remove the map entry before dropping the last reference. If the final
+  // release() happens while the entry is still in VirtualMemObjMap_, a
+  // concurrent FindVirtualMemObjRetained could observe the entry, fail
+  // tryRetain() on the already-zero count (release() stores 1 before
+  // delete this), and then dereference freed storage. With the entry removed
+  // first, no lookup can find this object at all. ~Memory() also removes the
+  // entry (idempotently, only if still present), so a second removal here is
+  // never needed.
+  amd::MemObjMap::RemoveVirtualMemObj(memObj->getSvmPtr());
   memObj->release();
   HIP_RETURN(status);
 }
