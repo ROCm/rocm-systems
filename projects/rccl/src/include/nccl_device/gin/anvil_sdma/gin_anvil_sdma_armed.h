@@ -100,9 +100,9 @@ struct ncclGinAnvilArmedGroup {
 typedef struct ncclGinAnvilArmedGroup* ncclGinAnvilArmedGroup_t;
 
 /**
- * Creates a group of armed channels from this rank to `nPeers` distinct peers (world ranks on the same
- * host, not this rank; 1 to NCCL_GIN_ANVIL_ARMED_GROUP_MAX), sharing one trigger word. Member i goes
- * to peers[i]. The conditions and the per-GPU limit of ncclGinAnvilArmedChannelCreate apply to every
+ * Creates a group of armed channels from this rank to `nPeers` distinct peers (world ranks other than
+ * this one, each reachable as for ncclGinAnvilArmedChannelCreate; 1 to NCCL_GIN_ANVIL_ARMED_GROUP_MAX),
+ * sharing one trigger word. Member i goes to peers[i]. The conditions and the per-GPU limit of ncclGinAnvilArmedChannelCreate apply to every
  * member; `depth` is per member. Not collective.
  */
 NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedGroupCreate(ncclComm_t comm, int nPeers, const int* peers, int depth,

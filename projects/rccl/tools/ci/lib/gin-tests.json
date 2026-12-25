@@ -176,7 +176,7 @@
       "args": "--gtest_filter=GinMPIDeviceTests.AnvilStrongSignal_*:GinMPIDeviceTests.VASignal_*"
     },
     {
-      "_comment": "np 2: the armed-put cases (gfx1250 only; elsewhere AnvilArmed_RefusedOffGfx1250_SingleNode runs and the rest skip). The opt-in latency report stays off.",
+      "_comment": "np 2: the armed-put cases (gfx1250 only; elsewhere AnvilArmed_RefusedOffGfx1250 runs and the rest skip). The opt-in latency report stays off; AnvilArmed_RefusedAcrossHostsOutsideAPod needs 2 hosts and skips.",
       "name": "rccl-gin-mpi-anvil-armed",
       "kind": "mpi-fixtures",
       "bin": "rccl-UnitTestsMPI",
