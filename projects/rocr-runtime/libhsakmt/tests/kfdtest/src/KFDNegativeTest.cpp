@@ -24,6 +24,13 @@
 #include "KFDNegativeTest.hpp"
 #include "Dispatch.hpp"
 #include <sys/ptrace.h>
+#include <sys/wait.h>
+#include <errno.h>
+#include <signal.h>
+#include <unistd.h>
+#include <initializer_list>
+#include <string>
+#include <vector>
 
 void KFDNegativeTest::SetUp() {
     ROUTINE_START
@@ -39,6 +46,72 @@ void KFDNegativeTest::TearDown() {
     KFDBaseComponentTest::TearDown();
 
     ROUTINE_END
+}
+
+/*
+ * Reaps a forked child when it goes out of scope if the test did not do so
+ * explicitly, so an early ASSERT return in the parent never leaves the child
+ * running (or a zombie) and a child failure is always reported.
+ */
+class ChildReaper {
+ public:
+    /*
+     * closeFds: parent-side pipe ends the reaper owns. They are closed before
+     * waiting so a child blocked reading a pipe sees EOF (and exits non-zero)
+     * instead of stalling until its timeout when the parent bails out early.
+     */
+    explicit ChildReaper(pid_t pid, std::initializer_list<int> closeFds = {})
+        : m_pid(pid), m_reaped(false), m_fds(closeFds) {}
+    ~ChildReaper() {
+        if (!m_reaped)
+            Reap();
+    }
+
+    void Reap() {
+        std::string why;
+
+        m_reaped = true;
+        for (int &fd : m_fds) {
+            if (fd >= 0)
+                close(fd);
+            fd = -1;
+        }
+        EXPECT_TRUE(WaitChildExit(m_pid, ChildWaitTimeoutMs(), &why)) << why;
+    }
+
+ private:
+    pid_t m_pid;
+    bool m_reaped;
+    std::vector<int> m_fds;
+};
+
+void KFDNegativeTest::PipeResetChildBody(int readFd, int defaultGPUNode) {
+    // Refresh setup for HSA device and mem buffer use in child
+    KFDBaseComponentTest::TearDown();
+    KFDBaseComponentTest::SetUp();
+
+    HsaEvent *resetEvent;
+    ASSERT_SUCCESS(CreateHWExceptionEvent(false, false, defaultGPUNode, &resetEvent));
+
+    LOG() << "Child ==> Wait on parent to set reset event" << std::endl;
+    char buf;
+    ASSERT_TRUE(ReadPipeTimeout(readFd, &buf, ChildWaitTimeoutMs()))
+        << "timed out waiting for parent";
+
+    PM4Queue queue;
+    ASSERT_SUCCESS(queue.Create(defaultGPUNode));
+
+    PM4ReleaseMemoryPacket packet = PM4ReleaseMemoryPacket(m_FamilyId, true, 0, 0, false, false, 1);
+    queue.PlaceAndSubmitPacket(packet);
+    LOG() << "Child ==> Launching packet with bad header then dequeue" << std::endl;
+    queue.Wait4PacketConsumption();
+    queue.Destroy();
+
+    // child expects hw exception event
+    EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtWaitOnEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent, g_TestTimeOut));
+    EXPECT_EQ(resetEvent->EventData.EventType, HSA_EVENTTYPE_HW_EXCEPTION);
+
+    LOG() << "Child ==> Complete" << std::endl;
 }
 
 /**
@@ -65,49 +138,33 @@ TEST_F(KFDNegativeTest, BasicPipeReset) {
 
     if (perQueueResetSupported) {
         int pipefd[2];
-        pipe(pipefd);
+        ASSERT_EQ(0, pipe(pipefd)) << "pipe() failed";
 
         pid_t childPid = fork();
+        ASSERT_GE(childPid, 0) << "fork() failed";
 
         if (childPid == 0) {
-            // Refresh setup for HSA device and mem buffer use in child
-            KFDBaseComponentTest::TearDown();
-            KFDBaseComponentTest::SetUp();
-
-            HsaEvent *resetEvent;
-            ASSERT_SUCCESS(CreateHWExceptionEvent(false, false, defaultGPUNode, &resetEvent));
-
-            LOG() << "Child ==> Wait on parent to set reset event" << std::endl;
-            char buf;
-            read(pipefd[0], &buf, 1);
-
-            PM4Queue queue;
-            ASSERT_SUCCESS(queue.Create(defaultGPUNode));
-
-            PM4ReleaseMemoryPacket packet = PM4ReleaseMemoryPacket(m_FamilyId, true, 0, 0, false, false, 1);
-            queue.PlaceAndSubmitPacket(packet);
-            LOG() << "Child ==> Launching packet with bad header then dequeue" << std::endl;
-            queue.Wait4PacketConsumption();
-            queue.Destroy();
-
-            // child expects hw exception event
-            EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtWaitOnEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent, g_TestTimeOut));
-            EXPECT_EQ(resetEvent->EventData.EventType, HSA_EVENTTYPE_HW_EXCEPTION);
-
-            LOG() << "Child ==> Complete" << std::endl;
-
-            exit(0);
-	} else {
-            int childStatus = 0;
+            close(pipefd[1]); // so the child sees EOF if the parent dies early
+            try {
+                PipeResetChildBody(pipefd[0], defaultGPUNode);
+            } catch (...) {
+                ADD_FAILURE() << "exception in child";
+            }
+            ExitChildProcess();
+        } else {
+            // The parent keeps the read end open (the reaper closes it) so a
+            // write() after the child has exited cannot raise SIGPIPE, which
+            // is not ignored here and would kill the whole kfdtest binary.
+            ChildReaper reaper(childPid, {pipefd[0], pipefd[1]});
 
             HsaEvent *resetEvent;
 
             ASSERT_SUCCESS(CreateHWExceptionEvent(false, false, defaultGPUNode, &resetEvent));
 
             char buf = 'x';
-            write(pipefd[1], &buf, 1);
+            ASSERT_EQ(1, write(pipefd[1], &buf, 1)) << "peer gone";
             LOG() << "Parent ==> Wait on child to launch bad packet" << std::endl;
-            waitpid(childPid, &childStatus, 0);
+            reaper.Reap();
 
             // parent process should not intercept reset event on child queue reset
             EXPECT_NE(HSAKMT_STATUS_SUCCESS, HSAKMT_CALL(hsaKmtWaitOnEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent, 100));
@@ -130,13 +187,55 @@ TEST_F(KFDNegativeTest, BasicPipeReset) {
             EXPECT_SUCCESS(queue.Destroy());
 
             LOG() << "Parent ==> Complete" << std::endl;
-	}
+        }
     } else {
         LOG() << "Skipping test: Family ID 0x" << m_FamilyId << " with per-queue reset support = "
               << perQueueResetSupported << std::endl;
     }
 
     TEST_END
+}
+
+void KFDNegativeTest::SDMAResetChildBody(int pipe1[2], int pipe2[2], int gpuNode, int totalEngines) {
+    KFDBaseComponentTest::TearDown();
+    KFDBaseComponentTest::SetUp();
+    close(pipe1[1]); // Close write end of pipe1
+    close(pipe2[0]); // Close read end of pipe2
+    HsaMemoryBuffer destBuf(PAGE_SIZE, gpuNode, false);
+    unsigned int *dest = destBuf.As<unsigned int*>();
+    for (int i = 0; i < totalEngines; i++) {
+        HsaEvent *resetEvent;
+        ASSERT_SUCCESS(CreateHWExceptionEvent(false, false, gpuNode, &resetEvent));
+
+        // wait for parent to schedule healthy queue on engine
+        char buf1, buf2 ='0' + i;
+        ASSERT_TRUE(ReadPipeTimeout(pipe1[0], &buf1, ChildWaitTimeoutMs()))
+            << "timed out waiting for parent on engine " << i;
+        ASSERT_EQ(buf1, buf2);
+
+        // submit bad queue and destroy to trigger reset
+        SDMAQueueByEngId queue(i);
+        ASSERT_SUCCESS(queue.Create(gpuNode));
+        queue.PlaceAndSubmitPacket(SDMAWriteDataPacket(queue.GetFamilyId(), &dest[0], 0, 6));
+        Delay(50);
+        LOG() << std::dec << "Reset SDMA queue on engine " << i << std::endl;
+        queue.Destroy();
+
+        // child expects hw exception event
+        EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtWaitOnEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent, g_TestTimeOut));
+        EXPECT_EQ(resetEvent->EventData.EventType, HSA_EVENTTYPE_HW_EXCEPTION);
+        HSAKMT_CALL(hsaKmtDestroyEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent);
+
+        // ack reset to parent and wait for parent to check healthy queue
+        ASSERT_EQ(1, write(pipe2[1], &buf2, 1)) << "peer gone";
+        ASSERT_TRUE(ReadPipeTimeout(pipe1[0], &buf1, ChildWaitTimeoutMs()))
+            << "timed out waiting for parent health check on engine " << i;
+        ASSERT_EQ(buf1, buf2);
+    }
+
+    close(pipe1[0]);
+    close(pipe2[1]);
+    LOG() << "Child ==> Complete" << std::endl;
 }
 
 /**
@@ -175,56 +274,27 @@ TEST_F(KFDNegativeTest, BasicSDMAReset) {
     if (perSDMAQueueResetSupported) {
         int pipe1[2];
         int pipe2[2];
-        pipe(pipe1);
-        pipe(pipe2);
+        ASSERT_EQ(0, pipe(pipe1)) << "pipe() failed";
+        ASSERT_EQ(0, pipe(pipe2)) << "pipe() failed";
 
         LOG() << std::dec << "Running SDMA queue reset on " << totalEngines
               <<" SDMA engines" << std::endl;
 
         pid_t childPid = fork();
+        ASSERT_GE(childPid, 0) << "fork() failed";
 
         if (childPid == 0) {
-            KFDBaseComponentTest::TearDown();
-            KFDBaseComponentTest::SetUp();
-            close(pipe1[1]); // Close write end of pipe1
-            close(pipe2[0]); // Close read end of pipe2
-            HsaMemoryBuffer destBuf(PAGE_SIZE, gpuNode, false);
-            unsigned int *dest = destBuf.As<unsigned int*>();
-            for (int i = 0; i < totalEngines; i++) {
-                HsaEvent *resetEvent;
-                ASSERT_SUCCESS(CreateHWExceptionEvent(false, false, gpuNode, &resetEvent));
-
-                // wait for parent to schedule healthy queue on engine
-                char buf1, buf2 ='0' + i;
-                read(pipe1[0], &buf1, 1);
-                ASSERT_EQ(buf1, buf2);
-
-                // submit bad queue and destroy to trigger reset
-                SDMAQueueByEngId queue(i);
-                ASSERT_SUCCESS(queue.Create(gpuNode));
-                queue.PlaceAndSubmitPacket(SDMAWriteDataPacket(queue.GetFamilyId(), &dest[0], 0, 6));
-                Delay(50);
-                LOG() << std::dec << "Reset SDMA queue on engine " << i << std::endl;
-                queue.Destroy();
-
-                // child expects hw exception event
-                EXPECT_SUCCESS(HSAKMT_CALL(hsaKmtWaitOnEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent, g_TestTimeOut));
-                EXPECT_EQ(resetEvent->EventData.EventType, HSA_EVENTTYPE_HW_EXCEPTION);
-                HSAKMT_CALL(hsaKmtDestroyEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent);
-
-                // ack reset to parent and wait for parent to check healthy queue
-                write(pipe2[1], &buf2, 1);
-                read(pipe1[0], &buf1, 1);
-                ASSERT_EQ(buf1, buf2);
+            try {
+                SDMAResetChildBody(pipe1, pipe2, gpuNode, totalEngines);
+            } catch (...) {
+                ADD_FAILURE() << "exception in child";
             }
-
-            close(pipe1[0]);
-            close(pipe2[1]);
-            LOG() << "Child ==> Complete" << std::endl;
-            exit(0);
+            ExitChildProcess();
         } else {
-            int childStatus = 0;
-            close(pipe1[0]); // Close read end of pipe1
+            // The parent keeps pipe1's read end open (the reaper closes it) so
+            // a write() after the child has exited cannot raise SIGPIPE. It
+            // must not hold pipe2's write end, so it sees EOF if the child dies.
+            ChildReaper reaper(childPid, {pipe1[0], pipe1[1], pipe2[0]});
             close(pipe2[1]); // Close write end of pipe2
 
             // parent process should not intercept reset event on child queue reset
@@ -252,8 +322,9 @@ TEST_F(KFDNegativeTest, BasicSDMAReset) {
 
                // wait for for child to trigger reset on engine
                char buf1 = '0' + i, buf2;
-               write(pipe1[1], &buf1, 1);
-               read(pipe2[0], &buf2, 1);
+               ASSERT_EQ(1, write(pipe1[1], &buf1, 1)) << "peer gone";
+               ASSERT_TRUE(ReadPipeTimeout(pipe2[0], &buf2, ChildWaitTimeoutMs()))
+                   << "timed out waiting for child reset ack on engine " << i;
                ASSERT_EQ(buf1, buf2);
 
                // expect no reset event, then update poll to trigger write completion check
@@ -264,12 +335,10 @@ TEST_F(KFDNegativeTest, BasicSDMAReset) {
                HSAKMT_CALL(hsaKmtDestroyEvent, g_baseTest->m_hsakmt_current_ctx, event);
                HSAKMT_CALL(hsaKmtDestroyEvent, g_baseTest->m_hsakmt_current_ctx, resetEvent);
                EXPECT_SUCCESS(queue.Destroy());
-               write(pipe1[1], &buf1, 1);
+               ASSERT_EQ(1, write(pipe1[1], &buf1, 1)) << "peer gone";
             }
 
-            waitpid(childPid, &childStatus, 0);
-            close(pipe1[1]);
-            close(pipe2[0]);
+            reaper.Reap();
             LOG() << "Parent ==> Complete" << std::endl;
         }
     } else {
@@ -277,6 +346,64 @@ TEST_F(KFDNegativeTest, BasicSDMAReset) {
               << " with per-sdma queue reset support = "
               << perSDMAQueueResetSupported << std::endl;
     }
+
+    TEST_END
+}
+
+/**
+ * Child Exit Status Is Checked
+ *
+ * Exercises WaitChildExit(), which the reset tests
+ * use to turn a child failure into a parent test failure. No GPU work is
+ * done: the children only call _exit()/raise()/pause().
+ *
+ * - child exits 0: success.
+ * - child exits 1: failure reporting "status 1".
+ * - child killed by a signal: failure reporting the signal.
+ * - child that never exits: killed and reaped once the timeout expires.
+ */
+TEST_F(KFDNegativeTest, ChildExitStatusIsChecked) {
+    TEST_START(TESTPROFILE_RUNALL);
+
+    std::string why;
+    pid_t pid;
+
+    pid = fork();
+    ASSERT_GE(pid, 0) << "fork() failed";
+    if (pid == 0)
+        _exit(0);
+    EXPECT_TRUE(WaitChildExit(pid, 10000, &why)) << why;
+
+    pid = fork();
+    ASSERT_GE(pid, 0) << "fork() failed";
+    if (pid == 0)
+        _exit(1);
+    EXPECT_FALSE(WaitChildExit(pid, 10000, &why));
+    EXPECT_NE(std::string::npos, why.find("status 1")) << why;
+
+    pid = fork();
+    ASSERT_GE(pid, 0) << "fork() failed";
+    if (pid == 0) {
+        raise(SIGKILL);
+        _exit(0);
+    }
+    EXPECT_FALSE(WaitChildExit(pid, 10000, &why));
+    EXPECT_NE(std::string::npos, why.find("signal")) << why;
+
+    pid = fork();
+    ASSERT_GE(pid, 0) << "fork() failed";
+    if (pid == 0) {
+        for (;;)
+            pause();
+    }
+    const HSAuint64 start = GetSystemTickCountInMicroSec();
+    EXPECT_FALSE(WaitChildExit(pid, 1000, &why));
+    const HSAuint64 elapsedMs = (GetSystemTickCountInMicroSec() - start) / 1000;
+    EXPECT_LT(elapsedMs, 3000u) << why;
+    int rc = kill(pid, 0);
+    int err = errno;
+    EXPECT_EQ(-1, rc);
+    EXPECT_EQ(ESRCH, err) << "child was not reaped";
 
     TEST_END
 }

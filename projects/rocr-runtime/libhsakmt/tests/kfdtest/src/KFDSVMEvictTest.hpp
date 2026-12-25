@@ -41,7 +41,8 @@ class KFDSVMEvictTest : public KFDLocalMemoryTest,
             /* child process has to exit
              * otherwise gtest will continue other tests
              */
-            exit(m_ChildStatus);
+            exit((::testing::Test::HasFailure() ||
+                  m_ChildStatus != HSAKMT_STATUS_SUCCESS) ? 1 : 0);
         }
 
         try {
