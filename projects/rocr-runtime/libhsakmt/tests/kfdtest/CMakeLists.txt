@@ -319,6 +319,13 @@ if ( THREAD_SANITIZER OR THEROCK_SANITIZER STREQUAL "TSAN" OR DEFINED ENV{THREAD
     message(STATUS "kfdtest: ThreadSanitizer (TSAN) enabled")
 endif ()
 
+## Undefined Behavior Sanitize Flag
+if ( UNDEFINED_SANITIZER OR THEROCK_SANITIZER STREQUAL "UBSAN" OR DEFINED ENV{UNDEFINED_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "UBSAN" )
+    set ( CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=undefined -fsanitize-recover=undefined -g" )
+    set ( CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=undefined" )
+    message(STATUS "kfdtest: UndefinedBehaviorSanitizer (UBSAN) enabled")
+endif ()
+
 add_executable(kfdtest ${SRC_FILES})
 
 # Context-version test support
