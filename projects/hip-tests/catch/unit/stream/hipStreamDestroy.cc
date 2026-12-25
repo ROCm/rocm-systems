@@ -88,5 +88,42 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_WithPendingWork) {
   checkDataSet<numDataPoints>(deviceData);
   HIP_CHECK(hipFree(deviceData));
 }
+
+__global__ void storeValue(int* out, int index, int value) { out[index] = value; }
+
+// A new stream may reuse resources of a destroyed stream, such as the memory that held its kernel
+// arguments. Each stream is destroyed while its kernels still wait behind a delay kernel, and the
+// next stream launches right away with different arguments. Every kernel must still store the
+// value it was launched with.
+HIP_TEST_CASE(Unit_hipStreamDestroy_RecreateWithPendingWork) {
+  constexpr int numStreams = 8;
+  constexpr int numKernelsPerStream = 64;
+  constexpr int numDataPoints = numStreams * numKernelsPerStream;
+  int* deviceData{};
+  HIP_CHECK(hipMalloc(&deviceData, sizeof(int) * numDataPoints));
+  HIP_CHECK(hipMemset(deviceData, 0, sizeof(int) * numDataPoints));
+
+  for (int streamIdx = 0; streamIdx < numStreams; ++streamIdx) {
+    hipStream_t stream{};
+    HIP_CHECK(hipStreamCreate(&stream));
+    LaunchDelayKernel(std::chrono::milliseconds(isQuickLevel() ? 10 : 50), stream);
+    for (int kernelIdx = 0; kernelIdx < numKernelsPerStream; ++kernelIdx) {
+      const int index = streamIdx * numKernelsPerStream + kernelIdx;
+      // Never zero, so a kernel that stored nothing is caught as well
+      storeValue<<<1, 1, 0, stream>>>(deviceData, index, index + 1);
+    }
+    HIP_CHECK(hipStreamDestroy(stream));
+  }
+
+  HIP_CHECK(hipDeviceSynchronize());
+  std::vector<int> hostData(numDataPoints);
+  HIP_CHECK(
+      hipMemcpy(hostData.data(), deviceData, sizeof(int) * numDataPoints, hipMemcpyDeviceToHost));
+  for (int index = 0; index < numDataPoints; ++index) {
+    INFO("stream " << index / numKernelsPerStream << ", kernel " << index % numKernelsPerStream);
+    REQUIRE(hostData[index] == index + 1);
+  }
+  HIP_CHECK(hipFree(deviceData));
+}
 #endif
 }  // namespace hipStreamDestroyTests
