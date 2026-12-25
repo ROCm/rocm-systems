@@ -434,7 +434,7 @@ static rsmi_status_t get_power_mon_value(amd::smi::PowerMonTypes type, uint32_t 
   }
 
   std::shared_ptr<amd::smi::Device> dev = smi.devices()[dv_ind];
-  if (dev == nullptr || dev->monitor() == nullptr) {
+  if (dev == nullptr || dev->monitor() == nullptr || dev->power_monitor() == nullptr) {
     return RSMI_STATUS_NOT_SUPPORTED;
   }
   ret = dev->power_monitor()->readPowerValue(type, val);
