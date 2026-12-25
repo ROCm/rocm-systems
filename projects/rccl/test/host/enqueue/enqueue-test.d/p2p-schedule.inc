@@ -106,6 +106,12 @@ struct SelfPairBudgetScene {
         [&] { rc = scheduleP2pTasksToPlan(bp.c(), &epoch, &round, bp.p(), &budget); });
     return rc;
   }
+  ncclDevWorkP2p* p2pWork() {
+    for (auto* node = bp.p()->workQueue.head; node != nullptr; node = node->next) {
+      if (node->workType == ncclDevWorkTypeP2p) return reinterpret_cast<ncclDevWorkP2p*>(node + 1);
+    }
+    return nullptr;
+  }
 };
 }  // namespace
 
@@ -160,6 +166,64 @@ TEST_F(EnqueueMicrotest, LaunchPrepare_InPlaceSelfPairOnly_ReturnsEmptyPlanToPoo
   ASSERT_EQ(ncclSuccess, ncclLaunchPrepare(sc.bp.c()));
   EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p);
   EXPECT_NE(nullptr, sc.bp.c()->memPool_ncclKernelPlan.head) << "the empty plan must go back to the pool";
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_SelfSendMoreThanRecv_IsInvalidUsage) {
+  constexpr size_t kBytes = SelfPairBudgetScene::kBytes;
+  for (size_t recvBytes : {kBytes / 2, size_t(0)}) {
+    SelfPairBudgetScene sc(/*channelsPerPeer=*/1);
+    sc.recvTask.bytes = recvBytes;
+    std::string log;
+    EXPECT_EQ(ncclInvalidUsage, sc.Schedule(&log)) << "recvBytes=" << recvBytes;
+    const std::string warn = "Mismatch between send and recv bytes to self: sending " + std::to_string(kBytes) +
+                             " bytes, but receiving only " + std::to_string(recvBytes) + " bytes";
+    EXPECT_TRUE(RcclUnitTesting::LogHas(log, warn.c_str())) << log;
+    EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p) << "neither task may be scheduled or dropped";
+    EXPECT_EQ(0, sc.bp.p()->workBytes);
+  }
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_InPlaceSelfSendMoreThanRecv_IsAllowed) {
+  constexpr size_t kBytes = SelfPairBudgetScene::kBytes;
+  for (bool batching : {false, true}) {
+    SetBatchParam(batching ? 1 : 0);
+    SelfPairBudgetScene sc(/*channelsPerPeer=*/1, /*inPlace=*/true);
+    sc.recvTask.bytes = kBytes / 2;
+    std::string log;
+    ASSERT_EQ(ncclSuccess, sc.Schedule(&log)) << "batching=" << batching;
+    EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p) << "batching=" << batching;
+    ncclDevWorkP2p* work = sc.p2pWork();
+    if (!batching) {
+      EXPECT_EQ(nullptr, work) << "with batching off the in-place pair is dropped";
+      continue;
+    }
+    ASSERT_NE(nullptr, work);
+    EXPECT_EQ(kBytes / 2, work->sendBytes);
+    EXPECT_EQ(kBytes / 2, work->recvBytes);
+  }
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_SelfSendLessThanRecv_ClampsRecvToSendBytes) {
+  constexpr size_t kBytes = SelfPairBudgetScene::kBytes;
+  struct Sizes {
+    size_t send;
+    size_t recv;
+  };
+  // Sizes whose own-size partitioning differs per side: 64 parts of different size, and 64 recv vs
+  // 16 send channels.
+  for (Sizes sizes : {Sizes{kBytes, kBytes + 4096}, Sizes{kBytes / 16, kBytes}, Sizes{0, kBytes}}) {
+    SelfPairBudgetScene sc(/*channelsPerPeer=*/64);
+    sc.sendTask.bytes = sizes.send;
+    sc.recvTask.bytes = sizes.recv;
+    std::string log;
+    ASSERT_EQ(ncclSuccess, sc.Schedule(&log)) << log;
+    EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p);
+    ncclDevWorkP2p* work = sc.p2pWork();
+    ASSERT_NE(nullptr, work);
+    EXPECT_EQ(sizes.send, work->sendBytes);
+    EXPECT_EQ(sizes.send, work->recvBytes) << "send=" << sizes.send << " recv=" << sizes.recv;
+    EXPECT_EQ(work->nSendChannels, work->nRecvChannels) << "send=" << sizes.send << " recv=" << sizes.recv;
+  }
 }
 
 // ===========================================================================
