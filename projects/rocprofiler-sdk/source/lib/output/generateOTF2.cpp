@@ -801,8 +801,10 @@ write_otf2(const output_config&                                          cfg,
                                                         0));
     }
 
-    auto add_write_string = [&global_def_writer](size_t _hash, std::string_view _name) {
-        static auto _existing = std::unordered_set<size_t>{};
+    // The strings this archive defines: per archive, since a process writing several (the
+    // out-of-process collector, one per traced process) needs every string in each.
+    auto _existing        = std::unordered_set<size_t>{};
+    auto add_write_string = [&global_def_writer, &_existing](size_t _hash, std::string_view _name) {
         if(_hash > 0 && _existing.count(_hash) == 0)
         {
             OTF2_CHECK(OTF2_GlobalDefWriter_WriteString(global_def_writer, _hash, _name.data()));
