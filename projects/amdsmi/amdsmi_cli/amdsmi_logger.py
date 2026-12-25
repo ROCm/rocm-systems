@@ -822,6 +822,21 @@ class AMDSMILogger:
             with self.destination.open("w", encoding="utf-8") as output_file:
                 json.dump(combined_json, output_file, indent=4)
 
+    @staticmethod
+    def _fill_missing_csv_columns(rows):
+        """Give every row the same columns; a column a row lacks is added as N/A.
+
+        Added columns keep the order they first appear in, so the header is the
+        same from run to run.
+        """
+        csv_keys = {}
+        for row in rows:
+            csv_keys.update(dict.fromkeys(row))
+        for row in rows:
+            for key in csv_keys:
+                if key not in row:
+                    row[key] = "N/A"
+
     def _print_csv_output(self, multiple_device_enabled=False, watching_output=False):
         if multiple_device_enabled:
             stored_csv_output = self.multiple_device_output
@@ -830,15 +845,7 @@ class AMDSMILogger:
                 stored_csv_output = [self.output]
 
         if stored_csv_output:
-            csv_keys = set()
-            for output in stored_csv_output:
-                for key in output:
-                    csv_keys.add(key)
-
-            for index, output_dict in enumerate(stored_csv_output):
-                remaining_keys = csv_keys - set(output_dict.keys())
-                for key in remaining_keys:
-                    stored_csv_output[index][key] = "N/A"
+            self._fill_missing_csv_columns(stored_csv_output)
 
         if self.destination == "stdout":
             if stored_csv_output:
@@ -853,15 +860,7 @@ class AMDSMILogger:
             if watching_output:
                 with self.destination.open("w", newline="", encoding="utf-8") as output_file:
                     if self.watch_output:
-                        csv_keys = set()
-                        for output in self.watch_output:
-                            for key in output:
-                                csv_keys.add(key)
-
-                        for index, output_dict in enumerate(self.watch_output):
-                            remaining_keys = csv_keys - set(output_dict.keys())
-                            for key in remaining_keys:
-                                self.watch_output[index][key] = "N/A"
+                        self._fill_missing_csv_columns(self.watch_output)
 
                         # Get the header as a list of the first element to maintain order
                         csv_header = self.watch_output[0].keys()
@@ -921,25 +920,9 @@ class AMDSMILogger:
 
         # Ensure uniform data within primary and secondary csv outputs
         if primary_csv_output:
-            primary_keys = set()
-            for output in primary_csv_output:
-                for key in output:
-                    primary_keys.add(key)
-            # insert empty data to align with keys that may not exist
-            for index, output_dict in enumerate(primary_csv_output):
-                remaining_keys = primary_keys - set(output_dict.keys())
-                for key in remaining_keys:
-                    primary_csv_output[index][key] = "N/A"
+            self._fill_missing_csv_columns(primary_csv_output)
         if secondary_csv_output:
-            secondary_keys = set()
-            for output in secondary_csv_output:
-                for key in output:
-                    secondary_keys.add(key)
-            # insert empty data to align with keys that may not exist
-            for index, output_dict in enumerate(secondary_csv_output):
-                remaining_keys = secondary_keys - set(output_dict.keys())
-                for key in remaining_keys:
-                    secondary_csv_output[index][key] = "N/A"
+            self._fill_missing_csv_columns(secondary_csv_output)
 
         if self.destination == "stdout":
             if primary_csv_output:
@@ -1000,25 +983,9 @@ class AMDSMILogger:
 
                         # Ensure uniform data within primary and secondary csv outputs
                         if primary_csv_output:
-                            primary_keys = set()
-                            for output in primary_csv_output:
-                                for key in output:
-                                    primary_keys.add(key)
-                            # insert empty data to align with keys that may not exist
-                            for index, output_dict in enumerate(primary_csv_output):
-                                remaining_keys = primary_keys - set(output_dict.keys())
-                                for key in remaining_keys:
-                                    primary_csv_output[index][key] = "N/A"
+                            self._fill_missing_csv_columns(primary_csv_output)
                         if secondary_csv_output:
-                            secondary_keys = set()
-                            for output in secondary_csv_output:
-                                for key in output:
-                                    secondary_keys.add(key)
-                            # insert empty data to align with keys that may not exist
-                            for index, output_dict in enumerate(secondary_csv_output):
-                                remaining_keys = secondary_keys - set(output_dict.keys())
-                                for key in remaining_keys:
-                                    secondary_csv_output[index][key] = "N/A"
+                            self._fill_missing_csv_columns(secondary_csv_output)
 
                         if primary_csv_output:
                             # Get the header as a list of the first element to maintain order

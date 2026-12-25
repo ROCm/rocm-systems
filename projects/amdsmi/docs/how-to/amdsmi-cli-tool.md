@@ -1684,11 +1684,9 @@ GPU: 0
     MEM_CARVEOUT: N/A (UMA carveout is not supported on this ASIC/VBIOS)
     CLOCK:
         SYS:
-            CURRENT_LEVEL: 0
             FREQUENCY_LEVELS:
-                LEVEL 0: 44 MHz
-                LEVEL 1: 500 MHz
-                LEVEL 2: 2100 MHz
+                LEVEL 0: 500 MHz
+                LEVEL 1: 2100 MHz
         MEM:
             CURRENT_LEVEL: 0
             FREQUENCY_LEVELS:
@@ -1704,24 +1702,18 @@ GPU: 0
                 LEVEL 2: 1900 MHz
                 LEVEL 3: 2000 MHz
         SOC:
-            CURRENT_LEVEL: 0
             FREQUENCY_LEVELS:
-                LEVEL 0: 27 MHz
-                LEVEL 1: 800 MHz
-                LEVEL 2: 1000 MHz
-                LEVEL 3: 1143 MHz
+                LEVEL 0: 800 MHz
+                LEVEL 1: 1000 MHz
+                LEVEL 2: 1143 MHz
         DCEF: N/A
         VCLK0:
-            CURRENT_LEVEL: 0
             FREQUENCY_LEVELS:
-                LEVEL 0: 0 MHz
-                LEVEL 1: 914 MHz
+                LEVEL 0: 914 MHz
         VCLK1: N/A
         DCLK0:
-            CURRENT_LEVEL: 0
             FREQUENCY_LEVELS:
-                LEVEL 0: 7 MHz
-                LEVEL 1: 711 MHz
+                LEVEL 0: 711 MHz
         DCLK1: N/A
 ...
 ```

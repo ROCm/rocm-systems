@@ -6463,6 +6463,7 @@ def amdsmi_get_clk_freq(
     _check_res(amdsmi_wrapper.amdsmi_get_clk_freq(processor_handle, clk_type, ctypes.byref(freq)))
 
     dict_ret = {
+        "has_deep_sleep": freq.has_deep_sleep,
         "num_supported": freq.num_supported,
         "current": freq.current,
         "frequency": list(freq.frequency)[: freq.num_supported],

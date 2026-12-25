@@ -119,7 +119,13 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Added `amdsmi_get_gpu_driver_info_v2()` to report the amdgpu driver build and package**.  
   - Returns the driver name, version and date, plus the installed ``amdgpu-dkms`` or ``amdgpu-kmod`` package and its build, for example ``6.19.14.31400000-2370381``. Also available from Python and Rust.
 
+- **Added `has_deep_sleep` to the Python `amdsmi_get_clk_freq()` result**.  
+  - `True` when the first entry of `frequency` is the deep-sleep frequency, which is not a settable level. The C API now sets the flag for VCLK and DCLK as well.
+
 ### Changed
+
+- **`amd-smi static --clock --csv` names its frequency level columns per clock** (breaking).  
+  - `<clock>_level_N`, for example `sys_level_0`, replaces the shared `Level N` columns. A single-clock request now uses the same names as a multi-clock one: `sys_current_level` and `sys_level_N` in place of `current_level` and `frequency_levels_Level N`. Scripts that read the old column names need updating.
 
 - **Node power management and baseboard temperatures now follow the driver's `pm_dev_attr` capability flags**.  
   - On ASICs that expose `/sys/class/drm/card*/device/pm_dev_attr`, `amd-smi node` reads node power management and baseboard data from the devices the driver marks as their managers (older ASICs still use the OAM 0 device), and `amd-smi metric -b` / `amd-smi monitor -b` skip baseboard sensor reads on GPUs the driver does not mark as the baseboard manager (shown as `N/A`); behavior on older ASICs is unchanged.
@@ -219,6 +225,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The Python enum members ``AmdSmiDeviceType.BRCM_NIC_DEVICE``, ``AmdSmiDeviceType.BRCM_SWITCH_DEVICE``, ``AmdSmiProcessorType.AMD_BRCM_NIC`` and ``AmdSmiProcessorType.AMD_BRCM_SWITCH`` are removed, so code that still names them raises ``AttributeError``.
 
 ### Resolved Issues
+
+- **Fixed `amd-smi set --clk-level` and `amd-smi static --clock` counting the deep-sleep frequency as a clock level**.  
+  - While the GPU was idle, both showed one level too many (for example `sclk` 0-2 instead of 0-1 on MI455X), and a request for the extra level failed or was ignored. Both now use the same level numbers idle or busy, and `static --clock` reports no current level for a clock in deep sleep (`N/A` in JSON).
+
+- **Fixed `amd-smi static --clock --csv` mixing the frequency levels of different clocks**.  
+  - All clocks shared one set of `Level N` columns, so each column showed only the last clock that has that level. Each clock now has its own columns; the column names changed, see Changed.
+
+- **Fixed CSV columns changing order between runs when devices report different columns**.  
+  - The header could differ from run to run, for example `amd-smi metric --csv` on MI455X or `amd-smi static --csv` on a host with more than one GPU model. Columns that only some devices report now follow the first device's columns in a fixed order.
 
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.

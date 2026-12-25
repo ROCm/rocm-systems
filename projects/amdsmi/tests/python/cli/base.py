@@ -307,22 +307,10 @@ class TestCliBase(unittest.TestCase):
     def _read_clk_freq(cls):
         """Per-GPU DPM clock tables, read from the library rather than the CLI.
 
-        Neither CLI command can say how many levels are settable, and combining them
-        does not close the gap either:
-
-        - ``amd-smi static --clock`` lists every row of the table as ``Level N``,
-          including the non-settable deep-sleep row, and does not mark which one it
-          is. A three-entry list is therefore either three settable levels, or two
-          plus an ``S`` row, and the two cases are indistinguishable.
-        - ``amd-smi metric --clock`` does report a per-clock ``deep_sleep``, but it
-          discards the library value and recomputes it as (current clk < min clk).
-          That is a runtime state which flips as the GPU idles, so it cannot identify
-          the row static left ambiguous -- the same device answers differently
-          depending on how busy it was when the command ran.
-
-        ``amdsmi_get_clock_info`` returns ``clk_deep_sleep`` before the CLI recomputes
-        it, and it is populated only when the table carries the ``S`` row, which is
-        what decides the settable level indices.
+        Neither CLI command says whether the table carries the non-settable
+        deep-sleep row: ``amd-smi static --clock`` leaves it out, and the
+        ``deep_sleep`` of ``amd-smi metric --clock`` is a runtime state that flips
+        as the GPU idles. ``amdsmi_get_clk_freq`` reports it as ``has_deep_sleep``.
 
         Returns:
             list: one dict per GPU, keyed by the CLI's clock names; a value is None
@@ -342,13 +330,9 @@ class TestCliBase(unittest.TestCase):
                 entry = {}
                 for name, clk_type in clk_types.items():
                     try:
-                        freq = amdsmi.amdsmi_get_clk_freq(processor, clk_type)
-                        info = amdsmi.amdsmi_get_clock_info(processor, clk_type)
+                        entry[name] = amdsmi.amdsmi_get_clk_freq(processor, clk_type)
                     except amdsmi.AmdSmiLibraryException:
                         entry[name] = None
-                        continue
-                    freq["has_deep_sleep"] = info["clk_deep_sleep"] != "N/A"
-                    entry[name] = freq
                 per_gpu.append(entry)
         finally:
             amdsmi.amdsmi_shut_down()

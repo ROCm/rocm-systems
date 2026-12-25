@@ -2009,6 +2009,9 @@ class SetValueCommands:
                             args.gpu, smi_clk_type_mapping[clk_type]
                         )
                         num_supported = frequencies["num_supported"]
+                        # The deep-sleep row is listed in the table but is not settable.
+                        if frequencies.get("has_deep_sleep") and num_supported > 0:
+                            num_supported -= 1
                         results_clk_lvl["get_clock_freq"] = (
                             f"Successfully retrieved {clk_type} frequency levels"
                         )
