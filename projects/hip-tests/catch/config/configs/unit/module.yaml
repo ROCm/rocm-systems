@@ -51,8 +51,8 @@ module:
   Unit_hipModuleLaunchKernel_Negative_Parameters:
     <<: *level_default
     disabled:
-      targets: [amd_windows, amd_linux, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1030 (amd_linux) FAILs 3/3 with a launch error-code mismatch (stale ModuleTest, correct cwd; was a PSDB failure); gfx1201 (amd_windows) FAILs (false -> false); gfx1201 (amd_wsl) FAILs localError == expectedErrorLaunchParam -> 0 == 1."
+      targets: [amd_windows, amd_wsl]
+      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs (false -> false); gfx1201 (amd_wsl) FAILs localError == expectedErrorLaunchParam -> 0 == 1. Both were seen before the grid-dim check in hipModuleLaunchKernel was restored, so re-check them."
     tags: [launch]
   Unit_hipModuleLaunchKernel_Fntl:
     <<: *level_default
@@ -385,7 +385,7 @@ module:
     <<: *level_default
     disabled:
       targets: [amd_windows, amd_linux, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1030 (amd_linux) FAILs 3/3 with a launch error-code mismatch (stale ModuleTest, correct cwd; was a PSDB failure); gfx1201 (amd_windows) FAILs (false -> false); gfx1201 (amd_wsl) FAILs localError == expectedErrorLaunchParam -> 0 == 9."
+      reason: "AIRUNTIME-2631 - amd_linux: the gridDimY/Z > maxGridDimY/Z sections expect hipErrorInvalidConfiguration at the device-reported limit (65535), but hipExtModuleLaunchKernel has no grid-dim check and Tensile launches batched GEMMs with grid Z above 65535 through it on hardware that supports that, so enforcing the reported limit here needs a decision first. AIRUNTIME-2892 - gfx1201 (amd_windows) FAILs (false -> false); gfx1201 (amd_wsl) FAILs localError == expectedErrorLaunchParam -> 0 == 9."
     tags: [launch]
   Unit_hipExtModuleLaunchKernel_Functional:
     <<: *level_default
