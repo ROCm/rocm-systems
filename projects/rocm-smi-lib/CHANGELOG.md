@@ -4,6 +4,18 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 
 ***All information listed below is for reference and subject to change.***
 
+## rocm_smi_lib for ROCm 10.4.0
+
+### Added
+
+- **Added process start and end events to `rocm-smi --showevents` and the event notification API**.
+  - Before, the library reported them as "Unknown event received" and `rocm-smi --showevents` did not show them.
+
+### Resolved issues
+
+- **Fixed wrong values in event messages from `rocm-smi --showevents` and the event notification API**.
+  - Queue eviction and restore events showed an invalid process ID and node, migration, page fault and unmap events showed wrong addresses and sizes, and the longest messages could end in stray characters.
+
 ## rocm_smi_lib for ROCm 10.3.0
 
 ### Added
