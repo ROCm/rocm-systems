@@ -2473,8 +2473,15 @@ class GraphMemcpyNode : public GraphNode {
       return hipSuccess;
     }
     commands_.reserve(1);
-    amd::Command* command;
+    amd::Command* command = nullptr;
     status = ihipMemcpy3DCommand(command, &copyParams_, stream);
+    if (status == hipSuccess && command != nullptr &&
+        command->type() == CL_COMMAND_COPY_BUFFER_RECT && GraphCaptureEnabled()) {
+      amd::CopyMemoryCommand* cpycmd = static_cast<amd::CopyMemoryCommand*>(command);
+      amd::CopyMetadata copyMetadata = cpycmd->copyMetadata();
+      copyMetadata.copyEnginePreference_ = amd::CopyMetadata::CopyEnginePreference::BLIT;
+      cpycmd->SetCopyMetadata(copyMetadata);
+    }
     commands_.emplace_back(command);
 
     return status;
@@ -2616,7 +2623,20 @@ class GraphMemcpyNode : public GraphNode {
     }
   }
   virtual bool GraphCaptureEnabled() override {
-    return copyParams_.kind == hipMemcpyDeviceToDevice;
+    if (copyParams_.kind != hipMemcpyDeviceToDevice) {
+      return false;
+    }
+    if (copyParams_.srcArray != nullptr || copyParams_.dstArray != nullptr) {
+      return true;
+    }
+    // hipCopyBuffer is only valid for device to device copies.
+    size_t sOffset = 0, dOffset = 0;
+    amd::Memory* srcMemory = getMemoryObjectForCurrentDevice(copyParams_.srcPtr.ptr, sOffset);
+    amd::Memory* dstMemory = getMemoryObjectForCurrentDevice(copyParams_.dstPtr.ptr, dOffset);
+    if (srcMemory == nullptr || dstMemory == nullptr) {
+      return false;
+    }
+    return hipCopyBuffer == ihipGetMemcpyType(srcMemory, dstMemory, copyParams_.kind);
   }
 
   // Returns true when this memcpy will NOT use the SDMA engine, so no
