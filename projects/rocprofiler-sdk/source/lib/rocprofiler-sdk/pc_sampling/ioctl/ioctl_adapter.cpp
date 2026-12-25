@@ -90,6 +90,10 @@ get_rocp_pcs_method_from_kfd(rocprofiler_ioctl_pc_sampling_method_kind_t kfd_met
         kfd_method, std::make_index_sequence<ROCPROFILER_IOCTL_PC_SAMPLING_METHOD_KIND_LAST>{});
 }
 
+// Counter collection also opens /dev/kfd and works without it (HSA models, containers), so only
+// is_pc_sampling_supported() treats a failed open as an error.
+int kfd_open_errno = 0;
+
 int
 kfd_open()
 {
@@ -100,11 +104,10 @@ kfd_open()
 
     if(fd == -1)
     {
-        auto err = errno;
-        ROCP_CI_LOG(WARNING) << fmt::format("Cannot open {} for pc sampling (errno {}: {})",
-                                            kfd_device_name,
-                                            err,
-                                            std::strerror(err));
+        auto err       = errno;
+        kfd_open_errno = err;
+        ROCP_WARNING << fmt::format(
+            "Cannot open {} (errno {}: {})", kfd_device_name, err, std::strerror(err));
         return -1;
     }
 
@@ -240,7 +243,14 @@ is_pc_sampling_supported()
 {
     // PC sampling is only implemented on top of the KFD ioctl interface, so it is
     // unavailable on platforms without /dev/kfd (e.g. WSL2/DXG).
-    if(get_kfd_fd() < 0) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    if(get_kfd_fd() < 0)
+    {
+        ROCP_CI_LOG_IF(WARNING, kfd_open_errno != 0)
+            << fmt::format("PC sampling is unavailable: cannot open /dev/kfd (errno {}: {})",
+                           kfd_open_errno,
+                           std::strerror(kfd_open_errno));
+        return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    }
 
     // Verify KFD 1.16 version
     rocprofiler_ioctl_version_info_t ioctl_version = {.major_version = 0, .minor_version = 0};
