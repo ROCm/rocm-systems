@@ -293,7 +293,7 @@
 .else
   // GFX12.0 (single-XCC): Should never reach here since per_xcc_size == 0 on single-XCC.
   // If we somehow get here, exit trap safely rather than using incorrect HW_ID1 bits.
-  s_branch          .exit_trap
+  s_branch          .exit_pcs_trap
 .endif
 
   // Calculate offset: xcc_id * per_xcc_size -> ttmp[4:5]
@@ -1163,6 +1163,28 @@
   s_setreg_imm32_b32 hwreg(HW_REG_EXCP_FLAG_PRIV, SQ_WAVE_EXCP_FLAG_PRIV_HT_SHIFT,1), 0
   // Clear the perf_snapshot flag
   s_setreg_imm32_b32 hwreg(HW_REG_EXCP_FLAG_PRIV, SQ_WAVE_EXCP_FLAG_PRIV_PERF_SNAPSHOT_SHIFT,1), 0
+
+  // A wave the first-level handler already halted (for example on a memory
+  // violation) was already reported once; the exception flags stay set while
+  // halted, so only take its PC sample here and do not report it again.
+  s_getreg_b32      ttmp2, hwreg(HW_REG_WAVE_STATE_PRIV, SQ_WAVE_STATE_PRIV_HALT_SHIFT, 1)
+.if .amdgcn.gfx_generation_minor == 0
+  // GFX12.0 only (not GFX12.5): the sample path can read ttmp1, ttmp2 and
+  // ttmp11 with a VALU, so any read of one of them after a SALU write must
+  // first wait for that write to commit (s_wait_alu sa_sdst(0)). Placed after
+  // the s_getreg write of ttmp2 and before the s_cmp that reads it; it also
+  // covers the earlier ttmp1 and ttmp11 writes on this path.
+  s_wait_alu        0xfffe
+.endif
+  s_cmp_eq_u32      ttmp2, 0
+  s_cbranch_scc0    .exit_trap
+
+  // Report any other exception that was pending at entry instead of silently
+  // dropping it. Clear the trap ID first: a coincident s_trap has an
+  // un-advanced PC and will re-execute and be reported after s_rfe.
+  s_andn2_b32       ttmp1, ttmp1, SQ_WAVE_PC_HI_TRAP_ID_MASK
+  s_mov_b32         ttmp3, 0
+  s_branch          .check_exceptions
 
   // v[0:3] original user data
   // ttmp[0:1]

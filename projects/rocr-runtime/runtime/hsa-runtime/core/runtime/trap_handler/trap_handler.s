@@ -302,6 +302,14 @@ trap_entry:
   // - Set bit 21 in TTMP13 to indicate a stochastic trap.
   // - Branch to the profile trap handler logic.
 
+  // A host trap can reach a wave this handler already halted (for example after
+  // reporting a memory violation). Its exception bits stay set while halted and
+  // its ttmps hold the halted-wave state, so do not sample it, do not report it
+  // again and do not touch those ttmps: acknowledge the host trap and exit.
+  // ttmp12 holds the saved SQ_WAVE_STATUS.
+  s_bitcmp1_b32                         ttmp12, SQ_WAVE_STATUS_HALT_SHIFT
+  s_cbranch_scc1                        .host_trap_halted_wave
+
   s_load_dwordx2                        ttmp[2:3], ttmp[14:15], 0   // ttmp[2:3] = host_trap_buffers base
 .if .amdgcn.gfx_generation_minor >= 4
   // GFX9.4+ (multi-XCC): PC sampling bits cleared at trap_entry (bits 21-22)
@@ -314,8 +322,10 @@ trap_entry:
 
   // Check if host_trap_buffers is NULL (not configured for hosttrap).
   // If NULL, exit cleanly - hosttrap and stochastic are mutually exclusive.
+  // Go through .pc_sampling_exit rather than .exit_trap so a pending exception
+  // is still reported instead of silently dropped.
   s_cmp_eq_u64                          ttmp[2:3], 0
-  s_cbranch_scc1                        .exit_trap
+  s_cbranch_scc1                        .pc_sampling_exit
 
   // Calculate offset directly into ttmp14:15 (TMA2 pointer no longer needed after loads complete)
   s_mul_i32                             ttmp14, ttmp4, ttmp5            // ttmp14 = lo32(offset)
@@ -332,12 +342,23 @@ trap_entry:
 
   // Check if host_trap_buffers is NULL (not configured for hosttrap).
   // If NULL, exit cleanly - nothing to do (no stochastic on GFX9.0-9.3).
+  // Go through .pc_sampling_exit rather than .exit_trap so a pending exception
+  // is still reported instead of silently dropped.
   s_cmp_eq_u64                          ttmp[2:3], 0
-  s_cbranch_scc1                        .exit_trap
+  s_cbranch_scc1                        .pc_sampling_exit
 
   s_mov_b64                             ttmp[14:15], ttmp[2:3]          // ttmp14:15 = host_trap_buffers
   s_branch                              .profile_trap_handlers_gfx9
 .endif
+
+.host_trap_halted_wave:
+.if .amdgcn.gfx_generation_minor >= 4
+  // A perf snapshot may be raised together with the host trap and the handler
+  // must clear every trap flag it was entered for, so clear both here.
+  s_setreg_imm32_b32                    hwreg(HW_REG_TRAPSTS, SQ_WAVE_TRAPSTS_HOST_TRAP_SHIFT, 1), 0
+  s_setreg_imm32_b32                    hwreg(HW_REG_TRAPSTS, SQ_WAVE_TRAPSTS_PERF_SNAPSHOT_SHIFT, 1), 0
+.endif
+  s_branch                              .exit_trap
 .else
   // Ignore host traps.  They should be masked by the driver anyway.
   s_branch .not_s_trap
@@ -384,8 +405,10 @@ trap_entry:
 
   // Check if stochastic_trap_buffers is NULL (not configured for stochastic).
   // If NULL, exit cleanly - nothing to do for this trap.
+  // Go through .pc_sampling_exit rather than .exit_trap so a pending exception
+  // is still reported instead of silently dropped.
   s_cmp_eq_u64                          ttmp[2:3], 0
-  s_cbranch_scc1                        .exit_trap
+  s_cbranch_scc1                        .pc_sampling_exit
 
   // Calculate offset directly into ttmp14:15 (TMA2 pointer no longer needed after loads complete)
   s_mul_i32                             ttmp14, ttmp4, ttmp5            // ttmp14 = lo32(offset)
