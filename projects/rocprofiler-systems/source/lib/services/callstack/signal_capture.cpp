@@ -252,7 +252,15 @@ make_capture_action() noexcept
     {};
     action.sa_sigaction = &signal_handler;
     action.sa_flags     = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
-    ::sigemptyset(&action.sa_mask);
+    // No handler of the application may interrupt ours: it could leave with siglongjmp()
+    // and the ring would stay in use for ever, or call fork() with the ring half written.
+    // The signals of a fault stay deliverable: the kernel ends the process when a fault
+    // raises a blocked one, and the application's handler for it would not run.
+    ::sigfillset(&action.sa_mask);
+    for(const int fault : { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP })
+    {
+        ::sigdelset(&action.sa_mask, fault);
+    }
     return action;
 }
 
