@@ -79,7 +79,7 @@ rocDecStatus RocVideoParser::Initialize(RocdecParserParams *pParams) {
 }
 
 void RocVideoParser::InitDecBufPool() {
-    for (int i = 0; i < dec_buf_pool_size_; i++) {
+    for (uint32_t i = 0; i < dec_buf_pool_size_; i++) {
         decode_buffer_pool_[i].use_status = kNotUsed;
         decode_buffer_pool_[i].pic_order_cnt = 0;
         output_pic_list_[i] = 0xFF;
@@ -87,8 +87,8 @@ void RocVideoParser::InitDecBufPool() {
     num_output_pics_ = 0;
 }
 
-void RocVideoParser::CheckAndAdjustDecBufPoolSize(int dpb_size) {
-    int min_dec_buf_pool_size = dpb_size + (parser_params_.max_display_delay > DECODE_BUF_POOL_EXTENSION ? parser_params_.max_display_delay : DECODE_BUF_POOL_EXTENSION);
+void RocVideoParser::CheckAndAdjustDecBufPoolSize(uint32_t dpb_size) {
+    uint32_t min_dec_buf_pool_size = dpb_size + (parser_params_.max_display_delay > DECODE_BUF_POOL_EXTENSION ? parser_params_.max_display_delay : DECODE_BUF_POOL_EXTENSION);
     // If DPB size decreases, we keep the existing pool and skip reconfiguration.
     if ( dec_buf_pool_size_ < min_dec_buf_pool_size) {
         dec_buf_pool_size_ = min_dec_buf_pool_size;
@@ -103,10 +103,10 @@ ParserResult RocVideoParser::OutputDecodedPictures(bool no_delay) {
     disp_info.progressive_frame = 1; // not used
     disp_info.top_field_first = 1; // not used
 
-    int disp_delay = no_delay ? 0 : parser_params_.max_display_delay;
+    uint32_t disp_delay = no_delay ? 0 : parser_params_.max_display_delay;
     if (num_output_pics_ > disp_delay) {
-        int num_disp = num_output_pics_ - disp_delay;
-        for (int i = 0; i < num_disp; i++) {
+        uint32_t num_disp = num_output_pics_ - disp_delay;
+        for (uint32_t i = 0; i < num_disp; i++) {
             disp_info.picture_index = output_pic_list_[i];
             disp_info.pts = decode_buffer_pool_[output_pic_list_[i]].pts;
             pfn_display_picture_cb_(parser_params_.user_data, &disp_info);
@@ -115,7 +115,7 @@ ParserResult RocVideoParser::OutputDecodedPictures(bool no_delay) {
         num_output_pics_ = disp_delay;
         // Shift the remaining frames to the top
         if (num_output_pics_) {
-            for (int i = 0; i < num_output_pics_; i++) {
+            for (uint32_t i = 0; i < num_output_pics_; i++) {
                 output_pic_list_[i] = output_pic_list_[i + num_disp];
             }
         }

@@ -24,6 +24,12 @@ THE SOFTWARE.
 
 namespace rocdecode {
 
+// The display delay limit leaves room for the largest DPB size each parser passes to CheckAndAdjustDecBufPoolSize.
+static_assert(MAX_DEC_BUF_POOL_DPB_SIZE >= AVC_MAX_DPB_FRAMES, "AVC DPB size exceeds MAX_DEC_BUF_POOL_DPB_SIZE");
+static_assert(MAX_DEC_BUF_POOL_DPB_SIZE >= HEVC_MAX_DPB_FRAMES, "HEVC DPB size exceeds MAX_DEC_BUF_POOL_DPB_SIZE");
+static_assert(MAX_DEC_BUF_POOL_DPB_SIZE >= VP9_BUFFER_POOL_MAX_SIZE, "VP9 buffer pool size exceeds MAX_DEC_BUF_POOL_DPB_SIZE");
+static_assert(MAX_DEC_BUF_POOL_DPB_SIZE >= BUFFER_POOL_MAX_SIZE * 2, "AV1 film grain buffer pool size exceeds MAX_DEC_BUF_POOL_DPB_SIZE");
+
 /************************************************************************************************/
 //! \ingroup FUNCTS
 //! \fn rocParserStatus ROCDECAPI rocDecCreateVideoParser(RocdecVideoParser *parser_handle, RocdecParserParams *parser_params)
@@ -44,6 +50,14 @@ rocDecCreateVideoParser(RocdecVideoParser *parser_handle, RocdecParserParams *pa
         CriticalLog(g_rocdec_logger, "Error: The current version of rocDecode officially supports only the H.265 (HEVC), H.264 (AVC), AV1 and VP9 codecs.");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_IMPLEMENTED;
+    }
+
+    if (parser_params->max_num_decode_surfaces > MAX_DEC_BUF_POOL_SIZE || parser_params->max_display_delay > MAX_DISPLAY_DELAY) {
+        CriticalLog(g_rocdec_logger, "Error: max_num_decode_surfaces " + ROCDEC_TOSTR(parser_params->max_num_decode_surfaces) +
+                    " and max_display_delay " + ROCDEC_TOSTR(parser_params->max_display_delay) + " must not exceed " +
+                    ROCDEC_TOSTR(MAX_DEC_BUF_POOL_SIZE) + " and " + ROCDEC_TOSTR(MAX_DISPLAY_DELAY) + ".");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
     }
 
     RocdecVideoParser handle = nullptr;

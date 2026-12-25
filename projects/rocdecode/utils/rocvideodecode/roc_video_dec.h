@@ -123,7 +123,8 @@ inline rocDecVideoSurfaceFormat SelectSurfaceFormat(rocDecVideoChromaFormat chro
  * \brief AMD The rocDecode video decoder for AMD’s GPUs.
  */
 
-#define MAX_FRAME_NUM       16
+// Arrays indexed by a picture index. The parser's decode buffer pool can hold up to 255 pictures (index 0xFF means no picture).
+#define MAX_FRAME_NUM       256
 
 typedef int (ROCDECAPI *PFNRECONFIGUEFLUSHCALLBACK)(void *, uint32_t, void *);
 
