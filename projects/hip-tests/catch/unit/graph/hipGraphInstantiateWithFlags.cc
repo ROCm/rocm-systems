@@ -759,3 +759,84 @@ HIP_TEST_CASE(Unit_hipGraphInstantiateWithFlags_WithDefaultAndAutoFreeOnLaunch) 
   delete[] hostMem3;
   HIP_CHECK(hipFree(devMem));
 }
+
+/**
+ * Test Description
+ * ------------------------
+ * - A graph with memory allocation nodes may have at most one executable graph in existence
+ *   at a time (per the CUDA / HIP spec for cudaGraphInstantiateWithFlags /
+ *   hipGraphInstantiateWithFlags). Once that executable graph is destroyed, the template graph
+ *   must be re-instantiable. This test verifies that hipGraphExecDestroy resets the
+ *   instantiation guard so a second instantiation succeeds after the first exec is gone, and
+ *   that the re-instantiated exec runs correctly.
+ * Test source
+ * ------------------------
+ * - catch/unit/graph/hipGraphInstantiateWithFlags.cc
+ * Test requirements
+ * ------------------------
+ * - HIP_VERSION >= 5.2
+ */
+HIP_TEST_CASE(Unit_hipGraphInstantiateWithFlags_MemNodeReInstantiateAfterDestroy) {
+  // Graph: alloc node → memset node.  No free node — the allocation persists past the graph
+  // launch and is freed explicitly with hipFree after each execution.
+  constexpr int kElems = 64;
+  constexpr size_t kBytes = kElems * sizeof(int);
+  constexpr int kFillValue = 42;
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  hipMemAllocNodeParams allocParams{};
+  allocParams.poolProps.allocType     = hipMemAllocationTypePinned;
+  allocParams.poolProps.location.type = hipMemLocationTypeDevice;
+  allocParams.poolProps.location.id   = 0;
+  allocParams.bytesize                = kBytes;
+
+  hipGraphNode_t allocNode = nullptr;
+  HIP_CHECK(hipGraphAddMemAllocNode(&allocNode, graph, nullptr, 0, &allocParams));
+  int* const dptr = reinterpret_cast<int*>(allocParams.dptr);
+
+  hipGraphNode_t memsetNode = nullptr;
+  hipMemsetParams memsetParams{};
+  memsetParams.dst         = dptr;
+  memsetParams.value       = kFillValue;
+  memsetParams.elementSize = sizeof(int);
+  memsetParams.width       = kElems;
+  memsetParams.height      = 1;
+  HIP_CHECK(hipGraphAddMemsetNode(&memsetNode, graph, &allocNode, 1, &memsetParams));
+
+  StreamGuard streamGuard(Streams::created);
+  const hipStream_t stream = streamGuard.stream();
+
+  // --- First instantiation must succeed ---
+  hipGraphExec_t exec1 = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec1, graph, nullptr, nullptr, 0));
+
+  // --- Second instantiation while exec1 is alive must fail ---
+  hipGraphExec_t exec2 = nullptr;
+  REQUIRE(hipGraphInstantiate(&exec2, graph, nullptr, nullptr, 0) != hipSuccess);
+
+  // --- Launch first exec, verify it works, then destroy it ---
+  HIP_CHECK(hipGraphLaunch(exec1, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipFree(dptr));
+  HIP_CHECK(hipGraphExecDestroy(exec1));
+
+  // --- Re-instantiation after destroy must now succeed ---
+  HIP_CHECK(hipGraphInstantiate(&exec2, graph, nullptr, nullptr, 0));
+
+  // --- Launch re-instantiated exec and verify the memset ran correctly ---
+  HIP_CHECK(hipGraphLaunch(exec2, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  LinearAllocGuard<int> result(LinearAllocs::hipMalloc, kBytes);
+  HIP_CHECK(hipMemcpy(result.ptr(), dptr, kBytes, hipMemcpyDeviceToHost));
+  for (int i = 0; i < kElems; ++i) {
+    INFO("element " << i << ": expected " << kFillValue << ", got " << result.ptr()[i]);
+    REQUIRE(result.ptr()[i] == kFillValue);
+  }
+
+  HIP_CHECK(hipFree(dptr));
+  HIP_CHECK(hipGraphExecDestroy(exec2));
+  HIP_CHECK(hipGraphDestroy(graph));
+}

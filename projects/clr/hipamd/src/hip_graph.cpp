@@ -2008,6 +2008,13 @@ hipError_t hipGraphExecDestroy(hipGraphExec_t pGraphExec) {
     std::scoped_lock lock(hip::GraphExecBase::graphExecSetLock_);
     hip::GraphExecBase::graphExecSet_.erase(ge);
   }
+  // Clear the instantiation flag on the template graph so it can be re-instantiated.
+  // The CUDA spec says "at most one executable graph in existence at a time" for graphs
+  // with memory nodes — once this exec is gone, a new one must be allowed.
+  const hip::Graph* orig = ge->getOriginalGraph();
+  if (orig != nullptr) {
+    const_cast<hip::Graph*>(orig)->SetGraphInstantiated(false);
+  }
   ge->release();
   HIP_RETURN(hipSuccess);
 }

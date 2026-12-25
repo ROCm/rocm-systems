@@ -177,6 +177,9 @@ graph:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
     tags: [lifecycle]
+  Unit_hipGraphInstantiateWithFlags_MemNodeReInstantiateAfterDestroy:
+    <<: *level_default
+    tags: [lifecycle, mem_alloc]
   Unit_hipGraphInstantiateWithParams_Negative:
     <<: *level_default
     disabled:
