@@ -40,6 +40,8 @@ from flydsl._mlir.dialects import llvm as _llvm  # noqa: E402
 
 from nccl.core.device.flydsl import COOP_ANY_BYTES, _bitcode, ops  # noqa: E402
 
+from _flydsl_device import store_i32  # noqa: E402
+
 COOP_SYMS = ["ncclCoopAnyInitThread", "ncclCoopAnyInitWarp",
              "ncclCoopAnyInitLanes", "ncclCoopAnyInitWarpSpan",
              "ncclCoopAnyInitCta", "ncclCoopThreadRank", "ncclCoopSize",
@@ -65,11 +67,13 @@ def _coop_scratch(n_threads):
                        dtype=torch.int32, device="cuda")
 
 
-def _store_i32(addr, idx, val):
-    ptr = ops.as_global_ptr(fx.Uint64(addr) + fx.Uint64(fx.Uint32(idx)) * 4)
-    fx.generic_store(ptr, fx.Int32(val),
-                     memory_order=fx.AtomicOrdering.Monotonic,
-                     syncscope="one-as")
+def _halves(*ptrs):
+    """Kernel arguments for 64-bit values: the low and high int32 of each."""
+    out = []
+    for p in ptrs:
+        lo, hi = ops.split_pointer(p)
+        out += [fx.Int32(lo), fx.Int32(hi)]
+    return out
 
 
 def _load_i32(addr, idx):
@@ -91,7 +95,7 @@ def _clock():
 
 
 def _tid():
-    """Full 64-bit tid, per the codegen-bug workaround in IR_test.cpp.
+    """``blockIdx.x * blockDim.x + threadIdx.x``, the codegen-bug workaround in IR_test.cpp.
 
     ``block_idx``/``block_dim``/``thread_idx`` are ``Tuple3D`` values, not
     callables -- index them rather than calling them.
@@ -103,33 +107,49 @@ def _tid():
 
 
 # ---------------------------------------------------------------------------
-# Kernels: one per init type. Each writes (size, rank, num_threads) per thread.
+# Query kernels: each thread writes its (size, rank, num_threads).
 # ---------------------------------------------------------------------------
 
-def _make_query_kernel(init_name, extra_args=0):
-    """Build a query kernel for one coop init function."""
+def _coop_of(scr, t):
+    """Thread ``t``'s ncclCoopAny in the scratch buffer."""
+    return fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
+
+
+def _store_query(out, t, coop):
+    """Thread ``t``'s size, rank and num_threads as int32 words ``3t`` to ``3t + 2``."""
+    store_i32(out, t * 3 + 0, ops.coop_size(coop))
+    store_i32(out, t * 3 + 1, ops.coop_thread_rank(coop))
+    store_i32(out, t * 3 + 2, ops.coop_num_threads(coop))
+
+
+def _query_out(n_threads):
+    return torch.zeros(n_threads * 3, dtype=torch.int32, device="cuda")
+
+
+def _query_results(out, n_threads):
+    """Per thread, the (size, rank, num_threads) its kernel wrote to ``out``."""
+    torch.cuda.synchronize()
+    h = out.cpu().tolist()
+    return [tuple(h[i * 3:i * 3 + 3]) for i in range(n_threads)]
+
+
+def _make_query_kernel(init_name):
+    """A query kernel for a coop init function that takes only the coop."""
     init = getattr(ops, init_name)
 
-    if extra_args == 0:
-        @flyc.kernel
-        def k(out_lo: fx.Int32, out_hi: fx.Int32,
-              scr_lo: fx.Int32, scr_hi: fx.Int32):
-            out = ops.recombine(out_lo, out_hi)
-            scr = ops.recombine(scr_lo, scr_hi)
-            t = _tid()
-            coop = fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
-            init(coop)
-            _store_i32(out, t * 3 + 0, ops.coop_size(coop))
-            _store_i32(out, t * 3 + 1, ops.coop_thread_rank(coop))
-            _store_i32(out, t * 3 + 2, ops.coop_num_threads(coop))
-        return k
-    raise NotImplementedError
+    @flyc.kernel
+    def k(out_lo: fx.Int32, out_hi: fx.Int32,
+          scr_lo: fx.Int32, scr_hi: fx.Int32):
+        out = ops.recombine(out_lo, out_hi)
+        t = _tid()
+        coop = _coop_of(ops.recombine(scr_lo, scr_hi), t)
+        init(coop)
+        _store_query(out, t, coop)
+    return k
 
 
 def _run_query(kernel, n_threads, scratch):
-    out = torch.zeros(n_threads * 3, dtype=torch.int32, device="cuda")
-    olo, ohi = ops.split_pointer(out.data_ptr())
-    slo, shi = ops.split_pointer(scratch.data_ptr())
+    out = _query_out(n_threads)
 
     @flyc.jit
     def launch(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
@@ -137,10 +157,8 @@ def _run_query(kernel, n_threads, scratch):
         kernel(a, b, c, d).launch(grid=(1, 1, 1),
                                   block=(n_threads, 1, 1), stream=stream)
 
-    launch(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi))
-    torch.cuda.synchronize()
-    h = out.cpu().tolist()
-    return [(h[i * 3], h[i * 3 + 1], h[i * 3 + 2]) for i in range(n_threads)]
+    launch(*_halves(out.data_ptr(), scratch.data_ptr()))
+    return _query_results(out, n_threads)
 
 
 def _check(results, exp_size, exp_rank):
@@ -189,14 +207,10 @@ def k_lanes(out_lo: fx.Int32, out_hi: fx.Int32,
             scr_lo: fx.Int32, scr_hi: fx.Int32,
             mask_lo: fx.Int32, mask_hi: fx.Int32):
     out = ops.recombine(out_lo, out_hi)
-    scr = ops.recombine(scr_lo, scr_hi)
-    mask = ops.recombine(mask_lo, mask_hi)
     t = _tid()
-    coop = fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
-    ops.coop_init_lanes(coop, mask)
-    _store_i32(out, t * 3 + 0, ops.coop_size(coop))
-    _store_i32(out, t * 3 + 1, ops.coop_thread_rank(coop))
-    _store_i32(out, t * 3 + 2, ops.coop_num_threads(coop))
+    coop = _coop_of(ops.recombine(scr_lo, scr_hi), t)
+    ops.coop_init_lanes(coop, ops.recombine(mask_lo, mask_hi))
+    _store_query(out, t, coop)
 
 
 @flyc.jit
@@ -209,15 +223,9 @@ def launch_lanes(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
 
 def _run_lanes(mask, n_threads=WARP):
     scr = _coop_scratch(n_threads)
-    out = torch.zeros(n_threads * 3, dtype=torch.int32, device="cuda")
-    olo, ohi = ops.split_pointer(out.data_ptr())
-    slo, shi = ops.split_pointer(scr.data_ptr())
-    mlo, mhi = ops.split_pointer(mask)
-    launch_lanes(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi),
-                 fx.Int32(mlo), fx.Int32(mhi), n=n_threads)
-    torch.cuda.synchronize()
-    h = out.cpu().tolist()
-    return [(h[i * 3], h[i * 3 + 1], h[i * 3 + 2]) for i in range(n_threads)]
+    out = _query_out(n_threads)
+    launch_lanes(*_halves(out.data_ptr(), scr.data_ptr(), mask), n=n_threads)
+    return _query_results(out, n_threads)
 
 
 MASKS = {
@@ -311,23 +319,18 @@ def k_warp_span(out_lo: fx.Int32, out_hi: fx.Int32,
                 scr_lo: fx.Int32, scr_hi: fx.Int32,
                 warp0: fx.Int32, n_warps: fx.Int32, span_id: fx.Int32):
     out = ops.recombine(out_lo, out_hi)
-    scr = ops.recombine(scr_lo, scr_hi)
     t = _tid()
-    coop = fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
+    coop = _coop_of(ops.recombine(scr_lo, scr_hi), t)
     # barrierLds = 0: legal for size/rank/num_threads, NOT for coop_sync.
     ops.coop_init_warp_span(coop, warp0, n_warps, span_id, fx.Uint64(0))
-    _store_i32(out, t * 3 + 0, ops.coop_size(coop))
-    _store_i32(out, t * 3 + 1, ops.coop_thread_rank(coop))
-    _store_i32(out, t * 3 + 2, ops.coop_num_threads(coop))
+    _store_query(out, t, coop)
 
 
 @pytest.mark.parametrize("n_warps", [1, 2])
 def test_b4_warp_span_query(n_warps):
     n = WARP * n_warps
     scr = _coop_scratch(n)
-    out = torch.zeros(n * 3, dtype=torch.int32, device="cuda")
-    olo, ohi = ops.split_pointer(out.data_ptr())
-    slo, shi = ops.split_pointer(scr.data_ptr())
+    out = _query_out(n)
 
     @flyc.jit
     def launch(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
@@ -336,11 +339,8 @@ def test_b4_warp_span_query(n_warps):
                     fx.Int32(0)).launch(grid=(1, 1, 1), block=(n, 1, 1),
                                         stream=stream)
 
-    launch(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi))
-    torch.cuda.synchronize()
-    h = out.cpu().tolist()
-    results = [(h[i * 3], h[i * 3 + 1], h[i * 3 + 2]) for i in range(n)]
-    _check(results, lambda t: n, lambda t: t)
+    launch(*_halves(out.data_ptr(), scr.data_ptr()))
+    _check(_query_results(out, n), lambda t: n, lambda t: t)
 
 
 # ---------------------------------------------------------------------------
@@ -372,12 +372,11 @@ def _make_sync_kernel(init_name):
           scr_lo: fx.Int32, scr_hi: fx.Int32,
           mask_lo: fx.Int32, mask_hi: fx.Int32):
         out = ops.recombine(out_lo, out_hi)
-        scr = ops.recombine(scr_lo, scr_hi)
         t = _tid()
-        coop = fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
+        coop = _coop_of(ops.recombine(scr_lo, scr_hi), t)
         init_coop(coop, ops.recombine(mask_lo, mask_hi))
         ops.coop_sync(coop)
-        _store_i32(out, t, fx.Int32(1))
+        store_i32(out, t, fx.Int32(1))
     return k
 
 
@@ -395,9 +394,6 @@ def test_b6_coop_sync(init_name):
     k = _make_sync_kernel(init_name)
     scr = _coop_scratch(n)
     out = torch.zeros(n, dtype=torch.int32, device="cuda")
-    olo, ohi = ops.split_pointer(out.data_ptr())
-    slo, shi = ops.split_pointer(scr.data_ptr())
-    mlo, mhi = ops.split_pointer(MASKS["full"])
 
     @flyc.jit
     def launch(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
@@ -405,8 +401,7 @@ def test_b6_coop_sync(init_name):
         k(a, b, c, d, e, f).launch(grid=(1, 1, 1), block=(n, 1, 1),
                                    stream=stream)
 
-    launch(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi),
-           fx.Int32(mlo), fx.Int32(mhi))
+    launch(*_halves(out.data_ptr(), scr.data_ptr(), MASKS["full"]))
     torch.cuda.synchronize()
     assert out.cpu().tolist() == [1] * n
 
@@ -416,22 +411,21 @@ def k_cta_sync_order(out_lo: fx.Int32, out_hi: fx.Int32,
                      scr_lo: fx.Int32, scr_hi: fx.Int32,
                      flag_lo: fx.Int32, flag_hi: fx.Int32):
     out = ops.recombine(out_lo, out_hi)
-    scr = ops.recombine(scr_lo, scr_hi)
     flags = ops.recombine(flag_lo, flag_hi)
     t = _tid()
-    coop = fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
+    coop = _coop_of(ops.recombine(scr_lo, scr_hi), t)
     ops.coop_init_cta(coop)
     if t < WARP:
         t0 = _clock()
         now = t0
         while (now - t0) < fx.Uint64(SPIN_TICKS):
             now = _clock()
-        _store_i32(flags, t, fx.Int32(1))
+        store_i32(flags, t, fx.Int32(1))
     ops.coop_sync(coop)
     if t < WARP:
-        _store_i32(out, t, fx.Int32(1))
+        store_i32(out, t, fx.Int32(1))
     else:
-        _store_i32(out, t, _load_i32(flags, t - WARP))
+        store_i32(out, t, _load_i32(flags, t - WARP))
 
 
 def test_b6_coop_sync_cta_orders_waves():
@@ -446,9 +440,6 @@ def test_b6_coop_sync_cta_orders_waves():
     scr = _coop_scratch(n)
     out = torch.zeros(n, dtype=torch.int32, device="cuda")
     flags = torch.zeros(WARP, dtype=torch.int32, device="cuda")
-    olo, ohi = ops.split_pointer(out.data_ptr())
-    slo, shi = ops.split_pointer(scr.data_ptr())
-    flo, fhi = ops.split_pointer(flags.data_ptr())
 
     @flyc.jit
     def launch(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
@@ -456,8 +447,7 @@ def test_b6_coop_sync_cta_orders_waves():
         k_cta_sync_order(a, b, c, d, e, f).launch(
             grid=(1, 1, 1), block=(n, 1, 1), stream=stream)
 
-    launch(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi),
-           fx.Int32(flo), fx.Int32(fhi))
+    launch(*_halves(out.data_ptr(), scr.data_ptr(), flags.data_ptr()))
     torch.cuda.synchronize()
     got = out.cpu().tolist()
     assert got[:WARP] == [1] * WARP, "wave 0 did not finish the sync"
