@@ -152,6 +152,11 @@ class AMDSmiGPUDevice : public AMDSmiProcessor {
   // never block on the IFoE driver; a wedged IFoE driver would otherwise hang
   // initialization in an uninterruptible generic-netlink wait.
   ualoe_handle_t get_ualoe_handle();
+  // Why the session is or is not open, opening it on first use: SUCCESS when open,
+  // NO_PERM when ualoe_open() was denied, NOT_SUPPORTED otherwise.
+  amdsmi_status_t get_ualoe_status();
+  // Status that fabric queries report for a ualoe_open() errno.
+  static amdsmi_status_t ualoe_open_error_to_status(int open_errno);
 
   /** UALoE fabric sysfs:
    *    - partial reads; see amdsmi_get_gpu_fabric_info() for status info
@@ -182,6 +187,7 @@ class AMDSmiGPUDevice : public AMDSmiProcessor {
   // UALoE — session is opened lazily on the first get_ualoe_handle() call
   void open_ualoe_session();
   ualoe_handle_t ualoe_handle_ = (-1);
+  amdsmi_status_t ualoe_status_ = AMDSMI_STATUS_NOT_SUPPORTED;
   std::once_flag ualoe_open_once_;
 };
 

@@ -1169,6 +1169,13 @@ Displays fabric (UALoE/UALink over Ethernet) information of the devices.
 The `fabric` subcommand is registered only when the amdgpu driver is initialized.
 On systems without IFoE/UALoE fabric hardware the fabric queries report `N/A` /
 not supported.
+
+Fabric telemetry (`-T`, `--telemetry`) opens the IFoE configuration device
+(`/dev/cbl-cfg-ifoe.cfg.*`), which is usually readable by root only. Without that
+access `amd-smi fabric --telemetry` reports that the command requires elevation
+(`AMDSMI_STATUS_NO_PERM`); when topology is also requested, telemetry shows `N/A`
+and the topology is still displayed. Topology (`-t`) reads sysfs and needs no
+elevation.
 ```
 
 ```shell-session
