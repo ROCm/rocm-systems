@@ -50,6 +50,33 @@ HIP_TEST_CASE(Unit_RTC_LinkerAPI_Negative) {
   }
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - Creates a link state with HIPRTC_JIT_WALL_TIME. The option is CUDA only and, like every
+ *    other scalar option, its value lives in the value slot itself. The slot is not a pointer,
+ *    so the runtime must not dereference it, and a slot holding zero is a value like any other.
+ * Test source
+ * ------------------------
+ *  - unit/rtc/linker.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_RTC_LinkCreate_WallTimeOption) {
+  hiprtcJIT_option options[] = {HIPRTC_JIT_WALL_TIME};
+  void* values[] = {reinterpret_cast<void*>(uintptr_t{1})};
+  hiprtcLinkState linkstate = nullptr;
+  REQUIRE(hiprtcLinkCreate(1, options, values, &linkstate) == HIPRTC_SUCCESS);
+  HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
+
+  // A zero value slot is a value, not a missing pointer
+  void* zero_values[] = {nullptr};
+  linkstate = nullptr;
+  REQUIRE(hiprtcLinkCreate(1, options, zero_values, &linkstate) == HIPRTC_SUCCESS);
+  HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
+}
+
 HIP_TEST_CASE(Unit_RTC_LinkDestroy_Negative) {
   SECTION("link destroy - incorrect hiprtcLinkState") {
     hiprtcLinkState linkstate;
@@ -149,6 +176,49 @@ HIP_TEST_CASE(Unit_RTC_LinkerAPI) {
 
   for (size_t i = 0; i < n; ++i) {
     REQUIRE(fabs(a * hX[i] + hY[i] - hOut[i]) <= fabs(hOut[i]) * 1e-6);
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Creates link states with HIPRTC_JIT_OPTIMIZATION_LEVEL 0 to 3. The level is passed in the
+ *    value slot itself, so level 0 is a slot holding 0 and has to be accepted like the other
+ *    levels. A link with level 0 has to complete.
+ * Test source
+ * ------------------------
+ *  - unit/rtc/linker.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_RTC_LinkCreate_OptimizationLevel) {
+  hiprtcJIT_option jit_options[] = {HIPRTC_JIT_OPTIMIZATION_LEVEL};
+
+  SECTION("link create - levels 0 to 3") {
+    for (uintptr_t level = 0; level <= 3; ++level) {
+      INFO("optimization level " << level);
+      void* values[] = {reinterpret_cast<void*>(level)};
+      hiprtcLinkState linkstate = nullptr;
+      REQUIRE(hiprtcLinkCreate(1, jit_options, values, &linkstate) == HIPRTC_SUCCESS);
+      HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
+    }
+  }
+
+  SECTION("link complete - level 0") {
+    const char* options[]{"-fgpu-rdc"};
+    std::vector<char> code = createBitcodeFromSource(src, "saxpy", 1, options);
+    void* values[] = {reinterpret_cast<void*>(uintptr_t{0})};
+    hiprtcLinkState linkstate = nullptr;
+    REQUIRE(hiprtcLinkCreate(1, jit_options, values, &linkstate) == HIPRTC_SUCCESS);
+    HIPRTC_CHECK(hiprtcLinkAddData(linkstate, HIPRTC_JIT_INPUT_LLVM_BITCODE, code.data(),
+                                   code.size(), "LinkO0", 0, nullptr, nullptr));
+    void* binary = nullptr;
+    size_t binary_size = 0;
+    HIPRTC_CHECK(hiprtcLinkComplete(linkstate, &binary, &binary_size));
+    REQUIRE(binary != nullptr);
+    REQUIRE(binary_size > 0);
+    HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
   }
 }
 

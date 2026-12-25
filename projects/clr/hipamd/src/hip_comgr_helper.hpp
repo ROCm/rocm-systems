@@ -135,7 +135,6 @@ bool IsCompatibleWithGenericTarget(const std::string& coTarget, const std::strin
 struct LinkArguments {
   uint64_t max_registers_ = 0;            ///< Maximum registers that a thread may a use
   uint64_t threads_per_block_ = 0;        ///< Minimum No. of threads per block
-  float wall_time_ = 0.0f;                ///< Value for total wall clock time
   char* info_log_ = nullptr;              ///< Pointer to a buffer to print log information
   uint64_t info_log_size_ = 0;            ///< Size of the buffer in bytes for logged info
   char* error_log_ = nullptr;             ///< Pointer to a buffer to print log errors
