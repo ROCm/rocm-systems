@@ -193,7 +193,13 @@ def _bcast_launch_kwargs():
 
 
 def _run_bcast_gin_sdma(
-    request, msg_bytes, dtype, *, force_flat_gin=False, force_sag_gin=False
+    request,
+    msg_bytes,
+    dtype,
+    *,
+    force_flat_gin=False,
+    force_sag_gin=False,
+    unalign=0,
 ):
     if BCAST_NP < 2:
         pytest.skip("need >= 2 ranks/GPUs for GIN-SDMA Broadcast")
@@ -204,6 +210,7 @@ def _run_bcast_gin_sdma(
             dtype,
             force_flat_gin=force_flat_gin,
             force_sag_gin=force_sag_gin,
+            unalign=unalign,
             **_bcast_launch_kwargs(),
         ),
         BCAST_CONN_RETRIES,
@@ -235,6 +242,23 @@ def test_BroadcastGinSdmaScatterAllgather(request):
     )
     assert_bcast_ok(
         rc, out, debug, "SAG 256 MiB", expect_tier="scatter-allgather"
+    )
+
+
+@_bcast_skip
+@pytest.mark.parametrize("unalign", [1, 3])
+@pytest.mark.parametrize("dtype", ["uint8", "int32"])
+def test_BroadcastGinSdmaUnaligned(request, unalign, dtype):
+    """-u offsets the buffers past the window base; the -D path must follow them."""
+    rc, out, debug = _run_bcast_gin_sdma(
+        request, 4 * MiB, dtype, force_flat_gin=True, unalign=unalign
+    )
+    assert_bcast_ok(
+        rc,
+        out,
+        debug,
+        "-u {} dtype={}".format(unalign, dtype),
+        expect_tier="flat-gin",
     )
 
 
