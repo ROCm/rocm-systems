@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <new>
 #include <span>
@@ -145,10 +146,12 @@ address_of(const void* pointer)
 
 /// The samples of the calling thread while it does @p run, those with an instruction
 /// pointer from @p begin to @p end. They are copied by the signal handler and rebuilt by
-/// the reader.
+/// the reader. @p before, if given, runs first and is sampled too: the slots of the ring
+/// then hold old data when @p run starts. Its samples are returned as well.
 template <typename Run>
 [[nodiscard]] std::vector<captured_stack>
-samples_between(const char* begin, const char* end, Run run)
+samples_between(const char* begin, const char* end, Run run,
+                const std::function<void()>& before = nullptr)
 {
     struct collector : record_handler_interface
     {
@@ -172,6 +175,14 @@ samples_between(const char* begin, const char* end, Run run)
             units.emplace_back(unit.begin(), unit.end());
         } });
     capture.attach_tid(current_tid(), 0);
+    if(before)
+    {
+        before();
+        // Frees the slots that it filled.
+        capture.disable_all();
+        capture.drain_into(*pipeline);
+        capture.enable_all();
+    }
     run();
     capture.disable_all();
     capture.detach_tid(current_tid(), *pipeline);
@@ -266,13 +277,16 @@ private:
     stack_t                m_previous{};
 };
 
-/// One page to use as a stack, between two pages that cannot be read.
-class page_between_guards
+/// Memory to use as a stack, between two pages that cannot be read.
+class memory_between_guards
 {
 public:
-    page_between_guards()
-    : m_size{ static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)) }
-    , m_data{ ::mmap(nullptr, 3 * m_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) }
+    /// @param size  Whole pages.
+    explicit memory_between_guards(std::size_t size)
+    : m_guard_size{ static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)) }
+    , m_size{ size }
+    , m_data{ ::mmap(nullptr, m_size + (2 * m_guard_size), PROT_NONE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) }
     {
         if(m_data == MAP_FAILED ||
            ::mprotect(bytes().data(), m_size, PROT_READ | PROT_WRITE) != 0)
@@ -280,21 +294,61 @@ public:
             throw std::bad_alloc{};
         }
     }
-    page_between_guards(const page_between_guards&)            = delete;
-    page_between_guards& operator=(const page_between_guards&) = delete;
-    page_between_guards(page_between_guards&&)                 = delete;
-    page_between_guards& operator=(page_between_guards&&)      = delete;
-    ~page_between_guards() { ::munmap(m_data, 3 * m_size); }
+    memory_between_guards(const memory_between_guards&)            = delete;
+    memory_between_guards& operator=(const memory_between_guards&) = delete;
+    memory_between_guards(memory_between_guards&&)                 = delete;
+    memory_between_guards& operator=(memory_between_guards&&)      = delete;
+    ~memory_between_guards() { ::munmap(m_data, m_size + (2 * m_guard_size)); }
 
     [[nodiscard]] std::span<std::byte> bytes() const
     {
-        return { static_cast<std::byte*>(m_data) + m_size, m_size };
+        return { static_cast<std::byte*>(m_data) + m_guard_size, m_size };
     }
 
 private:
+    std::size_t m_guard_size;
     std::size_t m_size;
     void*       m_data;
 };
+
+/// Samples the calling thread while its stack pointer is so close to the start of a stack
+/// of @p size bytes that not all of the bytes below it can be read. Checks that each copy
+/// has zeros for those, then the stack up to its end or up to the largest copy.
+void
+expect_zeros_below_rsp(std::size_t size)
+{
+    constexpr std::size_t k_above_the_guard = k_snapshot_bytes_below_rsp / 2;
+    constexpr std::byte   k_filler{ 0x5a };
+
+    const alternate_signal_stack handler_stack;
+    const memory_between_guards  stack{ size };
+    std::ranges::fill(stack.bytes(), k_filler);
+    const auto used = stack.bytes().subspan(k_above_the_guard);
+    // Here all of the bytes below RSP can be read: the slots then hold the filler there.
+    const auto readable = stack.bytes().subspan(k_snapshot_bytes_below_rsp);
+
+    auto samples = samples_between(
+        k_callstack_test_other_stack_loop, k_callstack_test_other_stack_loop_end,
+        [used] { callstack_test_other_stack(k_rounds, used.data()); },
+        [readable] { callstack_test_other_stack(k_rounds, readable.data()); });
+    std::erase_if(samples, [readable](const auto& sample) {
+        return sample.regs[k_slot_rsp] == address_of(readable.data());
+    });
+    EXPECT_FALSE(samples.empty());
+
+    constexpr std::size_t k_most_above =
+        k_snapshot_stack_bytes - k_snapshot_bytes_below_rsp;
+    const auto             copied = used.first(std::min(used.size(), k_most_above));
+    std::vector<std::byte> expected(k_snapshot_bytes_below_rsp);
+    expected.insert(expected.end(), copied.begin(), copied.end());
+    for(const auto& sample : samples)
+    {
+        EXPECT_EQ(sample.regs[k_slot_rsp], address_of(used.data()));
+        EXPECT_EQ(sample.stack_addr + k_snapshot_bytes_below_rsp,
+                  sample.regs[k_slot_rsp]);
+        EXPECT_TRUE(sample.stack == expected) << sample.stack.size();
+    }
+}
 
 /// Has more on its stack than a copy holds.
 __attribute__((noinline)) void
@@ -311,11 +365,19 @@ count_down_on_a_deep_stack()
 class no_low_descriptors
 {
 public:
+    /// The limit that it needs: more than the ones held here and the few that a test
+    /// opens.
+    static constexpr rlim_t k_wanted = 2 * rlim_t{ FD_SETSIZE };
+
+    /// Whether the process may raise its limit so far.
+    [[nodiscard]] static bool is_allowed()
+    {
+        rlimit limit{};
+        return ::getrlimit(RLIMIT_NOFILE, &limit) == 0 && limit.rlim_max >= k_wanted;
+    }
+
     no_low_descriptors()
     {
-        // More than the ones held here and the few that a test opens.
-        constexpr rlim_t k_wanted = 2 * rlim_t{ FD_SETSIZE };
-
         EXPECT_EQ(::getrlimit(RLIMIT_NOFILE, &m_previous), 0);
         const rlimit raised{ .rlim_cur = std::max(m_previous.rlim_cur, k_wanted),
                              .rlim_max = m_previous.rlim_max };
@@ -490,6 +552,11 @@ eventfd_count()
 
 TEST(callstack_signal_capture_test, wakes_through_a_descriptor_that_no_fd_set_holds)
 {
+    if(!no_low_descriptors::is_allowed())
+    {
+        GTEST_SKIP() << "the process may not have " << no_low_descriptors::k_wanted
+                     << " descriptors";
+    }
     const no_low_descriptors descriptors;
     ASSERT_GE(descriptors.last(), FD_SETSIZE);
     signal_capture capture{ k_freq_hz };
@@ -568,27 +635,14 @@ TEST(callstack_signal_capture_test, sample_with_rbp_saved_below_rsp_keeps_the_ca
 
 TEST(callstack_signal_capture_test, copy_near_an_unmapped_page_has_zeros_below_rsp)
 {
-    constexpr std::size_t k_above_the_guard = k_snapshot_bytes_below_rsp / 2;
-    constexpr std::byte   k_filler{ 0x5a };
+    // The copy ends with the stack.
+    expect_zeros_below_rsp(k_snapshot_window_bytes / 2);
+}
 
-    const alternate_signal_stack handler_stack;
-    const page_between_guards    stack;
-    std::ranges::fill(stack.bytes(), k_filler);
-    const auto used = stack.bytes().subspan(k_above_the_guard);
-
-    const auto samples = samples_between(
-        k_callstack_test_other_stack_loop, k_callstack_test_other_stack_loop_end,
-        [used] { callstack_test_other_stack(k_rounds, used.data()); });
-
-    std::vector<std::byte> expected(k_snapshot_bytes_below_rsp);
-    expected.insert(expected.end(), used.begin(), used.end());
-    for(const auto& sample : samples)
-    {
-        EXPECT_EQ(sample.regs[k_slot_rsp], address_of(used.data()));
-        EXPECT_EQ(sample.stack_addr + k_snapshot_bytes_below_rsp,
-                  sample.regs[k_slot_rsp]);
-        EXPECT_TRUE(sample.stack == expected) << sample.stack.size();
-    }
+TEST(callstack_signal_capture_test, copy_near_an_unmapped_page_keeps_to_the_largest_size)
+{
+    // The stack goes on where the largest copy ends.
+    expect_zeros_below_rsp(2 * std::size_t{ k_snapshot_window_bytes });
 }
 
 TEST(callstack_signal_capture_test, copy_of_a_deep_stack_reaches_65280_bytes_above_rsp)
