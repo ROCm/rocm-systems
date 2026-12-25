@@ -28,6 +28,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
 * Fixed `hipFree`, `hipHostFree`, `hipDeviceSynchronize`, `hipStreamSynchronize(0)` (blocking streams) and the other calls that synchronize the streams of a device waiting for the streams one after another, which also made them wait for work that other threads submitted to the later streams during the call. They now take the pending work of all streams first and then wait for it, so while other threads keep their streams busy such a call waits about as long as the busiest stream instead of the sum of the streams' busy times.
 
+### Optimized
+
+* Reduced HIP start-up time on Linux by caching the code object of the runtime's internal copy and fill (blit) kernels on disk, in `$XDG_CACHE_HOME/rocclr` or `~/.cache/rocclr`. Without the cache, every process compiles these kernels through Comgr when it creates its first queue. Set `ROC_BLIT_PROGRAM_CACHE=0` or `AMD_COMGR_CACHE=0` to turn the cache off.
+
 ## HIP 7.18.0 for ROCm 10.3.0
 
 ### Added

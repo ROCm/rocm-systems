@@ -107,6 +107,8 @@ if(HIP_PLATFORM MATCHES "amd")
     # Should be compiled for NVIDIA as well after EXSWHTEC-346 is addressed
     # For windows build error occurs undefined symbol: hipPointerSetAttribute
     set(TEST_SRC ${TEST_SRC} hipPointerSetAttribute.cc)
+    # The blit program cache is used by the HIP runtime on Linux only.
+    set(TEST_SRC ${TEST_SRC} hipBlitProgramCache.cc)
   endif()
 endif()
 set(TEST_SRC ${TEST_SRC} hipGetSymbolSizeAddress.cc)
@@ -150,6 +152,16 @@ if(HIP_PLATFORM MATCHES "amd" AND UNIX)
   add_dependencies(MemoryTest1 hipHostRegisterSharedLockSubset_Exe)
   set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipHostRegisterSharedLockSubset_Exe)
   target_link_libraries(hipHostRegisterSharedLockSubset_Exe hip::host hip::device)
+
+  # Helper spawned by the Unit_BlitProgramCache tests with the blit program cache in a
+  # directory of its own, to use the runtime's blit kernels whether they are built from
+  # source or come from the cache (see hipBlitProgramCache.cc).
+  set_source_files_properties(hipBlitProgramCache_Exe.cc PROPERTIES LANGUAGE HIP)
+  add_executable(hipBlitProgramCache_Exe EXCLUDE_FROM_ALL hipBlitProgramCache_Exe.cc)
+  set_target_properties(hipBlitProgramCache_Exe PROPERTIES LINKER_LANGUAGE HIP)
+  add_dependencies(MemoryTest1 hipBlitProgramCache_Exe)
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipBlitProgramCache_Exe)
+  target_link_libraries(hipBlitProgramCache_Exe hip::host hip::device)
 endif()
 
 set(TEST_SRC

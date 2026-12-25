@@ -213,6 +213,10 @@ release(bool, AMD_CPU_AFFINITY, false,                                         \
         "Prefer GPU-local NUMA CPU affinity when the application has not set a CPU mask") \
 release(bool, ROC_USE_FGS_KERNARG, true,                                      \
         "Use fine grain kernel args segment for supported asics")             \
+release(bool, ROC_BLIT_PROGRAM_CACHE, true,                                   \
+        "Keep the code object of the built-in blit kernels in an on-disk "    \
+        "cache (HIP on Linux, in $XDG_CACHE_HOME/rocclr or ~/.cache/rocclr) " \
+        "instead of compiling them in every process")                         \
 release(bool, DEBUG_CLR_ENABLE_ABCE, false,                                   \
         "Use ABCE Blit Manager for copy path")                                \
 release(bool, DEBUG_CLR_ABCE_DEVICE_RING, true,                               \

@@ -32,3 +32,9 @@ different features in HIP.
       - Unset by default.
       - | `stdout` / `-`: Redirected to the standard output.
         | `stderr`: Redirected to the error stream.
+
+    * - | ``ROC_BLIT_PROGRAM_CACHE``
+        | Keeps the code object of the HIP runtime's internal copy and fill (blit) kernels in an on-disk cache, so that they are compiled once rather than in every process. The cache is in ``$XDG_CACHE_HOME/rocclr``, or in ``~/.cache/rocclr`` if ``XDG_CACHE_HOME`` is unset. Linux only. Setting ``AMD_COMGR_CACHE=0`` also turns the cache off.
+      - ``1``
+      - | 0: Disabled. The kernels are compiled when a process creates its first queue.
+        | 1: Enabled.
