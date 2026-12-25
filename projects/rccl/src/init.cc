@@ -3541,6 +3541,16 @@ static ncclResult_t commGetSplitInfo(struct ncclComm* comm, struct ncclComm* par
   info[parent->rank].key = key;
   NCCLCHECKGOTO(bootstrapAllGather(parent->bootstrap, info, sizeof(commSplitInfo)), ret, fail);
 
+  // Validate the gathered colors, not just our own, so that every rank (including NCCL_SPLIT_NOCOLOR ones)
+  // fails together. NCCL_SPLIT_NOCOLOR is the only negative color.
+  for (int i = 0; i < parent->nRanks; i++) {
+    if (info[i].color < 0 && info[i].color != NCCL_SPLIT_NOCOLOR) {
+      WARN("color is invalid: rank %d passed %d, must be non-negative or NCCL_SPLIT_NOCOLOR", i, info[i].color);
+      ret = ncclInvalidArgument;
+      goto fail;
+    }
+  }
+
   // Negative color does not create a new comm. Return now.
   if (color == NCCL_SPLIT_NOCOLOR) goto exit;
 
@@ -5554,6 +5564,8 @@ static ncclResult_t ncclCommInitChildComm(ncclComm_t comm, ncclComm_t* newcomm, 
       }
     }
   }
+  // An invalid color is not rejected here: ncclCommSplit is collective, and a rank that returned early
+  // would leave its peers blocked in the split allgather. commGetSplitInfo rejects it on every rank.
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), res, exit);
 
   if (!isShrink && color == NCCL_SPLIT_NOCOLOR) {
@@ -5667,6 +5679,15 @@ ncclResult_t ncclCommShrink_impl(ncclComm_t comm, int* excludeRanksList, int exc
                                  ncclConfig_t* config, int shrinkFlags) {
   NVTX3_RANGE(NcclNvtxParamsCommShrink)
   ncclResult_t res = ncclSuccess;
+
+  // Only NCCL_SHRINK_DEFAULT (0) and NCCL_SHRINK_ABORT (1) are defined.
+  // Reject unknown bits before the abort below touches the parent.
+  if (shrinkFlags & ~(NCCL_SHRINK_DEFAULT | NCCL_SHRINK_ABORT)) {
+    WARN("shrinkFlags is invalid: %d must be NCCL_SHRINK_DEFAULT or NCCL_SHRINK_ABORT", shrinkFlags);
+    if (newcomm) *newcomm = NCCL_COMM_NULL;
+    return ncclGroupErrCheck(ncclInvalidArgument);
+  }
+
   NCCLCHECK(ncclGroupStartInternal());
   // Handle error mode by setting abort flags and waiting for kernels to complete and unset the flags
   // to avoid bootstrap issues
