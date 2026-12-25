@@ -60,6 +60,9 @@ rtc:
   Unit_RTC_LinkerAPI_Negative:
     <<: *level_default
     tags: [link]
+  Unit_RTC_LinkCreate_WallTimeOption:
+    <<: *level_default
+    tags: [link]
   Unit_RTC_LinkDestroy_Negative:
     <<: *level_default
     tags: [link]
@@ -71,6 +74,9 @@ rtc:
     tags: [link]
   Unit_RTC_LinkerAPI:
     level: [*level_0, *level_default]
+    tags: [link]
+  Unit_RTC_LinkCreate_OptimizationLevel:
+    <<: *level_default
     tags: [link]
   Unit_RTC_LinkAddFile_Negative:
     <<: *level_default

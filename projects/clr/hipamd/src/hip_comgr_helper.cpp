@@ -732,9 +732,21 @@ bool LinkProgram::isLinkerValid(LinkProgram* link_program) {
 bool LinkProgram::AddLinkerOptions(unsigned int num_options, hipJitOption* options_ptr,
                                    void** options_vals_ptr) {
   for (size_t opt_idx = 0; opt_idx < num_options; ++opt_idx) {
-    if (options_vals_ptr[opt_idx] == nullptr) {
-      LogError("Options value can not be nullptr");
-      return false;
+    // Scalar options carry their value in the slot itself, where 0 is a valid value. Only the
+    // options whose slot is used as a pointer can not be nullptr.
+    switch (options_ptr[opt_idx]) {
+      case hipJitOptionInfoLogBuffer:
+      case hipJitOptionErrorLogBuffer:
+      case hipJitOptionGlobalSymbolNames:
+      case hipJitOptionGlobalSymbolAddresses:
+      case hipJitOptionIRtoISAOptExt:
+        if (options_vals_ptr[opt_idx] == nullptr) {
+          LogError("Options value can not be nullptr");
+          return false;
+        }
+        break;
+      default:
+        break;
     }
     switch (options_ptr[opt_idx]) {
       case hipJitOptionMaxRegisters:
@@ -744,7 +756,7 @@ bool LinkProgram::AddLinkerOptions(unsigned int num_options, hipJitOption* optio
         link_args_.threads_per_block_ = *(reinterpret_cast<uint64_t*>(&options_vals_ptr[opt_idx]));
         break;
       case hipJitOptionWallTime:
-        link_args_.wall_time_ = *(reinterpret_cast<float*>(options_vals_ptr[opt_idx]));
+        // CUDA only output option. The value slot is not a pointer and must not be dereferenced.
         break;
       case hipJitOptionInfoLogBuffer: {
         link_args_.info_log_ = (reinterpret_cast<char*>(options_vals_ptr[opt_idx]));
