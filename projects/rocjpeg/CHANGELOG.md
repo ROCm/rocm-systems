@@ -18,6 +18,7 @@ Documentation for rocJPEG is available at
 * Fixed `rocJpegDestroy` sometimes crashing on the handle from a `rocJpegCreate` call that failed to initialize the hardware JPEG decoder.
 * Fixed `rocJpegStreamParse` returning `ROCJPEG_STATUS_BAD_JPEG`, the status for a corrupt stream, for valid baseline JPEG images coded in more than one scan, for example one scan per component (non-interleaved). It now returns `ROCJPEG_STATUS_JPEG_NOT_SUPPORTED` for them. Decoding such images remains unsupported.
 * Fixed the YUV planar output of 4:2:0 and 4:2:2 images writing the V channel with the pitch of the U channel. When the two pitches differed, the V rows were written in the wrong place, and with a V pitch smaller than the U pitch, past the end of the V channel.
+* Fixed `rocJpegCreate` aborting the process when `/dev/dri` has an entry whose name starts with `renderD` but is not a render node name, such as `renderD`, `renderDabc`, or `renderD99999999999`. These entries are now skipped. `rocJpegCreate` also no longer lets an exception from initializing the decoder escape; it returns `ROCJPEG_STATUS_NOT_INITIALIZED` instead.
 * Fixed a race between `rocJpegDestroy` on the last handle and a concurrent `rocJpegCreate` that could leave the new handle without the runtime-loaded VA library, so its next VA call crashed.
 
 ## rocJPEG 1.14.0 for ROCm 10.3.0

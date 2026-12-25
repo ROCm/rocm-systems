@@ -3829,6 +3829,107 @@ int RocJpegApiNegativeTests::CheckCrossDeviceDecode(int handle_device, int calle
     return EXIT_SUCCESS;
 }
 
+#if defined(__linux__)
+#include <dirent.h>
+#include <dlfcn.h>
+
+// TestCreateSkipsUnparsableDriEntries makes /dev/dri list one more entry, which it cannot create as a real device
+// node without root. Functions defined in the executable take precedence over libc's for every library, librocjpeg
+// included, so these wrappers pass each call on to libc and only append g_extra_dri_entry to a listing of /dev/dri
+// while it is set.
+namespace {
+const char *g_extra_dri_entry = nullptr;  // The name of the extra /dev/dri entry, or nullptr for none.
+DIR *g_dri_dir = nullptr;                 // The open listing of /dev/dri, if any.
+bool g_extra_dri_entry_listed = false;    // The extra entry was already returned for g_dri_dir.
+int g_extra_dri_entry_reads = 0;          // The number of /dev/dri listings that returned the extra entry.
+
+template <typename Fn>
+Fn NextSymbol(const char *name) {
+    return reinterpret_cast<Fn>(dlsym(RTLD_NEXT, name));
+}
+
+// Returns the extra entry once at the end of a /dev/dri listing, and next otherwise.
+template <typename Dirent>
+Dirent *ExtraDriEntry(DIR *dir, Dirent *next) {
+    if (next != nullptr || dir != g_dri_dir || g_extra_dri_entry == nullptr || g_extra_dri_entry_listed) {
+        return next;
+    }
+    static Dirent entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.d_ino = 1;
+    entry.d_reclen = sizeof(entry);
+    entry.d_type = DT_CHR;
+    strncpy(entry.d_name, g_extra_dri_entry, sizeof(entry.d_name) - 1);
+    g_extra_dri_entry_listed = true;
+    g_extra_dri_entry_reads++;
+    return &entry;
+}
+}  // namespace
+
+extern "C" {
+DIR *opendir(const char *name) {
+    static auto real_opendir = NextSymbol<DIR *(*)(const char *)>("opendir");
+    DIR *dir = real_opendir(name);
+    if (dir != nullptr && strcmp(name, "/dev/dri") == 0) {
+        g_dri_dir = dir;
+        g_extra_dri_entry_listed = false;
+    }
+    return dir;
+}
+
+int closedir(DIR *dir) {
+    static auto real_closedir = NextSymbol<int (*)(DIR *)>("closedir");
+    if (dir == g_dri_dir) {
+        g_dri_dir = nullptr;
+    }
+    return real_closedir(dir);
+}
+
+struct dirent *readdir(DIR *dir) {
+    static auto real_readdir = NextSymbol<struct dirent *(*)(DIR *)>("readdir");
+    return ExtraDriEntry(dir, real_readdir(dir));
+}
+
+struct dirent64 *readdir64(DIR *dir) {
+    static auto real_readdir64 = NextSymbol<struct dirent64 *(*)(DIR *)>("readdir64");
+    return ExtraDriEntry(dir, real_readdir64(dir));
+}
+}
+#endif
+
+int RocJpegApiNegativeTests::TestCreateSkipsUnparsableDriEntries() {
+#if !defined(__linux__)
+    std::cout << "info: Skipping the rocJpegCreate tests with extra /dev/dri entries, which need Linux" << std::endl;
+    return EXIT_SUCCESS;
+#else
+    std::cout << "info: Executing rocJpegCreate tests with /dev/dri entries that are not render nodes" << std::endl;
+    // Names that start with "renderD" but are not render nodes: no number, letters, a negative number, a number too
+    // large for an int, and a number followed by letters. rocJpegCreate must skip each one and still succeed.
+    const char *entry_names[] = {"renderD", "renderDabc", "renderD-1", "renderD99999999999", "renderD128x"};
+    for (const char *entry_name : entry_names) {
+        g_extra_dri_entry = entry_name;
+        g_extra_dri_entry_reads = 0;
+        RocJpegHandle handle = nullptr;
+        RocJpegStatus rocjpeg_status = rocJpegCreate(ROCJPEG_BACKEND_HARDWARE, 0, &handle);
+        g_extra_dri_entry = nullptr;
+        // rocJpegCreate returns the handle even if initializing it fails, so it is destroyed whatever the status.
+        std::unique_ptr<void, RocJpegHandleDeleter> handle_owner(handle);
+        if (g_extra_dri_entry_reads == 0) {
+            std::cerr << "rocJpegCreate never listed the extra /dev/dri entry " << entry_name
+                      << ", so this test checked nothing" << std::endl;
+            return EXIT_FAILURE;
+        }
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegCreate on device 0 with an extra /dev/dri entry named " << entry_name
+                      << ": Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << " ("
+                      << rocjpeg_status << ")" << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+    return EXIT_SUCCESS;
+#endif
+}
+
 int RocJpegApiNegativeTests::TestCrossDeviceDecode() {
     std::cout << "info: Executing cross-device decode tests" << std::endl;
     int num_devices = 0;
@@ -4129,7 +4230,8 @@ int RocJpegApiNegativeTests::TestOddDimensionChroma() {
 }
 
 int RocJpegApiNegativeTests::RunTests() {
-    if (TestInvalidStreamCreate() || TestInvalidStreamParse () || TestInvalidStreamDestroy() || TestInvalidCreate() || TestInvalidDestroy() ||
+    if (TestInvalidStreamCreate() || TestInvalidStreamParse () || TestInvalidStreamDestroy() || TestInvalidCreate() ||
+        TestCreateSkipsUnparsableDriEntries() || TestInvalidDestroy() ||
         TestInvalidGetImageInfo() || TestInvalidDecode() || TestInvalidDecodeBatched() || TestUnsupportedSamplingDecode() ||
         TestComponentIdentifiers() ||
         TestInvalidGetErrorName() || TestPlanarChromaPitches() || TestInvalidGetDecoderCaps() || TestStreamParseFuzz() ||
