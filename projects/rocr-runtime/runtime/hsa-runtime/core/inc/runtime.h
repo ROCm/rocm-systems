@@ -1132,6 +1132,21 @@ class Runtime {
      */
     __forceinline core::Agent* drmAgent() const { return drm_owner ? drm_owner : agentOwner(); }
 
+    /**
+     * @brief True if @p target maps this handle's own driver allocation rather than importing an
+     * exported copy of it. On Windows the thunk maps the owning allocation directly, so the owning
+     * GPU agent needs no export/import round trip; each round trip creates a shared NT handle and
+     * opens a second resource.
+     */
+    bool UsesOwnDriverHandle(const core::Agent* target) const {
+      if (drm_owner == target) return true;
+#if !defined(__linux__) && !defined(__FreeBSD__)
+      return !imported && target == agentOwner();
+#else
+      return false;
+#endif
+    }
+
     const MemoryRegion* region;
     int ref_count;
     int use_count;

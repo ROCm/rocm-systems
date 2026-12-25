@@ -394,6 +394,11 @@ HSAKMT_STATUS hsaKmtFreeMemoryInternal(void *MemoryAddress,
     if (it->second.dmabuf_fd >= 0) {
 #if defined(__linux__)
       close(it->second.dmabuf_fd);
+#else
+      // hsaKmtExportDMABufHandle caches the shared NT handle here and hands out duplicates. An
+      // open NT handle keeps the resource alive, so the cache is closed with the allocation;
+      // outstanding duplicates keep the memory alive until their owners close them.
+      CloseHandle(reinterpret_cast<HANDLE>(static_cast<intptr_t>(it->second.dmabuf_fd)));
 #endif
       it->second.dmabuf_fd = -1;
     }
@@ -641,7 +646,17 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtExportDMABufHandle(void *MemoryAddress,
 #if defined(__linux__)
     *DMABufFd = dup(it->second.dmabuf_fd);
 #else
-    *DMABufFd = it->second.dmabuf_fd;
+    // Hand out a caller-owned duplicate, as Linux does with dup(). The cached handle is closed
+    // when the allocation is freed; the duplicate keeps the memory alive until the caller closes
+    // it, so an export stays valid across the exporter's free.
+    HANDLE dup_handle = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(),
+                         reinterpret_cast<HANDLE>(static_cast<intptr_t>(it->second.dmabuf_fd)),
+                         GetCurrentProcess(), &dup_handle, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+      *DMABufFd = -1;
+      return HSAKMT_STATUS_ERROR;
+    }
+    *DMABufFd = static_cast<int>(reinterpret_cast<intptr_t>(dup_handle));
 #endif
     return HSAKMT_STATUS_SUCCESS;
   }
@@ -1433,16 +1448,33 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryVaUnmap(HsaMemoryObjectHandle Handle,
 	return HSAKMT_STATUS_SUCCESS;
 }
 
-HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFree(HsaMemoryObjectHandle Handle)
-{
-	CHECK_DXG_OPEN();
-	// On DXG, handle cleanup is managed through the DXG memory management path.
-	// Validate the handle and return success.
-	wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
-	if (!gpu_mem) {
-		return HSAKMT_STATUS_INVALID_HANDLE;
-	}
-	return HSAKMT_STATUS_SUCCESS;
+HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFree(HsaMemoryObjectHandle Handle) {
+  CHECK_DXG_OPEN();
+  // On DXG, handle cleanup is managed through the DXG memory management path.
+  // Validate the handle and return success.
+  wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
+  if (!gpu_mem) {
+    return HSAKMT_STATUS_INVALID_HANDLE;
+  }
+#if !defined(__linux__)
+  // A handle hsaKmtHandleImport created for a memory-only import (VMM access to a shareable
+  // handle) owns its GpuMemory and allocation_map_ entry: release them. import_dmabuf_fd keys
+  // that entry by the handle aperture address. Any other handle is an alias of an allocation
+  // owned elsewhere and is released by hsaKmtFreeMemory.
+  void* key = nullptr;
+  {
+    std::lock_guard<std::mutex> guard(*allocation_map_lock_);
+    wsl::thunk::GpuMemoryDescFlags flags;
+    flags.reserved = gpu_mem->Flags();
+    if (flags.is_imported_vram_vmem) {
+      void* ape_key = reinterpret_cast<void*>(gpu_mem->HandleApeAddress());
+      auto it = allocation_map_->find(ape_key);
+      if (it != allocation_map_->end() && it->second.handle == Handle) key = ape_key;
+    }
+  }
+  if (key != nullptr) return hsaKmtFreeMemoryInternal(key, 0, true);
+#endif
+  return HSAKMT_STATUS_SUCCESS;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFreePreserveMetadata(HsaMemoryObjectHandle Handle)
