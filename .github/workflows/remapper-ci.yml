@@ -1,0 +1,62 @@
+name: Remapper CI
+
+on:
+  pull_request:
+    paths:
+      - 'projects/remapper/**'
+      - '.github/workflows/remapper-ci.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'projects/remapper/**'
+      - '.github/workflows/remapper-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Remapper on Rust ${{ matrix.rust }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        rust: ['1.85.0', stable]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: projects/remapper
+
+      - name: Install Rust, Clippy and rustfmt
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+          rustc --version
+
+      - name: Install Python test dependencies and ROCm tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/remapper-venv"
+          source "$RUNNER_TEMP/remapper-venv/bin/activate"
+          python -m pip install pytest numpy
+          python -m pip install --index-url https://stable.repo.amd.com/rocm/core/whl-next/ rocm-sdk-core==10.2.0
+          sdk=$(python -c 'from pathlib import Path; import _rocm_sdk_core; print(Path(_rocm_sdk_core.__file__).parent)')
+          # The core wheel ships the versioned HSA library and LLVM under lib/.
+          ln -s libhsa-runtime64.so.1 "$sdk/lib/libhsa-runtime64.so"
+          "$sdk/lib/llvm/bin/llvm-mc" --version
+          "$sdk/lib/llvm/bin/llvm-objdump" --version
+          "$sdk/lib/llvm/bin/ld.lld" --version
+          # Cargo links against the wheel via ROCM_PATH. Its test executables
+          # also need the HSA runtime on the loader path on CPU-only runners.
+          echo "LD_LIBRARY_PATH=$sdk/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+          echo "REMAPPER_LLVM_BIN=$sdk/lib/llvm/bin" >> "$GITHUB_ENV"
+          cmake -S projects/remapper -B build/remapper -DROCM_PATH="$sdk" \
+            -DPython3_EXECUTABLE="$VIRTUAL_ENV/bin/python" -DBUILD_TESTING=ON -DREMAPPER_LINT_TESTS=ON
+
+      - name: Build and run Cargo tests, Clippy, rustfmt and Python tests
+        run: |
+          cmake --build build/remapper
+          ctest --test-dir build/remapper --output-on-failure --no-tests=error
