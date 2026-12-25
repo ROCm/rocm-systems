@@ -92,15 +92,18 @@ inline bool isQuickLevel() {
 #endif
 
 // Not thread-safe
+// REQUIRE runs on success too so Catch2 counts the check; the message is only built on failure.
 #define HIP_CHECK(error)                                                                           \
   {                                                                                                \
     hipError_t localError = error;                                                                 \
-    if ((localError != hipSuccess) && (localError != hipErrorPeerAccessAlreadyEnabled)) {          \
-      INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError              \
-                     << "\n    Str: " << #error << "\n    In File: " << __FILE__                   \
-                     << "\n    At line: " << __LINE__);                                            \
-      REQUIRE(false);                                                                              \
+    bool hipCheckOk =                                                                              \
+        (localError == hipSuccess) || (localError == hipErrorPeerAccessAlreadyEnabled);            \
+    if (!hipCheckOk) {                                                                             \
+      UNSCOPED_INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError     \
+                              << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
+                              << "\n    At line: " << __LINE__);                                   \
     }                                                                                              \
+    REQUIRE(hipCheckOk);                                                                           \
   }
 
 #define HIP_CHECK_IGNORED_RETURN(error, ignoredError)                                              \
@@ -112,12 +115,14 @@ inline bool isQuickLevel() {
                      << "\n    At line: " << __LINE__);                                            \
       return;                                                                                      \
     }                                                                                              \
-    if ((localError != hipSuccess) && (localError != hipErrorPeerAccessAlreadyEnabled)) {          \
-      INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError              \
-                     << "\n    Str: " << #error << "\n    In File: " << __FILE__                   \
-                     << "\n    At line: " << __LINE__);                                            \
-      REQUIRE(false);                                                                              \
+    bool hipCheckOk =                                                                              \
+        (localError == hipSuccess) || (localError == hipErrorPeerAccessAlreadyEnabled);            \
+    if (!hipCheckOk) {                                                                             \
+      UNSCOPED_INFO("Error: " << hipGetErrorString(localError) << "\n    Code: " << localError     \
+                              << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
+                              << "\n    At line: " << __LINE__);                                   \
     }                                                                                              \
+    REQUIRE(hipCheckOk);                                                                           \
   }
 
 // Threaded HIP_CHECKs
@@ -225,12 +230,13 @@ inline std::string& threadInfoMessageBuffer() {
 #define HIPRTC_CHECK(error)                                                                        \
   {                                                                                                \
     auto localError = error;                                                                       \
-    if (localError != HIPRTC_SUCCESS) {                                                            \
-      INFO("Error: " << hiprtcGetErrorString(localError) << "\n    Code: " << localError           \
-                     << "\n    Str: " << #error << "\n    In File: " << __FILE__                   \
-                     << "\n    At line: " << __LINE__);                                            \
-      REQUIRE(false);                                                                              \
+    bool hiprtcCheckOk = (localError == HIPRTC_SUCCESS);                                           \
+    if (!hiprtcCheckOk) {                                                                          \
+      UNSCOPED_INFO("Error: " << hiprtcGetErrorString(localError) << "\n    Code: " << localError  \
+                              << "\n    Str: " << #error << "\n    In File: " << __FILE__          \
+                              << "\n    At line: " << __LINE__);                                   \
     }                                                                                              \
+    REQUIRE(hiprtcCheckOk);                                                                        \
   }
 
 // Check that an expression, errorExpr, evaluates to the expected error_t, expectedError.
