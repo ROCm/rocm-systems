@@ -639,9 +639,11 @@ hipError_t capturehipLaunchByPtr(hipStream_t& stream, hipFunction_t func, dim3 b
   return hipSuccess;
 }
 
-hipError_t capturehipLaunchCooperativeKernel(hipStream_t& stream, const void*& f, dim3& gridDim,
-                                             dim3& blockDim, void**& kernelParams,
-                                             uint32_t& sharedMemBytes) {
+hipError_t capturehipLaunchCooperativeKernel(hipStream_t& stream, const void*& f,
+                                             dim3& gridDim, dim3& blockDim,
+                                             void**& kernelParams, uint32_t& sharedMemBytes,
+                                             dim3& clusterDim, bool& clusterDimsSpecified,
+                                             const amd::DynDataPrefetchConfig* dynDataPrefetchConfig) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node LaunchCooperativeKernel on stream : %p", stream);
   if (!hip::isValid(stream)) {
@@ -657,13 +659,19 @@ hipError_t capturehipLaunchCooperativeKernel(hipStream_t& stream, const void*& f
   nodeParams.sharedMemBytes = sharedMemBytes;
   nodeParams.extra = nullptr;
 
+  const dim3 nodeClusterDim = clusterDimsSpecified ? clusterDim : dim3(0, 0, 0);
   hip::GraphNode* pGraphNode;
   hipError_t status =
       ihipGraphAddKernelNode(&pGraphNode, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
                              s->GetLastCapturedNodes().size(), &nodeParams, nullptr, true,
-                             amd::NDRangeKernelCommand::CooperativeGroups, s->DeviceId());
+                             amd::NDRangeKernelCommand::CooperativeGroups, s->DeviceId(),
+                             0, 0, 0, nodeClusterDim);
   if (status != hipSuccess) {
     return status;
+  }
+  if (dynDataPrefetchConfig != nullptr && dynDataPrefetchConfig->isEnabled()) {
+    static_cast<hip::GraphKernelNode*>(pGraphNode)
+        ->SetDynDataPrefetchConfig(*dynDataPrefetchConfig);
   }
   s->SetLastCapturedNode(pGraphNode);
 
