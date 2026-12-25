@@ -26,8 +26,8 @@
 #include "core/config.hpp"
 #include "core/gpu.hpp"
 #include "core/state.hpp"
-#include "services/cpu_hw_counter/papi_service.hpp"
-#include "services/cpu_hw_counter/probe_interface.hpp"
+#include "services/papi_counter/papi_service.hpp"
+#include "services/papi_counter/probe_interface.hpp"
 
 #include <timemory/backends/hardware_counters.hpp>
 #include <timemory/components.hpp>
@@ -1374,8 +1374,8 @@ report(std::int32_t level, const std::string& message)
 // without --verbose.
 void
 report_unavailable_components(
-    const rocprofsys::services::cpu_hw_counter::probe_interface& probe,
-    const std::vector<rocprofsys::backends::papi::event_info>&   events)
+    const rocprofsys::services::papi_counter::probe_interface& probe,
+    const std::vector<rocprofsys::backends::papi::event_info>& events)
 {
     const bool has_thread_events = std::ranges::any_of(events, [](const auto& event) {
         return event.scope == rocprofsys::backends::papi::event_scope::thread;
@@ -1393,7 +1393,7 @@ query_cpu_hw_counters()
 {
     try
     {
-        const rocprofsys::services::cpu_hw_counter::papi_service<
+        const rocprofsys::services::papi_counter::papi_service<
             rocprofsys::backends::papi::wrapper, rocprofsys::backends::posix::backend>
                    service;
         const auto events = service.probe();
