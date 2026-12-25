@@ -167,6 +167,12 @@ release(uint, HIP_LAUNCH_BLOCKING, 0,                                         \
         "same as AMD_SERIALIZE_KERNEL=2")                                     \
 release(bool, PAL_ALWAYS_RESIDENT, false,                                     \
         "Force memory resources to become resident at allocation time")       \
+release(bool, PAL_ADMISSION_CHECK, true,                                      \
+        "Fail APU allocations that do not fit available memory, instead of"   \
+        " failing the next GPU submission (always-resident memory only)")     \
+release(bool, PAL_REPORT_ADAPTER_MEMORY, false,                               \
+        "Include GPU memory used by all processes on the adapter in the free" \
+        " memory reported on APUs")                                           \
 release(uint, HIP_HOST_COHERENT, 0,                                           \
         "Coherent memory in hipHostMalloc, 0x1 = memory is coherent with host"\
         "0x0 = memory is not coherent between host and GPU")                  \

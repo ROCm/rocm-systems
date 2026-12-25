@@ -189,6 +189,8 @@ class NullDevice : public amd::Device {
                       uint numExclusiveComputeRings,  //!< Number of exclusive compute rings
                       Pal::IDevice* pal_device        //!< PAL device for which info is filled
   );
+
+  uint64_t gartCredit_ = 0;
 };
 
 //! Forward declarations
@@ -444,6 +446,7 @@ class Device : public NullDevice {
 
   //! Retrieves information about free memory on a GPU device
   virtual bool globalFreeMemory(size_t* freeMemory) const;
+  bool globalFreeMemory(size_t* freeMemory, uint64_t* sharedUsage) const;
 
   /**
    * @brief Read data from a file to device memory.
@@ -555,6 +558,8 @@ class Device : public NullDevice {
 
   //! Initialize heap resources if uninitialized
   bool initializeHeapResources();
+
+  bool canAllocateBacking(uint64_t size, bool host = false) const;
 
   //! Set HW sampler to the specified state
   void fillHwSampler(uint32_t state,                       //!< Sampler's OpenCL state

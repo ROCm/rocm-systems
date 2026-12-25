@@ -363,10 +363,10 @@ void NullDevice::fillDeviceInfo(const Pal::DeviceProperties& palProp,
 
   // The aperture is host DRAM the GPU addresses directly, so discount it by at most
   // 25%, capped at 4 GiB, rather than the 50/75% heuristic. Applies to every APU.
-  const uint64_t gartCredit = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
+  gartCredit_ = gartSize - std::min<uint64_t>(gartSize / 4, 4 * Gi);
 
   if (settings().apuSystem_) {
-    info_.globalMemSize_ += gartCredit;
+    info_.globalMemSize_ += gartCredit_;
   }
 
   // Find the largest heap form FB memory
@@ -2035,7 +2035,45 @@ bool Device::unbindExternalDevice(uint flags, void* const pDevice[], void* pCont
   return true;
 }
 
+
+bool Device::canAllocateBacking(uint64_t size, bool host) const {
+  if (!PAL_ADMISSION_CHECK || !amd::IS_HIP || !settings().apuSystem_ ||
+      !settings().alwaysResident_ || !heapInitComplete_) {
+    return true;
+  }
+  const auto availableBytes = [this, host]() -> uint64_t {
+    size_t freeMemory[2] = {};
+    uint64_t sharedUsage = std::numeric_limits<uint64_t>::max();
+    if (!globalFreeMemory(freeMemory, &sharedUsage)) {
+      return std::numeric_limits<uint64_t>::max();
+    }
+    uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
+    const uint64_t cache = resourceCache().cacheSize();
+    available = (available > cache) ? available - cache : 0;
+    if (host && sharedUsage != std::numeric_limits<uint64_t>::max()) {
+      const uint64_t hostFree = (gartCredit_ > sharedUsage) ? gartCredit_ - sharedUsage : 0;
+      available = std::min(available, hostFree);
+    }
+    return available;
+  };
+  uint64_t available = availableBytes();
+  if (size > available && resourceCache().free()) {
+    available = availableBytes();
+  }
+  if (size > available) {
+    LogPrintfError("%s backing admission: %llu bytes exceed available %llu bytes",
+                   host ? "Host" : "Device", static_cast<unsigned long long>(size),
+                   static_cast<unsigned long long>(available));
+    return false;
+  }
+  return true;
+}
+
 bool Device::globalFreeMemory(size_t* freeMemory) const {
+  return globalFreeMemory(freeMemory, nullptr);
+}
+
+bool Device::globalFreeMemory(size_t* freeMemory, uint64_t* sharedUsage) const {
   constexpr uint32_t TotalFreeMemory = 0;
   constexpr uint32_t LargestFreeBlock = 1;
 
@@ -2076,6 +2114,15 @@ bool Device::globalFreeMemory(size_t* freeMemory) const {
     if (apu_system) {
       os_alloced += mem_budget_info.usage[Pal::GpuHeapGroupNonLocal];
       os_cached = resourceCache().cacheSize();
+      Pal::AdapterSegmentResidency segResidency = {};
+      if ((sharedUsage != nullptr || PAL_REPORT_ADAPTER_MEMORY) &&
+          iDev()->QueryAdapterSegmentResidency(&segResidency) == Pal::Result::Success) {
+        const uint64_t adapterUsage = segResidency.dedicatedResident + segResidency.sharedResident;
+        os_alloced = std::max<Pal::gpusize>(os_alloced, adapterUsage);
+        if (sharedUsage != nullptr) {
+          *sharedUsage = segResidency.sharedResident;
+        }
+      }
     }
     // Avoid possible negative values in case of alignments
     if (os_alloced > os_cached) {
