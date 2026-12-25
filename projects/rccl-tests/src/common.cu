@@ -2530,6 +2530,18 @@ static testResult_t createTestDevComms(ncclComm_t* comms, int nComms, ncclDevCom
 }
 
 static testResult_t destroyTestDevComms(ncclComm_t* comms, int nComms, ncclDevComm* devComms, int nDevComms) {
+  // hipFree in the window deregistration below waits for each stream's last
+  // command to be marked complete by a HIP completion callback. On gfx1250 with
+  // CP signal hints that callback can stay pending forever after the GPU is idle,
+  // because the completion interrupt never arrives. hipDeviceSynchronize instead
+  // checks the completion signals and retires those commands, so hipFree has
+  // nothing left to wait for.
+  for (int i = 0; i < nComms; i++) {
+    int dev;
+    NCCLCHECK(ncclCommCuDevice(comms[i], &dev));
+    CUDACHECK(cudaSetDevice(dev));
+    CUDACHECK(cudaDeviceSynchronize());
+  }
   for (int i = 0; i < nComms; i++) {
     for (int k = nDevComms - 1; k >= 0; k--) {
       NCCLCHECK(ncclDevCommDestroy(comms[i], devComms + i*testMaxDevComms + k));
