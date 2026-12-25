@@ -773,7 +773,8 @@ def _worker(fn, rank, nranks, uid, backend, barrier, queue, kwargs, env):
 
 class _Rendezvous(threading.Thread):
     """Node 0's TCP service: ``UID <run>`` -> that run's unique id; ``BAR <run> <round>`` -> GO
-    once every node has asked. Runs are numbered in launch order, the same on every node."""
+    once every node has asked; ``ABORT <run>`` -> that run's held and later BARs get ABORT.
+    Runs are numbered in launch order, the same on every node."""
 
     def __init__(self, port, nodes):
         super().__init__(daemon=True)
@@ -783,6 +784,7 @@ class _Rendezvous(threading.Thread):
         self.uids = {}
         self.uid_waiters = {}
         self.rounds = {}
+        self.aborted = set()
 
     def publish(self, run, uid):
         with self.lock:
@@ -807,7 +809,7 @@ class _Rendezvous(threading.Thread):
             try:
                 kind, *args = _recv_line(conn).split()
                 args = [int(a) for a in args]
-                if (kind, len(args)) not in (("UID", 1), ("BAR", 2)):
+                if (kind, len(args)) not in (("UID", 1), ("BAR", 2), ("ABORT", 1)):
                     raise ValueError(kind)
             except (OSError, ValueError):
                 conn.close()    # not one of ours; the service must outlive it
@@ -820,6 +822,13 @@ class _Rendezvous(threading.Thread):
                         release = [(conn, self.uids[args[0]])]
                     else:
                         self.uid_waiters.setdefault(args[0], []).append(conn)
+                elif kind == "ABORT":
+                    self.aborted.add(args[0])
+                    release = [(conn, b"OK")]
+                    for key in [k for k in self.rounds if k[0] == args[0]]:
+                        release += [(c, b"ABORT") for c in self.rounds.pop(key)]
+                elif args[0] in self.aborted:
+                    release = [(conn, b"ABORT")]
                 else:
                     waiting = self.rounds.setdefault(tuple(args), [])
                     waiting.append(conn)
@@ -884,12 +893,20 @@ class NodesBarrier:
     def wait(self):
         self.local.wait()
         if self.leader:
-            _request(self.addr, f"BAR {self.run} {self.round}", self.timeout)
+            reply = _request(self.addr, f"BAR {self.run} {self.round}", self.timeout)
+            if reply != b"GO":
+                self.local.abort()
+                raise threading.BrokenBarrierError(f"run {self.run}: a rank on another node failed")
         self.round += 1
         self.local.wait()
 
     def abort(self):
+        """Break this node's barrier, and every node's through the rendezvous."""
         self.local.abort()
+        try:
+            _request(self.addr, f"ABORT {self.run}", min(self.timeout, 10))
+        except OSError:
+            pass  # best effort: the other nodes then stop at their --timeout
 
 
 def _share_unique_id(nodes, node_rank, rendezvous, run, timeout):
