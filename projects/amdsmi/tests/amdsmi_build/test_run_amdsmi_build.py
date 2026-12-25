@@ -1029,6 +1029,97 @@ class UpgradeSetuptoolsTests(unittest.TestCase):
 
     def test_other_managers_skip_libexpat_update(self):
         self.assertEqual(self._run("dnf"), ["pip-upgrade"])
+class Cxx20CompilerTests(unittest.TestCase):
+    def _cfg(self, package_manager="apt"):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        tmp = Path(tmpdir.name)
+        return rab.RunnerConfig(
+            project_dir=tmp / "amdsmi",
+            build_dir=tmp / "build",
+            package_manager=package_manager,
+            package_format="deb" if package_manager == "apt" else "rpm",
+            log_dir=tmp / "logs",
+            test_results_dir=tmp / "results",
+            retries=1,
+            build_type="Release",
+            jobs=1,
+            os_label="Test",
+            refresh_apt=True,
+            skip_setuptools_upgrade=False,
+            install_more_itertools=False,
+            qa_rpaths=False,
+            skip_build=False,
+            skip_install=False,
+            upgrade_from=None,
+            python_interpreters=None,
+        )
+
+    def _select(self, gcc_major, package_manager="apt"):
+        commands = {}
+
+        def record(cmd, *, name, **_kwargs):
+            commands[name] = list(cmd)
+
+        with mock.patch.object(rab, "run_command", record), mock.patch.object(
+            rab, "default_gcc_major", return_value=gcc_major
+        ):
+            env = rab.cxx20_compiler_env(self._cfg(package_manager))
+        return env, commands
+
+    def test_gcc9_on_apt_installs_and_selects_gxx10(self):
+        env, commands = self._select(9)
+        self.assertEqual(env, {"CC": "gcc-10", "CXX": "g++-10"})
+        self.assertIn("g++-10", commands["apt-install-gxx"])
+        self.assertIn("apt-update-gxx", commands)
+
+    def test_gcc10_and_newer_keep_the_default_compiler(self):
+        for major in (10, 11, 13):
+            env, commands = self._select(major)
+            self.assertEqual(env, {})
+            self.assertEqual(commands, {})
+
+    def test_clang_or_no_compiler_keeps_the_default(self):
+        env, commands = self._select(None)
+        self.assertEqual(env, {})
+        self.assertEqual(commands, {})
+
+    def test_rpm_distros_are_left_alone(self):
+        env, commands = self._select(8, package_manager="dnf")
+        self.assertEqual(env, {})
+        self.assertEqual(commands, {})
+
+    def test_default_gcc_major_reads_the_predefined_macros(self):
+        gcc = "#define __GNUC__ 9\n#define __GNUC_MINOR__ 4\n"
+        clang = "#define __GNUC__ 4\n#define __clang__ 1\n"
+        for output, expected in ((gcc, 9), (clang, None), ("", None)):
+            with mock.patch.object(
+                rab.subprocess, "run", return_value=SimpleNamespace(stdout=output)
+            ):
+                self.assertEqual(rab.default_gcc_major(), expected)
+
+    def test_default_gcc_major_without_a_compiler(self):
+        with mock.patch.object(rab.subprocess, "run", side_effect=FileNotFoundError):
+            self.assertIsNone(rab.default_gcc_major())
+
+    def test_build_passes_the_selected_compiler_to_cmake(self):
+        configure_env = {}
+
+        def record(cmd, *, name, env=None, **_kwargs):
+            if name == "cmake-configure":
+                configure_env.update(env)
+
+        for patcher in (
+            mock.patch.object(rab, "run_command", record),
+            mock.patch.object(rab, "_mark_safe_git_dir"),
+            mock.patch.object(rab, "setuptools_major", return_value=84),
+            mock.patch.object(rab, "default_gcc_major", return_value=9),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        rab.build_amdsmi(self._cfg())
+        self.assertEqual(configure_env["CXX"], "g++-10")
+        self.assertEqual(configure_env["CC"], "gcc-10")
 
 
 if __name__ == "__main__":

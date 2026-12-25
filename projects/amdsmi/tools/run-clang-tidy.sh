@@ -33,6 +33,7 @@ INCLUDES=(
     "-I./rocm_smi/include"
     "-I./esmi_ib_library/include"
     "-I./tests/amd_smi_test"
+    "-I./third_party/addc-base/upstream/include"
 )
 
 ARGS=("--header-filter=.*")
