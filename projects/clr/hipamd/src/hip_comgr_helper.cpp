@@ -6,6 +6,7 @@
 
 #include "hip_comgr_helper.hpp"
 #include <atomic>
+#include <filesystem>
 #if defined(_WIN32)
 #include <process.h>
 #else
@@ -926,6 +927,13 @@ bool LinkProgram::AddLinkerDataImpl(std::string_view link_data, hipJitInputType 
 
 
 bool LinkProgram::AddLinkerFile(const std::string& file_path, hipJitInputType input_type) {
+  // A directory or a special file can be opened, but has no size that can be read in one go
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(file_path, ec)) {
+    LogPrintfError("hip link : %s is not a regular file", file_path.c_str());
+    return false;
+  }
+
   std::ifstream file_stream{file_path, std::ios_base::in | std::ios_base::binary};
   if (!file_stream.good()) {
     return false;
@@ -934,10 +942,18 @@ bool LinkProgram::AddLinkerFile(const std::string& file_path, hipJitInputType in
   file_stream.seekg(0, std::ios::end);
   std::streampos file_size = file_stream.tellg();
   file_stream.seekg(0, std::ios::beg);
+  if (file_size < 0 || !file_stream.good()) {
+    LogPrintfError("hip link : cannot get the size of %s", file_path.c_str());
+    return false;
+  }
 
   // Read the file contents
   std::vector<char> link_file_info(file_size);
   file_stream.read(link_file_info.data(), file_size);
+  if (!file_stream.good()) {
+    LogPrintfError("hip link : cannot read %s", file_path.c_str());
+    return false;
+  }
 
   file_stream.close();
 

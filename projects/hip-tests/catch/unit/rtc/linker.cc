@@ -185,6 +185,39 @@ HIP_TEST_CASE(Unit_RTC_LinkAddFile_Negative) {
   }
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *  - Passes paths that can be opened but are not readable as a file of a known size to
+ *    hiprtcLinkAddFile: a directory and, on Linux, a /proc file. The API has to report the same
+ *    error as for a missing file; no C++ exception may leave the C API.
+ * Test source
+ * ------------------------
+ *  - unit/rtc/linker.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_RTC_LinkAddFile_Negative_NotRegularFile) {
+  hiprtcLinkState linkstate{};
+  HIPRTC_CHECK(hiprtcLinkCreate(0, nullptr, nullptr, &linkstate));
+
+  SECTION("link add file - directory") {
+    const std::string directory = fs::temp_directory_path().string();
+    REQUIRE(hiprtcLinkAddFile(linkstate, HIPRTC_JIT_INPUT_LLVM_BITCODE, directory.c_str(), 0,
+                              nullptr, nullptr) == HIPRTC_ERROR_PROGRAM_CREATION_FAILURE);
+  }
+
+#if HT_LINUX
+  SECTION("link add file - /proc file") {
+    REQUIRE(hiprtcLinkAddFile(linkstate, HIPRTC_JIT_INPUT_LLVM_BITCODE, "/proc/self/status", 0,
+                              nullptr, nullptr) == HIPRTC_ERROR_PROGRAM_CREATION_FAILURE);
+  }
+#endif
+
+  HIPRTC_CHECK(hiprtcLinkDestroy(linkstate));
+}
+
 HIP_TEST_CASE(Unit_RTC_LinkAddFile_Default) {
   // Create bitcode and save it to file
   const char* options[]{"-fgpu-rdc"};
