@@ -30,7 +30,7 @@
 #include <vector>
 
 // Most SDMA queues this process may hold on the GPU, the GIN backend's included: past about 12 the GPU
-// time-slices them all (see the note in gin_anvil_sdma_armed.h).
+// time-slices them all (see the note in gin_anvil_sdma_armed.h). Checked when an armed channel is created.
 RCCL_PARAM(GinArmedMaxQueues, "GIN_ARMED_MAX_QUEUES", 12);
 
 namespace {
@@ -61,9 +61,9 @@ std::map<int, int> armedQueuesByDevice;
 std::map<std::pair<int, uint32_t>, int> armedQueuesByEngine;
 std::map<ncclGinAnvilArmedGroup*, ArmedGroupHost*> armedGroups;
 
-// SDMA queues this process holds on GPU dev: the GIN backend's (AnvilLib serves one GPU per process, so
-// all of its queues are on this GPU) and the armed channels'. Call with armedMutex held.
-int queuesOnDevice(int dev) { return (int)sdma_anvil::anvil.queuesUsed() + armedQueuesByDevice[dev]; }
+// SDMA queues this process holds on GPU dev: the GIN backend's and the armed channels'. A process may
+// drive several GPUs, so only dev's own backend queues count. Call with armedMutex held.
+int queuesOnDevice(int dev) { return (int)sdma_anvil::anvil.queuesUsedOn(dev) + armedQueuesByDevice[dev]; }
 
 // The HSA agent of HIP device dev, matched on its full PCI address, function included: on a
 // partitioned gfx1250 (DPX/CPX) each partition is one function of the device. AnvilLib maps devices

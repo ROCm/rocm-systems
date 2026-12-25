@@ -509,9 +509,15 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemotePeerQueueIsPerLocalDevice) {
   CreateOut onDev0{};
   ASSERT_EQ(tryCreate(2, 0, 0, mockAllgatherPeerTable, 1, &onDev0, /*remoteHostsOk=*/1), 0);
   const uint32_t afterDev0 = sdma_anvil::anvil.queuesUsed();
+  const uint32_t dev0Queues = sdma_anvil::anvil.queuesUsedOn(0);
+  const uint32_t dev1Before = sdma_anvil::anvil.queuesUsedOn(1);
+  EXPECT_GT(dev0Queues, 0u);
   CreateOut onDev1{};
   ASSERT_EQ(tryCreate(2, 0, 1, mockAllgatherPeerTable, 1, &onDev1, /*remoteHostsOk=*/1), 0);
   EXPECT_GT(sdma_anvil::anvil.queuesUsed(), afterDev0);
+  // The per-GPU count (the armed-channel cap uses it) moves only for the GPU that took the queues.
+  EXPECT_EQ(sdma_anvil::anvil.queuesUsedOn(0), dev0Queues);
+  EXPECT_GT(sdma_anvil::anvil.queuesUsedOn(1), dev1Before);
   const void* remoteFromDev1 = queueHandles(onDev1, 2)[1];
   EXPECT_NE(remoteFromDev1, nullptr);
   EXPECT_NE(remoteFromDev1, queueHandles(onDev0, 2)[1]);

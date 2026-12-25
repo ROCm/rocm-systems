@@ -27,7 +27,8 @@
 //   it only when the completion it has cached falls short.
 // - Each channel takes one SDMA queue. A gfx1250 GPU time-slices all its SDMA queues once it has more
 //   than about 12, so a channel is refused once the process holds RCCL_GIN_ARMED_MAX_QUEUES (default 12)
-//   SDMA queues on the GPU, the GIN Anvil SDMA backend's included.
+//   SDMA queues on the GPU, the GIN Anvil SDMA backend's included. The cap is checked when a channel is
+//   created: a communicator created afterwards still makes the backend's queues, and can pass it.
 
 #ifndef _NCCL_DEVICE_GIN_ANVIL_SDMA_ARMED_H_
 #define _NCCL_DEVICE_GIN_ANVIL_SDMA_ARMED_H_
