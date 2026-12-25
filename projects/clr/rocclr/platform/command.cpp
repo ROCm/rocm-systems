@@ -22,6 +22,18 @@
 namespace amd {
 
 // ================================================================================================
+bool LaunchParams::ValidateGridDims(const Device& device) const {
+  const auto& info = device.info();
+  for (size_t i = 0; i < 3; ++i) {
+    if (grid_[i] > info.maxGridDim_[i] ||
+        (info.maxWorkGroupCount_[i] != 0 && grid_[i] > info.maxWorkGroupCount_[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// ================================================================================================
 Event::Event(HostQueue& queue, bool profilingEnabled)
     : callbacks_(NULL),
       status_(CL_INT_MAX),
