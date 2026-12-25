@@ -29,6 +29,7 @@ extern int g_ncclTopoDumpGraphsCalls;
 extern int g_ncclTopoDumpGraphsNgraphs;
 extern std::vector<struct ncclTopoGraph*> g_ncclTopoDumpGraphsArray;
 extern std::function<ncclResult_t(struct ncclComm*, bool*)> g_ncclTopoCheckNicFused;
+extern std::function<bool()> g_ncclTopoCrossNicIsAuto;  // src/graph/search.cc ncclTopoCrossNicIsAuto
 
 extern std::function<ncclResult_t(int /*cudaDev1*/, int /*cudaDev2*/, bool* /*isXGMI*/, int /*maxInter*/)>
     g_ncclTopoGetLinkType;

@@ -21,6 +21,9 @@ ncclResult_t ncclTopoCheckCrossNicSupport(bool* supported) {
   if (supported) *supported = false;
   return ncclSuccess;
 }
+// Default false keeps the cross-NIC probe and the GIN setup hint off; probe tests flip it.
+std::function<bool()> g_ncclTopoCrossNicIsAuto = [] { return false; };
+bool ncclTopoCrossNicIsAuto() { return g_ncclTopoCrossNicIsAuto(); }
 
 ncclResult_t g_ncclTopoSearchInitResult = ncclSuccess;
 ncclResult_t ncclTopoSearchInit(struct ncclTopoSystem* system) { return g_ncclTopoSearchInitResult; }

@@ -14366,3 +14366,484 @@ TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_RateUnavailable_FallsBackToRa
     EXPECT_NE(std::string::npos, log.find("wall-clock rate unavailable")) << "rate " << rateKHz;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Cross-rail reachability probe (AICOMRCCL-4084): rcclXnicProbeTarget, rcclCrossNicProbe, rcclCrossNicDecide
+// ---------------------------------------------------------------------------
+namespace {
+// Net plugin fake for the probe. Every open is counted so tests can check each path closes what it opened.
+struct XnicNet {
+  int listens = 0, closeListens = 0, sendComms = 0, closeSends = 0, recvComms = 0, closeRecvs = 0;
+  int regs = 0, deregs = 0;
+  ncclResult_t listenResult = ncclSuccess;
+  ncclResult_t connectResult = ncclSuccess;
+  bool connectNeverReady = false;                // connect keeps returning a NULL sendComm
+  ncclResult_t acceptResult = ncclSuccess;
+  ncclResult_t sendRegMrResult = ncclSuccess;    // regMr on the send comm
+  ncclResult_t recvRegMrResult = ncclSuccess;    // regMr on a recv comm
+  ncclResult_t isendResult = ncclSuccess;
+  ncclResult_t irecvResult = ncclSuccess;
+  ncclResult_t sendTestResult = ncclSuccess;     // what test() returns for the send request
+  ncclResult_t recvTestResult = ncclSuccess;     // what test() returns for recv requests
+  int sendReq = 0, recvReq = 0;                  // addresses handed out as requests
+};
+XnicNet g_xnic;
+int g_xnicSendComm = 0, g_xnicRecvComm = 0, g_xnicListenComm = 0;
+
+ncclResult_t XnicListen(void*, int, void* handle, void** listenComm) {
+  if (g_xnic.listenResult != ncclSuccess) return g_xnic.listenResult;
+  memset(handle, 0, NCCL_NET_HANDLE_MAXSIZE);
+  g_xnic.listens++;
+  *listenComm = &g_xnicListenComm;
+  return ncclSuccess;
+}
+ncclResult_t XnicConnect(void*, int, void*, void** sendComm, ncclNetDeviceHandle_t**) {
+  if (g_xnic.connectResult != ncclSuccess) return g_xnic.connectResult;
+  if (g_xnic.connectNeverReady) {
+    *sendComm = nullptr;
+    return ncclSuccess;
+  }
+  g_xnic.sendComms++;
+  *sendComm = &g_xnicSendComm;
+  return ncclSuccess;
+}
+ncclResult_t XnicAccept(void*, void** recvComm, ncclNetDeviceHandle_t**) {
+  if (g_xnic.acceptResult != ncclSuccess) return g_xnic.acceptResult;
+  g_xnic.recvComms++;
+  *recvComm = &g_xnicRecvComm;
+  return ncclSuccess;
+}
+ncclResult_t XnicRegMr(void* comm, void*, size_t, int, void** mhandle) {
+  ncclResult_t r = comm == &g_xnicSendComm ? g_xnic.sendRegMrResult : g_xnic.recvRegMrResult;
+  if (r != ncclSuccess) return r;
+  g_xnic.regs++;
+  *mhandle = &g_xnic;
+  return ncclSuccess;
+}
+ncclResult_t XnicDeregMr(void*, void*) {
+  g_xnic.deregs++;
+  return ncclSuccess;
+}
+ncclResult_t XnicIsend(void*, void*, size_t, int, void*, void*, void** request) {
+  if (g_xnic.isendResult != ncclSuccess) return g_xnic.isendResult;
+  *request = &g_xnic.sendReq;
+  return ncclSuccess;
+}
+ncclResult_t XnicIrecv(void*, int, void**, size_t*, int*, void**, void**, void** request) {
+  if (g_xnic.irecvResult != ncclSuccess) return g_xnic.irecvResult;
+  *request = &g_xnic.recvReq;
+  return ncclSuccess;
+}
+ncclResult_t XnicTest(void* request, int* done, int*) {
+  ncclResult_t r = request == &g_xnic.sendReq ? g_xnic.sendTestResult : g_xnic.recvTestResult;
+  *done = (r == ncclSuccess);
+  return r;
+}
+ncclResult_t XnicCloseSend(void*) {
+  g_xnic.closeSends++;
+  return ncclSuccess;
+}
+ncclResult_t XnicCloseRecv(void*) {
+  g_xnic.closeRecvs++;
+  return ncclSuccess;
+}
+ncclResult_t XnicCloseListen(void*) {
+  g_xnic.closeListens++;
+  return ncclSuccess;
+}
+
+// Rank 0 of a 2-node x 2-rank comm (hosts A, B), local net device = local rank on every node.
+// Rank 0 sends to rank 3 (next node, other device); rank 3 sends to rank 0, so rank 0 accepts one comm.
+class XnicComm {
+ public:
+  explicit XnicComm(int nRanks = 4, int perHost = 2) : peers_(nRanks), comm_(new ncclComm{}) {
+    g_xnic = XnicNet{};
+    net_.name = "xnicfake";
+    net_.listen = XnicListen;
+    net_.connect = XnicConnect;
+    net_.accept = XnicAccept;
+    net_.regMr = XnicRegMr;
+    net_.deregMr = XnicDeregMr;
+    net_.isend = XnicIsend;
+    net_.irecv = XnicIrecv;
+    net_.test = XnicTest;
+    net_.closeSend = XnicCloseSend;
+    net_.closeRecv = XnicCloseRecv;
+    net_.closeListen = XnicCloseListen;
+    comm_->nRanks = nRanks;
+    comm_->rank = 0;
+    comm_->nNodes = nRanks / perHost;
+    comm_->contiguousRanksPerHost = perHost;
+    comm_->cuMemSupport = 1;
+    comm_->ncclNet = &net_;
+    comm_->abortFlag = &abort_;
+    for (int r = 0; r < nRanks; r++) peers_[r].hostHash = 0xA000 + r / perHost;
+    comm_->peerInfo = peers_.data();
+    std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
+    rcclXnicProbeRailOnly = false;
+    rcclXnicProbeReachableHostSets.clear();
+    rcclXnicProbeUnreachableHostSets.clear();
+  }
+  ncclComm* comm() { return comm_.get(); }
+  ncclPeerInfo& peer(int r) { return peers_[r]; }
+  void Abort() { abort_ = 1; }
+
+  // What the other ranks contribute: their probe info and their value in each min-agreement.
+  int peerMode = 2;     // in rcclCrossNicDecide's mode agreement
+  int peerStatus = 2;   // in the probe's status agreement
+  int agreements = 0, infoGathers = 0;
+  bool autoCrossNic = true;
+  int64_t probeParam = 1, timeoutMs = 2000;
+
+  template <typename Fn>
+  ncclResult_t Run(Fn&& fn) {
+    ScopedHook isAuto(g_ncclTopoCrossNicIsAuto, [this] { return autoCrossNic; });
+    ScopedHook param(g_loadParam, [this](const char* env, int64_t deft) {
+      if (std::strcmp(env, "CROSS_NIC_PROBE") == 0) return probeParam;
+      if (std::strcmp(env, "CROSS_NIC_PROBE_TIMEOUT_MS") == 0) return timeoutMs;
+      return deft;
+    });
+    ScopedHook localNet(g_ncclTopoGetLocalNet, [this](ncclTopoSystem*, int rank, int, int64_t* id, int* dev) {
+      *id = 0;
+      *dev = rank % comm_->contiguousRanksPerHost;
+      return ncclSuccess;
+    });
+    ScopedHook gather(g_bootstrapAllGather, [this](void*, void* data, int size) {
+      if (size == (int)sizeof(rcclXnicProbeInfo)) {
+        infoGathers++;
+        auto* info = static_cast<rcclXnicProbeInfo*>(data);
+        for (int r = 0; r < comm_->nRanks; r++) {
+          if (r == comm_->rank) continue;
+          info[r].valid = 1;
+          info[r].dev = r % comm_->contiguousRanksPerHost;
+        }
+      } else if (size == (int)sizeof(int)) {
+        // The first int agreement in rcclCrossNicDecide is the mode; the probe's is the status.
+        int* v = static_cast<int*>(data);
+        int peerValue = agreements++ == 0 && decideRun_ ? peerMode : peerStatus;
+        for (int r = 0; r < comm_->nRanks; r++)
+          if (r != comm_->rank) v[r] = peerValue;
+      }
+      return ncclSuccess;
+    });
+    ncclResult_t res = ncclNumResults;
+    log_ = RcclUnitTesting::CaptureLog([&] { res = fn(); });
+    return res;
+  }
+  ncclResult_t Probe(int* status, int* failedTarget) {
+    decideRun_ = false;
+    return Run([&] { return rcclCrossNicProbe(comm_.get(), status, failedTarget); });
+  }
+  ncclResult_t Decide(bool* crossNic, bool* demoted, bool wanted = true) {
+    decideRun_ = true;
+    agreements = 0;
+    return Run([&] { return rcclCrossNicDecide(comm_.get(), wanted, crossNic, demoted); });
+  }
+  const std::string& log() const { return log_; }
+
+ private:
+  std::vector<ncclPeerInfo> peers_;
+  std::unique_ptr<ncclComm> comm_;
+  ncclNet_t net_{};
+  uint32_t abort_ = 0;
+  bool decideRun_ = false;
+  std::string log_;
+};
+
+// Everything the probe opened was closed.
+void ExpectXnicBalanced() {
+  EXPECT_EQ(g_xnic.listens, g_xnic.closeListens);
+  EXPECT_EQ(g_xnic.sendComms, g_xnic.closeSends);
+  EXPECT_EQ(g_xnic.recvComms, g_xnic.closeRecvs);
+  EXPECT_EQ(g_xnic.regs, g_xnic.deregs);
+}
+
+std::vector<rcclXnicProbeInfo> XnicInfo(int nRanks, int perHost) {
+  std::vector<rcclXnicProbeInfo> info(nRanks);
+  for (int r = 0; r < nRanks; r++) {
+    info[r].valid = 1;
+    info[r].dev = r % perHost;
+  }
+  return info;
+}
+}  // namespace
+
+TEST_F(InitMicrotest, XnicProbeTarget_TwoBySixteen_NextNodeOtherRailAndWraps) {
+  auto info = XnicInfo(16, 8);
+  EXPECT_EQ(9, rcclXnicProbeTarget(info.data(), 0, 8, 2)) << "node 0 local 0 -> node 1 local 1";
+  EXPECT_EQ(15, rcclXnicProbeTarget(info.data(), 6, 8, 2));
+  EXPECT_EQ(8, rcclXnicProbeTarget(info.data(), 7, 8, 2)) << "local index wraps within the node";
+  EXPECT_EQ(0, rcclXnicProbeTarget(info.data(), 15, 8, 2)) << "last node wraps to node 0";
+  for (int r = 0; r < 16; r++) EXPECT_NE(info[r].dev, info[rcclXnicProbeTarget(info.data(), r, 8, 2)].dev);
+}
+
+TEST_F(InitMicrotest, XnicProbeTarget_AllRanksOnOneDevice_NoTarget) {
+  auto info = XnicInfo(16, 8);
+  for (auto& i : info) i.dev = 0;
+  for (int r = 0; r < 16; r++) EXPECT_EQ(-1, rcclXnicProbeTarget(info.data(), r, 8, 2)) << r;
+}
+
+TEST_F(InitMicrotest, XnicProbeTarget_InvalidSelfOrPeer) {
+  auto info = XnicInfo(16, 8);
+  info[0].valid = 0;
+  EXPECT_EQ(-1, rcclXnicProbeTarget(info.data(), 0, 8, 2)) << "a rank without a listen does not send";
+  info[0].valid = 1;
+  info[9].valid = 0;
+  EXPECT_EQ(10, rcclXnicProbeTarget(info.data(), 0, 8, 2)) << "skips an invalid peer";
+}
+
+TEST_F(InitMicrotest, XnicProbe_AllTransfersComplete_OkAndEverythingClosed) {
+  XnicComm c;
+  int status = -1, failed = -2;
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_EQ(rcclXnicProbeOk, status);
+  EXPECT_EQ(-1, failed);
+  EXPECT_EQ(1, g_xnic.sendComms) << "rank 0 sends to rank 3";
+  EXPECT_EQ(1, g_xnic.recvComms) << "rank 3 sends to rank 0";
+  EXPECT_EQ(1, c.infoGathers);
+  ExpectXnicBalanced();
+}
+
+TEST_F(InitMicrotest, XnicProbe_SendCompletionError_HardFail) {
+  XnicComm c;
+  g_xnic.sendTestResult = ncclRemoteError;
+  int status = -1, failed = -2;
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_EQ(rcclXnicProbeHardFail, status);
+  EXPECT_EQ(3, failed);
+  ExpectXnicBalanced();
+}
+
+TEST_F(InitMicrotest, XnicProbe_RecvCompletionError_HardFail) {
+  XnicComm c;
+  g_xnic.recvTestResult = ncclSystemError;
+  int status = -1, failed = -2;
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_EQ(rcclXnicProbeHardFail, status);
+  ExpectXnicBalanced();
+}
+
+TEST_F(InitMicrotest, XnicProbe_ConnectNeverReady_SoftFailAtDeadline) {
+  XnicComm c;
+  c.timeoutMs = 20;
+  g_xnic.connectNeverReady = true;
+  int status = -1, failed = -2;
+  auto t0 = std::chrono::steady_clock::now();
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_GE(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(20));
+  EXPECT_EQ(rcclXnicProbeSoftFail, status);
+  EXPECT_EQ(3, failed);
+  ExpectXnicBalanced();
+}
+
+TEST_F(InitMicrotest, XnicProbe_ConnectError_SoftFail) {
+  XnicComm c;
+  g_xnic.connectResult = ncclSystemError;
+  int status = -1, failed = -2;
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_EQ(rcclXnicProbeSoftFail, status);
+  ExpectXnicBalanced();
+}
+
+TEST_F(InitMicrotest, XnicProbe_AbortFlag_SoftFail) {
+  XnicComm c;
+  c.timeoutMs = 60000;  // only the abort flag can end the connect loop in time
+  c.Abort();
+  g_xnic.connectNeverReady = true;
+  int status = -1, failed = -2;
+  auto t0 = std::chrono::steady_clock::now();
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(5));
+  EXPECT_EQ(rcclXnicProbeSoftFail, status);
+  ExpectXnicBalanced();
+}
+
+// Setup errors (not completion errors) are soft: they must not latch rail-only for the process.
+TEST_F(InitMicrotest, XnicProbe_SetupErrors_SoftFailAndEverythingClosed) {
+  struct Case {
+    const char* name;
+    ncclResult_t XnicNet::*knob;
+  };
+  for (Case k : {Case{"accept", &XnicNet::acceptResult}, Case{"send regMr", &XnicNet::sendRegMrResult},
+                 Case{"recv regMr", &XnicNet::recvRegMrResult}, Case{"isend", &XnicNet::isendResult},
+                 Case{"irecv", &XnicNet::irecvResult}}) {
+    XnicComm c;
+    c.timeoutMs = 60000;  // the error, not the deadline, must end the probe
+    g_xnic.*k.knob = ncclSystemError;
+    int status = -1, failed = -2;
+    auto t0 = std::chrono::steady_clock::now();
+    ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << k.name << "\n" << c.log();
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(5)) << k.name;
+    EXPECT_EQ(rcclXnicProbeSoftFail, status) << k.name;
+    EXPECT_EQ(3, failed) << k.name;
+    EXPECT_EQ(g_xnic.listens, g_xnic.closeListens) << k.name;
+    EXPECT_EQ(g_xnic.sendComms, g_xnic.closeSends) << k.name;
+    EXPECT_EQ(g_xnic.recvComms, g_xnic.closeRecvs) << k.name;
+    EXPECT_EQ(g_xnic.regs, g_xnic.deregs) << k.name << ": every registered MR is deregistered";
+  }
+}
+
+TEST_F(InitMicrotest, XnicDecide_SetupError_DoesNotLatchRailOnly) {
+  XnicComm c;
+  g_xnic.recvRegMrResult = ncclSystemError;
+  bool crossNic = true, demoted = false;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_FALSE(crossNic);
+  EXPECT_TRUE(demoted);
+  std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
+  EXPECT_FALSE(rcclXnicProbeRailOnly);
+}
+
+TEST_F(InitMicrotest, XnicProbe_ListenFails_StillJoinsAgreement) {
+  XnicComm c;
+  g_xnic.listenResult = ncclSystemError;
+  int status = -1, failed = -2;
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_EQ(1, c.infoGathers);
+  EXPECT_EQ(1, c.agreements) << "the status agreement is reached even without a local listen";
+  EXPECT_EQ(rcclXnicProbeOk, status) << "an invalid rank neither sends nor is sent to";
+  EXPECT_EQ(0, g_xnic.sendComms);
+  ExpectXnicBalanced();
+}
+
+TEST_F(InitMicrotest, XnicProbe_PeerHardFail_AgreedHardFail) {
+  XnicComm c;
+  c.peerStatus = rcclXnicProbeHardFail;
+  int status = -1, failed = -2;
+  ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_EQ(rcclXnicProbeHardFail, status);
+  EXPECT_EQ(-1, failed) << "rank 0's own transfers succeeded";
+}
+
+TEST_F(InitMicrotest, XnicDecide_ExplicitCrossNic_NoProbeKeepsFullMesh) {
+  XnicComm c;
+  c.autoCrossNic = false;
+  bool crossNic = true, demoted = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_TRUE(crossNic);
+  EXPECT_FALSE(demoted);
+  EXPECT_EQ(1, c.agreements) << "every rank still joins the mode agreement";
+  EXPECT_EQ(0, g_xnic.listens);
+}
+
+TEST_F(InitMicrotest, XnicDecide_PeerTurnedProbeOff_NoProbe) {
+  XnicComm c;
+  c.peerMode = 0;
+  bool crossNic = true, demoted = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_TRUE(crossNic);
+  EXPECT_FALSE(demoted);
+  EXPECT_EQ(0, g_xnic.listens);
+}
+
+TEST_F(InitMicrotest, XnicDecide_LocalProbeOff_StillJoinsAgreement) {
+  XnicComm c;
+  c.probeParam = 0;
+  bool crossNic = true, demoted = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_EQ(1, c.agreements);
+  EXPECT_TRUE(crossNic);
+  EXPECT_EQ(0, g_xnic.listens);
+}
+
+TEST_F(InitMicrotest, XnicDecide_NotNeeded_NoAgreement) {
+  for (int variant = 0; variant < 4; variant++) {
+    XnicComm c;
+    bool wanted = true, crossNic = true, demoted = true;
+    if (variant == 0) wanted = false;
+    if (variant == 1) c.comm()->cuMemSupport = 0;
+    if (variant == 2) c.comm()->nNodes = 1;
+    if (variant == 3) c.comm()->contiguousRanksPerHost = INT_MAX;
+    ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted, wanted)) << variant;
+    EXPECT_EQ(0, c.agreements) << "variant " << variant;
+    EXPECT_TRUE(crossNic);
+    EXPECT_FALSE(demoted);
+  }
+}
+
+TEST_F(InitMicrotest, XnicDecide_HardFail_DemotesAndLaterCommsSkipProbe) {
+  XnicComm c;
+  g_xnic.sendTestResult = ncclRemoteError;
+  bool crossNic = true, demoted = false;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_FALSE(crossNic);
+  EXPECT_TRUE(demoted);
+  EXPECT_NE(std::string::npos, c.log().find("cross-rail probe failed")) << c.log();
+
+  int listensBefore = g_xnic.listens;
+  g_xnic.sendTestResult = ncclSuccess;
+  crossNic = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_FALSE(crossNic);
+  EXPECT_TRUE(demoted);
+  EXPECT_EQ(listensBefore, g_xnic.listens) << "rail-only is remembered; no second probe";
+}
+
+TEST_F(InitMicrotest, XnicDecide_SoftFail_CachedPerHostSetOnly) {
+  XnicComm c;
+  c.timeoutMs = 10;
+  g_xnic.connectNeverReady = true;
+  bool crossNic = true, demoted = false;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_FALSE(crossNic);
+  EXPECT_TRUE(demoted);
+  EXPECT_NE(std::string::npos, c.log().find("did not complete")) << c.log();
+  {
+    std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
+    EXPECT_FALSE(rcclXnicProbeRailOnly) << "a timeout does not mark the whole process rail-only";
+  }
+
+  g_xnic.connectNeverReady = false;
+  int listensBefore = g_xnic.listens;
+  c.peerMode = 1;  // the other ranks remembered this host set as unreachable too
+  crossNic = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_FALSE(crossNic) << "same host set: no second wait";
+  EXPECT_TRUE(demoted);
+  EXPECT_EQ(listensBefore, g_xnic.listens);
+
+  for (int r = 2; r < 4; r++) c.peer(r).hostHash = 0xC000;
+  c.peerMode = 2;
+  crossNic = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_TRUE(crossNic) << "a different host set probes again and succeeds";
+  EXPECT_FALSE(demoted);
+}
+
+TEST_F(InitMicrotest, XnicDecide_Success_CachedPerHostSet) {
+  XnicComm c;
+  bool crossNic = true, demoted = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_TRUE(crossNic);
+  EXPECT_EQ(1, g_xnic.listens);
+
+  c.peerMode = 3;  // the other ranks cached this host set too
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_EQ(1, g_xnic.listens) << "same host set: no second probe";
+
+  for (int r = 2; r < 4; r++) c.peer(r).hostHash = 0xC000;
+  c.peerMode = 2;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_EQ(2, g_xnic.listens) << "a different host set probes again";
+}
+
+TEST_F(InitMicrotest, RmaStrides_ExplicitStrideAfterProbeDemotion_DisablesHostRmaInsteadOfFailing) {
+  RmaStrideComm c;
+  c.envStride = 1;  // fits full-mesh (base stride 1) but not rail (base stride 2)
+  for (int i = 0; i < 8; i++) c.peer(i).rmaRankStride = 1;
+  ncclResult_t res = ncclNumResults;
+  {
+    ScopedHook lsa(g_computeLsaTeamSize, [](ncclComm*) { return 2; });
+    ScopedHook param(g_loadParam, [](const char* env, int64_t deft) {
+      return std::strcmp(env, "RMA_RANK_STRIDE") == 0 ? 1 : deft;
+    });
+    std::string log = RcclUnitTesting::CaptureLog([&] {
+      res = rcclResolveRmaStrides(c.comm(), /*rmaPlugin=*/true, /*crossNic=*/false, /*crossNicDemoted=*/true);
+    });
+    ASSERT_EQ(ncclSuccess, res) << log;
+    EXPECT_FALSE(c.comm()->globalRmaProxySupport);
+    EXPECT_NE(std::string::npos, log.find("after the cross-rail probe")) << log;
+  }
+  EXPECT_EQ(ncclInvalidArgument, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false))
+      << "without a probe demotion an explicit stride that does not fit still fails";
+}
