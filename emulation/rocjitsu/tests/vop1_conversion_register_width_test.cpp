@@ -7,6 +7,7 @@
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -157,6 +158,176 @@ TEST(Vop1CvtF64Registers, F64FromU32_HighWordWritten) {
     uint64_t got = fx.run(/*v_cvt_f64_u32=*/22, u, 0u);
     uint64_t want = std::bit_cast<uint64_t>(static_cast<double>(u));
     EXPECT_EQ(got, want) << "v_cvt_f64_u32 of " << u;
+  }
+}
+
+TEST(Vop1CvtF16IntAndNormMode3, Cdna3AndCdna4AccumulateDx10GatedTrapstsAndRejectDppSdwaClamp) {
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    SCOPED_TRACE(arch);
+    amdgpu::GpuMemory mem("cvt16_mode3_mem");
+    amdgpu::L2Cache l2("cvt16_mode3_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 102;
+    cfg.vgprs_per_wf = 16;
+    cfg.lds_size_kb = 64;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(test::initialize_compute_unit(cu, "cvt16_mode3_cu", cfg, &mem, &l2));
+    auto decoder = Decoder::create(arch);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
+    wf->set_exec(1ULL);
+    const uint32_t vb = wf->vgpr_alloc().base;
+
+    auto run_vop1 = [&](uint16_t op, uint32_t mode_raw, uint32_t src_val, uint32_t init_ts,
+                        uint32_t want_dst, uint32_t want_ts) {
+      wf->set_mode_raw(mode_raw);
+      wf->set_trapsts(init_ts);
+      cu->write_vgpr(vb + 0, 0, src_val);
+      cu->write_vgpr(vb + 2, 0, 0xa5a55a5au);
+      const uint32_t word = vop1_encode(op, /*vdst=*/2, /*src0=*/256);
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, &word));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), want_dst);
+      EXPECT_EQ(wf->trapsts(), want_ts);
+    };
+
+    // V_CVT_I16_F16: qNaN (0x7e00) sets INVALID (0x01) when DX10_CLAMP=0 (0x0f0), suppressed
+    // when DX10_CLAMP=1 (0x1f0); low-half write zero-extends on CDNA3/4.
+    run_vop1(cdna3::kVCvtI16F16Vop1, 0x0f0u, 0x00007e00u, 0x40u, 0u, 0x41u);
+    run_vop1(cdna3::kVCvtI16F16Vop1, 0x1f0u, 0x00007e00u, 0x40u, 0u, 0x40u);
+
+    // V_CVT_U16_F16: negative subnormal (-2^-24 = 0x8001) sets INVALID (0x01) and suppresses
+    // INPUT_DENORM (0x02) when denorms are preserved (0x0f0), vs 0x00 when flushed (0x000).
+    run_vop1(cdna3::kVCvtU16F16Vop1, 0x0f0u, 0x00008001u, 0u, 0u, 0x01u);
+    run_vop1(cdna3::kVCvtU16F16Vop1, 0x000u, 0x00008001u, 0u, 0u, 0x00u);
+    run_vop1(cdna3::kVCvtU16F16Vop1, 0x0f0u, 0x00000001u, 0u, 0u, 0x02u);
+
+    // V_CVT_NORM_I16_F16 & V_CVT_NORM_U16_F16: qNaN (0x7e00) and +2.0 (0x4000) leave TRAPSTS
+    // untouched, while sNaN (0x7c01) sets 0x01 and unflushed subnormal (0x0001) sets 0x02.
+    run_vop1(cdna3::kVCvtNormI16F16Vop1, 0x0f0u, 0x00007e00u, 0x10u, 0u, 0x10u);
+    run_vop1(cdna3::kVCvtNormI16F16Vop1, 0x0f0u, 0x00004000u, 0x10u, 0x00007fffu, 0x10u);
+    run_vop1(cdna3::kVCvtNormU16F16Vop1, 0x0f0u, 0x00007c01u, 0x10u, 0u, 0x11u);
+    run_vop1(cdna3::kVCvtNormU16F16Vop1, 0x0f0u, 0x00000001u, 0x10u, 0u, 0x12u);
+    run_vop1(cdna3::kVCvtNormU16F16Vop1, 0x1f0u, 0x00007c01u, 0x10u, 0u, 0x10u);
+
+    // VOP3 OPSEL high source + high destination preserves low 16 bits of VDST, reports
+    // pending_alu_causes() on high-half writes even when the sticky bit is already set, and
+    // isolates MODE[6] (FP_DENORM_16_64 input bit: 0x040 preserves vs 0x0b0 flushes).
+    wf->set_mode_raw(0x0f0u);
+    wf->set_trapsts(0u);
+    wf->clear_pending_alu_causes();
+    cu->write_vgpr(vb + 0, 0, 0x3c000001u); // high = +1.0, low = subnormal
+    cu->write_vgpr(vb + 2, 0, 0x12345678u);
+    const uint32_t vop3_ok[] = {
+        0xd0000002u | (uint32_t{cdna3::kVCvtNormI16F16Vop3} << 16) | (9u << 11), 256u};
+    std::unique_ptr<Instruction> inst_ok(decode_valid(*decoder, vop3_ok));
+    ASSERT_NE(inst_ok, nullptr);
+    ASSERT_TRUE(cu->execute_instruction(inst_ok.get(), *wf).succeeded());
+    EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x7fff5678u);
+    EXPECT_EQ(wf->trapsts(), 0u);
+    EXPECT_EQ(wf->pending_alu_causes(), 0u);
+
+    cu->write_vgpr(vb + 0, 0, 0x80013c00u); // high = -2^-24, low = +1.0
+    for (const auto &[mode_raw, want_pending] :
+         {std::pair{0x040u, 0x02u}, std::pair{0x0b0u, 0x00u}}) {
+      cu->write_vgpr(vb + 2, 0, 0x12345678u);
+      wf->set_mode_raw(mode_raw);
+      wf->set_trapsts(0x42u);
+      wf->clear_pending_alu_causes();
+      ASSERT_TRUE(cu->execute_instruction(inst_ok.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x00005678u);
+      EXPECT_EQ(wf->trapsts(), 0x42u);
+      EXPECT_EQ(wf->pending_alu_causes(), want_pending);
+    }
+
+    const uint32_t vop3_u16_hi[] = {
+        0xd0000002u | (uint32_t{cdna3::kVCvtU16F16Vop3} << 16) | (9u << 11), 256u};
+    std::unique_ptr<Instruction> inst_u16_hi(decode_valid(*decoder, vop3_u16_hi));
+    ASSERT_NE(inst_u16_hi, nullptr);
+    for (const auto &[mode_raw, want_pending] :
+         {std::pair{0x040u, 0x01u}, std::pair{0x0b0u, 0x00u}}) {
+      cu->write_vgpr(vb + 2, 0, 0x12345678u);
+      wf->set_mode_raw(mode_raw);
+      wf->set_trapsts(0x41u);
+      wf->clear_pending_alu_causes();
+      ASSERT_TRUE(cu->execute_instruction(inst_u16_hi.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0x00005678u);
+      EXPECT_EQ(wf->trapsts(), 0x41u);
+      EXPECT_EQ(wf->pending_alu_causes(), want_pending);
+    }
+
+    // Wave64 upper-half coverage: place the sole sNaN (0x7c01) in lane 63 while lanes 0..62 hold
+    // +1.0 (0x3c00); active lane 63 raises INVALID, and masking lane 63 off leaves TRAPSTS clean.
+    for (uint16_t vop1_op : {cdna3::kVCvtI16F16Vop1, cdna3::kVCvtNormI16F16Vop1}) {
+      for (uint32_t lane = 0; lane < 63; ++lane) {
+        cu->write_vgpr(vb + 0, lane, 0x00003c00u);
+      }
+      cu->write_vgpr(vb + 0, 63, 0x00007c01u);
+      const uint32_t word = vop1_encode(vop1_op, /*vdst=*/2, /*src0=*/256);
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, &word));
+      ASSERT_NE(inst, nullptr);
+
+      wf->set_mode_raw(0x0f0u);
+      wf->set_exec(~uint64_t{0});
+      wf->set_trapsts(0x40u);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(wf->trapsts(), 0x41u);
+
+      wf->set_exec((1ULL << 63) - 1ULL);
+      wf->set_trapsts(0x40u);
+      ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+      EXPECT_EQ(wf->trapsts(), 0x40u);
+    }
+    wf->set_exec(1ULL);
+
+    // Uncaptured DPP16, SDWA, and VOP3 CLAMP/OMOD reject mode 3 cleanly without writing VDST or
+    // TRAPSTS.
+    for (uint16_t vop1_op : {cdna3::kVCvtI16F16Vop1, cdna3::kVCvtNormI16F16Vop1}) {
+      wf->set_trapsts(0x55u);
+      cu->write_vgpr(vb + 2, 0, 0xdeadbeefu);
+      const uint32_t dpp_words[] = {0x7e0000fau | (2u << 17) | (uint32_t{vop1_op} << 9),
+                                    0xff000000u | (0xe4u << 8)};
+      std::unique_ptr<Instruction> dpp(decode_valid(*decoder, dpp_words));
+      ASSERT_NE(dpp, nullptr);
+      EXPECT_FALSE(cu->execute_instruction(dpp.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xdeadbeefu);
+      EXPECT_EQ(wf->trapsts(), 0x55u);
+
+      const uint32_t sdwa_words[] = {0x7e0000f9u | (2u << 17) | (uint32_t{vop1_op} << 9),
+                                     0x00060600u};
+      std::unique_ptr<Instruction> sdwa(decode_valid(*decoder, sdwa_words));
+      ASSERT_NE(sdwa, nullptr);
+      EXPECT_FALSE(cu->execute_instruction(sdwa.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xdeadbeefu);
+      EXPECT_EQ(wf->trapsts(), 0x55u);
+    }
+
+    struct BadVop3 {
+      uint16_t op;
+      uint32_t clamp;
+      uint32_t omod;
+    };
+    for (const BadVop3 bad :
+         {BadVop3{cdna3::kVCvtI16F16Vop3, 1u, 0u}, BadVop3{cdna3::kVCvtNormI16F16Vop3, 1u, 0u},
+          BadVop3{cdna3::kVCvtNormU16F16Vop3, 0u, 1u}}) {
+      wf->set_mode_raw(0x0f0u);
+      wf->set_trapsts(0x40u);
+      cu->write_vgpr(vb + 0, 0, 0x00007c01u);
+      cu->write_vgpr(vb + 2, 0, 0xdeadbeefu);
+      const uint32_t bad_words[] = {0xd0000002u | (uint32_t{bad.op} << 16) | (bad.clamp << 15),
+                                    256u | (bad.omod << 27)};
+      std::unique_ptr<Instruction> bad_inst(decode_valid(*decoder, bad_words));
+      ASSERT_NE(bad_inst, nullptr);
+      EXPECT_FALSE(cu->execute_instruction(bad_inst.get(), *wf).succeeded());
+      EXPECT_EQ(cu->read_vgpr(vb + 2, 0), 0xdeadbeefu);
+      EXPECT_EQ(wf->trapsts(), 0x40u);
+    }
+
+    wf->halt();
   }
 }
 

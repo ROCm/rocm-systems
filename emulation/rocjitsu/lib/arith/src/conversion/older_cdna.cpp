@@ -455,7 +455,11 @@ int rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx9(uint64_t flags, uint32_t exec_
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
-  return rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a);
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         nullptr);
 }
 
 int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
@@ -464,7 +468,11 @@ int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx9(uint64_t flags, uint64_t exec_
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
-  return rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a);
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         nullptr);
 }
 
 int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,
@@ -473,7 +481,11 @@ int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx9(uint64_t flags, uint32_t exec_
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
-  return rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a);
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         nullptr);
 }
 
 int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx9(uint64_t flags, uint64_t exec_mask,
@@ -482,7 +494,11 @@ int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx9(uint64_t flags, uint64_t exec_
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
     return error;
   }
-  return rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a);
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         nullptr);
 }
 
 int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx9(uint64_t flags, uint32_t exec_mask,

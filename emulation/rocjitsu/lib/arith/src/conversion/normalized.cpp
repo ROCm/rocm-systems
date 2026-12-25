@@ -391,73 +391,133 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f16_w64(uint64_t flags, uint64_t exec_ma
                                                mode, d, a, b);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+namespace {
+
+// MI300X (gfx942) and MI350X (gfx950) V_CVT_NORM_{I16,U16}_F16 suppress TRAPSTS when
+// MODE.DX10_CLAMP == 1 and otherwise raise INVALID (0x01) only on signaling NaNs (not qNaN, +-Inf,
+// or |x| > 1) and INPUT_DENORM (0x02) on unflushed FP16 subnormals.
+inline uint32_t cdna_norm_f16_causes(uint32_t raw, uint64_t flags, uint32_t mode) {
+  const uint16_t h = uint16_t(raw >> ((mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0));
+  const uint16_t exp = (h >> 10) & 0x1fU;
+  const uint16_t mant = h & 0x3ffU;
+  uint32_t causes = 0;
+  if (exp == 0x1fU && mant != 0 && !(mant & 0x200U)) {
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+  }
+  if (!(flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) && exp == 0 && mant != 0) {
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+  }
+  return causes;
+}
+
+template <bool Unsigned, bool Wave64, typename Mask>
+int run_cdna_norm_f16(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                      const uint32_t *a, uint32_t *trapsts) {
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags =
+      rocjitsu::arith::without_fp_status(flags) & ~uint64_t(RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
+  if (!rocjitsu::arith::reports_fp_status(flags)) {
+    return Wave64 ? convert_wave64<Unsigned, rocjitsu::arith::NormalizedForm::Half, true>(
+                        numeric_flags, exec_mask, instruction_flags, d, a, nullptr, false)
+                  : convert<Unsigned, rocjitsu::arith::NormalizedForm::Half, true>(
+                        numeric_flags, exec_mask, instruction_flags, d, a, nullptr, false);
+  }
+  if (int error = convert<Unsigned, rocjitsu::arith::NormalizedForm::Half, true>(
+          numeric_flags, 0, instruction_flags, nullptr, nullptr, nullptr, false)) {
+    return error;
+  }
+  if ((instruction_flags >> 32) ||
+      (instruction_flags & (RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK))) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  if (rocjitsu::arith::missing_fp_status(flags, exec_mask, trapsts)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (!exec_mask) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+  uint32_t causes = 0;
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
+    constexpr int kLanes = Wave64 ? 64 : 32;
+    for (int lane = 0; lane < kLanes; ++lane) {
+      if ((exec_mask >> lane) & 1) {
+        causes |= cdna_norm_f16_causes(a[lane], flags, uint32_t(instruction_flags));
+      }
+    }
+  }
+  int error = Wave64 ? convert_wave64<Unsigned, rocjitsu::arith::NormalizedForm::Half, true>(
+                           numeric_flags, exec_mask, instruction_flags, d, a, nullptr, false)
+                     : convert<Unsigned, rocjitsu::arith::NormalizedForm::Half, true>(
+                           numeric_flags, exec_mask, instruction_flags, d, a, nullptr, false);
+  if (!error) {
+    *trapsts |= causes;
+  }
+  return error;
+}
+
+} // namespace
+
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  return convert<false, rocjitsu::arith::NormalizedForm::Half, true>(
-      flags, exec_mask, instruction_flags, d, a, nullptr, false);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_norm_f16<false, false>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  return convert_wave64<false, rocjitsu::arith::NormalizedForm::Half, true>(
-      flags, exec_mask, instruction_flags, d, a, nullptr, false);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_norm_f16<false, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  return convert<true, rocjitsu::arith::NormalizedForm::Half, true>(
-      flags, exec_mask, instruction_flags, d, a, nullptr, false);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_norm_f16<true, false>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  return convert_wave64<true, rocjitsu::arith::NormalizedForm::Half, true>(
-      flags, exec_mask, instruction_flags, d, a, nullptr, false);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_norm_f16<true, true>(flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// gfx950 shares the gfx942 numeric model; empirically exact on MI350X.
+// gfx950 shares the gfx942 numeric and DX10_CLAMP-gated TRAPSTS model on MI350X.
 int rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  return rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
 }
 
 int rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  return rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
 }
 
 int rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  return rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
 }
 
 int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                     uint64_t instruction_flags, uint32_t *d,
-                                                    const uint32_t *a) {
-  return rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a);
+                                                    const uint32_t *a, uint32_t *trapsts) {
+  return rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a,
+                                                         trapsts);
 }
 
 // RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 unary normalized model; low-half

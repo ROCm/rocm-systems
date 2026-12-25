@@ -10291,11 +10291,12 @@ def test_vop3_integer_results_ignore_output_modifiers(
         source = execute_shared_path.read_text()
         start = source.index(f'inline void {shared}')
         body = source[start : source.index('\n}\n', start)]
-    # RDNA4 CVT_NORM and FREXP_EXP return integers but forward encoded CLAMP and OMOD, which
-    # gate their exception causes.
-    gates_status = arch_name == 'rdna4' and name.startswith(
-        ('V_CVT_NORM_', 'V_FREXP_EXP_')
-    )
+    # RDNA4 CVT_NORM/FREXP_EXP and CDNA3/4 unary CVT_NORM return integers without
+    # applying float output modifiers, while forwarding encoded CLAMP and OMOD to
+    # gate status reporting.
+    gates_status = (
+        arch_name == 'rdna4' and name.startswith(('V_CVT_NORM_', 'V_FREXP_EXP_'))
+    ) or (arch_name == 'cdna3' and name.startswith('V_CVT_NORM_'))
     assert ('inst_.omod' in body) == gates_status
     assert ('inst_.clamp' in body) == gates_status
     assert 'output_modifier' not in body
