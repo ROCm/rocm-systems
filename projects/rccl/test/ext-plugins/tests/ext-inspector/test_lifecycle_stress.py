@@ -75,14 +75,12 @@ def _mpirun_perf(paths, perf_binary, log_file, env):
         )
 
 
-@pytest.mark.ext_inspector
-@pytest.mark.inspector_regression
-def test_coll_info_lifecycle_native():
-    """Unit regression for NCCL #2000 collInfo unlock-before-destroy ordering."""
+def _run_native_inspector_test(name, description):
+    """Build the native harness and run one of its binaries."""
     if shutil.which("make") is None or shutil.which("g++") is None:
         pytest.skip("g++/make not available to build the native inspector unit test")
 
-    src = os.path.join(NATIVE_INSPECTOR_TEST_DIR, "test_coll_info_lifecycle.cpp")
+    src = os.path.join(NATIVE_INSPECTOR_TEST_DIR, f"{name}.cpp")
     if not os.path.exists(src):
         pytest.skip(f"Native inspector unit test not found at {src}")
 
@@ -98,7 +96,7 @@ def test_coll_info_lifecycle_native():
             f"{build.stdout}\n{build.stderr}"
         )
 
-        binary = os.path.join(NATIVE_INSPECTOR_TEST_DIR, "test_coll_info_lifecycle")
+        binary = os.path.join(NATIVE_INSPECTOR_TEST_DIR, name)
         run = subprocess.run(
             [binary],
             cwd=NATIVE_INSPECTOR_TEST_DIR,
@@ -107,7 +105,7 @@ def test_coll_info_lifecycle_native():
             timeout=NATIVE_TEST_TIMEOUT_SECONDS,
         )
         assert run.returncode == 0, (
-            f"Native inspector lifecycle test failed:\n"
+            f"Native inspector {description} test failed:\n"
             f"{run.stdout}\n{run.stderr}"
         )
     finally:
@@ -117,6 +115,20 @@ def test_coll_info_lifecycle_native():
             text=True,
             timeout=30,
         )
+
+
+@pytest.mark.ext_inspector
+@pytest.mark.inspector_regression
+def test_coll_info_lifecycle_native():
+    """Unit regression for NCCL #2000 collInfo unlock-before-destroy ordering."""
+    _run_native_inspector_test("test_coll_info_lifecycle", "lifecycle")
+
+
+@pytest.mark.ext_inspector
+@pytest.mark.inspector_regression
+def test_nchannels_contract_native():
+    """Unit regression for how many KernelCh events a collective is expected to deliver."""
+    _run_native_inspector_test("test_nchannels_contract", "nChannels contract")
 
 
 @pytest.mark.ext_inspector
