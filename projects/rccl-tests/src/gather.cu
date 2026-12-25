@@ -78,7 +78,7 @@ struct GatherSdmaColl {
   static int lsaCtas(size_t chunkBytes) {
     static const gin_sdma_allgather::ArchLsaCtaLadder* ladder =
         gin_sdma_allgather::gatherLsaCtaLadder(ginSdmaGcnArchName());
-    return gin_sdma_allgather::gatherLsaCtas(ladder, chunkBytes);
+    return gin_sdma_allgather::archLsaCtas(ladder, chunkBytes);
   }
 };
 
