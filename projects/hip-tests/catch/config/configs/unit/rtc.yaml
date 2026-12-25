@@ -75,6 +75,9 @@ rtc:
   Unit_RTC_LinkAddFile_Negative:
     <<: *level_default
     tags: [link]
+  Unit_RTC_LinkAddFile_Negative_NotRegularFile:
+    <<: *level_default
+    tags: [link]
   Unit_RTC_LinkAddFile_Default:
     <<: *level_default
     tags: [link]
