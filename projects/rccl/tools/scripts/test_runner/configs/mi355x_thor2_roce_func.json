@@ -3769,6 +3769,11 @@
           "test_filter": "RevokeMPITest.IncompleteCollective_Revoke_Shrink_Collective"
         },
         {
+          "name": "IncompleteCollective_ShrinkAbort_Collective",
+          "description": "The last rank of each node skips AllReduce so the collective is stuck in-flight; ncclCommShrink with NCCL_SHRINK_ABORT must return (abort flags stay raised until the kernel leaves) and the child runs an exact AllReduce",
+          "test_filter": "RevokeMPITest.IncompleteCollective_ShrinkAbort_Collective"
+        },
+        {
           "name": "ShrinkAbort_InFlight_ChildWorks_RankRenumbering",
           "description": "ncclCommShrink with NCCL_SHRINK_ABORT terminates in-flight collective and the child reports correct renumbered rank/size and runs AllReduce",
           "test_filter": "RevokeMPITest.ShrinkAbort_InFlight_ChildWorks_RankRenumbering"
@@ -3881,6 +3886,11 @@
           "name": "IncompleteCollective_Revoke_Shrink_Collective",
           "description": "Rank np-1 skips AllReduce so the collective is truly in-flight when revoke fires; over IB the device-side abortFlag must interrupt a network wait",
           "test_filter": "RevokeMPITest.IncompleteCollective_Revoke_Shrink_Collective"
+        },
+        {
+          "name": "IncompleteCollective_ShrinkAbort_Collective",
+          "description": "The last rank of each node skips AllReduce so the collective is stuck in-flight; ncclCommShrink with NCCL_SHRINK_ABORT must return (abort flags stay raised until the kernel leaves) and the child runs an exact AllReduce",
+          "test_filter": "RevokeMPITest.IncompleteCollective_ShrinkAbort_Collective"
         },
         {
           "name": "Revoke_NonBlocking_ThenShrink_NoRace",

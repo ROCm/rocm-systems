@@ -1,0 +1,1 @@
+* Fixed ncclCommShrink with NCCL_SHRINK_ABORT hanging in the child communicator init when a collective was still in flight on the parent: the abort flags were cleared before the kernel on the user stream had seen them, so it kept spinning and the init waited for it forever.
