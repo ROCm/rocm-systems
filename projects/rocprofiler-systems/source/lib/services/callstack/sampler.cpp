@@ -96,11 +96,9 @@ sampler::on_child_fork() noexcept
     // place without destroying it, which would call std::terminate.
     std::construct_at(&m_worker);
     m_capture.on_child_fork();
-    if(m_streaming)
-    {
-        m_streaming->abandon();
-    }
-    m_streaming.reset();
+    // The worker may have been writing to the pipeline. The old one is leaked, its state
+    // is not known: nothing of it is written to the sink, which the parent owns.
+    std::construct_at(&m_streaming);
     // The worker may have held the mutex at fork time; it can never unlock it here.
     std::construct_at(&m_state_mutex);
     // Another thread may have held the spin lock or been inside push_back(). The old

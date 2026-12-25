@@ -672,8 +672,12 @@ signal_capture::on_child_fork() noexcept
     g_ring_table.clear();
     // The handler copies the stack with process_vm_readv() of this process id.
     g_own_pid.store(::getpid(), std::memory_order_relaxed);
-    m_timers.clear();
-    m_retired.clear();
+    // The worker may have been changing them. The old ones are leaked with their rings,
+    // their state is not known.
+    std::construct_at(&m_timers);
+    std::construct_at(&m_retired);
+    // False when the parent was paused: the child would then arm no timer.
+    m_armed = true;
 }
 
 }  // namespace rocprofsys::services::callstack

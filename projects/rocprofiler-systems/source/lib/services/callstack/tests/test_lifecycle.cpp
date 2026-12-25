@@ -369,13 +369,10 @@ sample_in_forked_child(stream_units& units)
     ::_exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
+/// Forks, and checks that the child gets samples of its own stack.
 void
-forked_child_samples_its_own_stack()
+expect_a_forked_child_to_sample(stream_units& units)
 {
-    limit_the_time();
-    stream_units units;
-    setup_into(units);
-
     std::fflush(nullptr);
     const auto child = ::fork();
     if(child == 0)
@@ -386,6 +383,30 @@ forked_child_samples_its_own_stack()
     EXPECT_GT(child, 0);
     EXPECT_EQ(::waitpid(child, &status, 0), child);
     EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS) << status;
+}
+
+void
+forked_child_samples_its_own_stack()
+{
+    limit_the_time();
+    stream_units units;
+    setup_into(units);
+
+    expect_a_forked_child_to_sample(units);
+    stop();
+
+    exit_with_the_result();
+}
+
+void
+forked_child_of_a_paused_sampler_samples()
+{
+    limit_the_time();
+    stream_units units;
+    setup_into(units);
+    pause();
+
+    expect_a_forked_child_to_sample(units);
     stop();
 
     exit_with_the_result();
@@ -434,6 +455,13 @@ TEST_F(callstack_lifecycle_test_interface,
        forked_child_that_samples_again_gets_its_own_stack)
 {
     EXPECT_EXIT(forked_child_samples_its_own_stack(),
+                ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST_F(callstack_lifecycle_test_interface,
+       forked_child_that_samples_again_does_not_stay_paused)
+{
+    EXPECT_EXIT(forked_child_of_a_paused_sampler_samples(),
                 ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 
