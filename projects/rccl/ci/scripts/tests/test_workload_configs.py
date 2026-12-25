@@ -166,6 +166,31 @@ class CheckMadKnobs(unittest.TestCase):
             tm.check_mad_knobs(old, config)
         tm.check_mad_knobs(self.work_dir('x="${PRIMUS_EXTRA_ARGS:-}"\n'), config)
 
+    def test_gpt_oss_layout_spans_both_nodes(self):
+        config = tm.WORKLOAD_CONFIGS["gpt-oss-120b-training"]
+        args = config["env_vars"]["PRIMUS_EXTRA_ARGS"].split()
+        layout = dict(zip(args[::2], args[1::2]))
+        # One EP group of all 16 ranks: the all-to-all has to cross nodes.
+        self.assertEqual(layout["--tensor_model_parallel_size"], "1")
+        self.assertEqual(layout["--pipeline_model_parallel_size"], "1")
+        self.assertEqual(layout["--expert_model_parallel_size"], "16")
+        self.assertEqual(layout["--expert_tensor_parallel_size"], "1")
+        # Interleaving needs PP > 1, and MAD's PP2 x VP2 recompute count of 9
+        # has to become every layer of the one stage.
+        self.assertEqual(layout["--virtual_pipeline_model_parallel_size"], "null")
+        self.assertEqual(layout["--recompute_num_layers"], "36")
+        # Micro-batch stays with MAD (2 for BF16, 1 for FP8).
+        self.assertNotIn("--micro_batch_size", layout)
+        # EP16 only exists on 16 GPUs: a hand dispatch at another size is refused.
+        self.assertEqual(config["required_nodes"], 2)
+        # No leftover validation-only settings.
+        self.assertEqual(config["env_vars"]["PRIMUS_TRAIN_ITERS"], "15")
+        self.assertNotIn("NCCL_DEBUG", config["env_vars"])
+        # The guard reads PRIMUS_EXTRA_ARGS from the pinned script.
+        tm.check_mad_knobs(self.work_dir('x="${PRIMUS_EXTRA_ARGS:-}"\n'
+                                         'y="${PRIMUS_TRAIN_ITERS:-}"\n'
+                                         'z="${PRIMUS_DISABLE_PROFILE:-}"\n'), config)
+
     def test_only_an_expansion_of_the_knob_counts(self):
         config = tm.WORKLOAD_CONFIGS["llama-3.1-70b-pp4-training"]
         for text in ("# PRIMUS_EXTRA_ARGS is read by run_primus()\n",
