@@ -25,7 +25,7 @@ using rocshmem4py::resolve_team_handle;
 NB_MODULE(_rocshmem4py, m) {
   m.doc() = "Python bindings for ROCSHMEM library";
   // Keep host-facing symbol coverage aligned with
-  // python/rocshmem4py/__init__.py:_HOST_API_BINDINGS.
+  // rocshmem4py/__init__.py:_HOST_API_BINDINGS.
 
   // Version of the rocSHMEM library this extension was compiled and statically
   // linked against (from <rocshmem/rocshmem_config.h>). Baked in at build time
