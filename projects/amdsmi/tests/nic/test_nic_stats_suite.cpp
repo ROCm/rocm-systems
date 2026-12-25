@@ -11,10 +11,12 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -24,7 +26,9 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -438,16 +442,25 @@ class FakeSubsystem : public SmiNicSubsystem {
                 std::shared_ptr<tp::NicTransport>) override {}
   NicVendor vendor() const override { return NicVendor::AMD; }
   bool driver_loaded(const std::string& bdf, DriverType) const override {
+    ++m_driver_checks;
+    if (on_driver_check) {
+      on_driver_check();
+    }
     return (m_unbound.count(bdf) == 0);
   }
   auto driver_loaded(DriverType) const -> bool override { return true; }
   const std::vector<std::unique_ptr<SmiNic>>& get_nics() const override { return nics_; }
   void add(std::unique_ptr<SmiNic> nic) { nics_.push_back(std::move(nic)); }
   void unbind(const std::string& bdf) { m_unbound.insert(bdf); }
+  auto driver_checks() const -> int { return m_driver_checks; }
+
+  // Runs on each driver check, while the call that checks holds the context lock.
+  std::function<void()> on_driver_check;
 
  private:
   std::vector<std::unique_ptr<SmiNic>> nics_;
   std::set<std::string> m_unbound;
+  mutable int m_driver_checks = 0;
 };
 
 struct InterfaceFixture_t {
@@ -524,6 +537,12 @@ static void test_interface_portless_nic_reports_no_data_for_port_scoped_reads() 
             SMI_NIC_STATUS_NO_DATA);
   check("portless rdma device info is NO_DATA",
         smi_get_nic_rdma_dev_info(fixture.ctx, kFakeNicBdf, rdma.get()) == SMI_NIC_STATUS_NO_DATA);
+  check("portless rdma stats count by index is NO_DATA",
+        smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, &count) ==
+            SMI_NIC_STATUS_NO_DATA);
+  check("portless rdma stats list by index is NO_DATA",
+        smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0, stats.get()) ==
+            SMI_NIC_STATUS_NO_DATA);
 }
 
 static void test_interface_reads_vendor_statistics_from_a_prepared_system() {
@@ -1424,6 +1443,479 @@ static void test_interface_port_ifindex_rejects_a_bad_request() {
             SMI_NIC_STATUS_NOT_FOUND);
 }
 
+// One NIC at kFakeNicBdf whose port p (BDF 0000:03:00.<p>) holds ports_per_device[p].size() RDMA
+// devices, fakerdma<p>_<d>, with ports_per_device[p][d] ports each. A port's counters are named
+// after its device and port number, the first of them (in the library's std::map order)
+// <device>_<port>, so a read names the port it found; each port made has one counter more than
+// the one before, so a count names it too.
+using RdmaLayout_t = std::vector<std::vector<uint32_t>>;
+
+struct RdmaPortsFixture_t {
+  explicit RdmaPortsFixture_t(const RdmaLayout_t& ports_per_device,
+                              const std::set<size_t>& unbound_ports = {},
+                              bool with_counters = true) {
+    namespace fs = std::filesystem;
+    // A new directory (mode 0700, unique name) for each fixture.
+    auto dir = (fs::temp_directory_path() / "amdsmi-rdma-index-XXXXXX").string();
+    if (::mkdtemp(dir.data()) == nullptr) {
+      throw std::runtime_error("mkdtemp failed for " + dir);
+    }
+    root = dir;
+    // Building an RDMA port probes its MTU; answer at once instead of asking ibverbs.
+    struct MtuAnswer_t {
+      MtuAnswer_t() {
+        smi_nic_set_port_mtu_query_for_testing(
+            [](const std::string&, uint8_t) -> std::optional<smi_ibverbs::PortMtu> {
+              return std::nullopt;
+            });
+      }
+      ~MtuAnswer_t() { smi_nic_set_port_mtu_query_for_testing({}); }
+      MtuAnswer_t(const MtuAnswer_t&) = delete;
+      MtuAnswer_t& operator=(const MtuAnswer_t&) = delete;
+    };
+    const MtuAnswer_t mtu_answer;
+    auto nic = std::make_unique<SmiNic>("faketh0", "0000:03:00.0");
+    auto subsystem = std::make_unique<FakeSubsystem>();
+    for (size_t p = 0; p < ports_per_device.size(); ++p) {
+      std::string netdev = "faketh" + std::to_string(p);
+      const auto bdf = "0000:03:00." + std::to_string(p);
+      auto port =
+          SmiNicPort(netdev, bdf, "/tmp", "/tmp", std::make_shared<FakeTransport>(), &kTestTable);
+      for (size_t d = 0; d < ports_per_device[p].size(); ++d) {
+        std::string device = "fakerdma" + std::to_string(p) + "_" + std::to_string(d);
+        SmiInfiniBand infiniband(device, (root / device).string());
+        for (uint32_t n = 1; n <= ports_per_device[p][d]; ++n) {
+          std::string name = std::to_string(n);
+          const auto port_dir = root / device / "ports" / name;
+          fs::create_directories(port_dir / "hw_counters");
+          if (with_counters) {
+            // Each port made has one counter more than the one before, so a count names its port.
+            const auto counters = ++ports_made;
+            write_counter(port_dir / "hw_counters", device + "_" + name, n);
+            for (uint32_t extra = 1; extra < counters; ++extra) {
+              write_counter(port_dir / "hw_counters",
+                            device + "_" + name + "_x" + std::to_string(extra), extra);
+            }
+            counters_of[device + "_" + name] = counters;
+          }
+          infiniband.add_port(SmiInfiniBandPort(netdev, name, port_dir.string()));
+        }
+        port.add_infiniband(infiniband);
+      }
+      nic->add_nic_port(std::move(port));
+      if (unbound_ports.count(p) != 0) {
+        subsystem->unbind(bdf);
+      }
+    }
+    fake = subsystem.get();
+    subsystem->add(std::move(nic));
+    auto system = std::make_unique<SmiNicSystem>("/tmp", "/tmp");
+    system->register_subsystem(std::move(subsystem));
+    system->discover_nics();
+    smi_nic_create_context_for_testing(&ctx, std::move(system));
+  }
+  ~RdmaPortsFixture_t() {
+    if (ctx != nullptr) {
+      smi_nic_destroy_context(ctx);
+    }
+    std::filesystem::remove_all(root);
+  }
+  RdmaPortsFixture_t(const RdmaPortsFixture_t&) = delete;
+  RdmaPortsFixture_t& operator=(const RdmaPortsFixture_t&) = delete;
+
+  // The counter each NIC-wide index should read, in the order the RDMA device list gives the ports.
+  auto listed_counters() const -> std::vector<std::string> {
+    auto rdma = std::make_unique<smi_nic_rdma_devices_info_t>();
+    std::vector<std::string> names;
+    if (smi_get_nic_rdma_dev_info_without_mtu(ctx, kFakeNicBdf, rdma.get()) !=
+        SMI_NIC_STATUS_SUCCESS) {
+      return names;
+    }
+    for (uint32_t d = 0; d < rdma->num_rdma_dev; ++d) {
+      const auto& device = rdma->rdma_dev_info[d];
+      for (uint32_t k = 0; k < device.num_rdma_ports; ++k) {
+        names.push_back(std::string(device.rdma_dev) + "_" +
+                        std::to_string(device.rdma_port_info[k].rdma_port));
+      }
+    }
+    return names;
+  }
+
+  // The first counter the by-index list reads at `index`, or "" when it fails or reads none.
+  auto counter_at(uint32_t index) const -> std::string {
+    auto stats = std::make_unique<smi_nic_stat_info_t>();
+    if ((smi_get_nic_rdma_port_statistics_list_by_index(ctx, kFakeNicBdf, index, stats.get()) !=
+         SMI_NIC_STATUS_SUCCESS) ||
+        (stats->count == 0)) {
+      return "";
+    }
+    return stats->stats[0].name;
+  }
+
+  // The number of counters each port has, by its first counter's name.
+  std::map<std::string, uint32_t> counters_of;
+  uint32_t ports_made = 0;
+  std::filesystem::path root;
+  FakeSubsystem* fake = nullptr;
+  smi_nic_ctx_t ctx = nullptr;
+};
+
+// Two NIC ports with two devices of two ports each: every index names its own port, and a wrong NIC
+// port, device or port index still names a real port, so a check fails instead of the read going
+// out of range. Runs first, before the layouts where a wrong index would read out of range.
+static void test_interface_rdma_stats_by_index_name_each_port_of_a_full_layout() {
+  const RdmaPortsFixture_t fixture(RdmaLayout_t{{2, 2}, {2, 2}});
+  const auto listed = fixture.listed_counters();
+  check("the two-by-two layout lists its 8 ports", listed.size() == 8,
+        std::to_string(listed.size()));
+  for (uint32_t i = 0; i < listed.size(); ++i) {
+    const auto got = fixture.counter_at(i);
+    check("two-by-two index " + std::to_string(i) + " reads the list's port " + listed[i],
+          got == listed[i], got);
+    const auto expected = fixture.counters_of.at(listed[i]);
+    auto count = uint32_t{0};
+    const auto status =
+        smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, i, &count);
+    check("two-by-two index " + std::to_string(i) + " counts that port's " +
+              std::to_string(expected) + " counters",
+          (status == SMI_NIC_STATUS_SUCCESS) && (count == expected), std::to_string(count));
+  }
+}
+
+// Each NIC-wide index reads the port the RDMA device list gives at that place: a NIC port whose
+// RDMA driver is unbound lists no device, so its devices take no index; a device without ports
+// takes none either. Past the last listed port the calls answer NOT_FOUND.
+static void test_interface_rdma_stats_by_index_follow_the_rdma_device_list() {
+  // Port 0: a device with 2 ports. Port 1 (unbound): 2 devices. Port 2: a device with no port,
+  // then one with 1 port.
+  const RdmaPortsFixture_t fixture(RdmaLayout_t{{2}, {1, 1}, {0, 1}}, {1});
+  const auto listed = fixture.listed_counters();
+  check("the list holds the bound ports' RDMA ports",
+        listed == std::vector<std::string>{"fakerdma0_0_1", "fakerdma0_0_2", "fakerdma2_1_1"},
+        std::to_string(listed.size()));
+  for (uint32_t i = 0; i < listed.size(); ++i) {
+    const auto got = fixture.counter_at(i);
+    check("index " + std::to_string(i) + " reads the list's port " + listed[i], got == listed[i],
+          got);
+    const auto expected = fixture.counters_of.at(listed[i]);
+    auto count = uint32_t{0};
+    const auto count_status =
+        smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, i, &count);
+    check("index " + std::to_string(i) + " counts that port's " + std::to_string(expected) +
+              " counters",
+          (count_status == SMI_NIC_STATUS_SUCCESS) && (count == expected), std::to_string(count));
+    auto stats = std::make_unique<smi_nic_stat_info_t>();
+    const auto list_status =
+        smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, i, stats.get());
+    check("index " + std::to_string(i) + " lists that port's " + std::to_string(expected) +
+              " counters",
+          (list_status == SMI_NIC_STATUS_SUCCESS) && (stats->count == expected),
+          std::to_string(stats->count));
+  }
+
+  auto count = uint32_t{0};
+  auto stats = std::make_unique<smi_nic_stat_info_t>();
+  for (const auto past_the_end : {static_cast<uint32_t>(listed.size()), UINT32_MAX}) {
+    check("a count past the last listed port is not found (" + std::to_string(past_the_end) + ")",
+          smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, past_the_end,
+                                                          &count) == SMI_NIC_STATUS_NOT_FOUND);
+    check("a list past the last listed port is not found (" + std::to_string(past_the_end) + ")",
+          smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, past_the_end,
+                                                         stats.get()) == SMI_NIC_STATUS_NOT_FOUND);
+  }
+
+  // The first port lost its RDMA driver: the next port's device takes index 0, and index 1 is past
+  // the end.
+  const RdmaPortsFixture_t first_unbound(RdmaLayout_t{{1}, {1}}, {0});
+  const auto first = first_unbound.counter_at(0);
+  check("with the first port unbound, index 0 reads the second port's device",
+        first == "fakerdma1_0_1", first);
+  check("with the first port unbound, index 1 is past the end",
+        smi_get_nic_rdma_port_statistics_count_by_index(first_unbound.ctx, kFakeNicBdf, 1,
+                                                        &count) == SMI_NIC_STATUS_NOT_FOUND);
+}
+
+// Each call reads the port's counters again: a changed value or a new counter shows on the next
+// call. The list goes first after one change and the count after the next, as one call's read also
+// refreshes what the other sees.
+static void test_interface_rdma_stats_by_index_read_the_counters_on_each_call() {
+  const RdmaPortsFixture_t fixture(RdmaLayout_t{{1}});
+  const auto dir = fixture.root / "fakerdma0_0" / "ports" / "1" / "hw_counters";
+  auto count = uint32_t{0};
+  auto stats = std::make_unique<smi_nic_stat_info_t>();
+  auto status =
+      smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, &count);
+  check("the count reads the port's one counter",
+        (status == SMI_NIC_STATUS_SUCCESS) && (count == 1), std::to_string(count));
+  status = smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0, stats.get());
+  check("the list reads its value",
+        (status == SMI_NIC_STATUS_SUCCESS) && (stats->count == 1) && (stats->stats[0].value == 1),
+        std::to_string(stats->count));
+  write_counter(dir, "fakerdma0_0_1", 42);
+  write_counter(dir, "fakerdma0_0_1_new", 7);
+  status = smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0, stats.get());
+  check("the next list reads the changed value and the new counter",
+        (status == SMI_NIC_STATUS_SUCCESS) && (stats->count == 2) && (stats->stats[0].value == 42),
+        std::to_string(stats->count));
+  write_counter(dir, "fakerdma0_0_1_newer", 8);
+  status = smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, &count);
+  check("the next count reads the newer counter",
+        (status == SMI_NIC_STATUS_SUCCESS) && (count == 3), std::to_string(count));
+}
+
+// A port without counters reads as the triple-index calls read it: SUCCESS with none.
+static void test_interface_rdma_stats_by_index_read_a_port_without_counters_as_empty() {
+  const RdmaPortsFixture_t fixture(RdmaLayout_t{{1}}, {}, false);
+  auto count = uint32_t{99};
+  check("a count of a port without counters succeeds",
+        smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, &count) ==
+            SMI_NIC_STATUS_SUCCESS);
+  check("that count is zero", count == 0, std::to_string(count));
+  auto stats = std::make_unique<smi_nic_stat_info_t>();
+  stats->count = 99;
+  check("a list of a port without counters succeeds",
+        smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0, stats.get()) ==
+            SMI_NIC_STATUS_SUCCESS);
+  check("that list is empty", stats->count == 0, std::to_string(stats->count));
+}
+
+// A read checks each NIC port's RDMA driver at most once: the ports up to the one it reads.
+static void test_interface_rdma_stats_by_index_check_each_driver_once() {
+  const RdmaPortsFixture_t fixture(RdmaLayout_t{{1}, {1}, {1}}, {0});
+  auto count = uint32_t{0};
+  auto stats = std::make_unique<smi_nic_stat_info_t>();
+
+  auto before = fixture.fake->driver_checks();
+  check("a count of the second listed port succeeds",
+        smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 1, &count) ==
+            SMI_NIC_STATUS_SUCCESS);
+  check("that count checks the three ports' drivers once each",
+        fixture.fake->driver_checks() - before == 3,
+        std::to_string(fixture.fake->driver_checks() - before));
+
+  before = fixture.fake->driver_checks();
+  check("a list of the first listed port succeeds",
+        smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0, stats.get()) ==
+            SMI_NIC_STATUS_SUCCESS);
+  check("that list checks the drivers of the two ports up to it once each",
+        fixture.fake->driver_checks() - before == 2,
+        std::to_string(fixture.fake->driver_checks() - before));
+
+  // One NIC port with three devices: its driver is checked once, not once per device.
+  const RdmaPortsFixture_t devices(RdmaLayout_t{{1, 1, 1}});
+  before = devices.fake->driver_checks();
+  check("a count of the third device's port succeeds",
+        smi_get_nic_rdma_port_statistics_count_by_index(devices.ctx, kFakeNicBdf, 2, &count) ==
+            SMI_NIC_STATUS_SUCCESS);
+  check("that count checks the one NIC port's driver once",
+        devices.fake->driver_checks() - before == 1,
+        std::to_string(devices.fake->driver_checks() - before));
+}
+
+// The by-index calls hold the context lock while they find the port: a call made on another thread
+// while the first checks a driver waits for the first to end. Each direction runs both calls.
+static void test_interface_rdma_stats_by_index_hold_the_lock_while_they_walk() {
+  for (const bool list_first : {true, false}) {
+    RdmaPortsFixture_t fixture(RdmaLayout_t{{1}});
+    const auto name = std::string(list_first ? "list" : "count");
+    std::atomic<bool> other_started{false};
+    std::atomic<bool> other_started_in_time{false};
+    std::atomic<bool> other_ended{false};
+    std::atomic<bool> other_ended_meanwhile{true};
+    std::thread other;
+    auto other_status = SMI_NIC_STATUS_ERROR;
+    std::atomic<bool> stepped{false};
+    fixture.fake->on_driver_check = [&] {
+      if (stepped.exchange(true)) {
+        return;  // the other call's own check runs no step
+      }
+      other = std::thread([&] {
+        auto count = uint32_t{0};
+        auto stats = std::make_unique<smi_nic_stat_info_t>();
+        other_started = true;
+        other_status = list_first ? smi_get_nic_rdma_port_statistics_count_by_index(
+                                        fixture.ctx, kFakeNicBdf, 0, &count)
+                                  : smi_get_nic_rdma_port_statistics_list_by_index(
+                                        fixture.ctx, kFakeNicBdf, 0, stats.get());
+        other_ended = true;
+      });
+      // Time the other call from its start, so a slow thread start cannot pass the check.
+      const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (!other_started && (std::chrono::steady_clock::now() < start_deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      other_started_in_time = other_started.load();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+      while (!other_ended && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      other_ended_meanwhile = other_ended.load();
+    };
+    auto count = uint32_t{0};
+    auto stats = std::make_unique<smi_nic_stat_info_t>();
+    const auto status = list_first ? smi_get_nic_rdma_port_statistics_list_by_index(
+                                         fixture.ctx, kFakeNicBdf, 0, stats.get())
+                                   : smi_get_nic_rdma_port_statistics_count_by_index(
+                                         fixture.ctx, kFakeNicBdf, 0, &count);
+    if (other.joinable()) {
+      other.join();
+    }
+    check("the " + name + " by index succeeds", status == SMI_NIC_STATUS_SUCCESS);
+    check("a call starts while the " + name + " walks", other_started_in_time);
+    check("a call made while the " + name + " walks waits for it", !other_ended_meanwhile);
+    check("that call then succeeds", other_ended && (other_status == SMI_NIC_STATUS_SUCCESS));
+  }
+}
+
+// The log sink is a plain function pointer; this gives it a body a test can set.
+static std::function<void(const std::string&)> g_on_log_line;
+static void call_log_hook(const std::string& msg) {
+  if (g_on_log_line) {
+    g_on_log_line(msg);
+  }
+}
+
+// The by-index calls also hold the context lock while they read the port's counters: a call made on
+// another thread while the first reads a counter file waits for the first to end. An empty counter
+// file reads as no value, which the library logs, so the log sink runs during that read. Each
+// direction runs both calls.
+static void test_interface_rdma_stats_by_index_hold_the_lock_while_they_read() {
+  for (const bool list_first : {true, false}) {
+    RdmaPortsFixture_t fixture(RdmaLayout_t{{1}});
+    const auto empty_name = std::string("fakerdma0_0_1_empty");
+    {
+      std::ofstream empty_file(fixture.root / "fakerdma0_0" / "ports" / "1" / "hw_counters" /
+                               empty_name);
+    }
+    const auto name = std::string(list_first ? "list" : "count");
+    std::atomic<bool> stepped{false};
+    std::atomic<bool> other_started{false};
+    std::atomic<bool> other_started_in_time{false};
+    std::atomic<bool> other_ended{false};
+    std::atomic<bool> other_ended_meanwhile{true};
+    std::thread other;
+    auto other_status = SMI_NIC_STATUS_ERROR;
+    g_on_log_line = [&](const std::string& msg) {
+      if ((msg.find(empty_name) == std::string::npos) || stepped.exchange(true)) {
+        return;  // another line, or the other call's own read of the file
+      }
+      other = std::thread([&] {
+        auto count = uint32_t{0};
+        auto stats = std::make_unique<smi_nic_stat_info_t>();
+        other_started = true;
+        other_status = list_first ? smi_get_nic_rdma_port_statistics_count_by_index(
+                                        fixture.ctx, kFakeNicBdf, 0, &count)
+                                  : smi_get_nic_rdma_port_statistics_list_by_index(
+                                        fixture.ctx, kFakeNicBdf, 0, stats.get());
+        other_ended = true;
+      });
+      // Time the other call from its start, so a slow thread start cannot pass the check.
+      const auto start_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (!other_started && (std::chrono::steady_clock::now() < start_deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      other_started_in_time = other_started.load();
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+      while (!other_ended && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      other_ended_meanwhile = other_ended.load();
+    };
+    amd::smi::nic::log::set_sink(call_log_hook);
+    auto count = uint32_t{0};
+    auto stats = std::make_unique<smi_nic_stat_info_t>();
+    const auto status = list_first ? smi_get_nic_rdma_port_statistics_list_by_index(
+                                         fixture.ctx, kFakeNicBdf, 0, stats.get())
+                                   : smi_get_nic_rdma_port_statistics_count_by_index(
+                                         fixture.ctx, kFakeNicBdf, 0, &count);
+    if (other.joinable()) {
+      other.join();
+    }
+    amd::smi::nic::log::set_sink(nullptr);
+    g_on_log_line = nullptr;
+    check("the " + name + " by index succeeds", status == SMI_NIC_STATUS_SUCCESS);
+    check("the " + name + " reads the empty counter file", stepped.load());
+    check("a call starts while the " + name + " reads the counters", other_started_in_time);
+    check("a call made while the " + name + " reads the counters waits for it",
+          !other_ended_meanwhile);
+    check("that call then succeeds", other_ended && (other_status == SMI_NIC_STATUS_SUCCESS));
+  }
+}
+
+// No listed RDMA device answers as the RDMA device list does; a bad request is a bad parameter.
+static void test_interface_rdma_stats_by_index_answer_without_an_rdma_device() {
+  auto count = uint32_t{0};
+  auto stats = std::make_unique<smi_nic_stat_info_t>();
+  {
+    const RdmaPortsFixture_t fixture(RdmaLayout_t{{1}, {1}}, {0, 1});
+    check("with every RDMA driver unbound, the count reports it",
+          smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, &count) ==
+              SMI_NIC_STATUS_DRIVER_NOT_LOADED);
+    check("with every RDMA driver unbound, the list reports it",
+          smi_get_nic_rdma_port_statistics_list_by_index(
+              fixture.ctx, kFakeNicBdf, 0, stats.get()) == SMI_NIC_STATUS_DRIVER_NOT_LOADED);
+  }
+  {
+    const RdmaPortsFixture_t fixture(RdmaLayout_t{{}, {}});
+    check("ports without an RDMA device have no data for the count",
+          smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, &count) ==
+              SMI_NIC_STATUS_NO_DATA);
+    check("ports without an RDMA device have no data for the list",
+          smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0,
+                                                         stats.get()) == SMI_NIC_STATUS_NO_DATA);
+  }
+  const RdmaPortsFixture_t fixture(RdmaLayout_t{{1}});
+  check("an unknown NIC is not found",
+        smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf + 1, 0, &count) ==
+            SMI_NIC_STATUS_NOT_FOUND);
+  check("an unknown NIC is not found by the list either",
+        smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf + 1, 0,
+                                                       stats.get()) == SMI_NIC_STATUS_NOT_FOUND);
+  check("a list without a context is a bad parameter",
+        smi_get_nic_rdma_port_statistics_list_by_index(nullptr, kFakeNicBdf, 0, stats.get()) ==
+            SMI_NIC_STATUS_WRONG_PARAM);
+  check("a count without a context is a bad parameter",
+        smi_get_nic_rdma_port_statistics_count_by_index(nullptr, kFakeNicBdf, 0, &count) ==
+            SMI_NIC_STATUS_WRONG_PARAM);
+  check("a count without somewhere to put it is a bad parameter",
+        smi_get_nic_rdma_port_statistics_count_by_index(fixture.ctx, kFakeNicBdf, 0, nullptr) ==
+            SMI_NIC_STATUS_WRONG_PARAM);
+  check("a list without somewhere to put it is a bad parameter",
+        smi_get_nic_rdma_port_statistics_list_by_index(fixture.ctx, kFakeNicBdf, 0, nullptr) ==
+            SMI_NIC_STATUS_WRONG_PARAM);
+}
+
+// The NIC-wide index stops where the RDMA device list does: at SMI_NIC_MAX_RDMA_DEV devices, and at
+// SMI_NIC_MAX_PORTS ports of each.
+static void test_interface_rdma_stats_by_index_stop_at_the_lists_caps() {
+  {
+    // The first NIC port fills the list; a second one follows it.
+    const RdmaPortsFixture_t fixture(
+        RdmaLayout_t{std::vector<uint32_t>(SMI_NIC_MAX_RDMA_DEV + 1, 1), {1}});
+    const auto listed = fixture.listed_counters();
+    check("the list stops at SMI_NIC_MAX_RDMA_DEV devices", listed.size() == SMI_NIC_MAX_RDMA_DEV,
+          std::to_string(listed.size()));
+    const auto last = fixture.counter_at(SMI_NIC_MAX_RDMA_DEV - 1);
+    check("the last listed device's port has an index", last == listed.back(), last);
+    auto count = uint32_t{0};
+    const auto before = fixture.fake->driver_checks();
+    check("the device past the cap has none",
+          smi_get_nic_rdma_port_statistics_count_by_index(
+              fixture.ctx, kFakeNicBdf, SMI_NIC_MAX_RDMA_DEV, &count) == SMI_NIC_STATUS_NOT_FOUND);
+    check("that read checks no driver after the NIC port that filled the list",
+          fixture.fake->driver_checks() - before == 1,
+          std::to_string(fixture.fake->driver_checks() - before));
+  }
+  const RdmaPortsFixture_t fixture(RdmaLayout_t{{SMI_NIC_MAX_PORTS + 1, 1}});
+  const auto listed = fixture.listed_counters();
+  check("the list keeps SMI_NIC_MAX_PORTS ports of a device, then the next device",
+        (listed.size() == SMI_NIC_MAX_PORTS + 1) && (listed.back() == "fakerdma0_1_1"),
+        std::to_string(listed.size()));
+  const auto next = fixture.counter_at(SMI_NIC_MAX_PORTS);
+  check("the index after a device's last kept port is the next device's port",
+        next == "fakerdma0_1_1", next);
+}
+
 int main() {
   test_interface_discovery_reports_each_nics_vendor();
   test_isolated_probe_returns_the_child_answer();
@@ -1463,6 +1955,15 @@ int main() {
   test_interface_port_list_of_nothing_succeeds_with_zero();
   test_interface_rdma_list_of_nothing_succeeds_with_zero();
   test_interface_out_of_range_index_reads_the_same_from_count_and_list();
+  test_interface_rdma_stats_by_index_name_each_port_of_a_full_layout();
+  test_interface_rdma_stats_by_index_follow_the_rdma_device_list();
+  test_interface_rdma_stats_by_index_check_each_driver_once();
+  test_interface_rdma_stats_by_index_hold_the_lock_while_they_walk();
+  test_interface_rdma_stats_by_index_hold_the_lock_while_they_read();
+  test_interface_rdma_stats_by_index_read_a_port_without_counters_as_empty();
+  test_interface_rdma_stats_by_index_read_the_counters_on_each_call();
+  test_interface_rdma_stats_by_index_answer_without_an_rdma_device();
+  test_interface_rdma_stats_by_index_stop_at_the_lists_caps();
   test_standard_statistics_drop_a_counter_that_disappears();
   test_interface_port_info_index_names_the_port_that_statistics_read();
   test_interface_port_info_reports_driver_not_loaded_when_every_port_is_unbound();

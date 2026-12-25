@@ -23,6 +23,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/impl/amd_smi_nic_testing.h"
@@ -322,9 +323,26 @@ smi_nic_status_t ThrowNonStd(smi_nic_ctx_t, uint64_t, Info*) {
   throw NotAStdException{};
 }
 
+smi_nic_status_t ThrowRdmaPortStatsCount(smi_nic_ctx_t, uint64_t, uint32_t, uint32_t*) {
+  throw std::runtime_error("NIC read failed");
+}
+
+smi_nic_status_t ThrowNonStdRdmaPortStatsCount(smi_nic_ctx_t, uint64_t, uint32_t, uint32_t*) {
+  throw NotAStdException{};
+}
+
+smi_nic_status_t ThrowRdmaPortStatsList(smi_nic_ctx_t, uint64_t, uint32_t, smi_nic_stat_info_t*) {
+  throw std::runtime_error("NIC read failed");
+}
+
+smi_nic_status_t ThrowNonStdRdmaPortStatsList(smi_nic_ctx_t, uint64_t, uint32_t,
+                                              smi_nic_stat_info_t*) {
+  throw NotAStdException{};
+}
+
 // A read made on every call must return a status instead of letting an exception from the NIC
-// library reach a C caller: the port and RDMA getters, the whole-struct getter, and the RDMA
-// statistics, which read the RDMA list to resolve their index.
+// library reach a C caller: the port and RDMA getters, the whole-struct getter, and the RDMA port
+// statistics, both the count and the list.
 void ExpectThrowingReadsReturnAStatus(const amd::smi::nic_info_getters_t& throwing_getters) {
   RegisteredNic nic;
   nic_set_info_getters_for_testing(&throwing_getters);
@@ -338,6 +356,10 @@ void ExpectThrowingReadsReturnAStatus(const amd::smi::nic_info_getters_t& throwi
   uint32_t num_stats = 0;
   EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
             AMDSMI_STATUS_INTERNAL_EXCEPTION);
+  std::array<amdsmi_nic_stat_t, 1> stats = {};
+  num_stats = static_cast<uint32_t>(stats.size());
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, stats.data()),
+            AMDSMI_STATUS_INTERNAL_EXCEPTION);
 }
 
 TEST_F(NicUnit, ThrowingNicReadIsAStatus) {
@@ -345,6 +367,8 @@ TEST_F(NicUnit, ThrowingNicReadIsAStatus) {
     amd::smi::nic_info_getters_t getters = kStubGetters;
     getters.port = Throw<smi_nic_port_info_t>;
     getters.rdma = Throw<smi_nic_rdma_devices_info_t>;
+    getters.rdma_port_stats_count = ThrowRdmaPortStatsCount;
+    getters.rdma_port_stats_list = ThrowRdmaPortStatsList;
     return getters;
   }();
   ExpectThrowingReadsReturnAStatus(kThrowingGetters);
@@ -355,6 +379,8 @@ TEST_F(NicUnit, NonStdThrowingNicReadIsAStatus) {
     amd::smi::nic_info_getters_t getters = kStubGetters;
     getters.port = ThrowNonStd<smi_nic_port_info_t>;
     getters.rdma = ThrowNonStd<smi_nic_rdma_devices_info_t>;
+    getters.rdma_port_stats_count = ThrowNonStdRdmaPortStatsCount;
+    getters.rdma_port_stats_list = ThrowNonStdRdmaPortStatsList;
     return getters;
   }();
   ExpectThrowingReadsReturnAStatus(kThrowingGetters);
@@ -448,41 +474,138 @@ amdsmi_nic_rdma_devices_info_t& InstallLiveRdma() {
   return LiveRdmaInfo();
 }
 
-// rdma0's port lost its RDMA driver after discovery, so the RDMA list read now holds rdma1 alone.
-// The statistics index counts the ports of that list, as amdsmi_get_nic_rdma_dev_info() returns
-// it: index 0 is rdma1's port, and index 1 is past the end.
-TEST_F(NicUnit, RdmaPortStatisticsCountTheRdmaListReadNow) {
+// What the RDMA port statistics getters below were asked, and the status they answer.
+struct RdmaPortStatsCalls_t {
+  int counts = 0;
+  int lists = 0;
+  uint64_t bdf = 0;
+  uint32_t index = UINT32_MAX;
+  smi_nic_status_t status = SMI_NIC_STATUS_SUCCESS;
+};
+RdmaPortStatsCalls_t g_rdma_port_stats;
+int g_rdma_list_reads = 0;
+
+smi_nic_status_t RecordRdmaPortStatsCount(smi_nic_ctx_t, uint64_t bdf, uint32_t index,
+                                          uint32_t* count) {
+  g_rdma_port_stats.counts++;
+  g_rdma_port_stats.bdf = bdf;
+  g_rdma_port_stats.index = index;
+  *count = 2;
+  return g_rdma_port_stats.status;
+}
+
+smi_nic_status_t RecordRdmaPortStatsList(smi_nic_ctx_t, uint64_t bdf, uint32_t index,
+                                         smi_nic_stat_info_t* stats) {
+  g_rdma_port_stats.lists++;
+  g_rdma_port_stats.bdf = bdf;
+  g_rdma_port_stats.index = index;
+  stats->count = 2;
+  std::snprintf(stats->stats[0].name, sizeof(stats->stats[0].name), "%s", "rx_write_requests");
+  stats->stats[0].value = 7;
+  std::snprintf(stats->stats[1].name, sizeof(stats->stats[1].name), "%s", "tx_read_responses");
+  stats->stats[1].value = 9;
+  return g_rdma_port_stats.status;
+}
+
+smi_nic_status_t CountRdmaListRead(smi_nic_ctx_t ctx, uint64_t bdf,
+                                   smi_nic_rdma_devices_info_t* info) {
+  g_rdma_list_reads++;
+  return Stub<kRdma, smi_nic_rdma_devices_info_t>(ctx, bdf, info);
+}
+
+// The stub getters, with RDMA port statistics that record their calls and an RDMA device list
+// read that counts its calls. Resets both records.
+const amd::smi::nic_info_getters_t& RdmaPortStatsGetters() {
+  static const amd::smi::nic_info_getters_t kGetters = [] {
+    amd::smi::nic_info_getters_t getters = kStubGetters;
+    getters.rdma = CountRdmaListRead;
+    getters.rdma_port_stats_count = RecordRdmaPortStatsCount;
+    getters.rdma_port_stats_list = RecordRdmaPortStatsList;
+    return getters;
+  }();
+  g_rdma_port_stats = {};
+  g_rdma_list_reads = 0;
+  return kGetters;
+}
+
+// An AI NIC whose discovery copy holds only its BDF.
+constexpr uint64_t kRdmaStatsNicBdf = 0xa1000;
+std::unique_ptr<AMDSmiAINICDevice::AINICInfo> DiscoveredNicAtBdf() {
   auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
-  discovered->port.num_ports = 2;
-  std::snprintf(discovered->port.ports[0].netdev, sizeof(discovered->port.ports[0].netdev), "%s",
-                "eth0");
-  std::snprintf(discovered->port.ports[1].netdev, sizeof(discovered->port.ports[1].netdev), "%s",
-                "eth1");
-  AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma0"), "eth0", 1, "ACTIVE", kUnknownMtu,
-              kUnknownMtu);
-  AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma1"), "eth1", 1, "ACTIVE", kUnknownMtu,
-              kUnknownMtu);
+  discovered->bus.bdf.as_uint = kRdmaStatsNicBdf;
+  return discovered;
+}
+
+// The NIC library counts the index over the RDMA devices it lists when called
+// (test_nic_stats_suite: test_interface_rdma_stats_by_index_follow_the_rdma_device_list), so the
+// statistics call hands it the NIC's BDF and the index as they are, and reads no RDMA device list
+// of its own: the count without an array, the list with one.
+TEST_F(NicUnit, RdmaPortStatisticsAskTheLibraryAndReadNoRdmaList) {
+  const auto discovered = DiscoveredNicAtBdf();
   RegisteredNic nic(*discovered);
-  amdsmi_nic_rdma_devices_info_t& live = InstallLiveRdma();
-  AddRdmaPort(AddRdmaDevice(live, "rdma1"), "eth1", 1, "ACTIVE", kUnknownMtu, kUnknownMtu);
+  nic_set_info_getters_for_testing(&RdmaPortStatsGetters());
 
   uint32_t num_stats = 0;
-  // Resolved, so the counters are asked of the NIC library, which has no context in this test.
-  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
-            AMDSMI_STATUS_INVAL);
-  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 1, &num_stats, nullptr),
-            AMDSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 3, &num_stats, nullptr),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_stats, 2u);
+  EXPECT_EQ(g_rdma_port_stats.counts, 1);
+  EXPECT_EQ(g_rdma_port_stats.lists, 0);
+  EXPECT_EQ(g_rdma_port_stats.bdf, kRdmaStatsNicBdf);
+  EXPECT_EQ(g_rdma_port_stats.index, 3u);
 
-  // An RDMA driver unbound from every port leaves no RDMA device, so no index resolves.
-  nic_set_info_getters_for_testing(&kStubGetters);
-  g_status[kRdma] = SMI_NIC_STATUS_DRIVER_NOT_LOADED;
-  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
-            AMDSMI_STATUS_NOT_SUPPORTED);
+  std::array<amdsmi_nic_stat_t, 2> stats = {};
+  num_stats = static_cast<uint32_t>(stats.size());
+  g_rdma_port_stats.bdf = 0;
+  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 5, &num_stats, stats.data()),
+            AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_rdma_port_stats.counts, 1);
+  EXPECT_EQ(g_rdma_port_stats.lists, 1);
+  EXPECT_EQ(g_rdma_port_stats.bdf, kRdmaStatsNicBdf);
+  EXPECT_EQ(g_rdma_port_stats.index, 5u);
+  EXPECT_EQ(num_stats, 2u);
+  EXPECT_STREQ(stats[0].name, "rx_write_requests");
+  EXPECT_EQ(stats[0].value, 7u);
+  EXPECT_STREQ(stats[1].name, "tx_read_responses");
+  EXPECT_EQ(stats[1].value, 9u);
 
-  // A failing RDMA read is the call's status.
-  g_status[kRdma] = SMI_NIC_STATUS_ERROR;
-  EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr),
-            AMDSMI_STATUS_API_FAILED);
+  EXPECT_EQ(g_rdma_list_reads, 0);
+}
+
+// No RDMA device and an index past the last RDMA port keep the status the call has always
+// returned; the library's other answers are mapped as for every NIC read.
+TEST_F(NicUnit, RdmaPortStatisticsKeepTheirStatuses) {
+  const auto discovered = DiscoveredNicAtBdf();
+  RegisteredNic nic(*discovered);
+  nic_set_info_getters_for_testing(&RdmaPortStatsGetters());
+
+  const std::array<std::pair<smi_nic_status_t, amdsmi_status_t>, 6> kAnswers = {{
+      {SMI_NIC_STATUS_NOT_FOUND, AMDSMI_STATUS_NOT_SUPPORTED},
+      {SMI_NIC_STATUS_NO_DATA, AMDSMI_STATUS_NOT_SUPPORTED},
+      {SMI_NIC_STATUS_DRIVER_NOT_LOADED, AMDSMI_STATUS_NOT_SUPPORTED},
+      {SMI_NIC_STATUS_ERROR, AMDSMI_STATUS_API_FAILED},
+      {SMI_NIC_STATUS_WRONG_PARAM, AMDSMI_STATUS_INVAL},
+      {SMI_NIC_STATUS_NOT_INIT, AMDSMI_STATUS_NOT_INIT},
+  }};
+  for (const auto& [library_status, expected] : kAnswers) {
+    g_rdma_port_stats.status = library_status;
+    uint32_t num_stats = 0;
+    EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, nullptr), expected)
+        << "count, library status " << library_status;
+    std::array<amdsmi_nic_stat_t, 2> stats = {};
+    num_stats = static_cast<uint32_t>(stats.size());
+    EXPECT_EQ(amdsmi_get_nic_rdma_port_statistics(nic.handle(), 0, &num_stats, stats.data()),
+              expected)
+        << "list, library status " << library_status;
+  }
+}
+
+// amdsmi_init wires the statistics to the library calls that take the NIC-wide index.
+TEST_F(NicUnit, RdmaPortStatisticsProductionUsesTheByIndexCalls) {
+  const auto& getters = amd::smi::nic_production_info_getters_for_testing();
+
+  EXPECT_EQ(getters.rdma_port_stats_count, smi_get_nic_rdma_port_statistics_count_by_index);
+  EXPECT_EQ(getters.rdma_port_stats_list, smi_get_nic_rdma_port_statistics_list_by_index);
 }
 
 // rdma0's port lost its RDMA driver after discovery, so the list read now holds rdma1 alone, with

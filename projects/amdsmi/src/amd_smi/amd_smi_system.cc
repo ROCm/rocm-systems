@@ -489,10 +489,18 @@ amdsmi_status_t AMDSmiSystem::populate_amd_gpu_devices() {
 }
 
 static const nic_info_getters_t kRealNicInfoGetters = {
-    smi_get_nic_bus_info,   smi_get_nic_driver_info, smi_get_nic_asic_info,
-    smi_get_nic_numa_info,  smi_get_nic_port_info,   smi_get_nic_rdma_dev_info_without_mtu,
-    smi_get_nic_kind,       smi_get_nic_capability,  smi_get_nic_rdma_mtu,
+    smi_get_nic_bus_info,
+    smi_get_nic_driver_info,
+    smi_get_nic_asic_info,
+    smi_get_nic_numa_info,
+    smi_get_nic_port_info,
+    smi_get_nic_rdma_dev_info_without_mtu,
+    smi_get_nic_kind,
+    smi_get_nic_capability,
+    smi_get_nic_rdma_mtu,
     smi_nic_create_context,
+    smi_get_nic_rdma_port_statistics_count_by_index,
+    smi_get_nic_rdma_port_statistics_list_by_index,
 };
 
 // Rebound only by nic_set_info_getters_for_testing(); production never writes it.
@@ -712,6 +720,28 @@ amdsmi_status_t AMDSmiSystem::read_ainic_rdma_dev_info(uint64_t bdf,
       return AMDSMI_STATUS_SUCCESS;
     }
     return ainic_to_amdsmi_status(status);
+  } catch (...) {
+    return report_ainic_read_exception(__func__, bdf);
+  }
+}
+
+amdsmi_status_t AMDSmiSystem::read_ainic_rdma_port_stats_count(uint64_t bdf,
+                                                               uint32_t rdma_port_index,
+                                                               uint32_t* count) const {
+  try {
+    return ainic_to_amdsmi_status(
+        g_nic_info_getters->rdma_port_stats_count(ainic_ctx_, bdf, rdma_port_index, count));
+  } catch (...) {
+    return report_ainic_read_exception(__func__, bdf);
+  }
+}
+
+amdsmi_status_t AMDSmiSystem::read_ainic_rdma_port_stats_list(uint64_t bdf,
+                                                              uint32_t rdma_port_index,
+                                                              smi_nic_stat_info_t* stats) const {
+  try {
+    return ainic_to_amdsmi_status(
+        g_nic_info_getters->rdma_port_stats_list(ainic_ctx_, bdf, rdma_port_index, stats));
   } catch (...) {
     return report_ainic_read_exception(__func__, bdf);
   }

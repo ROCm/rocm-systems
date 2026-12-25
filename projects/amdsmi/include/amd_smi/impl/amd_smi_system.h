@@ -64,6 +64,12 @@ class AMDSmiSystem {
   amdsmi_status_t read_ainic_port_info(uint64_t bdf, amdsmi_nic_port_info_t* info) const;
   amdsmi_status_t read_ainic_rdma_dev_info(uint64_t bdf,
                                            amdsmi_nic_rdma_devices_info_t* info) const;
+  // Read the counters of the RDMA port at the NIC-wide index amdsmi_get_nic_rdma_port_statistics()
+  // takes: the NIC library finds the port and reads it under one lock.
+  amdsmi_status_t read_ainic_rdma_port_stats_count(uint64_t bdf, uint32_t rdma_port_index,
+                                                   uint32_t* count) const;
+  amdsmi_status_t read_ainic_rdma_port_stats_list(uint64_t bdf, uint32_t rdma_port_index,
+                                                  smi_nic_stat_info_t* stats) const;
 
  private:
   friend class testing::ScopedProcessorRegistration;
