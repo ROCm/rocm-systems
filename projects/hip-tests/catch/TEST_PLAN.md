@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 668 | 668 | 0 |
-| **total** | **668** | **668** | **0** |
+| `contract` | 672 | 672 | 0 |
+| **total** | **672** | **672** | **0** |
 
 ## Tier: `contract`
 
@@ -1104,6 +1104,15 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Profiler_HipProfilerStart_StartStop_PairIsAcceptedOrUnsupported` | hipProfilerStart | start/stop report a consistent capability: stop succeeds iff the matching start succeeded |
 | `Contract_Profiler_HipProfilerStart_Start_IsAcceptedOrUnsupported` | hipProfilerStart | is either honored (hipSuccess) or reported unavailable (hipErrorNotSupported), no other status |
 | `Contract_Profiler_HipProfilerStop_Stop_IsAcceptedOrUnsupported` | hipProfilerStop | is either honored (hipSuccess) or reported unavailable (hipErrorNotSupported), no other status |
+
+### `rtc_compile` (4 cases)
+
+| Case | API | Asserts |
+|---|---|---|
+| `Contract_RtcCompile_HiprtcCompileProgram_InvalidTarget_IsRejected` | hiprtcCompileProgram | returns HIPRTC_ERROR_COMPILATION for an invalid GPU target |
+| `Contract_RtcCompile_HiprtcCompileProgram_PragmaMessageError_Succeeds` | hiprtcCompileProgram | succeeds when a warning message contains the text "error:" |
+| `Contract_RtcCompile_HiprtcCompileProgram_StringLiteralError_Succeeds` | hiprtcCompileProgram | succeeds when echoed source contains a ": error:" string literal |
+| `Contract_RtcCompile_HiprtcCompileProgram_UnknownOption_IsRejected` | hiprtcCompileProgram | returns HIPRTC_ERROR_COMPILATION for an unknown compiler option |
 
 ### `runtime` (10 cases)
 
