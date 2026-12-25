@@ -151,3 +151,37 @@ set(HIP_LIBRARIES ${hip_LIBRARIES})
 set(HIP_LIBRARY ${hip_LIBRARY})
 set(HIP_HIPCC_EXECUTABLE ${hip_HIPCC_EXECUTABLE})
 set(HIP_HIPCONFIG_EXECUTABLE ${hip_HIPCONFIG_EXECUTABLE})
+
+# hipcc and hipconfig are legacy tools. Projects should invoke amdclang++ instead of
+# hipcc, using CMAKE_HIP_COMPILER or CMAKE_CXX_COMPILER, as described in the hipcc and
+# hipconfig migration guide. HIP_HIPCC_EXECUTABLE and HIP_HIPCONFIG_EXECUTABLE are still
+# set for compatibility; warn once per variable when a project reads one.
+# This is registered after the reads above, so hip-config itself does not trigger it.
+function(_hip_warn_migration_variable variable access)
+  if(NOT access STREQUAL "READ_ACCESS")
+    return()
+  endif()
+  get_property(_hip_warned GLOBAL PROPERTY _HIP_MIGRATION_WARNED_${variable})
+  if(_hip_warned)
+    return()
+  endif()
+  set_property(GLOBAL PROPERTY _HIP_MIGRATION_WARNED_${variable} TRUE)
+  if(variable STREQUAL "HIP_HIPCONFIG_EXECUTABLE")
+    set(_hip_replacement "Use the variables set by find_package(hip CONFIG) instead of hipconfig")
+  else()
+    set(_hip_replacement "Invoke amdclang++ instead of hipcc by using CMAKE_HIP_COMPILER or CMAKE_CXX_COMPILER")
+  endif()
+  message(DEPRECATION
+    "${variable} will be removed in a future release. "
+    "${_hip_replacement}, as described in the hipcc and hipconfig migration guide: "
+    "https://rocm.docs.amd.com/projects/HIPCC/en/latest/migration.html")
+endfunction()
+
+# find_package(hip) can run more than once in a project, so register the watches only once.
+get_property(_hip_migration_watch_registered GLOBAL PROPERTY _HIP_MIGRATION_WATCH_REGISTERED)
+if(NOT _hip_migration_watch_registered)
+  set_property(GLOBAL PROPERTY _HIP_MIGRATION_WATCH_REGISTERED TRUE)
+  variable_watch(HIP_HIPCC_EXECUTABLE _hip_warn_migration_variable)
+  variable_watch(HIP_HIPCONFIG_EXECUTABLE _hip_warn_migration_variable)
+endif()
+unset(_hip_migration_watch_registered)
