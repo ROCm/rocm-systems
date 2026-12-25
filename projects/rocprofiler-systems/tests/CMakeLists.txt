@@ -162,6 +162,8 @@ set(ROCPROFSYS_TEST_SCRIPTS
     ${CMAKE_CURRENT_LIST_DIR}/run_rocprofiler_systems.py
 )
 
+set(ROCPROFSYS_LSAN_SUPPRESSIONS ${PROJECT_SOURCE_DIR}/scripts/rocprof-sys-lsan.supp)
+
 set(_capchk_dir ${CMAKE_BINARY_DIR}/share/rocprofiler-systems/tests)
 add_executable(
     rocprof-sys-capchk
@@ -202,6 +204,7 @@ add_custom_target(
         ${CMAKE_BINARY_DIR}/share/rocprofiler-systems/tests/rocpd-validation-rules
     COMMAND
         ${CMAKE_COMMAND} -E copy_if_different ${ROCPROFSYS_TEST_SCRIPTS}
+        ${ROCPROFSYS_LSAN_SUPPRESSIONS}
         ${CMAKE_BINARY_DIR}/share/rocprofiler-systems/tests
 )
 add_dependencies(copy-test-files rocprof-sys-capchk)
@@ -238,9 +241,9 @@ if(ROCPROFSYS_INSTALL_TESTING)
             DESTINATION share/rocprofiler-systems/tests
             COMPONENT rocprofiler-systems-tests
     )
-    # Test categories policy
+    # Test categories policy and LeakSanitizer suppressions
     install(
-        FILES ${ROCPROFSYS_TEST_CATEGORIES_YAML}
+        FILES ${ROCPROFSYS_TEST_CATEGORIES_YAML} ${ROCPROFSYS_LSAN_SUPPRESSIONS}
         DESTINATION share/rocprofiler-systems/tests
         COMPONENT rocprofiler-systems-tests
     )

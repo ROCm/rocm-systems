@@ -284,7 +284,8 @@ insert_instr(address_space_t* mutatee, const std::vector<point_t*>& _points, Tp 
         {
             continue;
         }
-        mutatee->insertSnippet(*_trace, *itr);
+        const std::unique_ptr<snippet_handle_t> handle{ mutatee->insertSnippet(*_trace,
+                                                                               *itr) };
         ++_n;
     }
 
@@ -313,8 +314,8 @@ insert_instr(address_space_t* mutatee, procedure_t* funcToInstr, Tp traceFunc,
         return false;
     }
 
-    std::vector<point_t*>* _points = nullptr;
-    auto                   _trace  = traceFunc.get();
+    std::unique_ptr<std::vector<point_t*>> _points;
+    auto                                   _trace = traceFunc.get();
 
     ROCPROFSYS_ADD_LOG_ENTRY("Searching for loop instrumentation points in function",
                              get_name(funcToInstr));
@@ -327,16 +328,18 @@ insert_instr(address_space_t* mutatee, procedure_t* funcToInstr, Tp traceFunc,
     {
         if(traceLoc == BPatch_entry)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopEntry, loopToInstrument));
         }
         else if(traceLoc == BPatch_exit)
         {
-            _points = cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument);
+            _points.reset(
+                cfGraph->findLoopInstPoints(BPatch_locLoopExit, loopToInstrument));
         }
     }
     else
     {
-        _points = funcToInstr->findPoint(traceLoc);
+        _points.reset(funcToInstr->findPoint(traceLoc));
     }
 
     if(_points == nullptr)
@@ -375,7 +378,8 @@ insert_instr(address_space_t* mutatee, procedure_t* funcToInstr, Tp traceFunc,
         {
             continue;
         }
-        mutatee->insertSnippet(*_trace, *itr);
+        const std::unique_ptr<snippet_handle_t> handle{ mutatee->insertSnippet(*_trace,
+                                                                               *itr) };
         ++_n;
     }
 
@@ -433,7 +437,9 @@ insert_instr(address_space_t* mutatee, Tp traceFunc, procedure_loc_t traceLoc,
     switch(traceLoc)
     {
         case BPatch_entry:
-        case BPatch_exit: return (mutatee->insertSnippet(*_trace, *_point) != nullptr);
+        case BPatch_exit:
+            return (std::unique_ptr<snippet_handle_t>{
+                        mutatee->insertSnippet(*_trace, *_point) } != nullptr);
         default:
         {
             verbprintf(0, "Warning! trace location type %i not supported\n",
