@@ -5,11 +5,32 @@
 
 import argparse
 from pathlib import Path
+import signal
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
+import consan_runtime_e2e
 from consan_runtime_e2e import Driver, HardwareUnavailable, parse_target_arguments
+
+
+def exits_within(pid, seconds):
+    # A killed process that is not our child may still be exiting, or may be
+    # reaped by its new parent while we read its state.
+    stat = Path('/proc') / str(pid) / 'stat'
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            state = consan_runtime_e2e.stat_fields(stat.read_text())[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+        if state in ('Z', 'X'):
+            return True
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
 
 
 class RuntimeIntegration(unittest.TestCase):
@@ -96,12 +117,10 @@ class RuntimeIntegration(unittest.TestCase):
                     argparse.Namespace(root=Path(directory), case='disjoint')
                 )
                 command = ['prepare', 'original', 'target', 'entry', 'artifact']
-                result = argparse.Namespace(
-                    returncode=status, stdout='prepared', stderr='rejected'
-                )
-                with mock.patch(
-                    'consan_runtime_e2e.subprocess.run', return_value=result
-                ) as run:
+                with mock.patch('consan_runtime_e2e.subprocess.Popen') as popen:
+                    process = popen.return_value.__enter__.return_value
+                    process.communicate.return_value = ('prepared', 'rejected')
+                    process.returncode = status
                     if status:
                         with self.assertRaisesRegex(
                             AssertionError, 'expected exit 0, got 2'
@@ -109,11 +128,143 @@ class RuntimeIntegration(unittest.TestCase):
                             driver.run('prepare', command)
                     else:
                         self.assertEqual(driver.run('prepare', command), 'prepared')
-                self.assertEqual(run.call_args.args[0], command)
+                self.assertEqual(popen.call_args.args[0], command)
                 self.assertEqual(driver.commands[-1]['exit_status'], status)
                 self.assertEqual(
                     (driver.directory / 'prepare.stderr').read_text(), 'rejected'
                 )
+
+    def test_hung_commands_are_described_and_their_process_group_killed(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 0.5
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            # The background process releases the pipes so that collecting the
+            # output does not wait for it to exit by itself.
+            command = [
+                'sh',
+                '-c',
+                'echo started; sleep 30 >/dev/null 2>&1 & exec sleep 31',
+            ]
+            with self.assertRaisesRegex(
+                AssertionError, 'prepare: no exit after 0.5 seconds'
+            ) as raised:
+                driver.run('prepare', command)
+            report = (driver.directory / 'prepare.hang').read_text()
+            self.assertIn('sleep 30', report)
+            self.assertIn('sleep 31', report)
+            self.assertIn('state S', report)
+            self.assertIn('--- stdout ---\nstarted\n', str(raised.exception))
+            self.assertEqual(
+                (driver.directory / 'prepare.stdout').read_text(), 'started\n'
+            )
+            record = driver.commands[-1]
+            self.assertEqual((record['exit_status'], record['timed_out']), (None, True))
+            pids = [
+                int(line.split()[1][:-1])
+                for line in report.splitlines()
+                if line.startswith('process ')
+            ]
+            self.assertEqual(len(pids), 2)
+            for pid in pids:
+                self.assertTrue(exits_within(pid, 5), f'process {pid} survived')
+
+    def test_timeout_keeps_the_command_when_diagnostics_fail(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 0.5
+        ), mock.patch.object(
+            consan_runtime_e2e,
+            'process_group_members',
+            side_effect=PermissionError(13, 'Permission denied'),
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            command = [
+                sys.executable,
+                '-c',
+                'import os, time; os.write(1, bytes([226])); time.sleep(30)',
+            ]
+            with self.assertRaisesRegex(
+                AssertionError, 'prepare: no exit after 0.5 seconds'
+            ) as raised:
+                driver.run('prepare', command)
+            message = str(raised.exception)
+            self.assertIn(f'command: {command!r}', message)
+            self.assertIn('process list unavailable: Permission denied', message)
+            self.assertIn('--- stdout ---\n\\xe2\n--- stderr ---', message)
+            self.assertEqual((driver.directory / 'prepare.stdout').read_text(), r'\xe2')
+
+    def test_hang_report_includes_both_threads(self):
+        command = [
+            sys.executable,
+            '-c',
+            'import os, threading, time\n'
+            'worker = threading.Thread(target=time.sleep, args=(30,))\n'
+            'worker.start()\n'
+            'print(os.getpid(), worker.native_id, flush=True)\n'
+            'time.sleep(30)\n',
+        ]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 1
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            with self.assertRaisesRegex(AssertionError, 'no exit after'):
+                driver.run('prepare', command)
+            report = (driver.directory / 'prepare.hang').read_text()
+            main_tid, worker_tid = (
+                (driver.directory / 'prepare.stdout').read_text().split()
+            )
+            self.assertNotEqual(main_tid, worker_tid)
+            for tid in (main_tid, worker_tid):
+                self.assertRegex(report, rf'(?m)^  thread {tid} ')
+
+    def test_unreadable_proc_files_keep_clean_thread_fields(self):
+        self.assertEqual(consan_runtime_e2e.stat_fields('<Permission denied>'), [])
+        with mock.patch.object(
+            Path, 'read_text', side_effect=PermissionError(13, 'Permission denied')
+        ), mock.patch.object(
+            Path, 'iterdir', return_value=[Path('/proc/1234/task/1234')]
+        ):
+            lines = consan_runtime_e2e.describe_hung_process(1234)
+        self.assertEqual(
+            lines,
+            [
+                'process 1234: <Permission denied>',
+                '  thread 1234 <Permission denied>: state ?, '
+                'wchan <Permission denied>, syscall <Permission denied>',
+            ],
+        )
+        with mock.patch.object(
+            consan_runtime_e2e, 'process_group_members', return_value=[]
+        ):
+            self.assertEqual(
+                consan_runtime_e2e.describe_hung_group(1234),
+                'no live processes found in process group\n',
+            )
+
+    def test_interrupted_commands_are_killed(self):
+        # The command runs in its own session, so a terminal interrupt reaches
+        # only the driver.
+        processes = []
+
+        def interrupt(process, timeout=None):
+            processes.append(process)
+            raise KeyboardInterrupt
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e.subprocess.Popen, 'communicate', interrupt
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            with self.assertRaises(KeyboardInterrupt):
+                driver.run('prepare', ['sleep', '31'])
+        (process,) = processes
+        try:
+            self.assertEqual(process.wait(timeout=5), -signal.SIGKILL)
+            self.assertTrue(process.stdout.closed)
+            self.assertTrue(process.stderr.closed)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
     def test_grouped_scenarios_keep_their_original_fixtures(self):
         with tempfile.TemporaryDirectory() as directory:
