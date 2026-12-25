@@ -43,6 +43,7 @@ bool LegacyAddressSpace::local_ingress_mapped(
   for (const auto &run : runs) {
     if (run.memory == instance_id_ && run.vmid == vmid && run.policies == policies &&
         run.generation == generation && run.begin <= begin && end <= run.end && admitted(run)) {
+      cache.current_coverage = static_cast<unsigned>(&run - runs.data());
       return true;
     }
   }
@@ -98,6 +99,7 @@ bool LegacyAddressSpace::local_ingress_mapped(
       run.driver_owned = driver_owned;
       run.host_begin = host_begin;
       if (end <= run.end && admitted(run)) {
+        cache.current_coverage = static_cast<unsigned>(&run - runs.data());
         return true;
       }
     }

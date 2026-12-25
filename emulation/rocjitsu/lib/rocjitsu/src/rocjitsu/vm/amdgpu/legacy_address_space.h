@@ -3417,6 +3417,23 @@ private:
     }
   }
 
+  class PteReaderGuard {
+  public:
+    PteReaderGuard(const LegacyPageTableCacheState &state, uint64_t generation)
+        : state_(state.try_acquire(generation) ? &state : nullptr) {}
+    PteReaderGuard(const PteReaderGuard &) = delete;
+    PteReaderGuard &operator=(const PteReaderGuard &) = delete;
+    ~PteReaderGuard() {
+      if (state_) {
+        state_->release();
+      }
+    }
+    explicit operator bool() const { return state_ != nullptr; }
+
+  private:
+    const LegacyPageTableCacheState *state_;
+  };
+
   class PteCache {
   public:
     const LegacyAddressSpace *memory = nullptr;
@@ -3461,6 +3478,8 @@ private:
     std::array<Coverage, 8> coverage_runs;
     // Round-robin replacement position in coverage_runs.
     unsigned next_coverage = 0;
+    // The last admitted run usually supplies the following backing reads.
+    unsigned current_coverage = 0;
   };
 
   /// @brief The command's PTE cache, or this worker thread's persistent cache.
@@ -3646,12 +3665,8 @@ private:
     // admission covers only this callback, never the surrounding quantum.
     if (cache.memory == this && cache.memory_instance == instance_id_ && cache.vmid == vmid &&
         cache.page_key == page_key && cache.found && cache.page_table_cache_state) {
-      auto *state = cache.page_table_cache_state.get();
-      if (state->try_acquire(cache.page_table_cache_generation)) {
-        struct ReaderGuard {
-          LegacyPageTableCacheState *state;
-          ~ReaderGuard() { state->release(); }
-        } reader_guard{state};
+      if (const PteReaderGuard guard{*cache.page_table_cache_state,
+                                     cache.page_table_cache_generation}) {
         return fn(&cache.pte);
       }
     }
@@ -4037,30 +4052,42 @@ private:
       }
     }
     bool policy_fault = false;
-    const bool copied =
-        with_page_mapping(addr, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage page) {
-          // One complete page proves both the translation boundary and
-          // coverage. Keep reads staged and guarded under the mapping lease.
-          if constexpr (!IntoMemory) {
-            if (pte && pte->host_extents.size() == 1) {
-              const auto &extent = pte->host_extents.front();
-              if (extent.gpu_page_offset == 0 && extent.host_backed_bytes == PAGE_SIZE &&
-                  extent.host_ptr) {
-                const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
-                auto *host = extent.host_ptr + (addr & PAGE_MASK);
-                return addressable_prefix(host, chunk) == chunk &&
-                       copy_backing_span(addr, 0, host, copy_bytes, chunk, vmid, false);
-              }
+    const auto read_page = [&](uint8_t *host) {
+      const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
+      return addressable_prefix(host, chunk) == chunk &&
+             copy_backing_span(addr, 0, host, copy_bytes, chunk, vmid, false);
+    };
+    const auto copy = [&] {
+      if constexpr (!IntoMemory && !kCheckAsanBacking) {
+        if (vmid != 0) {
+          // Ingress remembers contiguous runs of complete pages. Pin their
+          // copied PTE generation across the same guarded copy as a page hit.
+          const auto &cache = thread_pte_caches();
+          const auto &run = cache.coverage_runs[cache.current_coverage];
+          if (run.memory == instance_id_ && run.vmid == vmid && run.host_begin &&
+              run.begin <= addr && addr < run.end) {
+            if (const PteReaderGuard guard{*run.policies, run.generation}) {
+              return read_page(reinterpret_cast<uint8_t *>(run.host_begin + (addr - run.begin)));
             }
           }
-          // A sub-page extent is a hard translation boundary even when another
-          // adjacent extent could satisfy the strict transport's coverage test.
-          if (pte && mapped_translation_policy(addr, *pte).contiguous_bytes < chunk) {
-            policy_fault = true;
-            return false;
+        }
+      }
+      return with_page_mapping(addr, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage page) {
+        if constexpr (!IntoMemory) {
+          if (pte && pte->host_extents.size() == 1 && backs_full_page(pte->host_extents.front())) {
+            return read_page(pte->host_extents.front().host_ptr + (addr & PAGE_MASK));
           }
-          return copy_resolved_span(addr, copy_bytes, chunk, vmid, IntoMemory, pte, page);
-        });
+        }
+        // A sub-page extent is a hard translation boundary even when another
+        // adjacent extent could satisfy the strict transport's coverage test.
+        if (pte && mapped_translation_policy(addr, *pte).contiguous_bytes < chunk) {
+          policy_fault = true;
+          return false;
+        }
+        return copy_resolved_span(addr, copy_bytes, chunk, vmid, IntoMemory, pte, page);
+      });
+    };
+    const bool copied = copy();
     if (policy_fault) {
       return {.outcome = CopyOutcome::Faulted, .policy_fault = true};
     }
