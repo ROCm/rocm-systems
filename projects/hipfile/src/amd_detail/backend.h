@@ -94,6 +94,9 @@ struct Backend {
 
     /// @brief Callback when Driver state refcount reaches zero, allowing the backend to perform any necessary
     /// cleanup.
+    ///
+    /// Runs without DriverState's lock held, so it can run at the same time as I/O, and as another
+    /// teardown if the driver is opened and closed again meanwhile.
     virtual void driver_state_teardown()
     {
     }
