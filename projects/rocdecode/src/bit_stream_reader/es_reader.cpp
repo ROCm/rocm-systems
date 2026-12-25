@@ -217,7 +217,12 @@ void RocVideoESParser::CopyNalUnitFromRing() {
 
 void RocVideoESParser::CheckHevcNalForSlice(int start_code_offset, int *slice_flag, int *first_slice_flag) {
     uint8_t nal_header_byte;
-    GetByte(start_code_offset + 3, &nal_header_byte);
+    // A NAL cut off by the end of the stream is not a slice.
+    if (!GetByte(start_code_offset + 3, &nal_header_byte)) {
+        *slice_flag = 0;
+        *first_slice_flag = 0;
+        return;
+    }
     uint8_t nal_unit_type = (nal_header_byte >> 1) & 0x3F;
     switch (nal_unit_type) {
         case NAL_UNIT_CODED_SLICE_TRAIL_R:
@@ -237,8 +242,14 @@ void RocVideoESParser::CheckHevcNalForSlice(int start_code_offset, int *slice_fl
         case NAL_UNIT_CODED_SLICE_RASL_N:
         case NAL_UNIT_CODED_SLICE_RASL_R: {
             *slice_flag = 1;
+            // GetByte() only sees the end of the stream at the byte right after
+            // the data, so read the second NAL header byte before the slice byte.
             uint8_t slice_byte;
-            GetByte(start_code_offset + 5, &slice_byte);
+            if (!GetByte(start_code_offset + 4, &slice_byte) ||
+                !GetByte(start_code_offset + 5, &slice_byte)) {
+                *first_slice_flag = 0;
+                break;
+            }
             *first_slice_flag = slice_byte >> 7; // first_slice_segment_in_pic_flag
             break;
         }
@@ -252,7 +263,12 @@ void RocVideoESParser::CheckHevcNalForSlice(int start_code_offset, int *slice_fl
 
 void RocVideoESParser::CheckAvcNalForSlice(int start_code_offset, int *slice_flag, int *first_slice_flag) {
     uint8_t nal_header_byte;
-    GetByte(start_code_offset + 3, &nal_header_byte);
+    // A NAL cut off by the end of the stream is not a slice.
+    if (!GetByte(start_code_offset + 3, &nal_header_byte)) {
+        *slice_flag = 0;
+        *first_slice_flag = 0;
+        return;
+    }
     uint8_t nal_unit_type = nal_header_byte & 0x1F;
     switch (nal_unit_type) {
         case kAvcNalTypeSlice_IDR:
@@ -262,8 +278,13 @@ void RocVideoESParser::CheckAvcNalForSlice(int start_code_offset, int *slice_fla
         case kAvcNalTypeSlice_Data_Partition_C: {
             *slice_flag = 1;
             uint8_t slice_bytes[4]; // 4 bytes is enough to parse the Exp-Golomb codes for first_mb_in_slice
-            for (int i = 0; i < 4; i++) {
-                GetByte(start_code_offset + 4 + i, &slice_bytes[i]);
+            *first_slice_flag = 0;
+            bool have_bytes = true;
+            for (int i = 0; i < 4 && have_bytes; i++) {
+                have_bytes = GetByte(start_code_offset + 4 + i, &slice_bytes[i]);
+            }
+            if (!have_bytes) {
+                break;
             }
             size_t offset = 0;
             int first_mb_in_slice = Parser::ExpGolomb::ReadUe(slice_bytes, offset);
