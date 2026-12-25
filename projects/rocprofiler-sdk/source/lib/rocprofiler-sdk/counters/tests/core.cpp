@@ -24,6 +24,7 @@
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
+#include "lib/rocprofiler-sdk/counters/dimensions.hpp"
 #include "lib/rocprofiler-sdk/counters/dispatch_handlers.hpp"
 #include "lib/rocprofiler-sdk/counters/id_decode.hpp"
 #include "lib/rocprofiler-sdk/counters/ioctl.hpp"
@@ -1005,4 +1006,90 @@ TEST(kfd_profiler_version, perfmon_clk_override_supported_above_gfx11_floor_is_o
 
     agent.gfx_target_version = 999999;  // hypothetical future ASIC; no ceiling is coded
     EXPECT_TRUE(counters::perfmon_clk_override_supported_for_agent(&agent));
+}
+
+TEST(core, create_counter_rejects_incompatible_dimensions)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+
+    registration::init_logging();
+    registration::set_init_status(-1);
+    context::push_client(1);
+
+    bool tested = false;
+    for(const auto& [_, agent] : hsa::get_queue_controller()->get_supported_agents())
+    {
+        const auto* rocp_agent = agent.get_rocp_agent();
+        const auto* metrics =
+            common::get_val(counters::loadMetrics()->arch_to_metric, std::string(rocp_agent->name));
+        if(!metrics) continue;
+
+        // find two hardware counters whose dimensions cannot be combined: both have more than
+        // one dimension and they differ
+        auto lhs      = std::optional<Metric>{};
+        auto rhs      = std::optional<Metric>{};
+        auto lhs_dims = std::vector<counters::MetricDimension>{};
+        for(const auto& metric : *metrics)
+        {
+            if(!metric.expression().empty() || !metric.constant().empty()) continue;
+            auto dims = counters::getBlockDimensions(rocp_agent->id, metric);
+            if(dims.size() < 2) continue;
+            if(!lhs)
+            {
+                lhs      = metric;
+                lhs_dims = dims;
+            }
+            else if(dims != lhs_dims)
+            {
+                rhs = metric;
+                break;
+            }
+        }
+        if(!lhs || !rhs) continue;
+        tested = true;
+
+        auto name = std::string{"INCOMPATIBLE_DIMS_T"};
+        auto expr = fmt::format("{}+{}", lhs->name(), rhs->name());
+        SCOPED_TRACE(fmt::format("{} on {}", expr, rocp_agent->name));
+
+        auto id = rocprofiler_counter_id_t{.handle = 0};
+        EXPECT_EQ(
+            rocprofiler_create_counter(
+                name.c_str(), name.size(), expr.c_str(), expr.size(), "", 0, rocp_agent->id, &id),
+            ROCPROFILER_STATUS_ERROR_AST_GENERATION_FAILED);
+        EXPECT_TRUE(findDeviceMetrics(agent, {name}).empty()) << "counter must not be added";
+
+        // the same check through a derived operand: an alias of the left counter has its
+        // dimensions once expanded, so alias + right is rejected as well
+        auto alias      = std::string{"INCOMPATIBLE_DIMS_ALIAS_T"};
+        auto alias_expr = lhs->name();
+        EXPECT_EQ(rocprofiler_create_counter(alias.c_str(),
+                                             alias.size(),
+                                             alias_expr.c_str(),
+                                             alias_expr.size(),
+                                             "",
+                                             0,
+                                             rocp_agent->id,
+                                             &id),
+                  ROCPROFILER_STATUS_SUCCESS);
+
+        auto derived      = std::string{"INCOMPATIBLE_DIMS_DERIVED_T"};
+        auto derived_expr = fmt::format("{}+{}", alias, rhs->name());
+        SCOPED_TRACE(derived_expr);
+        EXPECT_EQ(rocprofiler_create_counter(derived.c_str(),
+                                             derived.size(),
+                                             derived_expr.c_str(),
+                                             derived_expr.size(),
+                                             "",
+                                             0,
+                                             rocp_agent->id,
+                                             &id),
+                  ROCPROFILER_STATUS_ERROR_AST_GENERATION_FAILED);
+        EXPECT_TRUE(findDeviceMetrics(agent, {derived}).empty()) << "counter must not be added";
+        break;
+    }
+
+    context::pop_client(1);
+    if(!tested) GTEST_SKIP() << "no pair of counters with incompatible dimensions";
 }

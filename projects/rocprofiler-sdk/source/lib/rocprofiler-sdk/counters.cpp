@@ -499,8 +499,9 @@ rocprofiler_create_counter(const char*               name,
                                 "",
                                 -1);
 
-    // Validate the metric. Checks for duplicate names and invalid expressions.
-    if(auto status = counters::check_ast_generation(agent_ptr->name, new_metric);
+    // Validate the metric. Checks for duplicate names, invalid expressions and operands with
+    // incompatible dimensions on this agent.
+    if(auto status = counters::check_ast_generation(agent, agent_ptr->name, new_metric);
        status != ROCPROFILER_STATUS_SUCCESS)
     {
         return status;
