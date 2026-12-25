@@ -12,6 +12,7 @@ rj_add_object_library(rocjitsu_isa
 
 rj_add_object_library(
     rocjitsu_wait_counter_policy
+    arch/amdgpu/shared/decoded_wait_checks.cpp
     arch/amdgpu/shared/wait_counter_policy.cpp
 )
 

@@ -123,6 +123,7 @@ protected:
 
   static void activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool);
   static void mark_nondeterministic_valu_source(Instruction &inst, uint32_t selector);
+  static void identify_wait_checks(Instruction &inst);
   static Result validate_instruction_operands(const Instruction &inst,
                                               const DecodeErrorEmitter &emit_error);
 
@@ -167,7 +168,11 @@ public:
     if constexpr (Family != IsaFamily::Invalid) {
       static_assert(std::same_as<Isa, typename IsaTrait<Family>::type>);
       if (execution_backend_ && execution_backend_->operand_backend) {
-        result.value()->builtin_operand_family_ = static_cast<uint8_t>(Family);
+        auto &decoded = *result.value();
+        decoded.builtin_operand_family_ = static_cast<uint8_t>(Family);
+        if (decoded.flags() & (SALU | VALU | WAITCNT)) {
+          identify_wait_checks(decoded);
+        }
       }
     }
     return result;

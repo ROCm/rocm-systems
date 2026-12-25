@@ -736,7 +736,11 @@ def test_gfx1250_operand_execution_backend_uses_separate_source(tmp_path):
     assert 'uint32_t Operand::read_scalar_exec' not in operand_cpp
     assert 'rocjitsu/vm/amdgpu/cu/compute_unit.h' not in operand_cpp
     assert 'uint32_t Operand::read_scalar_exec' in operand_exec_cpp
-    assert 'const void *Operand::full_execution_backend()' in operand_exec_cpp
+    assert 'static constexpr const void *full_execution_backend()' in operand_h
+    assert (
+        'constinit const Operand::ExecutionBackend Operand::full_backend_'
+        in operand_exec_cpp
+    )
     assert 'bool Operand::full_execution_backend_complete()' in operand_exec_cpp
     assert 'Operand::vgpr_base_mut_impl' in operand_cpp
     assert 'Operand::vgpr_base_mut_exec' in operand_exec_cpp
@@ -780,6 +784,7 @@ def test_gfx1250_instruction_execution_backend_is_dense_and_scoped(tmp_path):
     assert '&execute_with_backend<SecondInstruction>' in backend_cpp
     assert 'execute_impl may construct temporary operands' in backend_cpp
     assert 'ScopedIsaExecutionBackend scope(&execution_backend());' in backend_cpp
+    assert 'static constexpr IsaExecutionBackend backend' in backend_cpp
     assert '.operand_backend = Operand::full_execution_backend()' in backend_cpp
     assert 'execute_registered_' not in backend_cpp
 
@@ -1653,8 +1658,10 @@ def test_operand_errors_are_retained_and_execution_checks_backends(
     body = backend.split('void execute_with_backend(', 1)[1].split(
         'constexpr size_t', 1
     )[0]
-    guard = 'ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)'
-    assert body.index(guard) < body.index('ScopedIsaExecutionBackend scope')
+    guard = 'rocjitsu::detail::has_operand_delegates()'
+    validation = '!validate_delegated_operands(instruction, wf)'
+    assert body.index(guard) < body.index(validation)
+    assert body.index(validation) < body.index('ScopedIsaExecutionBackend scope')
     checks = backend.split('bool validate_delegated_operands(', 1)[1].split(
         'template <', 1
     )[0]

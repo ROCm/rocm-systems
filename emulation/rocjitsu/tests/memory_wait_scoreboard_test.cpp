@@ -4291,6 +4291,39 @@ struct MemoryWaitOrderingTest : ::testing::Test {
   }
 };
 
+TEST_F(MemoryWaitOrderingTest, ConditionalMoveIgnoresItsBoundPreservationOperand) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  const auto decoder = Decoder::create(cu->arch());
+  auto conditional =
+      decoder->decode_window(cdna5::build_sop1(cdna5::kSCmovB32Sop1, {.ssrc0 = 2, .sdst = 8}));
+  auto next =
+      decoder->decode_window(cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 12, .sdst = 8}));
+  ASSERT_TRUE(conditional.succeeded() && next.succeeded());
+  auto &inst = *conditional.value();
+  ASSERT_EQ(inst.src_operand(0), inst.dst_operand(0));
+  const auto base = wf->sgpr_alloc().base;
+  cu->write_sgpr(base + 2, 17);
+  cu->write_sgpr(base + 12, 42);
+  wf->write_scc(true);
+
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  constexpr auto km = WaitCounterKind::Km;
+  state.add({state.issue(km, true), 0x100, 1, {RegClass::SGPR, 12, 1}, km, 0xf});
+  unsigned reports = 0;
+  state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  {
+    // Liveness lists the destination as a source. Execution reads s2 only.
+    ScopedOperandDelegate binding(*const_cast<Operand *>(inst.src_operand(0)),
+                                  const_cast<Operand *>(next.value()->src_operand(0)));
+    state.check_instruction(inst, *wf);
+    ASSERT_TRUE(cu->execute_instruction(&inst, *wf).succeeded());
+    EXPECT_EQ(cu->read_sgpr(base + 8), 17u);
+    EXPECT_EQ(reports, 0u);
+  }
+  state.check_instruction(*next.value(), *wf);
+  EXPECT_EQ(reports, 1u);
+}
+
 TEST_F(MemoryWaitOrderingTest, D16BufferDescriptorAndExecMaskControlResultAndCounter) {
   ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
   const auto words = cdna5::build_vbuffer(cdna5::kBufferLoadD16HiB16Vbuffer,
@@ -4494,6 +4527,42 @@ void MemoryWaitOrderingTest::check_gfx12_scalar_registers() {
   }
 }
 
+TEST_F(MemoryWaitOrderingTest, CompactAluRangesKeepImplicitAndSparseDependencies) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  const auto decoder = Decoder::create(cu->arch());
+  const auto compare = rdna4::build_sopc(rdna4::kSCmpLgU64, {.ssrc0 = 2, .ssrc1 = 8});
+  const auto move = cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 258, .vdst = 9});
+  const auto check = scalar_hazard_checker(*wf);
+  const auto check_span = [&](std::span<const uint32_t> words, RegClass file) {
+    const auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    const auto span = decoded.value()->alu_operand_span();
+    ASSERT_TRUE(span.known());
+    EXPECT_EQ(span.first, 2);
+    EXPECT_EQ(span.width, 8);
+    const auto counter = file == RegClass::SGPR ? WaitCounterKind::Km : WaitCounterKind::Load;
+    check(words, {file, 2, 1}, true, counter);
+    check(words, {file, 6, 1}, false, counter);
+    check(words, {file, 9, 1}, true, counter);
+    check(words, {file, 10, 1}, false, counter);
+  };
+  check_span(compare, RegClass::SGPR);
+  check_span(move, RegClass::VGPR);
+  // A clear word starting at register 2 cannot rule out the ninth register.
+  check(rdna4::build_sop1(rdna4::kSMovB32, {.ssrc0 = 2, .sdst = 10}), {RegClass::SGPR, 10, 1},
+        true);
+  check(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 258, .vdst = 10}), {RegClass::VGPR, 10, 1},
+        true, WaitCounterKind::Load);
+  check(compare, {RegClass::SCC, 0, 1}, true);
+  check(move, {RegClass::EXEC, 0, 1}, true);
+  const auto branch = rdna4::build_sopp(rdna4::kSCbranchScc1, {.simm16 = 3});
+  const auto decoded = decoder->decode_window(branch);
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value()->alu_operand_span().width, 0);
+  check(branch, {RegClass::SGPR, 3, 1}, false);
+  check(branch, {RegClass::SCC, 0, 1}, true);
+}
+
 TEST_F(MemoryWaitOrderingTest, Cdna5ScalarLoadsKeepExplicitLdsDependencies) {
   ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5, false, 64));
   // The checker leaves an unrelated scalar load pending during each vector probe.
@@ -4587,6 +4656,9 @@ TEST_F(MemoryWaitOrderingTest, Cdna4ScalarChecksRespectRoundedAllocationAndScrat
   check(move(14), {RegClass::SGPR, 15, 1}, true);
   check(move(14), {RegClass::SGPR, 1, 1}, false);
   check(move(16), {RegClass::SGPR, 1, 1}, true);
+  // Even a short decoded span can cross the allocation and read s[0:1].
+  check(cdna4::build_sop1(cdna4::kSMovB64, {.ssrc0 = 16, .sdst = 14}), {RegClass::SGPR, 1, 1},
+        true);
   check(move(102), {RegClass::FLAT_SCRATCH, 1, 1}, true);
   check(move(126), {RegClass::EXEC, 1, 1}, true);
   check(cdna4::build_sopp(cdna4::kSCbranchVccz), {RegClass::VCC, 1, 1}, true);
@@ -4607,6 +4679,10 @@ TEST_F(MemoryWaitOrderingTest, Cdna4ScalarChecksRespectRoundedAllocationAndScrat
     const auto move_vgpr = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 256 + 24, .vdst = 4});
     check_split(move_vgpr, {RegClass::VGPR, 0, 1}, true);
     check_split(move_vgpr, {RegClass::VGPR, 24, 1}, false);
+    // Both listed registers fit in a clear word, but v24 reads pending v0.
+    const auto edge = cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 256 + 24, .vdst = 23});
+    check_split(edge, {RegClass::VGPR, 0, 1}, true);
+    check_split(edge, {RegClass::VGPR, 24, 1}, false);
   }
   const auto load = cdna4::build_smem(cdna4::kSLoadDword, {.sbase = 2, .sdata = 8, .offset = 124});
   check(load, {RegClass::M0, 0, 1}, true);
@@ -4892,6 +4968,43 @@ TEST_F(MemoryWaitOrderingTest, CustomValuChecksImplicitScalarUses) {
     check_implicit_scalar_source(synthetic);
     wf->halt();
   }
+}
+
+TEST_F(MemoryWaitOrderingTest, ShortVectorSpanCannotHideADelegatedSource) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Cdna5));
+  auto decoder = Decoder::create(cu->arch());
+  const auto decode = [&](uint8_t src) {
+    return decoder->decode_window(
+        cdna5::build_vop2(cdna5::kVAddNcU32Vop2, {.src0 = 128, .vsrc1 = src, .vdst = 4}));
+  };
+  auto consumer = decode(2);
+  auto replacement = decode(12);
+  ASSERT_TRUE(consumer.succeeded());
+  ASSERT_TRUE(replacement.succeeded());
+  ASSERT_EQ(consumer.value()->alu_operand_span().first, 2);
+  ASSERT_EQ(consumer.value()->alu_operand_span().width, 3);
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  unsigned reports = 0;
+  state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+  // Exercise the mixed hazard path with a pending scalar outside the probes.
+  state.add({state.issue(WaitCounterKind::Km, true),
+             0xf8,
+             ~0ull,
+             {RegClass::SGPR, 7, 1},
+             WaitCounterKind::Km,
+             0xf});
+  state.add({state.issue(WaitCounterKind::Load),
+             0x100,
+             1,
+             {RegClass::VGPR, 12, 1},
+             WaitCounterKind::Load,
+             0xf});
+  state.check_instruction(*consumer.value(), *wf);
+  EXPECT_EQ(reports, 0u);
+  ScopedOperandDelegate binding(*const_cast<Operand *>(consumer.value()->src_operand(1)),
+                                const_cast<Operand *>(replacement.value()->src_operand(1)));
+  state.check_instruction(*consumer.value(), *wf);
+  EXPECT_EQ(reports, 1u);
 }
 
 TEST_F(MemoryWaitOrderingTest, Cdna5MixedWaitChecksUseDelegatedVectorSource) {
@@ -9371,6 +9484,23 @@ TEST(MemoryWaitFootprintTest, WaitImmediateIsNotAScalarRegister) {
     state.check_instruction(*decoded.value(), *wf);
     EXPECT_EQ(hazards, 0u) << value;
   }
+}
+
+TEST(MemoryWaitShadowTest, ClearConditionsExcludeHeldSourcesResultsAndMappedVcc) {
+  MemoryWaitShadow shadow;
+  shadow.set(MemoryWaitShadow::index({RegClass::SGPR, 15, 1}));
+  for (auto cls : {RegClass::EXEC, RegClass::VCC, RegClass::SCC, RegClass::M0}) {
+    for (uint8_t kind : {MemoryWaitShadow::kResult, MemoryWaitShadow::kSource}) {
+      const RegisterRef reg{cls, 0, 1};
+      EXPECT_TRUE(shadow.conditions_are_clear());
+      shadow.mark(reg, kind);
+      EXPECT_FALSE(shadow.conditions_are_clear());
+      shadow.clear(reg);
+    }
+  }
+  shadow.set_sgpr_alias_end(16);
+  EXPECT_TRUE(shadow.pending({RegClass::VCC, 1, 1}));
+  EXPECT_FALSE(shadow.conditions_are_clear());
 }
 
 TEST(MemoryWaitShadowTest, VgprTupleExcludesAdjacentScalarSlots) {

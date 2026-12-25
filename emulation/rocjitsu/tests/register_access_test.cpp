@@ -338,6 +338,8 @@ void expect_rejected_access(Fixture &fx, InstructionExecutionError expected,
 template <typename OperandT>
 void check_derived_operand_rejections(Fixture &fx, const IsaExecutionBackend &backend) {
   using Kind = decltype(std::declval<OperandT>().opr_type_);
+  constexpr const void *operands = OperandT::full_execution_backend();
+  ASSERT_EQ(backend.operand_backend, operands);
   ASSERT_TRUE(OperandT::full_execution_backend_complete());
   RegisterAccess registers(*fx.wf);
   const uint32_t sentinel = 0xA5A5A5A5u;
@@ -652,10 +654,15 @@ TEST(RegisterAccessTest, ScopedOperandDelegateRestoresNestedBindings) {
     helper.join();
     EXPECT_FALSE(helper_has_binding);
 
+    const auto *original_backend = current_isa_operand_backend();
     {
+      ScopedIsaExecutionBackend scope(&cdna5::execution_backend());
+      EXPECT_TRUE(ScopedOperandDelegate::active());
       ScopedOperandDelegate binding(source, &staged);
       EXPECT_EQ(source.delegate(), &staged);
+      EXPECT_EQ(current_isa_operand_backend(), cdna5::execution_backend().operand_backend);
     }
+    EXPECT_EQ(current_isa_operand_backend(), original_backend);
     EXPECT_EQ(source.delegate(), &previous);
     EXPECT_TRUE(ScopedOperandDelegate::active());
   }
