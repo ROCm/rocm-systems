@@ -24,6 +24,7 @@
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
+#include "lib/rocprofiler-sdk/counters/dimensions.hpp"
 #include "lib/rocprofiler-sdk/counters/dispatch_handlers.hpp"
 #include "lib/rocprofiler-sdk/counters/id_decode.hpp"
 #include "lib/rocprofiler-sdk/counters/ioctl.hpp"
@@ -1005,4 +1006,60 @@ TEST(kfd_profiler_version, perfmon_clk_override_supported_above_gfx11_floor_is_o
 
     agent.gfx_target_version = 999999;  // hypothetical future ASIC; no ceiling is coded
     EXPECT_TRUE(counters::perfmon_clk_override_supported_for_agent(&agent));
+}
+
+TEST(core, create_counter_refreshes_dimension_cache_of_all_agents)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+
+    registration::init_logging();
+    registration::set_init_status(-1);
+    context::push_client(1);
+
+    const rocprofiler_agent_t* gpu = nullptr;
+    for(const auto& [_, agent] : hsa::get_queue_controller()->get_supported_agents())
+    {
+        gpu = agent.get_rocp_agent();
+        break;
+    }
+    if(!gpu) GTEST_SKIP() << "no GPU agent";
+
+    // build the dimension cache of every agent before the counter is created
+    auto before = std::unordered_map<uint64_t, std::shared_ptr<const counters::metric_dims>>{};
+    for(const auto* agent : agent::get_agents())
+        before.emplace(agent->id.handle, counters::get_dimension_cache(agent->id));
+
+    auto id = rocprofiler_counter_id_t{.handle = 0};
+    ASSERT_EQ(rocprofiler_create_counter("SQ_WAVES_DIM_RELOAD_T",
+                                         std::string_view{"SQ_WAVES_DIM_RELOAD_T"}.size(),
+                                         "SQ_WAVES*2",
+                                         std::string_view{"SQ_WAVES*2"}.size(),
+                                         "",
+                                         0,
+                                         gpu->id,
+                                         &id),
+              ROCPROFILER_STATUS_SUCCESS);
+
+    for(const auto* agent : agent::get_agents())
+    {
+        SCOPED_TRACE(fmt::format("agent {} ({})", agent->id.handle, agent->name));
+        auto after = counters::get_dimension_cache(agent->id);
+        ASSERT_TRUE(after);
+
+        // every agent's cache is rebuilt from the new metric definitions, not only the
+        // agent the counter was created on
+        EXPECT_NE(after.get(), before.at(agent->id.handle).get()) << "stale dimension cache";
+
+        // agents of the same architecture see the new counter's dimensions
+        if(std::string_view{agent->name} == std::string_view{gpu->name})
+        {
+            EXPECT_TRUE(after->id_to_dim.count(id.handle) > 0) << "new counter missing";
+            auto instances = size_t{0};
+            EXPECT_EQ(rocprofiler_query_counter_instance_count(agent->id, id, &instances),
+                      ROCPROFILER_STATUS_SUCCESS);
+        }
+    }
+
+    context::pop_client(1);
 }
