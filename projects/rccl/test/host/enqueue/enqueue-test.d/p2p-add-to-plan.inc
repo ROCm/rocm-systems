@@ -138,6 +138,10 @@ struct Gfx94P2pLlOpts {
   int isAllNvlink = 1;
   bool ll128OptIn = false;
   int p2pChunkSize = 1 << 19;
+  int llBuffSize = 1 << 20;
+  int nChannelsMax = 1;
+  bool dpxTable = false;
+  bool gfx1250Strict = false;
 };
 
 struct Gfx94P2pLlScene {
@@ -149,8 +153,11 @@ struct Gfx94P2pLlScene {
   char ll128Buf[8]{};
   char sendMem[8]{};
   char recvMem[8]{};
+  int nChannelsMax;
+  rcclArchThresholds spxTable{};
+  rcclArchThresholds dpxTable{};
 
-  explicit Gfx94P2pLlScene(Gfx94P2pLlOpts opts) : bp(opts.nNodes, opts.cudaArch) {
+  explicit Gfx94P2pLlScene(Gfx94P2pLlOpts opts) : bp(opts.nNodes, opts.cudaArch), nChannelsMax(opts.nChannelsMax) {
     InstallSendRecvDevFuncIds();
     ncclComm* c = bp.c();
     c->rank = 0;
@@ -166,12 +173,17 @@ struct Gfx94P2pLlScene {
     c->p2pnChannelsPerPeer = 1;
     c->p2pChannelShiftSize = 0;
     c->p2pChunkSize = opts.p2pChunkSize;
-    c->buffSizes[NCCL_PROTO_LL] = 1 << 20;
+    c->buffSizes[NCCL_PROTO_LL] = opts.llBuffSize;
     c->buffSizes[NCCL_PROTO_LL128] = 1 << 20;
     c->buffSizes[NCCL_PROTO_SIMPLE] = 1 << 20;
-    SetSingleGpuArch(topo.get(), opts.cudaArch == 950 ? "gfx950" : "gfx942");
+    SetSingleGpuArch(topo.get(), opts.cudaArch == 1250 ? "gfx1250" : opts.cudaArch == 950 ? "gfx950" : "gfx942");
     topo->ll128Enabled = opts.ll128OptIn;
     c->topo = topo.get();
+    g_archThresholdsTable[RCCL_TUNING_PARTITION_SPX] = &spxTable;
+    g_archThresholdsTable[RCCL_TUNING_PARTITION_DPX] = &dpxTable;
+    c->archName = const_cast<char*>(opts.cudaArch == 1250 ? "gfx1250" : opts.cudaArch == 950 ? "gfx950" : "gfx942");
+    c->gfx1250Strict = opts.gfx1250Strict;
+    c->archThresholds = opts.dpxTable ? &dpxTable : &spxTable;
 
     peers.resize(2);
     peerSlots.resize(2);
@@ -187,7 +199,7 @@ struct Gfx94P2pLlScene {
 
   ncclResult_t add(ssize_t bytes) {
     struct ncclTaskP2p* tasks[2] = {nullptr, nullptr};
-    return addP2pToPlan(bp.c(), bp.p(), /*nChannelsMin=*/1, /*nChannelsMax=*/1, /*p2pRound=*/0,
+    return addP2pToPlan(bp.c(), bp.p(), /*nChannelsMin=*/1, nChannelsMax, /*p2pRound=*/0,
                         /*sendRank=*/1, sendMem, bytes, /*recvRank=*/1, recvMem, bytes,
                         /*sendOpCount=*/0, /*recvOpCount=*/0, tasks);
   }
@@ -855,4 +867,67 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_SimpleSelected_EmittedChannelsFollowTheSim
   EXPECT_EQ(0, int(work->recvProtoLL)) << "precondition: one byte over the window must drop to SIMPLE";
   EXPECT_EQ(computeP2pChannels(kBytes, kMin, kMax, sc.bp.c()->p2pChunkSize, /*nNodes=*/1),
             int(work->nRecvChannels));
+}
+
+// Sized so that, without the gfx1250-strict rule, LL is picked up to 256 KiB.
+Gfx94P2pLlOpts Gfx1250WideLlOpts() {
+  Gfx94P2pLlOpts opts;
+  opts.cudaArch = 1250;
+  opts.isAllNvlink = 0;
+  opts.llBuffSize = 8 << 20;
+  opts.nChannelsMax = 64;
+  opts.gfx1250Strict = true;
+  return opts;
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250StrictSpx_CapsExtendedLlAt128KiB) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  Gfx94P2pLlOpts opts = Gfx1250WideLlOpts();
+  ExpectGfx94RecvProtoLL(opts, 4 << 10, 1);
+  ExpectGfx94RecvProtoLL(opts, 32 << 10, 1);
+  ExpectGfx94RecvProtoLL(opts, 128 << 10, 1);
+  ExpectGfx94RecvProtoLL(opts, (128 << 10) + 4, 0);
+  ExpectGfx94RecvProtoLL(opts, 256 << 10, 0);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250StrictSpx_NeverRaisesTheStockCap) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  Gfx94P2pLlOpts opts = Gfx1250WideLlOpts();
+  opts.nChannelsMax = 4;
+  ExpectGfx94RecvProtoLL(opts, 16 << 10, 1);
+  ExpectGfx94RecvProtoLL(opts, 32 << 10, 0);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250StrictDpx_TakesNoExtendedLl) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  Gfx94P2pLlOpts opts = Gfx1250WideLlOpts();
+  opts.dpxTable = true;
+  ExpectGfx94RecvProtoLL(opts, 4 << 10, 1);
+  ExpectGfx94RecvProtoLL(opts, 32 << 10, 0);
+  ExpectGfx94RecvProtoLL(opts, 128 << 10, 0);
+  ExpectGfx94RecvProtoLL(opts, 256 << 10, 0);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250NotStrict_KeepsStockCap) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  Gfx94P2pLlOpts opts = Gfx1250WideLlOpts();
+  opts.gfx1250Strict = false;
+  for (bool dpx : {false, true}) {
+    opts.dpxTable = dpx;
+    ExpectGfx94RecvProtoLL(opts, 32 << 10, 1);
+    ExpectGfx94RecvProtoLL(opts, 256 << 10, 1);
+  }
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250StrictUserLlThreshold_KeepsStockCap) {
+  PinP2pLlThreshold(/*userSet=*/true);
+  ExpectGfx94RecvProtoLL(Gfx1250WideLlOpts(), 256 << 10, 1);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx1250StrictMultiNode_KeepsStockCap) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  ScopedHook pxnDisable(g_pxnDisable, [](struct ncclComm*) { return 1; });
+  Gfx94P2pLlOpts opts = Gfx1250WideLlOpts();
+  opts.nNodes = 2;
+  ExpectGfx94RecvProtoLL(opts, 256 << 10, 1);
 }

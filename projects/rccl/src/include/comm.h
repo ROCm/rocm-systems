@@ -680,6 +680,7 @@ struct ncclPeerInfo {
   bool cuMemHostSupport;
   uint32_t cftUnicastCliqueId;
   uint32_t cftMulticastCliqueId;
+  bool gfx1250Strict;
 };
 
 static inline bool rcclListsNoPeerAccess(const struct ncclPeerInfo* info, int64_t busId) {
@@ -973,6 +974,7 @@ struct ncclComm {
   // Per-arch DDA/CE dispatch thresholds -- populated at comm init from rcclGetArchThresholds().
   // NULL on architectures without a dedicated threshold table (falls back to env-var params).
   const struct rcclArchThresholds* archThresholds;
+  bool gfx1250Strict;
   // Every rank can use RCCL_IB_GDR_FLUSH_FLAG, so net receives use it and tuning may assume it.
   bool ibGdrFlushFlag;
 

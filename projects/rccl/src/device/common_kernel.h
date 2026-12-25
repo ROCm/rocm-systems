@@ -696,6 +696,16 @@ __device__ __forceinline__ void reduceCopy(int thread, int nThreads, uint64_t re
 #endif
       if (nBytesAhead == 0) return;
 
+#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+      // SendRecv: copy what the 8 KiB hunks leave in 2 KiB hunks.
+      if constexpr (Unroll == 8 && !useAcc && !Pipeline && MaxSrcs == 1 && MaxDsts == 1) {
+        reduceCopyPacks<RedFn, T, 4, BigPackSize, MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts, MinDsts, MaxDsts,
+                        PreOpSrcs>(nThreads, /*&*/ thread, redArg, postOp, nSrcs, srcPtrFn, nDsts, dstPtrFn,
+                                   /*&*/ nBytesBehind, /*&*/ nBytesAhead);
+        if (nBytesAhead == 0) return;
+      }
+#endif
+
       if constexpr (useAcc)
         reduceCopyPacksWithBias<RedFn, T, /*Unroll=*/1, BigPackSize, MultimemSrcs, MinSrcs, MaxSrcs, MultimemDsts,
                                 MinDsts, MaxDsts, PreOpSrcs>(nThreads, /*&*/ thread, redArg, postOp, nSrcs, srcPtrFn,

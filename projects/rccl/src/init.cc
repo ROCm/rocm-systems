@@ -1480,6 +1480,18 @@ static void rcclSetIbGdrFlushFlag(struct ncclComm* comm, struct ncclComm* parent
   INFO(NCCL_INIT | NCCL_NET, "RCCL_IB_GDR_FLUSH_FLAG %s for this comm", comm->ibGdrFlushFlag ? "enabled" : "disabled");
 }
 
+// HSA_DISABLE_GFX12_STRICT=1 hides the -strict name, so check the silicon revision.
+static bool rcclIsGfx1250Strict(const char* gcnArchName, int asicRevision) {
+  return IsArchMatch(gcnArchName, "gfx1250") && asicRevision == 0;
+}
+
+// Set on every rank if any rank is gfx1250-strict, so P2P peers pick the same protocol.
+static void rcclSetGfx1250Strict(struct ncclComm* comm) {
+  comm->gfx1250Strict = false;
+  for (int i = 0; i < comm->nRanks; i++) comm->gfx1250Strict |= comm->peerInfo[i].gfx1250Strict;
+  if (comm->gfx1250Strict && comm->rank == 0) INFO(NCCL_INIT | NCCL_TUNING, "gfx1250-strict in comm: P2P LL is capped");
+}
+
 static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, uint64_t commHash) {
   cudaDeviceProp prop;
   info->rank = comm->rank;
@@ -1512,6 +1524,7 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
   (void)hipGetLastError();
   CUDACHECK(cudaGetDeviceProperties(&prop, comm->cudaDev));
   info->totalGlobalMem = ROUNDUP(prop.totalGlobalMem, (1ULL << 32));
+  info->gfx1250Strict = rcclIsGfx1250Strict(prop.gcnArchName, prop.asicRevision);
   // The proxy writes the GDR flush flags through the CPU mapping of fine-grained VRAM (gfx942/gfx950).
   const struct rcclIbGdrFlushOps* gdrFlush = rcclIbGdrFlushOpsFor(comm->ncclNet);
   info->ibGdrFlushFlag = gdrFlush && gdrFlush->localSupport() &&
@@ -2308,6 +2321,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     }
   }
   rcclSetTuningPartition(comm);
+  rcclSetGfx1250Strict(comm);
   rcclSetIbGdrFlushFlag(comm, parent);
 
   // AllGather1 - end
