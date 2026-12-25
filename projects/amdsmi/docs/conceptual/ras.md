@@ -54,6 +54,10 @@ facilitate root cause analysis. Each AFID is associated with category, type, and
 [AFID Event List](https://docs.amd.com/r/en-US/AMD_Field_ID_70122_v1.0/AFID-Event-List) for more
 information.
 
+AMD SMI generates AFIDs with the addc-base library, one per AFID it attaches to an event decoded
+from a CPER record. 16999 is addc-base's unclassified value, and an event with no AFID contributes
+none. A record that cannot be parsed is rejected as a whole with `AMDSMI_STATUS_UNEXPECTED_DATA`
+instead of returning a partial list.
 `amdsmi_get_cper_json()` returns the full decoded event report, including each event's FRU, as JSON.
 
 ## From concept to action
@@ -242,7 +246,8 @@ Press CTRL + C to stop.
 AFID extraction is a pure offline operation: it parses one or more CPER record
 files with `amdsmi_get_afids_from_cper()` and prints the AFIDs found in each.
 No driver or GPU access is required, so the source CPER(s) may have been
-captured on another system. Each CPER record carries up to 12 AFIDs.
+captured on another system. A CPER record usually carries a few AFIDs but can carry more than
+12; see ``AMDSMI_MAX_NUMBER_OF_AFIDS_PER_RECORD`` in the C API reference.
 
 `--cper-file` and `--folder` are mutually exclusive under `--afid`; exactly one
 must be supplied. Unlike the `--cper --folder` write path, the AFID `--folder`
