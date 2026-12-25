@@ -547,3 +547,19 @@ dispatch metadata:
 
 The ROCPD schema version containing PC sampling support is **3.1.0**. For the
 full ROCPD format documentation, see :ref:`using-rocpd-output-format`.
+
+.. _pc-sampling-kernel-replay:
+
+Using PC sampling with kernel replay
+====================================
+
+Kernel replay (:ref:`using-kernel-replay-rocprofv3`) runs a selected kernel launch once per ``--pmc``
+group, so that several counter groups are collected on that launch in one run of the application.
+
+``rocprofv3`` doesn't combine PC sampling with ``--replay-mode kernel``. Collect PC samples in a
+separate run.
+
+PC sampling covers the whole GPU, so a tool built on ROCprofiler-SDK can't limit it to one pass of
+a replayed launch. It samples every pass. On AMD Instinct MI200 and MI300 series GPUs, don't
+collect dispatch counters and PC samples on the same pass. See
+:ref:`kernel-replay-per-pass-services`.
