@@ -964,6 +964,101 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
 
+// gfx120x (Navi4, PCIe, no XGMI): single-node 8-rank DDA-IPC thresholds tuned on 8x gfx1201.
+// IPC Simple caps sit at the measured crossovers with Ring (BC 8 KiB, AG/RS 1 MiB, A2A 32 MiB); AllReduce takes the
+// store-only two-shot from 32 KiB to 16 MiB.
+// Non-DDA entries (CE, symk, Broadcast Ring LL) match the pre-table (nullptr) defaults.
+static const rcclArchThresholds rcclArchThresholds_gfx120x = {
+  // ddaLLMax: no fabric LL on gfx120x.
+  .ddaLLMax = {
+    0,                    // [0] Broadcast      -- not used
+    0,                    // [1] Reduce          -- not used
+    0,                    // [2] AllGather       -- no fabric LL
+    0,                    // [3] ReduceScatter   -- no fabric LL
+    0,                    // [4] AllReduce       -- no fabric LL
+    0,                    // [5] SendRecv        -- not used
+    0,                    // [6] Send            -- not used
+    0,                    // [7] Recv            -- not used
+    0,                    // [8] AlltoAll        -- no fabric LL
+  },
+  // ddaLL128Max: no fabric LL128 on gfx120x.
+  .ddaLL128Max = {
+    0,                    // [0] Broadcast      -- not used
+    0,                    // [1] Reduce          -- not used
+    0,                    // [2] AllGather       -- no fabric LL128
+    0,                    // [3] ReduceScatter   -- no fabric LL128
+    0,                    // [4] AllReduce       -- no fabric LL128
+    0,                    // [5] SendRecv        -- not used
+    0,                    // [6] Send            -- not used
+    0,                    // [7] Recv            -- not used
+    0,                    // [8] AlltoAll        -- no fabric LL128
+  },
+  // ddaVmmMax: DDA IPC Simple cap per collective (gfx120x uses IPC, not fabric VMM).
+  .ddaVmmMax = {
+    8ULL*1024,            // [0] Broadcast      -- 8-rank IPC one-shot; Ring wins from 16-32 KiB
+    0,                    // [1] Reduce          -- not used
+    1ULL*1024*1024,       // [2] AllGather       -- 1.1x Ring at 1 MiB; ties at 2-4 MiB
+    1ULL*1024*1024,       // [3] ReduceScatter   -- 1.16x Ring at 1 MiB; ties at 2-4 MiB
+    16ULL*1024*1024,      // [4] AllReduce       -- store-only two-shot from 32 KiB beats Ring to 16 MiB
+    0,                    // [5] SendRecv        -- not used
+    0,                    // [6] Send            -- not used
+    0,                    // [7] Recv            -- not used
+    32ULL*1024*1024,      // [8] AlltoAll        -- 1.13-3x P2P/Ring to 32 MiB, the largest size measured
+  },
+  // ddaVmmMaxR2: not used on gfx120x (no R2 DDA path).
+  .ddaVmmMaxR2 = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  },
+  // ddaVmmMaxGraph: not used on gfx120x.
+  .ddaVmmMaxGraph = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  },
+  // CE windows disabled on gfx120x (matches pre-table nullptr behavior).
+  .ceNonRegMin = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  },
+  .ceNonRegMax = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  },
+  .ceRegMin = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  },
+  .ceRegMax = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  },
+  // symMaxR2 / symMaxR2Graph: kThreshUnlimited = symk not suppressed by size on gfx120x.
+  .symMaxR2 = {
+    kThreshUnlimited, kThreshUnlimited, kThreshUnlimited,
+    kThreshUnlimited, kThreshUnlimited, kThreshUnlimited,
+    kThreshUnlimited, kThreshUnlimited, kThreshUnlimited,
+  },
+  .symMaxR2Graph = {
+    kThreshUnlimited, kThreshUnlimited, kThreshUnlimited,
+    kThreshUnlimited, kThreshUnlimited, kThreshUnlimited,
+    kThreshUnlimited, kThreshUnlimited, kThreshUnlimited,
+  },
+  .symMinR2 = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0,
+  },
+  .forceCeScratch = true,
+  .bcRingLLMaxBytes = 0,
+  .bcRingLL128MaxBytes = 0,
+  .bcSingleNodeRingLLBaseBytes = 0,
+  .bcSingleNodeRingLLChannelPowHalves = 0,
+  .bcSingleNodeRingLLHopPowHalves = 0,
+  .bcSingleNodeRingLLCapBytes = 0,
+  // Banked scratch measured 1.27-1.40x faster than unbanked across AR, RS, AG and A2A on gfx1201.
+  .ddaIpcBankedScratch = true,
+  .ddaIpcGeom = {},
+  // The tree runs only above 256 KiB where the store-only two-shot does not apply.
+  .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
+  // Store-only two-shot from 32 KiB: the one-shot and tree tiers load from peers, and concurrent peer loads over PCIe
+  // run several times slower than peer stores below a few MiB. One block per 64 KiB up to 8 blocks was fastest.
+  .ddaArIpcPushMinBytes = 32ULL*1024,
+  .ddaArIpcPushBlockBytes = 64ULL*1024,
+  .ddaArIpcPushMaxBlocks = 8,
+};
+
 bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes) {
   if (maxBytes != 0 && minBytes > maxBytes) {
     static bool warned = false;
@@ -982,5 +1077,6 @@ const rcclArchThresholds* rcclGetArchThresholds(const char* gcn, rcclTuningParti
   }
   if (IsArchMatch(gcn, "gfx950")) return &rcclArchThresholds_gfx950;
   if (IsArchMatch(gcn, "gfx942")) return &rcclArchThresholds_gfx942;
+  if (IsArchMatch(gcn, "gfx120")) return &rcclArchThresholds_gfx120x;
   return nullptr;
 }

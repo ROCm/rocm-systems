@@ -29,6 +29,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -43,7 +44,7 @@ constexpr int kDdaIpcRanks = nccl_dda_detail::kDdaNranks;
 // Keeps f(rank, i) unique per slot and exact in fp32 (7 * 2^20 + 2^18 < 2^24).
 constexpr size_t kRankStride = size_t{1} << 20;
 
-// One block per rank, then 8 MiB total: the gfx942 cap and a full grid-stride.
+// One block per rank, then 8 MiB total: the gfx942 cap and a full grid-stride. Arches with a lower cap take their cap.
 constexpr size_t kSmallCount = 1024;
 constexpr size_t kGridCount  = 256 * 1024;
 
@@ -70,7 +71,8 @@ bool isDdaIpcArch()
     }
     const std::string arch(props.gcnArchName);
     return arch.find("gfx942") != std::string::npos
-           || arch.find("gfx950") != std::string::npos;
+           || arch.find("gfx950") != std::string::npos
+           || arch.find("gfx120") != std::string::npos;
 }
 
 // ASSERT_MPI_* skips healthy ranks, so rank 0 can hide a peer's failure.
@@ -160,6 +162,14 @@ protected:
             << "Rank " << rank_ << ": DDA IPC did not initialize";
     }
 
+    // kGridCount, or the largest per-rank count under this arch's DDA IPC AllGather cap.
+    size_t gridCount()
+    {
+        const size_t capCount = rcclDdaVmmThreshold(getActiveCommunicator(), ncclFuncAllGather)
+                                / (static_cast<size_t>(nRanks_) * sizeof(float));
+        return std::min(kGridCount, capCount);
+    }
+
     void runPlacement(size_t count, bool inPlace)
     {
         const size_t totalCount = count * static_cast<size_t>(nRanks_);
@@ -234,7 +244,7 @@ class DdaMPI_AllGatherThreshold : public DdaIpcAllGatherMPITest
 // recvbuff[r * count + i] must hold f(r, i) on every rank.
 TEST_F(DdaMPI_AllGather, SlicePlacementOutOfPlace)
 {
-    for(size_t count : {kSmallCount, kGridCount})
+    for(size_t count : {kSmallCount, gridCount()})
     {
         runPlacement(count, /*inPlace=*/false);
         if(HasFailure())
@@ -246,7 +256,7 @@ TEST_F(DdaMPI_AllGather, SlicePlacementOutOfPlace)
 
 TEST_F(DdaMPI_AllGather, SlicePlacementInPlace)
 {
-    for(size_t count : {kSmallCount, kGridCount})
+    for(size_t count : {kSmallCount, gridCount()})
     {
         runPlacement(count, /*inPlace=*/true);
         if(HasFailure())

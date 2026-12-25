@@ -40,6 +40,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -174,17 +175,30 @@ private:
   rcclArchThresholds table_{};
 };
 
+// Raises each func's DDA IPC cap on comm to at least bytes, so a test sized for the gfx942 and gfx950 caps still takes
+// DDA IPC on an arch tuned lower (gfx120x). A cap the table already covers, or a tier the table leaves off, is kept.
+ScopedArchTableEdit raiseDdaIpcCaps(ncclComm* comm, std::initializer_list<std::pair<ncclFunc_t, size_t>> caps) {
+  return ScopedArchTableEdit(comm, [&caps](rcclArchThresholds& table) {
+    for (const auto& [func, bytes] : caps) {
+      if (table.ddaVmmMax[func] != 0 && table.ddaVmmMax[func] < bytes) {
+        table.ddaVmmMax[func] = bytes;
+        table.ddaVmmMaxPerRank[func] = 0;
+      }
+    }
+  });
+}
+
 bool ddaIpcReady(const ncclComm* comm) {
   return comm->ddaIpcMemHandler != nullptr && comm->ddaIpcBarrierState != nullptr;
 }
 
-// gfx950 or gfx942, the arches whose tables give Broadcast an IPC Simple tier.
+// gfx950, gfx942, or gfx120x, the arches whose tables give Broadcast an IPC Simple tier.
 bool isBcDdaIpcArch(const ncclComm* comm) {
   const std::string arch = comm->archName != nullptr ? comm->archName : "";
-  return arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0;
+  return arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx120", 0) == 0;
 }
 
-// gfx950 or gfx942 with no env var that moves Broadcast off its table tier.
+// gfx950, gfx942, or gfx120x with no env var that moves Broadcast off its table tier.
 bool bcDdaIpcExpected(const ncclComm* comm) {
   const char* bc = std::getenv("RCCL_DDA_BC");
   return !ddaRoutingOverridden(comm) && isBcDdaIpcArch(comm) && (bc == nullptr || std::string(bc) != "0");
@@ -602,6 +616,7 @@ TEST_F(DdaIpcMPI_IndexData, AllReduceTree) {
 
 // Each rank reduces slice rank * recvcount of every peer: one block, then several blocks per shard.
 TEST_F(DdaIpcMPI_IndexData, ReduceScatter) {
+  const ScopedArchTableEdit caps = raiseDdaIpcCaps(getActiveCommunicator(), {{ncclFuncReduceScatter, 2u << 20}});
   runReduceScatter({{ncclFloat32, 1024}, {ncclFloat32, 1028}, {ncclFloat32, 65536}, {ncclBfloat16, 8192}});
 }
 
@@ -995,6 +1010,7 @@ TEST_F(DdaIpcMPI_Simple, AlltoAll) {
 
 // Back-to-back calls with no sync: grids of 1, 2, 4, 8, 16 and 24 blocks in a row, every collective, both places.
 TEST_F(DdaIpcMPI_Simple, InterleavedCalls) {
+  const ScopedArchTableEdit caps = raiseDdaIpcCaps(getActiveCommunicator(), {{ncclFuncBroadcast, 256u << 10}});
   const bool bc = bcDdaIpcExpected(getActiveCommunicator());
   std::vector<SimpleOp> ops;
   for (int round = 0; round < 3; ++round) {
@@ -1037,6 +1053,8 @@ TEST_F(DdaIpcMPI_Simple, OneRankMisaligned) {
     {ncclFuncAlltoAll, ncclBfloat16, 4096},          // 8 KiB per peer, staged in the kernel
     {ncclFuncBroadcast, ncclFloat32, 4096},
   };
+  const ScopedArchTableEdit caps = raiseDdaIpcCaps(
+      getActiveCommunicator(), {{ncclFuncReduceScatter, 8u << 20}, {ncclFuncBroadcast, 16u << 10}});
   const bool bc = bcDdaIpcExpected(getActiveCommunicator());
   int k = 0;
   for (const Case& c : cases) {
@@ -1060,6 +1078,7 @@ TEST_F(DdaIpcMPI_Simple, OneRankMisaligned) {
 
 // Captured Simple calls replayed 50 times with fresh data, eager calls with other grids between replays.
 TEST_F(DdaIpcMPI_Simple, GraphReplays) {
+  const ScopedArchTableEdit caps = raiseDdaIpcCaps(getActiveCommunicator(), {{ncclFuncBroadcast, 256u << 10}});
   const bool bc = bcDdaIpcExpected(getActiveCommunicator());
   std::vector<SimpleOp> ops;
   ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 1024);

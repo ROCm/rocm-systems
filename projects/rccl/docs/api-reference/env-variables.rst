@@ -2114,9 +2114,31 @@ threshold table introduced for gfx1250.
         | Largest single-node DDA IPC ``ncclAllReduce`` message in bytes on the tree
           path (above 256 KiB) whose kernel copies the send buffer into the DDA
           scratch itself. Larger tree messages copy it before the kernel launch.
-      - | ``-1``: Resolved from the per-arch table at runtime (default; 4 MiB on gfx942 and gfx950).
+      - | ``-1``: Resolved from the per-arch table at runtime (default; 4 MiB on gfx942, gfx950 and gfx120x).
         | ``0``: Copy before the launch at every tree size.
         | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
+
+    * - | ``RCCL_DDA_AR_IPC_PUSH_MIN_BYTES``
+        | Smallest single-node DDA IPC ``ncclAllReduce`` message in bytes that runs the
+          two-shot kernel that only stores to peers, through a 32 MiB fine-grained
+          buffer per rank. It runs up to 16 MiB when each rank's slice is a whole
+          number of 16-byte lines; other messages take the one-shot or tree kernel.
+          With the tier off, no rank allocates the buffer.
+      - | ``-1``: Resolved from the per-arch table at runtime (default; 32 KiB on gfx120x, off elsewhere).
+        | ``0``: Off.
+        | ``N`` (bytes): Run it from ``N``, overriding the table.
+
+    * - | ``RCCL_DDA_AR_IPC_PUSH_BLOCK_BYTES``
+        | Message bytes per block of the store-only DDA IPC ``ncclAllReduce`` kernel
+          (``RCCL_DDA_AR_IPC_PUSH_MIN_BYTES``). The grid is one 512-thread block per
+          ``N`` bytes, at least 1 and at most ``RCCL_DDA_AR_IPC_PUSH_MAX_BLOCKS``.
+      - | ``0``: Resolved from the per-arch table at runtime (default; 64 KiB on gfx120x).
+        | ``N`` (bytes): Use ``N``, overriding the table.
+
+    * - | ``RCCL_DDA_AR_IPC_PUSH_MAX_BLOCKS``
+        | Most blocks of the store-only DDA IPC ``ncclAllReduce`` kernel, capped at 24.
+      - | ``0``: Resolved from the per-arch table at runtime (default; 8 on gfx120x).
+        | ``N``: Use at most ``N`` blocks, overriding the table.
 
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
         | Lowers the per-rank block budget of the DDA fabric Broadcast kernels on

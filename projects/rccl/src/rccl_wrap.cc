@@ -1184,8 +1184,7 @@ namespace {
 // by hand (unit tests) and resolves them like an SPX comm.
 inline const rcclArchThresholds* extAlgoArchTable(const ncclComm* comm) {
   if (comm == nullptr) return nullptr;
-  if (rcclParamIgnoreArchTable() && !IsArchMatch(comm->archName, "gfx942")
-                                 && !IsArchMatch(comm->archName, "gfx950")) return nullptr;
+  if (rcclParamIgnoreArchTable() && !rcclDdaIpcArch(comm->archName)) return nullptr;
   return comm->archThresholds != nullptr ? comm->archThresholds : rcclGetArchThresholds(comm->archName);
 }
 
@@ -1725,6 +1724,18 @@ const rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm) {
   return extAlgoArchTable(comm);
 }
 
+// Overrides the arch table's ddaArIpcPushMinBytes. -1 (unset) reads the table; 0 and other negatives disable.
+RCCL_PARAM(DdaArIpcPushMinBytes, "DDA_AR_IPC_PUSH_MIN_BYTES", -1);
+
+size_t rcclDdaIpcArPushMinBytes(const ncclComm* comm) {
+  const int64_t user = rcclParamDdaArIpcPushMinBytes();
+  if (user != -1) {
+    return user > 0 ? static_cast<size_t>(user) : 0;
+  }
+  const rcclArchThresholds* table = extAlgoArchTable(comm);
+  return table != nullptr ? table->ddaArIpcPushMinBytes : 0;
+}
+
 // Widest window any enabled DDA tier can serve for this collective. The entry
 // gate only decides whether the per-tier checks run, so a tier tuned off (0)
 // must not hide the tiers that are still on: gfx1250 ReduceScatter has
@@ -1794,7 +1805,7 @@ bool rcclDdaEnabled(const ncclComm* comm, size_t totalBytes, size_t threshold,
   }
   if (IsArchMatch(comm->archName, "gfx1250")) {
     // gfx1250 has no nRanks floor.
-  } else if (IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950")) {
+  } else if (rcclDdaIpcArch(comm->archName)) {
     if (comm->nRanks < 8) return false;
   } else {
     return false;

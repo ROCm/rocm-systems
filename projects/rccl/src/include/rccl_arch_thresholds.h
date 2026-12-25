@@ -307,6 +307,12 @@ struct rcclArchThresholds {
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;
+  // DDA IPC AllReduce: two-shot that only stores to peers (no peer loads) from this size up; 0 never.
+  // RCCL_DDA_AR_IPC_PUSH_MIN_BYTES overrides it.
+  size_t ddaArIpcPushMinBytes;
+  // Its grid: one block per ddaArIpcPushBlockBytes of message (0: one block), at most ddaArIpcPushMaxBlocks.
+  size_t ddaArIpcPushBlockBytes;
+  unsigned int ddaArIpcPushMaxBlocks;
 };
 
 // Compute-partition mode a gfx1250 comm is tuned for (RCCL_TUNING_PARTITION_MODE). It picks

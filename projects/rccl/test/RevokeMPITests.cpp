@@ -14,6 +14,7 @@
 #include "nccl.h"
 #include "rccl_common.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
@@ -640,6 +641,12 @@ bool ddaIpcBroadcastOptedOut(size_t bytes)
            || (cap != kDdaThresholdUnset && cap < static_cast<int64_t>(bytes));
 }
 
+/// `count` floats, or the 8 KiB the gfx120x table caps IPC Broadcast at, so the call stays on the IPC Simple tier.
+size_t ddaIpcBroadcastCount(size_t count)
+{
+    return currentDeviceArch().find("gfx120") != std::string::npos ? std::min<size_t>(count, 2048) : count;
+}
+
 /// Shared body: GTEST_SKIP() returns from here, so call it as the last statement of a test.
 void runIncompleteDdaRevokeShrink(MPITestBase& test, const DdaRevokeCase& tc)
 {
@@ -1064,7 +1071,7 @@ protected:
     {
         MPITestBase::SetUp();
         const std::string skipReason
-            = mpiCoordinatedSkipReason(!isDdaIpcArchDevice(), "DDA IPC requires gfx942 or gfx950");
+            = mpiCoordinatedSkipReason(!isDdaIpcArchDevice(), "DDA IPC requires gfx942, gfx950 or gfx120x");
         if(!skipReason.empty())
             GTEST_SKIP() << skipReason;
         if(!validateTestPrerequisites(8, 8, kNoPowerOfTwoRequired, 1, 1))
@@ -1105,11 +1112,11 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcSmallReduceScatter)
     runIncompleteDdaRevokeShrink(*this, {ncclFuncReduceScatter, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
-// Broadcast over IPC is on by default on gfx942/gfx950 at 8 ranks, so skip only when the env turns it off. At 256 KiB
-// the 8 root blocks stage and wait in the barrier for rank np-1, which never launches.
+// Broadcast over IPC is on by default on gfx942/gfx950/gfx120x at 8 ranks, so skip only when the env turns it off. At
+// 256 KiB (8 KiB on gfx120x) the root blocks stage and wait in the barrier for rank np-1, which never launches.
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcast)
 {
-    constexpr size_t  kCount     = 65536; // 256 KiB of floats
+    const size_t      kCount     = ddaIpcBroadcastCount(65536); // 256 KiB of floats
     const std::string skipReason = mpiCoordinatedSkipReason(
         ddaIpcBroadcastOptedOut(kCount * sizeof(float)), "env moves Broadcast off the IPC Simple tier");
     if(!skipReason.empty())
@@ -1132,7 +1139,7 @@ protected:
     {
         MPITestBase::SetUp();
         const std::string skipReason
-            = mpiCoordinatedSkipReason(!isDdaIpcArchDevice(), "DDA IPC requires gfx942 or gfx950");
+            = mpiCoordinatedSkipReason(!isDdaIpcArchDevice(), "DDA IPC requires gfx942, gfx950 or gfx120x");
         if(!skipReason.empty())
             GTEST_SKIP() << skipReason;
         if(!validateTestPrerequisites(8, 8, kNoPowerOfTwoRequired, 1, 1))
@@ -1153,7 +1160,7 @@ TEST_F(AbortDdaIpcMPITest, IncompleteCollective_DdaIpcReduceScatter)
 
 TEST_F(AbortDdaIpcMPITest, IncompleteCollective_DdaIpcBroadcast)
 {
-    constexpr size_t  kCount     = 32768; // 128 KiB of floats
+    const size_t      kCount     = ddaIpcBroadcastCount(32768); // 128 KiB of floats
     const std::string skipReason = mpiCoordinatedSkipReason(
         ddaIpcBroadcastOptedOut(kCount * sizeof(float)), "env moves Broadcast off the IPC Simple tier");
     if(!skipReason.empty())

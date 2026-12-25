@@ -10892,7 +10892,7 @@ TEST(WrapMicrotestIsolated, DdaIpcArTreeKernelCopyMaxBytes_FromTable) {
         g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
           return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
         };
-        for (const char* arch : {"gfx942", "gfx950"}) {
+        for (const char* arch : {"gfx942", "gfx950", "gfx1200", "gfx1201"}) {
           ncclComm* comm = MakeCommWithArch(arch);
           comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
           ASSERT_NE(nullptr, comm->archThresholds) << arch;
@@ -15496,6 +15496,33 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_IpcSmallSizesRunIpcSimple) {
 
 // The IPC launchers read their geometry rules from the comm's arch table, also under RCCL_IGNORE_ARCH_TABLE=1 on
 // gfx950 and gfx942. Elsewhere that switch drops the table, and no comm gives none.
+TEST(WrapMicrotest, Gfx120xArchThresholds_TunedDdaIpcCaps) {
+  for (const char* arch : {"gfx1200", "gfx1201"}) {
+    SCOPED_TRACE(arch);
+    const rcclArchThresholds* t = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+    ASSERT_NE(nullptr, t);
+    EXPECT_NE(t, real_arch_thresholds::rcclGetArchThresholds("gfx942", RCCL_TUNING_PARTITION_SPX));
+    for (int func = 0; func < RCCL_DDA_FUNC_COUNT; ++func) {
+      EXPECT_EQ(0u, t->ddaLLMax[func]) << "no fabric LL, func " << func;
+      EXPECT_EQ(0u, t->ddaLL128Max[func]) << "no fabric LL128, func " << func;
+    }
+    EXPECT_EQ(8u * kKiB, t->ddaVmmMax[ncclFuncBroadcast]);
+    EXPECT_EQ(1u * kMiB, t->ddaVmmMax[ncclFuncAllGather]);
+    EXPECT_EQ(1u * kMiB, t->ddaVmmMax[ncclFuncReduceScatter]);
+    EXPECT_EQ(16u * kMiB, t->ddaVmmMax[ncclFuncAllReduce]);
+    EXPECT_EQ(32u * kMiB, t->ddaVmmMax[ncclFuncAlltoAll]);
+    EXPECT_TRUE(t->ddaIpcBankedScratch);
+    EXPECT_EQ(32u * kKiB, t->ddaArIpcPushMinBytes);
+    EXPECT_EQ(64u * kKiB, t->ddaArIpcPushBlockBytes);
+    EXPECT_EQ(8u, t->ddaArIpcPushMaxBlocks);
+    // Non-DDA entries keep pre-table (nullptr) defaults.
+    EXPECT_EQ(0u, t->ceNonRegMax[ncclFuncAllReduce]);
+    EXPECT_EQ(0u, t->ceRegMax[ncclFuncAllReduce]);
+    EXPECT_EQ(0u, t->bcSingleNodeRingLLBaseBytes);
+    EXPECT_EQ(0u, t->bcSingleNodeRingLLCapBytes);
+  }
+}
+
 TEST(WrapMicrotestIsolated, DdaIpcGeomTable_FromTable) {
   RUN_ISOLATED_TEST("Wrap_DdaIpcGeomTable_FromTable", []() {
     for (const char* arch : {"gfx950", "gfx942", "gfx1250"}) {

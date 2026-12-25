@@ -37,6 +37,7 @@ bool g_ipcBarrierFails = false;
 int g_ipcBarrierInits = 0;
 bool g_exchangeFails = false;
 int g_exchanges = 0;
+size_t g_pushMinBytes = 0;  // rcclDdaIpcArPushMinBytes: 0 keeps the push buffer out of every other test
 // Peer p's scratch base: this rank's own allocation, else a distinct address that init never dereferences.
 void* FakePeerBase(int peer) {
   return reinterpret_cast<void*>((static_cast<uintptr_t>(peer) + 1) << 32);
@@ -107,6 +108,7 @@ class IpcInitMicrotest : public ::testing::Test {
     g_ipcBarrierInits = 0;
     g_exchangeFails = false;
     g_exchanges = 0;
+    g_pushMinBytes = 0;
     g_hipDeviceCanAccessPeer = [](int* canAccess, int, int) {
       *canAccess = 1;
       return hipSuccess;
@@ -463,7 +465,7 @@ TEST(DdaIpcBankedScratchMicrotest, EveryDefaultCapFitsTheBankedLayout) {
   state.stagingBankBytes = nccl_dda_detail::kDdaIpcStagingBankBytes;
   state.stagingBankPeerPtrsDev = table;
   // Host-copy footprints (AR tree, RS and A2A host copy) stage the whole message below the banks.
-  for (const char* arch : {"gfx950", "gfx942"}) {
+  for (const char* arch : {"gfx950", "gfx942", "gfx1200", "gfx1201"}) {
     SCOPED_TRACE(arch);
     const rcclArchThresholds* thresholds = rcclGetArchThresholds(arch);
     ASSERT_NE(nullptr, thresholds);
@@ -588,7 +590,67 @@ TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaI
   ExpectNoDda();
 }
 
+TEST_F(IpcInitMicrotest, CommInit_PushTierOff_AllocatesNoPushBuffer) {
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  ASSERT_NE(nullptr, comm_->ddaIpcBarrierState);
+  EXPECT_EQ(nullptr, comm_->ddaIpcBarrierState->pushBuf);
+  EXPECT_EQ(nullptr, comm_->ddaIpcBarrierState->pushPeerPtrsDev);
+  EXPECT_TRUE(closedPublished_.empty());
+  EXPECT_FALSE(nccl_dda_detail::ddaIpcPushFits(comm_->ddaIpcBarrierState, 16 * 1024));
+}
+
+// No fill: the push kernel reads only slots its peers stored in the same call.
+TEST_F(IpcInitMicrotest, CommInit_PushTierOn_MapsAFineGrainedPushBuffer) {
+  g_pushMinBytes = 16 * 1024;
+  std::vector<std::pair<size_t, unsigned>> allocs;
+  g_hipExtMallocWithFlags = [this, &allocs](void** ptr, size_t size, unsigned flags) {
+    allocs.push_back({size, flags});
+    return Alloc(ptr, size);
+  };
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  const DdaIpcBarrierState* state = comm_->ddaIpcBarrierState;
+  ASSERT_NE(nullptr, state);
+  ASSERT_NE(nullptr, state->pushBuf);
+  ASSERT_EQ(2u, allocs.size());
+  EXPECT_EQ(nccl_dda_detail::kDdaIpcPushBufferBytes, allocs[1].first);
+  EXPECT_EQ(static_cast<unsigned>(hipDeviceMallocFinegrained), allocs[1].second);
+  void* const* peers = static_cast<void* const*>(state->pushPeerPtrsDev);
+  ASSERT_NE(nullptr, peers);
+  for (int r = 0; r < kNRanks; ++r) {
+    EXPECT_EQ(r == kRank ? state->pushBuf : FakePeerBase(r), peers[r]) << "rank " << r;
+  }
+  EXPECT_EQ(std::vector<int>{1}, closedPublished_);
+  EXPECT_TRUE(nccl_dda_detail::ddaIpcPushFits(state, nccl_dda_detail::kDdaIpcPushBufferBytes / 2));
+  EXPECT_FALSE(nccl_dda_detail::ddaIpcPushFits(state, nccl_dda_detail::kDdaIpcPushBufferBytes / 2 + 16));
+}
+
+TEST_F(IpcInitMicrotest, CommInit_PushBufferAllocFails_KeepsDdaWithoutThePushTier) {
+  g_pushMinBytes = 16 * 1024;
+  g_hipExtMallocWithFlags = [this](void** ptr, size_t size, unsigned) {
+    if (size == nccl_dda_detail::kDdaIpcPushBufferBytes) {
+      *ptr = nullptr;
+      return hipErrorOutOfMemory;
+    }
+    return Alloc(ptr, size);
+  };
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  ASSERT_NE(nullptr, comm_->ddaScratch);
+  const DdaIpcBarrierState* state = comm_->ddaIpcBarrierState;
+  ASSERT_NE(nullptr, state);
+  EXPECT_EQ(nullptr, state->pushBuf);
+  EXPECT_EQ(nullptr, state->pushPeerPtrsDev);
+  EXPECT_EQ(nullptr, state->pushHandler);
+  // This rank publishes its failure, then that its (empty) mappings are closed.
+  EXPECT_EQ((std::vector<int>{0, 1}), closedPublished_);
+}
+
 }  // namespace
 
 // ipc_init.cu references this via RCCL_PARAM_DECLARE; this binary does not link enqueue.cc.
 int64_t rcclParamAddonDoneEventOrdering() { return 1; }
+size_t rcclDdaIpcArPushMinBytes(const ncclComm*) { return g_pushMinBytes; }
