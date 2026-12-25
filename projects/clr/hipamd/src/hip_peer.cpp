@@ -209,12 +209,15 @@ hipError_t hipMemcpyPeerAsync(void* dst, int dstDevice, const void* src, int src
       dstDevice >= static_cast<int>(g_devices.size()) || srcDevice < 0 || dstDevice < 0) {
     HIP_RETURN(hipErrorInvalidDevice);
   }
-  getStreamPerThread(stream);
+  // Placed after the device validation so an out-of-range device is still rejected while
+  // capturing. The copy is resolved from the pointers, so it records as a plain D2D node.
+  hipMemcpyKind kind = hipMemcpyDeviceToDevice;
+  STREAM_CAPTURE(hipMemcpyAsync, stream, dst, src, sizeBytes, kind);
   hip::Stream* hip_stream = hip::getStream(stream);
   if (hip_stream == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  HIP_RETURN(ihipMemcpy(dst, src, sizeBytes, hipMemcpyDeviceToDevice, *hip_stream, true, true));
+  HIP_RETURN(ihipMemcpy(dst, src, sizeBytes, kind, *hip_stream, true, true));
 }
 
 hipError_t hipMemcpy3DPeer(hipMemcpy3DPeerParms* p) {
@@ -240,13 +243,18 @@ hipError_t hipMemcpy3DPeerAsync(hipMemcpy3DPeerParms* p, hipStream_t stream) {
     HIP_RETURN(hipErrorInvalidDevice);
   }
 
-  getStreamPerThread(stream);
+  // ihipMemcpy3D() has no capture check of its own; hipMemcpy3DAsync_common() is what
+  // supplies one for the ordinary 3D copy. The peer parameters convert to a plain D2D
+  // 3D copy, so this records through the same node.
+  hipMemcpy3DParms copyParms = getMemcpy3DParms(*p);
+  const hipMemcpy3DParms* pCopyParms = &copyParms;
+  STREAM_CAPTURE(hipMemcpy3DAsync, stream, pCopyParms);
+
   hip::Stream* hip_stream = hip::getStream(stream);
   if (hip_stream == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  hipMemcpy3DParms copyParms = getMemcpy3DParms(*p);
   HIP_RETURN(ihipMemcpy3D(&copyParms, stream, true));
 }
 

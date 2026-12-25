@@ -150,6 +150,140 @@ HIP_TEST_CASE(Contract_PeerCopy_HipMemcpy3DPeer_SelfDevice3D_CopiesExtent) {
   REQUIRE(dst == src);
 }
 
+// @asserts: hipMemcpyPeerAsync - on a capturing stream the copy is recorded as a graph node rather than executed, and the node performs the copy on every graph launch
+HIP_TEST_CASE(Contract_PeerCopy_HipMemcpyPeerAsync_StreamCapture_IsRecordedNotExecuted) {
+  // Work issued on a capturing stream must be recorded into the graph rather than
+  // executed, and the recorded node must still do the copy on every launch.
+  hip::contract::ContractCleanup cleanup;
+  const int device = CurrentDevice();
+  const auto src = MakePattern(0x55);
+  const std::array<uint8_t, kByteCount> untouched{};
+  std::array<uint8_t, kByteCount> dst{};
+
+  uint8_t* device_src = nullptr;
+  uint8_t* device_dst = nullptr;
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipMalloc(&device_src, kByteCount));
+  cleanup.Add([device_src] { (void)hipFree(device_src); });
+  HIP_CHECK(hipMalloc(&device_dst, kByteCount));
+  cleanup.Add([device_dst] { (void)hipFree(device_dst); });
+  // Capture cannot be started on the null stream.
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+
+  HIP_CHECK(hipMemcpy(device_src, src.data(), kByteCount, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(device_dst, 0, kByteCount));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  HIP_CHECK(hipMemcpyPeerAsync(device_dst, device, device_src, device, kByteCount, stream));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
+  HIP_CHECK(hipDeviceSynchronize());
+
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 1);
+
+  hipGraphNode_t node = nullptr;
+  size_t one = 1;
+  HIP_CHECK(hipGraphGetNodes(graph, &node, &one));
+  hipGraphNodeType node_type{};
+  HIP_CHECK(hipGraphNodeGetType(node, &node_type));
+  REQUIRE(node_type == hipGraphNodeTypeMemcpy);
+
+  HIP_CHECK(hipMemcpy(dst.data(), device_dst, kByteCount, hipMemcpyDeviceToHost));
+  REQUIRE(dst == untouched);
+
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  cleanup.Add([graph_exec] { (void)hipGraphExecDestroy(graph_exec); });
+
+  for (int launch = 0; launch < 2; ++launch) {
+    HIP_CHECK(hipMemset(device_dst, 0, kByteCount));
+    HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    dst.fill(0);
+    HIP_CHECK(hipMemcpy(dst.data(), device_dst, kByteCount, hipMemcpyDeviceToHost));
+    INFO("graph launch #" << launch);
+    REQUIRE(dst == src);
+  }
+}
+
+// @asserts: hipMemcpyPeerAsync - a cross-device peer copy on a capturing stream is recorded as a graph node and copies across devices when the graph is launched
+HIP_TEST_CASE(Contract_PeerCopy_HipMemcpyPeerAsync_StreamCaptureCrossDevice_IsRecordedNotExecuted) {
+  // The same contract with the operands on different devices, which is what a peer
+  // copy exists for.
+  hip::contract::ContractCleanup cleanup;
+  if (DeviceCount() < 2) {
+    HIP_SKIP_TEST("A cross-device peer copy needs at least two devices.");
+  }
+  const int entry_device = CurrentDevice();
+  const int src_device = 0;
+  const int dst_device = 1;
+  const auto src = MakePattern(0x66);
+  const std::array<uint8_t, kByteCount> untouched{};
+  std::array<uint8_t, kByteCount> dst{};
+
+  uint8_t* device_src = nullptr;
+  uint8_t* device_dst = nullptr;
+  hipStream_t stream = nullptr;
+
+  cleanup.Add([entry_device] { (void)hipSetDevice(entry_device); });
+  HIP_CHECK(hipSetDevice(src_device));
+  HIP_CHECK(hipMalloc(&device_src, kByteCount));
+  cleanup.Add([device_src] {
+    (void)hipSetDevice(src_device);
+    (void)hipFree(device_src);
+  });
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+  HIP_CHECK(hipMemcpy(device_src, src.data(), kByteCount, hipMemcpyHostToDevice));
+
+  HIP_CHECK(hipSetDevice(dst_device));
+  HIP_CHECK(hipMalloc(&device_dst, kByteCount));
+  cleanup.Add([device_dst] {
+    (void)hipSetDevice(dst_device);
+    (void)hipFree(device_dst);
+  });
+  HIP_CHECK(hipMemset(device_dst, 0, kByteCount));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  HIP_CHECK(hipSetDevice(src_device));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  HIP_CHECK(hipMemcpyPeerAsync(device_dst, dst_device, device_src, src_device, kByteCount, stream));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
+  HIP_CHECK(hipDeviceSynchronize());
+
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 1);
+
+  HIP_CHECK(hipSetDevice(dst_device));
+  HIP_CHECK(hipDeviceSynchronize());
+  HIP_CHECK(hipMemcpy(dst.data(), device_dst, kByteCount, hipMemcpyDeviceToHost));
+  REQUIRE(dst == untouched);
+
+  HIP_CHECK(hipSetDevice(src_device));
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  cleanup.Add([graph_exec] { (void)hipGraphExecDestroy(graph_exec); });
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipSetDevice(dst_device));
+  HIP_CHECK(hipDeviceSynchronize());
+  dst.fill(0);
+  HIP_CHECK(hipMemcpy(dst.data(), device_dst, kByteCount, hipMemcpyDeviceToHost));
+  REQUIRE(dst == src);
+}
+
 // @asserts: hipMemcpy3DPeerAsync - a same-device async 3D peer copy round-trips the extent once the stream is synchronized
 HIP_TEST_CASE(Contract_PeerCopy_HipMemcpy3DPeerAsync_SelfDevice3DAsync_CopiesExtentAfterSync) {
   hip::contract::ContractCleanup cleanup;
@@ -195,6 +329,84 @@ HIP_TEST_CASE(Contract_PeerCopy_HipMemcpy3DPeerAsync_SelfDevice3DAsync_CopiesExt
   down.kind = hipMemcpyDeviceToHost;
   HIP_CHECK(hipMemcpy3D(&down));
 
+  REQUIRE(dst == src);
+}
+
+// @asserts: hipMemcpy3DPeerAsync - on a capturing stream the 3D peer copy is recorded as a graph node rather than executed, and the node performs the copy when the graph is launched
+HIP_TEST_CASE(Contract_PeerCopy_HipMemcpy3DPeerAsync_StreamCapture_IsRecordedNotExecuted) {
+  // The 3D peer copy must honour stream capture the same way the 1D one does.
+  hip::contract::ContractCleanup cleanup;
+  const int device = CurrentDevice();
+  const auto src = MakePattern(0x77);
+  const std::array<uint8_t, kByteCount> untouched{};
+  std::array<uint8_t, kByteCount> dst{};
+
+  hipPitchedPtr device_src{};
+  hipPitchedPtr device_dst{};
+  hipStream_t stream = nullptr;
+  const hipExtent extent = make_hipExtent(kWidth, kHeight, kDepth);
+  if (!TryMalloc3D(&device_src, extent)) {
+    HIP_SKIP_TEST("hipMalloc3D is not supported by this device/runtime path.");
+  }
+  cleanup.Add([p0 = device_src.ptr] { (void)hipFree(p0); });
+  if (!TryMalloc3D(&device_dst, extent)) {
+    HIP_SKIP_TEST("hipMalloc3D is not supported by this device/runtime path.");
+  }
+  cleanup.Add([p0 = device_dst.ptr] { (void)hipFree(p0); });
+  HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+
+  // Seed the source, and zero the destination so an eager copy is detectable.
+  hipMemcpy3DParms up{};
+  up.srcPtr = make_hipPitchedPtr(const_cast<uint8_t*>(src.data()), kWidth, kWidth, kHeight);
+  up.dstPtr = device_src;
+  up.extent = extent;
+  up.kind = hipMemcpyHostToDevice;
+  HIP_CHECK(hipMemcpy3D(&up));
+
+  hipMemcpy3DParms zero{};
+  zero.srcPtr = make_hipPitchedPtr(const_cast<uint8_t*>(untouched.data()), kWidth, kWidth, kHeight);
+  zero.dstPtr = device_dst;
+  zero.extent = extent;
+  zero.kind = hipMemcpyHostToDevice;
+  HIP_CHECK(hipMemcpy3D(&zero));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  hipMemcpy3DPeerParms peer{};
+  peer.srcPtr = device_src;
+  peer.srcDevice = device;
+  peer.dstPtr = device_dst;
+  peer.dstDevice = device;
+  peer.extent = extent;
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+  HIP_CHECK(hipMemcpy3DPeerAsync(&peer, stream));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  cleanup.Add([graph] { (void)hipGraphDestroy(graph); });
+  HIP_CHECK(hipDeviceSynchronize());
+
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 1);
+
+  hipMemcpy3DParms down{};
+  down.srcPtr = device_dst;
+  down.dstPtr = make_hipPitchedPtr(dst.data(), kWidth, kWidth, kHeight);
+  down.extent = extent;
+  down.kind = hipMemcpyDeviceToHost;
+  HIP_CHECK(hipMemcpy3D(&down));
+  REQUIRE(dst == untouched);
+
+  // Launching the graph must perform the copy.
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  cleanup.Add([graph_exec] { (void)hipGraphExecDestroy(graph_exec); });
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  dst.fill(0);
+  HIP_CHECK(hipMemcpy3D(&down));
   REQUIRE(dst == src);
 }
 
