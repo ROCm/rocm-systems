@@ -1465,6 +1465,25 @@ hipError_t GraphExecBase::EnsureCrossDeviceStream() {
 }
 
 // ================================================================================================
+void GraphExecBase::ReleaseStreams() {
+  const bool launch_in_flight = launchesInFlight_.load(std::memory_order_acquire) != 0;
+  for (auto& streams : parallel_streams_) {
+    for (auto* stream : streams.second) {
+      if (stream == nullptr) {
+        continue;
+      }
+      if (launch_in_flight) {
+        stream->GetDevice()->EnqueueDeferredGraphStream(stream);
+      } else {
+        hip::Device::DestroyGraphStream(stream);
+      }
+    }
+  }
+  parallel_streams_.clear();
+  cross_device_stream_ = nullptr;
+}
+
+// ================================================================================================
 void GraphExecBase::FindStreamsReqPerDev() {
   // Count streams required per device based on stream-to-device mappings
   for (auto const& [stream_id, dev_ids] : streams_dev_ids_) {
@@ -2120,6 +2139,7 @@ hipError_t GraphExecClassic::Run(hip::Stream* launch_stream) {
   marker->setCommandEntryScope(amd::Device::kCacheStateIgnore);
   amd::Event& event = marker->event();
   constexpr bool kBlocking = false;
+  launchesInFlight_.fetch_add(1, std::memory_order_relaxed);
   auto* cleanup = new GraphLaunchCleanup();
   cleanup->exec = this;
   if (!event.setCallback(CL_COMPLETE, GraphExecBase::OnLaunchComplete, cleanup, kBlocking)) {
@@ -3128,6 +3148,7 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
   delete cleanup;
+  execBase->launchesInFlight_.fetch_sub(1, std::memory_order_release);
   execBase->release();
 }
 
@@ -4052,6 +4073,7 @@ hipError_t GraphExecSegmented::Run(hip::Stream* launch_stream) {
   }
   amd::Event& event = CallbackCommand->event();
   constexpr bool kBlocking = false;
+  launchesInFlight_.fetch_add(1, std::memory_order_relaxed);
   auto* cleanup = new GraphLaunchCleanup();
   cleanup->exec = this;
   cleanup->signal_sets = std::move(launch_signal_sets);

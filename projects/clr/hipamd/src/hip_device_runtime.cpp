@@ -730,6 +730,7 @@ hipError_t hipDeviceSynchronize() {
   CHECK_SUPPORTED_DURING_CAPTURE();
   constexpr bool kDoWaitForCpu = false;
   hip::getCurrentDevice()->SyncAllStreams(kDoWaitForCpu);
+  hip::getCurrentDevice()->DrainDeferredGraphStreams();
   HIP_RETURN_DURATION(hipSuccess);
 }
 
