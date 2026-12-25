@@ -64,6 +64,7 @@
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/concurrent_first_copy.h"
 #include "suites/functional/scratch_memory.h"
+#include "suites/functional/memory_fill_bytes.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/self_modifying_code.h"
 #include "suites/functional/virtual_memory.h"
@@ -268,6 +269,13 @@ TEST(rocrtstFunc, MemoryFillTest) {
   if (!RunCustomTestProlog(&mf)) return;
   mf.MemoryFillTest();
   RunCustomTestEpilog(&mf);
+}
+
+TEST(rocrtstFunc, Memory_Fill_Bytes_Test) {
+  MemoryFillBytesTest mfb;
+  if (!RunCustomTestProlog(&mfb)) return;
+  mfb.MemoryFillBytesAllTests();
+  RunCustomTestEpilog(&mfb);
 }
 
 TEST(rocrtstFunc, Concurrent_Init_Test) {
