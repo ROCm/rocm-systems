@@ -1742,3 +1742,26 @@ def test_packed_u16_multiply_clamp(profile, clamp):
 def test_legacy_integer_mad_clamp(profile, clamp):
     # MI210, MI300A and MI350X saturate clamped V_MAD_LEGACY_{I16,U16}.
     assert profile.legacy_integer_mad_clamp is clamp
+
+
+@pytest.mark.parametrize(
+    ('profile', 'flat_lds_mode'),
+    [
+        (Cdna1Profile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (Cdna2Profile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (CdnaProfile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (Cdna4Profile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (Cdna5Profile(), '3'),
+        (Rdna1Profile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (Rdna2Profile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (Rdna3Profile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (Rdna3_5Profile(), 'wf.fp_denorm_mode_f16_f64()'),
+        (Rdna4Profile(), '3'),
+    ],
+)
+def test_packed_atomic_denorm_modes(profile, flat_lds_mode):
+    assert profile.packed_atomic_denorm_modes(ds=True) == (
+        '3',
+        'wf.fp_denorm_mode_f16_f64()',
+    )
+    assert profile.packed_atomic_denorm_modes(ds=False) == ('3', flat_lds_mode)

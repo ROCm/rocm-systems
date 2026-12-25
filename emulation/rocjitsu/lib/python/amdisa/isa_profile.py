@@ -554,6 +554,14 @@ class IsaProfile(ABC):
             memory_mode = mode
         return memory_mode, lds_mode
 
+    def packed_atomic_denorm_modes(self, *, ds: bool) -> tuple[str, str]:
+        """Return L2 and LDS denormal-mode expressions for packed 16-bit FP atomics.
+
+        L2 preserves denormals across all architectures. Indexed DS and pre-GFX12
+        FLAT-to-LDS follow MODE.FP16_64_DENORM.
+        """
+        return '3', 'wf.fp_denorm_mode_f16_f64()'
+
     @property
     def generated_arch_name(self) -> str | None:
         """Override for the logical architecture name used by code generation."""
@@ -3148,6 +3156,12 @@ class Rdna4Profile(_AmdgpuProfileBase):
         # RDNA4 13.2 / CDNA5 12.2: FLAT LDS and L2 both preserve denormals.
         # Indexed DS retains its independent MODE-controlled policy.
         _, lds_mode = super().scalar_atomic_denorm_modes(operation, elem_size, ds=ds)
+        return '3', lds_mode if ds else '3'
+
+    def packed_atomic_denorm_modes(self, *, ds: bool) -> tuple[str, str]:
+        # RDNA4 13.2 / CDNA5 12.2: FLAT LDS and L2 both preserve denormals;
+        # indexed DS follows MODE.FP16_64_DENORM.
+        _, lds_mode = super().packed_atomic_denorm_modes(ds=ds)
         return '3', lds_mode if ds else '3'
 
     @property

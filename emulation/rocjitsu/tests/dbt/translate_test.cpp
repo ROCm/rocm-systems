@@ -1166,6 +1166,32 @@ TEST(BinaryTranslatorE2E, LegacyCacheAtomicAddRequiresSemanticExpansion) {
       << diagnostics;
 }
 
+TEST(BinaryTranslatorE2E, CdnaFlatPackedAtomicAddToRdna4RequiresSemanticExpansion) {
+  // MI300X (CDNA3) and MI350X (CDNA4) honor MODE.FP16_64_DENORM when FLAT_ATOMIC_PK_ADD_*
+  // targets the LDS aperture, whereas RDNA4 preserves subnormals across FLAT-to-LDS.
+  // Direct substitution across that boundary is refused, while CDNA4 -> CDNA3 shares the
+  // same policy and translates directly.
+  for (uint16_t op : {cdna4::kFlatAtomicPkAddF16Flat, cdna4::kFlatAtomicPkAddBf16Flat}) {
+    const std::array<uint32_t, 2> atomic =
+        cdna4::build_flat(op, {.seg = 0, .sc0 = 1, .addr = 4, .data = 0, .saddr = 127, .vdst = 6});
+    const std::vector<uint8_t> image =
+        make_minimal_amdgpu_elf_with_descriptor_after_text({atomic[0], atomic[1], 0xbf810000u});
+    AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+
+    BinaryTranslator to_rdna4(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+    const TranslatedCodeObject rejected = to_rdna4.translate(source);
+    EXPECT_FALSE(rejected.ok());
+    EXPECT_EQ(rejected.elf_bytes, image);
+    EXPECT_TRUE(has_error_containing(rejected, DiagnosticKind::ExpandMissing,
+                                     "no expansion rule is implemented"));
+
+    BinaryTranslator to_cdna3(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
+    const TranslatedCodeObject accepted = to_cdna3.translate(source);
+    EXPECT_TRUE(accepted.ok());
+  }
+}
+
 TEST(BinaryTranslatorE2E, Gfx950L2WritebackToGfx1100RequiresSemanticExpansion) {
   // BUFFER_GL1_INV cannot publish dirty L2 bytes for BUFFER_WBL2.
   const auto wb = cdna4::build_mubuf(cdna4::kBufferWbl2Mubuf);
