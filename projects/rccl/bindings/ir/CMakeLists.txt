@@ -103,6 +103,16 @@ set(ROCM_LLVM_BIN "${ROCM_PATH}/llvm/bin")
 # RCCL's cmake_minimum_required is 3.16, which predates
 # `find_program(... REQUIRED)`, so check each one explicitly.
 find_program(CLANG_EXECUTABLE    NAMES amdclang++ clang++ HINTS ${ROCM_LLVM_BIN})
+# ROCm clang's IR needs ROCm's own opt/llvm-dis/llvm-as; search ROCm alone first so PATH is only a fallback.
+find_program(OPT_EXECUTABLE      NAMES opt      PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
+find_program(LLVM_DIS_EXECUTABLE NAMES llvm-dis PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
+find_program(LLVM_AS_EXECUTABLE  NAMES llvm-as  PATHS ${ROCM_LLVM_BIN} NO_DEFAULT_PATH)
+# Some ROCm installs ship no llvm-as (the rocm/dev-ubuntu-22.04:7.2 image, for
+# one). opt with no passes assembles textual IR to bitcode in the same way.
+if(NOT LLVM_AS_EXECUTABLE AND OPT_EXECUTABLE)
+  set(LLVM_AS_EXECUTABLE "${OPT_EXECUTABLE}" CACHE FILEPATH "llvm-as, or opt where ROCm has no llvm-as" FORCE)
+endif()
+# Anything still missing: the default search, as before.
 find_program(OPT_EXECUTABLE      NAMES opt                HINTS ${ROCM_LLVM_BIN})
 find_program(LLVM_DIS_EXECUTABLE NAMES llvm-dis           HINTS ${ROCM_LLVM_BIN})
 find_program(LLVM_AS_EXECUTABLE  NAMES llvm-as            HINTS ${ROCM_LLVM_BIN})

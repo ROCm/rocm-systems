@@ -62,7 +62,8 @@ ROCM_LLVM ?= $(ROCM_PATH)/llvm
 CLANG    ?= $(ROCM_LLVM)/bin/clang++
 OPT      ?= $(ROCM_LLVM)/bin/opt
 LLVM_DIS ?= $(ROCM_LLVM)/bin/llvm-dis
-LLVM_AS  ?= $(ROCM_LLVM)/bin/llvm-as
+# Some ROCm installs ship no llvm-as; opt with no passes assembles textual IR the same way.
+LLVM_AS  ?= $(or $(wildcard $(ROCM_LLVM)/bin/llvm-as),$(OPT))
 
 ##### Build configuration #####
 # Default GPU architecture; override on the command line, e.g.:
