@@ -14,7 +14,8 @@
 //     atomics on the per-thread ring                                  -- AS-safe
 //   * process_vm_readv() of the user stack into a PREALLOCATED ring slot
 //     (syscall, AS-safe; short-reads on EFAULT instead of faulting)   -- AS-safe
-//   * write() of a u64 to the eventfd, at the ring's wake depth       -- AS-safe
+//   * the write system call of a u64 to the eventfd, at the ring's wake
+//     depth; made with syscall(), see post_wake()                     -- AS-safe
 //   * errno is saved on entry and restored on every exit path
 // It performs NO malloc/new, NO locks, NO std::vector growth, NO std::function,
 // NO libdw, NO stdio, and never throws. All such work is deferred to the worker
@@ -124,6 +125,21 @@ pack_regs(const ucontext_t*                                context,
     }
 }
 
+// Adds 1 to the eventfd @p wake_fd. It fails only on a saturated counter (EAGAIN), when
+// a wake is pending anyway.
+//
+// syscall(), not write(): a build with PAPI links PAPI's component appio into the same
+// library, and that defines a write() of its own, to which the linker binds our calls.
+// That one uses a thread_local and select(), and aborts for a descriptor of FD_SETSIZE
+// or more. The write() of libc is a cancellation point: with a pthread_cancel() pending,
+// the thread would unwind out of the noexcept handler, which calls std::terminate().
+void
+post_wake(int wake_fd) noexcept
+{
+    const std::uint64_t one = 1;
+    (void) ::syscall(SYS_write, wake_fd, &one, sizeof(one));
+}
+
 // The handler interrupts arbitrary application code, possibly between a failing
 // syscall and its errno check, so errno must be restored on every exit path.
 class errno_guard
@@ -185,8 +201,7 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
     const std::size_t depth = ring.commit();
 
     // Wake the worker only as the ring crosses its wake depth; below that the
-    // worker's poll timeout collects the samples. eventfd write of 1 is
-    // async-signal-safe.
+    // worker's poll timeout collects the samples.
     if(depth != ring.wake_depth())
     {
         return;
@@ -194,10 +209,7 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
     const int wake_fd = g_wake_fd.load(std::memory_order_acquire);
     if(wake_fd >= 0)
     {
-        const std::uint64_t one = 1;
-        // Best-effort; EAGAIN on a saturated counter is fine (worker will drain).
-        const ssize_t written = ::write(wake_fd, &one, sizeof(one));
-        (void) written;
+        post_wake(wake_fd);
     }
 }
 
@@ -534,20 +546,17 @@ signal_capture::wait(int timeout_ms) noexcept
     {
         return 0;
     }
-    // Drain the eventfd counter so the next poll blocks until the next tick.
+    // Drain the eventfd counter so the next poll blocks until the next tick. syscall()
+    // for the reason given at post_wake(): appio defines a read() too.
     std::uint64_t drain_val = 0;
-    const ssize_t got       = ::read(m_wake_fd, &drain_val, sizeof(drain_val));
-    (void) got;
+    (void) ::syscall(SYS_read, m_wake_fd, &drain_val, sizeof(drain_val));
     return 1;
 }
 
 void
 signal_capture::wake() noexcept
 {
-    const std::uint64_t one = 1;
-    // Non-blocking; EAGAIN only on a saturated counter, when a wake is pending anyway.
-    const ssize_t written = ::write(m_wake_fd, &one, sizeof(one));
-    (void) written;
+    post_wake(m_wake_fd);
 }
 
 void

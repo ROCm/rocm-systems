@@ -14,6 +14,7 @@ add_library(
     test_module_stream.cpp
     test_ring_table.cpp
     test_sampler.cpp
+    test_signal_capture.cpp
     test_snapshot_codec.cpp
     test_snapshot_ring.cpp
     test_streaming_pipeline.cpp
