@@ -287,7 +287,7 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
   // notifies thread_cond_, so the wait below wakes at once for it; only device enqueue relies on
   // the poll interval. Spinning here for up to 2 s kept a core busy for as long as the GPU was
   // (ROCm/librocdxg#86).
-  std::chrono::steady_clock::time_point start_time, time;
+  std::chrono::steady_clock::time_point start_time;
 #ifdef _WIN32
   // ROCr on native Windows (thunk_loader_win.cpp) is deliberately left with the 2 s window:
   // there wait_for() cannot sleep less than a timer tick (1 ms, up to ~16 ms at the default timer
@@ -304,7 +304,13 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
   // GPU still has work (wptr > rptr) a running kernel may enqueue more, so keep the interval
   // short then; the long interval is only for an idle queue.
   constexpr std::chrono::microseconds kPollMin(50);
+#ifdef _WIN32
+  // Native Windows keeps its 2 ms cap while busy: wait_for() rounds a shorter interval up to the
+  // timer tick anyway.
+  constexpr std::chrono::microseconds kPollMaxBusy(2000);
+#else
   constexpr std::chrono::microseconds kPollMaxBusy(200);
+#endif
   constexpr std::chrono::microseconds kPollMax(2000);
   auto poll_interval = kPollMin;
   uint64_t current_position = queue->GetAqlWriteIndex();
@@ -316,6 +322,9 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
   while (true) {
     if (queue->thread_stop_) break;
 
+#ifdef _WIN32
+    bool yield_on_spin = false;
+#endif
     if (!queue->IsInvalidPacket()) {
       hsa_status_t status = queue->Process();
       if (status != HSA_STATUS_SUCCESS) {
@@ -328,8 +337,11 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
       sleep = false;
     } else {
       if (current_position == queue->GetAqlWriteIndex()) {
-        time = std::chrono::steady_clock::now();
-        if (time - start_time > kSpinWindow) sleep = true;
+        const auto now = std::chrono::steady_clock::now();
+        if (now - start_time > kSpinWindow) sleep = true;
+#ifdef _WIN32
+        else if (now - start_time > kYieldAfter) yield_on_spin = true;
+#endif
       } else {
         start_time = std::chrono::steady_clock::now();
         current_position = queue->GetAqlWriteIndex();
@@ -339,7 +351,7 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
 
     if ((queue->GetRingWptr()->load() > queue->GetRingRptr()->load()) && !sleep) {
 #ifdef _WIN32
-      if (queue->IsInvalidPacket() && (time - start_time > kYieldAfter)) std::this_thread::yield();
+      if (yield_on_spin) std::this_thread::yield();
 #endif
       continue;
     }
