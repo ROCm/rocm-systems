@@ -190,6 +190,7 @@ hipFuncGetAttribute
 hipFuncGetAttributes
 hipPeekAtLastError
 hipPointerGetAttributes
+hipPointerSetAttribute
 hipProfilerStart
 hipProfilerStop
 hipProfilerEnableExt
