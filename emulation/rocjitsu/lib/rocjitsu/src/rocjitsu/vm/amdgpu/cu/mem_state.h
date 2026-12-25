@@ -414,10 +414,10 @@ struct VectorMemoryFields {
   bool d16_hi = false; ///< D16_HI load: write upper 16 bits; preserve or zero lower per SRAM ECC.
   bool d16_lo = false; ///< D16 load: write lower 16 bits; preserve or zero upper per SRAM ECC.
   AtomicOp atomic_op = AtomicOp::NONE; ///< Atomic RMW operation (NONE for regular loads/stores).
-  // DS packed atomics capture MODE.FP_DENORM16_64 at issue (CDNA5 ISA 12.2).
-  // Rounding is fixed RNE; VALU FP16_OVFL does not apply. Preserve denormals
-  // by default, including FLAT atomics routed to LDS through the shared
-  // aperture (RDNA4 ISA MODE.FP_DENORM). Direct DS execution overrides this.
+  // Packed 16-bit FP atomics (DS_PK_ADD_{F16,BF16} and pre-GFX12 FLAT_ATOMIC_PK_ADD_{F16,BF16}
+  // routed to LDS) capture MODE.FP16_64_DENORM at issue (qualified on MI300X/MI350X).
+  // Rounding is fixed RNE; VALU FP16_OVFL and CU TRAPSTS do not apply. Preserve denormals
+  // by default for L2/global and GFX12 FLAT-to-LDS requests (RDNA4/CDNA5 ISA).
   uint32_t packed_denorm_mode = 3;
   /// Scalar atomic policies are captured at issue, before MODE can change.
   /// Separate LDS and L2 modes cover FLAT requests routed to either pipeline.

@@ -9754,6 +9754,12 @@ class CodeGenerator:
             and sem.operation in ('fadd', 'pk_add_f16', 'pk_add_bf16')
         ):
             lines.append('  d->atomic_source_nan_first = true;')
+        if sem.operation in ('pk_add_f16', 'pk_add_bf16'):
+            if ds or sem.name.startswith('FLAT_ATOMIC_'):
+                _, lds_mode = self.isa_spec.profile.packed_atomic_denorm_modes(ds=ds)
+                if lds_mode != '3':
+                    lines.append(f'  d->packed_denorm_mode = {lds_mode};')
+            return
         if sem.operation not in ('fadd', 'fmin', 'fmax', 'fcmpswap'):
             return
         profile = self.isa_spec.profile
@@ -9962,9 +9968,6 @@ class CodeGenerator:
         L.append(f'  d->is_load = {str(returns_data).lower()};')
         L.append(f'  d->atomic_op = {op_enum};')
         self._append_atomic_fp_policy(L, sem, ds=True)
-        if sem.operation in ('pk_add_f16', 'pk_add_bf16'):
-            # CDNA5 ISA 12.2 groups packed F16/BF16 under DS denorm_double controls.
-            L.append('  d->packed_denorm_mode = wf.fp_denorm_mode_f16_f64();')
         self._append_wait_counter_type(L, sem, 'ds_atomic')
         if '_SRC2_' in sem.name.upper():
             L.append('  ds_calculate_src2_addresses(inst_, wf, *d);')

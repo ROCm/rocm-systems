@@ -3,6 +3,7 @@
 
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
+#include "execution_plugin_test_util.h"
 #include "instruction_failure_test_util.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/dbt/generated/encoding_cdna4_to_rdna4.h"
@@ -2012,5 +2013,209 @@ TEST_P(Gfx12AtomicTemporalHintTest, ReturnBitIsIndependentOfTemporalAndCascadeHi
 
 INSTANTIATE_TEST_SUITE_P(Gfx12Targets, Gfx12AtomicTemporalHintTest,
                          testing::Values(rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5));
+
+// MI300X (gfx942) and MI350X (gfx950) Wave-8 qualification: FLAT_ATOMIC_PK_ADD_{F16,BF16}
+// preserves subnormals on lanes routed to L2/global memory while honoring
+// MODE.FP16_64_DENORM on lanes routed through the LDS aperture; GFX12 (RDNA4/CDNA5)
+// preserves subnormals on both routes. Rounding is fixed RNE, VALU FP16_OVFL is ignored,
+// returning forms yield the pre-update words, and CU TRAPSTS is never modified.
+TEST(AtomicSemanticsAndDecode, FlatPackedFpAtomicsRouteDenormPolicyPerLaneAndIgnoreOvflAndTrapsts) {
+  constexpr uint64_t kSharedBase = uint64_t{1} << 48;
+  constexpr uint64_t kGlobalAddr = 0x4000;
+  constexpr uint32_t kLdsOffset = 0x40;
+
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4,
+                    rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    const bool gfx12 = arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
+    InstructionPolicyMachine machine(arch);
+    ASSERT_NE(machine.cu, nullptr);
+    ASSERT_NE(machine.wave, nullptr);
+    machine.cu->set_apertures(kSharedBase, kSharedBase + UINT32_MAX, 0, 0);
+    const uint32_t lds_base = machine.cu->allocate_lds(1024);
+    machine.wave->set_lds_base(lds_base);
+    machine.wave->set_lds_size(1024);
+    machine.wave->set_exec(0x3); // Lane 0 -> global memory, lane 1 -> LDS aperture.
+
+    for (bool bf16 : {false, true}) {
+      // Subnormal pairs: high half tests subnormal + subnormal -> subnormal (0x0001 + 0x0001),
+      // low half tests max_subnormal + min_subnormal -> min_normal (0x03ff/0x007f + 0x0001).
+      const uint32_t sub_old = bf16 ? 0x0001007fu : 0x000103ffu;
+      const uint32_t sub_src = 0x00010001u;
+      const uint32_t sub_preserved = bf16 ? 0x00020080u : 0x00020400u;
+
+      // Overflow + sNaN pair: low half overflows to +Inf even when MODE.FP16_OVFL=1;
+      // high half carries an sNaN to confirm CU TRAPSTS stays untouched.
+      const uint32_t ovfl_old = bf16 ? 0x7f817f7fu : 0x7c017bffu;
+      const uint32_t ovfl_src = bf16 ? 0x3f807f7fu : 0x3c007bffu;
+      const uint32_t ovfl_expected = bf16 ? 0x7fc17f80u : 0x7e017c00u;
+
+      for (bool test_ovfl : {false, true}) {
+        for (uint32_t mode :
+             {0x00u, 0x20u, 0x80u, 0xf0u, amdgpu::Wavefront::FP16_OVFL_BIT | 0xf0u}) {
+          SCOPED_TRACE(testing::Message() << "arch=" << arch << " bf16=" << bf16 << " ovfl="
+                                          << test_ovfl << " mode=0x" << std::hex << mode);
+          const uint32_t old_val = test_ovfl ? ovfl_old : sub_old;
+          const uint32_t src_val = test_ovfl ? ovfl_src : sub_src;
+
+          machine.memory.write32(kGlobalAddr, old_val);
+          machine.cache.invalidate_all();
+          machine.wave->lds().write32(lds_base + kLdsOffset, old_val);
+
+          // Lane 0 addresses global memory; lane 1 addresses the LDS aperture.
+          machine.cu->write_vgpr(machine.base + 2, 0, static_cast<uint32_t>(kGlobalAddr));
+          machine.cu->write_vgpr(machine.base + 3, 0, static_cast<uint32_t>(kGlobalAddr >> 32));
+          machine.cu->write_vgpr(machine.base + 2, 1,
+                                 static_cast<uint32_t>(kSharedBase + kLdsOffset));
+          machine.cu->write_vgpr(machine.base + 3, 1,
+                                 static_cast<uint32_t>((kSharedBase + kLdsOffset) >> 32));
+          for (uint32_t lane : {0u, 1u}) {
+            machine.cu->write_vgpr(machine.base + 8, lane, src_val);
+            machine.cu->write_vgpr(machine.base + 6, lane, 0xdeadbeefu);
+          }
+
+          std::array<uint32_t, 3> words{};
+          if (arch == rocjitsu::IsaFamily::Cdna3) {
+            const auto enc = cdna3::build_flat(
+                bf16 ? cdna3::kFlatAtomicPkAddBf16Flat : cdna3::kFlatAtomicPkAddF16Flat,
+                {.seg = 0, .sc0 = 1, .addr = 2, .data = 8, .saddr = 127, .vdst = 6});
+            std::ranges::copy(enc, words.begin());
+          } else if (arch == rocjitsu::IsaFamily::Cdna4) {
+            const auto enc = cdna4::build_flat(
+                bf16 ? cdna4::kFlatAtomicPkAddBf16Flat : cdna4::kFlatAtomicPkAddF16Flat,
+                {.seg = 0, .sc0 = 1, .addr = 2, .data = 8, .saddr = 127, .vdst = 6});
+            std::ranges::copy(enc, words.begin());
+          } else if (arch == rocjitsu::IsaFamily::Rdna4) {
+            words = rdna4::build_vflat(bf16 ? rdna4::kFlatAtomicPkAddBf16Vflat
+                                            : rdna4::kFlatAtomicPkAddF16Vflat,
+                                       {.saddr = amdgpu::kModernNullSelector,
+                                        .vdst = 6,
+                                        .scope = 2,
+                                        .th = amdgpu::GFX12_TH_ATOMIC_RETURN,
+                                        .vsrc = 8,
+                                        .vaddr = 2});
+          } else {
+            words = cdna5::build_vflat(bf16 ? cdna5::kFlatAtomicPkAddBf16Vflat
+                                            : cdna5::kFlatAtomicPkAddF16Vflat,
+                                       {.saddr = amdgpu::kModernNullSelector,
+                                        .vdst = 6,
+                                        .scope = 2,
+                                        .th = amdgpu::GFX12_TH_ATOMIC_RETURN,
+                                        .vsrc = 8,
+                                        .vaddr = 2});
+          }
+
+          machine.wave->set_mode_raw(mode);
+          machine.wave->set_trapsts(0x55u);
+          std::unique_ptr<Instruction> inst(decode_valid(*machine.decoder, words.data()));
+          ASSERT_NE(inst, nullptr);
+          ASSERT_TRUE(machine.cu->execute_instruction(inst.get(), *machine.wave).succeeded());
+          ASSERT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*machine.cu, std::move(inst),
+                                                                   *machine.wave),
+                    amdgpu::VmAccessOutcome::Complete);
+          machine.cache.flush_all();
+
+          EXPECT_EQ(machine.wave->trapsts(), 0x55u);
+          EXPECT_EQ(machine.cu->read_vgpr(machine.base + 6, 0), old_val);
+          EXPECT_EQ(machine.cu->read_vgpr(machine.base + 6, 1), old_val);
+
+          const uint32_t expected_global = test_ovfl ? ovfl_expected : sub_preserved;
+          uint32_t expected_lds = expected_global;
+          if (!test_ovfl && !gfx12) {
+            const uint32_t dm = machine.wave->fp_denorm_mode_f16_f64();
+            const uint32_t lo = (dm & 1u) ? (bf16 ? 0x0080u : 0x0400u) : 0x0000u;
+            const uint32_t hi = ((dm & 1u) && (dm & 2u)) ? 0x0002u : 0x0000u;
+            expected_lds = (hi << 16) | lo;
+          }
+          EXPECT_EQ(machine.memory.read32(kGlobalAddr), expected_global);
+          EXPECT_EQ(machine.wave->lds().read32(lds_base + kLdsOffset), expected_lds);
+        }
+      }
+    }
+  }
+}
+
+// MI300X (CDNA3) and MI350X (CDNA4) Wave-8 qualification across DS / FLAT-to-LDS F64
+// atomics: DS_ADD_F64 and FLAT_ATOMIC_ADD_F64 targeting LDS always preserve subnormals
+// regardless of MODE.FP16_64_DENORM, while DS_{MIN,MAX,CMPST}_F64 and
+// FLAT_ATOMIC_{MIN,MAX}_F64 targeting LDS honor MODE.FP16_64_DENORM, and TRAPSTS is untouched.
+TEST(AtomicSemanticsAndDecode, Cdna3AndCdna4F64LdsAtomicsSplitAddVersusMinMaxDenorms) {
+  constexpr uint64_t kSharedBase = uint64_t{1} << 48;
+  constexpr uint32_t kLdsOffset = 0x80;
+
+  for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    InstructionPolicyMachine machine(arch);
+    ASSERT_NE(machine.cu, nullptr);
+    ASSERT_NE(machine.wave, nullptr);
+    machine.cu->set_apertures(kSharedBase, kSharedBase + UINT32_MAX, 0, 0);
+    const uint32_t lds_base = machine.cu->allocate_lds(1024);
+    machine.wave->set_lds_base(lds_base);
+    machine.wave->set_lds_size(1024);
+    machine.wave->set_exec(1);
+
+    auto run_f64_lds = [&](const auto &words2, uint64_t old_bits, uint64_t src_bits,
+                           uint32_t mode) {
+      machine.wave->lds().write64(lds_base + kLdsOffset, old_bits);
+      machine.cu->write_vgpr(machine.base + 0, 0, static_cast<uint32_t>(src_bits));
+      machine.cu->write_vgpr(machine.base + 1, 0, static_cast<uint32_t>(src_bits >> 32));
+      machine.cu->write_vgpr(machine.base + 2, 0, static_cast<uint32_t>(kSharedBase + kLdsOffset));
+      machine.cu->write_vgpr(machine.base + 3, 0,
+                             static_cast<uint32_t>((kSharedBase + kLdsOffset) >> 32));
+      machine.cu->write_vgpr(machine.base + 4, 0, kLdsOffset);
+      machine.cu->write_vgpr(machine.base + 6, 0, 0xdeadbeefu);
+      machine.cu->write_vgpr(machine.base + 7, 0, 0xdeadbeefu);
+      machine.wave->set_mode_raw(mode);
+      machine.wave->set_trapsts(0x55u);
+      std::array<uint32_t, 4> padded{words2[0], words2[1], 0, 0};
+      std::unique_ptr<Instruction> inst(decode_valid(*machine.decoder, padded.data()));
+      EXPECT_NE(inst, nullptr);
+      EXPECT_TRUE(machine.cu->execute_instruction(inst.get(), *machine.wave).succeeded());
+      EXPECT_EQ(test::ComputeUnitTestAccess::route_memory_inst(*machine.cu, std::move(inst),
+                                                               *machine.wave),
+                amdgpu::VmAccessOutcome::Complete);
+      EXPECT_EQ(machine.wave->trapsts(), 0x55u);
+      const uint64_t rtn =
+          (static_cast<uint64_t>(machine.cu->read_vgpr(machine.base + 7, 0)) << 32) |
+          machine.cu->read_vgpr(machine.base + 6, 0);
+      EXPECT_EQ(rtn, old_bits);
+      return machine.wave->lds().read64(lds_base + kLdsOffset);
+    };
+
+    const bool is_cdna4 = arch == rocjitsu::IsaFamily::Cdna4;
+    const auto ds_add =
+        is_cdna4 ? cdna4::build_ds(cdna4::kDsAddRtnF64Ds, {.addr = 4, .data0 = 0, .vdst = 6})
+                 : cdna3::build_ds(cdna3::kDsAddRtnF64Ds, {.addr = 4, .data0 = 0, .vdst = 6});
+    const auto flat_add =
+        is_cdna4
+            ? cdna4::build_flat(cdna4::kFlatAtomicAddF64Flat,
+                                {.seg = 0, .sc0 = 1, .addr = 2, .data = 0, .saddr = 127, .vdst = 6})
+            : cdna3::build_flat(
+                  cdna3::kFlatAtomicAddF64Flat,
+                  {.seg = 0, .sc0 = 1, .addr = 2, .data = 0, .saddr = 127, .vdst = 6});
+    const auto ds_max =
+        is_cdna4 ? cdna4::build_ds(cdna4::kDsMaxRtnF64Ds, {.addr = 4, .data0 = 0, .vdst = 6})
+                 : cdna3::build_ds(cdna3::kDsMaxRtnF64Ds, {.addr = 4, .data0 = 0, .vdst = 6});
+    const auto flat_max =
+        is_cdna4
+            ? cdna4::build_flat(cdna4::kFlatAtomicMaxF64Flat,
+                                {.seg = 0, .sc0 = 1, .addr = 2, .data = 0, .saddr = 127, .vdst = 6})
+            : cdna3::build_flat(
+                  cdna3::kFlatAtomicMaxF64Flat,
+                  {.seg = 0, .sc0 = 1, .addr = 2, .data = 0, .saddr = 127, .vdst = 6});
+
+    // F64 LDS ADD preserves subnormals even when MODE = 0x00 (all denorm bits 0).
+    EXPECT_EQ(run_f64_lds(ds_add, 1ULL, 1ULL, 0x00u), 2ULL);
+    EXPECT_EQ(run_f64_lds(flat_add, 1ULL, 1ULL, 0x00u), 2ULL);
+
+    // F64 LDS MAX flushes subnormal inputs against -0.0 when MODE = 0x00, returning -0.0
+    // (or +0.0/old bits per legacy minmax: max(-0.0, +subnormal) selects +subnormal at 0xf0,
+    // whereas at 0x00 +subnormal flushes to +0.0 and max(-0.0, +0.0) selects +0.0/src or old!).
+    // Compare +subnormal (1ULL) against 0ULL: at MODE=0xf0 max(0.0, 1ULL) == 1ULL,
+    // whereas at MODE=0x00 input 1ULL flushes to 0.0 so max(0.0, 0.0) == 0ULL!
+    EXPECT_EQ(run_f64_lds(ds_max, 0ULL, 1ULL, 0xf0u), 1ULL);
+    EXPECT_EQ(run_f64_lds(ds_max, 0ULL, 1ULL, 0x00u), 0ULL);
+    EXPECT_EQ(run_f64_lds(flat_max, 0ULL, 1ULL, 0xf0u), 1ULL);
+    EXPECT_EQ(run_f64_lds(flat_max, 0ULL, 1ULL, 0x00u), 0ULL);
+  }
+}
 
 } // namespace
