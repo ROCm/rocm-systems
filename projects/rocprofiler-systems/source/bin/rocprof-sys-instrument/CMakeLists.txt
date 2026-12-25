@@ -56,13 +56,6 @@ set_target_properties(
         OUTPUT_NAME ${BINARY_NAME_PREFIX}-instrument
 )
 
-if(ROCPROFSYS_BUILD_DYNINST)
-    target_compile_definitions(
-        rocprofiler-systems-instrument
-        PRIVATE ROCPROFSYS_BUILD_DYNINST=1
-    )
-endif()
-
 add_target_flag_if_avail(rocprofiler-systems-instrument "-Wno-deprecated-declarations")
 
 rocprofiler_systems_strip_target(rocprofiler-systems-instrument)

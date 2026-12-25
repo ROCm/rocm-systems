@@ -133,6 +133,27 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - `rocsys` now requires a `--` separator between it's options and the application, even
   when no profiling options are provided. For example, `rocsys profile ./app`is now
   `rocsys profile -- ./app`.
+- `rocprof-sys-instrument` no longer instruments sanitizer runtimes (ASan, TSan, UBSan
+  and LSan from compiler-rt) or the OpenMP and Fortran runtimes (`libomp`, `libgomp`,
+  `libiomp5`, `libomptarget`, `flang-rt`, `libFortranRuntime`). These libraries are not
+  application code, instrumenting them is very slow, and OpenMP and Fortran runtime
+  activity is already traced through OMPT. The exclusions are reported at verbosity 3.
+
+### Removed
+
+- The bundled copy of the Dyninst runtime library, `librocprof-sys-rt.so`. The build now
+  uses the `libdyninstAPI_RT` library that is built from the Dyninst sources and installs
+  it in `lib/rocprofiler-systems`, with the other Dyninst libraries.
+  `librocprof-sys-rt.so` is no longer installed. Binaries rewritten by earlier releases
+  must be rewritten again with `rocprof-sys-instrument -o` after upgrading. They also
+  depend on the fully versioned `librocprof-sys-dl.so.<version>`, so they already stopped
+  loading when the version changed.
+- The `--profile-diff` option of `rocprof-sys-run` and `rocprof-sys-sample`. It compared
+  timemory profiles against a previous run, and the `wall_clock` profile is no longer
+  produced by timemory. Passing `--profile-diff` is now an unknown-argument error.
+
+### Changed
+
 - `ROCPROFSYS_ROCM_DOMAINS` accepts only domains that ROCm Systems Profiler can trace.
   A value the ROCProfiler-SDK reports but the profiler has no handler for (for example
   `marker_core_range_api` or `hip_graph`) is now an error at startup instead of being
@@ -148,6 +169,12 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed `FatalError :: 68 :: create process failed bootstrap` when running
+  `rocprof-sys-instrument` on the pip-installed version of ROCm Systems Profiler.
+  `rocprof-sys-instrument` now locates `libdyninstAPI_RT` (including versioned SONAME
+  files such as `libdyninstAPI_RT.so.13.0`) in `lib/rocprofiler-systems` and passes it
+  to Dyninst via `DYNINSTAPI_RT_LIB` (with bundled Dyninst updated to include
+  [ROCm/dyninst#34](https://github.com/ROCm/dyninst/pull/34)).
 - Sampled PAPI hardware-counter tracks use the short description instead of the raw event symbol.
 - Fixed overflow sampling on hardware events, including the default
   `perf::PERF_COUNT_HW_CACHE_REFERENCES`, failing at startup with
