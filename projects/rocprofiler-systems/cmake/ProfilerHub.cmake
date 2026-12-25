@@ -13,11 +13,7 @@ set(ROCPROFSYS_PROFILER_HUB_GIT_REPOSITORY
     "Git repository URL for profiler-hub fallback sparse checkout"
 )
 
-set(ROCPROFSYS_PROFILER_HUB_GIT_TAG
-    "develop"
-    CACHE STRING
-    "Git ref (branch, tag or commit) for profiler-hub fallback sparse checkout; the default 'develop' is re-fetched on every configure"
-)
+set(ROCPROFSYS_PROFILER_HUB_GIT_TAG "b8f8ae87d8b6ca9a3f169f7b4bea4c6f31adc828")
 
 set(ROCPROFSYS_PROFILER_HUB_GIT_SUBDIR
     "profilers/profiler-hub"
@@ -49,33 +45,22 @@ get_filename_component(
     ABSOLUTE
 )
 
-# Pass the min version into find_package so an old install is skipped, not loaded.
-# Not REQUIRED: we fall back to git. NO_CMAKE_PACKAGE_REGISTRY: profiler-hub's build
-# trees register themselves in ~/.cmake/packages, and a stale one must not be accepted.
-find_package(
-    profiler-hub
-    ${ROCPROFSYS_PROFILER_HUB_MIN_VERSION}
-    QUIET
-    NO_CMAKE_PACKAGE_REGISTRY
-)
-
-if(profiler-hub_FOUND)
-    message(
-        STATUS
-        "[profiler-hub] Using installed package version ${profiler-hub_VERSION} from "
-        "${profiler-hub_DIR}"
+# DNM: an explicit revision must take precedence over installed and in-tree copies.
+if(ROCPROFSYS_PROFILER_HUB_GIT_TAG STREQUAL "develop")
+    find_package(
+        profiler-hub
+        ${ROCPROFSYS_PROFILER_HUB_MIN_VERSION}
+        QUIET
+        NO_CMAKE_PACKAGE_REGISTRY
     )
-    set(_PROFILER_HUB_IS_EXTERNAL TRUE)
-elseif(EXISTS "${_PROFILER_HUB_IN_TREE_DIR}/CMakeLists.txt")
-    message(STATUS "[profiler-hub] Using in-tree sources at ${_PROFILER_HUB_IN_TREE_DIR}")
-    set(_PROFILER_HUB_SOURCE_DIR "${_PROFILER_HUB_IN_TREE_DIR}")
-else()
-    message(
-        STATUS
-        "[profiler-hub] find_package failed for required version ${ROCPROFSYS_PROFILER_HUB_MIN_VERSION}; "
-        "therefore building from source"
-    )
+    if(profiler-hub_FOUND)
+        set(_PROFILER_HUB_IS_EXTERNAL TRUE)
+    elseif(EXISTS "${_PROFILER_HUB_IN_TREE_DIR}/CMakeLists.txt")
+        set(_PROFILER_HUB_SOURCE_DIR "${_PROFILER_HUB_IN_TREE_DIR}")
+    endif()
+endif()
 
+if(NOT _PROFILER_HUB_IS_EXTERNAL AND NOT _PROFILER_HUB_SOURCE_DIR)
     find_package(Git REQUIRED)
 
     set(_PROFILER_HUB_ROOT "${PROJECT_BINARY_DIR}/external/profiler-hub")
@@ -168,6 +153,7 @@ else()
             COMMAND
                 ${GIT_EXECUTABLE} sparse-checkout set
                 ${ROCPROFSYS_PROFILER_HUB_GIT_SUBDIR}
+                projects/rocprofiler-sdk/source/share/rocprofiler-sdk-rocpd
             WORKING_DIRECTORY ${_PROFILER_HUB_CHECKOUT}
             RESULT_VARIABLE _git_result
             ERROR_VARIABLE _git_error
@@ -281,3 +267,8 @@ if(NOT _PROFILER_HUB_IS_EXTERNAL)
         INTERFACE $<TARGET_PROPERTY:profiler-hub,INTERFACE_INCLUDE_DIRECTORIES>
     )
 endif()
+
+target_compile_definitions(
+    rocprofiler-systems-profiler-hub
+    INTERFACE PROFILER_HUB_WRITER_API_VERSION=1
+)
