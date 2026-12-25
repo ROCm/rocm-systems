@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "hip/hip_runtime.h"
@@ -107,6 +108,10 @@ class DynCO : public CodeObject {
                             std::vector<char>* image_storage = nullptr);
   hipModule_t getModule() const { return module_; };
 
+  //! Creates this code object's variables. owner is the same library loaded for another device; its
+  //! image can have other variables. Managed variables in both share owner's allocations.
+  hipError_t linkGlobalVars(DynCO& owner);
+
   // Device the code object was loaded for at construction. Callers that key
   // per-device caches (e.g., LibraryContainer::kernels_) must use this and
   // not ihipGetDevice(): the active device may differ at use time, but the
@@ -156,8 +161,12 @@ class DynCO : public CodeObject {
 
   // Populate Global Vars/Funcs from an code object(@ module_load)
   hipError_t populateDynGlobalFuncs();
-  hipError_t populateDynGlobalVars();
+  hipError_t populateDynGlobalVars(DynCO* owner = nullptr);
   hipError_t initDynManagedVars(const std::string& managedVar);
+  hipError_t shareManagedVar(const std::string& name, Var& owner_var);
+
+  //! Managed variables whose storage belongs to another code object, not freed here
+  std::unordered_set<std::string> borrowed_managed_vars_;
 };
 
 // Static Code Object
