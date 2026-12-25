@@ -33,7 +33,7 @@ from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import libpyrocpd
+from . import bindings
 
 __all__ = [
     "add_decode_args",
@@ -462,6 +462,7 @@ def _setup_isa_decode_views(conn, codeobj_path_prefix_map, cache_disassembly):
                 if f"rocpd_disassembly_data{uuid}" in tables:
                     writeback_targets[str(guid_val)] = (path, str(uuid))
 
+    writeback_enabled = writeback_enabled and bindings.supported()
     if writeback_enabled:
         _discover_writeback_targets()
         # With nothing to route rows to, keep the pure in-memory decode path.
@@ -475,6 +476,9 @@ def _setup_isa_decode_views(conn, codeobj_path_prefix_map, cache_disassembly):
         return value
 
     def _build_decoder(key):
+        # If the bindings are not supported, return the decoder_unavailable to skip reading the code-object file
+        if not bindings.supported():
+            return decoder_unavailable
         metadata = code_object_metadata.get(key)
         if not metadata or not metadata["uri"]:
             return decoder_unavailable
@@ -500,12 +504,9 @@ def _setup_isa_decode_views(conn, codeobj_path_prefix_map, cache_disassembly):
             # A rebuilt or remapped file can decode to plausible but wrong
             # instructions: reject bytes that differ from the profiled object.
             recorded_hash = metadata["content_hash"]
-            if (
-                recorded_hash
-                and libpyrocpd.code_object_content_hash(data) != recorded_hash
-            ):
+            if recorded_hash and bindings.code_object_content_hash(data) != recorded_hash:
                 return decoder_unavailable
-            decoder = libpyrocpd.isa_decoder()
+            decoder = bindings.isa_decoder()
             decoder.add_code_object_memory(
                 data,
                 key[1],
@@ -574,6 +575,12 @@ def _setup_isa_decode_views(conn, codeobj_path_prefix_map, cache_disassembly):
     def _comment(guid, code_object_id, code_object_offset):
         result = _decode(guid, code_object_id, code_object_offset)
         if not result:
+            if not bindings.supported():
+                return (
+                    "ISA decode not supported without the rocpd Python bindings "
+                    f"(libpyrocpd) for code object id {code_object_id} "
+                    f"at offset {code_object_offset}"
+                )
             return (
                 "Decode unavailable for code object id "
                 f"{code_object_id} at offset {code_object_offset}"
@@ -588,10 +595,8 @@ def _setup_isa_decode_views(conn, codeobj_path_prefix_map, cache_disassembly):
     # hardware inst_type / stall_reason values are named automatically.  The bindings
     # are optional: an older libpyrocpd without them yields NULL names rather than a
     # failed view.
-    _inst_type_name_fn = getattr(libpyrocpd, "pc_sampling_instruction_type_name", None)
-    _stall_reason_name_fn = getattr(
-        libpyrocpd, "pc_sampling_instruction_not_issued_reason_name", None
-    )
+    _inst_type_name_fn = bindings.pc_sampling_instruction_type_name
+    _stall_reason_name_fn = bindings.pc_sampling_instruction_not_issued_reason_name
 
     def _enum_name(lookup, value):
         if value is None or lookup is None:
