@@ -63,11 +63,12 @@ typedef rocprofiler_status_t (*rocprofiler_kernel_replay_context_cb_t)(
  */
 typedef enum rocprofiler_kernel_replay_option_flag_t
 {
-    ROCPROFILER_KERNEL_REPLAY_OPTION_NONE                   = 0,         ///< The SDK's defaults
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DEVICE        = (1 << 0),  ///< Device memory
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PINNED   = (1 << 1),  ///< Pinned host memory
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PAGEABLE = (1 << 2),  ///< Not supported yet
-    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK          = (1 << 3),  ///< Not supported yet
+    ROCPROFILER_KERNEL_REPLAY_OPTION_NONE                      = 0,         ///< The SDK's defaults
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DEVICE           = (1 << 0),  ///< Device memory
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PINNED      = (1 << 1),  ///< Pinned host memory
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PAGEABLE    = (1 << 2),  ///< Not supported yet
+    ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK             = (1 << 3),  ///< Not supported yet
+    ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER = (1 << 4),
 } rocprofiler_kernel_replay_option_flag_t;
 
 /**
@@ -92,12 +93,18 @@ typedef enum rocprofiler_kernel_replay_option_flag_t
  * @ref ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK name pageable host memory and a file on disk.
  * This SDK cannot keep a snapshot in either yet, so options that set one of them are not honored.
  *
- * With flags set, the SDK sets no limit of its own on how much of that memory the snapshot uses,
- * beyond the device reserve above. It frees that memory when the replay ends, including memory it
- * kept there from earlier replays, so a tool that switches flags between dispatches makes it
- * allocate again. A replay limited to pinned host memory also frees device memory kept by earlier
- * replays. If the snapshot does not fit in the memory allowed, the dispatch is not replayed: it
- * runs once, as when @c replay_pass_count returns 1.
+ * With snapshot flags set, the SDK sets no limit of its own on how much of that memory the snapshot
+ * uses, beyond the device reserve above. It frees that memory when the replay ends, including
+ * memory it kept there from earlier replays, so a tool that switches flags between dispatches makes
+ * it allocate again. A replay limited to pinned host memory also frees device memory kept by
+ * earlier replays. If the snapshot does not fit in the memory allowed, the dispatch is not
+ * replayed: it runs once, as when @c replay_pass_count returns 1.
+ *
+ * @ref ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER waits for the restore
+ * between passes to finish before calling PASS @ref ROCPROFILER_CALLBACK_PHASE_ENTER. Set it
+ * when that callback writes per-pass device data or starts a device trace that must exclude
+ * restore kernels. By default the SDK can queue the restore after the callback and submit the
+ * dispatch directly behind it. This flag does not change snapshot placement.
  *
  * The SDK owns the options. It sets @c size to the size of the struct it provides and @c flags to
  * @ref ROCPROFILER_KERNEL_REPLAY_OPTION_NONE. A member added later is present only when @c size
@@ -108,6 +115,36 @@ typedef struct rocprofiler_kernel_replay_options_t
     uint64_t size;   ///< Size of this struct, set by the SDK
     uint64_t flags;  ///< Bitwise OR of @ref rocprofiler_kernel_replay_option_flag_t values
 } rocprofiler_kernel_replay_options_t;
+
+/**
+ * @brief A kernel dispatch as a kernel replay pass submits it.
+ *
+ * Sizes are in work-items, except @c cluster_size, which counts workgroups per cluster. A
+ * @c cluster_size of {0, 0, 0} means an ordinary kernel dispatch packet; a nonzero one means an
+ * AMD extended kernel dispatch packet (gfx1250), whose grid is a whole number of clusters. HIP on
+ * gfx1250 submits ordinary launches as extended packets with a cluster size of {1, 1, 1}.
+ *
+ * The tool fills this struct for @c replay_set_dispatch, so @c size must be set to the size the
+ * tool was compiled with. Members are only ever appended, and an SDK accepts any size that covers
+ * the members it requires.
+ */
+typedef struct rocprofiler_kernel_replay_dispatch_t
+{
+    uint64_t           size;                  ///< Size of this struct
+    uint64_t           kernel_object;         ///< Kernel descriptor address
+    void*              kernarg_address;       ///< Kernel argument segment
+    rocprofiler_dim3_t workgroup_size;        ///< Work-items per workgroup
+    rocprofiler_dim3_t grid_size;             ///< Work-items in the grid
+    rocprofiler_dim3_t cluster_size;          ///< Workgroups per cluster, or {0, 0, 0}
+    uint32_t           group_segment_size;    ///< Group (LDS) bytes per workgroup
+    uint32_t           private_segment_size;  ///< Private (scratch) bytes per work-item
+} rocprofiler_kernel_replay_dispatch_t;
+
+/**
+ * @brief SDK-provided callback replacing the dispatch the current replay pass submits.
+ */
+typedef rocprofiler_status_t (*rocprofiler_kernel_replay_dispatch_cb_t)(
+    const rocprofiler_kernel_replay_dispatch_t* dispatch);
 
 /**
  * @brief ROCProfiler Kernel Replay Callback Tracer Record.
@@ -185,6 +222,8 @@ typedef struct rocprofiler_callback_tracing_kernel_replay_data_t
     rocprofiler_kernel_replay_context_cb_t    replay_start_context;
     rocprofiler_kernel_replay_context_cb_t    replay_stop_context;
     rocprofiler_kernel_replay_options_t*      replay_options;
+    const rocprofiler_kernel_replay_dispatch_t* app_dispatch;
+    rocprofiler_kernel_replay_dispatch_cb_t     replay_set_dispatch;
 
     /// @var replay_pass_count
     /// @brief [CONFIG] Tool-provided callback returning the number of replay passes.
@@ -253,6 +292,43 @@ typedef struct rocprofiler_callback_tracing_kernel_replay_data_t
     /// If it cannot honor them, because a flag is unknown or names memory the SDK cannot keep a
     /// snapshot in yet, the dispatch is not replayed. An older SDK's record ends before this
     /// member, so read it only when @c size covers it.
+    ///
+    /// @var app_dispatch
+    /// @brief [CONFIG/PASS] The dispatch the application submitted, read-only, populated by the
+    /// SDK. Valid only for the duration of the callback; copy what is needed. Its
+    /// @c kernarg_address points at the application's kernel arguments, which stay unchanged
+    /// until the replay loop ends.
+    ///
+    /// @var replay_set_dispatch
+    /// @brief [PASS] Replace the dispatch the current pass submits. The SDK populates this
+    /// function pointer before each PASS @ref ROCPROFILER_CALLBACK_PHASE_ENTER. Semantics:
+    ///  - Only valid on the thread executing PASS @ref ROCPROFILER_CALLBACK_PHASE_ENTER.
+    ///    Other calls return @ref ROCPROFILER_STATUS_ERROR_CONTEXT_ERROR.
+    ///  - Applies to the current pass only. A pass that does not call it submits the
+    ///    application's dispatch; @c NULL clears a replacement made earlier in the same callback.
+    ///  - The SDK copies the dispatch record only. The tool must provide a suitably aligned,
+    ///    agent-accessible kernarg segment of the replacement kernel's required size and keep
+    ///    it valid and unchanged through PASS @ref ROCPROFILER_CALLBACK_PHASE_EXIT. The SDK
+    ///    checks for a required non-null address but cannot validate the allocation. Tool-owned
+    ///    buffers may be outside the application snapshot. The tool manages their contents
+    ///    between passes and must keep the replacement executable loaded through the pass.
+    ///  - The packet keeps the application's packet type, header and fences: an ordinary
+    ///    dispatch packet needs @c cluster_size {0, 0, 0}, and an extended dispatch packet needs a
+    ///    nonzero @c cluster_size with a grid that is a whole number of clusters. Start from
+    ///    @c app_dispatch to keep both right.
+    ///  - @c kernel_object must belong to a code object loaded through HSA on the replayed agent,
+    ///    so the SDK knows its kernel id. Sizes must be nonzero and fit the packet's fields.
+    ///    @c kernarg_address may be NULL only for a kernel without kernel arguments. A rejected
+    ///    call returns @ref ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT and keeps the previous
+    ///    choice.
+    ///  - Everything else replay does is unchanged: the memory snapshot and restore, the
+    ///    profiling packets injected around the kernel, the dispatch id, and the deferred
+    ///    application completion signal. Services observing the pass (dispatch tracing, counters,
+    ///    thread trace) see the replacement's kernel id and geometry; @c dispatch_info in this
+    ///    payload keeps describing the application's dispatch.
+    ///  - The application keeps the output of the last pass that runs, so a tool replacing
+    ///    dispatches normally lets the final pass submit the application's dispatch.
+    ///  - A tool must check that @c size covers this member before calling it.
 } rocprofiler_callback_tracing_kernel_replay_data_t;
 
 /** @} */

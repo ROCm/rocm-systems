@@ -81,6 +81,7 @@ struct kernel_locator_t
     // The ranges of the kernarg segment that can hold a pointer, read from the kernel's amdhsa
     // metadata when its code object was loaded; null when that metadata was not readable.
     std::shared_ptr<const std::vector<kernarg_region_t>> pointer_regions{};
+    rocprofiler_agent_id_t agent{};  // unload removes the entire locator
 };
 
 // The kernel whose descriptor handle is `kernel_object`, or nullopt when no loaded kernel carries

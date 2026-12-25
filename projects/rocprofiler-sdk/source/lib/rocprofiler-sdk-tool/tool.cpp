@@ -23,7 +23,9 @@
 #define _GNU_SOURCE     1
 #define _DEFAULT_SOURCE 1
 
+#include "att_code_object.hpp"
 #include "att_no_intercept.hpp"
+#include "att_remap.hpp"
 #include "config.hpp"
 #include "execution_profile.hpp"
 #include "graph_stack.hpp"
@@ -90,16 +92,19 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+#include <nlohmann/json.hpp>
 
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -1152,7 +1157,22 @@ code_object_tracing_callback(rocprofiler_callback_tracing_record_t record,
                 std::string output_filename =
                     get_output_filename(tool::get_config(), filename, ".out");
 
-                if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY)
+                if(tool::att_remap::enabled())
+                {
+                    auto bytes = tool::att_remap::code_object_bytes(*obj_data);
+                    ROCP_WARNING_IF(!bytes)
+                        << "thread trace: cannot read code object " << obj_data->code_object_id
+                        << " (" << (obj_data->uri ? obj_data->uri : "") << ")";
+                    if(bytes)
+                    {
+                        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+                        output_stream.stream->write(reinterpret_cast<const char*>(bytes->data()),
+                                                    static_cast<std::streamsize>(bytes->size()));
+                        tool::att_remap::add_code_object(obj_data->code_object_id,
+                                                         std::move(*bytes));
+                    }
+                }
+                else if(obj_data->storage_type == ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY)
                 {
                     // NOLINTNEXTLINE(performance-no-int-to-ptr)
                     output_stream.stream->write(reinterpret_cast<char*>(obj_data->memory_base),
@@ -1953,14 +1973,35 @@ att_shader_data_callback(rocprofiler_thread_trace_shader_data_t shader_data,
     // If dispatch_id/userdata.value == 0, then we are in device mode and get the trace id
     // from the global atomic (set by consecutive-kernels or marker-trace logic)
     if(dispatch_id == 0) dispatch_id = att_device_trace_id.load();
-    filename << fmt::format("{}_shader_engine_{}_{}", agent.handle, se_id, dispatch_id);
+
+    // --att-remap traces one replay pass at a time through a device thread trace context, so the
+    // trace belongs to the pass the agent is tracing.
+    auto replay = std::optional<tool::att_remap::traced_pass>{};
+    if(tool::att_remap::enabled()) replay = tool::att_remap::traced_pass_on(agent);
+    uint64_t replay_pass = 0;
+    // The decoder reads the shader engine from the last two '_'-separated fields, so the replay
+    // pass goes before them.
+    filename << agent.handle;
+    if(replay)
+    {
+        dispatch_id = replay->dispatch_id;
+        replay_pass = replay->pass;
+        filename << fmt::format("_pass_{}", replay_pass);
+    }
+    filename << fmt::format("_shader_engine_{}_{}", se_id, dispatch_id);
 
     auto        output_stream   = get_output_stream(tool::get_config(), filename.str(), ".att");
     std::string output_filename = get_output_filename(tool::get_config(), filename.str(), ".att");
 
     output_stream.stream->write(reinterpret_cast<char*>(shader_data.data), shader_data.data_size);
-    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle};
+    auto key = tool::att_dispatch_agent_key_t{dispatch_id, agent.handle, replay_pass};
     tool_metadata->att_filenames[key].emplace_back(output_filename);
+    if(replay)
+    {
+        const auto& target                     = replay->target;
+        tool_metadata->att_replay_targets[key] = {
+            target.target_cu, target.simd_select, target.shader_engine_mask};
+    }
 }
 
 rocprofiler_thread_trace_control_flags_t
@@ -2619,11 +2660,39 @@ kernel_replay_pass_count_callback(rocprofiler_kernel_dispatch_info_t dispatch_in
     return (n == 0) ? 1 : n;
 }
 
+// --att-remap: hand a launch the thread trace filters select to the remapper, which then runs its
+// replay loop.
+void
+begin_att_remap(rocprofiler_callback_tracing_kernel_replay_data_t* payload,
+                rocprofiler_user_data_t*                           user_data)
+{
+    const auto& info = payload->dispatch_info;
+    if(!tool::att_remap::traces_agent(info.agent_id)) return;
+
+    // Each launch kernel replay can replay counts against --kernel-iteration-range once, here,
+    // whether or not the remapper takes it; its passes do not.
+    if(!is_targeted_kernel(info.kernel_id, info.dispatch_id, att_dispatch_kernel_iterations()))
+        return;
+
+    auto        source = tool::att_remap::dispatch_source{};
+    const auto* symbol = CHECK_NOTNULL(tool_metadata)->get_kernel_symbol(info.kernel_id);
+    if(symbol != nullptr)
+    {
+        source.kernel_name    = symbol->kernel_name;
+        source.code_object_id = symbol->code_object_id;
+    }
+    if(auto agent = tool_metadata->agents_map.find(info.agent_id);
+       agent != tool_metadata->agents_map.end())
+        source.agent_node_id = agent->second.node_id;
+
+    tool::att_remap::begin(payload, user_data, source);
+}
+
 // Kernel replay CONFIG callback: install the pass-count callback during PHASE_ENTER so the SDK can
 // query the number of replay passes for each dispatch.
 void
 kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
-                       rocprofiler_user_data_t* /*user_data*/,
+                       rocprofiler_user_data_t*              user_data,
                        void* /*data*/)
 {
     if(record.kind != ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY) return;
@@ -2638,6 +2707,12 @@ kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
         payload->replay_pass_count = kernel_replay_pass_count_callback;
         // A new dispatch is configured here; the pass-count callback records its filter decision.
         tl_replay_dispatch_targeted.reset();
+        if(tool::att_remap::enabled()) begin_att_remap(payload, user_data);
+    }
+    else if(record.operation == ROCPROFILER_KERNEL_REPLAY_CONFIG &&
+            record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
+    {
+        if(tool::att_remap::enabled()) tool::att_remap::end(*user_data);
     }
     else if(record.operation == ROCPROFILER_KERNEL_REPLAY_PASS)
     {
@@ -2654,6 +2729,7 @@ kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
                 << "kernel replay: SDK published current_pass=" << payload->current_pass
                 << " out of range for total_passes=" << payload->total_passes;
             tl_current_replay_pass = payload->current_pass;
+            if(tool::att_remap::active()) tool::att_remap::pass_enter(payload, *user_data);
         }
         else if(record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
         {
@@ -2661,6 +2737,7 @@ kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
             // means the SDK emitted PASS phases out of order.
             ROCP_CI_LOG_IF(ERROR, !tl_current_replay_pass)
                 << "kernel replay: PASS exit without a matching enter on this thread";
+            if(tool::att_remap::active()) tool::att_remap::pass_exit(payload, *user_data);
             tl_current_replay_pass.reset();
         }
     }
@@ -3129,18 +3206,23 @@ apply_core_capability_gates(tool::config& cfg)
         cfg.att_no_intercept = false;
     }
 
-    // Replay without counter collection degrades to a plain run rather than terminating. tool_init
-    // runs inside the profiled application's process during rocprofiler configuration, so exiting
-    // here would tear the application down mid-initialization and run static destructors and atexit
-    // handlers against a partially-initialized SDK. rocprofv3 rejects this combination before the
-    // application launches, so reaching this point means ROCPROF_KERNEL_REPLAY was set by hand --
-    // skipping replay still produces a usable run, which beats killing the application.
-    if(cfg.kernel_replay && !cfg.counter_collection)
+    // Replay without counter collection or --att-remap degrades to a plain run rather than
+    // terminating. tool_init runs inside the profiled application's process during rocprofiler
+    // configuration, so exiting here would tear the application down mid-initialization and run
+    // static destructors and atexit handlers against a partially-initialized SDK. rocprofv3 rejects
+    // this combination before the application launches, so reaching this point means
+    // ROCPROF_KERNEL_REPLAY was set by hand -- skipping replay still produces a usable run, which
+    // beats killing the application.
+    const bool remapped_thread_trace = cfg.att_remap && cfg.advanced_thread_trace &&
+                                       !cfg.att_no_intercept && cfg.att_consecutive_kernels == 0 &&
+                                       !cfg.selected_regions;
+    if(cfg.kernel_replay && !cfg.counter_collection && !remapped_thread_trace)
     {
         if(!replay_counters_reported.test_and_set())
         {
             ROCP_ERROR << "ROCPROF_KERNEL_REPLAY requires counter collection "
-                          "(ROCPROF_COUNTER_COLLECTION); continuing without kernel replay";
+                          "(ROCPROF_COUNTER_COLLECTION) or --att-remap (ROCPROF_ATT_REMAP); "
+                          "continuing without kernel replay";
         }
         cfg.kernel_replay = false;
     }
@@ -3708,6 +3790,13 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
                                      trace_config.userdata),
                                  "thread trace service configure");
             }
+            else if(tool::att_remap::enabled())
+            {
+                // --att-remap traces a replay pass by starting a device thread trace context
+                // around it, so each SIMD it traces has its own context.
+                tool::att_remap::configure_agent(
+                    id, agent.num_shader_banks, agent_params, callbacks.att_shader_data);
+            }
             else if(!handle_consecutive_kernels && !handle_marker_trace)
             {
                 ROCPROFILER_CALL(
@@ -3872,13 +3961,25 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         start_context(runtime_initialization_ctx, "runtime initialization");
     }
 
-    // Kernel replay: collect every --pmc counter group within a single application run by replaying
-    // each dispatch once per group (device memory is snapshot/restored between passes). The tool
-    // supplies the pass count (= number of groups) via kernel_replay_callback during CONFIG
-    // PHASE_ENTER, and counter_dispatch_callback selects the per-pass group.
+    // Kernel replay: collect every --pmc counter group, or every thread trace target, within a
+    // single application run by replaying each dispatch once per group or target (device memory is
+    // snapshot/restored between passes). The tool supplies the pass count via
+    // kernel_replay_callback during CONFIG PHASE_ENTER; counter_dispatch_callback selects the
+    // per-pass group, and under --att-remap kernel_replay_callback starts the device thread trace
+    // context of the pass's target at PASS PHASE_ENTER and stops it at PASS PHASE_EXIT.
     //
-    // apply_core_capability_gates turned replay off when counter collection is off or the
-    // rocprofiler-sdk library cannot replay
+    // apply_core_capability_gates turned replay off when neither counter collection nor
+    // --att-remap is on, or the rocprofiler-sdk library cannot replay
+    if(tool::att_remap::enabled())
+    {
+        ROCP_FATAL_IF(!tool::get_config().kernel_replay ||
+                      !tool::get_config().advanced_thread_trace)
+            << "--att-remap requires thread trace under kernel replay, which this "
+               "rocprofiler-sdk library cannot provide";
+        tool::att_remap::init(
+            fs::absolute(tool::format_path(tool::get_config().output_path)).string());
+    }
+
     if(tool::get_config().kernel_replay)
     {
         auto kernel_replay_ctx = rocprofiler_context_id_t{0};
@@ -4334,7 +4435,10 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
        !tool_metadata->att_filenames.empty())
     {
         outdata.num_output += 1;
-        cleanups.emplace_back([](cleanup_mode /*_mode*/) { tool_metadata->att_filenames.clear(); });
+        cleanups.emplace_back([](cleanup_mode /*_mode*/) {
+            tool_metadata->att_filenames.clear();
+            tool_metadata->att_replay_targets.clear();
+        });
     }
 
     ROCP_INFO << fmt::format("Number of services generating output: {} ({} kB)",
@@ -4507,18 +4611,39 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
 
         for(auto& [key, att_files] : tool_metadata->att_filenames)
         {
-            auto [dispatch_id, agent_handle] = key;
-            std::string formats              = "json,csv";
+            auto [dispatch_id, agent_handle, replay_pass] = key;
+            std::string formats                           = "json,csv";
+            const auto  replay_target = tool_metadata->att_replay_targets.find(key);
+            const bool  per_pass      = replay_target != tool_metadata->att_replay_targets.end();
 
             auto ui_name = std::stringstream{};
             ui_name << fmt::format(
                 "ui_output_agent_{}_dispatch_{}", std::to_string(agent_handle), dispatch_id);
+            if(per_pass) ui_name << fmt::format("_pass_{}", replay_pass);
             auto out_path = fmt::format("{}/{}", output_path, ui_name.str());
             auto in_path  = std::string(".");
 
             decoder.parse(in_path, out_path, att_files, codeobj, perf, formats);
+
+            if(per_pass)
+            {
+                const auto& [target_cu, simd_select, shader_engine_mask] = replay_target->second;
+                fs::create_directories(out_path);
+                auto ofs = std::ofstream{fmt::format("{}/replay_target.json", out_path)};
+                ofs << nlohmann::json{{"dispatch_id", dispatch_id},
+                                      {"agent", agent_handle},
+                                      {"replay_pass", replay_pass},
+                                      {"target_cu", target_cu},
+                                      {"simd_select", simd_select},
+                                      {"shader_engine_mask", shader_engine_mask}}
+                    << '\n';
+            }
         }
     }
+
+    if(tool::att_remap::enabled())
+        tool::att_remap::fini(
+            fs::absolute(tool::format_path(tool::get_config().output_path)).string());
 
     run_cleanup();
 }

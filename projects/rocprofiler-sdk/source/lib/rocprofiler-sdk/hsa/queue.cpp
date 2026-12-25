@@ -1240,8 +1240,8 @@ WriteInterceptor(const void* packets,
 
             auto restore_packets = std::vector<kernel_replay::blit::packet_info>{};
 
-            auto submit_and_drain_pass = [&]() {
-                process_packet_batch(packets_arr,
+            auto submit_and_drain_pass = [&](const rocprofiler_packet* pass_packets) {
+                process_packet_batch(pass_packets,
                                      1,
                                      forward_to_writer,
                                      /*is_replay_pass=*/true,
@@ -1299,20 +1299,44 @@ WriteInterceptor(const void* packets,
                 return counts->unlisted_changed;
             };
 
-            // Per-pass loop: PASS enter -> optional restore -> submit -> drain the async handler ->
-            // PASS exit -> ask the tool whether to continue.
+            const bool restore_before_enter =
+                (replay_plan.options.flags &
+                 ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER) != 0;
+
             for(uint64_t pass = 0;; ++pass)
             {
                 const bool is_final =
                     !replay_plan.indefinite && (pass == replay_plan.total_passes - 1);
 
                 auto pass_state = kernel_replay::pass_context_state_t{};
-                kernel_replay::execute_pass_phase_enter(
-                    replay_plan, pass, thr_id, internal_corr_id, ancestor_corr_id, pass_state);
+                auto enter_pass = [&]() {
+                    kernel_replay::execute_pass_phase_enter(
+                        replay_plan, pass, thr_id, internal_corr_id, ancestor_corr_id, pass_state);
+                    // A replacement dispatch can write different tiles on each pass.
+                    if(pass_state.dispatch_override &&
+                       restore_mode == restore_policy::restore_mode::hash_once)
+                        restore_mode = restore_policy::restore_mode::hash_every_pass;
+                };
+                if(!restore_before_enter) enter_pass();
+
+                auto submit_pass = [&]() {
+                    if(restore_before_enter)
+                    {
+                        // Keep the inventory read lock through the target's completion in both
+                        // modes. Only tools that need restored inputs at PASS enter pay this wait.
+                        for(auto& restore : restore_packets)
+                            ROCP_FATAL_IF(restore.wait() != HSA_STATUS_SUCCESS)
+                                << "kernel replay: restore failed before PASS enter";
+                        enter_pass();
+                    }
+                    submit_and_drain_pass(pass_state.dispatch_override
+                                              ? &*pass_state.dispatch_override
+                                              : packets_arr);
+                };
 
                 if(pass == 0)
                 {
-                    submit_and_drain_pass();
+                    submit_pass();
                 }
                 else
                 {
@@ -1366,7 +1390,7 @@ WriteInterceptor(const void* packets,
                                 }
                                 if(blit_status != HSA_STATUS_SUCCESS) return blit_status;
 
-                                submit_and_drain_pass();
+                                submit_pass();
                                 return HSA_STATUS_SUCCESS;
                             });
                         restored = status.has_value();
@@ -1389,7 +1413,7 @@ WriteInterceptor(const void* packets,
                                 kernel_replay::blit::copy(queue, writer, regions, restore_packets);
                             if(status != HSA_STATUS_SUCCESS) return status;
 
-                            submit_and_drain_pass();
+                            submit_pass();
                             return HSA_STATUS_SUCCESS;
                         };
                         ROCP_FATAL_IF(

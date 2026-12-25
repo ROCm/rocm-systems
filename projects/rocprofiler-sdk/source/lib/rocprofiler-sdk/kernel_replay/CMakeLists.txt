@@ -3,6 +3,7 @@ set(ROCPROFILER_LIB_KERNEL_REPLAY_HEADERS
     blit-code-objects.hpp
     blit-copy-kernel.hpp
     blit-copy.hpp
+    dispatch_override.hpp
     kernel_replay.hpp
     local_context.hpp
     memory_snapshot.hpp
@@ -16,6 +17,7 @@ set(ROCPROFILER_LIB_KERNEL_REPLAY_HEADERS
 set(ROCPROFILER_LIB_KERNEL_REPLAY_SOURCES
     blit-code-objects.cpp
     blit-copy.cpp
+    dispatch_override.cpp
     kernel_replay.cpp
     local_context.cpp
     memory_snapshot.cpp

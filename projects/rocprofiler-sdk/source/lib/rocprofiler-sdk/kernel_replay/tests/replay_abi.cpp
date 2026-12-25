@@ -65,6 +65,16 @@ rocprofiler_test_c_replay_offset_replay_start_context(void);
 size_t
 rocprofiler_test_c_replay_offset_replay_stop_context(void);
 size_t
+rocprofiler_test_c_replay_offset_app_dispatch(void);
+size_t
+rocprofiler_test_c_replay_offset_replay_set_dispatch(void);
+size_t
+rocprofiler_test_c_replay_dispatch_size(void);
+size_t
+rocprofiler_test_c_replay_dispatch_offset_cluster_size(void);
+size_t
+rocprofiler_test_c_replay_dispatch_offset_private_segment_size(void);
+size_t
 rocprofiler_test_c_replay_offset_replay_options(void);
 size_t
 rocprofiler_test_c_replay_options_size(void);
@@ -138,7 +148,9 @@ TEST(kernel_replay_abi, members_are_in_declaration_order)
               offsetof(replay_data_t, replay_stop_context));
     EXPECT_LT(offsetof(replay_data_t, replay_stop_context),
               offsetof(replay_data_t, replay_options));
-    EXPECT_LT(offsetof(replay_data_t, replay_options), sizeof(replay_data_t));
+    EXPECT_LT(offsetof(replay_data_t, replay_options), offsetof(replay_data_t, app_dispatch));
+    EXPECT_LT(offsetof(replay_data_t, app_dispatch), offsetof(replay_data_t, replay_set_dispatch));
+    EXPECT_LT(offsetof(replay_data_t, replay_set_dispatch), sizeof(replay_data_t));
 }
 
 // No member may overlap the one after it, and the last member must fit inside the struct. This
@@ -164,8 +176,35 @@ TEST(kernel_replay_abi, members_do_not_overlap_and_fit)
     EXPECT_GE(
         offsetof(replay_data_t, replay_options),
         offsetof(replay_data_t, replay_stop_context) + sizeof(replay_data_t{}.replay_stop_context));
-    EXPECT_GE(sizeof(replay_data_t),
+    EXPECT_GE(offsetof(replay_data_t, app_dispatch),
               offsetof(replay_data_t, replay_options) + sizeof(replay_data_t{}.replay_options));
+    EXPECT_GE(offsetof(replay_data_t, replay_set_dispatch),
+              offsetof(replay_data_t, app_dispatch) + sizeof(replay_data_t{}.app_dispatch));
+    EXPECT_GE(
+        sizeof(replay_data_t),
+        offsetof(replay_data_t, replay_set_dispatch) + sizeof(replay_data_t{}.replay_set_dispatch));
+}
+
+// rocprofiler_kernel_replay_dispatch_t is read by the tool (app_dispatch) and written by the tool
+// (replay_set_dispatch), so its layout is ABI too. It is size-prefixed like the record.
+TEST(kernel_replay_abi, dispatch_struct_layout)
+{
+    using dispatch_t = rocprofiler_kernel_replay_dispatch_t;
+    EXPECT_TRUE(std::is_standard_layout<dispatch_t>::value);
+    EXPECT_TRUE(std::is_trivially_copyable<dispatch_t>::value);
+    EXPECT_EQ(offsetof(dispatch_t, size), 0u);
+    EXPECT_LT(offsetof(dispatch_t, size), offsetof(dispatch_t, kernel_object));
+    EXPECT_LT(offsetof(dispatch_t, kernel_object), offsetof(dispatch_t, kernarg_address));
+    EXPECT_LT(offsetof(dispatch_t, kernarg_address), offsetof(dispatch_t, workgroup_size));
+    EXPECT_LT(offsetof(dispatch_t, workgroup_size), offsetof(dispatch_t, grid_size));
+    EXPECT_LT(offsetof(dispatch_t, grid_size), offsetof(dispatch_t, cluster_size));
+    EXPECT_LT(offsetof(dispatch_t, cluster_size), offsetof(dispatch_t, group_segment_size));
+    EXPECT_LT(offsetof(dispatch_t, group_segment_size), offsetof(dispatch_t, private_segment_size));
+    EXPECT_EQ(rocprofiler_test_c_replay_dispatch_size(), sizeof(dispatch_t));
+    EXPECT_EQ(rocprofiler_test_c_replay_dispatch_offset_cluster_size(),
+              offsetof(dispatch_t, cluster_size));
+    EXPECT_EQ(rocprofiler_test_c_replay_dispatch_offset_private_segment_size(),
+              offsetof(dispatch_t, private_segment_size));
 }
 
 // Pass counters are documented as uint64_t. A tool reading them through the header's type must see
@@ -178,7 +217,7 @@ TEST(kernel_replay_abi, pass_counters_are_64_bit)
     EXPECT_EQ(sizeof(replay_data_t{}.total_passes), 8u);
 }
 
-// The four callback members are function pointers the tool either reads or writes. Their exact
+// The five callback members are function pointers the tool either reads or writes. Their exact
 // signatures are the contract; a changed parameter list here is an ABI break that the compiler
 // would not otherwise flag at the tool.
 TEST(kernel_replay_abi, callback_signatures_are_pinned)
@@ -186,12 +225,16 @@ TEST(kernel_replay_abi, callback_signatures_are_pinned)
     using pass_count_fn = uint64_t (*)(rocprofiler_kernel_dispatch_info_t, rocprofiler_user_data_t);
     using continue_fn =
         int (*)(rocprofiler_kernel_dispatch_info_t, uint64_t, uint64_t, rocprofiler_user_data_t);
-    using toggle_fn = rocprofiler_status_t (*)(rocprofiler_context_id_t);
+    using toggle_fn   = rocprofiler_status_t (*)(rocprofiler_context_id_t);
+    using dispatch_fn = rocprofiler_status_t (*)(const rocprofiler_kernel_replay_dispatch_t*);
 
     EXPECT_TRUE((std::is_same<decltype(replay_data_t{}.replay_pass_count), pass_count_fn>::value));
     EXPECT_TRUE((std::is_same<decltype(replay_data_t{}.replay_continue), continue_fn>::value));
     EXPECT_TRUE((std::is_same<decltype(replay_data_t{}.replay_start_context), toggle_fn>::value));
     EXPECT_TRUE((std::is_same<decltype(replay_data_t{}.replay_stop_context), toggle_fn>::value));
+    EXPECT_TRUE((std::is_same<decltype(replay_data_t{}.replay_set_dispatch), dispatch_fn>::value));
+    EXPECT_TRUE((std::is_same<decltype(replay_data_t{}.app_dispatch),
+                              const rocprofiler_kernel_replay_dispatch_t*>::value));
 }
 
 // A zeroed record must mean "do not replay this dispatch". The header documents a NULL
@@ -205,6 +248,8 @@ TEST(kernel_replay_abi, zero_initialized_record_opts_out_of_replay)
     EXPECT_EQ(rec.replay_start_context, nullptr);
     EXPECT_EQ(rec.replay_stop_context, nullptr);
     EXPECT_EQ(rec.replay_options, nullptr);
+    EXPECT_EQ(rec.app_dispatch, nullptr);
+    EXPECT_EQ(rec.replay_set_dispatch, nullptr);
     EXPECT_EQ(rec.current_pass, 0u);
     EXPECT_EQ(rec.total_passes, 0u);
     EXPECT_EQ(rec.size, 0u);
@@ -218,7 +263,21 @@ TEST(kernel_replay_abi, size_member_carries_the_layout_prefix)
     replay_data_t rec = {};
     rec.size          = sizeof(replay_data_t);
     EXPECT_EQ(rec.size, sizeof(replay_data_t));
-    EXPECT_GT(rec.size, offsetof(replay_data_t, replay_options));
+    EXPECT_GT(rec.size, offsetof(replay_data_t, replay_set_dispatch));
+}
+
+// app_dispatch and replay_set_dispatch were appended after replay_options. A record from an
+// SDK that predates them ends at replay_options, so a tool must be able to tell the two apart
+// from size alone before it reads or calls them.
+TEST(kernel_replay_abi, size_gates_the_dispatch_members)
+{
+    const size_t old_size =
+        offsetof(replay_data_t, replay_options) + sizeof(replay_data_t{}.replay_options);
+    const size_t needed =
+        offsetof(replay_data_t, replay_set_dispatch) + sizeof(replay_data_t{}.replay_set_dispatch);
+
+    EXPECT_LT(old_size, needed);
+    EXPECT_LE(needed, sizeof(replay_data_t));
 }
 
 // A tool's options struct is versioned by its own size, which comes first, and its flags are
@@ -265,6 +324,7 @@ TEST(kernel_replay_abi, option_flag_values_are_stable)
     EXPECT_EQ(static_cast<int>(ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PINNED), 1 << 1);
     EXPECT_EQ(static_cast<int>(ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_HOST_PAGEABLE), 1 << 2);
     EXPECT_EQ(static_cast<int>(ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK), 1 << 3);
+    EXPECT_EQ(static_cast<int>(ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER), 1 << 4);
 }
 
 // New operations must be appended before LAST, never inserted among the existing ones. If this
@@ -406,6 +466,10 @@ TEST(kernel_replay_abi, c_and_cxx_agree_on_every_field_offset)
               offsetof(replay_data_t, replay_start_context));
     EXPECT_EQ(rocprofiler_test_c_replay_offset_replay_stop_context(),
               offsetof(replay_data_t, replay_stop_context));
+    EXPECT_EQ(rocprofiler_test_c_replay_offset_app_dispatch(),
+              offsetof(replay_data_t, app_dispatch));
+    EXPECT_EQ(rocprofiler_test_c_replay_offset_replay_set_dispatch(),
+              offsetof(replay_data_t, replay_set_dispatch));
     EXPECT_EQ(rocprofiler_test_c_replay_offset_replay_options(),
               offsetof(replay_data_t, replay_options));
 }
@@ -449,4 +513,6 @@ TEST(kernel_replay_abi, record_written_by_c_reads_back_in_cxx)
     EXPECT_EQ(rec.replay_start_context, nullptr);
     EXPECT_EQ(rec.replay_stop_context, nullptr);
     EXPECT_EQ(rec.replay_options, nullptr);
+    EXPECT_EQ(rec.app_dispatch, nullptr);
+    EXPECT_EQ(rec.replay_set_dispatch, nullptr);
 }
