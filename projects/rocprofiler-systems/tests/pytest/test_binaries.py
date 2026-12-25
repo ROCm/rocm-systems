@@ -36,7 +36,6 @@ def get_sleep_cmd() -> str:
 # updating, that comment should be updated too.
 EXCLUDED_FROM_JSON_SCHEMA: frozenset[str] = frozenset(
     {
-        "ROCPROFSYS_CI",
         "ROCPROFSYS_CONFIG_FILE",
         "ROCPROFSYS_ENABLED",
         "ROCPROFSYS_LOG_LEVEL",
@@ -1122,7 +1121,6 @@ def kitchen_sink_args(
         "cpu_clock",
         "peak_rss",
         "page_rss",
-        "--ci",
         "--num-threads-hint=4",
         "--sampling-allocator-size=32",
         "--dl-verbose=3",

@@ -115,12 +115,6 @@ using namespace rocprofsys;
 
 //======================================================================================//
 
-namespace rocprofsys::timeout
-{
-void
-setup() ROCPROFSYS_INTERNAL_API;
-}
-
 namespace
 {
 std::atomic<bool>  rocprofsys_init_library_done{ false };
@@ -242,8 +236,6 @@ ensure_finalization(bool _static_init = false)
     {
         tim::log::monochrome() = true;
     }
-
-    timeout::setup();
 
     (void) tim::manager::instance();
     (void) tim::settings::shared_instance();

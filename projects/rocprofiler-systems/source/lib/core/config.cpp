@@ -72,6 +72,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -762,11 +763,6 @@ configure_settings(bool _init)
                               "Typically set by rocprof-sys binary instrumenter.",
                               std::string{ "trace" }, "backend", "advanced", "mode")
         ->set_choices({ "trace", "sampling", "causal", "coverage" });
-
-    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::CI,
-                              "Enable some runtime validation checks (typically enabled "
-                              "for continuous integration)",
-                              false, "debugging", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::MONOCHROME, "Disable colorized logging",
                               false, "debugging", "advanced");
@@ -1504,11 +1500,8 @@ configure_settings(bool _init)
         }
         else
         {
-            if(_config->get<bool>(std::string{ env_vars::CI }))
-            {
-                throw std::runtime_error(
-                    fmt::format("Error! Setting '{}' not found!", _name));
-            }
+            throw std::logic_error(fmt::format(
+                "Setting '{}' is not registered in configure_settings", _name));
         }
     };
 
@@ -1716,9 +1709,7 @@ configure_settings(bool _init)
         LOG_DEBUG("Reading config file {}", filename);
         validate_config_file_values(filename, _config->get_tag(), _config);
         if(_config->read(filename) && _main_proc &&
-           ((_config->get<bool>(std::string{ env_vars::CI }) &&
-             settings::verbose() >= 0) ||
-            settings::verbose() >= 1 || settings::debug()))
+           (settings::verbose() >= 1 || settings::debug()))
         {
             std::ifstream     _in{ expanded_filename };
             std::stringstream _iss{};

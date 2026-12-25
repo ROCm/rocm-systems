@@ -268,12 +268,6 @@ inline constexpr const char* REGEX_MODULE_RESTRICT = "ROCPROFSYS_REGEX_MODULE_RE
 inline constexpr const char* REGEX_MODULE_INTERNAL_INCLUDE =
     "ROCPROFSYS_REGEX_MODULE_INTERNAL_INCLUDE";
 
-// --- CI / continuous integration ---
-inline constexpr const char* CI                  = "ROCPROFSYS_CI";
-inline constexpr const char* CI_TIMEOUT          = "ROCPROFSYS_CI_TIMEOUT";
-inline constexpr const char* CI_TIMEOUT_COUNT    = "ROCPROFSYS_CI_TIMEOUT_COUNT";
-inline constexpr const char* CI_TIMEOUT_OVERRIDE = "ROCPROFSYS_CI_TIMEOUT_OVERRIDE";
-
 // --- Process / threading / behavior ---
 inline constexpr const char* NUM_THREADS        = "ROCPROFSYS_NUM_THREADS";
 inline constexpr const char* NUM_THREADS_HINT   = "ROCPROFSYS_NUM_THREADS_HINT";
@@ -321,9 +315,7 @@ inline constexpr const char* TRACE_PERIOD_CLOCK_ID = "ROCPROFSYS_TRACE_PERIOD_CL
 inline constexpr const char* VERBOSE               = "ROCPROFSYS_VERBOSE";
 inline constexpr const char* VERBOSE_AVAIL         = "ROCPROFSYS_VERBOSE_AVAIL";
 inline constexpr const char* VERBOSE_INSTRUMENT    = "ROCPROFSYS_VERBOSE_INSTRUMENT";
-// Note: identifier is DEBUG_MODE to avoid collision with `#define DEBUG 1` injected by
-// the project's generated common/defines.h on CI builds (ROCPROFSYS_CI > 0). The
-// env-var string itself remains "ROCPROFSYS_DEBUG".
+// Not named DEBUG: builds commonly define that as a macro.
 inline constexpr const char* DEBUG_MODE = "ROCPROFSYS_DEBUG";
 // well above the highest verbose threshold (3) so debug mode enables all verbose output
 constexpr int                DEBUG_VERBOSE_BOOST   = 8;

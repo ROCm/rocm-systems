@@ -523,7 +523,6 @@ Generating a default configuration file
    ROCPROFSYS_USE_PID                                  = true
    ROCPROFSYS_OUTPUT_PATH                              = rocprof-sys-%tag%-output
    ROCPROFSYS_OUTPUT_PREFIX                            =
-   ROCPROFSYS_CI                                       = false
    ROCPROFSYS_THREAD_POOL_SIZE                         = 8
    ROCPROFSYS_DEBUG                                    = false
    ROCPROFSYS_DL_VERBOSE                               = 0
@@ -603,7 +602,6 @@ Viewing the setting descriptions
    |-----------------------------------------|-----------------------------------------|
    |          ENVIRONMENT VARIABLE           |               DESCRIPTION               |
    |-----------------------------------------|-----------------------------------------|
-   | ROCPROFSYS_CI                            | Enable some runtime validation check... |
    | ROCPROFSYS_ADD_SECONDARY                 | Enable/disable components adding sec... |
    | ROCPROFSYS_COLLAPSE_PROCESSES            | Enable/disable combining process-spe... |
    | ROCPROFSYS_COLLAPSE_THREADS              | Enable/disable combining thread-spec... |

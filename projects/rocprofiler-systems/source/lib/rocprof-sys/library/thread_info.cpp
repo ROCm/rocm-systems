@@ -222,35 +222,6 @@ thread_info::get()
 }
 
 const std::optional<thread_info>&
-thread_info::get(native_handle_t& _tid)
-{
-    return get(native_handle_t{ _tid });
-}
-
-const std::optional<thread_info>&
-thread_info::get(native_handle_t&& _tid)
-{
-    const auto& _v = get_info_data();
-    if(_v)
-    {
-        for(const auto& itr : *_v)
-        {
-            if(itr && itr->index_data &&
-               pthread_equal(itr->index_data->pthread_value, _tid) == 0)
-            {
-                return itr;
-            }
-        }
-    }
-
-    if(unknown_thread)
-    {
-        throw std::runtime_error("Unknown thread has been assigned a value");
-    }
-    return unknown_thread;
-}
-
-const std::optional<thread_info>&
 thread_info::get(std::thread::id _tid)
 {
     const auto& _v = get_info_data();

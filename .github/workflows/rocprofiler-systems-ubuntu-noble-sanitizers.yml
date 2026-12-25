@@ -7,7 +7,6 @@ permissions:
   contents: read
 
 env:
-  ROCPROFSYS_CI: ON
   ROCPROFSYS_TMPDIR: "%env{PWD}%/testing-tmp"
   SANITIZER_EXIT_CODE: 1
 

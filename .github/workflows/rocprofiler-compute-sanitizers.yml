@@ -48,7 +48,6 @@ permissions:
   packages: read
 
 env:
-  ROCPROFSYS_CI: ON
   # ROCM_PATH is discovered from the venv at runtime, see "Install nightly ROCm
   # wheels".
   ROCM_VENV: "/opt/rocm-venv"

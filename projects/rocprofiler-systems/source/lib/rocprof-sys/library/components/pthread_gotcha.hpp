@@ -15,8 +15,6 @@ namespace rocprofsys
 {
 struct pthread_gotcha : tim::component::base<pthread_gotcha, void>
 {
-    using native_handle_t = std::thread::native_handle_type;
-
     // string id for component
     static std::string label() { return "pthread_gotcha"; }
 
@@ -29,7 +27,5 @@ struct pthread_gotcha : tim::component::base<pthread_gotcha, void>
 
     static void pause();
     static void resume();
-
-    static std::set<native_handle_t> get_native_handles();
 };
 }  // namespace rocprofsys

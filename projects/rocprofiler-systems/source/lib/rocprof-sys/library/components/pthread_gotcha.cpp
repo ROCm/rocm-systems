@@ -106,10 +106,4 @@ pthread_gotcha::resume()
     ::rocprofsys::default_pthread_mutex_policy::component_t::resume();
     ::rocprofsys::component::pthread_create_gotcha::resume();
 }
-
-std::set<pthread_gotcha::native_handle_t>
-pthread_gotcha::get_native_handles()
-{
-    return ::rocprofsys::component::pthread_create_gotcha::get_native_handles();
-}
 }  // namespace rocprofsys
