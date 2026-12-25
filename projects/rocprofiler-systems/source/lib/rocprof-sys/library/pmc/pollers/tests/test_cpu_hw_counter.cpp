@@ -78,12 +78,13 @@ struct harness
 
     std::vector<event_info> thread_events;
 
-    std::vector<event_info>                   events{ { .name  = "net:::lo:rx:byte",
-                                                        .title = "received bytes" },
-                                                      { .name        = "sensor:::temp",
-                                                        .title       = "temp",
-                                                        .description = "temperature",
-                                                        .value = value_kind::gauge } };
+    std::vector<event_info> events{
+        { .name = "net:::lo:rx:byte", .title = "received bytes", .description = {} },
+        { .name        = "sensor:::temp",
+          .title       = "temp",
+          .description = "temperature",
+          .value       = value_kind::gauge }
+    };
     std::shared_ptr<StrictMock<mock_service>> service =
         std::make_shared<StrictMock<mock_service>>();
     fake_sink                                sink;
@@ -240,7 +241,9 @@ struct thread_harness : harness
     void connect_without_first_poll()
     {
         events.clear();
-        thread_events = { { .name = "PAPI_TOT_INS", .title = "instructions" } };
+        thread_events = {
+            { .name = "PAPI_TOT_INS", .title = "instructions", .description = {} }
+        };
         connect();
     }
 };
