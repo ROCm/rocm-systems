@@ -27,6 +27,15 @@ System's headers. To include this check in CTest, configure with
 `-DROCM_RUNTIMES_HRX_SYSTEM=/path/to/hrx-system`. With no checkout
 specified, `amdf.layout` compares the bundled C headers with the Rust bindings.
 
+CTest compiles the Rust probe from the `runtimes/` workspace so relative linker
+arguments resolve as they do in Cargo. The layout executables run from the
+CTest source directory, `runtimes/ddi/libamdf/`.
+For an LLVM-instrumented CTest build, set `LLVM_PROFILE_FILE` to an absolute
+path such as `/path/to/build/%m-%p.profraw`. Each instrumented layout executable
+writes a separate raw profile. The
+[runtime coverage runner](../../../docs/testing/runtime-coverage.md) uses this
+filename pattern and instruments Rust by default.
+
 After a [CMake build](../../../README.md) with testing enabled, run the
 [native C probes](abi/) for core v20, GPU v1–v6, memory and queue operations.
 The first command needs no GPU. The second requires Linux GPU access and adds

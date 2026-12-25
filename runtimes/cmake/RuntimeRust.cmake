@@ -221,7 +221,16 @@ function(runtime_rust_library target)
             set_target_properties(${target} PROPERTIES IMPORTED_SONAME "${_soname}")
         endif()
     else()
-        set(_response "${_runtime_library_dir}/${target}-native-libs.rsp")
+        set(_response_name "${target}-native-libs.rsp")
+        set(_response "${_runtime_library_dir}/${_response_name}")
+        set(_link_response "${_response}")
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_GENERATOR MATCHES "^Ninja"
+           AND "${CMAKE_NINJA_OUTPUT_PATH_PREFIX}" STREQUAL "")
+            # Standalone Ninja links from CMAKE_BINARY_DIR. Use a path without
+            # commas. Embedded Ninja builds need the absolute path above.
+            set(_link_response "CMakeFiles/${_response_name}")
+            set(_response "${CMAKE_BINARY_DIR}/${_link_response}")
+        endif()
         set_property(
             GLOBAL
             APPEND
@@ -237,7 +246,9 @@ function(runtime_rust_library target)
         if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
             target_link_options(${target} INTERFACE "LINKER:@${_response}")
         else()
-            target_link_libraries(${target} INTERFACE "-Wl,@${_response}")
+            # Quote the path for the shell and leave response expansion to the linker.
+            string(REPLACE "'" "'\\''" _quoted_response "${_link_response}")
+            target_link_libraries(${target} INTERFACE "-Wl,'@${_quoted_response}'")
         endif()
         set_property(
             TARGET ${target}
