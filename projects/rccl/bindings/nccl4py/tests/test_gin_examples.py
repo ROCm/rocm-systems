@@ -5,7 +5,7 @@
 
 """GIN examples 01 and 03 per backend and with GIN_HOST_OPS=1, 04 across both and 02 over two
 launchers, each in a subprocess since the GIN backend environment is read at init; and the
-launchers' rendezvous."""
+harness's GIN_HOST_OPS switch and the launchers' rendezvous."""
 
 from __future__ import annotations
 
@@ -68,6 +68,30 @@ def test_gin_example_host_ops(example):
     raises). 03 soaks 5 rounds, not 50: each round copies its buffers through the host."""
     args = ["--soak-rounds", "5"] if example.startswith("03") else EXAMPLES[example]
     _run_example("proxy", example, args=args, env={"GIN_HOST_OPS": "1"})
+
+
+@pytest.mark.parametrize("value, on", [("1", True), ("0", False), (None, False)])
+def test_host_ops_env(value, on, monkeypatch):
+    """GIN_HOST_OPS=1 moves the harness's tensors to the host. The host-ops runs check only the
+    exit code, which a mode stuck off would also pass, so load a fresh harness under each value."""
+    if value is None:
+        monkeypatch.delenv("GIN_HOST_OPS", raising=False)
+    else:
+        monkeypatch.setenv("GIN_HOST_OPS", value)
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    # A copy under another name, so the gin_harness other tests import keeps its mode.
+    spec = importlib.util.spec_from_file_location(
+        "gin_harness_host_ops", os.path.join(EXAMPLES_DIR, "gin_harness.py"))
+    h = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(h)
+    gpu = torch.device("cuda", 0)
+    assert h.HOST_OPS is on
+    assert h.work_device(gpu) == (torch.device("cpu") if on else gpu)
+    if on:
+        assert h.pattern(0, 8, gpu).device.type == "cpu"
+        t = torch.ones(8, dtype=torch.uint8)
+        h.zero_(t)
+        assert int(t.count_nonzero()) == 0
 
 
 TWO_LEVEL = os.path.join(EXAMPLES_DIR, "04_gin_two_level_allreduce.py")
