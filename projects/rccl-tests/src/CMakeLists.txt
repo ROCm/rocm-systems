@@ -195,6 +195,11 @@ if (ENABLE_DEVICE_API)
             target_include_directories(${_rccl_dev_tgt} BEFORE PRIVATE "${_rccl_device_inc}")
         endforeach()
     endif()
+
+    # GIN device API point-to-point microbenchmarks (MPI only).
+    if (USE_MPI)
+        add_subdirectory(device_api/gin)
+    endif()
 endif()
 
 if (ENABLE_ROCSHMEM_GIN AND RCCL_SOURCE_DIR)
