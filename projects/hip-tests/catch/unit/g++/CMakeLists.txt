@@ -79,6 +79,37 @@ if(HIP_PLATFORM MATCHES "amd" AND UNIX AND GXX_EXEC)
         endif()
     endif()
 
+    # hip_complex.h must compile without warnings with a host compiler
+    set(HOST_WARNING_FLAGS -std=c++11 -Wall -Wextra -Wundef -Wshadow -Wpedantic -Werror)
+    list(APPEND TEST_SRC complex_warnings.cc)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/complex_warnings.o
+        COMMAND ${GXX_EXEC} -c ${HOST_WARNING_FLAGS}
+        ${CMAKE_CURRENT_SOURCE_DIR}/complex_warnings.cpp -I${HIP_INCLUDE_DIR}
+        -fPIC -D__HIP_PLATFORM_AMD__ -o ${CMAKE_CURRENT_BINARY_DIR}/complex_warnings.o
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/complex_warnings.cpp
+        COMMENT "Compiling complex_warnings.o with g++")
+    add_custom_target(complex_warnings_custom
+        DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/complex_warnings.o)
+    add_library(complex_warnings_gpp OBJECT IMPORTED)
+    set_property(TARGET complex_warnings_gpp PROPERTY IMPORTED_OBJECTS
+        "${CMAKE_CURRENT_BINARY_DIR}/complex_warnings.o")
+    list(APPEND GPP_LIBS complex_warnings_gpp)
+    list(APPEND GPP_DEPS complex_warnings_custom)
+
+    # Same TU through clang in plain C++ mode, compile only.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/complex_warnings_clang.stamp
+            COMMAND ${CMAKE_CXX_COMPILER} -x c++ -fsyntax-only ${HOST_WARNING_FLAGS}
+            ${CMAKE_CURRENT_SOURCE_DIR}/complex_warnings.cpp -I${HIP_INCLUDE_DIR}
+            -D__HIP_PLATFORM_AMD__
+            COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/complex_warnings_clang.stamp
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/complex_warnings.cpp
+            COMMENT "Checking complex_warnings.cpp with clang -x c++")
+        add_custom_target(complex_warnings_clang_check
+            DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/complex_warnings_clang.stamp)
+        list(APPEND GPP_DEPS complex_warnings_clang_check)
+    endif()
+
     hip_add_exe_to_target(NAME gppTests
                         TEST_SRC ${TEST_SRC}
                         TEST_TARGET_NAME build_tests
