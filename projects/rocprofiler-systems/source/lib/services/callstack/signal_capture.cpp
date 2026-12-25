@@ -735,8 +735,6 @@ signal_capture::on_child_fork() noexcept
     // not get the stack copies in the rings.
     std::construct_at(&m_timers);
     std::construct_at(&m_retired);
-    // False when the parent was paused: the child would then arm no timer.
-    m_armed = true;
 }
 
 }  // namespace rocprofsys::services::callstack
