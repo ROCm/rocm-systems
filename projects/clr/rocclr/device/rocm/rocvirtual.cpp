@@ -4998,18 +4998,24 @@ void VirtualGPU::submitCopyMemoryP2P(amd::CopyMemoryP2PCommand& cmd) {
       cmd.destination().getDeviceMemory(*cmd.destination().getContext().devices()[0]));
 
   bool p2pAllowed = false;
-  // Loop through all available P2P devices for the destination buffer
-  for (auto agent : dstDevMem->dev().p2pAgents()) {
-    // Find the device, which is matching the current
-    if (agent.handle == dev().getBackendDevice().handle) {
-      p2pAllowed = true;
-      break;
-    }
-
-    for (auto agent : srcDevMem->dev().p2pAgents()) {
+  if (amd::IS_HIP) {
+    // HIP copies directly only between peers that the application enabled, as CUDA does.
+    p2pAllowed =
+        dev().CanAccessPeerMemory(srcDevMem->dev()) && dev().CanAccessPeerMemory(dstDevMem->dev());
+  } else {
+    // Loop through all available P2P devices for the destination buffer
+    for (auto agent : dstDevMem->dev().p2pAgents()) {
+      // Find the device, which is matching the current
       if (agent.handle == dev().getBackendDevice().handle) {
         p2pAllowed = true;
         break;
+      }
+
+      for (auto agent : srcDevMem->dev().p2pAgents()) {
+        if (agent.handle == dev().getBackendDevice().handle) {
+          p2pAllowed = true;
+          break;
+        }
       }
     }
   }
