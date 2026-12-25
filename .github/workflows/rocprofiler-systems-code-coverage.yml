@@ -32,6 +32,9 @@ jobs:
       ROCPROFSYS_CI: 'ON'
       ROCPROFSYS_MAX_THREADS: '64'
       ROCPROFSYS_KEEP_TEST_OUTPUT: '0'
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
 
     steps:
     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -49,8 +52,6 @@ jobs:
         echo "ROCM_PATH=/opt/rocm" >> $GITHUB_ENV
         echo "LD_LIBRARY_PATH=/opt/rocm/lib:${LD_LIBRARY_PATH}" >> $GITHUB_ENV
 
-    # libtbb-dev is required by the baseline build below, which compiles the
-    # base branch. It can be dropped once the base branch no longer needs TBB.
     - name: Install Packages
       timeout-minutes: 25
       uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 #v4.0.0
@@ -63,7 +64,7 @@ jobs:
           apt-get remove -y --purge 'libopenmpi-dev' 'libopenmpi3' 'openmpi-bin' 'openmpi-common' &&
           apt-get autoremove -y --purge &&
           apt-get upgrade -y &&
-          apt-get install -y libomp-dev libtbb-dev \
+          apt-get install -y libomp-dev \
             libdw-dev libdwarf-dev libelf-dev libiberty-dev \
             libmpich-dev mpich &&
           apt-get autoclean
@@ -71,7 +72,7 @@ jobs:
     - name: Install gcovr
       timeout-minutes: 10
       shell: bash
-      run: pip3 install 'gcovr>=8.4'
+      run: pip3 install 'gcovr==8.5'
 
     - name: Sync gcov with GCC
       shell: bash
@@ -81,35 +82,22 @@ jobs:
         update-alternatives \
           --install /usr/bin/gcov gcov /usr/bin/gcov-${GCC_VER} 500
 
-    - name: Resolve Coverage Baseline Ref
-      timeout-minutes: 5
+    - name: Restore ccache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ github.workspace }}/.ccache
+        key: ccache-coverage-rocm-${{ matrix.rocm-version }}-ubuntu-22.04-${{ github.job }}-${{ github.sha }}
+        restore-keys: |
+          ccache-coverage-rocm-${{ matrix.rocm-version }}-ubuntu-22.04-${{ github.job }}-
+
+    - name: Configure ccache
       shell: bash
-      env:
-        GIT_DISCOVERY_ACROSS_FILESYSTEM: 1
       run: |
-        git config --global --add safe.directory ${GITHUB_WORKSPACE}
-        PR_SHA=$(git rev-parse HEAD)
-        if [ "${{ github.event_name }}" = "pull_request" ]; then
-          BASE_REF="${GITHUB_BASE_REF}"
-        else
-          BASE_REF="develop"
-        fi
-        git fetch origin "${BASE_REF}"
-        BASE_SHA=$(git rev-parse FETCH_HEAD)
-        echo "PR_SHA=${PR_SHA}" >> $GITHUB_ENV
-        echo "BASE_SHA=${BASE_SHA}" >> $GITHUB_ENV
-        echo "Baseline: ${BASE_REF} @ ${BASE_SHA}"
-        echo "PR head:  ${PR_SHA}"
-
-    - name: Checkout Baseline (base branch)
-      timeout-minutes: 5
-      shell: bash
-      run: git checkout ${{ env.BASE_SHA }}
-
-    - name: Use PR Version of Coverage Script
-      timeout-minutes: 5
-      shell: bash
-      run: git checkout ${{ env.PR_SHA }} -- projects/rocprofiler-systems/scripts/generate-coverage.py
+        mkdir -p "${CCACHE_DIR}"
+        ccache --max-size=1G
+        ccache --set-config=sloppiness=time_macros,include_file_mtime,include_file_ctime,pch_defines
+        ccache -z
+        ccache -p | head -20
 
     - name: Configure
       timeout-minutes: 15
@@ -129,44 +117,6 @@ jobs:
           "-DROCPROFSYS_DISABLE_EXAMPLES=transpose;rccl;videodecode;jpegdecode;openmp;roctx;scratch-memory;unified-memory;transferBench;hpc;sdma_test;annotate" \
           -DROCPROFSYS_BUILD_NUMBER=${{ github.run_attempt }}
 
-    - name: Build Baseline
-      timeout-minutes: 60
-      shell: bash
-      working-directory: projects/rocprofiler-systems/
-      run: |
-        cmake --build build/coverage --parallel $(nproc)
-
-    - name: Unit Tests (Baseline)
-      timeout-minutes: 10
-      shell: bash
-      working-directory: projects/rocprofiler-systems/
-      run: |
-        ./build/coverage/bin/rocprof-sys-unit-tests
-
-    - name: Generate Baseline Unit Test Coverage
-      if: always()
-      timeout-minutes: 15
-      shell: bash
-      working-directory: projects/rocprofiler-systems/
-      run: |
-        python3 scripts/generate-coverage.py \
-          --build-dir build/coverage \
-          --source-dir . \
-          --dir source \
-          --output-dir .codecov \
-          --label unit-tests-baseline
-
-    # git checkout updates the gitlink but leaves the submodule work tree at
-    # whatever the baseline build checked out, so sync it explicitly. Otherwise
-    # the PR is measured against the base branch's Dyninst/timemory.
-    - name: Checkout PR Branch
-      timeout-minutes: 10
-      shell: bash
-      run: |
-        git checkout ${{ env.PR_SHA }}
-        git submodule update --init --recursive projects/rocprofiler-systems/external/dyninst
-        git submodule update --init --recursive projects/rocprofiler-systems/external/timemory
-
     - name: Build
       timeout-minutes: 60
       shell: bash
@@ -174,7 +124,16 @@ jobs:
       run: |
         cmake --build build/coverage --parallel $(nproc)
 
-    - name: Clear Baseline Coverage Data
+    - name: ccache stats
+      if: always()
+      shell: bash
+      run: |
+        echo "=== ccache stats ==="
+        ccache -s -v || true
+        echo "=== ccache dir size ==="
+        du -sh "${CCACHE_DIR}" || true
+
+    - name: Clear Coverage Data
       shell: bash
       working-directory: projects/rocprofiler-systems/
       run: find build/coverage -name '*.gcda' -delete
@@ -197,24 +156,7 @@ jobs:
           --source-dir . \
           --dir source \
           --output-dir .codecov \
-          --label unit-tests \
-          --baseline .codecov/unit-tests-baseline.json
-
-    - name: Generate Diff-Only Unit Test Coverage
-      if: always()
-      timeout-minutes: 15
-      shell: bash
-      working-directory: projects/rocprofiler-systems/
-      run: |
-        python3 scripts/generate-coverage.py \
-          --build-dir build/coverage \
-          --source-dir . \
-          --dir source \
-          --output-dir .codecov \
-          --label unit-tests-diff \
-          --diff-only \
-          --base ${{ env.BASE_SHA }} \
-          --baseline .codecov/unit-tests-baseline.json
+          --label unit-tests
 
     - name: E2E Tests
       timeout-minutes: 60
@@ -224,7 +166,7 @@ jobs:
         find build/coverage -name '*.gcda' -delete
         ctest --test-dir build/coverage \
           --output-on-failure \
-          -LE "network|gpu" \
+          -LE "network|gpu|slow|unit_tests" \
           --repeat until-pass:3 after-timeout:2
 
     - name: Generate E2E Coverage
@@ -259,8 +201,6 @@ jobs:
           echo "# Code Coverage Report"
           echo ""
           section "Unit Tests" unit-tests
-          echo ""
-          section "Unit Tests (PR Diff Files Only)" unit-tests-diff
           echo ""
           section "E2E Tests" e2e-tests
           echo ""

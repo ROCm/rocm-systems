@@ -467,10 +467,10 @@ if(ROCPROFSYS_BUILD_CODECOV)
 
     foreach(_BUILD_TYPE DEBUG MINSIZEREL RELWITHDEBINFO RELEASE)
         set(CMAKE_C_FLAGS_${_BUILD_TYPE}
-            "-Og -g3 -fno-omit-frame-pointer -fprofile-abs-path -fprofile-arcs -ftest-coverage"
+            "-O0 -g3 -fno-omit-frame-pointer -fprofile-abs-path -fprofile-arcs -ftest-coverage"
         )
         set(CMAKE_CXX_FLAGS_${_BUILD_TYPE}
-            "-Og -g3 -fno-omit-frame-pointer -fprofile-abs-path -fprofile-arcs -ftest-coverage"
+            "-O0 -g3 -fno-omit-frame-pointer -fprofile-abs-path -fprofile-arcs -ftest-coverage"
         )
     endforeach()
 
