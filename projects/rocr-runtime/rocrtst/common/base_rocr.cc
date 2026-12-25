@@ -51,6 +51,8 @@ namespace rocrtst {
 
 BaseRocR::BaseRocR(void) {
   num_iteration_ = 1;
+  duration_seconds_ = 0;
+  seed_ = 0;
   cpu_device_.handle = -1;
   gpu_device1_.handle = -1;
   device_pool_.handle = 0;
