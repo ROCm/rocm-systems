@@ -30,18 +30,19 @@ namespace {
 constexpr size_t kSize = 32ull << 20;
 constexpr uint32_t kPattern = 0x5a5a5a5a;
 
-// Open OS handles (Windows) or file descriptors (Linux) in this process.
+// Open OS handles (Windows) or file descriptors (Linux) in this process. Fails the test if the
+// count cannot be read, so a broken query cannot pass a growth check.
 size_t OpenOsHandleCount() {
 #ifdef _WIN32
   DWORD count = 0;
-  GetProcessHandleCount(GetCurrentProcess(), &count);
+  REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &count) != 0);
   return count;
 #else
+  DIR* dir = opendir("/proc/self/fd");
+  REQUIRE(dir != nullptr);
   size_t count = 0;
-  if (DIR* dir = opendir("/proc/self/fd")) {
-    while (readdir(dir) != nullptr) ++count;
-    closedir(dir);
-  }
+  while (readdir(dir) != nullptr) ++count;
+  closedir(dir);
   return count;
 #endif
 }
@@ -55,42 +56,56 @@ bool CloseOsHandle(intptr_t handle) {
 #endif
 }
 
-// A device allocation created with a shareable handle type this runtime supports.
+// A device allocation created with a shareable handle type.
 struct Shareable {
   hipMemAllocationHandleType type = hipMemHandleTypeNone;
   hipMemGenericAllocationHandle_t handle{};
 };
 
-// Creates a shareable allocation and exports it once to find a supported handle type: the POSIX
-// file descriptor type, or on Windows the Win32 handle type. Returns false if neither works.
-bool CreateShareable(Shareable* out, intptr_t* exported) {
+hipMemAllocationProp ShareableProp(hipMemAllocationHandleType type) {
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = 0;
+  prop.requestedHandleTypes = type;
+  return prop;
+}
+
+bool IsUnsupported(hipError_t err) {
+  return err == hipErrorNotSupported || err == hipErrorInvalidValue;
+}
+
+// Returns the first shareable handle type the runtime can create and export: the POSIX file
+// descriptor type, or on Windows the Win32 handle type. Returns hipMemHandleTypeNone only if every
+// candidate is rejected as unsupported; any other error fails the test. Call once, before any
+// loop, so a later failure (out of memory, out of handles) is a failure and not a skip.
+hipMemAllocationHandleType FindShareableType() {
   std::vector<hipMemAllocationHandleType> types = {hipMemHandleTypePosixFileDescriptor};
 #ifdef _WIN32
   types.push_back(hipMemHandleTypeWin32);
 #endif
   for (auto type : types) {
-    hipMemAllocationProp prop{};
-    prop.type = hipMemAllocationTypePinned;
-    prop.location.type = hipMemLocationTypeDevice;
-    prop.location.id = 0;
-    prop.requestedHandleTypes = type;
+    hipMemAllocationProp prop = ShareableProp(type);
     hipMemGenericAllocationHandle_t handle{};
-    if (hipMemCreate(&handle, kSize, &prop, 0) != hipSuccess) continue;
-    intptr_t os_handle = 0;
-    if (hipMemExportToShareableHandle(&os_handle, handle, type, 0) != hipSuccess) {
-      HIP_CHECK(hipMemRelease(handle));
+    hipError_t err = hipMemCreate(&handle, kSize, &prop, 0);
+    if (IsUnsupported(err)) {
+      (void)hipGetLastError();
       continue;
     }
-    if (type == hipMemHandleTypePosixFileDescriptor) {
-      os_handle = static_cast<int>(os_handle);  // the API writes an int
+    HIP_CHECK(err);
+    intptr_t os_handle = 0;
+    err = hipMemExportToShareableHandle(&os_handle, handle, type, 0);
+    HIP_CHECK(hipMemRelease(handle));
+    if (IsUnsupported(err)) {
+      (void)hipGetLastError();
+      continue;
     }
-    out->type = type;
-    out->handle = handle;
-    *exported = os_handle;
-    return true;
+    HIP_CHECK(err);
+    if (type == hipMemHandleTypePosixFileDescriptor) os_handle = static_cast<int>(os_handle);
+    REQUIRE(CloseOsHandle(os_handle));
+    return type;
   }
-  (void)hipGetLastError();
-  return false;
+  return hipMemHandleTypeNone;
 }
 
 intptr_t Export(const Shareable& s) {
@@ -98,6 +113,17 @@ intptr_t Export(const Shareable& s) {
   HIP_CHECK(hipMemExportToShareableHandle(&os_handle, s.handle, s.type, 0));
   if (s.type == hipMemHandleTypePosixFileDescriptor) os_handle = static_cast<int>(os_handle);
   return os_handle;
+}
+
+// Creates a shareable allocation of a type FindShareableType() returned and exports it once.
+// Every failure fails the test.
+Shareable CreateShareable(hipMemAllocationHandleType type, intptr_t* exported) {
+  Shareable s;
+  s.type = type;
+  hipMemAllocationProp prop = ShareableProp(type);
+  HIP_CHECK(hipMemCreate(&s.handle, kSize, &prop, 0));
+  *exported = Export(s);
+  return s;
 }
 
 // Maps @p handle at a new VA with read/write access on device 0.
@@ -148,9 +174,10 @@ uint32_t ImportAndRead(intptr_t os_handle, hipMemAllocationHandleType type) {
 HIP_TEST_CASE(Unit_hipMemShareableHandle_ExportOutlivesRelease) {
   checkVMMSupported(0);
   HIP_CHECK(hipSetDevice(0));
-  Shareable s;
+  const hipMemAllocationHandleType type = FindShareableType();
+  if (type == hipMemHandleTypeNone) HIP_SKIP_TEST("No exportable shareable handle type");
   intptr_t exported = 0;
-  if (!CreateShareable(&s, &exported)) HIP_SKIP_TEST("No exportable shareable handle type");
+  Shareable s = CreateShareable(type, &exported);
 
   void* va = MapReadWrite(s.handle);
   HIP_CHECK(hipMemsetD32(reinterpret_cast<hipDeviceptr_t>(va), kPattern, 1024));
@@ -183,16 +210,17 @@ HIP_TEST_CASE(Unit_hipMemShareableHandle_RepeatedExportsAreIndependent) {
   constexpr int kExports = 4;
   // Allow for a handle or two the runtime opens lazily on its own.
   constexpr size_t kSlack = 2;
+  const hipMemAllocationHandleType type = FindShareableType();
+  if (type == hipMemHandleTypeNone) HIP_SKIP_TEST("No exportable shareable handle type");
 
   size_t baseline = 0;
   for (int round = 0; round < kWarmup + kRounds; ++round) {
     if (round == kWarmup) baseline = OpenOsHandleCount();
-    Shareable s;
+    INFO("round " << round);
     intptr_t first = 0;
-    if (!CreateShareable(&s, &first)) HIP_SKIP_TEST("No exportable shareable handle type");
+    Shareable s = CreateShareable(type, &first);
     std::vector<intptr_t> exports = {first};
     for (int i = 1; i < kExports; ++i) exports.push_back(Export(s));
-    INFO("round " << round);
     for (size_t i = 0; i < exports.size(); ++i) {
       for (size_t j = i + 1; j < exports.size(); ++j) REQUIRE(exports[i] != exports[j]);
     }
@@ -226,17 +254,18 @@ HIP_TEST_CASE(Unit_hipMemShareableHandle_RepeatedCycleNoHandleGrowth) {
   constexpr int kIterations = 150;
   // Allow for a few handles the runtime opens lazily on its own.
   constexpr size_t kSlack = 8;
+  const hipMemAllocationHandleType type = FindShareableType();
+  if (type == hipMemHandleTypeNone) HIP_SKIP_TEST("No exportable shareable handle type");
 
   size_t baseline = 0;
   for (int i = 0; i < kWarmup + kIterations; ++i) {
     if (i == kWarmup) baseline = OpenOsHandleCount();
-    Shareable s;
+    INFO("iteration " << i);
     intptr_t exported = 0;
-    if (!CreateShareable(&s, &exported)) HIP_SKIP_TEST("No exportable shareable handle type");
+    Shareable s = CreateShareable(type, &exported);
     void* va = MapReadWrite(s.handle);
     HIP_CHECK(hipMemsetD32(reinterpret_cast<hipDeviceptr_t>(va), kPattern + i, 1024));
     HIP_CHECK(hipDeviceSynchronize());
-    INFO("iteration " << i);
     REQUIRE(ImportAndRead(exported, s.type) == kPattern + i);
     REQUIRE(CloseOsHandle(exported));
     Unmap(va);

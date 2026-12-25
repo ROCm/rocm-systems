@@ -84,6 +84,12 @@ static std::map<const void *, std::vector<Allocation>>* shadowed_userptr_map_ =
     new std::map<const void *, std::vector<Allocation>>();
 static rocr::SimpleHeap<BlockAllocator>* fragment_allocator_ = new rocr::SimpleHeap<BlockAllocator>();
 
+// Memory-only imports (VMM access to a shareable handle), keyed by their GpuMemory handle, mapped
+// to their allocation_map_ key. hsaKmtMemHandleFree releases exactly these, so it can validate a
+// handle without dereferencing it. Guarded by allocation_map_lock_.
+static std::map<const void*, const void*>* import_owned_map_ =
+    new std::map<const void*, const void*>();
+
 // ================================================================================================
 static Allocation* FindAllocation(const void* ptr, size_t size) {
   auto it = allocation_map_->upper_bound(ptr);
@@ -112,6 +118,8 @@ void clear_allocation_map(void) {
   userptr_reuse_map_ = new std::multimap<const void *, UserptrReuse>();
   delete shadowed_userptr_map_;
   shadowed_userptr_map_ = new std::map<const void *, std::vector<Allocation>>();
+  delete import_owned_map_;
+  import_owned_map_ = new std::map<const void*, const void*>();
 }
 
 // ================================================================================================
@@ -358,6 +366,43 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtAllocMemoryAlign(HSAuint32 PreferredNode,
                                         !dxg_runtime->enable_thunk_sub_allocator);
 }
 
+// Removes the allocation at @p it from allocation_map_. Must be called with allocation_map_lock_
+// held. Returns the GpuMemory for the caller to delete after dropping the lock, or nullptr if the
+// allocation stays alive; *status receives the result to return.
+static wsl::thunk::GpuMemory* DetachAllocationLocked(std::map<const void*, Allocation>::iterator it,
+                                                     HSAKMT_STATUS* status) {
+  auto* gpu_mem = wsl::thunk::GpuMemory::Convert(it->second.handle);
+  if (gpu_mem->IsQueueReferenced()) {
+    *status = HSAKMT_STATUS_ERROR;
+    return nullptr;
+  }
+
+  wsl::thunk::GpuMemoryDescFlags flags;
+  flags.reserved = gpu_mem->Flags();
+  if (flags.is_imported_vram_ipc && gpu_mem->DecSharedReference()) {
+    pr_info("memory is still referenced\n");
+    *status = HSAKMT_STATUS_SUCCESS;
+    return nullptr;
+  }
+
+  if (it->second.dmabuf_fd >= 0) {
+#if defined(__linux__)
+    close(it->second.dmabuf_fd);
+#else
+    // hsaKmtExportDMABufHandle caches the shared NT handle here and hands out duplicates. An
+    // open NT handle keeps the resource alive, so the cache is closed with the allocation;
+    // outstanding duplicates keep the memory alive until their owners close them.
+    CloseHandle(reinterpret_cast<HANDLE>(static_cast<intptr_t>(it->second.dmabuf_fd)));
+#endif
+    it->second.dmabuf_fd = -1;
+  }
+  gpu_mem->ReleasePeers();
+  import_owned_map_->erase(it->second.handle);
+  allocation_map_->erase(it);
+  *status = HSAKMT_STATUS_SUCCESS;
+  return gpu_mem;
+}
+
 HSAKMT_STATUS hsaKmtFreeMemoryInternal(void *MemoryAddress,
                                        HSAuint64 SizeInBytes,
                                        bool SkipSubAlloc) {
@@ -372,42 +417,18 @@ HSAKMT_STATUS hsaKmtFreeMemoryInternal(void *MemoryAddress,
   }
 
   wsl::thunk::GpuMemory *gpu_mem = nullptr;
+  HSAKMT_STATUS status = HSAKMT_STATUS_SUCCESS;
   {
     std::lock_guard<std::mutex> gard(*allocation_map_lock_);
     auto it = allocation_map_->find(MemoryAddress);
     if (it == allocation_map_->end()) {
       return HSAKMT_STATUS_ERROR;
     }
-
-    gpu_mem = wsl::thunk::GpuMemory::Convert(it->second.handle);
-    if (gpu_mem->IsQueueReferenced())
-      return HSAKMT_STATUS_ERROR;
-
-    wsl::thunk::GpuMemoryDescFlags flags;
-    flags.reserved = gpu_mem->Flags();
-    if (flags.is_imported_vram_ipc &&
-      gpu_mem->DecSharedReference()) {
-      pr_info("memory is still referenced\n");
-      return HSAKMT_STATUS_SUCCESS;
-    }
-
-    if (it->second.dmabuf_fd >= 0) {
-#if defined(__linux__)
-      close(it->second.dmabuf_fd);
-#else
-      // hsaKmtExportDMABufHandle caches the shared NT handle here and hands out duplicates. An
-      // open NT handle keeps the resource alive, so the cache is closed with the allocation;
-      // outstanding duplicates keep the memory alive until their owners close them.
-      CloseHandle(reinterpret_cast<HANDLE>(static_cast<intptr_t>(it->second.dmabuf_fd)));
-#endif
-      it->second.dmabuf_fd = -1;
-    }
-    gpu_mem->ReleasePeers();
-    allocation_map_->erase(it);
+    gpu_mem = DetachAllocationLocked(it, &status);
   }
 
   delete gpu_mem;
-  return HSAKMT_STATUS_SUCCESS;
+  return status;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtFreeMemory(void *MemoryAddress,
@@ -774,6 +795,9 @@ HSAKMT_STATUS import_dmabuf_fd(uint64_t DMABufFd, HSAuint64 NumberOfNodes, HSAui
     *GpuMemHandle, MemoryAddress, (uint64_t)MemoryAddress,
     gpu_mem->Size(), false, nullptr, gpu_mem->ClientSize(),
     NodeArray[0], gpu_mem->Flags());
+  wsl::thunk::GpuMemoryDescFlags flags;
+  flags.reserved = gpu_mem->Flags();
+  if (flags.is_imported_vram_vmem) (*import_owned_map_)[*GpuMemHandle] = MemoryAddress;
 
   return HSAKMT_STATUS_SUCCESS;
 }
@@ -1450,31 +1474,29 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryVaUnmap(HsaMemoryObjectHandle Handle,
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFree(HsaMemoryObjectHandle Handle) {
   CHECK_DXG_OPEN();
-  // On DXG, handle cleanup is managed through the DXG memory management path.
-  // Validate the handle and return success.
-  wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
-  if (!gpu_mem) {
+  if (!Handle) {
     return HSAKMT_STATUS_INVALID_HANDLE;
   }
-#if !defined(__linux__)
   // A handle hsaKmtHandleImport created for a memory-only import (VMM access to a shareable
-  // handle) owns its GpuMemory and allocation_map_ entry: release them. import_dmabuf_fd keys
-  // that entry by the handle aperture address. Any other handle is an alias of an allocation
-  // owned elsewhere and is released by hsaKmtFreeMemory.
-  void* key = nullptr;
+  // handle) owns its GpuMemory and allocation_map_ entry: release them. Any other handle is an
+  // alias of an allocation owned elsewhere and is released by hsaKmtFreeMemory. The handle is
+  // validated and its entry detached under one lock hold, without dereferencing the handle, so
+  // a stale handle or a concurrently reused allocation key cannot free the wrong object.
+  wsl::thunk::GpuMemory* gpu_mem = nullptr;
+  HSAKMT_STATUS status = HSAKMT_STATUS_SUCCESS;
   {
     std::lock_guard<std::mutex> guard(*allocation_map_lock_);
-    wsl::thunk::GpuMemoryDescFlags flags;
-    flags.reserved = gpu_mem->Flags();
-    if (flags.is_imported_vram_vmem) {
-      void* ape_key = reinterpret_cast<void*>(gpu_mem->HandleApeAddress());
-      auto it = allocation_map_->find(ape_key);
-      if (it != allocation_map_->end() && it->second.handle == Handle) key = ape_key;
+    auto owned = import_owned_map_->find(Handle);
+    if (owned == import_owned_map_->end()) return HSAKMT_STATUS_SUCCESS;
+    auto it = allocation_map_->find(owned->second);
+    if (it == allocation_map_->end() || it->second.handle != Handle) {
+      import_owned_map_->erase(owned);
+      return HSAKMT_STATUS_INVALID_HANDLE;
     }
+    gpu_mem = DetachAllocationLocked(it, &status);
   }
-  if (key != nullptr) return hsaKmtFreeMemoryInternal(key, 0, true);
-#endif
-  return HSAKMT_STATUS_SUCCESS;
+  delete gpu_mem;
+  return status;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFreePreserveMetadata(HsaMemoryObjectHandle Handle)

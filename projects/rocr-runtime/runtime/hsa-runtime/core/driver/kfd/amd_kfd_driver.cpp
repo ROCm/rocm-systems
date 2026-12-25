@@ -799,7 +799,6 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
 
   // handle->handle is replaced by the imported BO; handle->size carries over from allocation.
   handle->handle = targetHandle.handle;
-#if defined(__linux__) || defined(__FreeBSD__)
   /*
    * Keep the original KFD allocation alive in handle->vaddr; DestroyMemoryHandle releases it.
    *
@@ -809,16 +808,11 @@ hsa_status_t KfdDriver::CreateShareableHandle(core::DriverMemoryHandle* handle,
    * buffer would leave the exporting agent with stale page table entries. While the KFD allocation
    * exists the buffer carries KFD's eviction fence, so the migration goes through KFD
    * evict/restore, which also revalidates the mappings KFD does not manage.
+   *
+   * On Windows the import returns the same thunk allocation as mem and hsaKmtMemHandleFree leaves
+   * it alone, so this hsaKmtFreeMemory is what releases the backing memory.
    */
   handle->vaddr = mem;
-#else
-  /*
-   * On Windows the import returns the same thunk allocation as mem, and hsaKmtMemHandleFree does
-   * not release it. Keep mem in handle->vaddr so DestroyMemoryHandle frees the allocation with
-   * hsaKmtFreeMemory; otherwise every VMM physical handle leaks its backing memory.
-   */
-  handle->vaddr = mem;
-#endif
   /*
    * Do not hold a shareable dmabuf_fd open for the lifetime of the handle. It is created lazily
    * (and closed again) when access is set in Runtime::VMemorySetAccessPerHandle.
