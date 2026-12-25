@@ -39,6 +39,7 @@
 #include "impl/wddm/gpu_memory.h"
 #include "util/simple_heap.h"
 #include "util/os.h"
+#include "wsltrace.h"
 
 struct Allocation {
   Allocation()
@@ -321,6 +322,14 @@ HSAKMT_STATUS hsaKmtAllocMemoryAlignInternal(HSAuint32 PreferredNode,
   }
 
 after_trim:
+  if (wsl::trace::Enabled() && SizeInBytes >= (16ull << 20)) {
+    // Only large allocations: these drive UMA/residency pressure; small ones
+    // would swamp the fsync'd trace.
+    wsl::trace::Record("ALLOC size=%llu node=%u domain=%s flags=0x%x",
+                       (unsigned long long)SizeInBytes, node,
+                       create_info.domain == Wkmi::AllocDomain::kSystem ? "SYS" : "LOCAL",
+                       (unsigned)MemFlags.Value);
+  }
   auto code = dev->CreateGpuMemory(create_info, &gpu_mem);
   if (code == ErrorCode::Success) {
     std::lock_guard<std::mutex> gard(*allocation_map_lock_);

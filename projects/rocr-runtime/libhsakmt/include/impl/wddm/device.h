@@ -94,12 +94,16 @@ struct SegmentInfo {
   // so preserve the source bits to identify non-local-heap segments later.
   bool is_aperture;
   bool is_system_memory;
+  // VidMm's commit limit for this segment, 0 if unavailable or implausible
+  // (some aperture segments report a ~2^64 placeholder).
+  uint64_t commit_limit;
 
   SegmentInfo()
       : segment_id(0),
         kind(SegmentKind::kUnknown),
         is_aperture(false),
-        is_system_memory(false) {}
+        is_system_memory(false),
+        commit_limit(0) {}
 };
 
 class WDDMDevice {
@@ -260,6 +264,12 @@ public:
   D3DKMT_HANDLE GetAdapter() const { return adapter_; }
 
   const Wkmi::DeviceInfo& DeviceInfo() const { return device_info_; }
+
+  // ROCM-33817: VidMm commit limits from QuerySegmentInfo, 0 if unavailable.
+  // Local segment limit = physical RAM VidMm manages (caps VramTotal on UMA);
+  // largest aperture limit = biggest GPU-mappable extent (caps single allocs).
+  uint64_t LocalSegmentCommitLimit() const;
+  uint64_t MaxApertureCommitLimit() const;
 
   ErrorCode CreateGpuMemory(const GpuMemoryCreateInfo &create_info, GpuMemory **gpu_mem, gpusize *gpu_va = nullptr);
   uint32_t RegisterEvent(uint32_t type, HANDLE event_handle, uint64_t* mailbox);
