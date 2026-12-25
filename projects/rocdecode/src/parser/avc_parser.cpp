@@ -1725,8 +1725,10 @@ ParserResult AvcVideoParser::ActivateParameterSets(uint32_t pps_id) {
         // Take care of the case where a new SPS replaces the old SPS with the same id but with different dimensions
         new_seq_activated_ = true;  // Note: clear this flag after the actions are taken.
     }
-    // Check DPB buffer size change
-    uint32_t dpb_size = p_sps->max_num_ref_frames + 1;
+    // Check DPB buffer size change. A reference picture still needs a slot when max_num_ref_frames
+    // is 0, as up to Max(max_num_ref_frames, 1) frames stay marked for reference (8.2.5.1), plus one
+    // for the current picture.
+    uint32_t dpb_size = std::max(p_sps->max_num_ref_frames, 1u) + 1;
     if (dpb_buffer_.dpb_size != dpb_size) {
         // Need to flush DPB before changing size
         ParserResult ret;
