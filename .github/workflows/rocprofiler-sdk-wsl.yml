@@ -97,7 +97,11 @@ jobs:
     # Never schedule a fork PR onto the self-hosted Windows runner.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
     name: rocprofiler-sdk WSL Build & Test
-    runs-on: rocr-runtime-libhsakmt-wsl
+    # Target the runner group, not the `rocr-runtime-libhsakmt-wsl` label: that label matches a
+    # single GitHub-hosted runner (max 1 VM), so PR jobs queued behind each other for hours while
+    # the rest of the group sat idle.
+    runs-on:
+      group: ROCR-Runtime-libhsakmt-WSL
     timeout-minutes: 120
     defaults:
       run:
