@@ -8,15 +8,11 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import as_completed, ThreadPoolExecutor
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
-import subprocess
 import sys
-import tempfile
 
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 # Provenance is later rendered into a trusted PR comment. Keep these values
@@ -40,9 +36,6 @@ COMPARE_INCOMPATIBLE = 3
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        if args.command == "collect":
-            collect_pairs(args)
-            return 0
         if args.command == "finalize":
             finalize_manifest(args)
             return 0
@@ -57,17 +50,6 @@ def main(argv: list[str] | None = None) -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-
-    collect_parser = commands.add_parser(
-        "collect", help="translate successful corpus inputs and record SHA-256 pairs"
-    )
-    collect_parser.add_argument("--translator", type=Path, required=True)
-    collect_parser.add_argument("--corpus", type=Path, required=True)
-    collect_parser.add_argument("--input-manifest", type=Path, required=True)
-    collect_parser.add_argument("--expected-failures", type=Path, required=True)
-    collect_parser.add_argument("--fragments", type=Path, required=True)
-    collect_parser.add_argument("--workers", type=int, required=True)
-    collect_parser.add_argument("--timeout", type=float, required=True)
 
     finalize_parser = commands.add_parser(
         "finalize", help="validate fragments and write one canonical manifest"
@@ -91,115 +73,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     compare_parser.add_argument("--max-details", type=int, default=50)
 
     return parser.parse_args(argv)
-
-
-def collect_pairs(args: argparse.Namespace) -> None:
-    translator = args.translator.resolve()
-    if not translator.is_file() or not os.access(translator, os.X_OK):
-        raise ValueError(f"translator is not executable: {args.translator}")
-    args.translator = translator
-    if args.workers <= 0:
-        raise ValueError("--workers must be greater than zero")
-    if args.timeout <= 0:
-        raise ValueError("--timeout must be greater than zero")
-    if args.fragments.exists():
-        if not args.fragments.is_dir():
-            raise ValueError(
-                f"translation fragment path is not a directory: {args.fragments}"
-            )
-        if any(args.fragments.iterdir()):
-            raise ValueError(
-                f"translation fragment directory is not empty: {args.fragments}"
-            )
-    args.fragments.mkdir(parents=True, exist_ok=True)
-    corpus_inputs = _load_input_manifest(args.input_manifest)
-    expected_failures = _load_expected_failures(args.expected_failures)
-    unknown_failures = expected_failures - corpus_inputs
-    if unknown_failures:
-        raise ValueError(
-            f"expected-failure manifest names {len(unknown_failures)} input(s) "
-            f"absent from the corpus: {_shown(unknown_failures)}"
-        )
-    successful_inputs = sorted(corpus_inputs - expected_failures)
-
-    errors = []
-    completed = 0
-    with ThreadPoolExecutor(max_workers=args.workers) as executor:
-        futures = {
-            executor.submit(_translate_and_hash, args, digest): digest
-            for digest in successful_inputs
-        }
-        for future in as_completed(futures):
-            digest = futures[future]
-            try:
-                _record_fragment(args.fragments, future.result())
-            except (OSError, ValueError) as error:
-                errors.append(f"{digest}: {error}")
-            completed += 1
-            if completed % 1000 == 0 or completed == len(successful_inputs):
-                print(f"collected {completed}/{len(successful_inputs)} SHA-256 pairs")
-    if errors:
-        shown = "\n".join(errors[:20])
-        suffix = f"\n... and {len(errors) - 20} more" if len(errors) > 20 else ""
-        raise ValueError(
-            f"{len(errors)} translation hash collection(s) failed:\n{shown}{suffix}"
-        )
-
-
-def _translate_and_hash(args: argparse.Namespace, input_sha256: str) -> dict:
-    source = args.corpus / "objects" / f"{input_sha256}.hsaco"
-    if not source.is_file():
-        raise ValueError(f"translation input is not a file: {source}")
-    actual_input_sha256, input_size = _hash_and_size(source)
-    if actual_input_sha256 != input_sha256:
-        raise ValueError(
-            f"input SHA-256 mismatch: expected {input_sha256}, got {actual_input_sha256}"
-        )
-    command = [
-        str(args.translator),
-        "--verify-idempotence",
-        str(source),
-        "--input-target",
-        PROFILE["target"],
-        "--output-target",
-        PROFILE["target"],
-        "--input-revision",
-        PROFILE["input_revision"],
-        "--output-revision",
-        PROFILE["output_revision"],
-        "--output-mode",
-        PROFILE["output_mode"],
-    ]
-    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as error_output:
-        process = subprocess.Popen(command, stdout=output, stderr=error_output)
-        try:
-            returncode = process.wait(timeout=args.timeout)
-        except subprocess.TimeoutExpired as error:
-            process.kill()
-            process.wait()
-            raise ValueError(
-                f"translation timed out after {args.timeout:g} seconds"
-            ) from error
-        if returncode:
-            error_output.seek(0)
-            stderr = error_output.read(64 * 1024).decode("utf-8", errors="replace")
-            raise ValueError(
-                f"translation failed with status {returncode}: {stderr.strip() or '<empty>'}"
-            )
-        output.seek(0)
-        output_sha256 = hashlib.sha256()
-        output_size = 0
-        while chunk := output.read(1024 * 1024):
-            output_sha256.update(chunk)
-            output_size += len(chunk)
-    if output_size == 0:
-        raise ValueError("translation produced an empty output")
-    return {
-        "input_bytes": input_size,
-        "input_sha256": input_sha256,
-        "output_bytes": output_size,
-        "output_sha256": output_sha256.hexdigest(),
-    }
 
 
 def finalize_manifest(args: argparse.Namespace) -> None:
@@ -361,27 +234,6 @@ def compare_manifests(args: argparse.Namespace) -> int:
     return COMPARE_CHANGED
 
 
-def _record_fragment(directory: Path, record: dict) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    destination = directory / f"{record['input_sha256']}.json"
-    fd, temporary_name = tempfile.mkstemp(prefix=".pair-", dir=directory)
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as output:
-            json.dump(record, output, sort_keys=True, separators=(",", ":"))
-            output.write("\n")
-        try:
-            os.link(temporary, destination)
-        except FileExistsError:
-            existing = json.loads(destination.read_text(encoding="utf-8"))
-            if existing != record:
-                raise ValueError(
-                    f"conflicting translation outputs for {record['input_sha256']}"
-                )
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def _load_fragments(directory: Path) -> dict[str, dict]:
     if not directory.is_dir():
         raise ValueError(f"translation fragment directory does not exist: {directory}")
@@ -533,18 +385,12 @@ def _validate_pair_record(record: dict, description: str) -> None:
             )
 
 
-def _hash_and_size(path: Path) -> tuple[str, int]:
+def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
-    size = 0
     with path.open("rb") as source:
         while chunk := source.read(1024 * 1024):
             digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
-
-
-def _sha256_file(path: Path) -> str:
-    return _hash_and_size(path)[0]
+    return digest.hexdigest()
 
 
 def _validate_git_sha(value: str, description: str) -> None:
