@@ -19,36 +19,33 @@ namespace rocjitsu::arith {
 namespace {
 using namespace RJ_ARITH_IMPL_NAMESPACE;
 
+// Duplicate each byte to put its sign in bit 15 while arranging even K in the high half
+// of each dword. VPSHUFB applies these selectors independently in each 128-bit lane.
+template <int K, bool Bf8>
+void decode_fp8_pairs(const uint32_t *const *input, uint32_t out[K / 2][16]) {
+  const __m512i low =
+      _mm512_broadcast_i32x4(_mm_setr_epi8(1, 1, 0, 0, 5, 5, 4, 4, 9, 9, 8, 8, 13, 13, 12, 12));
+  const __m512i high = _mm512_add_epi8(low, _mm512_set1_epi8(2));
+  for (int reg = 0; reg < K / 8; ++reg) {
+    for (int hw = 0; hw < 2; ++hw) {
+      const __m512i words = _mm512_loadu_si512(input[reg] + 16 * hw);
+      const int p = 16 * (reg / 4) + 8 * hw + 2 * (reg % 4);
+      _mm512_store_si512(out[p], gfx1250_lookup_fp8_bf16<Bf8>(_mm512_shuffle_epi8(words, low)));
+      _mm512_store_si512(out[p + 1],
+                         gfx1250_lookup_fp8_bf16<Bf8>(_mm512_shuffle_epi8(words, high)));
+    }
+  }
+}
+
 // Decode a 16-row gfx1250 f8f6f4 operand directly to K-paired BF16 (high half = even K, low half =
 // odd K so VDPBF16PS preserves guest K order without extra rotations).
 void gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool interleave_four,
                                   uint32_t out[64][16]) {
-  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8 ||
-      format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
-    const bool is_bf8 = format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8;
-    for (int k = 0; k < 128; k += 4) {
-      const int reg = 4 * (k / 32) + (k % 16) / 4;
-      const int lane = 16 * ((k / 16) % 2);
-      const __m512i w = _mm512_loadu_si512(input[reg] + lane);
-      if (is_bf8) {
-        _mm512_store_si512(
-            out[k / 2],
-            _mm512_rol_epi32(gfx1250_fp8_to_bf16_pairs<true>(_mm512_cvtepi32_epi16(w)), 16));
-        _mm512_store_si512(out[k / 2 + 1],
-                           _mm512_rol_epi32(gfx1250_fp8_to_bf16_pairs<true>(
-                                                _mm512_cvtepi32_epi16(_mm512_srli_epi32(w, 16))),
-                                            16));
-      } else {
-        _mm512_store_si512(
-            out[k / 2],
-            _mm512_rol_epi32(gfx1250_fp8_to_bf16_pairs<false>(_mm512_cvtepi32_epi16(w)), 16));
-        _mm512_store_si512(out[k / 2 + 1],
-                           _mm512_rol_epi32(gfx1250_fp8_to_bf16_pairs<false>(
-                                                _mm512_cvtepi32_epi16(_mm512_srli_epi32(w, 16))),
-                                            16));
-      }
-    }
-    return;
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP8) {
+    return decode_fp8_pairs<128, false>(input, out);
+  }
+  if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF8) {
+    return decode_fp8_pairs<128, true>(input, out);
   }
 
   if (format == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
@@ -56,7 +53,7 @@ void gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool
       uint16_t bits[32]{};
       constexpr Fp4Bf16() {
         for (int i = 0; i < 16; ++i) {
-          bits[i] = uint16_t(
+          bits[i] = bits[i + 16] = uint16_t(
               bit_cast<uint32_t>(matrix_decode_subbyte(i, RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4)) >>
               16);
         }
@@ -64,28 +61,27 @@ void gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool
     };
     alignas(64) static constexpr Fp4Bf16 table;
     const __m512i lut = _mm512_load_si512(table.bits);
-    const __m512i mask_0f = _mm512_set1_epi32(0x0f);
-    const __m512i mask_0f_hi = _mm512_set1_epi32(0x000f0000);
-    for (int hw = 0; hw < 2; ++hw) {
-      const int lane = 16 * hw;
-      for (int v = 0; v < 8; ++v) {
-        __m512i w = _mm512_loadu_si512(input[v] + lane);
+    // Duplicate each packed halfword. The two copies supply odd and even nibbles in
+    // VDPBF16PS order. Repeating the LUT makes VPERMW insensitive to index bit 4.
+    const __m512i low =
+        _mm512_broadcast_i32x4(_mm_setr_epi8(0, 1, 0, 1, 4, 5, 4, 5, 8, 9, 8, 9, 12, 13, 12, 13));
+    const __m512i high = _mm512_add_epi8(low, _mm512_set1_epi8(2));
+    const __m512i first = _mm512_set1_epi32(4);
+    const __m512i second = _mm512_set1_epi32((8 << 16) | 12);
+    auto decode = [&](__m512i halfwords, int p) {
+      const __m512i i0 = _mm512_srlv_epi16(halfwords, first);
+      const __m512i i1 = _mm512_srlv_epi16(halfwords, second);
+      _mm512_store_si512(out[p], _mm512_permutexvar_epi16(i0, lut));
+      _mm512_store_si512(out[p + 1], _mm512_permutexvar_epi16(i1, lut));
+    };
+    for (int reg = 0; reg < 8; ++reg) {
+      for (int hw = 0; hw < 2; ++hw) {
+        const __m512i w = _mm512_loadu_si512(input[reg] + 16 * hw);
         const int p0 =
-            (interleave_four ? 16 * v + 4 * hw : (v / 4) * 64 + 32 * hw + (v % 4) * 8) / 2;
+            interleave_four ? 8 * reg + 2 * hw : 32 * (reg / 4) + 16 * hw + 4 * (reg % 4);
         const int p1 = interleave_four ? p0 + 4 : p0 + 2;
-        auto pair_decode = [&](__m512i cur) {
-          const __m512i odd = _mm512_and_si512(_mm512_srli_epi32(cur, 4), mask_0f);
-          const __m512i idx =
-              _mm512_ternarylogic_epi32(odd, _mm512_slli_epi32(cur, 16), mask_0f_hi, 0xf8);
-          return _mm512_permutexvar_epi16(idx, lut);
-        };
-        _mm512_store_si512(out[p0 + 0], pair_decode(w));
-        w = _mm512_srli_epi32(w, 8);
-        _mm512_store_si512(out[p0 + 1], pair_decode(w));
-        w = _mm512_srli_epi32(w, 8);
-        _mm512_store_si512(out[p1 + 0], pair_decode(w));
-        w = _mm512_srli_epi32(w, 8);
-        _mm512_store_si512(out[p1 + 1], pair_decode(w));
+        decode(_mm512_shuffle_epi8(w, low), p0);
+        decode(_mm512_shuffle_epi8(w, high), p1);
       }
     }
     return;
@@ -139,6 +135,94 @@ void gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool
     decode_6.template operator()<RJ_INTERNAL_ARITH_MATRIX_FORMAT_BF6>();
   }
 }
+
+// Reject dense tiles using the first packed word of each column. Otherwise
+// check every word so that only positive zero padding is shared across columns.
+template <int Registers> int single_column(const uint32_t *const *b) {
+  __m512i words = _mm512_loadu_si512(b[0]);
+  unsigned mask = _mm512_test_epi32_mask(words, words);
+  if (mask & (mask - 1)) {
+    return -1;
+  }
+  words = _mm512_or_si512(words, _mm512_loadu_si512(b[0] + 16));
+  for (int reg = 1; reg < Registers; ++reg) {
+    words = _mm512_ternarylogic_epi32(words, _mm512_loadu_si512(b[reg]),
+                                      _mm512_loadu_si512(b[reg] + 16), 0xfe);
+  }
+  mask = _mm512_test_epi32_mask(words, words);
+  if (mask & (mask - 1)) {
+    return -1;
+  }
+  // For an empty tile any column supplies an all-zeros input.
+  return __builtin_ctz(mask | (1u << 15));
+}
+
+// When C follows the dot and B has at most one active column, vectorize
+// across A rows. Keep a separate dot against zero because A may be nonfinite.
+[[gnu::always_inline]] inline bool
+single_column_bf16_dots(const uint32_t *const *a, const uint32_t *const *b, __m512 (&acc)[16]) {
+  const int col = single_column<8>(b);
+  if (col < 0) {
+    return false;
+  }
+  __m512 dot = _mm512_setzero_ps(), zero_dot = _mm512_setzero_ps();
+  RJ_ARITH_UNROLL(8)
+  for (int step = 0; step < 16; ++step) {
+    const int reg = 4 * (step / 8) + (step % 4);
+    const int lane = 16 * ((step / 4) % 2);
+    const auto av = bit_cast<__m512bh>(_mm512_rol_epi32(_mm512_loadu_si512(a[reg] + lane), 16));
+    const auto bv =
+        bit_cast<__m512bh>(_mm512_rol_epi32(broadcast_bf16_pair(b[reg] + lane + col), 16));
+    dot = _mm512_dpbf16_ps(dot, bv, av);
+    zero_dot = _mm512_dpbf16_ps(zero_dot, bit_cast<__m512bh>(_mm512_setzero_si512()), av);
+  }
+  // Bit 4 selects the active column's dot. The low four bits select the row.
+  const __m512i select = _mm512_maskz_set1_epi32(1u << col, 16);
+  RJ_ARITH_UNROLL(16)
+  for (int row = 0; row < 16; ++row) {
+    const auto lane = _mm512_or_si512(_mm512_set1_epi32(row), select);
+    acc[row] = _mm512_permutex2var_ps(zero_dot, lane, dot);
+  }
+  return true;
+}
+
+// SIMD lanes hold the 16 rows of a column. Interleave independent scale
+// groups while preserving K order inside each group.
+template <int Block>
+#if defined(__clang__) && __clang_major__ <= 17
+// Inlining this helper exposes a BF16 splat that crashes Clang 17's VectorCombine pass.
+[[gnu::noinline]]
+#endif
+void column_dots(const uint32_t (*left)[16], const uint32_t *const *b, bool bf8, int col,
+                 float dots[128 / Block][16]) {
+  alignas(64) uint32_t right[64];
+  for (int reg = 0; reg < 16; reg += 4) {
+    // Four registers in each halfwave supply 32 consecutive K bytes.
+    alignas(32) uint32_t bytes[8];
+    for (int i = 0; i < 4; ++i) {
+      bytes[i] = b[reg + i][col];
+      bytes[4 + i] = b[reg + i][16 + col];
+    }
+    const auto w = _mm256_load_si256(reinterpret_cast<const __m256i *>(bytes));
+    const auto pairs =
+        bf8 ? gfx1250_fp8_to_bf16_pairs<true>(w) : gfx1250_fp8_to_bf16_pairs<false>(w);
+    _mm512_store_si512(right + 4 * reg, _mm512_rol_epi32(pairs, 16));
+  }
+  constexpr int groups = 128 / Block;
+  __m512 partial[groups]{};
+  for (int k = 0; k < Block / 2; ++k) {
+    RJ_ARITH_UNROLL(8)
+    for (int blk = 0; blk < groups; ++blk) {
+      const int p = blk * (Block / 2) + k;
+      const auto av = bit_cast<__m512bh>(_mm512_load_si512(left[p]));
+      const auto bv = bit_cast<__m512bh>(broadcast_bf16_pair(right + p));
+      partial[blk] = _mm512_dpbf16_ps(partial[blk], bv, av);
+    }
+  }
+  for (int blk = 0; blk < groups; ++blk) {
+    _mm512_store_ps(dots[blk], partial[blk]);
+  }
+}
 } // namespace
 
 // Loose gfx1250 16x16x32 BF16 WMMA using native VDPBF16PS directly on packed VGPR pairs.
@@ -151,34 +235,37 @@ void wmma_gfx1250_half_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_
 
   constexpr bool DotFirst = Form != Wmma1250Form::Bf16;
 
-  alignas(64) uint32_t left[16][16], right[16][16];
-  for (int step = 0; step < 16; ++step) {
-    const int reg = 4 * (step / 8) + (step % 4);
-    const int lane = 16 * ((step / 4) % 2);
-    const __m512i aw = _mm512_loadu_si512(a[reg] + lane);
-    const __m512i bw = _mm512_loadu_si512(b[reg] + lane);
-
-    // Rotate 16-bit pairs so vdpbf16ps evaluates the low K element before the high K element.
-    _mm512_store_si512(left[step], _mm512_rol_epi32(aw, 16));
-    _mm512_store_si512(right[step], _mm512_rol_epi32(bw, 16));
-  }
-
   __m512 acc[16];
-  if constexpr (DotFirst) {
+  if (!DotFirst || !single_column_bf16_dots(a, b, acc)) {
+    alignas(64) uint32_t left[16][16], right[16][16];
     RJ_ARITH_UNROLL(16)
-    for (int row = 0; row < 16; ++row) {
-      acc[row] = _mm512_setzero_ps();
-    }
-  } else {
-    gfx1250_load_acc_zmm<Form>(c, controls, acc);
-  }
+    for (int step = 0; step < 16; ++step) {
+      const int reg = 4 * (step / 8) + (step % 4);
+      const int lane = 16 * ((step / 4) % 2);
+      const __m512i aw = _mm512_loadu_si512(a[reg] + lane);
+      const __m512i bw = _mm512_loadu_si512(b[reg] + lane);
 
-  for (int step = 0; step < 16; ++step) {
-    const __m512bh bv = bit_cast<__m512bh>(_mm512_load_si512(right[step]));
-    RJ_ARITH_UNROLL(16)
-    for (int row = 0; row < 16; ++row) {
-      const __m512bh av = bit_cast<__m512bh>(broadcast_bf16_pair(&left[step][row]));
-      acc[row] = _mm512_dpbf16_ps(acc[row], bv, av);
+      // Rotate 16-bit pairs so vdpbf16ps evaluates the low K element before the high K element.
+      _mm512_store_si512(left[step], _mm512_rol_epi32(aw, 16));
+      _mm512_store_si512(right[step], _mm512_rol_epi32(bw, 16));
+    }
+
+    if constexpr (DotFirst) {
+      RJ_ARITH_UNROLL(16)
+      for (int row = 0; row < 16; ++row) {
+        acc[row] = _mm512_setzero_ps();
+      }
+    } else {
+      gfx1250_load_acc_zmm<Form>(c, controls, acc);
+    }
+
+    for (int step = 0; step < 16; ++step) {
+      const __m512bh bv = bit_cast<__m512bh>(_mm512_load_si512(right[step]));
+      RJ_ARITH_UNROLL(16)
+      for (int row = 0; row < 16; ++row) {
+        const __m512bh av = bit_cast<__m512bh>(broadcast_bf16_pair(&left[step][row]));
+        acc[row] = _mm512_dpbf16_ps(acc[row], bv, av);
+      }
     }
   }
 
@@ -210,27 +297,8 @@ void wmma_gfx1250_fp8_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_t
   constexpr Wmma1250Form form = Packed ? Wmma1250Form::F16 : Wmma1250Form::F32F16;
   // Decode A/B first while all 32 ZMMs are available for the vpermi2w LUT tables.
   alignas(64) uint32_t left[K / 2][16], right[K / 2][16];
-  for (int k = 0; k < K; k += 4) {
-    const int reg = 4 * (k / 32) + (k % 16) / 4;
-    const int lane = 16 * ((k / 16) % 2);
-    const __m512i aw = _mm512_loadu_si512(a[reg] + lane);
-    const __m512i bw = _mm512_loadu_si512(b[reg] + lane);
-
-    _mm512_store_si512(
-        left[k / 2],
-        _mm512_rol_epi32(gfx1250_fp8_to_bf16_pairs<Bf8A>(_mm512_cvtepi32_epi16(aw)), 16));
-    _mm512_store_si512(
-        left[k / 2 + 1],
-        _mm512_rol_epi32(
-            gfx1250_fp8_to_bf16_pairs<Bf8A>(_mm512_cvtepi32_epi16(_mm512_srli_epi32(aw, 16))), 16));
-    _mm512_store_si512(
-        right[k / 2],
-        _mm512_rol_epi32(gfx1250_fp8_to_bf16_pairs<Bf8B>(_mm512_cvtepi32_epi16(bw)), 16));
-    _mm512_store_si512(
-        right[k / 2 + 1],
-        _mm512_rol_epi32(
-            gfx1250_fp8_to_bf16_pairs<Bf8B>(_mm512_cvtepi32_epi16(_mm512_srli_epi32(bw, 16))), 16));
-  }
+  decode_fp8_pairs<K, Bf8A>(a, left);
+  decode_fp8_pairs<K, Bf8B>(b, right);
 
   __m512 acc[16];
   gfx1250_load_acc_zmm<form>(c, controls, acc);
@@ -264,9 +332,8 @@ void wmma_gfx1250_mixed_x86_64_v4_bf16(uint64_t, uint64_t controls, uint32_t *co
   alignas(64) uint32_t left[64][16], right[64][16];
 
   gfx1250_mixed_decode_bf16_16(a, fa, interleave_four, left);
-  gfx1250_mixed_decode_bf16_16(b, fb, interleave_four, right);
-
   if constexpr (Block == 0) {
+    gfx1250_mixed_decode_bf16_16(b, fb, interleave_four, right);
     __m512 acc[16];
     RJ_ARITH_UNROLL(16)
     for (int row = 0; row < 16; ++row) {
@@ -299,6 +366,13 @@ void wmma_gfx1250_mixed_x86_64_v4_bf16(uint64_t, uint64_t controls, uint32_t *co
       _mm512_storeu_ps(d[r] + 16, acc[8 + r]);
     }
   } else {
+    const int col = fa >= 2 && fb < 2 ? single_column<16>(b) : -1;
+    alignas(64) float dots[128 / Block][16];
+    if (col >= 0) {
+      column_dots<Block>(left, b, fb != 0, col, dots);
+    } else {
+      gfx1250_mixed_decode_bf16_16(b, fb, false, right);
+    }
     constexpr int groups = 128 / Block;
     constexpr int pairs_per_block = Block / 2;
     alignas(64) float result[16][16];
@@ -316,16 +390,24 @@ void wmma_gfx1250_mixed_x86_64_v4_bf16(uint64_t, uint64_t controls, uint32_t *co
 
     for (int blk = 0; blk < groups; ++blk) {
       __m512 acc[16];
-      RJ_ARITH_UNROLL(16)
-      for (int row = 0; row < 16; ++row) {
-        acc[row] = _mm512_setzero_ps();
-      }
-      for (int p = blk * pairs_per_block; p < (blk + 1) * pairs_per_block; ++p) {
-        const __m512bh bv = bit_cast<__m512bh>(_mm512_load_si512(right[p]));
+      if (col >= 0) {
+        // With finite FP4/FP6/BF6 left factors and a +0 seed, each
+        // zero-column dot is +0. Both scales and C still apply to every output.
+        for (int row = 0; row < 16; ++row) {
+          acc[row] = _mm512_maskz_broadcastss_ps(1u << col, _mm_load_ss(&dots[blk][row]));
+        }
+      } else {
         RJ_ARITH_UNROLL(16)
         for (int row = 0; row < 16; ++row) {
-          acc[row] = _mm512_dpbf16_ps(acc[row], bv,
-                                      bit_cast<__m512bh>(broadcast_bf16_pair(&left[p][row])));
+          acc[row] = _mm512_setzero_ps();
+        }
+        for (int p = blk * pairs_per_block; p < (blk + 1) * pairs_per_block; ++p) {
+          const __m512bh bv = bit_cast<__m512bh>(_mm512_load_si512(right[p]));
+          RJ_ARITH_UNROLL(16)
+          for (int row = 0; row < 16; ++row) {
+            acc[row] = _mm512_dpbf16_ps(acc[row], bv,
+                                        bit_cast<__m512bh>(broadcast_bf16_pair(&left[p][row])));
+          }
         }
       }
       const __m512 sbv = _mm512_load_ps(sb[blk]);
