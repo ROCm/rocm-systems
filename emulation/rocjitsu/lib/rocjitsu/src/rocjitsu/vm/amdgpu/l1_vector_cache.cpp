@@ -467,8 +467,10 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
   // Recheck the grant after resolving policy and before consuming resident
   // bytes. A fill also needs backing coverage and revalidation after reading
   // L2. Only share the request's VM snapshot when both caches use the same VM.
-  const auto read_local = [&](uint64_t ea, uint32_t chunk, uint8_t *out, Mtype policy,
-                              const VmLocalGrantView &grant) -> std::optional<VmAccessOutcome> {
+  // Inlining avoids building nested closures for every strided lane read.
+  const auto read_local = [&](uint64_t ea, uint32_t chunk, uint8_t * out, Mtype policy,
+                              const VmLocalGrantView &grant) __attribute__((always_inline))
+                              ->std::optional<VmAccessOutcome> {
     if (bypasses_l1(policy)) {
       if (!grant.covers(ea, chunk)) {
         return std::nullopt;

@@ -182,24 +182,53 @@ inline const uint32_t *ds_address_source(const InstructionComputeUnitView &cu, u
   return lanes.failed() ? nullptr : lanes.value().data();
 }
 
-// The caller supplies a wave-bounded mask. Keep ds_address's 32-bit
-// relative offset wrap before adding the allocation base.
-inline void ds_lane_addresses(VectorMemState &d, const uint32_t *addresses, uint64_t mask,
-                              uint32_t base, uint32_t offset) {
+// The caller supplies a wave-bounded mask.
+inline void for_each_ds_lane(uint64_t mask, auto visit) {
   if (mask == UINT32_MAX || mask == UINT64_MAX) {
     const uint32_t count = mask == UINT32_MAX ? 32 : 64;
     for (uint32_t lane = 0; lane < count; ++lane) {
-      d.per_lane_addr[lane] = ds_address(base, addresses[lane], offset);
+      visit(lane);
     }
   } else {
     for (; mask; mask &= mask - 1) {
-      const auto lane = std::countr_zero(mask);
-      d.per_lane_addr[lane] = ds_address(base, addresses[lane], offset);
+      visit(std::countr_zero(mask));
     }
   }
 }
 
+inline void ds_lane_addresses(VectorMemState &d, const uint32_t *addresses, uint64_t mask,
+                              uint32_t base, uint32_t offset) {
+  for_each_ds_lane(mask, [&](uint32_t lane) {
+    d.per_lane_addr[lane] = ds_address(base, addresses[lane], offset);
+  });
+}
+
 } // namespace detail
+
+/// @brief Capture both addresses of a dual DS load from one address VGPR.
+inline void ds_read2_addresses(Wavefront &wf, VectorMemState &d, uint32_t addr, uint32_t offset0,
+                               uint32_t offset1) {
+  if (!d.exec_mask) {
+    return;
+  }
+  const RegisterAccess regs(wf.cu());
+  const auto capture = [&](uint32_t lane, uint32_t address, uint32_t base) {
+    d.per_lane_addr[lane] = ds_address(base, address, offset0);
+    d.ds2_per_lane_addr[lane] = ds_address(base, address, offset1);
+  };
+  if (const auto *addresses = regs.try_bulk_read_vgpr(addr)) {
+    const uint32_t base = d.ds_base(wf.lds_base());
+    detail::for_each_ds_lane(d.exec_mask,
+                             [&](uint32_t lane) { capture(lane, addresses[lane], base); });
+    return;
+  }
+  // Dual DS loads report a separate read for each active lane in ascending order.
+  for (uint64_t mask = d.exec_mask; mask; mask &= mask - 1) {
+    const uint32_t lane = std::countr_zero(mask);
+    const uint32_t address = regs.read_vgpr(addr, lane);
+    capture(lane, address, d.ds_base(wf.lds_base()));
+  }
+}
 
 /// @brief Compute per-lane addresses for DS encoding.
 ///

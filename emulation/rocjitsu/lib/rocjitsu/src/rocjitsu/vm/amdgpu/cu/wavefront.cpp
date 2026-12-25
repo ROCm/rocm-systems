@@ -70,6 +70,13 @@ bool Wavefront::memory_destination_out_of_range(const Instruction &inst) const {
         inst.amdgpu_memory_addressing() == MemoryAddressing::Image) {
       return false;
     }
+    // For positive tuple widths, room for a status word covers either TFE
+    // setting. Block transfers can only relax the allocation requirement.
+    if (inst.has_builtin_operands(arch) &&
+        !(inst.flags() & (MATRIX_REGISTER_ACCESSES | COMPACT_WAVE64_MEMORY_RESULT)) &&
+        RegisterAccess(*this).vgpr_results_fit_allocation(inst, 1)) {
+      return false;
+    }
     RegisterModifiers modifiers;
     inst.amdgpu_register_modifiers(modifiers);
     if (modifiers.block_data) {
