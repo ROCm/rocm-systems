@@ -86,8 +86,12 @@ performance:
   Performance_hipMemcpyFromSymbolAsync_ArrayValue: *level_stress
   Performance_hipMemcpyFromSymbolAsync_WithOffset: *level_stress
   Performance_hipMemcpy2D_DeviceToHost: *level_stress
-  Performance_hipMemcpy2D_NarrowTallHostRect: *level_stress
-  Performance_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreamsShareEngines: *level_stress
+  Performance_hipMemcpy2D_NarrowTallHostRect:
+    <<: *level_stress
+    tags: [requires_exclusive_gpu]
+  Performance_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreamsShareEngines:
+    <<: *level_stress
+    tags: [requires_exclusive_gpu]
   Performance_hipMemcpy2D_HostToDevice: *level_stress
   Performance_hipMemcpy2D_HostToHost:
     <<: *level_stress
@@ -236,7 +240,9 @@ performance:
   Performance_hipDeviceGetStreamPriorityRange: *level_stress
   Performance_hipStreamQuery: *level_stress
   Performance_hipStreamSynchronize: *level_stress
-  Performance_SplitBarrier_ImbalancedWorkgroup: *level_stress
+  Performance_SplitBarrier_ImbalancedWorkgroup:
+    <<: *level_stress
+    tags: [requires_exclusive_gpu]
   Performance_Reduce_Sync_Add: *level_stress
   Performance_Reduce_Sync_Min: *level_stress
   Performance_Reduce_Sync_Max: *level_stress
@@ -310,7 +316,9 @@ performance:
     <<: *level_stress
     tags: [multigpu]
   Performance_MempoolManager_hipMallocAsync_hipFreeAsync: *level_stress
-  Performance_DeviceHeapMemoryAllocation: *level_stress
+  Performance_DeviceHeapMemoryAllocation:
+    <<: *level_stress
+    tags: [requires_exclusive_gpu]
   Performance_PerfBufferCopySpeedAll2All_Inter_GPU:
     <<: *level_stress
     tags: [multigpu]

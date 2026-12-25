@@ -74,7 +74,7 @@ module:
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
-    tags: [launch]
+    tags: [launch, requires_exclusive_gpu]
   Unit_hipModuleLoadDataEx_Positive_Basic:
     <<: *level_default
     disabled:
@@ -392,13 +392,13 @@ module:
     disabled:
       targets: [amd_windows, gfx1251]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
-    tags: [launch, P0]
+    tags: [launch, P0, requires_exclusive_gpu]
   Unit_hipExtModuleLaunchKernel_AnyOrder:
     <<: *level_default
     disabled:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - FFM does not co-schedule same-queue any-order dispatches. AMD-GFX-Modeling/ffm#4608; needs to be re-triaged."
-    tags: [launch]
+    tags: [launch, requires_exclusive_gpu]
   Unit_hipFuncGetAttributes_basic:
     <<: *level_default
     tags: [function]
