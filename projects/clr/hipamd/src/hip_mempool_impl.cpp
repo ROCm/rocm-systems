@@ -179,7 +179,7 @@ void Heap::SetAccess(hip::Device* device, bool enable) {
 
 // ================================================================================================
 void* MemoryPool::AllocateMemory(size_t size, Stream* stream, void* dptr) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
 
   void* dev_ptr = nullptr;
   MemoryTimestamp ts;
@@ -246,7 +246,7 @@ void* MemoryPool::AllocateMemory(size_t size, Stream* stream, void* dptr) {
 // ================================================================================================
 bool MemoryPool::FreeMemory(amd::Memory* memory, Stream* stream, Event* event, bool skip_event) {
   {
-    std::scoped_lock lock(lock_pool_ops_);
+    auto lock = LockOps();
 
     if (!state_.use_vm_heap_ && memory->getUserData().phys_mem_obj != nullptr) {
       memory = memory->getUserData().phys_mem_obj;
@@ -334,6 +334,8 @@ bool MemoryPool::FreeMemory(amd::Memory* memory, Stream* stream, Event* event, b
 
 // ================================================================================================
 void MemoryPool::ReleaseAllMemory() {
+  // Apply deferred refcount decrements, so the allocations they free aren't skipped.
+  (void)LockOps();
   constexpr bool kSafeRelease = true;
   free_heap_.ReleaseAllMemory(0, kSafeRelease);
   busy_heap_.ReleaseAllMemory(0, kSafeRelease);
@@ -341,28 +343,28 @@ void MemoryPool::ReleaseAllMemory() {
 
 // ================================================================================================
 void MemoryPool::ReleaseFreedMemory() {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
 
   free_heap_.ReleaseAllMemory();
 }
 
 // ================================================================================================
 void MemoryPool::RemoveStream(Stream* stream) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
 
   free_heap_.RemoveStream(stream);
 }
 
 // ================================================================================================
 void MemoryPool::TrimTo(size_t min_bytes_to_hold) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
 
   free_heap_.ReleaseAllMemory(min_bytes_to_hold);
 }
 
 // ================================================================================================
 hipError_t MemoryPool::SetAttribute(hipMemPoolAttr attr, void* value) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
   uint64_t reset;
 
   switch (attr) {
@@ -414,7 +416,7 @@ hipError_t MemoryPool::SetAttribute(hipMemPoolAttr attr, void* value) {
 
 // ================================================================================================
 hipError_t MemoryPool::GetAttribute(hipMemPoolAttr attr, void* value) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
 
   switch (attr) {
     case hipMemPoolReuseFollowEventDependencies:
@@ -460,7 +462,7 @@ hipError_t MemoryPool::GetAttribute(hipMemPoolAttr attr, void* value) {
 
 // ================================================================================================
 void MemoryPool::SetAccess(hip::Device* device, hipMemAccessFlags flags) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
 
   // Check if the requested device is the pool device where memory was allocated
   if (device == device_) {
@@ -490,7 +492,7 @@ void MemoryPool::SetAccess(hip::Device* device, hipMemAccessFlags flags) {
 
 // ================================================================================================
 void MemoryPool::GetAccess(hip::Device* device, hipMemAccessFlags* flags) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
 
   // Current pool device has full access to memory allocation
   *flags = (device == device_) ? hipMemAccessFlagsProtReadWrite : hipMemAccessFlagsProtNone;
@@ -515,7 +517,7 @@ void MemoryPool::FreeAllMemory(Stream* stream) {
 
 // ================================================================================================
 amd::Os::FileDesc MemoryPool::Export() {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
   if (shared_ != nullptr) {
     return shared_->handle_;
   }
@@ -544,7 +546,7 @@ amd::Os::FileDesc MemoryPool::Export() {
 
 // ================================================================================================
 bool MemoryPool::Import(amd::Os::FileDesc handle) {
-  std::scoped_lock lock(lock_pool_ops_);
+  auto lock = LockOps();
   bool result = false;
   auto shared = reinterpret_cast<SharedMemPool*>(
       amd::Os::OpenIpcMemory(nullptr, handle, sizeof(SharedMemPool)));

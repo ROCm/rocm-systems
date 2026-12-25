@@ -3861,10 +3861,12 @@ class GraphMemAllocNode final : public GraphNode {
     if (sub_obj != nullptr) {
       auto* phys = sub_obj->getUserData().phys_mem_obj;
       auto device_id = phys ? phys->getUserData().deviceId : 0;
-      if (launch_stream == nullptr && GraphExecBase::InLaunchComplete()) {
-        // The unmap command below waits for a barrier on the null stream's HW queue, behind
-        // work that can need this thread. Every launch of the exec has completed, so nothing
-        // uses the mapping: unmap it directly, as hipMemUnmap does.
+      // In a launch completion, nothing may wait for work that can need this thread.
+      const bool in_launch_complete = launch_stream == nullptr && GraphExecBase::InLaunchComplete();
+      if (in_launch_complete) {
+        // The unmap command below waits for a barrier on the null stream's HW queue. Every
+        // launch of the exec has completed, so nothing uses the mapping: unmap it directly,
+        // with the call hipMemUnmap makes after it synchronizes the streams.
         if (g_devices[device_id]->devices()[0]->virtualUnmap(
                 node_params_.dptr, sub_obj->getSize()) != CL_SUCCESS) {
           LogPrintfError("Graph MemAlloc: failed to unmap %p", node_params_.dptr);
@@ -3885,7 +3887,12 @@ class GraphMemAllocNode final : public GraphNode {
         cmd->release();
       }
       if (phys != nullptr && pool != nullptr) {
-        pool->DecrementRefCount(phys);
+        if (in_launch_complete) {
+          // The pool lock's holder can wait for GPU work that needs this thread.
+          pool->DeferDecrementRefCount(phys);
+        } else {
+          pool->DecrementRefCount(phys);
+        }
       }
     }
     mapped_ = false;
