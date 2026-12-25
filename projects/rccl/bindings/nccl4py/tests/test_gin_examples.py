@@ -93,6 +93,22 @@ def test_two_level_host_ops():
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+@pytest.mark.parametrize("cross", ["proxy", "sdma"])
+def test_two_level_pod_emulation(cross):
+    """Example 04 with --local and no NCCL_HOSTID, as on a fabric pod: the world LSA team spans
+    the node, so the layout check takes its whole-hosts branch, and stage 2 runs over ``cross``."""
+    _require_proxy_and_sdma()
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "4", "--local", "2", "--cross", cross,
+           "--sizes", "4096,1048576", "--soak-rounds", "10", "--timeout", str(EXAMPLE_TIMEOUT_S)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
+    if r.returncode == 0 and "SKIP:" in r.stdout:
+        pytest.skip(r.stdout.split("SKIP:", 1)[1].strip().splitlines()[0])
+    assert r.returncode == 0 and "PASS: two-level allreduce" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
 def test_two_level_rejects_too_many_hosts():
     """Nineteen hosts of two would alias the per-CTA signal ids; the example refuses before init."""
     cmd = [sys.executable, TWO_LEVEL, "--nranks", "38", "--local", "2", "--timeout", "120"]
@@ -177,13 +193,16 @@ def test_pingpong_two_launchers(tmp_path):
     rendezvous = f"127.0.0.1:{_free_port()}"
     cmds = [[sys.executable, PINGPONG, "--backends", "proxy,lsa", "--nodes", "2",
              "--node-rank", str(n), "--rendezvous", rendezvous, "--sizes", "8,4096",
-             "--lat-budget", "65536", "--bw-budget", "65536", "--timeout", str(EXAMPLE_TIMEOUT_S)]
+             "--lat-budget", "65536", "--bw-budget", "65536", "--timeout", str(EXAMPLE_TIMEOUT_S),
+             "--out", str(tmp_path / f"node{n}.json")]
             for n in range(2)]
     envs = [dict(os.environ, NCCL_HOSTID=f"pingpong-node-{n}") for n in range(2)]
     codes, logs = _run_launchers(tmp_path, cmds, envs)
     assert codes == [0, 0], _report(logs)
     assert "proxy lat (us)" in logs[0], _report(logs)
     assert "| size" not in logs[1], "node 1 printed the table"
+    assert "proxy" in json.loads((tmp_path / "node0.json").read_text())["results"], _report(logs)
+    assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
     for log in logs:
         assert "lsa needs both ranks in one LSA team" in log, _report(logs)
 
@@ -281,3 +300,49 @@ def test_nodes_barrier(monkeypatch):
     assert not any(t.is_alive() for t in node0 + node1), "a rank is stuck in the barrier"
     assert passed == [0] * 4 + [1] * 4
     assert sorted(sent) == ["BAR 5 0"] * 2 + ["BAR 5 1"] * 2
+
+
+def test_nodes_barrier_abort(monkeypatch):
+    """A rank that fails on node 1 releases node 0, whose leader is parked at the rendezvous,
+    with BrokenBarrierError rather than leaving it there until --timeout; later rounds of that
+    run are refused, and other runs are not affected."""
+    h = _harness(monkeypatch)
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=2)
+    server.start()
+    outcome = {}
+
+    def rank(name, barrier):
+        try:
+            barrier.wait()
+            outcome[name] = "passed"
+        except threading.BrokenBarrierError:
+            outcome[name] = "broken"
+
+    local0, local1 = threading.Barrier(2), threading.Barrier(2)
+    node0 = [threading.Thread(target=rank,
+                              args=(f"n0r{r}", h.NodesBarrier(local0, addr, 5, r == 0, 60)))
+             for r in range(2)]
+    for t in node0:
+        t.start()
+    _wait_until(lambda: _parked(server, server.rounds, (5, 0)) == 1, "node 0's BAR request")
+    n1r0 = threading.Thread(target=rank, args=("n1r0", h.NodesBarrier(local1, addr, 5, True, 60)))
+    n1r0.start()
+    start = time.monotonic()
+    h.NodesBarrier(local1, addr, 5, False, 60).abort()   # node 1's second rank fails
+    for t in node0 + [n1r0]:
+        t.join(30)
+    assert not any(t.is_alive() for t in node0 + [n1r0]), "a rank is stuck in the barrier"
+    assert outcome == {"n0r0": "broken", "n0r1": "broken", "n1r0": "broken"}
+    assert time.monotonic() - start < 20, "node 0 was released only by its own timeout"
+    assert h._request(addr, "BAR 5 1", 30) == b"ABORT"
+    assert _parked(server, server.rounds, (5, 1)) == 0
+
+    got = []
+    other = threading.Thread(target=lambda: got.append(h._request(addr, "BAR 6 0", 30)))
+    other.start()
+    _wait_until(lambda: _parked(server, server.rounds, (6, 0)) == 1, "the other run's BAR")
+    assert h._request(addr, "BAR 6 0", 30) == b"GO"
+    other.join(30)
+    assert got == [b"GO"]
