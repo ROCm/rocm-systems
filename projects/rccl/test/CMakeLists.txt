@@ -553,6 +553,7 @@ if(BUILD_TESTS)
       device/FlowE2ETests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
+      device/CoopLanesDeviceTests.cpp
       DeviceApiTests.cpp
       DeviceApiFlowTests.cpp
       common/main_fixtures.cpp
