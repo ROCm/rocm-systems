@@ -38,7 +38,7 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-compile-definitions
         rocprofiler-systems::rocprofiler-systems-interface-library
         rocprofiler-systems::rocprofiler-systems-core
-        rocprofiler-systems::rocprofiler-systems-cpu-hw-counter-service
+        rocprofiler-systems::rocprofiler-systems-papi-counter-service
         rocprofiler-systems::rocprofiler-systems-bin-common
         rocprofiler-systems::rocprofiler-systems-json
         rocprofiler-systems::rocprofiler-systems-posix-backend
