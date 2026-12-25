@@ -185,7 +185,10 @@ static const std::string getBusId(int deviceId) {
 
 SdmaQueue::SdmaQueue(int localDeviceId, int remoteDeviceId, const hsa_agent_t& localAgent,
                      uint32_t engineId, const EngineSelection& selection)
-    : remoteDeviceId_(remoteDeviceId), engineId_(engineId), selection_(selection) {
+    : localDeviceId_(localDeviceId),
+      remoteDeviceId_(remoteDeviceId),
+      engineId_(engineId),
+      selection_(selection) {
   int originalDeviceId;
 
   ANVIL_CHECK_HIP_ERROR(hipGetDevice(&originalDeviceId));  // Save the current device
@@ -665,6 +668,21 @@ std::vector<uint32_t> AnvilLib::queuesPerEngine() const {
   for (const auto& p : remote_peer_channels_)
     add(p.second);
   return counts;
+}
+
+uint32_t AnvilLib::queuesUsedOn(int srcDeviceId) const {
+  uint32_t used = 0;
+  auto add      = [&used, srcDeviceId](const std::vector<std::unique_ptr<SdmaQueue>>& vec) {
+    for (const auto& q : vec) {
+      if (q->localDeviceId() == srcDeviceId)
+        used += 1;
+    }
+  };
+  for (const auto& p : sdma_channels_)
+    add(p.second);
+  for (const auto& p : remote_peer_channels_)
+    add(p.second);
+  return used;
 }
 
 bool AnvilLib::connectRemotePeer(int srcDeviceId, uint64_t peerKey, int numChannels) {

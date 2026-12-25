@@ -827,6 +827,10 @@ internal slot.
           included. Each channel takes an SDMA queue of its own, and a gfx1250
           GPU time-slices all its SDMA queues once it has more than about 12.
           Creating a channel past the limit fails with ``ncclInvalidUsage``.
+          The limit is checked only when a channel is created: a
+          communicator created afterwards still makes the GIN backend's
+          queues and can take the GPU past it, so create the communicators
+          before the armed channels.
       - | ``12``: Default.
         | Any non-negative integer: the limit.
 
