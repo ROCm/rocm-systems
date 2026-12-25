@@ -648,7 +648,7 @@ hsa_status_t KfdDriver::ExportMemoryHandleImpl(const core::Agent& agent,
 
 hsa_status_t KfdDriver::ImportMemoryHandle(const core::Agent& agent, core::DriverMemoryHandle* handle,
                                            core::ShareType type, void* import_handle,
-                                           void* mem) {
+                                           void* mem, core::DmaBufInfo* dmabuf_info) {
   if (handle == nullptr || import_handle == nullptr)
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
@@ -698,9 +698,21 @@ hsa_status_t KfdDriver::ImportMemoryHandle(const core::Agent& agent, core::Drive
 
     HsaHandleImportFlags hflags = {};
     HsaHandleImportResult res = {};
+    // The thunk writes the dmabuf descriptor before a later step can fail and does not close it
+    // on that path. Start from -1 so the failure path closes only a descriptor the thunk produced.
+    res.dmabuf_fd = -1;
 
     HSAKMT_STATUS status = HSAKMT_CALL(hsaKmtHandleImport(&desc, &res, &hflags));
-    if (status != HSAKMT_STATUS_SUCCESS) return HSA_STATUS_ERROR;
+    if (status != HSAKMT_STATUS_SUCCESS) {
+      rocr::os::DmaBufClose(&res.dmabuf_fd);
+      return HSA_STATUS_ERROR;
+    }
+
+    if (dmabuf_info != nullptr) {
+      if (QueryDmaBufInfo(res.dmabuf_fd, dmabuf_info) != HSA_STATUS_SUCCESS) {
+        *dmabuf_info = {};
+      }
+    }
 
     handle->handle = reinterpret_cast<uint64_t>(res.buf_handle);
     if (rocr::os::DmaBufClose(&res.dmabuf_fd) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;

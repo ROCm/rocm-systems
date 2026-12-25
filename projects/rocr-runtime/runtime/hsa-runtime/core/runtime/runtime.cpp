@@ -608,8 +608,10 @@ hsa_status_t Runtime::FindDriverMemoryHandle(const void* ptr, const Agent* reque
     const MappedHandle& mappedHandle = mapped_it->second;
     const auto* mapped_base = reinterpret_cast<const uint8_t*>(mapped_it->first);
     if (ptr >= mapped_base && ptr < mapped_base + mappedHandle.size) {
-      // Imported handles have no owning region, so resolve the owner null-safely.
-      const MemoryRegion* owner_region = mappedHandle.mem_handle->region;
+      // An imported handle's own driver_handle holds no buffer object, even when its placement
+      // resolved to a local region; every agent goes through its per-agent import below.
+      const MemoryRegion* owner_region =
+          mappedHandle.mem_handle->imported ? nullptr : mappedHandle.mem_handle->region;
       const Agent* owner = owner_region ? owner_region->owner() : nullptr;
       if (owner != nullptr && owner->driver().kernel_driver_type_ == requesting_driver) {
         *base = const_cast<void*>(mapped_it->first);
@@ -4846,8 +4848,15 @@ Runtime::MappedHandleAllowedAgent::MappedHandleAllowedAgent(MappedHandle* _mappe
 
   hsa_status_t status;
   if (memHandle->imported && memHandle->is_fabric_handle) {
+    core::DmaBufInfo info = {};
+    core::DmaBufInfo* info_ptr = (memHandle->region == nullptr) ? &info : nullptr;
     status = targetAgent->driver().ImportMemoryHandle(
-        *targetAgent, &driver_handle, ShareType::FABRIC_HANDLE, &memHandle->driver_handle);
+        *targetAgent, &driver_handle, ShareType::FABRIC_HANDLE, &memHandle->driver_handle,
+        nullptr, info_ptr);
+    if (status == HSA_STATUS_SUCCESS && info_ptr != nullptr && info.size != 0) {
+      memHandle->region = core::Runtime::runtime_singleton_->ResolveImportedRegion(info);
+      memHandle->driver_handle.size = info.size;
+    }
   } else {
     status = targetAgent->driver().ImportMemoryHandle(
         *targetAgent, &driver_handle, ShareType::DMABUF_FD, &memHandle->driver_handle);
@@ -4897,12 +4906,18 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
       core::Agent* defaultDrm = gpus[0];
 
       core::DriverMemoryHandle imported = {};
+      core::DmaBufInfo info = {};
+      core::DmaBufInfo* info_ptr =
+          (memHandle->is_fabric_handle && memHandle->region == nullptr) ? &info : nullptr;
       hsa_status_t status = defaultDrm->driver().ImportMemoryHandle(
           *defaultDrm, &imported,
           memHandle->is_fabric_handle ? ShareType::FABRIC_HANDLE : ShareType::DMABUF_FD,
-          &memHandle->driver_handle);
+          &memHandle->driver_handle, nullptr, info_ptr);
       if (status != HSA_STATUS_SUCCESS) return status;
 
+      if (info_ptr != nullptr && info.size != 0) {
+        memHandle->region = core::Runtime::runtime_singleton_->ResolveImportedRegion(info);
+      }
       memHandle->driver_handle.handle = imported.handle;
       memHandle->driver_handle.size = imported.size;
       memHandle->driver_handle.mmap_offset = imported.mmap_offset;
