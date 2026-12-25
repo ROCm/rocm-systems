@@ -55,9 +55,17 @@ void ds_calculate_addresses(const DsMachineInst &inst, amdgpu::Wavefront &wf,
   }
 
   // The B64 forms require eight-byte addresses, including the immediate offset.
-  // The manual does not specify a numerical alignment for the packed B96 form;
-  // do not infer twelve- or sixteen-byte alignment from its payload width.
+  // DS_READ_B96_TR_B6 (aliased to DS_READ_B128_TR_B6 in the CDNA4 ISA XML)
+  // silently masks each active lane's LDS byte offset down to 16-byte alignment
+  // (& ~0xf) on MI350X silicon before reading its 12-byte lane payload.
   if (!b64) {
+    for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+      if (!(d.exec_mask & (uint64_t{1} << lane))) {
+        continue;
+      }
+      const uint64_t address = d.per_lane_addr[lane] - wf.lds_base();
+      d.per_lane_addr[lane] = wf.lds_base() + (address & ~uint64_t{0xf});
+    }
     return;
   }
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {

@@ -698,6 +698,8 @@ CDNA_VOP3_INTEGER16_PRESERVE_HIGH = {
     'V_MAX3_U16',
     'V_MED3_I16',
     'V_MED3_U16',
+    'V_ASHR_PK_I8_I32',
+    'V_ASHR_PK_U8_I32',
 }
 
 
@@ -801,7 +803,7 @@ def gen_integer16(ctx: ExecuteContext) -> str | None:
     )
     shape = f'{count}, true' if zero_high else str(count)
     if full_sources:
-        shape = f'{count}, {str(arch in ("cdna3", "cdna4")).lower()}, true'
+        shape = f'{count}, {str(zero_high).lower()}, true'
     if (
         arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2')
         and not is_vop3
@@ -1039,7 +1041,7 @@ def gen_bitop3(ctx: ExecuteContext) -> str | None:
         '  uint64_t modifiers = (inst_.omod << 6) | (inst_.abs << 3) | inst_.neg;',
         '  modifiers |= inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u;',
     ]
-    if half and arch == 'cdna5':
+    if half:
         lines += [
             '  const uint32_t opsel = amdgpu::vop3_opsel(inst_);',
             '  modifiers |= ((opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |',
@@ -1049,7 +1051,7 @@ def gen_bitop3(ctx: ExecuteContext) -> str | None:
         ]
     func = 'rj_internal_arith_' + mnemonic.lower()
     if half:
-        bridge = f'execute_integer16<3, {str(arch == "cdna4").lower()}>'
+        bridge = 'execute_integer16<3>'
         inputs = ', '.join([ctx.src_ops[0]] + ['&' + src for src in ctx.src_ops[1:]])
     else:
         bridge = 'execute_ternary32'

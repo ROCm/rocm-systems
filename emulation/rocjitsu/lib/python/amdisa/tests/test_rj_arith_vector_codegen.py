@@ -770,8 +770,7 @@ def test_byte_shift_reads_full_words_and_selects_only_destination(arch):
 
     for name in ('V_ASHR_PK_I8_I32', 'V_ASHR_PK_U8_I32'):
         body = gen_integer16(context(arch, name, ['d'], ['a', 'b', 'c'], True))
-        zero_high = str(arch == 'cdna4').lower()
-        assert f'execute_integer16<3, {zero_high}, true>' in body
+        assert 'execute_integer16<3, false, true>' in body
         assert 'RJ_INTERNAL_ARITH_ALU_HIGH_D' in body
         assert 'RJ_INTERNAL_ARITH_ALU_HIGH_A' not in body
         assert 'RJ_INTERNAL_ARITH_ALU_CLAMP' not in body
@@ -827,9 +826,9 @@ def test_bitop3_truth_table_and_destination_contract(arch, bits):
     )
     assert '(inst_.omod << 6) | (inst_.abs << 3) | inst_.neg' in body
     assert_routes_to(body, f'rj_internal_arith_v_bitop3_b{bits}')
-    assert ('RJ_INTERNAL_ARITH_ALU_HIGH_A' in body) == (arch == 'cdna5' and bits == 16)
+    assert ('RJ_INTERNAL_ARITH_ALU_HIGH_A' in body) == (bits == 16)
     if bits == 16:
-        assert f'execute_integer16<3, {str(arch == "cdna4").lower()}>' in body
+        assert 'execute_integer16<3>' in body
     else:
         assert 'execute_ternary32' in body
 
