@@ -1669,6 +1669,7 @@ uint64_t CommandProcessor::register_queue(ComputeQueueConfig config, bool fanout
   ComputeQueueRecord queue(std::move(config));
   queue.address_space_lease = std::move(*address_space_lease);
   queue.fanout_replica = fanout_replica;
+  queue.faulted = queue.initially_faulted;
   if (!fanout_replica && queue.uses_kfd_queue_abi && queue.queue_desc_va != 0 && !cus_.empty() &&
       cus_[0]->config().arch == rocjitsu::IsaFamily::Cdna5 &&
       publish_async_scratch_capability(queue) != VmAccessOutcome::Complete) {
@@ -1851,9 +1852,13 @@ void CommandProcessor::drain_doorbell_inbox() {
   for (const DoorbellNotification &notification : notifications) {
     const std::vector<ComputeQueueRecord>::iterator queue = std::ranges::find(
         compute_queues_, notification.registration_id, &ComputeQueueRecord::registration_id);
-    if (queue != compute_queues_.end()) {
-      queue->last_doorbell = notification.value;
+    if (queue == compute_queues_.end()) {
+      continue;
     }
+    // Producers of one AQL queue can ring out of reservation order.
+    const bool armed = queue->last_doorbell != std::numeric_limits<uint64_t>::max();
+    queue->last_doorbell =
+        armed ? std::max(queue->last_doorbell, notification.value) : notification.value;
   }
 }
 
@@ -1952,8 +1957,8 @@ CommandProcessor::prepare_preempt_queue_registration(uint64_t registration_id) n
 }
 
 QueuePrepareCloseStatus
-CommandProcessor::prepare_close_queue_registration(uint64_t registration_id,
-                                                   QueueCloseMode mode) noexcept {
+CommandProcessor::prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode,
+                                                   QueuePreemptionState *preemption) noexcept {
   if (!engine()) {
     std::lock_guard lock(hw_queue_mutex_);
     for (auto &queue : compute_queues_) {
@@ -1961,7 +1966,7 @@ CommandProcessor::prepare_close_queue_registration(uint64_t registration_id,
     }
     service_command_streams(0);
   }
-  return close_queue_registration(registration_id, mode);
+  return close_queue_registration(registration_id, mode, preemption);
 }
 
 bool CommandProcessor::unregister_queue_registration(uint64_t registration_id) {
@@ -1969,8 +1974,9 @@ bool CommandProcessor::unregister_queue_registration(uint64_t registration_id) {
          QueuePrepareCloseStatus::Ready;
 }
 
-QueuePrepareCloseStatus CommandProcessor::close_queue_registration(uint64_t registration_id,
-                                                                   QueueCloseMode mode) noexcept {
+QueuePrepareCloseStatus
+CommandProcessor::close_queue_registration(uint64_t registration_id, QueueCloseMode mode,
+                                           QueuePreemptionState *preemption) noexcept {
   if (registration_id == 0) {
     return QueuePrepareCloseStatus::Faulted;
   }
@@ -2025,6 +2031,19 @@ QueuePrepareCloseStatus CommandProcessor::close_queue_registration(uint64_t regi
       queue_id = queue->queue_id;
       process_id = queue->process_id;
       cancel_queue_dispatches(*queue);
+      // A compute unit can mark an effect until cancel_queue_dispatches() returns.
+      if (preemption != nullptr && queue->packet_format == QueuePacketFormat::Aql) {
+        preemption->terminal =
+            queue->faulted || std::ranges::any_of(queue->entries, [](const DispatchEntry &entry) {
+              const bool signal_stored =
+                  entry.completion_signal != 0 &&
+                  (entry.completion_notified || entry.completion_publication.guest_visible());
+              return signal_stored ||
+                     (entry.execution_effect_possible
+                          ? entry.execution_effect_possible->load(std::memory_order_acquire)
+                          : entry.execution_begun);
+            });
+      }
       drop_replicas = queue->xcd_fanout;
       for (const DispatchEntry &entry : queue->entries) {
         dispatch_launch_metadata_.erase(entry.dispatch_id);
@@ -4479,6 +4498,46 @@ AqlAdmissionResult CommandProcessor::request_dynamic_scratch(ComputeQueueRecord 
   }
 }
 
+VmAccessOutcome CommandProcessor::recover_scratch_request(ComputeQueueRecord &queue,
+                                                          const GpuVmAccess &transaction_access,
+                                                          uint64_t packet_index, uint64_t status) {
+  constexpr uint64_t kQueueInactiveSignalOffset = offsetof(amd_queue_t, queue_inactive_signal);
+  constexpr uint32_t kSignalValueOffset = 8;
+  // ROCr's scratch notifier ORs this bit into the signal of a request it retries.
+  constexpr uint64_t kScratchRetryNotification = 0x8000000000000000ull;
+
+  uint64_t signal_address = 0;
+  if (queue.queue_desc_va != 0) {
+    const VmAccessOutcome outcome =
+        read_gpu_block(transaction_access, queue.queue_desc_va + kQueueInactiveSignalOffset,
+                       &signal_address, sizeof(signal_address));
+    if (outcome != VmAccessOutcome::Complete) {
+      return outcome;
+    }
+  }
+  // request_dynamic_scratch() publishes only through a valid signal handle.
+  if (signal_address != 0 && (signal_address & 0x3f) == 0) {
+    const AtomicLoadResult published =
+        transaction_access.atomic_load(signal_address + kSignalValueOffset, sizeof(uint64_t));
+    if (published.outcome != VmAccessOutcome::Complete) {
+      return published.outcome;
+    }
+    if ((published.value & ~kScratchRetryNotification) == status) {
+      QueueScratchRequestState &state = queue.scratch_request;
+      state.phase = QueueScratchRequestPhase::WaitingForRuntime;
+      state.packet_index = packet_index;
+      state.status = status;
+      state.signal_address = signal_address;
+      util::Logger::cp([&](auto &os) {
+        os << std::format("DYNAMIC_SCRATCH_RECOVERED q={} packet={} status={:#x}", queue.queue_id,
+                          packet_index, status);
+      });
+    }
+  }
+  queue.scratch_request_recovery_checked = true;
+  return VmAccessOutcome::Complete;
+}
+
 VmAccessOutcome CommandProcessor::advance_scratch_reclaim(ComputeQueueRecord &queue,
                                                           const DispatchEntry &entry) {
   constexpr uint64_t kQueueInactiveSignalOffset = offsetof(amd_queue_t, queue_inactive_signal);
@@ -4827,6 +4886,24 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     }
 
     if (private_segment_fixed_size > 0) {
+      constexpr uint64_t kInsufficientScratchWave64 = 0x1;
+      constexpr uint64_t kInsufficientScratchWave32 = 0x401;
+      const uint64_t scratch_request_status =
+          wave_size == 32 ? kInsufficientScratchWave32 : kInsufficientScratchWave64;
+      // Only MES REMOVE_QUEUE preempts a queue, and MesBlockModel::attach_engine() gives MES queues
+      // explicit doorbells, so only such a queue can hold a request from a preempted registration.
+      if (queue.doorbell_mode == QueueDoorbellMode::Explicit &&
+          !queue.scratch_request_recovery_checked) {
+        const VmAccessOutcome recovered = recover_scratch_request(
+            queue, transaction_access, aql_packet_id, scratch_request_status);
+        if (recovered != VmAccessOutcome::Complete) {
+          return admission_from_vm_outcome(recovered);
+        }
+        if (queue.scratch_request.active()) {
+          return {.status = AqlAdmissionStatus::Blocked};
+        }
+      }
+
       uint32_t queue_caps = 0;
       VmAccessOutcome outcome =
           read_gpu_block(transaction_access, queue_ptr + offsetof(amd_queue_v2_t, caps),
@@ -4985,11 +5062,8 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
       }
 
       if (requires_dynamic_scratch) {
-        constexpr uint64_t kInsufficientScratchWave64 = 0x1;
-        constexpr uint64_t kInsufficientScratchWave32 = 0x401;
-        const uint64_t status =
-            wave_size == 32 ? kInsufficientScratchWave32 : kInsufficientScratchWave64;
-        return request_dynamic_scratch(queue, transaction_access, aql_packet_id, status);
+        return request_dynamic_scratch(queue, transaction_access, aql_packet_id,
+                                       scratch_request_status);
       }
 
       uint32_t queue_properties = 0;

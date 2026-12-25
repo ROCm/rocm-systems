@@ -31,6 +31,8 @@ public:
   void deliver(uint32_t process_id, uint32_t event_id) const;
   void notify_idle(uint32_t process_id) const;
   void report_vm_fault(uint32_t process_id, uint64_t address, VmAccessKind access) const;
+  void report_queue_exception(uint32_t process_id, uint64_t doorbell_offset,
+                              uint64_t exception_mask) const;
   explicit operator bool() const { return state_ != nullptr; }
 
 private:
@@ -53,10 +55,13 @@ public:
       std::function<void(uint32_t process_id, uint64_t address, VmAccessKind access)>;
 
   using IdleCallback = std::function<void(uint32_t process_id)>;
+  using QueueExceptionCallback =
+      std::function<void(uint32_t process_id, uint64_t doorbell_offset, uint64_t exception_mask)>;
 
   InterruptSubscription() = default;
   explicit InterruptSubscription(Callback callback, VmFaultCallback vm_fault_callback = {},
-                                 IdleCallback idle_callback = {});
+                                 IdleCallback idle_callback = {},
+                                 QueueExceptionCallback queue_exception_callback = {});
   ~InterruptSubscription();
   InterruptSubscription(InterruptSubscription &&other) noexcept;
   InterruptSubscription &operator=(InterruptSubscription &&other) noexcept;
@@ -77,9 +82,11 @@ class InterruptSink::State {
 public:
   State(InterruptSubscription::Callback callback,
         InterruptSubscription::VmFaultCallback vm_fault_callback,
-        InterruptSubscription::IdleCallback idle_callback)
+        InterruptSubscription::IdleCallback idle_callback,
+        InterruptSubscription::QueueExceptionCallback queue_exception_callback)
       : callback_(std::move(callback)), vm_fault_callback_(std::move(vm_fault_callback)),
-        idle_callback_(std::move(idle_callback)) {}
+        idle_callback_(std::move(idle_callback)),
+        queue_exception_callback_(std::move(queue_exception_callback)) {}
 
   void deliver(uint32_t process_id, uint32_t event_id) {
     InterruptSubscription::Callback callback;
@@ -123,6 +130,21 @@ public:
     callback(process_id);
   }
 
+  void report_queue_exception(uint32_t process_id, uint64_t doorbell_offset,
+                              uint64_t exception_mask) {
+    InterruptSubscription::QueueExceptionCallback callback;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!active_ || !queue_exception_callback_) {
+        return;
+      }
+      callback = queue_exception_callback_;
+      ++callbacks_in_flight_;
+    }
+    CallbackLease lease(this);
+    callback(process_id, doorbell_offset, exception_mask);
+  }
+
   void revoke_and_drain() {
     const uint64_t callbacks_on_this_thread = CallbackLease::count(this);
     std::unique_lock<std::mutex> lock(mutex_);
@@ -133,6 +155,7 @@ public:
     callback_ = {};
     vm_fault_callback_ = {};
     idle_callback_ = {};
+    queue_exception_callback_ = {};
   }
 
 private:
@@ -170,6 +193,7 @@ private:
   InterruptSubscription::VmFaultCallback vm_fault_callback_;
   // Synthetic queue-idle notification, separate from packet event context zero.
   InterruptSubscription::IdleCallback idle_callback_;
+  InterruptSubscription::QueueExceptionCallback queue_exception_callback_;
   uint64_t callbacks_in_flight_ = 0;
   bool active_ = true;
 };
@@ -193,12 +217,20 @@ inline void InterruptSink::report_vm_fault(uint32_t process_id, uint64_t address
   }
 }
 
-inline InterruptSubscription::InterruptSubscription(Callback callback,
-                                                    VmFaultCallback vm_fault_callback,
-                                                    IdleCallback idle_callback) {
-  if (callback || vm_fault_callback || idle_callback) {
+inline void InterruptSink::report_queue_exception(uint32_t process_id, uint64_t doorbell_offset,
+                                                  uint64_t exception_mask) const {
+  if (state_) {
+    state_->report_queue_exception(process_id, doorbell_offset, exception_mask);
+  }
+}
+
+inline InterruptSubscription::InterruptSubscription(
+    Callback callback, VmFaultCallback vm_fault_callback, IdleCallback idle_callback,
+    QueueExceptionCallback queue_exception_callback) {
+  if (callback || vm_fault_callback || idle_callback || queue_exception_callback) {
     state_.store(std::make_shared<InterruptSink::State>(
-                     std::move(callback), std::move(vm_fault_callback), std::move(idle_callback)),
+                     std::move(callback), std::move(vm_fault_callback), std::move(idle_callback),
+                     std::move(queue_exception_callback)),
                  std::memory_order_release);
   }
 }

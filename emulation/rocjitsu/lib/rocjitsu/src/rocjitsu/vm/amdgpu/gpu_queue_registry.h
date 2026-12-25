@@ -277,7 +277,7 @@ struct QueueRegistrationRequest {
   /// and native PM4 queues supply zero. Bindings that leave it unset load the
   /// already-published cursor from the consumer pointer address on first service.
   std::optional<uint64_t> initial_consumer_cursor = std::nullopt;
-  /// A preempted SDMA queue may have retired a packet that ended in a fault.
+  /// The MQD records that the preempted queue cannot be resumed.
   bool initially_terminal = false;
   QueueAbi abi = QueueAbi::Generic;
   uint64_t queue_descriptor_address = 0;

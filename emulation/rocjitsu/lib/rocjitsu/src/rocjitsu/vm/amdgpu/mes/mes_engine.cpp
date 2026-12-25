@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/mes/mes_engine.h"
+
+#include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/mes/mes_protocol.h"
 
 #include "rocjitsu/vm/amdgpu/queue_registers.h"
@@ -164,8 +166,10 @@ MesEngine::QueueLookup MesEngine::queue_from_mqd(uint64_t mqd_address, MesQueueK
                        .ring_base = mqd.hqd.ring_base,
                        .read_pointer_address = mqd.hqd.read_pointer_address,
                        .write_pointer_address = mqd.hqd.write_pointer_address,
+                       .mqd_address = mqd_address,
                        .ring_dwords = mqd.hqd.ring_dwords,
                        .doorbell_offset = mqd.hqd.doorbell_offset,
+                       .compute_error = mqd.error,
                        // ADD_QUEUE activates the MQD even with HQD_ACTIVE and DOORBELL_EN clear.
                        .active = true,
                        .aql = mqd.aql,
@@ -300,6 +304,8 @@ bool MesEngine::register_compute_queue(Queue &queue) {
                        .queue_id = queue.queue_id};
   request->doorbell =
       callbacks_.queue_doorbell(static_cast<uint32_t>(queue.doorbell_offset), format);
+  request->initially_terminal =
+      queue.aql && (queue.compute_error & protocol_.compute_aql_error_mask) != 0;
   queue.queue_handle = queue_registry_.register_queue(*request);
   return static_cast<bool>(queue.queue_handle);
 }
@@ -442,6 +448,12 @@ VmAccessOutcome MesEngine::remove_queue(uint64_t doorbell_offset, PendingMesFram
       return closed.status == QueueCloseStatus::Busy ? VmAccessOutcome::Unavailable
                                                      : VmAccessOutcome::Faulted;
     }
+    if (queue->kind == MesQueueKind::Compute && queue->aql && closed.preemption.terminal) {
+      util::Logger::warn(std::format("{}: removed AQL queue at doorbell {:#x} cannot be resumed",
+                                     diagnostic_name_, doorbell_offset));
+      pending.aql_error_ = AqlQueueError{queue->mqd_address,
+                                         queue->compute_error | protocol_.compute_aql_error_mask};
+    }
     if (queue->kind == MesQueueKind::Sdma && closed.preemption.consumer_cursor) {
       pending.sdma_save_ =
           SdmaQueueSave{queue->mqd_address, *closed.preemption.consumer_cursor, std::nullopt};
@@ -480,7 +492,8 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(const MesOperation &oper
     const uint64_t mqd_address = add->mqd_address;
     // A second MES ring can restore this MQD while the first is retrying its save.
     for (const auto &[doorbell, other] : pending_mes_frames_) {
-      if (other.sdma_save_ && other.sdma_save_->mqd_address == mqd_address) {
+      if ((other.sdma_save_ && other.sdma_save_->mqd_address == mqd_address) ||
+          (other.aql_error_ && other.aql_error_->mqd_address == mqd_address)) {
         return other.phase_ == MesFramePhase::Terminal ? other.terminal_outcome_
                                                        : VmAccessOutcome::Unavailable;
       }
@@ -502,6 +515,18 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(const MesOperation &oper
     std::shared_ptr<PhysicalMemoryAccess> physical_memory;
     if (mapped.kind == MesQueueKind::Compute || mapped.kind == MesQueueKind::Sdma) {
       physical_memory = context.make_physical_memory();
+    }
+    const bool aql_error = mapped.kind == MesQueueKind::Compute && mapped.aql &&
+                           (mapped.compute_error & protocol_.compute_aql_error_mask) != 0;
+    uint64_t aql_write_index = 0;
+    if (mapped.kind == MesQueueKind::Compute && mapped.aql && !aql_error &&
+        add->write_pointer_mc != 0) {
+      const AtomicLoadResult loaded =
+          pending.access_.atomic_load(add->write_pointer_mc, sizeof(uint64_t));
+      if (loaded.outcome != VmAccessOutcome::Complete) {
+        return loaded.outcome;
+      }
+      aql_write_index = loaded.value;
     }
     if (mapped.kind == MesQueueKind::Compute &&
         !bind_process_address_space(mapped, physical_memory, created_address_space)) {
@@ -536,7 +561,7 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(const MesOperation &oper
         return amdgpu::VmAccessOutcome::Faulted;
       }
       if (producer > mapped.initial_read_pointer) {
-        pending.sdma_resume_ = SdmaQueueResume{mapped.queue_handle, producer};
+        pending.queue_resume_ = QueueResume{mapped.queue_handle, producer};
       }
     }
     if (mapped.kind == MesQueueKind::Compute) {
@@ -548,12 +573,19 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(const MesOperation &oper
                                        mapped.doorbell_offset));
         return amdgpu::VmAccessOutcome::Faulted;
       }
+      // An explicit AQL doorbell names the last packet, not the next cursor.
+      if (aql_write_index != 0) {
+        pending.queue_resume_ = QueueResume{mapped.queue_handle, aql_write_index - 1};
+      }
     }
     const amdgpu::VmAccessOutcome committed = commit_queue(mapped, created_address_space);
     if (committed != amdgpu::VmAccessOutcome::Complete) {
       util::Logger::warn(std::format("{}: cannot commit queue at doorbell {:#x}", diagnostic_name_,
                                      mapped.doorbell_offset));
       return committed;
+    }
+    if (aql_error) {
+      pending.queue_exception_ = QueueException{mapped.process_id, mapped.doorbell_offset};
     }
   } else if (const auto *remove = std::get_if<MesRemoveQueue>(&operation)) {
     const uint64_t doorbell_offset = remove->doorbell_offset;
@@ -605,14 +637,30 @@ amdgpu::VmAccessOutcome MesEngine::publish_mes_frame(PendingMesFrame &pending) {
 
   // A replacement can roll back until commit_queue succeeds. Dispatch once
   // after commit, even if publication of the MES completion has to retry.
-  if (pending.sdma_resume_) {
-    const SdmaQueueResume &resume = *pending.sdma_resume_;
+  if (pending.queue_resume_) {
+    const QueueResume &resume = *pending.queue_resume_;
     if (!queue_registry_.submit_producer(resume.handle, resume.producer)) {
       pending.phase_ = MesFramePhase::Terminal;
       pending.terminal_outcome_ = VmAccessOutcome::Faulted;
       return pending.terminal_outcome_;
     }
-    pending.sdma_resume_.reset();
+    pending.queue_resume_.reset();
+  }
+  // The ADD_QUEUE completion does not say that the queue admits no packet.
+  if (pending.queue_exception_) {
+    interrupt_sink_.report_queue_exception(pending.queue_exception_->process_id,
+                                           pending.queue_exception_->doorbell_offset,
+                                           kAqlQueueWaveAbort);
+    pending.queue_exception_.reset();
+  }
+  if (pending.aql_error_) {
+    const VmAccessOutcome outcome =
+        publish(pending.aql_error_->mqd_address + protocol_.compute_error_offset,
+                pending.aql_error_->error);
+    if (outcome != VmAccessOutcome::Complete) {
+      return outcome;
+    }
+    pending.aql_error_.reset();
   }
   if (pending.sdma_save_) {
     SdmaQueueSave &save = *pending.sdma_save_;

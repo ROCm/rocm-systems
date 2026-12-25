@@ -74,6 +74,13 @@ constexpr uint8_t kModelledInstance = 0;
 /// @brief GFX CP end-of-pipe interrupt identifiers consumed by KFD.
 constexpr uint8_t kGraphicsInterruptClient = 0x14;
 constexpr uint8_t kCpEndOfPipeSource = 181;
+constexpr uint8_t kSqInterruptMessageSource = 239;
+constexpr uint32_t kSqInterruptPrivileged = 1u << 26;
+constexpr uint32_t kSqInterruptTrapCodeShift = 10;
+constexpr uint32_t kSqInterruptTrapCodeBits = 14;
+constexpr uint32_t kSqInterruptDoorbellIdMask = 0x3ff;
+constexpr uint32_t kSqInterruptInstructionEncoding = 1u << 6;
+constexpr uint64_t kKfdDoorbellBytes = 8;
 constexpr uint8_t kUtcl2InterruptClient = 0x1b;
 constexpr uint8_t kUtcl2VmFaultSource = 0;
 constexpr uint8_t kFirstComputeVmid = 1;
@@ -193,6 +200,10 @@ GpuPciDevice::GpuPciDevice(std::string name, const GpuPciDeviceSpec &spec, BarAc
         },
         [this](uint32_t process_id, uint64_t address, amdgpu::VmAccessKind access) {
           enqueue_vm_fault_interrupt(process_id, address, access);
+        },
+        {},
+        [this](uint32_t process_id, uint64_t doorbell_offset, uint64_t exception_mask) {
+          enqueue_queue_exception_interrupt(process_id, doorbell_offset, exception_mask);
         });
   }
 
@@ -755,6 +766,29 @@ void GpuPciDevice::enqueue_vm_fault_interrupt(uint32_t process_id, uint64_t addr
   });
 }
 
+void GpuPciDevice::enqueue_queue_exception_interrupt(uint32_t process_id, uint64_t doorbell_offset,
+                                                     uint64_t exception_mask) {
+  if (process_id == 0 || process_id > std::numeric_limits<uint16_t>::max() ||
+      (exception_mask >> kSqInterruptTrapCodeBits) != 0) {
+    util::Logger::warn(std::format("{}: cannot deliver queue exception {:#x} for PASID {}", name(),
+                                   exception_mask, process_id));
+    return;
+  }
+  // Equals KFD's doorbell id while the process's 1024-doorbell slice starts at an even BAR page.
+  const uint32_t doorbell_id =
+      static_cast<uint32_t>(doorbell_offset / kKfdDoorbellBytes) & kSqInterruptDoorbellIdMask;
+  const uint32_t context_id0 =
+      kSqInterruptPrivileged |
+      (static_cast<uint32_t>(exception_mask) << kSqInterruptTrapCodeShift) | doorbell_id;
+  (void)enqueue_interrupt({.client_id = kGraphicsInterruptClient,
+                           .source_id = kSqInterruptMessageSource,
+                           .vmid = kFirstGfx121KfdVmid,
+                           .pasid = static_cast<uint16_t>(process_id),
+                           .node_id = kFirstXccInterruptNode,
+                           .data = {context_id0, kSqInterruptInstructionEncoding}},
+                          InterruptRequestKind::QueueException);
+}
+
 void GpuPciDevice::drain_interrupts() {
   std::deque<InterruptRequest> requests;
   {
@@ -780,6 +814,11 @@ void GpuPciDevice::drain_interrupts() {
       if (!delivered) {
         util::Logger::warn(std::format("{}: could not deliver CP event {} for PASID {}", name(),
                                        request.entry.data[0], request.entry.pasid));
+      }
+    } else if (request.kind == InterruptRequestKind::QueueException) {
+      if (!delivered) {
+        util::Logger::warn(std::format("{}: could not deliver queue exception for PASID {}", name(),
+                                       request.entry.pasid));
       }
     } else {
       util::Logger::cp([&](auto &os) {
@@ -943,6 +982,12 @@ void GpuPciDevice::deliver_cp_interrupt_for_test(uint32_t process_id, uint32_t e
 void GpuPciDevice::report_vm_fault_for_test(uint32_t process_id, uint64_t address,
                                             amdgpu::VmAccessKind access) {
   enqueue_vm_fault_interrupt(process_id, address, access);
+}
+
+void GpuPciDevice::report_queue_exception_for_test(uint32_t process_id, uint64_t doorbell_offset,
+                                                   uint64_t exception_mask) {
+  interrupt_subscription_.sink().report_queue_exception(process_id, doorbell_offset,
+                                                        exception_mask);
 }
 
 std::thread::id GpuPciDevice::last_cp_interrupt_thread_for_test() {
