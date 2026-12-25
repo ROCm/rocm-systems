@@ -62,9 +62,11 @@ class WorkDir:
             (libs / ".kpack" / "rccl_lib_gfx950.kpack").write_bytes(b"kpack")
             (ctx / tm.OVERLAY_DOCKERFILES[phase]).write_text(
                 f"FROM base\nCOPY {name}/ /tmp/rccl_ci/\n")
-        scripts = "jax-maxtext" if family == "maxtext" else "primus_megatron-lm"
+        scripts = {"maxtext": "jax-maxtext", "sglang": "sglang"}.get(
+            family, "primus_megatron-lm")
         (self.path / "scripts" / scripts).mkdir(parents=True)
-        (self.path / "scripts" / scripts / "run.sh").write_text("#!/bin/bash\n")
+        entry = "run_infx.sh" if family == "sglang" else "run.sh"
+        (self.path / "scripts" / scripts / entry).write_text("#!/bin/bash\n")
         if family == "maxtext":
             (ctx / "Primus").mkdir()
             (ctx / "Primus" / "primus-cli").write_text("#!/bin/bash\n")
@@ -169,6 +171,14 @@ class WriteReproBundleTest(unittest.TestCase):
 
     def test_megatron_bundle(self):
         self.check_bundle("llama-3.1-70b-training")
+
+    def test_single_node_bundle_carries_its_run_script(self):
+        workload = "glm-5.2-dcp-sglang"
+        bundle, _ = self.check_bundle(workload)
+        self.assertEqual((bundle / "run_one_node.sh").read_text(), tm.RUN_ONE_NODE)
+        self.assertIn("bash run_one_node.sh", (bundle / "REPRO.md").read_text())
+        self.assertIn(tm.WORKLOAD_CONFIGS[workload]["mad_ref"],
+                      (bundle / "repro.env").read_text())
 
     def test_maxtext_bundle_carries_primus(self):
         bundle, _ = self.check_bundle("llama-3.1-405b-maxtext")

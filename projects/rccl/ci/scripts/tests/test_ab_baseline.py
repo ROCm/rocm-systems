@@ -317,6 +317,13 @@ class StageBothPhases(unittest.TestCase):
         mad.write_text("ARG BASE_DOCKER=rocm/base:tag\nFROM $BASE_DOCKER\nRUN echo payload\n")
         self.check_pair("sglang-disagg")
 
+    def test_sglang(self):
+        # Only the serving Dockerfile: picking the disagg one fails.
+        mad = self.work / "MAD" / tm.SGLANG_SERVING_MAD_DOCKERFILE
+        mad.parent.mkdir(parents=True)
+        mad.write_text("ARG BASE_DOCKER=rocm/base:tag\nFROM $BASE_DOCKER\nRUN echo payload\n")
+        self.check_pair("sglang")
+
 
 class MainPhaseLibraries(unittest.TestCase):
     """main() hands each phase its own build's library, not the other's."""
