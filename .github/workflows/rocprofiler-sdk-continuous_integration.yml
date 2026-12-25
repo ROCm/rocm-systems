@@ -44,10 +44,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Needed to push/pull cached Docker layers + GHCR images
+# Read-only: the jobs pull their containers from docker.io with their own credentials, and
+# push nothing to GitHub Packages.
 permissions:
   contents: read
-  packages: write
+  packages: read
 
 env:
   # TODO(jrmadsen): replace LD_RUNPATH_FLAG, GPU_TARGETS, etc. with internal handling in cmake
@@ -158,7 +159,7 @@ jobs:
           echo "GIT_CONFIG_GLOBAL=${git_config_dir}/config" >> "$GITHUB_ENV"
 
       - name: Clone rocm-systems
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           submodules: false
           set-safe-directory: true
@@ -178,7 +179,7 @@ jobs:
           { echo "paths<<EOF"; cat .git-submodule-paths; echo "EOF"; } >> "$GITHUB_OUTPUT"
 
       - name: Restore submodule cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ steps.submods.outputs.paths }}
@@ -235,13 +236,17 @@ jobs:
         timeout-minutes: 30
         shell: bash
         working-directory: projects/rocprofiler-sdk
+        env:
+          # Passed through the environment, not expanded in the script: the branch name
+          # (github.ref_name) comes from the pull request.
+          CI_RUN_NAME: ${{ github.repository }}-${{ github.ref_name }}-${{ matrix.system.os }}-${{ matrix.system.gpu }}-core
         run: |
           export PATH=${{ env.ROCM_PATH }}/bin:${{ env.ROCM_PATH }}/llvm/bin:$PATH
           source ${GITHUB_WORKSPACE}/${{ env.PYTHON_VENV_PATH }}/bin/activate
           LD_LIBRARY_PATH=${{ env.ROCM_PATH }}/lib:${{ env.ROCM_PATH }}/llvm/lib:$LD_LIBRARY_PATH \
           python3 ./source/scripts/run-ci.py \
             -B build \
-            --name ${{ github.repository }}-${{ github.ref_name }}-${{ matrix.system.os }}-${{ matrix.system.gpu }}-core \
+            --name "${CI_RUN_NAME}" \
             --build-jobs 16 \
             --mode ${CI_MODE} \
             --site ${{ needs.ci_config.outputs.gfx94x_runner }} \
@@ -339,7 +344,7 @@ jobs:
 
       - name: Archive production artifacts
         if: ${{ github.event_name == 'workflow_dispatch' && contains(matrix.system.gpu, env.CORE_EXT_RUNNER) }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installers-deb
           path: |
@@ -386,7 +391,7 @@ jobs:
           echo "GIT_CONFIG_GLOBAL=${git_config_dir}/config" >> "$GITHUB_ENV"
 
       - name: Clone rocm-systems
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           submodules: false
           set-safe-directory: true
@@ -406,7 +411,7 @@ jobs:
           { echo "paths<<EOF"; cat .git-submodule-paths; echo "EOF"; } >> "$GITHUB_OUTPUT"
 
       - name: Restore submodule cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ steps.submods.outputs.paths }}
@@ -511,11 +516,15 @@ jobs:
         timeout-minutes: 30
         shell: bash
         working-directory: projects/rocprofiler-sdk
+        env:
+          # Passed through the environment, not expanded in the script: the branch name
+          # (github.ref_name) comes from the pull request.
+          CI_RUN_NAME: ${{ github.repository }}-${{ github.ref_name }}-${{ matrix.system.os }}-${{ matrix.system.gpu }}-core
         run: |
           export PATH=/opt/rh/gcc-toolset-11/root/usr/bin:$PATH
           source ${GITHUB_WORKSPACE}/${{ env.PYTHON_VENV_PATH }}/bin/activate
           python3 ./source/scripts/run-ci.py -B build \
-            --name ${{ github.repository }}-${{ github.ref_name }}-${{ matrix.system.os }}-${{ matrix.system.gpu }}-core \
+            --name "${CI_RUN_NAME}" \
             --mode ${CI_MODE} \
             --build-jobs 16 \
             --site ${{ matrix.system.runner }} \
@@ -585,7 +594,7 @@ jobs:
         echo "GIT_CONFIG_GLOBAL=${git_config_dir}/config" >> "$GITHUB_ENV"
 
     - name: Clone rocm-systems
-      uses: actions/checkout@v6
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       with:
         submodules: false
         set-safe-directory: true
@@ -605,7 +614,7 @@ jobs:
         { echo "paths<<EOF"; cat .git-submodule-paths; echo "EOF"; } >> "$GITHUB_OUTPUT"
 
     - name: Restore submodule cache
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
           ${{ steps.submods.outputs.paths }}
@@ -663,6 +672,10 @@ jobs:
       timeout-minutes: 30
       shell: bash
       working-directory: projects/rocprofiler-sdk
+      env:
+        # Passed through the environment, not expanded in the script: the branch name
+        # (github.ref_name) comes from the pull request.
+        CI_RUN_NAME: ${{ github.repository }}-${{ github.ref_name }}-${{ matrix.system.os }}-${{ matrix.system.gpu }}-${{ matrix.system.sanitizer }}
       run: |
         # vm.mmap_rnd_bits is not namespaced, so this always wrote to the host's
         # value, and without --privileged /proc/sys is read-only and the write is
@@ -675,7 +688,7 @@ jobs:
         source ${GITHUB_WORKSPACE}/${{ env.PYTHON_VENV_PATH }}/bin/activate
         if [[ -n "${HIP_VISIBLE_DEVICES:-}" ]]; then unset GPU_DEVICE_ORDINAL; fi
         python3 ./source/scripts/run-ci.py -B build \
-          --name ${{ github.repository }}-${{ github.ref_name }}-${{ matrix.system.os }}-${{ matrix.system.gpu }}-${{ matrix.system.sanitizer }} \
+          --name "${CI_RUN_NAME}" \
           --build-jobs 16 \
           --mode ${CI_MODE} \
           --site ${{ needs.ci_config.outputs.gfx94x_sandbox_runner }} \
