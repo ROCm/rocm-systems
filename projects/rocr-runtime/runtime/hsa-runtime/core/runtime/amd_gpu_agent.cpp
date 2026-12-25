@@ -60,6 +60,7 @@
 #include <cmath>
 
 #include "core/inc/amd_aql_queue.h"
+#include "core/inc/ailirocr620_stall_probe.h"
 #include "core/inc/amd_blit_kernel.h"
 #include "core/inc/amd_blit_sdma.h"
 #include "core/inc/amd_gpu_pm4.h"
@@ -98,6 +99,17 @@
 #define MAX_NUM_DOORBELLS 0x400
 
 namespace rocr {
+
+// Set while this thread is constructing the PC sampling queue. Suppresses the eager utility
+// queue creation in QueueCreate.
+static thread_local bool creating_pc_sampling_queue = false;
+
+// Set while this thread is assembling the blit kernel that runs on the PC sampling queue.
+// Redirects code cache invalidation onto that queue. Armed only after the queue itself is
+// fully constructed, so the redirected dereference can never re-enter the queue's own
+// construction. Both flags are saved and restored rather than cleared, because these
+// constructions can nest.
+static thread_local bool assembling_pc_sampling_blit = false;
 
 namespace AMD {
 const uint64_t CP_DMA_DATA_TRANSFER_CNT_MAX = (1 << 26) - 1;
@@ -1110,6 +1122,64 @@ core::Blit* GpuAgent::CreateBlitKernel(core::Queue* queue) {
   return kernl;
 }
 
+void GpuAgent::ResetPcSamplingQueue() {
+  // This queue is created on every agent PC sampling is configured on, including agents the
+  // process never dispatches to. Such an agent does not need the utility queue that QueueCreate
+  // otherwise pre-creates, so suppress that for the duration of this construction.
+  queues_[QueuePCSampling].reset([this]() {
+    const bool prev = creating_pc_sampling_queue;
+    creating_pc_sampling_queue = true;
+    MAKE_SCOPE_GUARD([&]() { creating_pc_sampling_queue = prev; });
+
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless a step stalls.
+    core::Queue* queue = nullptr;
+    {
+      ailirocr620::ArmedDeadline probe("PCS queue CreateInterceptibleQueue", "node", node_id(),
+                                       "unused", 0);
+      queue = CreateInterceptibleQueue(false);
+    }
+    if (queue == nullptr)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
+                               "Internal queue creation failed.");
+
+    hsa_status_t prio_status;
+    {
+      ailirocr620::ArmedDeadline probe("PCS queue SetPriority(MAXIMUM)", "node", node_id(),
+                                       "hsa_queue_id", queue->amd_queue_.hsa_queue.id);
+      prio_status = queue->SetPriority(HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM);
+    }
+    if (prio_status != HSA_STATUS_SUCCESS)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR,
+                               "Failed to increase queue priority for PC Sampling");
+    return queue;
+  });
+}
+
+void GpuAgent::ResetPcsBlit() {
+  // Construct queues_[QueuePCSampling] first and arm the redirect only afterwards, so the
+  // redirected dereference cannot re-enter the queue's own construction.
+  pcs_blit_.reset([this]() {
+    core::Queue* pcs_queue = (*queues_[QueuePCSampling]).get();
+
+    const bool prev = assembling_pc_sampling_blit;
+    assembling_pc_sampling_blit = true;
+    MAKE_SCOPE_GUARD([&]() { assembling_pc_sampling_blit = prev; });
+
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless construction stalls.
+    core::Blit* ret = nullptr;
+    {
+      ailirocr620::ScopedContext ctx("pcs_blit_ construction (CreateBlitKernel on PCS queue)");
+      ailirocr620::ArmedDeadline probe("pcs_blit_ CreateBlitKernel on PCS queue", "node",
+                                       node_id(), "hsa_queue_id",
+                                       pcs_queue->amd_queue_.hsa_queue.id);
+      ret = CreateBlitKernel(pcs_queue);
+    }
+    if (ret == nullptr)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES, "Blit creation failed.");
+    return ret;
+  });
+}
+
 void GpuAgent::InitDma() {
   // Setup lazy init pointers on queues and blits.
   auto queue_lambda = [this](HSA::hsa_amd_queue_priority_internal_t priority = HSA::HSA_AMD_QUEUE_PRIORITY_NORMAL) {
@@ -1144,7 +1214,7 @@ void GpuAgent::InitDma() {
   // Dedicated compute queue for PC Sampling CP-DMA commands. We need a dedicated queue that runs at
   // highest priority because we do not want the CP-DMA commands to be delayed/blocked due to
   // other dispatches/barriers that could be in the other AQL queues.
-  queues_[QueuePCSampling].reset([queue_lambda]() { return queue_lambda(HSA::HSA_AMD_QUEUE_PRIORITY_MAXIMUM); });
+  ResetPcSamplingQueue();
 
   // Decide which engine to use for blits.
   auto blit_lambda = [this](bool prefer_xgmi, lazy_ptr<core::Queue>& queue, bool isHostToDev, uint32_t rec_eng) {
@@ -1223,6 +1293,9 @@ void GpuAgent::InitDma() {
         [blit_lambda, this, eng]() { return blit_lambda(true, queues_[QueueUtility], false, eng); });
   }
 
+  // Blit kernel for PC sampling setup copies.
+  ResetPcsBlit();
+
   // GWS queues.
   InitGWS();
 }
@@ -1272,6 +1345,11 @@ void GpuAgent::ReleaseResources() {
     }
     // SDMA queues are gone; free wait/signal chains while the signal pool is alive.
     RetireWaitSignalChains(true);
+
+    if (!pcs_blit_.empty()) {
+      [[maybe_unused]] hsa_status_t destroy_st = pcs_blit_->Destroy();
+      assert(destroy_st == HSA_STATUS_SUCCESS);
+    }
 
     for (int i = 0; i < QueueCount; i++)
       queues_[i].reset();
@@ -3750,8 +3828,9 @@ hsa_status_t GpuAgent::QueueCreate(size_t size, hsa_queue_type32_t queue_type, u
 
   // Ensure utility queue has been created.
   // Deferring longer risks exhausting queue count before ISA upload and invalidation capability is
-  // ensured.
-  queues_[QueueUtility].touch();
+  // ensured. The PC sampling queue is exempt: the blit kernel that runs on it performs its own
+  // ISA upload and invalidation on that queue, so it does not depend on the utility queue.
+  if (!creating_pc_sampling_queue) queues_[QueueUtility].touch();
 
   bool dev_mem_queue_descriptor = (flags & HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR) != 0;
 
@@ -4412,9 +4491,15 @@ hsa_status_t GpuAgent::UpdateTrapHandlerWithPCS(pcs_sampling_data_t* pcs_hosttra
       assert(allow_ret == HSA_STATUS_SUCCESS);
     }
 
-    /* On non-large BAR systems, we may not be able to access device memory, so do a DmaCopy */
-    if (DmaCopy(trap_handler_tma_region_, tma_region_host, sizeof(pcs_tma2_t)) !=
-        HSA_STATUS_SUCCESS) {
+    /* On non-large BAR systems, we may not be able to access device memory, so do a copy.
+       Not under pcs_pm4_mutex_, for the same reason as the other pcs_blit_ submissions:
+       that mutex guards the queue's shared pm4_ib_buf_, not AQL dispatch, and the blit
+       serializes its own callers. */
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Names this caller in a blit stall report.
+    ailirocr620::ScopedContext ailirocr620_ctx(
+        "pcs_blit_ TMA region copy (UpdateTrapHandlerWithPCS)");
+    if (pcs_blit_->SubmitLinearCopyCommand(trap_handler_tma_region_, tma_region_host,
+                                           sizeof(pcs_tma2_t)) != HSA_STATUS_SUCCESS) {
       finegrain_deallocator()(trap_handler_tma_region_);
       trap_handler_tma_region_ = nullptr;
       return HSA_STATUS_ERROR;
@@ -4537,8 +4622,27 @@ void GpuAgent::InvalidateCodeCaches(void *ptr, size_t size) {
     cache_inv[3] = PM4_ACQUIRE_MEM_DW3_COHER_SIZE_HI(0xFF);
   }
 
-  // Submit the command to the utility queue and wait for it to complete.
-  queues_[QueueUtility]->ExecutePM4(cache_inv, cache_inv_size_dw * sizeof(uint32_t));
+  // Submit the command and wait for it to complete. While the PC sampling blit kernel is being
+  // assembled, submit on queues_[QueuePCSampling] instead of the utility queue: that is the
+  // queue the code object being invalidated will be dispatched on, and dereferencing the utility
+  // queue here would create the queue that construction is avoiding. That queue is already
+  // constructed by the time the flag is set, so the dereference cannot re-enter it. Submissions
+  // on it are serialized by pcs_pm4_mutex_.
+  const bool on_pcs_queue = assembling_pc_sampling_blit;
+  std::unique_lock<std::mutex> pcs_lock(pcs_pm4_mutex_, std::defer_lock);
+  if (on_pcs_queue) {
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless the lock wait stalls.
+    ailirocr620::ArmedDeadline probe("InvalidateCodeCaches pcs_pm4_mutex_ acquire", "node",
+                                     node_id(), "unused", 0);
+    pcs_lock.lock();
+  }
+
+  auto& inv_queue = on_pcs_queue ? queues_[QueuePCSampling] : queues_[QueueUtility];
+  // AILIROCR-620 HANG PROBE - DO NOT MERGE. Names this caller in an ExecutePM4 stall report.
+  ailirocr620::ScopedContext ailirocr620_ctx(on_pcs_queue
+                                                 ? "InvalidateCodeCaches on PCS queue"
+                                                 : "InvalidateCodeCaches on utility queue");
+  inv_queue->ExecutePM4(cache_inv, cache_inv_size_dw * sizeof(uint32_t));
 }
 
 lazy_ptr<core::Blit>& GpuAgent::GetBlitObject(uint32_t engine_offset) {
@@ -4894,6 +4998,12 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
       system_deallocator()(pcs_data->staging_buffer);
       pcs_data->staging_buffer = nullptr;
     }
+
+    // This guard clears xcc_data for the failing method above, so a create that fails
+    // (including after UpdateTrapHandlerWithPCS) must also drop the PC sampling queue
+    // and blit here, or they stay allocated with no running session until the next
+    // successful Destroy or process exit.
+    ReleasePcsSamplingQueueIfIdle();
   });
 
   // PM4 fallback requires PCSampling queue and per-XCC resources
@@ -5218,10 +5328,18 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
     init_data->buf_watermark0 = kPCSamplingWatermarkFraction * init_data->buf_size;
     init_data->buf_watermark1 = kPCSamplingWatermarkFraction * init_data->buf_size;
 
-    // DMA copy init structure to device (required for non-large BAR systems)
-    if (DmaCopy(pcs_data->xcc_data[xcc_id].device_data, init_data, sizeof(*init_data)) !=
-        HSA_STATUS_SUCCESS) {
-      debug_print("Failed to dmaCopy for XCC %u!\n", xcc_id);
+    // Copy init structure to device (required for non-large BAR systems).
+    // Deliberately not under pcs_pm4_mutex_: that mutex guards the queue's shared
+    // pm4_ib_buf_ used by ExecutePM4. These blit submissions enqueue AQL dispatch and
+    // barrier packets with per-packet atomic write-index reservation, and
+    // BlitKernel::SubmitLinear*Command already serializes concurrent callers on its own
+    // lock_, so there is no shared-IB hazard to protect against here.
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Names this caller in a blit stall report.
+    ailirocr620::ScopedContext ailirocr620_copy_ctx(
+        "pcs_blit_ per-XCC device_data init copy (PcSamplingCreate)");
+    if (pcs_blit_->SubmitLinearCopyCommand(pcs_data->xcc_data[xcc_id].device_data, init_data,
+                                           sizeof(*init_data)) != HSA_STATUS_SUCCESS) {
+      debug_print("Failed to copy for XCC %u!\n", xcc_id);
       return HSA_STATUS_ERROR;
     }
 
@@ -5230,8 +5348,12 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
         reinterpret_cast<uint8_t*>(pcs_data->xcc_data[xcc_id].device_data) + sizeof(pcs_sampling_data_t);
     size_t count_in_bytes = deviceAllocSize - sizeof(pcs_sampling_data_t);
     size_t count_in_dwords = count_in_bytes / sizeof(uint32_t);
-    if (DmaFill(device_buf_ptr, 0, count_in_dwords) != HSA_STATUS_SUCCESS) {
-      debug_print("Failed to dmaFill for XCC %u!\n", xcc_id);
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Names this caller in a blit stall report.
+    ailirocr620::ScopedContext ailirocr620_fill_ctx(
+        "pcs_blit_ per-XCC sample buffer fill (PcSamplingCreate)");
+    if (pcs_blit_->SubmitLinearFillCommand(device_buf_ptr, 0, count_in_dwords) !=
+        HSA_STATUS_SUCCESS) {
+      debug_print("Failed to fill for XCC %u!\n", xcc_id);
       return HSA_STATUS_ERROR;
     }
   }
@@ -5266,10 +5388,43 @@ hsa_status_t GpuAgent::PcSamplingCreateFromId(HsaPcSamplingTraceId ioctlId,
   return HSA_STATUS_SUCCESS;
 }
 
+// Both sampling methods share the single PC sampling queue/blit slot, so only release
+// it when neither still has an xcc_data array allocated. Called from PcSamplingDestroy
+// and from the PcSamplingCreateFromId failure-guard, since a failed create clears the
+// failing method's xcc_data without Destroy ever running, which otherwise left the
+// queue and blit allocated until a later successful Destroy or process exit.
+void GpuAgent::ReleasePcsSamplingQueueIfIdle() {
+  if (pcs_hosttrap_data_.xcc_data != nullptr || pcs_stochastic_data_.xcc_data != nullptr) return;
+
+  // AILIROCR-620 HANG PROBE - DO NOT MERGE. Covers the pcs_pm4_mutex_ acquire, the blit
+  // drain/destroy and the queue release below. Silent unless they stall.
+  ailirocr620::ArmedDeadline probe(
+      "ReleasePcsSamplingQueueIfIdle (pcs_pm4_mutex_ + pcs_blit_ Destroy + PCS queue release)",
+      "node", node_id(), "pcs_blit_built", pcs_blit_.empty() ? 0 : 1);
+  std::lock_guard<std::mutex> pm4_lock(pcs_pm4_mutex_);
+
+  // pcs_blit_ holds a raw Queue* into queues_[QueuePCSampling]. Tear it down and rearm
+  // it before the queue itself is released, so a later session rebuilds the blit on the
+  // queue it actually gets instead of dispatching through the freed one.
+  if (!pcs_blit_.empty()) {
+    [[maybe_unused]] hsa_status_t destroy_st = pcs_blit_->Destroy();
+    assert(destroy_st == HSA_STATUS_SUCCESS);
+  }
+  ResetPcsBlit();
+
+  ResetPcSamplingQueue();
+}
+
 hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& session) {
   if (PcSamplingStop(session) != HSA_STATUS_SUCCESS) return HSA_STATUS_ERROR;
 
-  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
+  HSAKMT_STATUS retKmt;
+  {
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless the ioctl stalls.
+    ailirocr620::ArmedDeadline probe("PcSamplingDestroy hsaKmtPcSamplingDestroy", "node",
+                                     node_id(), "thunk_id", session.ThunkId());
+    retKmt = HSAKMT_CALL(hsaKmtPcSamplingDestroy(node_id(), session.ThunkId()));
+  }
   hsa_ven_amd_pcs_method_kind_t sampling_method = session.method();
 
   pcs_data_t* pcs_data = nullptr;
@@ -5349,6 +5504,13 @@ hsa_status_t GpuAgent::PcSamplingDestroy(pcs::PcsRuntime::PcSamplingSession& ses
     system_deallocator()(pcs_data->staging_buffer);
     pcs_data->staging_buffer = nullptr;
   }
+
+  // Release the dedicated PC sampling queue now that this session is gone. xcc_data is
+  // cleared on both the Destroy path above and the PcSamplingCreateFromId failure-guard
+  // path, so it reflects whether a method actually holds resources, as opposed to
+  // ->session, which is also cleared at the end of Stop() and would read as "gone" for a
+  // session that is merely stopped and can still be restarted.
+  ReleasePcsSamplingQueueIfIdle();
 
   return (retKmt == HSAKMT_STATUS_SUCCESS) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR;
 }
@@ -5538,7 +5700,13 @@ hsa_status_t GpuAgent::PcSamplingStop(pcs::PcsRuntime::PcSamplingSession& sessio
   // Stop sampling at KFD level first - this ensures no new trap handler invocations.
   // Must happen before session.stop() so that isActive() check in flush spin loop
   // doesn't race with trap handlers still writing to buffers.
-  HSAKMT_STATUS retKmt = HSAKMT_CALL(hsaKmtPcSamplingStop(node_id(), session.ThunkId()));
+  HSAKMT_STATUS retKmt;
+  {
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless the ioctl stalls.
+    ailirocr620::ArmedDeadline probe("PcSamplingStop hsaKmtPcSamplingStop", "node", node_id(),
+                                     "method", static_cast<uint64_t>(method));
+    retKmt = HSAKMT_CALL(hsaKmtPcSamplingStop(node_id(), session.ThunkId()));
+  }
 
   // Now safe to mark session inactive - trap handlers are quiesced
   session.stop();
@@ -5552,6 +5720,9 @@ hsa_status_t GpuAgent::PcSamplingStop(pcs::PcsRuntime::PcSamplingSession& sessio
   // Wait for all per-XCC threads to exit
   for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc; xcc_id++) {
     if (pcs_data->xcc_data[xcc_id].thread) {
+      // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless the join stalls.
+      ailirocr620::ArmedDeadline probe("PcSamplingStop per-XCC thread join", "xcc_id", xcc_id,
+                                       "method", static_cast<uint64_t>(method));
       os::WaitForThread(pcs_data->xcc_data[xcc_id].thread);
       os::CloseThread(pcs_data->xcc_data[xcc_id].thread);
       pcs_data->xcc_data[xcc_id].thread = nullptr;
@@ -5574,12 +5745,20 @@ hsa_status_t GpuAgent::PcSamplingStop(pcs::PcsRuntime::PcSamplingSession& sessio
     pcs_data->consumer_cv.notify_one();
   }
   if (pcs_data->consumer_thread.joinable()) {
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless the join stalls.
+    ailirocr620::ArmedDeadline probe("PcSamplingStop consumer thread join", "node", node_id(),
+                                     "method", static_cast<uint64_t>(method));
     pcs_data->consumer_thread.join();
   }
 
   // Flush any remaining samples after consumer is stopped.
   // This delivers partial data that didn't reach callback threshold.
-  PcSamplingFlush(session);
+  {
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless the final flush stalls.
+    ailirocr620::ArmedDeadline probe("PcSamplingStop final PcSamplingFlush", "node", node_id(),
+                                     "method", static_cast<uint64_t>(method));
+    PcSamplingFlush(session);
+  }
 
   pcs_data->session = nullptr;
 
@@ -5662,7 +5841,26 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC(
     // Check session.isActive() to avoid spinning forever if session is stopping.
     uint32_t expected_written = (uint32_t)sample_count;
 
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless this spin stalls.
+    ailirocr620::StallWatch probe_watch("PcSamplingFlushDeviceBuffersPerXCC buf_written spin");
+    uint32_t probe_iter = 0;
     while (rocr::atomic::Load(bwv_written, std::memory_order_acquire) < expected_written) {
+      if ((++probe_iter & 0xFFFu) == 0 && probe_watch.Expired()) {
+        ailirocr620::Report(
+            "STALL site=\"%s\" elapsed=%llu ms node=%u xcc_id=%u method=%d session_active=%d "
+            "which_buffer=%u expected_written=%u buf_written_now=%u buf_write_val_now=0x%llx "
+            "host_write_offset=%llu host_read_offset=%llu",
+            probe_watch.site(), (unsigned long long)probe_watch.ElapsedMs(), node_id(), xcc_id,
+            (int)session.method(), (int)session.isActive(), which_buffer, expected_written,
+            rocr::atomic::Load(bwv_written, std::memory_order_acquire),
+            (unsigned long long)rocr::atomic::Load(
+                reinterpret_cast<uint64_t*>(
+                    &pcs_data->xcc_data[xcc_id].device_data->buf_write_val),
+                std::memory_order_acquire),
+            (unsigned long long)pcs_data->xcc_data[xcc_id].host_write_offset,
+            (unsigned long long)pcs_data->xcc_data[xcc_id].host_read_offset);
+        ailirocr620::DumpProcessOnce("native PC sampling flush spin stalled");
+      }
       // Exit early if session is being stopped - prevents infinite spin during shutdown
       if (!session.isActive()) {
         uint32_t actual_written = rocr::atomic::Load(bwv_written, std::memory_order_acquire);
@@ -5836,9 +6034,31 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
                                        HSA_FENCE_SCOPE_SYSTEM, &exec_pm4_signal);
 
   hsa_signal_value_t val;
+  // AILIROCR-620 HANG PROBE - DO NOT MERGE. Both exec_pm4_signal waits below (atomic swap and
+  // copy) are waited in one second slices, still unbounded, so a stall is reported from this
+  // thread with live state. Silent unless one stalls. Returns the value one slice observed.
+  auto probe_wait_slice = [&](ailirocr620::StallWatch& probe_watch) {
+    hsa_signal_value_t v = HSA::hsa_signal_wait_scacquire(
+        exec_pm4_signal, HSA_SIGNAL_CONDITION_LT, 1, ailirocr620::WaitSliceTicks(),
+        HSA_WAIT_STATE_BLOCKED);
+    if (v > 0 && probe_watch.Expired()) {
+      core::Queue* probe_q = (*queues_[QueuePCSampling]).get();
+      ailirocr620::Report(
+          "STALL site=\"%s\" elapsed=%llu ms node=%u xcc_id=%u method=%d session_active=%d "
+          "signal_value=%lld pcs_hsa_queue_id=%llu read_idx=%llu write_idx=%llu",
+          probe_watch.site(), (unsigned long long)probe_watch.ElapsedMs(), node_id(), xcc_id,
+          (int)session.method(), (int)session.isActive(), (long long)v,
+          (unsigned long long)probe_q->amd_queue_.hsa_queue.id,
+          (unsigned long long)probe_q->LoadReadIndexRelaxed(),
+          (unsigned long long)probe_q->LoadWriteIndexRelaxed());
+      ailirocr620::DumpProcessOnce("PM4 PC sampling flush wait stalled");
+    }
+    return v;
+  };
+  ailirocr620::StallWatch probe_swap_watch(
+      "PcSamplingFlushDeviceBuffersPerXCC_PM4 exec_pm4_signal wait (atomic swap)");
   do {
-    val = HSA::hsa_signal_wait_scacquire(exec_pm4_signal, HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX,
-                                         HSA_WAIT_STATE_BLOCKED);
+    val = probe_wait_slice(probe_swap_watch);
     // Session stopped: device swap already issued but the host selector flip below is
     // skipped. Safe only because this path is reached during teardown, when no worker
     // is bound to a done_sig.
@@ -5999,9 +6219,11 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   queues_[QueuePCSampling]->ExecutePM4(cmd_data, i * sizeof(uint32_t), HSA_FENCE_SCOPE_NONE,
                                        HSA_FENCE_SCOPE_SYSTEM, &exec_pm4_signal);
 
+  // AILIROCR-620 HANG PROBE - DO NOT MERGE. Sliced like the swap wait above.
+  ailirocr620::StallWatch probe_copy_watch(
+      "PcSamplingFlushDeviceBuffersPerXCC_PM4 exec_pm4_signal wait (WAIT_REG_MEM + copy)");
   do {
-    val = HSA::hsa_signal_wait_scacquire(exec_pm4_signal, HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX,
-                                         HSA_WAIT_STATE_BLOCKED);
+    val = probe_wait_slice(probe_copy_watch);
     if (val == -1) return HSA_STATUS_SUCCESS;
     if (val == 0) break;
   } while (true);
