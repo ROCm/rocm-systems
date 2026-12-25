@@ -16,19 +16,41 @@
 //
 // Neighbours are out of scope: ncclTuningExpandId's decode/reject is
 // tuning-general-test.cc, ncclTuningCompute's selection is AICOMRCCL-2448.
+//
+// The LL-cap tests at the end read the per-GPU-row LL bandwidth cap that only
+// ncclTunerConstantsDefaults ships, through the real Ring and Tree models.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "comm.h"
 #include "fakes/env_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
 #include "sym_kernels.h"
+
+// TRACE compiles away without ENABLE_TRACE, and its arguments with it. Format the lines instead,
+// so cost_model.cc (included below) evaluates what a TRACE build would.
+namespace {
+std::vector<std::string> g_traceLines;
+void RecordTrace(const char* fmt) { g_traceLines.emplace_back(fmt); }
+template <typename... Args>
+void RecordTrace(const char* fmt, Args... args) {
+  char line[512];
+  snprintf(line, sizeof(line), fmt, args...);
+  g_traceLines.emplace_back(line);
+}
+}  // namespace
+#undef TRACE
+#define TRACE(FLAGS, ...) RecordTrace(__VA_ARGS__)
 
 // src/init.cc defines this; nothing on the micro link line does, and parseList() needs it as
 // its prefix table. RcclAssertSourceLine pins the first line, the static_assert the count.
@@ -48,8 +70,8 @@ const char* ncclSymkKernelIdToString(int kernelId) {
 namespace {
 
 // Model-function seams. modelMap[] points at per-family functions, and defining them here makes
-// dispatch observable. They are renamed below rather than left at external linkage: ring.cc IS on
-// this link line, via tuning-general-test.cc.
+// dispatch observable. They are renamed below, not left under their production names: the real
+// ring.cc and tree.cc are in this TU too, for the LL-cap tests.
 
 enum class ModelKind { None, Tree, Ring, Collnet, Nvls, Pat, Symk, Ce, Pipeline };
 
@@ -81,11 +103,11 @@ ncclResult_t RecordSim(ModelKind kind, struct ncclTuningResult_t* tuning) {
 
 }  // namespace
 
-// Rename every model entry point before defining it. tuning-general-test.cc includes the real
-// ring.cc into this same binary (CMakeLists.txt:323-324), so an unrenamed fake is a second
-// definition of ring.cc:21 and :92. cost_model.cc is included below and its modelMap[] binds
-// through these same macros, so dispatch still lands on the fakes. All seven families are renamed,
-// not just Ring, so the next sibling include does not reintroduce the collision.
+// Rename every model entry point before defining it. The real ring.cc and tree.cc are included
+// below, so an unrenamed fake is a second definition of their model entry points. cost_model.cc is
+// included below and its modelMap[] binds through these same macros, so dispatch still lands on the
+// fakes. All seven families are renamed, not just Ring and Tree, so the next sibling include does not
+// reintroduce the collision.
 #define ncclTuningTreeModelInit CostModelTreeModelInit
 #define ncclTuningTreeModelSim CostModelTreeModelSim
 #define ncclTuningRingModelInit CostModelRingModelInit
@@ -155,6 +177,15 @@ ncclResult_t ncclTuningPipelineModelSim(struct ncclTuningInput_t* const, struct 
 #include COST_MODEL_CC_PATH
 // After cost_model.cc: algorithm_registry.cc defines unguarded ALGBIT/F_* macros.
 #include ALGORITHM_REGISTRY_CC_PATH
+
+// The real Ring and Tree models, for the LL-cap tests. modelMap[] is already bound to the fakes, so
+// these two families take their production names back.
+#undef ncclTuningTreeModelInit
+#undef ncclTuningTreeModelSim
+#undef ncclTuningRingModelInit
+#undef ncclTuningRingModelSim
+#include RING_CC_PATH
+#include TREE_CC_PATH
 
 namespace {
 
@@ -495,6 +526,25 @@ TEST_F(CostModelMicrotest, InitDisablesLl128ByDefaultButHonoursAnExplicitRequest
   EXPECT_EQ(1, comm_->tuningContext.enabled[ll128][ncclFuncAllReduce]);
 }
 
+TEST_F(CostModelMicrotest, Ll128ReachesPxnButNotPhbAtAnyDriverVersionOnAmd) {
+  // gfx1250 (compCap 125) matches RUBIN_AND_LATER(); on AMD, LL128 reach is PXN at any minDriverVersion.
+  const int ll128 = NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_LL128;
+  ASSERT_NE(0, modelMap[ll128].enabled[ncclFuncAllReduce]) << "Ring/LL128 AllReduce must start enabled";
+  for (int compCap : {94, 125}) {
+    for (int driverVersion : {0, 13029, 13030}) {
+      for (int typeInter : {PATH_PXN, PATH_PHB}) {
+        comm_ = MakeComm();
+        comm_->minCompCap = comm_->maxCompCap = compCap;
+        comm_->minDriverVersion = driverVersion;
+        SetGraphPaths(comm_.get(), typeInter, PATH_NVB);
+        ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));
+        EXPECT_EQ(typeInter == PATH_PXN ? 1 : 0, comm_->tuningContext.enabled[ll128][ncclFuncAllReduce])
+            << "compCap " << compCap << " driver " << driverVersion << " typeInter " << typeInter;
+      }
+    }
+  }
+}
+
 TEST_F(CostModelMicrotest, AlgoEnvNarrowsSelectionToTheNamedAlgorithm) {
   SetMicroEnv("NCCL_ALGO", "ring");
   ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));
@@ -522,6 +572,37 @@ TEST_F(CostModelMicrotest, SymKernelEnvNarrowsSelectionToTheNamedKernel) {
   EXPECT_EQ(0, comm_->tuningContext.enabled[kRingSimple][ncclFuncAllReduce]);
 }
 
+TEST_F(CostModelMicrotest, EmptyEnvEntryIsRejectedNotDereferenced) {
+  // NVIDIA/nccl#2455: a separator-only entry is ncclInvalidUsage, not a NULL element list that crashed init.
+  const char* const vars[] = {"NCCL_ALGO", "NCCL_PROTO", "NCCL_SYM_KERNEL"};
+  const char* const values[] = {":", "::", ":;"};
+  for (const char* var : vars) {
+    for (const char* value : values) {
+      ResetEnvFakes();
+      SetMicroEnv(var, value);
+      comm_ = MakeComm();
+      EXPECT_EQ(ncclInvalidUsage, ncclTuningCostModelInit(comm_.get())) << var << "=\"" << value << "\"";
+    }
+  }
+}
+
+// NVIDIA/nccl#2380: with a choice forced, init traces every model it narrows, and the symmetric
+// models decode to NCCL_ALGO_UNDEF/NCCL_PROTO_UNDEF. Indexing ncclAlgoStr/ncclProtoStr with those
+// -1 sentinels read before the tables and crashed TRACE builds; they must log as "Unknown".
+TEST_F(CostModelMicrotest, ForcedSymKernelTracesUndefinedAlgoAndProtoAsUnknown) {
+  SetMicroEnv("NCCL_SYM_KERNEL", "AllReduce_AGxLL_R");
+  g_traceLines.clear();
+  ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));
+
+  const std::string want = "a/p/s Unknown/Unknown/AllReduce_AGxLL_R enabled -1/-1/1";
+  std::string seen;
+  for (const std::string& line : g_traceLines) {
+    if (line.find("/AllReduce_AGxLL_R enabled ") != std::string::npos) seen += line + "\n";
+  }
+  EXPECT_NE(g_traceLines.end(), std::find(g_traceLines.begin(), g_traceLines.end(), want))
+      << "trace lines for the forced kernel:\n" << seen;
+}
+
 TEST_F(CostModelMicrotest, NoModelMapRowCarriesAFinalizeYet) {
   // No modelMap row carries a finalize, so the function is unobservable today; pin that so
   // adding one forces this test to grow a fake. The return is deliberately not asserted:
@@ -538,6 +619,67 @@ TEST_F(CostModelMicrotest, RubinPipelineModelsAreNeverSelectedOnAmd) {
   for (int compCap : {90, 94, 95, 100, 120, 125}) {
     EXPECT_FALSE(ncclTuningIsRubinPlatform(compCap)) << "compCap " << compCap;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Per-GPU-row LL bandwidth cap
+// ---------------------------------------------------------------------------
+
+class CostModelLlCapMicrotest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ResetNcclFakes();
+    ResetEnvFakes();
+    comm_ = std::make_unique<ncclComm>();
+    comm_->nRanks = 8;
+    comm_->nNodes = 1;
+    comm_->maxTreePattern = NCCL_TOPO_PATTERN_BALANCED_TREE;
+    // Links fast enough that the per-arch LL cap, not the graph, bounds LL bandwidth. At 32 channels the
+    // gfx12 Tree/LL bandwidth before the cap is about twice the cap, so the Tree per-channel cap never binds.
+    for (int algo : {NCCL_ALGO_TREE, NCCL_ALGO_RING}) {
+      comm_->graphs[algo].nChannels = 32;
+      comm_->graphs[algo].bwIntra = comm_->graphs[algo].bwInter = 100.0f;
+    }
+  }
+
+  void TearDown() override {
+    ResetEnvFakes();
+    ResetNcclFakes();
+  }
+
+  // The constants comm init installs (ncclTuningInit runs ncclTuningCostModelPreInit), through the inits
+  // of the Ring/LL and Tree/LL rows. modelMap[] here dispatches to the fakes, so call the real ones.
+  void InitLlModels(int compCap) {
+    comm_->minCompCap = comm_->maxCompCap = compCap;
+    ASSERT_EQ(ncclSuccess, ncclTuningCostModelPreInit(comm_.get()));
+    const int ringLl = NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_LL;
+    const int treeLl = NCCL_ALGO_TREE * NCCL_NUM_PROTOCOLS + NCCL_PROTO_LL;
+    ASSERT_EQ(ncclSuccess, ncclTuningRingModelInit(comm_.get(), ringLl, comm_->tuningContext.enabled[ringLl], &state_));
+    ASSERT_EQ(ncclSuccess, ncclTuningTreeModelInit(comm_.get(), treeLl, comm_->tuningContext.enabled[treeLl], &state_));
+  }
+
+  float LlBandwidth(ncclFunc_t func, int algo) {
+    return comm_->tuningContext.generalBandwidths[func][algo][NCCL_PROTO_LL];
+  }
+
+  std::unique_ptr<ncclComm> comm_;
+  ncclTuningModelState state_{};
+};
+
+// HIP reports compCap as gfx major*10+minor, so a gfx12 GPU (120) takes the Blackwell row.
+TEST_F(CostModelLlCapMicrotest, Gfx12SingleNodeLlUsesBlackwellCap) {
+  InitLlModels(120);
+  // Ring/LL bus bandwidth is the cap; Broadcast runs nRanks steps over nRanks ranks.
+  EXPECT_FLOAT_EQ(2 * 141.2f, LlBandwidth(ncclFuncBroadcast, NCCL_ALGO_RING));
+  // Tree/LL AllReduce reports half its capped bus bandwidth.
+  EXPECT_FLOAT_EQ(141.2f, LlBandwidth(ncclFuncAllReduce, NCCL_ALGO_TREE));
+}
+
+// gfx942 (94) takes the Hopper row.
+TEST_F(CostModelLlCapMicrotest, Gfx942SingleNodeLlUsesHopperCap) {
+  InitLlModels(94);
+  EXPECT_FLOAT_EQ(141.0f, LlBandwidth(ncclFuncBroadcast, NCCL_ALGO_RING));
+  EXPECT_FLOAT_EQ(70.5f, LlBandwidth(ncclFuncAllReduce, NCCL_ALGO_TREE));
 }
 
 }  // namespace

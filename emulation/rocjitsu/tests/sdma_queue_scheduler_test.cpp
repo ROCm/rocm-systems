@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -40,6 +41,12 @@ namespace rocjitsu::amdgpu {
 
 class SdmaQueueSchedulerTestAccess {
 public:
+  static void fail_worker_creation(SdmaQueueScheduler &scheduler) {
+    std::lock_guard lock(scheduler.mutex_);
+    scheduler.ensure_worker_locked(+[](pthread_t *, const pthread_attr_t *, void *(*)(void *),
+                                       void *) noexcept { return EAGAIN; });
+  }
+
   static std::shared_ptr<void> retain_queue(SdmaQueueScheduler &scheduler,
                                             SdmaQueueScheduler::Handle handle) {
     std::lock_guard lock(scheduler.mutex_);
@@ -55,8 +62,9 @@ template <typename Predicate>
 bool wait_until(Predicate predicate, std::chrono::milliseconds timeout = 1s) {
   const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + timeout;
   while (!predicate()) {
-    if (std::chrono::steady_clock::now() >= deadline)
+    if (std::chrono::steady_clock::now() >= deadline) {
       return false;
+    }
     std::this_thread::sleep_for(50us);
   }
   return true;
@@ -72,8 +80,9 @@ public:
   ScopedMapping(const ScopedMapping &) = delete;
   ScopedMapping &operator=(const ScopedMapping &) = delete;
   ~ScopedMapping() {
-    if (data_ != nullptr)
+    if (data_ != nullptr) {
       munmap(data_, GpuMemory::PAGE_SIZE);
+    }
   }
 
   uint8_t *data() const { return data_; }
@@ -88,8 +97,9 @@ public:
 
   VmTranslationResult translate(uint64_t address, std::size_t size, VmAccessKind) const override {
     std::lock_guard lock(mutex_);
-    if (size == 0 || address > bytes_.size() || size > bytes_.size() - address)
+    if (size == 0 || address > bytes_.size() || size > bytes_.size() - address) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+    }
     return {
         .outcome = VmAccessOutcome::Complete,
         .translation = {.domain = VmMemoryDomain::System,
@@ -105,19 +115,23 @@ public:
     condition_.notify_all();
     if (block_reads_) {
       condition_.wait(lock, [this]() { return !block_reads_ || permitted_reads_ != 0; });
-      if (block_reads_)
+      if (block_reads_) {
         --permitted_reads_;
+      }
     }
     if (!read_outcomes_.empty()) {
       const VmAccessOutcome outcome = read_outcomes_.front();
       read_outcomes_.pop_front();
-      if (outcome != VmAccessOutcome::Complete)
+      if (outcome != VmAccessOutcome::Complete) {
         return outcome;
+      }
     }
-    if (reads_unavailable_)
+    if (reads_unavailable_) {
       return VmAccessOutcome::Unavailable;
-    if (address > bytes_.size() || bytes.size() > bytes_.size() - address)
+    }
+    if (address > bytes_.size() || bytes.size() > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::ranges::copy_n(bytes_.begin() + static_cast<std::ptrdiff_t>(address), bytes.size(),
                         bytes.begin());
     return VmAccessOutcome::Complete;
@@ -126,8 +140,9 @@ public:
   VmAccessOutcome write(VmMemoryDomain, uint64_t address,
                         std::span<const std::byte> bytes) override {
     std::lock_guard lock(mutex_);
-    if (address > bytes_.size() || bytes.size() > bytes_.size() - address)
+    if (address > bytes_.size() || bytes.size() > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::ranges::copy(bytes, bytes_.begin() + static_cast<std::ptrdiff_t>(address));
     write_addresses_.push_back(address);
     return VmAccessOutcome::Complete;
@@ -139,11 +154,13 @@ public:
     if (!atomic_load_outcomes_.empty()) {
       const VmAccessOutcome outcome = atomic_load_outcomes_.front();
       atomic_load_outcomes_.pop_front();
-      if (outcome != VmAccessOutcome::Complete)
+      if (outcome != VmAccessOutcome::Complete) {
         return {.outcome = outcome};
+      }
     }
-    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address)
+    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address) {
       return {.outcome = VmAccessOutcome::Faulted};
+    }
     uint64_t value = 0;
     std::memcpy(&value, bytes_.data() + address, width);
     return {.outcome = VmAccessOutcome::Complete, .value = value};
@@ -152,8 +169,9 @@ public:
   VmAccessOutcome atomic_store(VmMemoryDomain, uint64_t address, uint32_t width,
                                uint64_t value) override {
     std::lock_guard lock(mutex_);
-    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address)
+    if ((width != 4 && width != 8) || address > bytes_.size() || width > bytes_.size() - address) {
       return VmAccessOutcome::Faulted;
+    }
     std::memcpy(bytes_.data() + address, &value, width);
     return VmAccessOutcome::Complete;
   }
@@ -296,6 +314,11 @@ protected:
   SdmaQueueScheduler scheduler_;
   AddressSpaceHandle address_space_;
 };
+
+TEST_F(SdmaQueueSchedulerTest, WorkerCreationFailureIsFatal) {
+  EXPECT_DEATH(SdmaQueueSchedulerTestAccess::fail_worker_creation(scheduler_),
+               "cannot start SDMA scheduler worker:");
+}
 
 TEST_F(SdmaQueueSchedulerTest, ServicesExplicitNotificationAndShutsDownCleanly) {
   memory_->store<uint32_t>(kRing, 0);
@@ -629,8 +652,9 @@ TEST_F(SdmaQueueSchedulerTest, FaultedProducerIngressFailsQueueAndWorkerServices
   SdmaPacketCallbacks callbacks;
   callbacks.admit_memory_ingress =
       [&](const GpuVmAccess &, std::span<const MemoryIngressSpan> spans) -> MemoryIngressAdmission {
-    if (spans.size() == 1 && spans.front().address == kWritePointer)
+    if (spans.size() == 1 && spans.front().address == kWritePointer) {
       ++admissions;
+    }
     return {.outcome = VmAccessOutcome::Faulted, .permit = {}};
   };
   const SdmaQueueScheduler::Handle queue = scheduler_.attach(info, std::move(callbacks));
@@ -777,8 +801,9 @@ TEST_F(SdmaQueueSchedulerTest, RoundRobinServicePreventsOneQueueFromMonopolizing
   constexpr uint32_t kNopPacketsBeforeFence = 64;
   constexpr uint32_t kFenceDwords = 4;
 
-  for (uint32_t packet_index = 0; packet_index < kNopPacketsBeforeFence; ++packet_index)
+  for (uint32_t packet_index = 0; packet_index < kNopPacketsBeforeFence; ++packet_index) {
     memory_->store<uint32_t>(kRing + packet_index * sizeof(uint32_t), 0);
+  }
   const std::array<uint32_t, kFenceDwords> first_fence = {
       5, static_cast<uint32_t>(kFirstFenceTarget), 0, 0x11111111};
   memory_->store(kRing + kNopPacketsBeforeFence * sizeof(uint32_t), first_fence);
@@ -885,6 +910,122 @@ TEST_F(SdmaQueueSchedulerTest, GracefulDetachPreservesBlockedPacketStateUntilItD
   EXPECT_EQ(scheduler_.prepare_detach(queue), QueuePrepareCloseStatus::Ready);
   EXPECT_FALSE(scheduler_.contains(queue));
   EXPECT_TRUE(gpu_vm_.unregister_address_space(address_space_));
+}
+
+TEST_F(SdmaQueueSchedulerTest, DestroyPreservesRetiredPacketUntilCursorIsPublished) {
+  constexpr uint32_t destination = 0x300;
+  const std::array<uint32_t, 4> fence = {5, destination, 0, 17};
+  memory_->store(kRing, fence);
+  auto publish = std::make_shared<std::atomic<bool>>(false);
+  SdmaPacketCallbacks callbacks;
+  callbacks.admit_memory_ingress = [publish](const GpuVmAccess &,
+                                             std::span<const MemoryIngressSpan> spans) {
+    for (const auto &span : spans) {
+      if (span.address == kReadPointer && span.access == VmAccessKind::Write && !publish->load()) {
+        return MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
+      }
+    }
+    return MemoryIngressAdmission{};
+  };
+  const auto queue = scheduler_.attach(queue_info(), std::move(callbacks));
+  ASSERT_TRUE(queue);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(fence)), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->load<uint32_t>(destination) == 17; }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Busy);
+  EXPECT_EQ(memory_->load<uint64_t>(kReadPointer), 0u);
+  memory_->store<uint32_t>(destination, 42); // A retry must not replay the fence.
+  publish->store(true);
+  ASSERT_TRUE(wait_until([&] { return memory_->load<uint64_t>(kReadPointer) == sizeof(fence); }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Ready);
+  EXPECT_EQ(memory_->load<uint32_t>(destination), 42u);
+}
+
+TEST_F(SdmaQueueSchedulerTest, OnlyPermanentRemovalCancelsAPollAfterAFence) {
+  constexpr uint32_t indirect = 0x200;
+  constexpr uint32_t destination = 0x300;
+  constexpr uint32_t poll = 0x308;
+  const std::array<uint32_t, 4> first = {5, destination, 0, 17};
+  const std::array<uint32_t, 6> wait = {8u | (1u << 31) | (3u << 28), poll, 0, 1, UINT32_MAX, 0};
+  const std::array<uint32_t, 4> last = {5, destination, 0, 42};
+  constexpr uint32_t dwords = first.size() + wait.size() + last.size();
+  const std::array<uint32_t, 6> root = {4, indirect, 0, dwords, 0, 0};
+
+  GpuQueueRegistry queues(gpu_vm_);
+  auto info = registration_info();
+  info.binding_factory = std::make_shared<SdmaQueueBindingFactory>(scheduler_);
+  for (bool use_indirect : {false, true}) {
+    SCOPED_TRACE(use_indirect);
+    memory_->store<uint64_t>(kReadPointer, 0);
+    memory_->store<uint32_t>(poll, 0);
+    memory_->store<uint32_t>(destination, 0);
+    if (use_indirect) {
+      memory_->store(kRing, root);
+    }
+    const uint64_t base = use_indirect ? indirect : kRing;
+    memory_->store(base, first);
+    memory_->store(base + sizeof(first), wait);
+    memory_->store(base + sizeof(first) + sizeof(wait), last);
+    const auto attempts = memory_->atomic_load_attempts_at(poll);
+    const QueueHandle queue = queues.register_queue(info);
+    ASSERT_TRUE(queue);
+    ASSERT_TRUE(
+        queues.submit_producer(queue, use_indirect ? sizeof(root) : dwords * sizeof(uint32_t)));
+    ASSERT_TRUE(wait_until([&] { return memory_->atomic_load_attempts_at(poll) > attempts; }));
+    EXPECT_EQ(memory_->load<uint32_t>(destination), 17u);
+
+    // MES would restore the initial cursor and replay the fence.
+    ASSERT_EQ(queues.unregister_queue(queue, QueueCloseMode::Preempt).status,
+              QueueCloseStatus::Busy);
+    ASSERT_TRUE(queues.unregister_queue(queue, QueueCloseMode::Destroy));
+    memory_->store<uint32_t>(poll, 1);
+    EXPECT_EQ(memory_->load<uint32_t>(destination), 17u);
+    EXPECT_EQ(memory_->load<uint64_t>(kReadPointer), use_indirect ? 0u : sizeof(first));
+  }
+}
+
+TEST_F(SdmaQueueSchedulerTest, DestroyDiscardsConditionalSkipWaitingForMoreInput) {
+  constexpr uint32_t condition = 0x300;
+  const std::array<uint32_t, 5> conditional = {9, condition, 0, 1, 7};
+  memory_->store(kRing, conditional);
+  const auto queue = scheduler_.attach(queue_info(), {});
+  ASSERT_TRUE(queue);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(conditional)), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->read_attempts() != 0; }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Preempt),
+            QueuePrepareCloseStatus::Busy);
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Ready);
+  EXPECT_EQ(memory_->load<uint64_t>(kReadPointer), 0u);
+}
+
+TEST_F(SdmaQueueSchedulerTest, ProducerFaultDuringCursorPublicationMakesDestroyTerminal) {
+  constexpr uint32_t destination = 0x300;
+  const std::array<uint32_t, 4> fence = {5, destination, 0, 17};
+  memory_->store(kRing, fence);
+  SdmaPacketCallbacks callbacks;
+  callbacks.admit_memory_ingress = [](const GpuVmAccess &,
+                                      std::span<const MemoryIngressSpan> spans) {
+    for (const auto &span : spans) {
+      if (span.address == kReadPointer && span.access == VmAccessKind::Write) {
+        return MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
+      }
+    }
+    return MemoryIngressAdmission{};
+  };
+  auto info = queue_info();
+  info.host_accessible = true;
+  const auto queue = scheduler_.attach(info, std::move(callbacks));
+  ASSERT_TRUE(queue);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(fence)), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->load<uint32_t>(destination) == 17; }));
+  memory_->return_next_atomic_load(VmAccessOutcome::Faulted);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(fence) + 4), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->atomic_load_attempts_at(kWritePointer) == 2; }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Faulted);
+  EXPECT_TRUE(scheduler_.detach(queue));
 }
 
 TEST_F(SdmaQueueSchedulerTest, DisableRejectsBlockedPacketStateSoGracefulDetachCanDrain) {
@@ -1095,8 +1236,9 @@ TEST_F(SdmaQueueSchedulerTest, TerminalStateIsVisibleBeforeObserverNotification)
   bool release = false;
   const SdmaQueueScheduler::Handle queue =
       scheduler_.attach(queue_info(), {}, [&](const SdmaQueueProgress &progress) {
-        if (!progress.terminal)
+        if (!progress.terminal) {
           return;
+        }
         std::unique_lock lock(observer_mutex);
         entered = true;
         observer_condition.notify_all();
@@ -1247,8 +1389,9 @@ TEST(SdmaQueueSchedulerCacheMaintenanceTest, PreEffectRefusalBlocksAndRetriesSam
   callbacks.acquire_cache_maintenance = [&](SdmaCacheOperation operation) {
     EXPECT_EQ(operation, SdmaCacheOperation::WritebackInvalidate);
     attempts.fetch_add(1, std::memory_order_relaxed);
-    if (!allow_maintenance.load(std::memory_order_acquire))
+    if (!allow_maintenance.load(std::memory_order_acquire)) {
       return CacheMaintenanceResult{.outcome = CacheMaintenanceOutcome::Retry};
+    }
     return CacheMaintenanceResult{};
   };
   SdmaQueueScheduler scheduler(gpu_vm);
@@ -1326,8 +1469,9 @@ TEST(SdmaQueueSchedulerCacheMaintenanceTest, FailedWritebackFaultsQueueBeforePac
   SdmaPacketCallbacks callbacks;
   callbacks.acquire_cache_maintenance = [coherence](SdmaCacheOperation operation) {
     auto acquired = coherence->acquire_cache_maintenance(operation);
-    if (acquired.failed())
+    if (acquired.failed()) {
       return util::FailureOr<CacheMaintenanceResult>(util::Result::failure());
+    }
     return util::FailureOr<CacheMaintenanceResult>(
         CacheMaintenanceResult{.lease = std::move(acquired.value())});
   };
@@ -1403,8 +1547,9 @@ TEST_P(SdmaCacheInvalidateTest, DiscardsDirtyStateBeforeWritebackOrAtomic) {
   SdmaPacketCallbacks callbacks;
   callbacks.acquire_cache_maintenance = [coherence](SdmaCacheOperation operation) {
     auto acquired = coherence->acquire_cache_maintenance(operation);
-    if (acquired.failed())
+    if (acquired.failed()) {
       return util::FailureOr<CacheMaintenanceResult>(util::Result::failure());
+    }
     return util::FailureOr<CacheMaintenanceResult>(
         CacheMaintenanceResult{.lease = std::move(acquired.value())});
   };

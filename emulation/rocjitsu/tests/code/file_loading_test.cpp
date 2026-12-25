@@ -99,6 +99,19 @@ TEST(FileLoadingTest, RejectsMissingFileWithoutThrowing) {
   rj_code_executable_destroy(executable);
 }
 
+TEST(FileLoadingTest, ExecutableSkipsUnrelatedPayloadAfterReadingItsPrefix) {
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu_weights_"));
+  ASSERT_TRUE(file.write("weights"));
+  std::error_code error;
+  std::filesystem::resize_file(file.path(), 64 * 1024 * 1024, error);
+  ASSERT_FALSE(error) << error.message();
+  const Executable input(file.path());
+  EXPECT_FALSE(input.read_failed());
+  EXPECT_FALSE(input.is_valid());
+  EXPECT_EQ(input.image_size(), 0u);
+}
+
 TEST(FileLoadingTest, ReadsEmptyFileButRejectsItAsCode) {
   test::ScopedTempFile file;
   ASSERT_TRUE(file.initialize("rocjitsu_file_loading_"));
@@ -127,8 +140,9 @@ TEST(FileLoadingTest, RejectsUnreadableRegularFileWithoutThrowing) {
 
   {
     std::ifstream probe(file.path(), std::ios::binary);
-    if (probe.is_open())
+    if (probe.is_open()) {
       GTEST_SKIP() << "The process can still read a file with mode 000";
+    }
   }
 
   EXPECT_TRUE(detail::read_file_bytes(file.path()).failed());

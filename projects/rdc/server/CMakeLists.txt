@@ -52,8 +52,6 @@ endif()
 set(SRC_DIR "src")
 set(INC_DIR "include/rdc")
 
-# TODO delete these if not used
-file(GLOB PROTOBUF_GENERATED_INCLUDES "${PROTOB_OUT_DIR}/*.h")
 file(GLOB PROTOBUF_GENERATED_SRCS "${PROTOB_OUT_DIR}/*.cc")
 
 include_directories(
@@ -85,7 +83,10 @@ configure_file("${SERVER_CONFIG_FILE}" "${PROJECT_BINARY_DIR}/${SERVER_CONFIG_FI
 link_directories(${AMD_SMI_LIB_DIR})
 
 add_executable(${SERVER_DAEMON_EXE} "${SERVER_SRC_LIST}")
-target_compile_definitions(${SERVER_DAEMON_EXE} PRIVATE CURRENT_GIT_HASH=${GIT_HASH})
+target_compile_definitions(
+    ${SERVER_DAEMON_EXE}
+    PRIVATE CURRENT_GIT_HASH=${GIT_HASH} ${RDC_VERSION_DEFINITIONS}
+)
 
 # help find librdc_bootstrap.so at runtime
 set_target_properties(

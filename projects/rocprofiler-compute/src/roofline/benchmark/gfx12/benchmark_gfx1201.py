@@ -52,7 +52,7 @@ class Bench_gfx1201(benchmark_gfx12_base.Bench_gfx12):
             "F16": "wmma_f16",
             "BF16": "wmma_bf16",
         }
-        # Tests that mi_gpu_spec.yaml does not list for gfx1201 are skipped
+        # Tests that mi_gpu_spec.yaml does not list for gpu_arch are skipped
         # and written as 0.
         self.apply_roofline_spec(gpu_arch)
 
@@ -152,14 +152,14 @@ class Bench_gfx1201(benchmark_gfx12_base.Bench_gfx12):
         self.matrix_f8f6f4_src = ""
 
         self.matrix_f16_src = """
-            typedef __fp16 half8 __attribute__((ext_vector_type(8)));
+            typedef _Float16 half8 __attribute__((ext_vector_type(8)));
             typedef float  float8 __attribute__((ext_vector_type(8)));
             extern "C" __global__ void wmma_f16(int iter, float *dummy)
             {
                 half8 a, b;
                 for (int i = 0; i < 8; ++i) {
-                    a[i] = (__fp16)(threadIdx.x + i);
-                    b[i] = (__fp16)(threadIdx.x - i);
+                    a[i] = (_Float16)(threadIdx.x + i);
+                    b[i] = (_Float16)(threadIdx.x - i);
                 }
                 float8 c0={0},c1={0},c2={0},c3={0},c4={0},c5={0},c6={0},c7={0};
                 #pragma unroll 1

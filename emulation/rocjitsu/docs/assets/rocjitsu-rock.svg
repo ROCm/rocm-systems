@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>rocjitsu handbook</title>
+  <path fill="#293342" d="M3 8 10 2 21 1 28 6 30 15 26 23 18 26 7 24 2 17Z"/>
+  <path fill="#8695aa" d="M10 2 21 1 24 6 7 7Z"/>
+  <path fill="#53647c" d="M3 8 10 2 7 7 4 17H2ZM21 1 28 6H24Z"/>
+  <path fill="#151c27" d="M24 6H28L30 15 26 23 18 26 7 24 2 17 27 16Z"/>
+  <path fill="#fff" d="M6 10 14 12V15H8ZM26 10 18 12V15H24Z"/>
+  <path fill="#e10f21" d="M10 12H12V15H10ZM20 12H22V15H20Z"/>
+  <path fill="#d51b30" d="M18 21H24L28 29 24 31 21 24 19 32 15 30Z"/>
+  <path fill="#ff3545" d="M1 16Q16 20 30 17L28 22Q15 24 4 21Z"/>
+  <path fill="#ff6171" d="M17 18 23 17 24 23 18 24Z"/>
+  <path fill="#bd1227" d="M18 18 23 23 21 23Z"/>
+</svg>

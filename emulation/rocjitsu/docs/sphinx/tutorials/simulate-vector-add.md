@@ -93,16 +93,19 @@ see [GPU virtual machine design](../conceptual/gpu-vm-design.md).
 
 ## Enable VM logging
 
-To observe simulation activity, set the `RJ_LOG_GROUPS` environment
-variable before launching:
+To observe simulation activity, the `VM` and `CP` log groups must be
+compiled in. Configure the build with `-DRJ_LOG_GROUPS=VM,CP` (or `ALL`)
+and rebuild. Then set `RJ_LOG` and `RJ_LOG_GROUPS` before launching:
 
 ``` bash
-RJ_LOG_GROUPS=vm,cp build/tools/rocjitsu/rocjitsu \
+RJ_LOG=info RJ_LOG_GROUPS=vm,cp build/tools/rocjitsu/rocjitsu \
   --config configs/gfx950_mi350x_kmd.json \
   -- /tmp/vector_add
 ```
 
-This enables the `vm` and `cp` (command processor) log groups, which
+Group output requires `RJ_LOG=info` or higher. At the default `warn`
+level, neither group prints. This enables the `vm` and `cp` (command
+processor) log groups, which
 print timestamped messages for doorbell rings, packet fetches, workgroup
 dispatches, and signal completions.
 

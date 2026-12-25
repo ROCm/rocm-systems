@@ -6,12 +6,6 @@
 namespace rocjitsu {
 namespace risc_v {
 
-static thread_local Memory *tl_memory = nullptr;
-
-Memory *current_memory() { return tl_memory; }
-
-void set_current_memory(Memory *m) { tl_memory = m; }
-
 uint64_t HartState::read_csr(uint16_t addr) const {
   switch (addr) {
   case kCsrFflags:
@@ -20,6 +14,8 @@ uint64_t HartState::read_csr(uint16_t addr) const {
     return fcsr >> 5;
   case kCsrFcsr:
     return fcsr;
+  case kCsrMcycle:
+    return cycle;
   }
   auto it = csrs.find(addr);
   return (it != csrs.end()) ? it->second : 0;
@@ -35,6 +31,13 @@ void HartState::write_csr(uint16_t addr, uint64_t val) {
     break;
   case kCsrFcsr:
     fcsr = static_cast<uint8_t>(val);
+    break;
+  case kCsrMcycle:
+    cycle = val;
+    break;
+  case kCsrMcountinhibit:
+    // The hart always counts cycles, so CY is read-only zero.
+    csrs[addr] = val & ~uint64_t{1};
     break;
   default:
     csrs[addr] = val;

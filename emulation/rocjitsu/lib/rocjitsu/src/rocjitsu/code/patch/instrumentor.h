@@ -22,7 +22,7 @@
 ///   (preflight: per-site plan + built bytes, accumulated locally)
 ///         |  KernelEntry callbacks: retarget only the entry-stub branch
 ///         |  checked transaction into the private original-text buffer
-///         |  append probe bodies, entry stub and trampolines to .text
+///         |  append the end guard, probe bodies, entry stub and trampolines to .text
 ///         |  replace_text() + finalize ELF/resource updates
 ///         v
 ///   InstrumentedCodeObject      -- patch(): patched ELF + diagnostics
@@ -49,6 +49,7 @@
 
 #include "rocjitsu/code/analysis/instruction_boundaries.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
+#include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/probe_callable.h"
 #include "rocjitsu/code/patch/probe_clobber.h"
 #include "rocjitsu/code/patch/spill_manager.h"
@@ -69,6 +70,8 @@
 #include <vector>
 
 namespace rocjitsu {
+
+enum class TrampolineBuildErrorCode;
 
 class AmdGpuCodeObject;
 class BasicBlock;
@@ -223,6 +226,20 @@ struct InstrumentedSite {
   uint32_t instrumentation_size = 0;
 };
 
+/// @brief Runtime obligation for the entry-prologue wrapper declared in the ELF.
+enum class DbiKernargBinding { None, CallerSuppliedWrapper };
+/// @brief Whether growth preserves live values or every originally declared GPR.
+enum class GuestStatePreservation { LiveRegisters, DeclaredRegisters };
+
+/// @brief Opt-in spacing before callable envelopes on CDNA5.
+/// ConservativeKnownProducers admits dense F16 WMMA and decoded TRANS producers,
+/// with eight independent V_NOPs before any envelope VGPR access. Unknown matrix
+/// families and packed-permute adjacency remain excluded.
+enum class Cdna5CallableSpacing { Default, ConservativeKnownProducers };
+
+/// @brief A recognized guest capability unsupported by callable preservation.
+enum class CallableCapabilityError { UnsupportedProducer, UnsupportedSpacing };
+
 /// @brief Original SGPR/VGPR metadata counts needed to request register growth.
 struct OriginalRegisterCounts {
   uint32_t sgprs = 0;
@@ -232,7 +249,19 @@ struct OriginalRegisterCounts {
 struct InstrumentationResources {
   uint32_t sgprs = 0;
   uint32_t vgprs = 0;
+  // Explicit prepared wrapper size, or the unwrapped descriptor's size;
+  // zero in the latter case can mean an unspecified extent.
   uint32_t kernarg_bytes = 0;
+};
+
+/// @brief Source-bound attribution and resources for one explicitly selected entry.
+struct InstrumentedEntry {
+  uint64_t original_descriptor_offset = 0;
+  uint64_t prepared_descriptor_offset = 0;
+  uint64_t original_entry_offset = 0;
+  uint64_t prepared_entry_offset = 0;
+  InstrumentationResources resources;
+  std::vector<InstrumentedSite> sites = {};
 };
 
 /// @brief All-or-nothing result: failures publish neither ELF bytes nor sites.
@@ -242,15 +271,28 @@ struct InstrumentedCodeObject {
   /// Present for source-facts or checked-edit failures; errors retains the diagnostic.
   /// Request-shape and option errors use errors only.
   std::optional<TextEditError> edit_error;
+  /// Present only when every accumulated failure is the same typed branch-capacity limit.
+  std::optional<TrampolineBuildErrorCode> trampoline_error;
+  /// Present only when every accumulated error is a known guest capability rejection.
+  /// Identifies the first kind; callback, ABI and preservation errors remain untyped.
+  std::optional<CallableCapabilityError> callable_capability_error;
   std::vector<std::string> warnings;
   std::vector<InstrumentedSite> sites;
+  /// Legacy-path resources; zero for explicit entry requests, even one selection.
   InstrumentationResources resources;
+  /// Explicit-entry results sorted by original_descriptor_offset. Find the
+  /// requested descriptor here and read its resources for the kernarg wrapper size.
+  std::vector<InstrumentedEntry> entries;
 };
 
-/// @brief Runtime obligation for the entry-prologue wrapper declared in the ELF.
-enum class DbiKernargBinding { None, CallerSuppliedWrapper };
-/// @brief Whether growth preserves live values or every originally declared GPR.
-enum class GuestStatePreservation { LiveRegisters, DeclaredRegisters };
+/// @brief Per-entry options keyed to a descriptor in the immutable input image.
+struct EntryInstrumentationOptions {
+  uint64_t descriptor_file_offset = 0;
+  DbiKernargBinding kernarg_binding = DbiKernargBinding::None;
+  GuestStatePreservation preservation = GuestStatePreservation::LiveRegisters;
+  std::optional<OriginalRegisterCounts> register_growth;
+  Cdna5CallableSpacing cdna5_spacing = Cdna5CallableSpacing::Default;
+};
 
 struct InstrumentationOptions {
   DbiKernargBinding kernarg_binding = DbiKernargBinding::None;
@@ -259,6 +301,11 @@ struct InstrumentationOptions {
   /// register-to-register preservation and bounded allocation growth; absent
   /// means the existing allocation/scratch policy.
   std::optional<OriginalRegisterCounts> register_growth;
+  /// Explicit disjoint-entry observations; cannot be combined with legacy options.
+  /// ReplaceWithInst is unsupported: ownership is proved on the original CFG.
+  /// Every queued point must belong to exactly one requested entry scope.
+  std::vector<EntryInstrumentationOptions> entries = {};
+  Cdna5CallableSpacing cdna5_spacing = Cdna5CallableSpacing::Default;
 };
 
 /// @brief Result of Instrumentor::patch_with_debug_summaries().
@@ -279,7 +326,7 @@ struct InstrumentedCodeObjectDebug : InstrumentedCodeObject {
 ///
 /// Rules enforced (last two will eventually be relaxed):
 ///   - @p anchor_offset is dword aligned.
-///   - anchor.size() is 4 or 8 and fits inside @p text_bytes.
+///   - anchor.size() is 4, 8 or 12 and fits inside @p text_bytes.
 ///   - anchor.raw_encoding() is non-null.
 ///   - anchor is not a branch/cond branch/indirect branch/indirect call/
 ///     program terminator, and branch_offset_bytes() is nullopt.
@@ -333,7 +380,8 @@ validate_anchor(const Instruction &anchor, uint64_t anchor_offset,
 /// Observation plans emit an inline nop before replaying the original.
 /// Replacement plans omit the original and emit their supplied body (or empty
 /// deletion) after any probe envelope. Probe-call plans share the base fields.
-/// The caller chooses @p trampoline_offset (typically `patcher.text_size()`).
+/// The caller chooses @p trampoline_offset (at or past the cave start, one word past
+/// `patcher.text_size()`).
 /// @returns std::nullopt for an unsupported architecture; writes the reason to
 /// @p error_out when supplied.
 [[nodiscard]] std::optional<TrampolinePlan>
@@ -521,6 +569,7 @@ public:
     /// Present for source-facts or structural replacement-batch failures.
     /// Request-shape and option errors use errors only, as in the patch result.
     std::optional<TextEditError> edit_error;
+    std::optional<CallableCapabilityError> callable_capability_error;
   };
 
   /// @brief Look up each queued point's anchor and validate it.
@@ -588,6 +637,13 @@ private:
   std::vector<InstrumentationPoint> points_;
   bool patched_ = false;
 
+  struct EntryPatchPlan;
+  EntryPatchPlan *entry_plan_ = nullptr;
+  ValidationResult *entry_validation_ = nullptr;
+  std::optional<uint64_t> planning_descriptor_offset_;
+  std::optional<uint64_t> planning_cave_offset_;
+  [[nodiscard]] InstrumentedCodeObjectDebug patch_entries();
+
   // Tests can bypass runtime-binding gates to inspect a plan or supply their own
   // dispatch support. Planner validation still runs; production callers cannot
   // bypass the gates.
@@ -612,6 +668,10 @@ private:
   // use an effective-program index as proof of original instruction extents.
   InstructionBoundaries instruction_boundaries_;
   std::shared_ptr<const SourceTextFacts> source_facts_;
+  // obj_ as a RewritableCodeObject, or the ElfAssumption it breaks. Set by the first call to
+  // rewritable(); a fork inherits both.
+  std::optional<RewritableCodeObject> rewritable_;
+  std::optional<ElfAssumption> broken_assumption_;
   bool blocks_built_ = false;
 
   // Returns false if no decoder exists for arch_ (RV32I/RV64I/INVALID/etc.);
@@ -619,6 +679,9 @@ private:
   // is reported instead of crashing in BasicBlock::build.
   [[nodiscard]] bool ensure_blocks_built(std::string *error_out = nullptr);
   [[nodiscard]] bool ensure_decoder(std::string *error_out = nullptr);
+  /// @brief obj_ as a RewritableCodeObject, verified on the first call. Returns nullptr and sets
+  /// @p error when obj_ breaks an ElfAssumption. Every path that grows or edits `.text` asks first.
+  [[nodiscard]] const RewritableCodeObject *rewritable(TextEditError &error);
   [[nodiscard]] bool ensure_source_facts(TextEditError &error);
   [[nodiscard]] bool ensure_liveness_built(uint8_t wave_size,
                                            std::span<const KernelDescriptorInfo> kernels,
@@ -632,6 +695,7 @@ private:
   // framework's entry storage, and it is what defines that storage.
   struct EntryProloguePatch {
     uint64_t padding_bytes = 0;           ///< s_nop fill ahead of the stub, for entry alignment.
+    uint32_t original_kernarg_size = 0;   ///< Effective extent used by the wrapper.
     uint64_t stub_offset = 0;             ///< .text offset the descriptor enters at.
     std::optional<uint16_t> storage_base; ///< Persistent pair, when context is requested.
     std::vector<EntryRegisterCapture> captured_registers;
@@ -645,7 +709,7 @@ private:
       const std::vector<KernelDescriptorInfo> &kernels, std::optional<uint32_t> kernel_sgpr_count,
       const std::vector<BasicBlock *> &scope, const std::vector<ProbeCallable> &probes,
       const std::vector<ProbeClobberSummary> &summaries, uint64_t cave_offset,
-      std::string *error_out);
+      std::string *error_out, TrampolineBuildErrorCode *error_code = nullptr);
 
   // Everything one resolution pass produces.
   struct ResolvedPoints;

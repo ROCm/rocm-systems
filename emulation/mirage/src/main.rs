@@ -562,7 +562,17 @@ mod tests {
         let dropin = refuse(&["mirage", "--nodes", "2", "--", "./app"]);
         let explicit = refuse(&["mirage", "run", "--nodes", "2", "--", "./app"]);
 
-        for msg in [&dropin, &explicit] {
+        let dropin_bit = refuse(&["mirage", "--bit-exact", "--nodes", "2", "--", "./app"]);
+        let explicit_bit = refuse(&[
+            "mirage",
+            "run",
+            "--bit-exact",
+            "--nodes",
+            "2",
+            "--",
+            "./app",
+        ]);
+        for msg in [&dropin, &explicit, &dropin_bit, &explicit_bit] {
             assert!(msg.contains("unexpected argument '--nodes'"), "{msg}");
             assert!(
                 msg.contains("tip: a similar flag exists: '--num-nodes'"),
@@ -645,6 +655,7 @@ mod tests {
             // No separator, and the workload has flags of its own. This
             // spelling works today and must keep working.
             vec!["mirage", "run", "./app", "--verbose", "--anything"],
+            vec!["mirage", "run", "--bit-exact", "python3", "-c", "print(1)"],
             // A negative value is a value, not a flag.
             vec!["mirage", "run", "--num-nodes", "-1", "--", "./app"],
         ] {

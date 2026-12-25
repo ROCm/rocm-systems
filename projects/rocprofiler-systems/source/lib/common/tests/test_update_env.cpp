@@ -119,6 +119,19 @@ TEST_F(UpdateEnvTest, AppendMode_ExistingVariable)
     EXPECT_EQ(m_updated_envs.count("PATH"), 1);
 }
 
+TEST_F(UpdateEnvTest, AppendAndPrependMode_EmptyExistingValue)
+{
+    m_env_vars = { "LD_LIBRARY_PATH=", "KOKKOS_TOOLS_LIBS=" };
+
+    update_env(m_env_vars, "LD_LIBRARY_PATH", "/new/lib", update_mode::append, ":",
+               m_updated_envs, m_original_envs);
+    update_env(m_env_vars, "KOKKOS_TOOLS_LIBS", "libfoo.so", update_mode::prepend, ":",
+               m_updated_envs, m_original_envs);
+
+    EXPECT_EQ(m_env_vars[0], "LD_LIBRARY_PATH=/new/lib");
+    EXPECT_EQ(m_env_vars[1], "KOKKOS_TOOLS_LIBS=libfoo.so");
+}
+
 TEST_F(UpdateEnvTest, PrependMode_ExistingVariable)
 {
     m_env_vars.emplace_back("LD_LIBRARY_PATH=/old/lib");

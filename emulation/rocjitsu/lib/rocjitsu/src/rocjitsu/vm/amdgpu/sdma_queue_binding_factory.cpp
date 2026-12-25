@@ -21,17 +21,23 @@ public:
       : scheduler_(scheduler), handle_(handle) {}
 
   ~SdmaQueueBinding() override {
-    if (handle_)
+    if (handle_) {
       (void)scheduler_.detach(handle_);
+    }
   }
 
   QueuePrepareCloseStatus prepare_close() noexcept override {
-    if (!handle_)
-      return QueuePrepareCloseStatus::Ready;
-    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_);
-    if (status == QueuePrepareCloseStatus::Ready)
-      handle_ = {};
-    return status;
+    return prepare_detach(QueueCloseMode::Graceful);
+  }
+
+  QueuePrepareCloseStatus
+  prepare_preempt_close(QueuePreemptionState &preemption) noexcept override {
+    // MES saves the cursor and terminal state before it restores the queue.
+    return prepare_detach(QueueCloseMode::Preempt, &preemption);
+  }
+
+  QueuePrepareCloseStatus prepare_destroy_close() noexcept override {
+    return prepare_detach(QueueCloseMode::Destroy);
   }
 
   QueueReconfigureStatus reconfigure(const QueueReconfigureRequest &request) override {
@@ -40,11 +46,28 @@ public:
                    : QueueReconfigureStatus::Stale;
   }
 
+  // KFD validates the logical mask. An SDMA MQD has no CU enables to program.
+  QueueCuSelectionStatus set_cu_mask(const QueueCuMask &) override {
+    return QueueCuSelectionStatus::Applied;
+  }
+
   QueueSubmissionStatus submit_producer(uint64_t producer_cursor) override {
     return handle_ ? scheduler_.notify(handle_, producer_cursor) : QueueSubmissionStatus::Faulted;
   }
 
 private:
+  QueuePrepareCloseStatus prepare_detach(QueueCloseMode mode,
+                                         QueuePreemptionState *preemption = nullptr) noexcept {
+    if (!handle_) {
+      return QueuePrepareCloseStatus::Ready;
+    }
+    const QueuePrepareCloseStatus status = scheduler_.prepare_detach(handle_, mode, preemption);
+    if (status == QueuePrepareCloseStatus::Ready) {
+      handle_ = {};
+    }
+    return status;
+  }
+
   SdmaQueueScheduler &scheduler_;
   SdmaQueueScheduler::Handle handle_;
 };
@@ -59,21 +82,24 @@ SdmaQueueBindingFactory::SdmaQueueBindingFactory(
 
 QueueBindingCreateResult
 SdmaQueueBindingFactory::create_binding(const QueueRegistrationRequest &request) {
-  if (request.type != QueueType::Sdma || request.packet_format != QueuePacketFormat::Sdma)
+  if (request.type != QueueType::Sdma || request.packet_format != QueuePacketFormat::Sdma) {
     return {};
+  }
   // The SDMA scheduler can observe a host pointer or an explicit frontend
   // notification. It does not read a producer cursor through GPU VM, so
   // accepting VmPolled here would create a queue that never notices guest
   // progress unless an unrelated explicit submission happens to arrive.
-  if (request.doorbell.mode == QueueDoorbellMode::VmPolled)
+  if (request.doorbell.mode == QueueDoorbellMode::VmPolled) {
     return {};
+  }
   SdmaRingConfig ring = {.address_space = request.identity.address_space,
                          .ring_base = request.ring.base_address,
                          .ring_bytes = request.ring.size_bytes,
                          .read_pointer_address = request.ring.consumer_pointer_address,
                          .initial_cursor = request.initial_consumer_cursor};
-  if (!valid_sdma_ring_config(ring))
+  if (!valid_sdma_ring_config(ring)) {
     return {};
+  }
   const SdmaQueueContext context{.process_id = request.identity.process_id,
                                  .queue_id = request.identity.queue_id,
                                  .engine_id = request.engine_id};
@@ -96,8 +122,9 @@ SdmaQueueBindingFactory::create_binding(const QueueRegistrationRequest &request)
       };
       auto acquired =
           coherence->acquire_cache_maintenance(operation, util::DiagnosticEmitter(report));
-      if (acquired.failed())
+      if (acquired.failed()) {
         return util::FailureOr<CacheMaintenanceResult>(util::Result::failure());
+      }
       return util::FailureOr<CacheMaintenanceResult>(
           CacheMaintenanceResult{.lease = std::move(acquired.value())});
     };
@@ -113,17 +140,19 @@ SdmaQueueBindingFactory::create_binding(const QueueRegistrationRequest &request)
   SdmaQueueProgressObserver progress_observer = progress_observer_factory_
                                                     ? progress_observer_factory_(context)
                                                     : SdmaQueueProgressObserver{};
-  const SdmaQueueScheduler::Handle handle = scheduler_->attach(
-      {.ring = std::move(ring),
-       .context = context,
-       .producer_pointer_address = request.ring.producer_pointer_address,
-       .doorbell_offset = request.doorbell.offset,
-       .doorbell_base = request.doorbell.host_base,
-       .last_doorbell = request.doorbell.last_value,
-       .host_accessible = request.doorbell.mode == QueueDoorbellMode::HostPolled},
-      std::move(callbacks), std::move(progress_observer));
-  if (!handle)
+  const SdmaQueueScheduler::Handle handle =
+      scheduler_->attach({.ring = std::move(ring),
+                          .context = context,
+                          .producer_pointer_address = request.ring.producer_pointer_address,
+                          .doorbell_offset = request.doorbell.offset,
+                          .doorbell_base = request.doorbell.host_base,
+                          .last_doorbell = request.doorbell.last_value,
+                          .host_accessible = request.doorbell.mode == QueueDoorbellMode::HostPolled,
+                          .initially_terminal = request.initially_terminal},
+                         std::move(callbacks), std::move(progress_observer));
+  if (!handle) {
     return {};
+  }
   // Once attached, allocation failure must not strand a live scheduler slot.
   return [&]() noexcept -> QueueBindingCreateResult {
     return {.status = QueueBindingCreateStatus::Bound,

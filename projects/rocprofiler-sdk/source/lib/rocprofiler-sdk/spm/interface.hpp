@@ -36,6 +36,7 @@ struct spm_interface
     using spm_delete_packets_fn_t             = decltype(aqlprofile_spm_delete_packets);
     using spm_start_fn_t                      = decltype(aqlprofile_spm_start);
     using spm_stop_fn_t                       = decltype(aqlprofile_spm_stop);
+    using spm_get_timestamps_fn_t             = decltype(aqlprofile_spm_get_timestamps);
     using spm_decode_stream_v1_fn_t           = decltype(aqlprofile_spm_decode_stream_v1);
     using spm_decode_query_fn_t               = decltype(aqlprofile_spm_decode_query);
     using spm_decode_shader_engine_fn_t       = decltype(aqlprofile_spm_decode_shader_engine);
@@ -46,6 +47,7 @@ struct spm_interface
     spm_delete_packets_fn_t*             spm_delete_packets             = nullptr;
     spm_start_fn_t*                      spm_start                      = nullptr;
     spm_stop_fn_t*                       spm_stop                       = nullptr;
+    spm_get_timestamps_fn_t*             spm_get_timestamps             = nullptr;
     spm_decode_stream_v1_fn_t*           spm_decode_stream_v1           = nullptr;
     spm_decode_query_fn_t*               spm_decode_query               = nullptr;
     spm_decode_shader_engine_fn_t*       spm_decode_shader_engine       = nullptr;

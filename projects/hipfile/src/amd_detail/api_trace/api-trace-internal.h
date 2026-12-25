@@ -7,6 +7,8 @@
 
 #include "hipfile-api-trace.h"
 
+#include <type_traits>
+
 // Internal header for the dispatch-table layer in src/amd_detail/api_trace.
 //
 // Do NOT include this from anything other than the api_trace .cpp files
@@ -20,6 +22,15 @@ namespace hipFile {
 
 // Accessor for the singleton dispatch table; defined in api-trace.cpp.
 const hipFileDispatchTable *GetHipFileDispatchTable(void);
+
+// The description of a status, given as its underlying integer value, which
+// can be outside hipFileOpError_t's range of values. opErrorString() is
+// defined in hipfile-common.cpp. dispatchOpErrorString(), defined in
+// api-dispatch-interface.cpp, calls the runtime implementation through the
+// dispatch table for the values that can be converted to hipFileOpError_t,
+// and opErrorString() for the rest.
+const char *opErrorString(std::underlying_type_t<hipFileOpError_t> status);
+const char *dispatchOpErrorString(std::underlying_type_t<hipFileOpError_t> status);
 
 // Runtime implementations of the public hipFile API. The extern "C" entry
 // points in api-dispatch-interface.cpp dispatch into these via the

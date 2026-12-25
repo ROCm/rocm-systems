@@ -206,7 +206,7 @@ which is the better of the two failures for a checkpoint request.
   regardless of the workload's working directory, and a file that does
   not exist is refused by name rather than handed to the backend.
 
-  Because the file goes to the backend verbatim, the flags that would
+  With an explicit file, the flags that would
   have gone into a synthesised config cannot also be honoured:
   `--gpus-per-node`, `--exec-mode`, `-o`/`--option` and `--plugin` are
   **refused** alongside `--config` rather than silently ignored. Put them
@@ -224,6 +224,26 @@ which is the better of the two failures for a checkpoint request.
   the backend loads. A supplied config that is not plain JSON, or that
   names a `dbt_guest.simulator_config`, cannot be copied this way and is
   refused — set `cpu_thread_budget` in the file instead.
+* `--bit-exact` prefers bit-exact CPU arithmetic where supported by rj-arith,
+  permitting approximate fallback elsewhere (`bit_exact_best_effort`). It does
+  not require FP status or guarantee exactness. For strict modes and the default,
+  use the expert [JSON policy](../../rocjitsu/docs/configuration.md#cpu-arithmetic-policy).
+  If the profile saves `arithmetic_semantics`, that option overrides the policy
+  in `--config` even with `--bit-exact=false`. Remove the profile option to
+  use the policy from the file.
+
+  When enabled, the flag wins over the profile option or
+  `-o arithmetic_semantics=MODE`, works with profiles and `--config`, and composes
+  with thread-budget and wait-checking overrides in one session copy. Hardware
+  DBT execution rejects a CPU policy override; an external
+  `dbt_guest.simulator_config` must be configured in the host simulator instead.
+  Other emulator backends reject unsupported options.
+
+  The shared rocjitsu library reports the effective policy at initialization
+  through its info-level logger (`RJ_LOG=info`); default launches remain quiet
+  about arithmetic. `mirage profile show NAME` shows persisted options, and `mirage emulators --json`
+  describes supported modes. Session config copies preserve the launch override
+  without editing the original file.
 * `--wait-checking on|off|all` overrides memory wait checking on every CU
   and GPU for this run. `on` enables ordinary checks and disables XCNT;
   `off` disables both; `all` also enables gfx1250 XCNT checks. Ordinary
@@ -712,8 +732,14 @@ stored at all.
 Mirage ships one builtin profile per GPU RocJITsu has a config for, and
 **generates it on demand rather than writing it to disk** — there is no
 file for `mi350x`, and `mirage profile show mi350x` works anyway. Each is
-named after the agent it pins, targets `rocjitsu`, and describes one GPU
+based on the agent it pins, targets `rocjitsu`, and describes one GPU
 on one node; `--num-nodes` and `--gpus-per-node` widen that per run.
+
+The selected config's filename stem and its agent name both work with
+`--profile`. For example, `gfx950_mi350x` and `mi350x` select the same GPU.
+
+Use `mirage run --profile strix_halo -- <command>` to run on the 40-CU Radeon
+8060S. The names `gfx1151_8060s` and `gfx1151` select the same profile.
 
 Writing your own profile under a builtin's name still works: the file
 shadows the builtin, and deleting the file hands the name back to the
@@ -725,12 +751,18 @@ name would still resolve afterwards.
 $ mirage profile list -l
 NAME                     EMULATOR         DESCRIPTION
 gfx1100_w7900            rocjitsu         AMD Radeon Pro W7900 (rdna3), from RocJITsu's configs/gfx1100_w7900.json
-gfx1151                  rocjitsu         AMD Radeon Graphics (rdna3_5), from RocJITsu's configs/gfx1151.json
+gfx1151                  rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
+gfx1151_8060s            rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
 gfx1201_r9700            rocjitsu         AMD Radeon AI PRO R9700 (rdna4), from RocJITsu's configs/gfx1201_r9700.json
+gfx1250_mi455x           rocjitsu         AMD Instinct MI455X (cdna5), from rocjitsu's configs/gfx1250_mi455x.json
+gfx1251_synthetic        rocjitsu         Synthetic gfx1251 functional simulator target (cdna5), from rocjitsu's configs/gfx1251_synthetic.json
 gfx90a_mi210_kmd         rocjitsu         AMD Instinct MI210 (cdna2), from RocJITsu's configs/gfx90a_mi210_kmd.json
+gfx942_cdna3             rocjitsu         AMD Instinct MI300X (cdna3), from rocjitsu's configs/gfx942_cdna3.json
+gfx950_mi350x            rocjitsu         AMD Instinct MI350X (cdna4), from rocjitsu's configs/gfx950_mi350x.json
 mi300x                   rocjitsu         AMD Instinct MI300X (cdna3), from RocJITsu's configs/gfx942_cdna3.json
 mi350x                   rocjitsu         AMD Instinct MI350X (cdna4), from RocJITsu's configs/gfx950_mi350x.json
 mi450x                   rocjitsu         AMD Instinct MI455X (cdna5), from RocJITsu's configs/gfx1250_mi455x.json
+strix_halo               rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
 ```
 
 Under `--json`, `profile list --long` carries a `builtin` field, because
@@ -790,13 +822,18 @@ mirage topology delete <name> [-f|--force]
 
 Agents are hardware GPU definitions. Mirage ships one per GPU RocJITsu
 has a config for — `mi300x`, `mi350x`, `mi450x`, `gfx90a_mi210_kmd`,
-`gfx1100_w7900`, `gfx1151`, `gfx1201_r9700` — each being the `vm` and
+`gfx1100_w7900`, `gfx1151_8060s`, `gfx1201_r9700` — each being the `vm` and
 `topology` of the matching `rocjitsu/configs/*.json`, and each written to
 disk on first run. Where RocJITsu ships several configs for one GPU (a
 `_kmd` variant, an `_Ngpu` one), mirage takes the plainest: the GPU count
 is a mirage topology setting (`--gpus-per-node`) and would be overwritten
 anyway. `mirage agent list` is therefore a list of machines, not of
 files. Names are case-insensitive.
+
+For the Radeon 8060S, use `--agent gfx1151_8060s`. When importing a saved
+profile or topology that references the old `gfx1151` agent, change its
+`"agent"` value to `"gfx1151_8060s"`. The builtin profile still accepts
+`--profile gfx1151`.
 
 ```text
 mirage agent list
@@ -1268,11 +1305,17 @@ $ mirage --json profile list
 [
   "gfx1100_w7900",
   "gfx1151",
+  "gfx1151_8060s",
   "gfx1201_r9700",
+  "gfx1250_mi455x",
+  "gfx1251_synthetic",
   "gfx90a_mi210_kmd",
+  "gfx942_cdna3",
+  "gfx950_mi350x",
   "mi300x",
   "mi350x",
-  "mi450x"
+  "mi450x",
+  "strix_halo"
 ]
 $ mirage --json paths
 {

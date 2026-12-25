@@ -5,6 +5,8 @@
 #include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
+#include "rocjitsu/vm/amdgpu/gfx9/page_table.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
@@ -71,8 +73,9 @@ public:
     std::vector<std::byte> staged(bytes.size());
     for (std::size_t index = 0; index < bytes.size(); ++index) {
       const auto found = memory.find(address + index);
-      if (found == memory.end())
+      if (found == memory.end()) {
         return VmAccessOutcome::Unavailable;
+      }
       staged[index] = found->second;
     }
     std::ranges::copy(staged, bytes.begin());
@@ -82,8 +85,9 @@ public:
   VmAccessOutcome write(VmMemoryDomain domain, uint64_t address,
                         std::span<const std::byte> bytes) override {
     auto &memory = domain == VmMemoryDomain::System ? system : local;
-    for (std::size_t index = 0; index < bytes.size(); ++index)
+    for (std::size_t index = 0; index < bytes.size(); ++index) {
       memory[address + index] = bytes[index];
+    }
     return VmAccessOutcome::Complete;
   }
 
@@ -169,8 +173,9 @@ class ByteTranslator final : public AddressSpaceTranslator {
 public:
   VmTranslationResult translate(uint64_t address, std::size_t size,
                                 VmAccessKind /*access*/) const override {
-    if (size == 0)
+    if (size == 0) {
       return {.outcome = VmAccessOutcome::Malformed, .translation = {}};
+    }
     return {
         .outcome = VmAccessOutcome::Complete,
         .translation = {.domain = VmMemoryDomain::System,
@@ -240,8 +245,9 @@ public:
   HostPage(const HostPage &) = delete;
   HostPage &operator=(const HostPage &) = delete;
   ~HostPage() {
-    if (data_ != nullptr)
+    if (data_ != nullptr) {
       munmap(data_, size_);
+    }
   }
 
   uint8_t *data() const { return data_; }
@@ -293,8 +299,9 @@ TEST(GpuVmTranslation, DefaultStepsPreserveCustomTransportProgressAndFaultOrigin
   public:
     VmTranslationResult translate(uint64_t address, size_t, VmAccessKind) const override {
       addresses.push_back(address);
-      if (address == fault_address)
+      if (address == fault_address) {
         return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
+      }
       return {.outcome = VmAccessOutcome::Complete,
               .translation = {.domain = VmMemoryDomain::System,
                               .address = address + 0x100,
@@ -412,8 +419,9 @@ TEST(GpuVmTranslation, LegacyStepsKeepPageProgressAndResumeWithoutReplayingPrefi
     size_t completed = 0;
     EXPECT_EQ(access->read(0x4ff0, bytes, completed), VmAccessOutcome::Unavailable);
     EXPECT_EQ(completed, 16u);
-    for (size_t i = 0; i < bytes.size(); ++i)
+    for (size_t i = 0; i < bytes.size(); ++i) {
       EXPECT_EQ(bytes[i], i < 16 ? std::byte{0x55} : std::byte{0xaa});
+    }
     std::memset(first.data() + KfdProcess::kPageSize - 16, 0x77, 16);
     process.map_pages(0x5000, second.data(), KfdProcess::kPageSize, Mtype::CC, owner);
     EXPECT_EQ(access->read(0x4ff0, bytes, completed), VmAccessOutcome::Complete);
@@ -508,16 +516,18 @@ TEST(GpuVmTranslation, LegacyStepFaultCallbacksCanMutatePolicyAndHostMappings) {
           GpuMemory memory("memory");
           KfdProcess process(7);
           HostPage backing;
-          if (!backing.data())
+          if (!backing.data()) {
             _exit(1);
+          }
           backing.data()[0] = 0x55;
           process.map_pages(0x4000, backing.data(), KfdProcess::kPageSize, Mtype::RW, owner);
           class Reporter final : public MemoryFaultReporter {
           public:
             explicit Reporter(KfdProcess &process) : process(process) {}
             void report_memory_fault(uint32_t, uint64_t address, MemoryFaultCause) override {
-              if (address != 0x4000)
+              if (address != 0x4000) {
                 _exit(2);
+              }
               ++calls;
               process.set_page_mtype(0x4000, KfdProcess::kPageSize, Mtype::CC);
               const auto mapping = rocjitsu::host_mapping_lock().lock_exclusive();
@@ -530,19 +540,24 @@ TEST(GpuVmTranslation, LegacyStepFaultCallbacksCanMutatePolicyAndHostMappings) {
           const auto handle = register_step_process(adapter, process, &reporter);
           const auto access = vm.snapshot(handle);
           std::array<std::byte, 1> bytes{std::byte{0xaa}};
-          if (!access || access->read(0x4000, bytes) != VmAccessOutcome::Complete)
+          if (!access || access->read(0x4000, bytes) != VmAccessOutcome::Complete) {
             _exit(3);
-          if (mprotect(backing.data(), KfdProcess::kPageSize, PROT_NONE) != 0)
+          }
+          if (mprotect(backing.data(), KfdProcess::kPageSize, PROT_NONE) != 0) {
             _exit(4);
+          }
           bytes[0] = std::byte{0xaa};
           if (access->read(0x4000, bytes) != VmAccessOutcome::Faulted || reporter.calls != 1 ||
-              bytes[0] != std::byte{0xaa})
+              bytes[0] != std::byte{0xaa}) {
             _exit(5);
-          if (access->write(0x4000, bytes) != VmAccessOutcome::Faulted || reporter.calls != 2)
+          }
+          if (access->write(0x4000, bytes) != VmAccessOutcome::Faulted || reporter.calls != 2) {
             _exit(6);
+          }
           if (mprotect(backing.data(), KfdProcess::kPageSize, PROT_READ | PROT_WRITE) != 0 ||
-              backing.data()[0] != 0x55)
+              backing.data()[0] != 0x55) {
             _exit(7);
+          }
         }
         _exit(0);
       }()),
@@ -559,8 +574,9 @@ TEST(GpuVmTranslation, LegacyStepKeepsOneMappedSpanStableDuringConcurrentRemap) 
           GpuMemory memory("memory");
           KfdProcess process(7);
           HostPage first, second;
-          if (!first.data() || !second.data())
+          if (!first.data() || !second.data()) {
             _exit(1);
+          }
           std::memset(first.data(), 0x55, KfdProcess::kPageSize);
           std::memset(second.data(), 0xaa, KfdProcess::kPageSize);
           process.map_pages(0x4000, first.data(), KfdProcess::kPageSize, Mtype::RW, owner);
@@ -568,15 +584,18 @@ TEST(GpuVmTranslation, LegacyStepKeepsOneMappedSpanStableDuringConcurrentRemap) 
           LegacyGpuVmAdapter adapter(vm, &memory);
           const auto handle = register_step_process(adapter, process);
           const auto access = vm.snapshot(handle);
-          if (!access)
+          if (!access) {
             _exit(2);
+          }
           std::atomic<bool> started{false};
           std::thread writer([&] {
-            while (!started.load(std::memory_order_acquire))
+            while (!started.load(std::memory_order_acquire)) {
               std::this_thread::yield();
-            for (unsigned i = 0; i < 2000; ++i)
+            }
+            for (unsigned i = 0; i < 2000; ++i) {
               process.map_pages(0x4000, i % 2 ? first.data() : second.data(), KfdProcess::kPageSize,
                                 i % 2 ? Mtype::RW : Mtype::CC, owner);
+            }
           });
           started.store(true, std::memory_order_release);
           for (unsigned i = 0; i < 2000; ++i) {
@@ -587,19 +606,22 @@ TEST(GpuVmTranslation, LegacyStepKeepsOneMappedSpanStableDuringConcurrentRemap) 
             // retry budget. That existing fail-closed result must not
             // expose any partial read.
             if (kSanitizedVmMetadata && outcome == VmAccessOutcome::Faulted &&
-                std::ranges::all_of(bytes, [](auto byte) { return byte == std::byte{0xcc}; }))
+                std::ranges::all_of(bytes, [](auto byte) { return byte == std::byte{0xcc}; })) {
               continue;
+            }
             if (outcome != VmAccessOutcome::Complete ||
                 (bytes[0] != std::byte{0x55} && bytes[0] != std::byte{0xaa}) ||
-                !std::ranges::all_of(bytes, [&](auto byte) { return byte == bytes[0]; }))
+                !std::ranges::all_of(bytes, [&](auto byte) { return byte == bytes[0]; })) {
               _exit(3);
+            }
           }
           writer.join();
           process.unmap_pages(0x4000, KfdProcess::kPageSize);
           std::array<std::byte, 1> bytes{std::byte{0xcc}};
           if (access->read(0x4000, bytes) != VmAccessOutcome::Unavailable ||
-              bytes[0] != std::byte{0xcc})
+              bytes[0] != std::byte{0xcc}) {
             _exit(4);
+          }
         }
         _exit(0);
       }()),
@@ -624,8 +646,9 @@ TEST(GpuVmTranslation, LegacyStepRevalidatesAfterUnlockedAllocatorMetadataQuery)
   ASSERT_TRUE(access);
   unsigned calls = 0;
   std::function<void()> remap = [&] {
-    if (++calls == 1)
+    if (++calls == 1) {
       process.map_pages(0x4000, second.data(), KfdProcess::kPageSize);
+    }
   };
   auto *address_space = adapter.address_space(7);
   ASSERT_NE(address_space, nullptr);
@@ -681,6 +704,70 @@ void map_gfx120_4k(TestPhysicalMemory &memory, uint64_t root, uint64_t virtual_a
                      physical_address | leaf_flags | kPdePte);
 }
 
+TEST(GpuVmTranslation, Gfx950WalkFollowsTranslateFurtherAndDecodesMemoryType) {
+  auto physical = std::make_shared<TestPhysicalMemory>();
+  constexpr uint64_t root = 0x1000;
+  constexpr uint64_t bfs = uint64_t{9} << 59;
+  constexpr uint64_t translate_further = uint64_t{1} << 56;
+  constexpr uint64_t flags = kValid | kSystem | kReadable | kWriteable;
+  physical->store_qword(VmMemoryDomain::Local, root, 0x2000 | kValid);
+  physical->store_qword(VmMemoryDomain::Local, 0x2000, 0x3000 | kValid | bfs);
+  physical->store_qword(VmMemoryDomain::Local, 0x3000, 0x4000 | kValid | translate_further);
+  GfxPageTableTranslator translator(physical, root | kValid | kSnooped, kGc9PageTable);
+
+  constexpr GfxPteMtype types[] = {GfxPteMtype::NC, GfxPteMtype::RW, GfxPteMtype::CC,
+                                   GfxPteMtype::UC};
+  constexpr Mtype modeled[] = {Mtype::RW, Mtype::RW, Mtype::CC, Mtype::UC};
+  for (uint64_t type = 0; type < std::size(types); ++type) {
+    physical->store_qword(VmMemoryDomain::Local, 0x4008, 0x9000 | flags | (type << 57));
+    const auto result = translator.translate(0x1034, 4, VmAccessKind::Atomic);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result.translation.address, 0x9034u);
+    EXPECT_EQ(result.translation.domain, VmMemoryDomain::System);
+    EXPECT_EQ(result.translation.gfx_pte_mtype, types[type]);
+    EXPECT_EQ(result.translation.mtype, modeled[type]);
+    EXPECT_EQ(translator.translate(0x1034, 4, VmAccessKind::Execute).outcome,
+              VmAccessOutcome::Faulted);
+  }
+  EXPECT_EQ(translator.translate(1ULL << 48, 1, VmAccessKind::Read).outcome,
+            VmAccessOutcome::Malformed);
+}
+
+TEST(GpuVmTranslation, Gfx950RecognizesDirectoryLeavesAtBothGranularities) {
+  auto physical = std::make_shared<TestPhysicalMemory>();
+  GfxPageTableTranslator translator(physical, 0x1000, kGc9PageTable);
+  physical->store_qword(VmMemoryDomain::Local, 0x1000, 0x2000 | kValid);
+  physical->store_qword(VmMemoryDomain::Local, 0x2000, 0x3000 | kValid | (uint64_t{9} << 59));
+  physical->store_qword(VmMemoryDomain::Local, 0x3000, 0x200000 | kValid | kReadable);
+  auto leaf = translator.translate(0x1ffffc, 4, VmAccessKind::Read);
+  ASSERT_TRUE(leaf);
+  EXPECT_EQ(leaf.translation.domain, VmMemoryDomain::Local);
+  EXPECT_EQ(leaf.translation.address, 0x3ffffcu);
+  EXPECT_EQ(leaf.translation.contiguous_bytes, 4u);
+  physical->store_qword(VmMemoryDomain::Local, 0x2000,
+                        0x40000000 | kValid | kReadable | (uint64_t{1} << 54));
+  leaf = translator.translate(0x81234, 4, VmAccessKind::Read);
+  ASSERT_TRUE(leaf);
+  EXPECT_EQ(leaf.translation.address, 0x40081234u);
+  EXPECT_EQ(leaf.translation.contiguous_bytes, 0x40000000u - 0x81234u);
+}
+
+TEST(GpuVmTranslation, Gfx950GartUsesImplicitLeavesAndEnforcesPermissions) {
+  auto physical = std::make_shared<TestPhysicalMemory>();
+  GfxGartTranslator translator(physical, 0x1005, 0x10000, 0x10fff, kGc9PageTable);
+  for (const uint64_t system : {uint64_t{0}, kSystem}) {
+    physical->store_qword(VmMemoryDomain::Local, 0x1000, 0x9000 | kValid | system | kReadable);
+    const auto result = translator.translate(0x10023, 4, VmAccessKind::Read);
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result.translation.address, 0x9023u);
+    EXPECT_EQ(result.translation.domain, system ? VmMemoryDomain::System : VmMemoryDomain::Local);
+    EXPECT_EQ(translator.translate(0x10023, 4, VmAccessKind::Write).outcome,
+              VmAccessOutcome::Faulted);
+  }
+  physical->store_qword(VmMemoryDomain::Local, 0x1000, 0x9000 | kSystem | kReadable);
+  EXPECT_EQ(translator.translate(0x10023, 4, VmAccessKind::Read).outcome, VmAccessOutcome::Faulted);
+}
+
 TEST(GpuVmTranslation, Gfx12WalkHonorsSystemMemoryRootFlag) {
   auto physical = std::make_shared<TestPhysicalMemory>();
   constexpr uint64_t root = 0x1000;
@@ -698,7 +785,7 @@ TEST(GpuVmTranslation, Gfx12WalkHonorsSystemMemoryRootFlag) {
   const uint64_t leaf_index = (virtual_address >> 12) & 0x1ff;
   physical->store_qword(VmMemoryDomain::System, table + leaf_index * sizeof(uint64_t),
                         physical_page | kPdePte | kValid | kSystem | kReadable);
-  Gfx12PageTableTranslator translator(physical, root | kSystem);
+  GfxPageTableTranslator translator(physical, root | kSystem, kGc121PageTable);
 
   const VmTranslationResult translated =
       translator.translate(virtual_address, 1, VmAccessKind::Read);
@@ -717,7 +804,7 @@ TEST(GpuVmTranslation, Gfx12QueuePreparesOnlyTranslatedSystemData) {
   constexpr uint64_t local_page = 0xb000;
   map_4k(*physical, root, system_va, system_page, kValid | kSystem | kReadable | kWriteable);
   map_4k(*physical, root, local_va, local_page, kValid | kReadable | kWriteable);
-  Gfx12PageTableTranslator translator(physical, root);
+  GfxPageTableTranslator translator(physical, root, kGc121PageTable);
   auto gate = std::make_shared<VmTransferEffectGate>();
 
   EXPECT_FALSE(translator.prepare_deferred_read(*physical, system_va, 8, VmAccessKind::Read, gate));
@@ -744,8 +831,8 @@ TEST(GpuVmTranslation, Gfx12PageTablePassesExecutingSnapshotToSystemPreparation)
   constexpr uint64_t iova_page = 0x9000;
   map_4k(*physical, root, gpu_va, iova_page, kValid | kSystem | kReadable | kWriteable);
   physical->system[iova_page + 0x123] = std::byte{0x5a};
-  GpuVm vm;
-  const AddressSpaceHandle handle = vm.register_gfx12_address_space(7, root, physical);
+  GpuVm vm(kGc121PageTable);
+  const AddressSpaceHandle handle = vm.register_gfx_address_space(7, root, physical);
   ASSERT_TRUE(handle);
   const std::optional<GpuVmAccess> access = vm.snapshot_pinned(handle);
   ASSERT_TRUE(access);
@@ -795,15 +882,15 @@ TEST(GpuVmTranslation, Gfx12PeerRewalkDistinguishesNcFromRwPteEncoding) {
   constexpr uint64_t flags = kValid | kSystem | kReadable | kWriteable | kPdePte;
   map_4k(*physical, root, gpu_va, iova_page, flags);
 
-  GpuVm vm;
-  const AddressSpaceHandle handle = vm.register_gfx12_address_space(7, root, physical);
+  GpuVm vm(kGc121PageTable);
+  const AddressSpaceHandle handle = vm.register_gfx_address_space(7, root, physical);
   ASSERT_TRUE(handle);
   const auto access = vm.snapshot_pinned(handle);
   ASSERT_TRUE(access);
   const VmTranslationResult first = access->query_translation(gpu_va, 1, VmAccessKind::Read);
   ASSERT_TRUE(first);
   EXPECT_EQ(first.translation.mtype, Mtype::RW);
-  EXPECT_EQ(first.translation.gfx12_pte_mtype, Gfx12PteMtype::NC);
+  EXPECT_EQ(first.translation.gfx_pte_mtype, GfxPteMtype::NC);
 
   const uint64_t leaf_index = (gpu_va >> 12) & 0x1ff;
   physical->store_qword(VmMemoryDomain::Local,
@@ -812,7 +899,7 @@ TEST(GpuVmTranslation, Gfx12PeerRewalkDistinguishesNcFromRwPteEncoding) {
   const VmTranslationResult second = access->query_translation(gpu_va, 1, VmAccessKind::Read);
   ASSERT_TRUE(second);
   EXPECT_EQ(second.translation.mtype, first.translation.mtype);
-  EXPECT_EQ(second.translation.gfx12_pte_mtype, Gfx12PteMtype::RW);
+  EXPECT_EQ(second.translation.gfx_pte_mtype, GfxPteMtype::RW);
   EXPECT_EQ(access->validate_deferred_system_span(gpu_va, iova_page + 0x123, 1, VmAccessKind::Read,
                                                   first.translation),
             VmAccessOutcome::Revoked);
@@ -828,7 +915,7 @@ TEST(GpuVmTranslation, Gfx12WalkRejectsFinalLevelPde) {
   physical->store_qword(VmMemoryDomain::Local,
                         kLowPageTables.back() + leaf_index * sizeof(uint64_t),
                         physical_page | kValid | kSystem | kReadable);
-  Gfx12PageTableTranslator translator(physical, root);
+  GfxPageTableTranslator translator(physical, root, kGc121PageTable);
 
   EXPECT_EQ(translator.translate(virtual_address, 1, VmAccessKind::Read).outcome,
             VmAccessOutcome::Faulted);
@@ -843,7 +930,7 @@ TEST(GpuVmTranslation, Gfx121WalkPreserves52BitLeafPhysicalAddress) {
          kValid | kSystem | kReadable | kWriteable);
   physical->system[physical_page + 0x123] = std::byte{0x5a};
   physical->system[0x9000 + 0x123] = std::byte{0xa5};
-  Gfx12PageTableTranslator translator(physical, root);
+  GfxPageTableTranslator translator(physical, root, kGc121PageTable);
 
   const VmTranslationResult translated =
       translator.translate(virtual_address, 1, VmAccessKind::Read);
@@ -869,7 +956,7 @@ TEST(GpuVmTranslation, Gfx121WalkPreserves52BitIntermediateTableAddress) {
   };
   map_4k(*physical, root, virtual_address, physical_page, kValid | kSystem | kReadable | kWriteable,
          high_page_tables);
-  Gfx12PageTableTranslator translator(physical, root);
+  GfxPageTableTranslator translator(physical, root, kGc121PageTable);
 
   const VmTranslationResult translated =
       translator.translate(virtual_address, 1, VmAccessKind::Read);
@@ -885,7 +972,7 @@ TEST(GpuVmTranslation, Gfx121WalkPreserves52BitRootAddress) {
   constexpr uint64_t physical_page = 0x9000;
   map_4k(*physical, root, virtual_address, physical_page,
          kValid | kSystem | kReadable | kWriteable);
-  Gfx12PageTableTranslator translator(physical, root);
+  GfxPageTableTranslator translator(physical, root, kGc121PageTable);
 
   const VmTranslationResult translated =
       translator.translate(virtual_address, 1, VmAccessKind::Read);
@@ -901,7 +988,7 @@ TEST(GpuVmTranslation, Gfx120ProfileUses48BitPhysicalAddressMask) {
   constexpr uint64_t encoded_physical_page = 0x0001'0000'0000'9000;
   map_gfx120_4k(*physical, root, virtual_address, encoded_physical_page,
                 kValid | kSystem | kReadable | kWriteable);
-  Gfx12PageTableTranslator translator(physical, root, Gfx12VmConfig::gfx12_0());
+  GfxPageTableTranslator translator(physical, root, kGc120PageTable);
 
   const VmTranslationResult translated =
       translator.translate(virtual_address, 1, VmAccessKind::Read);
@@ -916,7 +1003,7 @@ TEST(GpuVmTranslation, Gfx120ProfileUsesFourLevelPageTable) {
   constexpr uint64_t virtual_address = (uint64_t{1} << 39) | 0x5123;
   constexpr uint64_t physical_page = 0x9000;
   map_gfx120_4k(*physical, root, virtual_address, physical_page, kValid | kSystem | kReadable);
-  Gfx12PageTableTranslator translator(physical, root, Gfx12VmConfig::gfx12_0());
+  GfxPageTableTranslator translator(physical, root, kGc120PageTable);
 
   const VmTranslationResult translated =
       translator.translate(virtual_address, 1, VmAccessKind::Read);
@@ -929,7 +1016,7 @@ TEST(GpuVmTranslation, Gfx12ProfilesRejectAddressesOutsideTheirVirtualAddressWid
   auto gfx120_physical = std::make_shared<TestPhysicalMemory>();
   constexpr uint64_t root = 0x1000;
   map_gfx120_4k(*gfx120_physical, root, 0, 0x9000, kValid | kSystem | kReadable);
-  Gfx12PageTableTranslator gfx120(gfx120_physical, root, Gfx12VmConfig::gfx12_0());
+  GfxPageTableTranslator gfx120(gfx120_physical, root, kGc120PageTable);
 
   EXPECT_EQ(gfx120.translate(uint64_t{1} << 48, 1, VmAccessKind::Read).outcome,
             VmAccessOutcome::Malformed);
@@ -939,7 +1026,7 @@ TEST(GpuVmTranslation, Gfx12ProfilesRejectAddressesOutsideTheirVirtualAddressWid
 
   auto gfx121_physical = std::make_shared<TestPhysicalMemory>();
   map_4k(*gfx121_physical, root, 0, 0xa000, kValid | kSystem | kReadable);
-  Gfx12PageTableTranslator gfx121(gfx121_physical, root, Gfx12VmConfig::gfx12_1());
+  GfxPageTableTranslator gfx121(gfx121_physical, root, kGc121PageTable);
 
   // Bits above the 57-bit aperture must not alias an otherwise valid low mapping.
   EXPECT_EQ(gfx121.translate(uint64_t{1} << 57, 1, VmAccessKind::Read).outcome,
@@ -958,7 +1045,7 @@ TEST(GpuVmTranslation, Gfx12WalkSeparatesTranslationFromPhysicalAccess) {
          kValid | kSystem | kReadable | kWriteable | kExecutable);
   physical->system[physical_page + 0x123] = std::byte{0x5a};
 
-  auto translator = std::make_shared<Gfx12PageTableTranslator>(physical, root);
+  auto translator = std::make_shared<GfxPageTableTranslator>(physical, root, kGc121PageTable);
   const VmTranslationResult translated =
       translator->translate(virtual_address, 1, VmAccessKind::Read);
 
@@ -976,7 +1063,7 @@ TEST(GpuVmTranslation, Gfx12WalkEnforcesLeafPermissions) {
   constexpr uint64_t root = 0x1000;
   constexpr uint64_t virtual_address = 0x6000;
   map_4k(*physical, root, virtual_address, 0xa000, kValid | kSystem | kReadable);
-  Gfx12PageTableTranslator translator(physical, root);
+  GfxPageTableTranslator translator(physical, root, kGc121PageTable);
 
   EXPECT_EQ(translator.translate(virtual_address, 1, VmAccessKind::Read).outcome,
             VmAccessOutcome::Complete);
@@ -1000,7 +1087,7 @@ TEST(GpuVmTranslation, RangeProbeRejectsAnUnmappedTrailingPage) {
                         kLowPageTables.back() + second_leaf_index * sizeof(uint64_t), 0);
 
   GpuVm gpu_vm;
-  auto translator = std::make_shared<Gfx12PageTableTranslator>(physical, root);
+  auto translator = std::make_shared<GfxPageTableTranslator>(physical, root, kGc121PageTable);
   const AddressSpaceHandle handle = gpu_vm.register_translated(7, translator, physical);
   ASSERT_TRUE(handle);
   const auto access = gpu_vm.snapshot(handle);
@@ -1022,7 +1109,7 @@ TEST(GpuVmTranslation, Gfx12PdeAsPtePreservesEncodedBaseAndReportsLargePageSpan)
   constexpr uint64_t physical_page = 0x0001'0000'0082'3000;
   physical->store_qword(VmMemoryDomain::Local, 0x4000 + sizeof(uint64_t),
                         physical_page | kPdePte | kValid | kReadable | kWriteable);
-  Gfx12PageTableTranslator translator(physical, root);
+  GfxPageTableTranslator translator(physical, root, kGc121PageTable);
 
   const VmTranslationResult translated =
       translator.translate(virtual_address, 16, VmAccessKind::Write);
@@ -1035,12 +1122,12 @@ TEST(GpuVmTranslation, Gfx12PdeAsPtePreservesEncodedBaseAndReportsLargePageSpan)
 
 TEST(GpuVmTranslation, TypedFailuresDistinguishMissingBackingFromInvalidMapping) {
   auto missing = std::make_shared<TestPhysicalMemory>();
-  Gfx12PageTableTranslator unavailable(missing, 0x1000);
+  GfxPageTableTranslator unavailable(missing, 0x1000, kGc121PageTable);
   EXPECT_EQ(unavailable.translate(0, 1, VmAccessKind::Read).outcome, VmAccessOutcome::Unavailable);
 
   auto invalid = std::make_shared<TestPhysicalMemory>();
   invalid->store_qword(VmMemoryDomain::Local, 0x1000, 0);
-  Gfx12PageTableTranslator faulted(invalid, 0x1000);
+  GfxPageTableTranslator faulted(invalid, 0x1000, kGc121PageTable);
   EXPECT_EQ(faulted.translate(0, 1, VmAccessKind::Read).outcome, VmAccessOutcome::Faulted);
   EXPECT_EQ(faulted.translate(UINT64_MAX, 2, VmAccessKind::Read).outcome,
             VmAccessOutcome::Malformed);
@@ -1055,7 +1142,8 @@ TEST(GpuVmTranslation, Gfx12GartRoutesOnlyTheConfiguredApertureThroughSystemMemo
                         system_page | kPdePte | kValid | kSystem | kReadable);
   physical->local[aperture_start - 1] = std::byte{0xaa};
   physical->system[system_page] = std::byte{0xbb};
-  Gfx12GartTranslator translator(physical, table, aperture_start, aperture_start + 0xfff);
+  GfxGartTranslator translator(physical, table, aperture_start, aperture_start + 0xfff,
+                               kGc121PageTable);
 
   std::array<std::byte, 2> value{};
   EXPECT_EQ(read_translated(translator, *physical, aperture_start - 1, value),
@@ -1077,7 +1165,7 @@ TEST(GpuVmTranslation, Gfx12GartRoutesOnlyTheConfiguredApertureThroughSystemMemo
 }
 
 TEST(GpuVmTranslation, GpuVmPropagatesConfiguredPhysicalAddressWidthToGart) {
-  GpuVm gpu_vm(Gfx12VmConfig::gfx12_0());
+  GpuVm gpu_vm(kGc120PageTable);
   auto physical = std::make_shared<TestPhysicalMemory>();
   constexpr uint64_t table = 0x1000;
   constexpr uint64_t aperture = 0x10000;
@@ -1097,7 +1185,7 @@ TEST(GpuVmTranslation, GpuVmPropagatesConfiguredPhysicalAddressWidthToGart) {
 }
 
 TEST(GpuVmTranslation, GpuVmAcceptsEncodedGartPageTableRoot) {
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   auto physical = std::make_shared<TestPhysicalMemory>();
   constexpr uint64_t table = 0x1000;
   constexpr uint64_t aperture = 0x10000;
@@ -1118,7 +1206,7 @@ TEST(GpuVmTranslation, GpuVmAcceptsEncodedGartPageTableRoot) {
 }
 
 TEST(GpuVmTranslation, GpuVmReadsGartPageTableFromEncodedSystemRoot) {
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   auto physical = std::make_shared<TestPhysicalMemory>();
   constexpr uint64_t table = 0x1000;
   constexpr uint64_t aperture = 0x10000;
@@ -1139,7 +1227,7 @@ TEST(GpuVmTranslation, GpuVmReadsGartPageTableFromEncodedSystemRoot) {
 }
 
 TEST(GpuVmTranslation, GpuVmAcceptsEncodedZeroGartPageTableRoot) {
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   auto physical = std::make_shared<TestPhysicalMemory>();
   constexpr uint64_t aperture = 0x10000;
   constexpr uint64_t system_page = 0x9000;
@@ -1163,7 +1251,8 @@ TEST(GpuVmTranslation, Gfx12GartRejectsNonSystemOrMissingApertureEntries) {
   constexpr uint64_t table = 0x1000;
   constexpr uint64_t aperture_start = 0x10000;
   physical->store_qword(VmMemoryDomain::Local, table, 0x9000 | kValid);
-  Gfx12GartTranslator translator(physical, table, aperture_start, aperture_start + 0xfff);
+  GfxGartTranslator translator(physical, table, aperture_start, aperture_start + 0xfff,
+                               kGc121PageTable);
 
   EXPECT_EQ(translator.translate(aperture_start, 1, VmAccessKind::Read).outcome,
             VmAccessOutcome::Faulted);
@@ -1182,7 +1271,7 @@ TEST(GpuVmTranslation, Gfx12GartUsesByteBoundariesAndPtePermissions) {
   constexpr uint64_t system_page = 0x9000;
   physical->store_qword(VmMemoryDomain::Local, table,
                         system_page | kPdePte | kValid | kSystem | kReadable);
-  Gfx12GartTranslator translator(physical, table, aperture_start, aperture_end);
+  GfxGartTranslator translator(physical, table, aperture_start, aperture_end, kGc121PageTable);
 
   const VmTranslationResult last_byte = translator.translate(aperture_end, 2, VmAccessKind::Read);
   ASSERT_TRUE(last_byte);
@@ -1199,7 +1288,7 @@ TEST(GpuVmTranslation, Gfx12GartUsesByteBoundariesAndPtePermissions) {
 }
 
 TEST(GpuVmTranslation, GpuVmRejectsUnusableGartPublications) {
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   auto physical = std::make_shared<TestPhysicalMemory>();
   ASSERT_TRUE(gpu_vm.initialize_gart_address_space());
 
@@ -1224,7 +1313,7 @@ TEST(GpuVmTranslation, GpuVmUsesTranslatedBindingAndAdvancesEpochOnRootReplaceme
   auto physical = std::make_shared<TestPhysicalMemory>();
   map_4k(*physical, 0x1000, 0x7000, 0xb000, kValid | kSystem | kReadable | kWriteable);
   physical->system[0xb000] = std::byte{0x11};
-  auto first = std::make_shared<Gfx12PageTableTranslator>(physical, 0x1000);
+  auto first = std::make_shared<GfxPageTableTranslator>(physical, 0x1000, kGc121PageTable);
   const AddressSpaceHandle handle = gpu_vm.register_translated(7, first, physical);
   ASSERT_TRUE(handle);
   const uint64_t old_epoch = gpu_vm.lookup(handle)->translation_epoch;
@@ -1235,7 +1324,7 @@ TEST(GpuVmTranslation, GpuVmUsesTranslatedBindingAndAdvancesEpochOnRootReplaceme
 
   map_4k(*physical, 0x6000, 0x7000, 0xc000, kValid | kSystem | kReadable | kWriteable);
   physical->system[0xc000] = std::byte{0x22};
-  auto second = std::make_shared<Gfx12PageTableTranslator>(physical, 0x6000);
+  auto second = std::make_shared<GfxPageTableTranslator>(physical, 0x6000, kGc121PageTable);
   ASSERT_TRUE(gpu_vm.replace_translated(handle, second, physical));
   ASSERT_TRUE(gpu_vm.lookup(handle));
   EXPECT_EQ(gpu_vm.lookup(handle)->translation_epoch, old_epoch + 1);
@@ -1288,15 +1377,19 @@ TEST(GpuVmTranslation, ConcurrentWritesAreCountedAcrossSnapshotsAndWorkerReuse) 
   ASSERT_TRUE(pinned);
   for (unsigned wave = 0; wave < 4; ++wave) {
     std::array<std::future<bool>, 18> workers;
-    for (auto &worker : workers)
+    for (auto &worker : workers) {
       worker = std::async(std::launch::async, [&] {
-        for (unsigned i = 0; i < 64; ++i)
-          if (!pinned->admit_access(0x100, 4, VmAccessKind::Write))
+        for (unsigned i = 0; i < 64; ++i) {
+          if (!pinned->admit_access(0x100, 4, VmAccessKind::Write)) {
             return false;
+          }
+        }
         return true;
       });
-    for (auto &worker : workers)
+    }
+    for (auto &worker : workers) {
       ASSERT_TRUE(worker.get());
+    }
     auto current = vm.snapshot(handle);
     ASSERT_TRUE(current);
     EXPECT_EQ(current->cache_write_sequence(), (wave + 1) * workers.size() * 64);
@@ -1316,8 +1409,9 @@ TEST(GpuVmTranslation, InvalidationDrainsAnInFlightAccessAndRevokesOldSnapshots)
   auto read = std::async(std::launch::async,
                          [&] { return old_access->read(0, std::span<std::byte>(value)); });
   const bool first_read_entered = physical->wait_for_first_read(std::chrono::seconds(2));
-  if (!first_read_entered)
+  if (!first_read_entered) {
     physical->release();
+  }
   ASSERT_TRUE(first_read_entered);
   auto invalidation = std::async(std::launch::async, [&] { return gpu_vm.invalidate(handle); });
   const auto invalidation_before_release = invalidation.wait_for(std::chrono::milliseconds(50));
@@ -1334,6 +1428,7 @@ TEST(GpuVmTranslation, InvalidationDrainsAnInFlightAccessAndRevokesOldSnapshots)
   const std::optional<GpuVmAccess> current_access = gpu_vm.snapshot(handle);
   ASSERT_TRUE(current_access);
   EXPECT_NE(current_access->cache_namespace(), old_access->cache_namespace());
+  EXPECT_NE(current_access->cache_identity(), old_access->cache_identity());
   EXPECT_EQ(current_access->read(0, stale_value), VmAccessOutcome::Complete);
 }
 
@@ -1349,33 +1444,41 @@ TEST(GpuVmTranslation, AccessBatchRefreshesRevokedSnapshots) {
     auto translator = std::make_shared<ByteTranslator>();
     physical->system[0] = std::byte{0x2a};
     const AddressSpaceHandle handle = gpu_vm.register_translated(7, translator, physical);
-    if (!handle)
+    if (!handle) {
       _exit(1);
+    }
 
     const GpuVmAccessBatchGuard batch;
     const GpuVmAccess *first = gpu_vm.borrow_snapshot_vmid(7);
-    if (first == nullptr)
+    if (first == nullptr) {
       _exit(2);
+    }
     std::array<std::byte, 1> value{};
-    if (first->read(0, value) != VmAccessOutcome::Complete || value[0] != std::byte{0x2a})
+    if (first->read(0, value) != VmAccessOutcome::Complete || value[0] != std::byte{0x2a}) {
       _exit(3);
+    }
     auto invalidation = std::async(std::launch::async, [&] { return gpu_vm.invalidate(handle); });
-    if (!invalidation.get())
+    if (!invalidation.get()) {
       _exit(4);
+    }
 
     const GpuVmAccess *repeated = gpu_vm.borrow_snapshot_vmid(7);
     if (!repeated || repeated == first || repeated->cache_namespace() == first->cache_namespace() ||
-        repeated->read(0, value) != VmAccessOutcome::Complete || value[0] != std::byte{0x2a})
+        repeated->read(0, value) != VmAccessOutcome::Complete || value[0] != std::byte{0x2a}) {
       _exit(5);
+    }
     // The old pointer stays alive but loses authority to access backing.
     value[0] = std::byte{0x5a};
-    if (first->read(0, value) != VmAccessOutcome::Revoked || value[0] != std::byte{0x5a})
+    if (first->read(0, value) != VmAccessOutcome::Revoked || value[0] != std::byte{0x5a}) {
       _exit(6);
-    if (!gpu_vm.invalidate(handle))
+    }
+    if (!gpu_vm.invalidate(handle)) {
       _exit(7);
+    }
     const GpuVmAccess *by_handle = gpu_vm.borrow_snapshot(handle);
-    if (!by_handle || by_handle == repeated || !by_handle->is_current() || repeated->is_current())
+    if (!by_handle || by_handle == repeated || !by_handle->is_current() || repeated->is_current()) {
       _exit(8);
+    }
     _exit(0);
   }
 
@@ -1426,6 +1529,25 @@ TEST(GpuVmTranslation, AccessBatchRefreshesReusedVmidAndKeepsHandleRoutingDistin
     EXPECT_EQ(gpu_vm.borrow_snapshot_vmid(7), repeated);
   }
   EXPECT_EQ(gpu_vm.borrow_snapshot_vmid(7), repeated);
+}
+
+TEST(GpuVmTranslation, ScopedCachesIsolateBorrowedVmidSnapshots) {
+  GpuVm vm;
+  const AddressSpaceHandle handle = vm.register_translated(7, std::make_shared<ByteTranslator>(),
+                                                           std::make_shared<TestPhysicalMemory>());
+  ASSERT_TRUE(handle);
+  const GpuVmAccessBatchGuard batch;
+  const GpuVmAccess *outer = vm.borrow_snapshot_vmid(7);
+  ASSERT_NE(outer, nullptr);
+  {
+    const GpuVmAccessBatchGuard::ScopedCache scope;
+    const GpuVmAccessBatchGuard nested;
+    const GpuVmAccess *inner = vm.borrow_snapshot_vmid(7);
+    ASSERT_NE(inner, nullptr);
+    EXPECT_NE(inner, outer);
+    EXPECT_EQ(vm.borrow_snapshot_vmid(7), inner);
+  }
+  EXPECT_EQ(vm.borrow_snapshot_vmid(7), outer);
 }
 
 TEST(GpuVmTranslation, AccessBatchDistinguishesReusedVmStorage) {
@@ -1522,6 +1644,8 @@ TEST(GpuVmTranslation, PublicSnapshotsRefreshQueueMetadataInsideAccessBatch) {
   EXPECT_EQ(retained_vmid->info().queue_references, 1u);
   EXPECT_TRUE(retained_handle->is_current());
   EXPECT_TRUE(retained_vmid->is_current());
+  EXPECT_NE(initial_handle->cache_identity(), 0u);
+  EXPECT_EQ(retained_vmid->cache_identity(), initial_handle->cache_identity());
   EXPECT_EQ(gpu_vm.borrow_snapshot(handle), borrowed_handle);
   EXPECT_EQ(gpu_vm.borrow_snapshot_vmid(7), borrowed_vmid);
 }
@@ -1542,8 +1666,9 @@ TEST(GpuVmTranslation, AccessBatchAllowsSnapshotMissDuringInvalidation) {
     const AddressSpaceHandle first = gpu_vm.register_translated(7, translator, first_physical);
     const AddressSpaceHandle second =
         gpu_vm.register_unrouted_address_space(8, translator, second_physical);
-    if (!first || !second)
+    if (!first || !second) {
       _exit(1);
+    }
 
     std::atomic<bool> invalidation_started{false};
     std::atomic<bool> invalidation_complete{false};
@@ -1551,32 +1676,40 @@ TEST(GpuVmTranslation, AccessBatchAllowsSnapshotMissDuringInvalidation) {
     {
       const GpuVmAccessBatchGuard batch;
       auto first_access = gpu_vm.snapshot(first);
-      if (!first_access)
+      if (!first_access) {
         _exit(2);
+      }
       std::array<std::byte, 1> value{};
-      if (first_access->read(0, value) != VmAccessOutcome::Complete || value[0] != std::byte{0x11})
+      if (first_access->read(0, value) != VmAccessOutcome::Complete ||
+          value[0] != std::byte{0x11}) {
         _exit(3);
+      }
 
       invalidator = std::thread([&] {
         invalidation_started.store(true, std::memory_order_release);
         const bool invalidated = gpu_vm.invalidate(first);
         invalidation_complete.store(invalidated, std::memory_order_release);
       });
-      while (!invalidation_started.load(std::memory_order_acquire))
+      while (!invalidation_started.load(std::memory_order_acquire)) {
         std::this_thread::yield();
+      }
       // A miss for another binding must make progress even if invalidation
       // has already acquired the registry lock.
       auto second_access = gpu_vm.snapshot(second);
-      if (!second_access)
+      if (!second_access) {
         _exit(5);
+      }
       value[0] = std::byte{0};
-      if (second_access->read(0, value) != VmAccessOutcome::Complete || value[0] != std::byte{0x22})
+      if (second_access->read(0, value) != VmAccessOutcome::Complete ||
+          value[0] != std::byte{0x22}) {
         _exit(6);
+      }
     }
 
     invalidator.join();
-    if (!invalidation_complete.load(std::memory_order_acquire))
+    if (!invalidation_complete.load(std::memory_order_acquire)) {
       _exit(7);
+    }
     _exit(0);
   }
 
@@ -1584,6 +1717,37 @@ TEST(GpuVmTranslation, AccessBatchAllowsSnapshotMissDuringInvalidation) {
   ASSERT_EQ(waitpid(child, &status, 0), child);
   ASSERT_TRUE(WIFEXITED(status)) << "child status: " << status;
   EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(GpuVmTranslation, WorkerCopiesKeepTheSamePinnedStateUntilInvalidation) {
+  GpuVm gpu_vm;
+  auto physical = std::make_shared<TestPhysicalMemory>();
+  physical->system[0] = std::byte{0x42};
+  const auto translator = std::make_shared<ByteTranslator>();
+  const auto handle = gpu_vm.register_translated(7, translator, physical);
+  ASSERT_TRUE(handle);
+  auto pinned = gpu_vm.snapshot_pinned(handle);
+  ASSERT_TRUE(pinned);
+  std::weak_ptr<TestPhysicalMemory> backing = physical;
+  physical.reset();
+  {
+    const auto first = pinned->share_for_worker();
+    const auto second = pinned->share_for_worker();
+    EXPECT_EQ(first.cache_identity(), pinned->cache_identity());
+    EXPECT_EQ(second.cache_identity(), pinned->cache_identity());
+    pinned.reset();
+
+    auto replacement = std::make_shared<TestPhysicalMemory>();
+    ASSERT_TRUE(gpu_vm.replace_translated(handle, translator, replacement));
+    EXPECT_FALSE(backing.expired());
+    std::array<std::byte, 1> value{};
+    EXPECT_EQ(first.read(0, value), VmAccessOutcome::Complete);
+    EXPECT_EQ(value[0], std::byte{0x42});
+    ASSERT_TRUE(gpu_vm.invalidate(handle));
+    EXPECT_TRUE(first.revoked());
+    EXPECT_EQ(second.read(0, value), VmAccessOutcome::Revoked);
+  }
+  EXPECT_TRUE(backing.expired());
 }
 
 TEST(GpuVmTranslation, RevokedSnapshotIsDistinctFromTransientUnavailability) {
@@ -1611,7 +1775,7 @@ TEST(GpuVmTranslation, RevokedSnapshotIsDistinctFromTransientUnavailability) {
 }
 
 TEST(GpuVmTranslation, DeviceGartPublishesOnInvalidateAndRejectsItsHandleAfterReset) {
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   auto physical = std::make_shared<TestPhysicalMemory>();
   constexpr uint64_t first_table = 0x1000;
   constexpr uint64_t second_table = 0x2000;
@@ -1665,7 +1829,7 @@ TEST(GpuVmTranslation, TranslatedBindingDoesNotDependOnLegacyMemoryOrNonzeroMeta
   auto physical = std::make_shared<TestPhysicalMemory>();
   map_4k(*physical, 0x1000, 0x7000, 0xb000, kValid | kSystem | kReadable | kWriteable);
   physical->system[0xb000] = std::byte{0x3c};
-  auto translator = std::make_shared<Gfx12PageTableTranslator>(physical, 0x1000);
+  auto translator = std::make_shared<GfxPageTableTranslator>(physical, 0x1000, kGc121PageTable);
 
   const AddressSpaceHandle handle = gpu_vm.register_translated(0, translator, physical);
 
@@ -2105,8 +2269,9 @@ TEST_P(GpuVmSnapshotWriterExclusion, SnapshotWaitsForExclusiveMetadataOwner) {
   std::future<std::shared_ptr<const LegacyAddressSpace>> reader =
       std::async(std::launch::async, [&]() -> std::shared_ptr<const LegacyAddressSpace> {
         reader_started.set_value();
-        if (use_const_overload)
+        if (use_const_overload) {
           return std::as_const(adapter).address_space_snapshot(7);
+        }
         return adapter.address_space_snapshot(7);
       });
   const std::future_status started = reader_start.wait_for(std::chrono::seconds(5));
@@ -2638,8 +2803,9 @@ TEST(GpuVmTranslation, LegacyHostRangeChecksSeparatelyGrantedPages) {
   backing.data()[2 * page_size + 3] = 'F';
 
   LegacyPageTable page_table;
-  for (size_t page = 0; page < page_count; ++page)
+  for (size_t page = 0; page < page_count; ++page) {
     page_table[gpu_va / page_size + page] = {backing.data() + page * page_size, Mtype::CC};
+  }
   util::DistributedSharedMutex page_table_mutex;
   auto request_mutex = std::make_shared<util::DistributedSharedMutex>();
   bool deny_middle_page = false;
@@ -2647,8 +2813,9 @@ TEST(GpuVmTranslation, LegacyHostRangeChecksSeparatelyGrantedPages) {
   bool checked_request_lock = false;
   bool writer_entered_during_page_check = false;
   const auto page_granted = [&](uint64_t address, size_t size) {
-    if (address < gpu_va || address >= gpu_va + page_count * page_size || size == 0)
+    if (address < gpu_va || address >= gpu_va + page_count * page_size || size == 0) {
       return false;
+    }
     const size_t offset = address - gpu_va;
     return size <= page_size - offset % page_size && !(deny_middle_page && offset / page_size == 1);
   };
@@ -2673,18 +2840,20 @@ TEST(GpuVmTranslation, LegacyHostRangeChecksSeparatelyGrantedPages) {
                  access == VmAccessKind::Write) {
                checked_request_lock = true;
                writer_entered_during_page_check = std::async(std::launch::async, [&] {
-                                                    if (!request_mutex->try_lock())
+                                                    if (!request_mutex->try_lock()) {
                                                       return false;
+                                                    }
                                                     request_mutex->unlock();
                                                     return true;
                                                   }).get();
              }
              const bool allowed = page_granted(address, size);
              if (allowed && owned_middle_page && access == VmAccessKind::Write &&
-                 (address - gpu_va) / page_size == 1)
+                 (address - gpu_va) / page_size == 1) {
                return LegacyDataRoute{.route = VmDataRoute::Deferred,
                                       .first_extent_bytes = size,
                                       .candidate = LegacyDeferredCandidate::ControlledLocalWrite};
+             }
              return LegacyDataRoute{.route = allowed ? VmDataRoute::Local : VmDataRoute::Faulted,
                                     .first_extent_bytes = allowed ? size : 0};
            }});
@@ -2722,7 +2891,7 @@ TEST(GpuVmTranslation, LegacyControlledLocalWriteUsesOwnedBoundedTransfer) {
   class OwnedWriteTransfer final : public VmDeferredTransfer {
   public:
     explicit OwnedWriteTransfer(std::shared_ptr<OwnedWrite> write) : write_(std::move(write)) {}
-    void submit() override { ++write_->submissions; }
+    void submit(CacheAllocation) override { ++write_->submissions; }
     VmAccessOutcome poll(std::span<std::byte>) override {
       return write_->complete ? VmAccessOutcome::Complete : VmAccessOutcome::Unavailable;
     }
@@ -2755,12 +2924,15 @@ TEST(GpuVmTranslation, LegacyControlledLocalWriteUsesOwnedBoundedTransfer) {
              .request_mutex = {},
              .data_route =
                  [](uint64_t request_address, std::size_t, VmAccessKind access) {
-                   if (access != VmAccessKind::Write)
+                   if (access != VmAccessKind::Write) {
                      return LegacyDataRoute{};
-                   if (request_address < 0x4000 || request_address >= address + 8)
+                   }
+                   if (request_address < 0x4000 || request_address >= address + 8) {
                      return LegacyDataRoute{};
-                   if (request_address < address)
+                   }
+                   if (request_address < address) {
                      return LegacyDataRoute{.first_extent_bytes = address - request_address};
+                   }
                    return LegacyDataRoute{
                        .route = VmDataRoute::Deferred,
                        // The first chunk crosses a page; later chunks reach a short extent.
@@ -2827,9 +2999,10 @@ TEST(GpuVmTranslation, LegacyControlledLocalWriteUsesOwnedBoundedTransfer) {
   const std::array<std::byte, 4> local_bytes{std::byte{9}, std::byte{10}, std::byte{11},
                                              std::byte{12}};
   EXPECT_EQ(access->write(address - 8, local_bytes), VmAccessOutcome::Complete);
-  for (std::size_t index = 0; index < local_bytes.size(); ++index)
+  for (std::size_t index = 0; index < local_bytes.size(); ++index) {
     EXPECT_EQ(first_page.data()[KfdProcess::kPageSize - 12 + index],
               std::to_integer<uint8_t>(local_bytes[index]));
+  }
 
   auto finish = [](const std::shared_ptr<OwnedWrite> &operation) {
     ASSERT_EQ(operation->submissions, 1u);
@@ -3038,8 +3211,9 @@ TEST(GpuVmTranslationTest, DeferredSubmitRunsAfterVmLeaseAndRevocationFencesLate
   std::size_t progress = 0;
   VmTransferToken token;
   EXPECT_EQ(access->write(0x100, source, progress, token), VmAccessOutcome::Unavailable);
-  if (revoker.joinable())
+  if (revoker.joinable()) {
     revoker.join();
+  }
   EXPECT_TRUE(lease_released_at_submit);
   EXPECT_EQ(progress, 0u);
   (void)sim.engine.step();
@@ -3077,8 +3251,9 @@ TEST(GpuVmTranslationTest, EffectGateDrainsEnteredEffectBeforeRevocationReturns)
   bool entry_closed = false;
   do {
     entry_closed = !gate.commit([] {});
-    if (!entry_closed)
+    if (!entry_closed) {
       std::this_thread::yield();
+    }
   } while (!entry_closed && std::chrono::steady_clock::now() < deadline);
   EXPECT_TRUE(entry_closed);
   EXPECT_EQ(revoked_future.wait_for(std::chrono::milliseconds(20)), std::future_status::timeout);

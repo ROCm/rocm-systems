@@ -1192,7 +1192,7 @@ The preceding command collects both counter groups in a single run of ``<applica
 
 .. note::
 
-   - ``--replay-mode kernel`` requires ``--pmc`` and ``--kernel-replay-beta-enabled``.
+   - ``--replay-mode kernel`` requires ``--pmc`` and ``--kernel-replay-beta-enabled``. The reverse also holds when no input-file job selects kernel replay: ``--kernel-replay-beta-enabled`` acknowledges the beta but does not select kernel replay, so passing it without ``--replay-mode kernel`` is rejected rather than ignored.
 
    - ``--replay-mode kernel`` collects counters only. It cannot be combined with ``--att``, PC sampling, or ``--spm``, and rocprofv3 rejects those combinations. Counter groups are the only thing that changes from one pass to the next, so any other service would stay enabled across all of the passes and report every kernel once per pass. Collect them in a separate run. Tool authors who need per-pass control over other services can get it through the SDK; see :ref:`using-kernel-replay`.
 
@@ -1661,9 +1661,9 @@ Here are the properties of the JSON output schema:
             - **max_engine_clk_fcompute** `(integer)`: Maximum engine clock for F compute.
             - **sdma_fw_version** `(object)`: SDMA firmware version.
                - **uCodeSDMA** `(integer, required)`: SDMA microcode version.
-               - **uCodeRes** `(integer, required)`: Reserved microcode version.
+               - **uCodeRes** `(integer, required)`: Full 16-bit compute (MEC) microcode version.
             - **fw_version** `(object)`: Firmware version.
-               - **uCode** `(integer, required)`: Microcode version.
+               - **uCode** `(integer, required)`: Low 10 bits of the compute microcode version.
                - **Major** `(integer, required)`: Major version.
                - **Minor** `(integer, required)`: Minor version.
                - **Stepping** `(integer, required)`: Stepping version.

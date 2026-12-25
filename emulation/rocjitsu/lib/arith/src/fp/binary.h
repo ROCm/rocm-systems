@@ -47,8 +47,7 @@ void packed_bf16_selection_x86_64_v4(bool maximum, uint32_t exec_mask, uint32_t 
                                      const uint32_t *a, const uint32_t *b);
 
 void selection_f32_x86_64_v4(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t mode,
-                             uint32_t *const *d, const uint32_t *const *a,
-                             const uint32_t *const *b);
+                             uint32_t *d, const uint32_t *a, const uint32_t *b);
 
 // Attempt finite MUL or MUL_DX9_ZERO domains without writes on decline; uses default host FP
 // state. FP status reporting follows the resolved semantics.

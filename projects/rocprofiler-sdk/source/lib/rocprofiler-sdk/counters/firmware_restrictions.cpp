@@ -131,6 +131,28 @@ affects(const FirmwareRestriction& restriction, std::string_view arch)
                        [&](const auto& a) { return arch == a; });
 }
 
+// The full compute (MEC) microcode version of an agent. fw_version.uCode only holds the low 10
+// bits, the full 16-bit version is in sdma_fw_version next to uCodeSDMA when the hsakmt headers
+// have it.
+uint32_t
+agent_cp_fw_version(const rocprofiler_agent_t& agent)
+{
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    if(agent.sdma_fw_version.uCodeCompute != 0) return agent.sdma_fw_version.uCodeCompute;
+#endif
+    return agent.fw_version.Value;
+}
+
+uint32_t
+agent_sdma_fw_version(const rocprofiler_agent_t& agent)
+{
+#if defined(HSAKMT_HAS_UCODE_COMPUTE)
+    return agent.sdma_fw_version.uCodeSDMA;
+#else
+    return agent.sdma_fw_version.Value;
+#endif
+}
+
 // Select the agent firmware version relevant to a restriction's firmware_type,
 // or nullopt for an unrecognized type.
 std::optional<uint32_t>
@@ -163,8 +185,9 @@ check_agents_against_restrictions(const std::vector<FirmwareRestriction>& restri
             if(!restriction.feature.empty()) continue;
             if(!affects(restriction, agent_arch)) continue;
 
-            auto agent_fw_version = firmware_version(
-                restriction.firmware_type, agent->fw_version.Value, agent->sdma_fw_version.Value);
+            auto agent_fw_version = firmware_version(restriction.firmware_type,
+                                                     agent_cp_fw_version(*agent),
+                                                     agent_sdma_fw_version(*agent));
             if(!agent_fw_version)
             {
                 ROCP_WARNING << "Unknown firmware type '" << restriction.firmware_type
@@ -315,8 +338,11 @@ agent_supports_feature(const rocprofiler_agent_t* agent, std::string_view featur
     const auto& restrictions = installed_firmware_restrictions();
     if(!restrictions) return std::nullopt;
 
-    return evaluate_feature_support(
-        *restrictions, agent->name, agent->fw_version.Value, agent->sdma_fw_version.Value, feature);
+    return evaluate_feature_support(*restrictions,
+                                    agent->name,
+                                    agent_cp_fw_version(*agent),
+                                    agent_sdma_fw_version(*agent),
+                                    feature);
 }
 
 }  // namespace counters

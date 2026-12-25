@@ -15,7 +15,6 @@ You review test coverage, quality, and patterns for the RDC project.
 ```
 tests/rdc_tests/          ← GTest suite (rdctst binary)
 tests/rdc_tests/rdctst.exclude   ← per-platform test exclusions
-tests/example/            ← usage examples (not automated tests)
 ```
 
 ## Test Validation

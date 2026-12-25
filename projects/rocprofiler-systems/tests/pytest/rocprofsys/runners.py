@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 from abc import ABC, abstractmethod
@@ -24,6 +25,7 @@ from enum import Enum
 from pathlib import Path
 
 from .cache import resolve_username
+from .capabilities import make_deny_perf_events_hook
 from .config import RocprofsysConfig
 from .environment import TestEnvironment, TestEnvKind
 
@@ -59,6 +61,9 @@ class TestResult:
         command: The command that was executed
         environment: The layered TestEnvironment used for the run
         duration: Execution time in seconds (if measured)
+        has_exit_status: False when returncode is a placeholder because the
+                         process did not exit by itself (timeout, or the
+                         command could not be built)
         _instrumented_files: List of instrumented binary files created
     """
 
@@ -69,8 +74,28 @@ class TestResult:
     environment: TestEnvironment
     extra_output: str | None = None
     duration: float | None = None
+    has_exit_status: bool = True
     _instrumented_files: list[Path] = field(default_factory=list)
     __test__ = False
+
+    @property
+    def exit_description(self) -> str | None:
+        """Describe how the process ended, or None without an exit status.
+
+        subprocess reports death by signal N as returncode -N. Naming the
+        signal tells a crash (SIGSEGV, SIGABRT) apart from an external kill
+        (SIGKILL, SIGTERM) and from a plain nonzero exit.
+        """
+        if not self.has_exit_status:
+            return None
+        if self.returncode >= 0:
+            return f"exit code {self.returncode}"
+        signal_number = -self.returncode
+        try:
+            signal_name = signal.Signals(signal_number).name
+        except ValueError:
+            signal_name = "unknown signal"
+        return f"killed by signal {signal_number} ({signal_name})"
 
     @property
     def success(self) -> bool:
@@ -188,6 +213,7 @@ class BaseRunner(ABC):
         working_directory: Path | None = None,
         no_base_env: bool = False,
         python_version: str | None = None,
+        deny_perf_events: bool = False,
     ):
         self.config = config
         self.target = target
@@ -206,6 +232,7 @@ class BaseRunner(ABC):
         self.num_procs = num_procs
         self.working_directory = working_directory or config.rocprofsys_build_dir
         self.python_version = python_version
+        self.deny_perf_events = deny_perf_events
         self.environment = TestEnvironment()
         self.environment.set_base_environment(
             config, TestEnvKind.NONE if no_base_env else test_type, python_version
@@ -312,6 +339,7 @@ class BaseRunner(ABC):
         except FileNotFoundError as e:
             return TestResult(
                 returncode=-1,
+                has_exit_status=False,
                 test_output=f"{e}",
                 output_dir=self.output_dir,
                 command=["Failed to build command"],
@@ -323,6 +351,8 @@ class BaseRunner(ABC):
 
         start_time = time.time()
 
+        preexec_fn = make_deny_perf_events_hook() if self.deny_perf_events else None
+
         try:
             result = subprocess.run(
                 command,
@@ -332,6 +362,7 @@ class BaseRunner(ABC):
                 timeout=self.timeout,
                 env=self.env,
                 cwd=self.working_directory,
+                preexec_fn=preexec_fn,
                 check=False,
             )
             duration = time.time() - start_time
@@ -349,6 +380,7 @@ class BaseRunner(ABC):
             stderr = _decode_bytes(e.stderr)
             test_result = TestResult(
                 returncode=-1,
+                has_exit_status=False,
                 test_output=stdout,
                 extra_output=f"Timeout after {self.timeout}s\n{stderr}",
                 output_dir=self.output_dir,
@@ -516,6 +548,7 @@ class BinaryRewriteRunner(BaseRunner):
             stderr = _decode_bytes(e.stderr)
             test_result = TestResult(
                 returncode=-1,
+                has_exit_status=False,
                 test_output=stdout,
                 extra_output=f"Timeout after {self.timeout}s (rewrite phase)\n{stderr}",
                 output_dir=self.output_dir,

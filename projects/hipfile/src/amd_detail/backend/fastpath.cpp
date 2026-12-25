@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "async.h"
 #include "buffer.h"
 #include "configuration.h"
 #include "context.h"
@@ -23,6 +22,7 @@
 #include <hip/hip_runtime_api.h>
 #include <linux/stat.h>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <syslog.h>
 #include <system_error>
@@ -83,7 +83,8 @@ maybeDisableFastpath(int err)
  *          - hipErrorInvalidDevice if unable to lookup current device
  *          - hipErrorUnknown if rocr runtime does not return success
  *      - On ROCm >= 10.3 (HIP 7.18), a failure also sets the thread's last HIP
- *        error (see hipGetLastError())
+ *        error (see hipGetLastError()). Fastpath::_io_impl() clears it if the
+ *        failure is a POSIX error, which hipFile reports as an errno value
  *  - ROCR Runtime (userspace)
  *      - repository: rocm-systems
  *      - file: projects/clr/rocclr/device/rocm/rocdevice.cpp
@@ -182,7 +183,8 @@ Fastpath::score(const shared_ptr<IFile> &file, const shared_ptr<IBuffer> &buffer
     accept_io &= dio_offset_align && !(size & (dio_offset_align - 1));
 
     const uint32_t dio_mem_align{file->dioMemAlign()};
-    const auto     mem_addr{reinterpret_cast<intptr_t>(buffer->getBuffer()) + buffer_offset};
+    const auto     mem_addr{reinterpret_cast<uintptr_t>(buffer->getBuffer()) +
+                        static_cast<uintptr_t>(buffer_offset)};
     accept_io &= dio_mem_align && !(mem_addr & (dio_mem_align - 1));
 
     if (!accept_io) {
@@ -200,15 +202,23 @@ Fastpath::_io_impl(IoType type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
         throw BackendDisabled();
     }
 
-    void *devptr{reinterpret_cast<void *>(reinterpret_cast<intptr_t>(buffer->getBuffer()) + buffer_offset)};
-    hipAmdFileHandle_t handle{};
-    size_t             nbytes{};
-
-    handle.fd = file->unbufferedFd().value();
+    // score() rejects files without an unbuffered fd, so this only fails if
+    // the IO was sent here without being scored
+    const optional<int> unbuffered_fd{file->unbufferedFd()};
+    if (!unbuffered_fd) {
+        throw std::logic_error("Fastpath IO requires an unbuffered file descriptor");
+    }
 
     if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
         throw std::invalid_argument("The selected file or buffer region is invalid");
     }
+
+    void              *devptr{reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(buffer->getBuffer()) +
+                                                       static_cast<uintptr_t>(buffer_offset))};
+    hipAmdFileHandle_t handle{};
+    size_t             nbytes{};
+
+    handle.fd = *unbuffered_fd;
 
     // Currently, when IO sizes > MAX_RW_COUNT are submitted to amdgpu/kfd an
     // Illegal Seek error is returned. To avoid this, hipFile limits IO size to
@@ -240,56 +250,19 @@ Fastpath::_io_impl(IoType type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
         }
     }
     catch (const std::system_error &e) {
+        // Clear the HIP error representing a POSIX error that hipFile can
+        // report instead.
+        (void)Context<Hip>::get()->hipGetLastError();
         Context<StatsCollection>::get()->error(type, StatsBackend::Fastpath, size, buffer->getGpuId());
         maybeDisableFastpath(e.code().value());
         throw;
     }
     catch (...) {
+        // Leave the HIP error set.
         Context<StatsCollection>::get()->error(type, StatsBackend::Fastpath, size, buffer->getGpuId());
         throw;
     }
     return static_cast<ssize_t>(nbytes);
-}
-
-void
-Fastpath::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
-                         size_t *size_p, hoff_t *file_offset_p, hoff_t *buffer_offset_p,
-                         ssize_t *bytes_transferred_p, std::shared_ptr<IStream> stream,
-                         std::shared_ptr<AsyncFailoverState> failover)
-{
-    size_t limited_size = min(*size_p, hipFile::getMaxRwCount());
-
-    if (!paramsValid(buffer, limited_size, *file_offset_p, *buffer_offset_p)) {
-        throw std::invalid_argument("The selected file or buffer region is invalid");
-    }
-
-    if (buffer->getGpuId() != stream->getHipDevice()) {
-        throw std::invalid_argument("Buffer GPU ID does not match Stream GPU ID");
-    }
-
-    *bytes_transferred_p = 0;
-
-    auto op      = std::shared_ptr<AsyncOp>(new AsyncOp(type, std::move(file), buffer, stream, size_p,
-                                                        file_offset_p, buffer_offset_p, bytes_transferred_p));
-    op->failover = std::move(failover);
-    Context<AsyncMonitor>::get()->addOp(op);
-
-    try {
-        auto stream_lock = stream->getLock();
-        Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_fastpath_copy, op.get());
-        Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
-    }
-    catch (...) {
-        // If something threw, still try to enqueue cleanup function
-        try {
-            Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
-        }
-        catch (...) {
-            Context<Sys>::get()->syslog(LOG_CRIT,
-                                        "Unable to enqueue async cleanup function. This will leak memory.");
-        }
-        throw;
-    }
 }
 
 bool
@@ -313,71 +286,4 @@ Fastpath::is_fallback_eligible(std::exception_ptr e_ptr, ssize_t nbytes) const
         // Thrown exception not eligible for fallback.
         return false;
     }
-}
-
-void
-Fastpath::on_fallback() const
-{
-    // Clear the HIP error set by a failed hipAmdFile{Read,Write}
-    // If the fallback backend successfully completes IO, we don't want a set
-    // HIP Runtime Error left around.
-    (void)Context<Hip>::get()->hipGetLastError();
-}
-
-extern "C" {
-void
-async_fastpath_copy(void *userArgs)
-{
-    auto op = static_cast<AsyncOp *>(userArgs);
-
-    const hoff_t buffer_offset = *get_variant_ptr(op->buffer_offset);
-    const hoff_t file_offset   = *get_variant_ptr(op->file_offset);
-    const size_t size          = std::min(*get_variant_ptr(op->size), hipFile::getMaxRwCount());
-
-    if (!paramsValid(op->buffer, size, file_offset, buffer_offset)) {
-        op->bytes_transferred_internal = -hipFileInvalidValue;
-        return;
-    }
-
-    // Ensure HIP Runtime is initialized. This is a temporary fix to a SEGFAULT
-    // in the HIP Runtime when hipFileRead/hipFileWrite is the first HIP API
-    // call of a new thread.
-    thread_local bool hip_inited{false};
-    if (!hip_inited) {
-        Context<Hip>::get()->hipInit();
-        hip_inited = true;
-    }
-
-    hipAmdFileHandle_t handle{};
-    handle.fd = op->file->unbufferedFd().value();
-    void *devptr =
-        reinterpret_cast<void *>(reinterpret_cast<intptr_t>(op->buffer->getBuffer()) + buffer_offset);
-
-    try {
-        ssize_t nbytes = 0;
-        switch (op->io_type) {
-            case IoType::Read:
-                nbytes = static_cast<ssize_t>(
-                    Context<Hip>::get()->hipAmdFileRead(handle, devptr, size, file_offset));
-                break;
-            case IoType::Write:
-                nbytes = static_cast<ssize_t>(
-                    Context<Hip>::get()->hipAmdFileWrite(handle, devptr, size, file_offset));
-                break;
-            default:
-                op->bytes_transferred_internal = -hipFileInternalError;
-                return;
-        }
-        op->bytes_transferred_internal = nbytes;
-    }
-    catch (const std::system_error &sys_err) {
-        op->bytes_transferred_internal = -hipFileInternalError;
-        if (op->failover && fastpathFallbackEligibleErrno(sys_err.code().value())) {
-            op->failover->fallback_needed = true;
-        }
-    }
-    catch (...) {
-        op->bytes_transferred_internal = -hipFileInternalError;
-    }
-}
 }

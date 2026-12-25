@@ -11,11 +11,13 @@ extern "C" __global__ void lds_producer_consumer(unsigned input, unsigned *outpu
   const unsigned wave = id / warpSize;
   asm volatile("" ::: "memory");
 #if CONSAN_CASE == 1
-  if (id == 0)
+  if (id == 0) {
     words[0] = input;
+  }
   asm volatile("" ::: "memory");
-  if (id == warpSize)
+  if (id == warpSize) {
     output[0] = words[0];
+  }
 #elif CONSAN_CASE == 2
   if (id % warpSize == 0) {
     words[wave] = input + wave;
@@ -28,7 +30,8 @@ extern "C" __global__ void lds_producer_consumer(unsigned input, unsigned *outpu
   using LdsWord = unsigned __attribute__((address_space(3)));
   auto *local = (LdsWord *)words;
   asm volatile("" : "+v"(local));
-  if (id % warpSize == 0)
+  if (id % warpSize == 0) {
     output[wave] = *local;
+  }
 #endif
 }
