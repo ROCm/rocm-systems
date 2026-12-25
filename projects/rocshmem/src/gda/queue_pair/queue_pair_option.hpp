@@ -139,26 +139,14 @@ struct PostOpt<ring_db_tag<ring_db>, thread_safe_tag<thread_safe>, check_sq_tag<
   static constexpr auto CheckSQ    = check_sq;
   static constexpr auto UpdateCQ   = update_cq;
 
-  static __device__ constexpr inline bool signal_completion(const ActiveWFInfo& wf_info) {
+  template <WFCollectivity C>
+  static __device__ constexpr inline bool signal_completion(PostGroup<C> post_group) {
     if constexpr (UpdateCQ == UpdateThread::All) {
       // all WQEs update the CQ
       return true;
     } else if constexpr (UpdateCQ == UpdateThread::Last) {
       // only the last WQE in each group updates the CQ
-      return wf_info.is_pe_group_last;
-    } else {
-      // no WQEs update the CQ
-      return false;
-    }
-  }
-
-  static __device__ constexpr inline bool signal_completion_single() {
-    if constexpr (UpdateCQ == UpdateThread::All) {
-      // all WQEs update the CQ
-      return true;
-    } else if constexpr (UpdateCQ == UpdateThread::Last) {
-      // singleton groups, so all threads are "last": all WQEs update the CQ
-      return true;
+      return post_group.is_last();
     } else {
       // no WQEs update the CQ
       return false;
