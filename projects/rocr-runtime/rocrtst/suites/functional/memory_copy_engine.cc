@@ -48,6 +48,26 @@ bool CheckPattern(const uint32_t* buf, size_t words, uint32_t seed) {
   return true;
 }
 
+// Whether the CPU can be granted access to pool. It cannot where the device heap is never
+// host mapped - WSL/DXG, small-BAR dGPU, HSA_DEVICE_MEM_NO_HOST_ACCESS - and there both
+// hsa_amd_agents_allow_access and any CPU dereference of the buffer fail.
+bool CpuCanAccess(hsa_agent_t cpu, hsa_amd_memory_pool_t pool) {
+  hsa_amd_memory_pool_access_t access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+  if (hsa_amd_agent_memory_pool_get_info(cpu, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS,
+                                         &access) != HSA_STATUS_SUCCESS)
+    return false;
+  return access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+}
+
+// Agent list for a device-local buffer. The copies under test run on the GPU's engines and
+// never need the buffer mapped on the CPU, so drop the CPU where it cannot be granted rather
+// than skip the test.
+std::vector<hsa_agent_t> DeviceBufferAgents(hsa_agent_t gpu, hsa_agent_t cpu,
+                                            hsa_amd_memory_pool_t pool) {
+  if (CpuCanAccess(cpu, pool)) return {gpu, cpu};
+  return {gpu};
+}
+
 // A buffer that every listed agent can access.
 class SharedBuffer {
  public:
@@ -189,11 +209,13 @@ void MemoryCopyEngineTest::CopyOnEngineTest() {
   const hsa_agent_t cpu = *cpu_device();
   const std::vector<hsa_agent_t> agents = {gpu, cpu};
 
+  const std::vector<hsa_agent_t> dev_agents = DeviceBufferAgents(gpu, cpu, device_pool());
+
   SharedBuffer host_src, host_dst, dev_a, dev_b;
   ASSERT_SUCCESS(host_src.Allocate(cpu_pool(), kCopyBytes, agents));
   ASSERT_SUCCESS(host_dst.Allocate(cpu_pool(), kCopyBytes, agents));
-  ASSERT_SUCCESS(dev_a.Allocate(device_pool(), kCopyBytes, agents));
-  ASSERT_SUCCESS(dev_b.Allocate(device_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(dev_a.Allocate(device_pool(), kCopyBytes, dev_agents));
+  ASSERT_SUCCESS(dev_b.Allocate(device_pool(), kCopyBytes, dev_agents));
 
   FillPattern(host_src.words(), kCopyWords, 0x11u);
   memset(host_dst.get(), 0, kCopyBytes);
@@ -265,11 +287,14 @@ void MemoryCopyEngineTest::CopyOnEngineNegativeTest() {
   const hsa_agent_t invalid_agent = {0};
   const std::vector<hsa_agent_t> agents = {gpu, cpu};
 
+  const bool dev_host_mapped = CpuCanAccess(cpu, device_pool());
+
   SharedBuffer host, dev;
   ASSERT_SUCCESS(host.Allocate(cpu_pool(), kCopyBytes, agents));
-  ASSERT_SUCCESS(dev.Allocate(device_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(
+      dev.Allocate(device_pool(), kCopyBytes, DeviceBufferAgents(gpu, cpu, device_pool())));
   memset(host.get(), 0x5A, kCopyBytes);
-  memset(dev.get(), 0, kCopyBytes);
+  if (dev_host_mapped) memset(dev.get(), 0, kCopyBytes);
 
   Signal done;
   ASSERT_TRUE(done.ok());
@@ -328,9 +353,11 @@ void MemoryCopyEngineTest::CopyOnEngineNegativeTest() {
 
   // The destination was untouched by every rejected call, and the signal is still armed.
   EXPECT_EQ(hsa_signal_load_scacquire(done.get()), 1);
-  const uint8_t* bytes = static_cast<const uint8_t*>(dev.get());
-  for (size_t i = 0; i < kCopyBytes; i += 4096) {
-    ASSERT_EQ(bytes[i], 0) << "rejected copy wrote to the destination at offset " << i;
+  if (dev_host_mapped) {
+    const uint8_t* bytes = static_cast<const uint8_t*>(dev.get());
+    for (size_t i = 0; i < kCopyBytes; i += 4096) {
+      ASSERT_EQ(bytes[i], 0) << "rejected copy wrote to the destination at offset " << i;
+    }
   }
 }
 
@@ -341,7 +368,8 @@ void MemoryCopyEngineTest::AsyncCopyProfilingTest() {
 
   SharedBuffer host, dev;
   ASSERT_SUCCESS(host.Allocate(cpu_pool(), kCopyBytes, agents));
-  ASSERT_SUCCESS(dev.Allocate(device_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(
+      dev.Allocate(device_pool(), kCopyBytes, DeviceBufferAgents(gpu, cpu, device_pool())));
   FillPattern(host.words(), kCopyWords, 0x55u);
 
   ASSERT_SUCCESS(hsa_amd_profiling_async_copy_enable(true));
@@ -414,11 +442,15 @@ void MemoryCopyEngineTest::PeerCopyTest() {
   ASSERT_EQ(hsa_amd_agent_iterate_memory_pools(gpu_b, rocrtst::FindStandardPool, &pool_b),
             HSA_STATUS_INFO_BREAK);
 
+  // Only copy engines touch the peer buffers, so leave the CPU out where it cannot be granted.
+  std::vector<hsa_agent_t> dev_agents = {gpu_a, gpu_b};
+  if (CpuCanAccess(cpu, pool_a) && CpuCanAccess(cpu, pool_b)) dev_agents.push_back(cpu);
+
   SharedBuffer host_src, host_dst, dev_a, dev_b;
   ASSERT_SUCCESS(host_src.Allocate(cpu_pool(), kCopyBytes, agents));
   ASSERT_SUCCESS(host_dst.Allocate(cpu_pool(), kCopyBytes, agents));
-  hsa_status_t err = dev_a.Allocate(pool_a, kCopyBytes, agents);
-  if (err == HSA_STATUS_SUCCESS) err = dev_b.Allocate(pool_b, kCopyBytes, agents);
+  hsa_status_t err = dev_a.Allocate(pool_a, kCopyBytes, dev_agents);
+  if (err == HSA_STATUS_SUCCESS) err = dev_b.Allocate(pool_b, kCopyBytes, dev_agents);
   if (err != HSA_STATUS_SUCCESS) {
     printf("  PeerCopyTest: SKIPPED (GPUs cannot access each other's memory, status %d)\n", err);
     return;
