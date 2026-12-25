@@ -59,9 +59,18 @@ counter_callback_info::setup_counter_config(std::shared_ptr<counter_config>& pro
     auto  agent_name = std::string(config.agent->name);
     for(const auto& metric : config.metrics)
     {
-        const auto asts = get_ast_map();
-        auto       req_counters =
-            get_required_hardware_counters(asts->arch_to_counter_asts, agent_name, metric);
+        const auto asts         = get_ast_map();
+        auto       req_counters = std::optional<std::set<Metric>>{};
+        try
+        {
+            req_counters =
+                get_required_hardware_counters(asts->arch_to_counter_asts, agent_name, metric);
+        } catch(const std::exception& e)
+        {
+            // e.g. a derived counter defined in terms of itself
+            ROCP_ERROR << fmt::format("Invalid counter {}: {}", metric.name(), e.what());
+            return ROCPROFILER_STATUS_ERROR_AST_GENERATION_FAILED;
+        }
 
         if(!req_counters)
         {

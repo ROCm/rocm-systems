@@ -23,7 +23,9 @@
 #pragma once
 
 #include <set>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "lib/rocprofiler-sdk/aql/packet_construct.hpp"
 #include "lib/rocprofiler-sdk/counters/dimensions.hpp"
@@ -168,6 +170,11 @@ public:
     const rocprofiler_counter_id_t& out_id() const { return _out_id; }
 
 private:
+    // derived_path holds the derived counters currently being expanded; a repeat is a cycle
+    void get_required_counters(const std::unordered_map<std::string, EvaluateAST>& asts,
+                               std::set<Metric>&                                   counters,
+                               std::unordered_set<std::string>& derived_path) const;
+
     NodeType                                                          _type{NONE};
     ReduceOperation                                                   _reduce_op{REDUCE_NONE};
     Metric                                                            _metric;
