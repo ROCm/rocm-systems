@@ -169,3 +169,44 @@ TEST(HubCap, insufficient_victim_refuses_and_leaves_map_unmutated)
     EXPECT_EQ(hub.pending_count(), 1u) << "map unmutated across the refusal";
     EXPECT_FALSE(hub.is_ledgered(61u)) << "the open-window entry was NOT evicted or ledgered";
 }
+
+// AIPROFSDK-1315: the cap stays per-GPU and stays authoritative in register_batch.
+// A full GPU does not refuse another GPU, a multi-GPU batch is refused whole when
+// one GPU lacks room, and the eviction keeps the per-window GC index exact.
+TEST(HubCap, cap_is_per_gpu_and_index_follows_eviction)
+{
+    reset_disable();
+    auto hub           = hub_t{};
+    auto w0            = mk_window(4, /*t_open=*/100, /*t_close=*/200);
+    w0->gc_deadline_ns = 0;  // eligible victim deterministically
+    auto ev            = std::vector<hub_t::leaked>{};
+    auto one           = std::vector<hub_t::registration>{};
+    one.emplace_back(reg_of(key_of(4, 1, /*gpu=*/0), w0, 41));
+    ASSERT_TRUE(hub.register_batch(std::move(one), ev));  // GPU 0 at cap
+
+    EXPECT_TRUE(hub.can_register_batch(/*gpu=*/0, /*slot=*/5))
+        << "the slot hint never refuses on capacity; register_batch may evict";
+    auto other = std::vector<hub_t::registration>{};
+    other.emplace_back(reg_of(key_of(4, 1, /*gpu=*/1), mk_window(4, 100), 42));
+    EXPECT_TRUE(hub.register_batch(std::move(other), ev)) << "GPU 1 has its own cap";
+    EXPECT_TRUE(ev.empty());
+    EXPECT_EQ(hub.pending_window_count(), 2u);
+
+    // GPU 0 could evict, but GPU 2 needs 2 slots under cap 1: refuse the whole
+    // batch, nothing evicted.
+    auto mixed = std::vector<hub_t::registration>{};
+    mixed.emplace_back(reg_of(key_of(5, 1, 0), mk_window(5, 300), 51));
+    mixed.emplace_back(reg_of(key_of(5, 1, 2), mk_window(5, 300), 52));
+    mixed.emplace_back(reg_of(key_of(5, 2, 2), mk_window(5, 300), 53));
+    EXPECT_FALSE(hub.register_batch(std::move(mixed), ev));
+    EXPECT_TRUE(ev.empty());
+    EXPECT_EQ(hub.pending_count(), 2u);
+
+    auto next = std::vector<hub_t::registration>{};
+    next.emplace_back(reg_of(key_of(5, 1, 0), mk_window(5, 300), 51));
+    ASSERT_TRUE(hub.register_batch(std::move(next), ev));
+    ASSERT_EQ(ev.size(), 1u);
+    EXPECT_EQ(ev[0].correlation_id, 41u);
+    EXPECT_EQ(hub.pending_count(), 2u);
+    EXPECT_EQ(hub.pending_window_count(), 2u) << "evicted window left the index";
+}
