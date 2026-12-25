@@ -1905,6 +1905,11 @@ RUNTIME_ENTRY_RET(cl_mem, clCreateImage3D,
       return (cl_mem)0;
     }
   }
+  // A zero row pitch means width * element size; the slice pitch checks
+  // below divide by it.
+  if (image_row_pitch == 0) {
+    image_row_pitch = image_width * imageFormat.getElementSize();
+  }
   // check slice pitch
   if (host_ptr == NULL) {
     if (image_slice_pitch) {
@@ -1938,9 +1943,6 @@ RUNTIME_ENTRY_RET(cl_mem, clCreateImage3D,
 
   // CL_IMAGE_FORMAT_NOT_SUPPORTED ???
 
-  if (image_row_pitch == 0) {
-    image_row_pitch = image_width * imageFormat.getElementSize();
-  }
   if (image_slice_pitch == 0) {
     image_slice_pitch = image_row_pitch * image_height;
   }
