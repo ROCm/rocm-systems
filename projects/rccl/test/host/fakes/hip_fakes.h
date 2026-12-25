@@ -201,6 +201,8 @@ extern std::function<hipError_t(void* /*dst*/, int /*value*/, size_t /*bytes*/, 
 // hipSuccess -- the allocation seams hand out std::malloc'd host memory, so a
 // buffer production zeroes is genuinely zero when a test reads it back.
 extern std::function<hipError_t(void* /*dst*/, int /*value*/, size_t /*bytes*/)> g_hipMemset;
+// Which device owns a pointer. The default fails with hipErrorInvalidValue, as for a pointer HIP does not know.
+extern std::function<hipError_t(hipPointerAttribute_t* /*attr*/, const void* /*ptr*/)> g_hipPointerGetAttributes;
 // The DMA-BUF export, where CMake's hipMemGetHandleForAddressRange probe found it (rocmwrap.h's
 // NCCL_CUMEM_DMABUF_EXPORT_PROBE). The default fails with hipErrorInvalidValue.
 #if defined(RCCL_CUMEM_DMABUF_EXPORT_SUPPORTED)
