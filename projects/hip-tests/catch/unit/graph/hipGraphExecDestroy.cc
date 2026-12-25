@@ -168,6 +168,11 @@ enum class AfterComplete {
   // As kReclaimed, then hipDeviceGraphMemTrim leaves no graph memory reserved: the destroyed exec
   // returned its memory to the pool.
   kTrimToZero,
+  // While the launch is in flight, another thread relaunches a second MemAlloc exec, whose cached
+  // memory was freed behind a pending host function. The graph pool's lock is held while that
+  // launch waits for the memory. The launch then completes, and the exec is destroyed while the
+  // host function waits for the completion thread.
+  kPoolWaitInFlight,
 };
 
 // Larger than the staging buffer, so the copy waits for its own earlier SDMA chunks while the
@@ -244,6 +249,7 @@ constexpr auto kReuseNarrower = AfterComplete::kReuseNarrower;
 constexpr auto kReuseWider = AfterComplete::kReuseWider;
 constexpr auto kReuseCycles = AfterComplete::kReuseCycles;
 constexpr auto kTrimToZero = AfterComplete::kTrimToZero;
+constexpr auto kPoolWait = AfterComplete::kPoolWaitInFlight;
 
 // Columns: description, options, side_branches, launches, use, copy, then, expected.
 const InFlightDestroyCase kInFlightDestroyCases[] = {
@@ -324,6 +330,9 @@ const InFlightDestroyCase kInFlightDestroyCases[] = {
      kMemAllocFree, 0, 1, kUseInstantiate, kNoCopy, kNothing, kInstantiateRefused},
     {"corner: parallel graph instantiated and launched again while its destroyed exec is in flight",
      kNoOptions, 1, 1, kUseInstantiate, kNoCopy, kNothing, kRuns},
+    {"regression: destroyed in flight while the graph pool's lock is held by a launch waiting for "
+     "memory freed behind a host function",
+     kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kPoolWait, kRuns},
     {"positive: trim and reset on device 1 while an exec destroyed on device 0 is in flight",
      kMemAllocFree | kGraphDestroyFirst, 0, 1, kNoUse, kNoCopy, kOtherDevice, kRuns},
 };
@@ -587,6 +596,83 @@ void CheckStoreGraphAfterReset(int side_branches) {
   HIP_CHECK(hipFree(out));
 }
 
+// Graph memory of the second exec of kPoolWaitInFlight. More than 9/8 of the row's allocation,
+// so the pool doesn't hand it the row's memory.
+constexpr size_t kPoolWaitBytes = 16 << 20;
+
+// The host function of kPoolWaitInFlight.
+void SetFlag(void* flag) { static_cast<std::atomic<bool>*>(flag)->store(true); }
+
+// kPoolWaitInFlight: releases the row's in-flight launch while the graph pool's lock is held by a
+// launch that waits for memory freed behind a pending host function.
+void RunPoolWaitInFlight(int device, RowBuffers* b) {
+  hipStream_t gated = nullptr;
+  hipStream_t relaunch = nullptr;
+  HIP_CHECK(hipStreamCreateWithFlags(&gated, hipStreamNonBlocking));
+  HIP_CHECK(hipStreamCreateWithFlags(&relaunch, hipStreamNonBlocking));
+  // alloc -> store -> free. Each launch after the first asks the pool for the same memory.
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+  hipMemAllocNodeParams alloc_params{};
+  alloc_params.poolProps.allocType = hipMemAllocationTypePinned;
+  alloc_params.poolProps.location.type = hipMemLocationTypeDevice;
+  alloc_params.poolProps.location.id = device;
+  alloc_params.bytesize = kPoolWaitBytes;
+  hipGraphNode_t alloc = nullptr;
+  HIP_CHECK(hipGraphAddMemAllocNode(&alloc, graph, nullptr, 0, &alloc_params));
+  int* out = static_cast<int*>(alloc_params.dptr);
+  int value = kStoredValue;
+  void* args[] = {&out, &value};
+  hipKernelNodeParams store_params{};
+  store_params.func = reinterpret_cast<void*>(InFlightDestroyStore);
+  store_params.gridDim = dim3(1);
+  store_params.blockDim = dim3(1);
+  store_params.kernelParams = args;
+  hipGraphNode_t store = nullptr;
+  HIP_CHECK(hipGraphAddKernelNode(&store, graph, &alloc, 1, &store_params));
+  hipGraphNode_t free_node = nullptr;
+  HIP_CHECK(hipGraphAddMemFreeNode(&free_node, graph, &store, 1, out));
+  hipGraphExec_t exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(exec, gated));
+  HIP_CHECK(hipStreamSynchronize(gated));
+
+  // The kernel holds the host function back; the launch after it frees its memory behind both.
+  int* hold = nullptr;
+  HIP_CHECK(hipHostMalloc(&hold, sizeof(int)));
+  *hold = 0;
+  hipLaunchKernelGGL(InFlightDestroyWait, dim3(1), dim3(1), 0, gated, hold, b->timeout_ticks);
+  HIP_CHECK(hipGetLastError());
+  std::atomic<bool> host_func_ran{false};
+  HIP_CHECK(hipLaunchHostFunc(gated, SetFlag, &host_func_ran));
+  HIP_CHECK(hipGraphLaunch(exec, gated));
+
+  // This launch waits for the memory with the pool's lock held. No HIP_CHECK off the main thread.
+  hipError_t relaunched = hipErrorUnknown;
+  std::thread relauncher([&] {
+    relaunched = hipSetDevice(device);
+    if (relaunched == hipSuccess) {
+      relaunched = hipGraphLaunch(exec, relaunch);
+    }
+  });
+  std::this_thread::sleep_for(kInFlightDestroyReleaseDelay);
+  // The row's exec is destroyed when this launch completes, before the host function can run.
+  ReleaseOneLaunch(b->release);
+  std::this_thread::sleep_for(kInFlightDestroyReleaseDelay);
+  ReleaseOneLaunch(hold);
+  relauncher.join();
+  HIP_CHECK(hipStreamSynchronize(relaunch));
+  HIP_CHECK(hipStreamSynchronize(gated));
+  REQUIRE(relaunched == hipSuccess);
+  REQUIRE(host_func_ran.load());
+
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(relaunch));
+  HIP_CHECK(hipStreamDestroy(gated));
+  HIP_CHECK(hipHostFree(hold));
+}
+
 void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
   INFO(c.description);
   REQUIRE(c.side_branches <= kMaxSideBranches);
@@ -674,8 +760,8 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
       break;
   }
   std::thread last_releaser;
-  // kOtherDevice releases the launch itself, after the calls on device 1.
-  if (in_flight && c.then != kOtherDevice) {
+  // kOtherDevice and kPoolWait release the launch themselves.
+  if (in_flight && c.then != kOtherDevice && c.then != kPoolWait) {
     last_releaser = std::thread([release = b.release, releases] {
       std::this_thread::sleep_for(kInFlightDestroyReleaseDelay);
       for (int i = 0; i < releases; ++i) {
@@ -735,6 +821,9 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
     }
     HIP_CHECK(hipHostFree(b.release));
     return;
+  }
+  if (c.then == kPoolWait) {
+    RunPoolWaitInFlight(device, &b);
   }
   if (c.options & kTrimAfter) {
     HIP_CHECK(hipDeviceGraphMemTrim(device));
@@ -831,6 +920,9 @@ void RunInFlightDestroyCase(const InFlightDestroyCase& c) {
       CheckStoreGraphAfterReset(c.side_branches);
       return;
     }
+    case kPoolWait:
+      REQUIRE(WaitReclaimed(reclaimed));
+      break;
     case kResetInFlight:
     case kOtherDevice:
       break;
@@ -913,6 +1005,8 @@ void RunInFlightDestroyRows(const char* test_name, bool two_devices) {
  *      nodes can't be instantiated again (hipErrorNotSupported).
  *    - Boundary rows: no launch, 8 launches, 8 execs in turn, and a next exec that needs fewer
  *      or more internal streams than the destroyed one left.
+ *    - Regression row: the exec is destroyed while another thread's launch holds the graph
+ *      pool's lock, waiting for memory freed behind a host function.
  *    - Corner rows: hipDeviceReset after an in-flight destroy, and while the launch is still in
  *      flight, then a new graph launch. A graph instantiated and launched again while its
  *      destroyed exec is in flight.
