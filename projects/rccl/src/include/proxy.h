@@ -323,6 +323,8 @@ struct ncclProxyProgressState {
   std::atomic<int> stop{0};
   struct ncclProxyPeer** localPeers;
   struct ncclSharedNetComms* netComms[NCCL_MAX_NETDEVS];
+  // Receive comms of connections served for another local rank (receive-side PXN): [netDev][local rank][remote rank]
+  struct ncclSharedNetComms** pxnRecvComms[NCCL_MAX_NETDEVS];
   struct ncclProxyArgs* active;
   struct ncclProxyArgs* pool;
   struct ncclProxyPool* pools;
@@ -409,6 +411,7 @@ struct ncclProxyState {
   struct ncclSocket* peerSocks;
   struct ncclProxyOps* proxyOps;
   void** sharedDevMems;
+  void** sharedRecvDevMems; // Shared receive pools imported from remote proxies (receive-side PXN)
   int
     peerArraySize; // Size of peerSocks/proxyOps/sharedDevMems arrays (nRanks for cross-clique, tpNLocalRanks otherwise)
   struct ncclIpcSocket peerIpcSock; // cuMEM API support (UDS)

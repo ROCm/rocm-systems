@@ -25,6 +25,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -546,6 +547,104 @@ TEST_F(AllocMicrotest, SideStreamScope_HoldsTheStreamWhileAlive) {
     EXPECT_FALSE(scope.active);
   }
   EXPECT_EQ(destroyed_.size(), 1u);
+}
+
+TEST_F(AllocMicrotest, SideStreamPin_HoldsTheStreamTheProcessHas) {
+  ASSERT_EQ(ncclSideStreamAcquire(kDev), ncclSuccess);
+  hipStream_t s = nullptr;
+  {
+    ncclSideStreamPin pin(kDev);
+    EXPECT_TRUE(pin.held);
+    EXPECT_FALSE(sideStreamKeepOff);
+    ASSERT_EQ(ncclSideStreamRelease(kDev), ncclSuccess);  // its owner lets go of it
+    EXPECT_TRUE(destroyed_.empty());
+    ASSERT_EQ(getSideStream(&s), ncclSuccess);
+    EXPECT_EQ(s, kSideStream);
+  }
+  EXPECT_EQ(destroyed_, std::vector<hipStream_t>{kSideStream});
+  EXPECT_TRUE(sideStream.empty());
+  EXPECT_EQ(Count("sideCreate"), 1);  // the one of the owner
+}
+
+// Without a stream none is created, and one that appears later is not picked up by this thread: its owner
+// does not wait for the thread.
+TEST_F(AllocMicrotest, SideStreamPin_WithoutAStream_CreatesNoneAndKeepsTheThreadOffThePool) {
+  hipStream_t s = kSideStream;
+  {
+    ncclSideStreamPin pin(kDev);
+    EXPECT_FALSE(pin.held);
+    EXPECT_EQ(Count("sideCreate"), 0);
+    ASSERT_EQ(getSideStream(&s), ncclSuccess);
+    EXPECT_EQ(s, nullptr);
+
+    ASSERT_EQ(ncclSideStreamAcquire(kDev), ncclSuccess);  // the owner starts a burst of its own
+    s = kSideStream;
+    ASSERT_EQ(getSideStream(&s), ncclSuccess);
+    EXPECT_EQ(s, nullptr);
+    EXPECT_EQ(sideStream.begin()->second.refCount, 1u);  // and no reference was taken on it
+    // Only this thread keeps off: the owner still finds its stream.
+    hipStream_t seenByTheOwner = nullptr;
+    std::thread([&] { EXPECT_EQ(getSideStream(&seenByTheOwner), ncclSuccess); }).join();
+    EXPECT_EQ(seenByTheOwner, kSideStream);
+  }
+  ASSERT_EQ(getSideStream(&s), ncclSuccess);
+  EXPECT_EQ(s, kSideStream);  // the scope is over
+  ASSERT_EQ(ncclSideStreamRelease(kDev), ncclSuccess);
+  EXPECT_EQ(destroyed_, std::vector<hipStream_t>{kSideStream});
+}
+
+TEST_F(AllocMicrotest, SideStreamPin_LooksForTheStreamOfItsDeviceAndPriority) {
+  ASSERT_EQ(ncclSideStreamAcquire(kDev, -2), ncclSuccess);
+  ASSERT_EQ(ncclSideStreamAcquire(1), ncclSuccess);
+  {
+    ncclSideStreamPin otherPriority(kDev);
+    EXPECT_FALSE(otherPriority.held);
+  }
+  {
+    ncclSideStreamPin pin(kDev, -2);
+    EXPECT_TRUE(pin.held);
+    ASSERT_EQ(ncclSideStreamRelease(kDev, -2), ncclSuccess);
+    EXPECT_TRUE(destroyed_.empty());
+  }
+  EXPECT_EQ(destroyed_.size(), 1u);
+  EXPECT_EQ(sideStream.size(), 1u);  // the stream of the other device was not touched
+  EXPECT_EQ(sideStream.begin()->second.refCount, 1u);
+  ASSERT_EQ(ncclSideStreamRelease(1), ncclSuccess);
+
+  ASSERT_EQ(ncclSideStreamAcquire(kDev, -3), ncclSuccess);
+  {
+    ncclSideStreamPin clamped(kDev, -9);  // -3 once clamped
+    EXPECT_TRUE(clamped.held);
+    EXPECT_EQ(sideStream.begin()->second.refCount, 2u);
+  }
+  ASSERT_EQ(ncclSideStreamRelease(kDev, -3), ncclSuccess);
+  EXPECT_TRUE(sideStream.empty());
+}
+
+TEST_F(AllocMicrotest, SideStreamPin_NestedScopesKeepOffUntilTheOutermostEnds) {
+  {
+    ncclSideStreamPin outer(kDev);
+    {
+      ncclSideStreamPin inner(kDev);
+      EXPECT_TRUE(sideStreamKeepOff);
+    }
+    EXPECT_TRUE(sideStreamKeepOff);
+  }
+  EXPECT_FALSE(sideStreamKeepOff);
+}
+
+TEST_F(AllocMicrotest, SideStreamPin_BusIdUnknown_KeepsTheThreadOffThePool) {
+  ASSERT_EQ(ncclSideStreamAcquire(kDev), ncclSuccess);
+  busIdResult_ = ncclSystemError;
+  {
+    ncclSideStreamPin pin(kDev);
+    EXPECT_FALSE(pin.held);
+    EXPECT_TRUE(sideStreamKeepOff);
+  }
+  EXPECT_FALSE(sideStreamKeepOff);
+  busIdResult_ = ncclSuccess;
+  EXPECT_EQ(sideStream.begin()->second.refCount, 1u);
+  ASSERT_EQ(ncclSideStreamRelease(kDev), ncclSuccess);
 }
 
 // Pinned host memory

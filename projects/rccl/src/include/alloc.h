@@ -165,6 +165,9 @@ struct ncclSideStream {
 
 inline std::unordered_map<ncclSideStreamKey, ncclSideStream, ncclSideStreamKeyHash> sideStream;
 inline pthread_mutex_t sideStreamLock = PTHREAD_MUTEX_INITIALIZER;
+// Set while this thread must keep off the pool (see ncclSideStreamPin): getSideStream() then reports no stream,
+// so the caller uses a stream of its own.
+inline thread_local bool sideStreamKeepOff = false;
 
 extern ncclResult_t getBusId(int cudaDev, int64_t* busId);
 
@@ -256,6 +259,10 @@ fail:
 static inline ncclResult_t getSideStream(cudaStream_t* stream, int priority = 0) {
   int cudaDev;
   int64_t busId;
+  if (sideStreamKeepOff) {
+    *stream = nullptr;
+    return ncclSuccess;
+  }
   CUDACHECK(cudaGetDevice(&cudaDev));
   NCCLCHECK(getBusId(cudaDev, &busId));
   priority = ncclClampStreamPriority(priority);
@@ -287,6 +294,38 @@ struct ncclSideStreamScope {
   }
   ncclSideStreamScope(const ncclSideStreamScope&) = delete;
   ncclSideStreamScope& operator=(const ncclSideStreamScope&) = delete;
+};
+
+// RAII helper for a thread that allocates on a device whose pooled stream is not its own: the stream belongs to
+// other communicators of the process, which do not wait for this thread and may destroy it at any time.
+// Takes a reference on the pooled stream when the process has one, so that it outlives the allocations. When it
+// has none, none is created: the thread keeps off the pool until the scope ends, so that a stream its owner
+// creates and destroys meanwhile is never picked up, and every allocation uses a stream of its own.
+struct ncclSideStreamPin {
+  int dev;
+  int prio;
+  bool held;
+  bool wasKeptOff;
+  explicit ncclSideStreamPin(int cudaDev, int priority = 0)
+    : dev(cudaDev), prio(priority), held(false), wasKeptOff(sideStreamKeepOff) {
+    int64_t busId;
+    if (getBusId(dev, &busId) == ncclSuccess) {
+      ncclSideStreamKey key{busId, ncclClampStreamPriority(prio)};
+      pthread_mutex_lock(&sideStreamLock);
+      if (auto it = sideStream.find(key); it != sideStream.end()) {
+        it->second.refCount++;
+        held = true;
+      }
+      pthread_mutex_unlock(&sideStreamLock);
+    }
+    if (!held) sideStreamKeepOff = true;
+  }
+  ~ncclSideStreamPin() {
+    if (held) ncclSideStreamRelease(dev, prio);
+    else sideStreamKeepOff = wasKeptOff;
+  }
+  ncclSideStreamPin(const ncclSideStreamPin&) = delete;
+  ncclSideStreamPin& operator=(const ncclSideStreamPin&) = delete;
 };
 
 #if CUDART_VERSION >= 12020 || NCCL_CUMEM_HOST_GATE

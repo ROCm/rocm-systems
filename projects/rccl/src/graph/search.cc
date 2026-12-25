@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <math.h>
 #include <sys/time.h>
+#include <vector>
 #include "rome_models.h"
 
 NCCL_PARAM(CrossNic, "CROSS_NIC", 2);
@@ -1833,6 +1834,27 @@ fail:
 // 0: don't use PXN for P2P, 1: use PXN if needed, 2: use PXN as much as possible to maximize aggregation
 NCCL_PARAM(P2pPxnLevel, "P2P_PXN_LEVEL", 2);
 
+// P2P PXN level 2 rule: rank of the GPU next to NIC `netId` when it can relay for `rank` through that NIC
+// (which may be `rank` itself), -1 otherwise.
+static ncclResult_t topoGetPxnRelay(struct ncclTopoSystem* system, int rank, int64_t netId, int* relayRank) {
+  *relayRank = -1;
+  int n, g1, g2;
+  NCCLCHECK(ncclTopoIdToIndex(system, NET, netId, &n));
+  NCCLCHECK(ncclTopoRankToIndex(system, rank, &g1, /*showWarn=*/true));
+  NCCLCHECK(ncclTopoGetLocalGpu(system, netId, &g2));
+  if (g2 == -1) return ncclSuccess;
+  struct ncclTopoNode* peerGpu = system->nodes[GPU].nodes + g2;
+  if (peerGpu->paths[GPU] == NULL || peerGpu->paths[NET] == NULL) return ncclSuccess;
+  int pxnType = ncclParamPxnC2c() ? PATH_P2C : PATH_PXB;
+  enum ncclTopoGdrMode gdrMode;
+  NCCLCHECK(ncclTopoCheckGdr(system, peerGpu->gpu.rank, netId, 0, &gdrMode));
+  if (peerGpu->paths[GPU][g1].type <= PATH_NVL && peerGpu->paths[NET][n].type <= pxnType &&
+      (gdrMode != ncclTopoGdrModeDisable)) {
+    *relayRank = peerGpu->gpu.rank;
+  }
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoGetNetDev(struct ncclComm* comm, int rank, struct ncclTopoGraph* graph, int channelId,
                                int peerRank, int64_t* id, int* dev, int* proxyRank) {
   int64_t netId = -1;
@@ -1888,27 +1910,134 @@ ncclResult_t ncclTopoGetNetDev(struct ncclComm* comm, int rank, struct ncclTopoG
         }
       } else if (pxnLevel == 2) {
         // Check which local GPU corresponds to that NIC and see if we can use PXN.
-        int n, g1, g2;
-        NCCLCHECK(ncclTopoIdToIndex(comm->topo, NET, netId, &n));
-        NCCLCHECK(ncclTopoRankToIndex(comm->topo, rank, &g1, /*showWarn=*/true));
-        NCCLCHECK(ncclTopoGetLocalGpu(comm->topo, netId, &g2));
-        if (g2 != -1) {
-          struct ncclTopoNode* peerGpu = comm->topo->nodes[GPU].nodes + g2;
-          int pxnType = ncclParamPxnC2c() ? PATH_P2C : PATH_PXB;
-          enum ncclTopoGdrMode gdrMode;
-          NCCLCHECK(ncclTopoCheckGdr(comm->topo, peerGpu->gpu.rank, netId, 0, &gdrMode));
-          if (peerGpu->paths[GPU][g1].type <= PATH_NVL && peerGpu->paths[NET][n].type <= pxnType &&
-              (gdrMode != ncclTopoGdrModeDisable)) {
-            *proxyRank = peerGpu->gpu.rank;
-            if (dev) *dev = netDev;
-            if (id) *id = netId;
-            return ncclSuccess;
-          }
+        int relayRank;
+        NCCLCHECK(topoGetPxnRelay(comm->topo, rank, netId, &relayRank));
+        if (relayRank != -1) {
+          *proxyRank = relayRank;
+          if (dev) *dev = netDev;
+          if (id) *id = netId;
+          return ncclSuccess;
         }
       }
     }
   }
   return ncclSuccess;
+}
+
+// Receive-side PXN without send-side PXN (RCCL_PXN_RECV): rank of the GPU next to NIC `netId` when it
+// can take the receives of `rank`, `rank` itself otherwise. The P2P PXN level 2 rule, applied whatever
+// NCCL_PXN_DISABLE and NCCL_P2P_PXN_LEVEL say.
+ncclResult_t rcclTopoGetRecvPxnRank(struct ncclComm* comm, int rank, int64_t netId, int* proxyRank) {
+  *proxyRank = rank;
+  int relayRank;
+  NCCLCHECK(topoGetPxnRelay(comm->topo, rank, netId, &relayRank));
+  if (relayRank != -1) *proxyRank = relayRank;
+  return ncclSuccess;
+}
+
+// Relay that recvSetup picks for a P2P receive of local rank `rank` on channel `channelId`: the one the
+// topology names (send-side PXN), else the GPU next to the NIC of that channel. `rank` itself when none.
+ncclResult_t rcclTopoGetRecvPxnP2pRank(struct ncclComm* comm, int rank, int channelId, int* relayRank) {
+  int64_t netId;
+  NCCLCHECK(ncclTopoGetNetDev(comm, rank, NULL, channelId, /*peerRank=*/rank, &netId, NULL, relayRank));
+  if (*relayRank == rank) NCCLCHECK(rcclTopoGetRecvPxnRank(comm, rank, netId, relayRank));
+  return ncclSuccess;
+}
+
+// Whether a P2P receive of this rank may be relayed, whatever the number of P2P channels turns out to be.
+// Every rank reports this during init; user buffers are only registered when no rank relays.
+ncclResult_t rcclTopoRecvPxnMayRelay(struct ncclComm* comm, int* mayRelay) {
+  *mayRelay = 0;
+  if (comm->topo->inter == 0 || comm->topo->nodes[NET].count == 0) return ncclSuccess;
+  for (int c = 0; c < MAXCHANNELS && *mayRelay == 0; c++) {
+    int relayRank;
+    NCCLCHECK(rcclTopoGetRecvPxnP2pRank(comm, comm->rank, c, &relayRank));
+    if (relayRank != comm->rank) *mayRelay = 1;
+  }
+  return ncclSuccess;
+}
+
+// RCCL_PXN_RECV=1 opens a context on the relay GPU from every process that receives through it. Reports
+// the relay rank of this host whose GPU serves the most processes (its own included) for P2P receives.
+ncclResult_t rcclTopoRecvPxnGpuSharing(struct ncclComm* comm, int* maxProcs, int* relayRank) {
+  *maxProcs = 0;
+  *relayRank = -1;
+  if (comm->topo->inter == 0 || comm->topo->nodes[NET].count == 0) return ncclSuccess;
+  int nLocal = comm->localRanks;
+  // procs[i * nLocal + j] : local rank j runs in a process that has a context on the GPU of local rank i.
+  std::vector<char> procs(nLocal * nLocal, 0);
+  for (int j = 0; j < nLocal; j++) {
+    int rank = comm->localRankToRank[j];
+    procs[j * nLocal + j] = 1;
+    for (int c = 0; c < comm->p2pnChannels; c++) {
+      int relay;
+      NCCLCHECK(rcclTopoGetRecvPxnP2pRank(comm, rank, c, &relay));
+      for (int i = 0; i < nLocal; i++) {
+        if (comm->localRankToRank[i] == relay) procs[i * nLocal + j] = 1;
+      }
+    }
+  }
+  for (int i = 0; i < nLocal; i++) {
+    // Count the processes rather than the ranks: one process may drive several GPUs.
+    int count = 0;
+    for (int j = 0; j < nLocal; j++) {
+      if (!procs[i * nLocal + j]) continue;
+      bool first = true;
+      for (int k = 0; k < j; k++) {
+        if (procs[i * nLocal + k] &&
+            comm->peerInfo[comm->localRankToRank[k]].pidHash == comm->peerInfo[comm->localRankToRank[j]].pidHash) {
+          first = false;
+        }
+      }
+      if (first) count++;
+    }
+    if (count > *maxProcs) {
+      *maxProcs = count;
+      *relayRank = comm->localRankToRank[i];
+    }
+  }
+  return ncclSuccess;
+}
+
+// Ranks of this host whose proxy may receive for this rank (RCCL_PXN_RECV=2). One candidate per NIC of
+// the node rather than one per channel: the GPU next to the NIC and the relay send-side PXN names for
+// it, so that P2P, ring and tree receives all find their relay attached.
+ncclResult_t rcclTopoGetRecvPxnRanks(struct ncclComm* comm, int** relayRanks, int* nranks) {
+  *relayRanks = NULL;
+  *nranks = 0;
+  struct ncclTopoSystem* system = comm->topo;
+  if (system->inter == 0) return ncclSuccess;
+  ncclResult_t ret = ncclSuccess;
+  int nr = 0;
+  int* ranks = NULL;
+  for (int n = 0; n < system->nodes[NET].count; n++) {
+    int64_t netId = system->nodes[NET].nodes[n].id;
+    int candidates[2];
+    NCCLCHECKGOTO(rcclTopoGetRecvPxnRank(comm, comm->rank, netId, &candidates[0]), ret, fail);
+    NCCLCHECKGOTO(ncclTopoGetIntermediateRank(system, comm->rank, netId, &candidates[1]), ret, fail);
+    for (int i = 0; i < 2; i++) {
+      int relay = candidates[i];
+      if (relay < 0 || relay == comm->rank) continue;
+      if (comm->peerInfo[relay].hostHash != comm->peerInfo[comm->rank].hostHash) continue;
+      enum ncclTopoGdrMode gdrMode;
+      NCCLCHECKGOTO(ncclTopoCheckGdr(system, relay, netId, 0, &gdrMode), ret, fail);
+      if (gdrMode == ncclTopoGdrModeDisable) continue;
+      int found = 0;
+      for (int r = 0; r < nr; r++) {
+        if (ranks[r] == relay) found = 1;
+      }
+      if (!found) {
+        NCCLCHECKGOTO(ncclRealloc(&ranks, nr, nr + 1), ret, fail);
+        ranks[nr++] = relay;
+      }
+    }
+  }
+  *relayRanks = ranks;
+  *nranks = nr;
+  return ncclSuccess;
+fail:
+  free(ranks);
+  return ret;
 }
 
 ncclResult_t ncclTopoGetIntraNetDev(struct ncclTopoSystem* system, int rank, struct ncclTopoGraph* graph, int channelId,

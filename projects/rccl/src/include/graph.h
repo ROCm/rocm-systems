@@ -39,6 +39,7 @@ ncclResult_t ncclTopoTrimSystem(struct ncclTopoSystem* system, struct ncclComm* 
 ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm);
 ncclResult_t ncclTopoComputeP2pChannelsPerPeer(struct ncclComm* comm);
 int64_t rcclParamP2pCeChannelsPerPeer();
+int64_t rcclParamPxnRecv(); // transport/net.cc
 int rcclP2pCeChannelsPerPeerCap(int current, int pool, bool isGfx1250, bool useMemcpy, int64_t configuredCap);
 inline bool rcclP2pUseCeForConnection(bool useMemcpy, int connIndex) {
   return useMemcpy && connIndex == NCCL_CONN_IDX_P2P_CE;
@@ -69,6 +70,12 @@ ncclResult_t ncclTopoComputeCommCPU(struct ncclComm* comm);
 // Query topology
 ncclResult_t ncclTopoGetNetDev(struct ncclComm* comm, int rank, struct ncclTopoGraph* graph, int channelId,
                                int peerRank, int64_t* id, int* dev, int* proxyRank);
+ncclResult_t rcclTopoGetRecvPxnRank(struct ncclComm* comm, int rank, int64_t netId, int* proxyRank);
+ncclResult_t rcclTopoGetRecvPxnP2pRank(struct ncclComm* comm, int rank, int channelId, int* relayRank);
+ncclResult_t rcclTopoRecvPxnMayRelay(struct ncclComm* comm, int* mayRelay);
+ncclResult_t rcclTopoRecvPxnGpuSharing(struct ncclComm* comm, int* maxProcs, int* relayRank);
+ncclResult_t rcclTopoGetRecvPxnRanks(struct ncclComm* comm, int** relayRanks, int* nranks);
+ncclResult_t rcclTopoRecvGdrUsable(struct ncclTopoSystem* topo, int rank, int64_t netId, int* usable);
 ncclResult_t ncclTopoCheckP2p(struct ncclComm* comm, struct ncclTopoSystem* system, int rank1, int rank2, int* p2p,
                               int* read, int* intermediateRank, int* cudaP2p, int* isCrossClique = nullptr);
 ncclResult_t ncclTopoCheckMNNVL(struct ncclComm* comm, struct ncclPeerInfo* info1, struct ncclPeerInfo* info2,
