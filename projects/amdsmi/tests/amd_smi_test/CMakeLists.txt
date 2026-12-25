@@ -175,6 +175,12 @@ if(HAVE_LIBNL3 IN_LIST _nic_definitions)
         target_link_libraries(test_nic_log_suite PRIVATE libnl::genl)
     else()
         target_include_directories(test_nic_log_suite PRIVATE ${LIBNL3_INCLUDE_DIRS})
+        target_link_libraries(
+            test_nic_log_suite
+            PRIVATE
+                ${LIBNL3_LINK_LIBRARIES}
+                ${LIBNLGENL3_LINK_LIBRARIES}
+        )
     endif()
 endif()
 target_link_libraries(test_nic_log_suite PRIVATE amdsminic ${FILESYSTEM_LIB})
