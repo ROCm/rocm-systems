@@ -263,4 +263,63 @@ HIP_TEST_CASE(Unit_hipLinkAddFile_Negative) {
     }
     HIP_CHECK(hipLinkDestroy(linkstate));
 }
+/**
+ * Test Description
+ * ------------------------
+ *  - hipLinkCreate must copy the hipJitOptionIRtoISAOptExt option strings. The caller overwrites
+ * and releases its option array right after hipLinkCreate returns, and hipLinkComplete, which is
+ * where the options are consumed, must still link with the options given at creation.
+ *
+ * Test source
+ * ------------------------
+ *  - unit/module/hipLinkCreate.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipLinkCreate_IRtoISAOptions_CopiedAtCreate) {
+  std::vector<char> spirv;
+  REQUIRE(load_co_from_file(SPIRV_FILE, spirv) == true);
+
+  // Option array and option strings owned by the caller
+  constexpr size_t kNumOpts = 2;
+  constexpr size_t kOptLen = 64;
+  char** isaopts = new char*[kNumOpts];
+  const char* values[kNumOpts] = {"-mllvm", "-inline-threshold=1"};
+  for (size_t i = 0; i < kNumOpts; ++i) {
+    isaopts[i] = new char[kOptLen];
+    snprintf(isaopts[i], kOptLen, "%s", values[i]);
+  }
+
+  hipJitOption jit_options[] = {hipJitOptionIRtoISAOptExt, hipJitOptionIRtoISAOptCountExt};
+  void* jit_values[] = {static_cast<void*>(isaopts), reinterpret_cast<void*>(kNumOpts)};
+
+  hipLinkState_t linkstate = nullptr;
+  HIP_CHECK(hipLinkCreate(2, jit_options, jit_values, &linkstate));
+
+  // The caller is done with its options: make them invalid, then release them
+  for (size_t i = 0; i < kNumOpts; ++i) {
+    snprintf(isaopts[i], kOptLen, "%s", "--hip-test-not-a-compiler-option");
+    delete[] isaopts[i];
+    isaopts[i] = nullptr;
+  }
+  delete[] isaopts;
+  jit_values[0] = nullptr;
+  jit_values[1] = nullptr;
+
+  HIP_CHECK(hipLinkAddData(linkstate, hipJitInputSpirv, spirv.data(), spirv.size(), "LinkSPIRV", 0,
+                           nullptr, nullptr));
+
+  void* link_out = nullptr;
+  size_t link_size = 0;
+  HIP_CHECK(hipLinkComplete(linkstate, &link_out, &link_size));
+
+  hipModule_t module = nullptr;
+  HIP_CHECK(hipModuleLoadData(&module, link_out));
+  hipFunction_t kernel = nullptr;
+  HIP_CHECK(hipModuleGetFunction(&kernel, module, "addKernel"));
+
+  HIP_CHECK(hipModuleUnload(module));
+  HIP_CHECK(hipLinkDestroy(linkstate));
+}
 #endif
