@@ -73,6 +73,13 @@ target_sources(rocclr PRIVATE
   ${ROCCLR_SRC_DIR}/utils/debug.cpp
   ${ROCCLR_SRC_DIR}/utils/flags.cpp)
 
+# The parts of the POSIX OS layer that differ between systems; os_posix.cpp has the shared code.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_sources(rocclr PRIVATE ${ROCCLR_SRC_DIR}/os/os_linux.cpp)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+  target_sources(rocclr PRIVATE ${ROCCLR_SRC_DIR}/os/os_freebsd.cpp)
+endif()
+
 find_package(Git)
 
 set(ROCCLR_VERSION_GITHASH "not_found")
