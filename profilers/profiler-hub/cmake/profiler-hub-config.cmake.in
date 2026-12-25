@@ -19,18 +19,8 @@ include_guard(DIRECTORY)
 set_and_check(@PACKAGE_NAME@_INCLUDE_DIR "@PACKAGE_INCLUDE_INSTALL_DIR@")
 set_and_check(@PACKAGE_NAME@_LIB_DIR "@PACKAGE_LIB_INSTALL_DIR@")
 
-# When fmt, spdlog, ZLIB (PyTorch trace support), and/or rocprofiler-sdk-rocpd
-# were imported packages at build time, the exported static-library target
-# references them as link requirements. Only
-# @PACKAGE_NAME@::@PACKAGE_NAME@-static needs them
-# resolvable: each is looked up QUIET below and, if missing, recorded in
-# @PACKAGE_NAME@_static_MISSING_DEPENDENCIES rather than aborting - the
-# shared @PACKAGE_NAME@::@PACKAGE_NAME@ target has no such requirement and is
-# unaffected. See profilers/profiler-hub/CMakeLists.txt for the generator.
-#
-# The lookup only runs when the "static" component is requested, so
-# shared-only consumers never import fmt::fmt / spdlog::spdlog into their
-# own project.
+# Only static consumers need the external libraries referenced by the archive.
+# Report a missing optional static component without blocking the shared target.
 if("static" IN_LIST @PACKAGE_NAME@_FIND_COMPONENTS)
     @PROFILER_HUB_FIND_DEPENDENCIES@
 endif()

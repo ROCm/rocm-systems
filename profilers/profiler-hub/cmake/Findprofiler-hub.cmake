@@ -116,6 +116,7 @@ if(profiler-hub_FOUND)
                 PROPERTIES
                     IMPORTED_IMPLIB "${profiler-hub_LIBRARY}"
                     IMPORTED_LOCATION "${profiler-hub_DLL}"
+                    INTERFACE_COMPILE_FEATURES cxx_std_20
                     INTERFACE_INCLUDE_DIRECTORIES "${profiler-hub_INCLUDE_DIR}"
             )
         else()
@@ -123,6 +124,7 @@ if(profiler-hub_FOUND)
                 profiler-hub::profiler-hub
                 PROPERTIES
                     IMPORTED_LOCATION "${profiler-hub_LIBRARY}"
+                    INTERFACE_COMPILE_FEATURES cxx_std_20
                     INTERFACE_INCLUDE_DIRECTORIES "${profiler-hub_INCLUDE_DIR}"
             )
         endif()
@@ -152,6 +154,7 @@ if(profiler-hub_FOUND)
             profiler-hub::profiler-hub-static
             PROPERTIES
                 IMPORTED_LOCATION "${profiler-hub_STATIC_LIBRARY}"
+                INTERFACE_COMPILE_FEATURES cxx_std_20
                 INTERFACE_INCLUDE_DIRECTORIES "${profiler-hub_INCLUDE_DIR}"
         )
     endif()

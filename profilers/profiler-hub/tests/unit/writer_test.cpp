@@ -1,13 +1,13 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "backends/embedded_schema.hpp"
 #include "backends/sqlite_backend_impl.hpp"
 #include "profiler-hub/cpp/reader.hpp"
 #include "profiler-hub/cpp/storage.hpp"
 #include "profiler-hub/cpp/version.hpp"
 #include "profiler-hub/cpp/writer_old.hpp"
 #include "profiler-hub/cpp/writer_types_old.hpp"
+#include "schema/embedded_schema.hpp"
 
 #include <gtest/gtest.h>
 

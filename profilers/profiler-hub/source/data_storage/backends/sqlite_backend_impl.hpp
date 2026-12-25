@@ -6,8 +6,8 @@
 #include "database_backend.hpp"
 #include "debug.hpp"
 #include "directory.hpp"
-#include "embedded_schema.hpp"
 #include "profiler-hub/cpp/version.hpp"
+#include "schema/embedded_schema.hpp"
 
 #include <filesystem>
 #include <iterator>
