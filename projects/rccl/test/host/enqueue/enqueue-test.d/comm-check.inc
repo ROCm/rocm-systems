@@ -65,3 +65,19 @@ TEST_F(EnqueueMicrotest, EnqueueCommCheck_AsyncResultInProgress_IsInvalidArgumen
   EXPECT_EQ(ncclInvalidArgument, r);
   EXPECT_TRUE(RcclUnitTesting::LogHas(log, "is not ready")) << "actual log:\n" << log;
 }
+
+TEST_F(EnqueueMicrotest, EnqueueLeavesProfilerDepthToGroupStart) {
+  RedOpComm rc;
+  ncclInfo info{};
+  info.comm = rc.get();
+  info.opName = "AllReduce";
+  info.coll = ncclFuncAllReduce;
+  // Stop at the group boundary, before the group can change the depth.
+  ScopedHook start(g_ncclGroupStartInternal, [] { return ncclSystemError; });
+  auto& depth = ncclProfilerApiState.profilerGroupDepth;
+  const int saved = depth;
+  depth = 1;
+  EXPECT_EQ(ncclSystemError, ncclEnqueueCheck(&info));
+  EXPECT_EQ(1, depth);
+  depth = saved;
+}

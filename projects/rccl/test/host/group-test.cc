@@ -36,6 +36,7 @@
 #include "group.h"
 
 #include "fakes/comm_fakes.h"
+#include "fakes/profiler_fakes.h"
 #include "fakes/recorder_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/collective_stubs.h"
@@ -636,6 +637,27 @@ TEST_F(GroupEndInternalTest, DepthZero_ReturnsInvalidUsage) {
   // ncclGroupDepth is already 0 from SetUp's ResetGroupThreadLocals; no group was ever started.
   EXPECT_EQ(ncclInvalidUsage, ncclGroupEndInternal());
   EXPECT_EQ(0, ncclGroupDepth);
+}
+
+TEST_F(GroupEndInternalTest, NestedStartKeepsActiveProfilerGroupOpenUntilOuterEnd) {
+  int endEvents = 0;
+  ScopedHook recordState(g_profilerRecordGroupApiEventState, [&](ncclProfilerEventState_t state) {
+    if (state == ncclProfilerGroupEndApiStart) ++endEvents;
+    return ncclSuccess;
+  });
+  ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
+  EXPECT_EQ(0, ncclProfilerApiState.profilerGroupDepth);
+
+  // The first collective starts the profiler event inside the outer group.
+  ncclProfilerApiState.profilerGroupDepth = ncclGroupDepth;
+  ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
+  EXPECT_EQ(2, ncclProfilerApiState.profilerGroupDepth);
+  ASSERT_EQ(ncclSuccess, ncclGroupEndInternal());
+  EXPECT_EQ(1, ncclProfilerApiState.profilerGroupDepth);
+  EXPECT_EQ(0, endEvents);
+  ASSERT_EQ(ncclSuccess, ncclGroupEndInternal());
+  EXPECT_EQ(0, ncclProfilerApiState.profilerGroupDepth);
+  EXPECT_EQ(1, endEvents);
 }
 
 TEST_F(GroupEndInternalTest, ProfilerGroupDepthAboveZero_IsDecremented) {
@@ -1326,6 +1348,37 @@ class GroupApiWrapperTest : public ::testing::Test {
 TEST_F(GroupApiWrapperTest, GroupStart_IncrementsDepthAndReturnsSuccess) {
   EXPECT_EQ(ncclSuccess, ncclGroupStart_impl());
   EXPECT_EQ(1, ncclGroupDepth);
+}
+
+TEST_F(GroupApiWrapperTest, ExplicitNestingBetweenCollectivesKeepsOneProfilerEvent) {
+  int endEvents = 0;
+  ScopedHook recordState(g_profilerRecordGroupApiEventState, [&](ncclProfilerEventState_t state) {
+    if (state == ncclProfilerGroupEndApiStart) ++endEvents;
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(ncclSuccess, ncclGroupStart_impl());
+  // The first collective opens an implicit group before the profiler snapshots the depth.
+  ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
+  EXPECT_EQ(0, ncclProfilerApiState.profilerGroupDepth);
+  ncclProfilerApiState.profilerGroupDepth = ncclGroupDepth;
+  ASSERT_EQ(ncclSuccess, ncclGroupEndInternal());
+  EXPECT_EQ(1, ncclProfilerApiState.profilerGroupDepth);
+
+  // This explicit pair uses the same internal start/end as comm split and suspend.
+  // All bypass enqueue and must leave the event open.
+  ASSERT_EQ(ncclSuccess, ncclGroupStart_impl());
+  ASSERT_EQ(ncclSuccess, ncclGroupEnd_impl());
+  EXPECT_EQ(1, ncclProfilerApiState.profilerGroupDepth);
+  EXPECT_EQ(0, endEvents);
+
+  ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
+  EXPECT_EQ(2, ncclProfilerApiState.profilerGroupDepth);
+  ASSERT_EQ(ncclSuccess, ncclGroupEndInternal());
+  EXPECT_EQ(0, endEvents);
+  ASSERT_EQ(ncclSuccess, ncclGroupEnd_impl());
+  EXPECT_EQ(0, ncclProfilerApiState.profilerGroupDepth);
+  EXPECT_EQ(1, endEvents);
 }
 
 TEST_F(GroupApiWrapperTest, GroupStart_RecorderFailure_PropagatesAndLeavesDepthAtZero) {

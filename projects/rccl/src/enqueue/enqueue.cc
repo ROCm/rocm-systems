@@ -5671,11 +5671,7 @@ ncclResult_t ncclEnqueueCheck(struct ncclInfo* info) {
   if (ret != ncclSuccess) {
     return ret;
   }
-  // Profiler - If a group API event has already started, update the profilerGroupDepth so that the depth
-  // updates correctly for implicit ncclGroupStartInternal and ncclGroupEndInternal calls
-  if (ncclProfilerApiState.profilerGroupDepth > 0) {
-    ncclProfilerApiState.profilerGroupDepth++;
-  }
+  // [RCCL] ncclGroupStartInternal counts profilerGroupDepth for both explicit and implicit groups.
   NCCLCHECK(ncclGroupStartInternal());
   ret = ncclSuccess;
   int devOld = -1;
