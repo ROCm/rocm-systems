@@ -11,7 +11,17 @@ subtrees:
   - caption: Conceptual
     entries:
       - file: conceptual/amd-infinity-storage
-        title: AMD Infinity Storage
+        title: AMD Infinity Storage (AIS)
+      - file: conceptual/ais-partner-integration
+        title: AIS partner integration
+        subtrees:
+        - entries:
+          - file: conceptual/architecture-and-call-path
+          - file: conceptual/device-lookup-and-topology
+          - file: conceptual/dma-mapping-contract
+          - file: conceptual/requirements-and-supported-paths
+          - file: conceptual/validation-and-troubleshooting
+          - file: conceptual/upcoming-changes
   - caption: How to
     entries:
       - file: how-to/checking-system-compatibility
