@@ -635,6 +635,12 @@ static ncclResult_t p2pMap(struct ncclComm* comm, struct ncclProxyConnector* pro
   return ncclSuccess;
 }
 
+RCCL_PARAM(P2pLegacyStaging, "P2P_LEGACY_STAGING", 0);
+
+static bool useLegacyP2pStaging(bool enabled, bool cuMem, bool sameProcess, bool sameHost, int intermediateRank) {
+  return enabled && cuMem && !sameProcess && sameHost && intermediateRank == -1;
+}
+
 /* Send: Create and return connect structures for this peer to connect to me */
 ncclResult_t p2pSendSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, struct ncclPeerInfo* myInfo,
                           struct ncclPeerInfo* peerInfo, struct ncclConnect* connectInfo, struct ncclConnector* send,
@@ -650,7 +656,11 @@ ncclResult_t p2pSendSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, st
   resources->useCe = send->useCe = useCe;
   // Cross-process SDMA copies into a cuMem/VMM import take a slow fallback path. Keep cuMem
   // enabled globally, but use the legacy IPC mapping for this CE staging buffer.
-  resources->forceLegacyIpc = useCe && ncclCuMemEnable() && !P2P_SAME_PID(myInfo, peerInfo);
+  const bool sameProcess = P2P_SAME_PID(myInfo, peerInfo);
+  const bool cuMem = ncclCuMemEnable();
+  resources->forceLegacyIpc = (useCe && cuMem && !sameProcess) ||
+    useLegacyP2pStaging(rcclParamP2pLegacyStaging(), cuMem, sameProcess, myInfo->hostHash == peerInfo->hostHash,
+                        intermediateRank);
   if (useCe) useRead = 0;
 
   resources->next_hdp_reg = 0;
@@ -762,7 +772,11 @@ ncclResult_t p2pRecvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, st
     rcclP2pUseCeForConnection(useMemcpy, connIndex) && intermediateRank == -1 && myInfo->hostHash == peerInfo->hostHash;
   resources->useCe = recv->useCe = useCe;
   // Must match p2pSendSetup: both ends describe and free the staging buffer by the same policy.
-  resources->forceLegacyIpc = useCe && ncclCuMemEnable() && !P2P_SAME_PID(myInfo, peerInfo);
+  const bool sameProcess = P2P_SAME_PID(myInfo, peerInfo);
+  const bool cuMem = ncclCuMemEnable();
+  resources->forceLegacyIpc = (useCe && cuMem && !sameProcess) ||
+    useLegacyP2pStaging(rcclParamP2pLegacyStaging(), cuMem, sameProcess, myInfo->hostHash == peerInfo->hostHash,
+                        intermediateRank);
 
   static_assert(sizeof(struct p2pConnectInfo) <= sizeof(struct ncclConnect), "p2p Connect Info is too big");
   struct p2pConnectInfo* info = (struct p2pConnectInfo*)connectInfo;
@@ -818,8 +832,8 @@ ncclResult_t p2pRecvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, st
   NCCLCHECK(ncclProxyConnect(comm, TRANSPORT_P2P, 0, info->rank, &recv->proxyConn));
   NCCLCHECK(ncclProxyCallBlocking(comm, &recv->proxyConn, ncclProxyMsgSetup, &req, sizeof(struct ncclP2pRequest),
                                   &info->p2pBuff, sizeof(struct ncclP2pBuff)));
+  if (resources->forceLegacyIpc && !info->p2pBuff.forceLegacyIpc) resources->type = P2P_CUMEM;
   resources->forceLegacyIpc = info->p2pBuff.forceLegacyIpc;
-  if (useCe && ncclCuMemEnable() && !resources->forceLegacyIpc) resources->type = P2P_CUMEM;
 
   NCCLCHECK(p2pMap(comm, &recv->proxyConn, myInfo, comm->peerInfo + info->rank, &info->p2pBuff,
                    (void**)&resources->recvDevMem, &resources->recvMemIpc));
@@ -833,8 +847,8 @@ static ncclResult_t p2pSendConnect(struct ncclComm* comm, struct ncclConnect* co
   struct p2pResources* resources = (struct p2pResources*)send->transportResources;
   struct ncclRecvMem* remDevMem = NULL;
   struct p2pConnectInfo* info = (struct p2pConnectInfo*)connectInfo;
+  if (resources->forceLegacyIpc && !info->p2pBuff.forceLegacyIpc) resources->type = P2P_CUMEM;
   resources->forceLegacyIpc = info->p2pBuff.forceLegacyIpc;
-  if (resources->useCe && ncclCuMemEnable() && !resources->forceLegacyIpc) resources->type = P2P_CUMEM;
 
   NCCLCHECK(p2pMap(comm, &send->proxyConn, comm->peerInfo + rank, comm->peerInfo + info->rank, &info->p2pBuff,
                    (void**)&remDevMem, &resources->recvMemIpc));
@@ -990,7 +1004,7 @@ static ncclResult_t p2pProxyAllocateShareableBuffer(size_t size, int refcount, s
   ncclResult_t ret = p2pAllocateShareableBuffer(size, refcount, &p2pBuff->ipcDesc, &p2pBuff->directPtr, peerRank,
                                                 memManager, ncclMemOffload, forceLegacyIpc, skipLegacyIpcExport);
   if (ret != ncclSuccess && forceLegacyIpc && ncclCuMemEnable()) {
-    WARN("Legacy IPC allocation failed for P2P CE staging; falling back to cuMem/VMM");
+    WARN("Legacy IPC allocation failed for P2P staging; falling back to cuMem/VMM");
     memset(&p2pBuff->ipcDesc, 0, sizeof(p2pBuff->ipcDesc));
     p2pBuff->directPtr = nullptr;
     ret = p2pAllocateShareableBuffer(size, refcount, &p2pBuff->ipcDesc, &p2pBuff->directPtr, peerRank, memManager,
