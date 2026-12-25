@@ -1847,8 +1847,9 @@ ncclResult_t ncclTopoTuneModel(struct ncclComm* comm, int minCompCap, int maxCom
           // user-requested LL128 (e.g. multi-node MNNVL where typeInter > PXB).
           const bool userOptedInLL128 = (pEnable == 1);
           const char* gcn = comm->topo->nodes[GPU].nodes[0].gpu.gcn;
+          // Must match the LL128 arches rcclIsArchSupportedForFunc() accepts.
           const bool archOk = IsArchMatch(gcn, "gfx90a") || IsArchMatch(gcn, "gfx942") || IsArchMatch(gcn, "gfx950") ||
-                              IsArchMatch(gcn, "gfx1250");
+                              rcclIsGfx125x(gcn);
           // Enable LL128 by default only on gfx90a with available tuning table
           pEnable = (graphs[a]->typeInter <= PATH_PXB) && graphs[a]->typeIntra <= PATH_NVL &&
                         (archOk && comm->topo->ll128Enabled) ?

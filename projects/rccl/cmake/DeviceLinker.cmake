@@ -362,6 +362,12 @@ set(ALL_IR_FILES "")
 
 foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
   set(DL_TARGET_ID "${DL_TARGET_ID_${DL_GPU_TARGET}}")
+  set(DL_ARCH_FLAGS "")
+  set(DL_ARCH_COMPILE_OPTIONS "")
+  if(DL_GPU_TARGET STREQUAL "gfx1251")
+    set(DL_ARCH_FLAGS ${RCCL_GFX1251_FLAGS})
+    set(DL_ARCH_COMPILE_OPTIONS ${RCCL_GFX1251_COMPILE_OPTIONS})
+  endif()
 
   # Sort CDNA targets first for better build scheduling (see original rationale)
   if(DL_GPU_TARGET MATCHES "^gfx9")
@@ -427,6 +433,7 @@ foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
     # brings the per-kernel OBJECT build in line with the rest.
     -fPIC
     ${DL_INHERITED_FLAGS}
+    ${DL_ARCH_COMPILE_OPTIONS}
   )
   target_compile_definitions(${_dev_target} PRIVATE RCCL_DEVICE_LINKER)
   target_link_libraries(${_dev_target} PRIVATE rccl_device_defs)
@@ -526,6 +533,7 @@ foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
       ${_link_inc_flags}
       ${DL_OPT_FLAGS}
       ${DL_LINK_INHERITED_FLAGS}
+      ${DL_ARCH_FLAGS}
       ${DL_COVERAGE_FLAGS}
       -std=c++17
       -o ${ARCH_DEVICE_ELF}
@@ -589,6 +597,7 @@ foreach(DL_GPU_TARGET ${DL_GPU_TARGETS})
         ${DL_HIP_COMPILER_FLAGS}
         -gline-tables-only
         -std=c++17 ${DL_OPT_FLAGS}
+        ${DL_ARCH_FLAGS}
         -emit-llvm -S
         -o ${IR_OUT}
         ${SRC}
@@ -721,17 +730,23 @@ function(dl_add_fat_object NAME SRC)
     message(FATAL_ERROR "dl_add_fat_object(${NAME}): unknown arguments: ${FO_UNPARSED_ARGUMENTS}")
   endif()
   set(_arch_flags ${DL_OFFLOAD_ARCH_FLAGS})
+  set(_gpus ${DL_GPU_TARGETS})
   if(FO_GPU_TARGETS)
     set(_arch_flags "")
+    set(_gpus "")
     foreach(_gpu ${DL_GPU_TARGETS})
       if(_gpu IN_LIST FO_GPU_TARGETS)
         list(APPEND _arch_flags "--offload-arch=${DL_TARGET_ID_${_gpu}}")
+        list(APPEND _gpus ${_gpu})
       endif()
     endforeach()
     if(NOT _arch_flags)
       message(STATUS "Device Linker: skipping ${NAME}, none of ${FO_GPU_TARGETS} in GPU_TARGETS")
       return()
     endif()
+  endif()
+  if("gfx1251" IN_LIST _gpus)
+    list(APPEND _arch_flags ${RCCL_GFX1251_FLAGS})
   endif()
   set(_obj "${DEVICE_BUILD_DIR}/${NAME}.o")
   list(TRANSFORM FO_DEFINES PREPEND "-D")

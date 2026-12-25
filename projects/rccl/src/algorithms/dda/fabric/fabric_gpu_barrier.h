@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include "algorithms/dda/device/dda_kernel_params.h"
 #include "algorithms/dda/device/device_buffer.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -118,7 +119,7 @@ public:
   // Waits until every store this wave has issued has completed, so a system-scope store has reached its destination.
   // No block sync: a warp group that posts on its own pairs this with a sync of its own waves.
   static __device__ __forceinline__ void drainWaveWrites() {
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if RCCL_IS_GFX125X()
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
     asm volatile("s_wait_loadcnt 0x0\n\ts_wait_storecnt 0x0" ::: "memory");
     __atomic_signal_fence(__ATOMIC_SEQ_CST);

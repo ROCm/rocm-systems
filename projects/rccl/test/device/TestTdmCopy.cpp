@@ -183,13 +183,13 @@ TEST_F(TdmCopyTest, HostCapabilityMatchesArch) {
   hipDeviceProp_t p{};
   ASSERT_EQ(hipGetDeviceProperties(&p, 0), hipSuccess);
   const std::string arch(p.gcnArchName);
-  const bool archIsTdm = arch.rfind("gfx1250", 0) == 0;
+  const bool archIsTdm = isGfx125x(0);
   // The host query must agree with the arch for TDM-capable devices. On a
   // non-TDM device it must report false.
   if (archIsTdm) {
-    EXPECT_TRUE(supported_) << "gfx1250 device should report TDM support, arch=" << arch;
+    EXPECT_TRUE(supported_) << "gfx125x device should report TDM support, arch=" << arch;
   } else {
-    EXPECT_FALSE(supported_) << "non-gfx1250 device must report no TDM support, arch=" << arch;
+    EXPECT_FALSE(supported_) << "non-gfx125x device must report no TDM support, arch=" << arch;
   }
 }
 
@@ -491,7 +491,7 @@ __host__ __device__ __forceinline__ bool llIsFlagThread(int wid) {
 #endif
 
 // Writes the device-pass value of TDM_LL128_ON into result[0]. The host pass
-// cannot evaluate it: TDM_SUPPORTED keys on __gfx1250__, never defined off-device.
+// cannot evaluate it: TDM_SUPPORTED keys on RCCL_IS_GFX125X(), which is 0 off-device.
 __global__ void kLl128TdmOnProbe(int* result) {
   if (threadIdx.x == 0 && blockIdx.x == 0)
     result[0] = (TDM_SUPPORTED && ENABLE_TDM_PRIM_LL128) ? 1 : 0;

@@ -247,6 +247,8 @@ TEST_F(EnqueueMicrotest, Fp8DeviceIsFnuz_MirrorsTheTypedefSelection) {
   EXPECT_FALSE(rcclFp8DeviceIsFnuz("gfx1200"));
   EXPECT_FALSE(rcclFp8DeviceIsFnuz("gfx1201"));
   EXPECT_FALSE(rcclFp8DeviceIsFnuz("gfx1250"));
+  EXPECT_FALSE(rcclFp8DeviceIsFnuz("gfx1250-strict"));
+  EXPECT_FALSE(rcclFp8DeviceIsFnuz("gfx1251")) << "RCCL_IS_GFX125X() covers gfx1251";
   EXPECT_TRUE(rcclFp8DeviceIsFnuz("gfx942")) << "explicit FNUZ typedef";
   EXPECT_TRUE(rcclFp8DeviceIsFnuz("gfx90a")) << "software fallback, which is FNUZ";
   EXPECT_TRUE(rcclFp8DeviceIsFnuz(nullptr)) << "an unknown arch lands on the software fallback";

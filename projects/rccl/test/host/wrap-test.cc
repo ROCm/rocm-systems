@@ -420,6 +420,18 @@ TEST(WrapMicrotest, IsArchSupportedForFunc_LL128_NoAcc_AllListedArchsAndUnsuppor
   EXPECT_TRUE(rcclIsArchSupportedForFunc(&noAcc, "gfx1250"));
   EXPECT_FALSE(rcclIsArchSupportedForFunc(&noAcc, "gfx1100"));
 }
+
+TEST(WrapMicrotest, IsArchSupportedForFunc_LL128_AcceptsGfx125xFamily) {
+  // generate.py builds the LL128 kernels, with and without acc, for every arch
+  // RCCL_IS_GFX125X() covers, so the host must not reject gfx1251.
+  ncclTaskColl withAcc = MakeTask(NCCL_PROTO_LL128, /*hasAcc=*/true);
+  ncclTaskColl noAcc = MakeTask(NCCL_PROTO_LL128, /*hasAcc=*/false);
+  for (const char* arch : {"gfx1250:sramecc+:xnack-", "gfx1250-strict", "gfx1251", "gfx1251:sramecc+:xnack-"}) {
+    EXPECT_TRUE(rcclIsArchSupportedForFunc(&withAcc, arch)) << arch;
+    EXPECT_TRUE(rcclIsArchSupportedForFunc(&noAcc, arch)) << arch;
+  }
+  EXPECT_FALSE(rcclIsArchSupportedForFunc(&noAcc, "gfx1260"));
+}
 #else
 TEST(WrapMicrotest, IsArchSupportedForFunc_LL128_DisabledAtCompileTime) {
   // ENABLE_LL128 not defined in this build config: the outer `if` still
@@ -442,6 +454,10 @@ TEST(WrapMicrotest, IsArchSupportedForFunc_NonLL128_AccRestrictsToGfx9xAnd1250) 
   // check above short-circuits before ever reaching either.
   EXPECT_TRUE(rcclIsArchSupportedForFunc(&withAcc, "gfx950"));
   EXPECT_TRUE(rcclIsArchSupportedForFunc(&withAcc, "gfx1250"));
+  // generate.py builds the acc kernels for gfx1251 too (ncclAllReduceWithBias).
+  EXPECT_TRUE(rcclIsArchSupportedForFunc(&withAcc, "gfx1250-strict"));
+  EXPECT_TRUE(rcclIsArchSupportedForFunc(&withAcc, "gfx1251"));
+  EXPECT_FALSE(rcclIsArchSupportedForFunc(&withAcc, "gfx1260"));
 }
 
 TEST(WrapMicrotest, IsArchSupportedForFunc_NonLL128_NoAcc_AlwaysSupported) {
