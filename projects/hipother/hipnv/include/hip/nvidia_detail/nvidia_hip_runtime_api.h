@@ -573,30 +573,34 @@ typedef struct HIP_RESOURCE_DESC_st {
 
 static inline void hipResourceDesTocudaResourceDes(CUDA_RESOURCE_DESC* a,
                                                    const HIP_RESOURCE_DESC* p) {
+  // res is a union: copy only the member that matches resType.
   switch (p->resType) {
-    case HIP_RESOURCE_TYPE_ARRAY:
-      a->resType = CU_RESOURCE_TYPE_ARRAY;
     case HIP_RESOURCE_TYPE_MIPMAPPED_ARRAY:
       a->resType = CU_RESOURCE_TYPE_MIPMAPPED_ARRAY;
+      a->res.mipmap.hMipmappedArray = (CUmipmappedArray)p->res.mipmap.hMipmappedArray;
+      break;
     case HIP_RESOURCE_TYPE_LINEAR:
       a->resType = CU_RESOURCE_TYPE_LINEAR;
+      a->res.linear.devPtr = p->res.linear.devPtr;
+      a->res.linear.format = p->res.linear.format;
+      a->res.linear.numChannels = p->res.linear.numChannels;
+      a->res.linear.sizeInBytes = p->res.linear.sizeInBytes;
+      break;
     case HIP_RESOURCE_TYPE_PITCH2D:
       a->resType = CU_RESOURCE_TYPE_PITCH2D;
+      a->res.pitch2D.devPtr = p->res.pitch2D.devPtr;
+      a->res.pitch2D.format = p->res.pitch2D.format;
+      a->res.pitch2D.numChannels = p->res.pitch2D.numChannels;
+      a->res.pitch2D.width = p->res.pitch2D.width;
+      a->res.pitch2D.height = p->res.pitch2D.height;
+      a->res.pitch2D.pitchInBytes = p->res.pitch2D.pitchInBytes;
+      break;
+    case HIP_RESOURCE_TYPE_ARRAY:
     default:
       a->resType = CU_RESOURCE_TYPE_ARRAY;
+      a->res.array.hArray = (CUarray)p->res.array.hArray;
+      break;
   }
-  a->res.array.hArray = (CUarray)p->res.array.hArray;
-  a->res.mipmap.hMipmappedArray = (CUmipmappedArray)p->res.mipmap.hMipmappedArray;
-  a->res.linear.devPtr = p->res.linear.devPtr;
-  a->res.linear.format = p->res.linear.format;
-  a->res.linear.numChannels = p->res.linear.numChannels;
-  a->res.linear.sizeInBytes = p->res.linear.sizeInBytes;
-  a->res.pitch2D.devPtr = p->res.pitch2D.devPtr;
-  a->res.pitch2D.numChannels = p->res.pitch2D.numChannels;
-  a->res.pitch2D.format = p->res.pitch2D.format;
-  a->res.pitch2D.width = p->res.pitch2D.width;
-  a->res.pitch2D.height = p->res.pitch2D.height;
-  a->res.pitch2D.pitchInBytes = p->res.pitch2D.pitchInBytes;
   a->flags = p->flags;
 }
 
