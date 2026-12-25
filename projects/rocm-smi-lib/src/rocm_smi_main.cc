@@ -359,9 +359,8 @@ void RocmSMI::Initialize(uint64_t flags) {
     throw amd::smi::rsmi_exception(RSMI_INITIALIZATION_ERROR,
                                    "Failed to initialize rocm_smi library (IO Links discovery).");
   }
-  std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr<IOLink>>::iterator it;
-  for (it = io_link_map_tmp.begin(); it != io_link_map_tmp.end(); it++)
-    io_link_map_[it->first] = it->second;
+  // Replace, not merge: a link this init cannot read must not keep values from an earlier init.
+  io_link_map_.swap(io_link_map_tmp);
 
   // Remove any drm nodes that don't have  a corresponding readable kfd node.
   // kfd nodes will not be added if their properties file is not readable.

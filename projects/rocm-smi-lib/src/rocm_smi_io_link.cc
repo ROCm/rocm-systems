@@ -48,6 +48,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cerrno>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
@@ -209,7 +210,13 @@ static int DiscoverLinks(std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr
     std::string link_path_root = LinkPathRoot(node_indx, directory);
 
     auto io_link_dir = opendir(link_path_root.c_str());
-    assert(io_link_dir != nullptr);
+    if (io_link_dir == nullptr) {
+      // A node without this link directory (KFD creates p2p_links only since Linux 6.0):
+      // return the error instead of reading a null directory.
+      int err = errno ? errno : 1;
+      closedir(kfd_node_dir);
+      return err;
+    }
 
     auto dentry_io_link = readdir(io_link_dir);
     while (dentry_io_link != nullptr) {
@@ -226,9 +233,10 @@ static int DiscoverLinks(std::map<std::pair<uint32_t, uint32_t>, std::shared_ptr
       link_indx = static_cast<uint32_t>(std::stoi(dentry_io_link->d_name));
       link = std::make_shared<IOLink>(node_indx, link_indx, directory);
 
-      link->Initialize();
-
-      (*links)[std::make_pair(link->node_from(), link->node_to())] = link;
+      // A link that fails to read would be stored under node 0 and could replace a real link.
+      if (link->Initialize() == 0) {
+        (*links)[std::make_pair(link->node_from(), link->node_to())] = link;
+      }
 
       dentry_io_link = readdir(io_link_dir);
     }
@@ -274,7 +282,11 @@ static int DiscoverLinksPerNode(uint32_t node_indx,
   std::string link_path_root = LinkPathRoot(node_indx, directory);
 
   auto io_link_dir = opendir(link_path_root.c_str());
-  assert(io_link_dir != nullptr);
+  if (io_link_dir == nullptr) {
+    // A node without this link directory (KFD creates p2p_links only since Linux 6.0):
+    // return the error instead of reading a null directory.
+    return errno ? errno : 1;
+  }
 
   auto dentry = readdir(io_link_dir);
   while (dentry != nullptr) {
@@ -291,9 +303,10 @@ static int DiscoverLinksPerNode(uint32_t node_indx,
     link_indx = static_cast<uint32_t>(std::stoi(dentry->d_name));
     link = std::make_shared<IOLink>(node_indx, link_indx, directory);
 
-    link->Initialize();
-
-    (*links)[link->node_to()] = link;
+    // A link that fails to read would be stored under node 0 and could replace a real link.
+    if (link->Initialize() == 0) {
+      (*links)[link->node_to()] = link;
+    }
 
     dentry = readdir(io_link_dir);
   }
@@ -351,25 +364,29 @@ int IOLink::ReadProperties(void) {
 
 int IOLink::Initialize(void) {
   int ret = 0;
+  uint64_t tmp64 = 0;
   ret = ReadProperties();
   if (ret) {
     return ret;
   }
 
-  ret = get_property_value(kIOLinkPropTYPEStr, reinterpret_cast<uint64_t*>(&type_));
+  ret = get_property_value(kIOLinkPropTYPEStr, &tmp64);
   if (ret) {
     return ret;
   }
+  type_ = static_cast<IO_LINK_TYPE>(static_cast<uint32_t>(tmp64));
 
-  ret = get_property_value(kIOLinkPropNODE_FROMStr, reinterpret_cast<uint64_t*>(&node_from_));
+  ret = get_property_value(kIOLinkPropNODE_FROMStr, &tmp64);
   if (ret) {
     return ret;
   }
+  node_from_ = static_cast<uint32_t>(tmp64);
 
-  ret = get_property_value(kIOLinkPropNODE_TOStr, reinterpret_cast<uint64_t*>(&node_to_));
+  ret = get_property_value(kIOLinkPropNODE_TOStr, &tmp64);
   if (ret) {
     return ret;
   }
+  node_to_ = static_cast<uint32_t>(tmp64);
 
   ret = get_property_value(kIOLinkPropWEIGHTStr, &weight_);
   if (ret) {
