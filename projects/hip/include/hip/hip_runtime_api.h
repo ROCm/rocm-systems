@@ -4297,7 +4297,13 @@ hipError_t hipDestroyExternalSemaphore(hipExternalSemaphore_t extSem);
  *  @param[out] extMem_out  Returned handle to an external memory object
  *  @param[in]  memHandleDesc Memory import handle descriptor
  *
- *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue,
+ *  #hipErrorStreamCaptureUnsupported
+ *
+ *  @note This call takes no stream and is not recorded into a graph, so it is
+ *  not permitted during a stream capture begun with #hipStreamCaptureModeGlobal
+ *  or #hipStreamCaptureModeThreadLocal; it returns
+ *  #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  */
 hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
@@ -4309,7 +4315,13 @@ hipError_t hipImportExternalMemory(hipExternalMemory_t* extMem_out,
  *  @param[in]  extMem  Handle to external memory object
  *  @param[in]  bufferDesc  Buffer descriptor
  *
- *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue,
+ *  #hipErrorStreamCaptureUnsupported
+ *
+ *  @note This call takes no stream and is not recorded into a graph, so it is
+ *  not permitted during a stream capture begun with #hipStreamCaptureModeGlobal
+ *  or #hipStreamCaptureModeThreadLocal; it returns
+ *  #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  */
 hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t extMem,
@@ -4319,7 +4331,13 @@ hipError_t hipExternalMemoryGetMappedBuffer(void** devPtr, hipExternalMemory_t e
  *
  *  @param[in] extMem  External memory object to be destroyed
  *
- *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue,
+ *  #hipErrorStreamCaptureUnsupported
+ *
+ *  @note This call takes no stream and is not recorded into a graph, so it is
+ *  not permitted during a stream capture begun with #hipStreamCaptureModeGlobal
+ *  or #hipStreamCaptureModeThreadLocal; it returns
+ *  #hipErrorStreamCaptureUnsupported and invalidates the capture.
  *
  */
 hipError_t hipDestroyExternalMemory(hipExternalMemory_t extMem);

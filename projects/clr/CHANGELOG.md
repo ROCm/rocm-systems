@@ -11,6 +11,13 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* `hipImportExternalMemory`, `hipExternalMemoryGetMappedBuffer` and `hipDestroyExternalMemory` now
+  return `hipErrorStreamCaptureUnsupported` and invalidate the capture when called during a stream
+  capture begun with `hipStreamCaptureModeGlobal` or `hipStreamCaptureModeThreadLocal`. Previously
+  they succeeded. These calls take no stream and are not recorded into the graph, so a capture that
+  depended on them could not be replayed. Import and map external memory before beginning the
+  capture, or use `hipStreamCaptureModeRelaxed`. `hipExternalMemoryGetMappedMipmappedArray` already
+  behaved this way.
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
   Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
   allocations stay on the shader. The default behavior is unchanged.
