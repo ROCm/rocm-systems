@@ -39,9 +39,7 @@ NCCL_DEVICE_INLINE GdaSignalTarget gdaSignalTarget(ncclGinRocshmemGdaGPUContext*
           loadConst(loadConst(&rsCtx->signal_rkeys) + peer)};
 }
 
-// Adds `add` to `signal` on `peer`, after the work already posted on qp: one RDMA atomic, or with write-only
-// signals (see ncclGinRocshmemGdaGPUContext) this rank's new running total, written inline into its slot. The
-// total is taken and its write posted under the peer's lock, so totals reach the slot in increasing order.
+// Adds `add` to `signal` on `peer` after the work already on qp: an RDMA atomic, or a write-only signal total.
 template <bool threadSafe>
 NCCL_DEVICE_INLINE void postSignal(ncclGinRocshmemGdaGPUContext* rsCtx, rocshmem::QueuePair* qp, int peer,
                                    const ncclGinSignalDescriptor& signal, uint64_t add,
@@ -60,24 +58,38 @@ NCCL_DEVICE_INLINE void postSignal(ncclGinRocshmemGdaGPUContext* rsCtx, rocshmem
   const uint32_t id = signal.indexedSignal.signalId;
   const int rank = loadConst(&rsCtx->rank);
   const int nRanks = loadConst(&rsCtx->nRanks);
-  uint32_t* lock = loadConst(&rsCtx->signalLocks) + peer;
   uint64_t* sent = loadConst(&rsCtx->signalSent) + (size_t)peer * loadConst(&rsCtx->nSignals) + id;
-  if (threadSafe) {
+  const uintptr_t raddr = loadConst(loadConst(&rsCtx->signal_raddrs) + peer) +
+                          sizeof(uint64_t) * ((size_t)id * (size_t)nRanks + (size_t)rank);
+  const uint32_t rkey = loadConst(loadConst(&rsCtx->signal_rkeys) + peer);
+  // Takes this rank's new total for (peer, signal) and writes it into its slot; lkey 0: put_nbi copies it inline.
+  auto postTotal = [&](const rocshmem::ActiveWFInfo& wf) {
+    uint64_t total = __scoped_atomic_load_n(sent, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + add;
+    __scoped_atomic_store_n(sent, total, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+    qp->put_nbi(raddr, rkey, reinterpret_cast<uintptr_t>(&total), 0, sizeof(total), wf,
+                PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+  };
+  if NCCL_IF_CONSTEXPR (!threadSafe) {
+    postTotal(wf_info);
+    return;
+  }
+  // Under the peer's lock, so totals reach the slot in increasing order. Lock, post and release all sit in the
+  // branch that won the lock: a lane holding it must not wait at a reconvergence point for lanes of its wavefront
+  // spinning on locks other wavefronts hold. wf_info is rebuilt for the lanes that won.
+  uint32_t* lock = loadConst(&rsCtx->signalLocks) + peer;
+  for (bool done = false; !done;) {
     uint32_t expected = 0;
-    while (!__scoped_atomic_compare_exchange_n(lock, &expected, 1u, /*weak=*/false, __ATOMIC_ACQUIRE,
-                                               __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE)) {
-      expected = 0;
+    if (__scoped_atomic_compare_exchange_n(lock, &expected, 1u, /*weak=*/false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED,
+                                           __MEMORY_SCOPE_DEVICE)) {
+      rocshmem::ActiveWFInfo held = wf_info;
+      held.update(peer, wf_info.scope);
+      postTotal(held);
+      __scoped_atomic_store_n(lock, 0u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+      done = true;
+    } else {
       __builtin_amdgcn_s_sleep(1);
     }
   }
-  uint64_t total = __scoped_atomic_load_n(sent, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + add;
-  __scoped_atomic_store_n(sent, total, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  uintptr_t raddr = loadConst(loadConst(&rsCtx->signal_raddrs) + peer) +
-                    sizeof(uint64_t) * ((size_t)id * (size_t)nRanks + (size_t)rank);
-  // lkey 0: put_nbi copies the total into the WQE.
-  qp->put_nbi(raddr, loadConst(loadConst(&rsCtx->signal_rkeys) + peer), reinterpret_cast<uintptr_t>(&total), 0,
-              sizeof(total), wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
-  if (threadSafe) __scoped_atomic_store_n(lock, 0u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
 }
 }  // namespace detail
 

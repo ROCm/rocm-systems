@@ -13,10 +13,7 @@
 
 #define NCCL_GIN_ROCSHMEM_VERSION 101
 
-// Signals normally take an RDMA FETCH_ADD into the peer's signal cell. On NICs that cannot complete one
-// (RCCL_GIN_GDA_WRITE_ONLY), each signal is instead nRanks slots, one per sender: a sender keeps its own
-// running total per (peer, signal) and RDMA-writes it into its slot, and a signal's value is the sum of its
-// slots. The total is taken and its write posted under a per-peer lock, so a slot never goes backwards.
+// RCCL_GIN_GDA_WRITE_ONLY: each signal is nRanks slots, one per sender's running total; its value is their sum.
 struct ncclGinRocshmemGdaGPUContext {
   rocshmem::QueuePair** qps;        // Array of nRanks QP pointers (GPU-accessible)
   uint64_t* signals;                // GPU-allocated signal array (nSignals, or nSignals * nRanks slots if writeOnly)

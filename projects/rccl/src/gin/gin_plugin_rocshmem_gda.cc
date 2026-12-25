@@ -22,7 +22,7 @@
 #include "gin/gin_rocshmem_gda_factory.h"
 #include "gin/gin_type_env.h"
 #include "common_cast.h"  // IbCastInitDevices/IbCastDevs/IbCastGetPhysProperties
-#include "capability_cast.h"  // IbCastCapProbeDevices/IbCastCapAtomicSupported
+#include "capability_cast.h"  // IbCastCapProbeDevices
 #include "param.h"
 #include <hip/hip_runtime.h>
 #include <mutex>
@@ -145,14 +145,15 @@ static int ginRocshmemGdaBuildDevTable() {
   return n;
 }
 
-// Whether IB-CAST device physDev needs write-only signals (RCCL_GIN_GDA_WRITE_ONLY).
+// Whether IB-CAST device physDev needs write-only signals (RCCL_GIN_GDA_WRITE_ONLY). Only a failed
+// FETCH_ADD probe counts; -1 (the probe could not run) says nothing about the NIC, as in IB-CAST's auto mode.
 static bool ginRocshmemGdaNicNeedsWriteOnly(int physDev) {
   const int64_t mode = rcclParamGinGdaWriteOnly();
   if (mode >= 0) return mode != 0;
-  return physDev >= 0 && physDev < IbCastNDevs && !IbCastCapAtomicSupported(&IbCastDevs[physDev]);
+  return physDev >= 0 && physDev < IbCastNDevs && IbCastDevs[physDev].atomicSupported == 0;
 }
 
-// Whether some GIN NIC needs write-only signals, so VA signals cannot be offered.
+// Fallback when connect has no chosen NIC (rocSHMEM picks one): whether any GIN NIC needs write-only signals.
 static bool ginRocshmemGdaAnyNicNeedsWriteOnly() {
   std::lock_guard<std::mutex> lock(ginGdaDevTableMutex);
   if (ginGdaNDevs < 0) return rcclParamGinGdaWriteOnly() == 1;
@@ -171,11 +172,8 @@ static ncclResult_t ginRocshmemGdaInit(void** ctx, uint64_t commId, ncclDebugLog
     IbCastFinalizeDevices();  // balance the ref before bailing
     return ncclInternalError;
   }
-  // The FETCH_ADD probe picks write-only signals per NIC. It runs once per device (the IB-CAST net
-  // plugin's init runs it too); a failed probe run leaves atomics assumed unsupported.
-  if (rcclParamGinGdaWriteOnly() < 0 && IbCastCapProbeDevices() != ncclSuccess) {
-    WARN("GIN rocshmem-gda: NIC capability probe failed; signals will be write-only");
-  }
+  // The FETCH_ADD probe picks write-only signals per NIC; it runs once per device.
+  if (rcclParamGinGdaWriteOnly() < 0) (void)IbCastCapProbeDevices();
   // Allocate init context; bootstrap filled by ncclGinRocshmemSetInitContext
   struct ginRocshmemInitCtx* ictx = new ginRocshmemInitCtx{};
   *ctx = ictx;
@@ -191,10 +189,7 @@ static ncclResult_t ginRocshmemGdaDevices(int* ndev) {
 // v14 GIN plugins expose GIN capability flags via getGinProperties. The rocshmem
 // GDA backend uses IB atomics for signals (strong, VA-addressable); report both
 // as supported (matches the behavior previously injected by the v13->v14 shim).
-// Write-only signals keep one slot per sender, which a VA signal (one cell in a
-// window) has no room for, so with them a VA signal traps on the device. VA
-// signals are still reported: device communicators require them by default
-// (NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER), and most never post one.
+// VA signals stay reported with write-only signals, where they trap: device comms require them by default.
 static ncclResult_t ginRocshmemGdaGetGinProperties(ncclGinProperties_t* ginProps) {
   ginProps->supportsStrongSignals = true;
   ginProps->supportsVASignals = true;
@@ -410,7 +405,7 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
   uint32_t* rkeys_buf = nullptr;
   uintptr_t* raddrs_buf = nullptr;
   uintptr_t* perCtxAddrs = nullptr;
-  int* writeOnlyVotes = nullptr;
+  uint8_t* writeOnlyVotes = nullptr;
   size_t slotsPerSignal = 1;  // nRanks with write-only signals: one slot per sender
 
   auto* ctx = new ginRocshmemGdaGinCtx{};
@@ -442,13 +437,14 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
 
   // Every rank must lay out signals the same way, so one NIC that needs write-only signals makes them
   // write-only for the whole communicator (they work on NICs with atomics too).
-  writeOnlyVotes = (int*)calloc((size_t)ctx->nRanks, sizeof(int));
+  // One byte per rank, so the vote is not mistaken for a 4-byte rkey or 8-byte address gather.
+  writeOnlyVotes = (uint8_t*)calloc((size_t)ctx->nRanks, sizeof(uint8_t));
   if (!writeOnlyVotes) {
     ret = ncclSystemError;
     goto fail;
   }
   writeOnlyVotes[ctx->rank] = cctx->wantWriteOnly ? 1 : 0;
-  NCCLCHECKGOTO(bootstrapAllGather(cctx->comm->bootstrap, writeOnlyVotes, sizeof(int)), ret, fail);
+  NCCLCHECKGOTO(bootstrapAllGather(cctx->comm->bootstrap, writeOnlyVotes, sizeof(uint8_t)), ret, fail);
   for (int r = 0; r < ctx->nRanks; r++) ctx->writeOnly |= writeOnlyVotes[r] != 0;
   if (ctx->writeOnly && ctx->rank == 0) {
     WARN("GIN rocshmem-gda: a NIC cannot complete RDMA atomics, so signals are write-only (RCCL_GIN_GDA_WRITE_ONLY); "
@@ -456,18 +452,18 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
   }
   if (ctx->writeOnly && config->nSignals > 0) {
     slotsPerSignal = (size_t)ctx->nRanks;
-    const size_t perCtxSent = (size_t)ctx->nRanks * (size_t)config->nSignals;
-    if (hipMalloc(&ctx->signalSentBase, sizeof(uint64_t) * perCtxSent * (size_t)ctx->nContexts) != hipSuccess ||
-        hipMalloc(&ctx->signalLocksBase, sizeof(uint32_t) * (size_t)ctx->nRanks * (size_t)ctx->nContexts) !=
-            hipSuccess ||
-        hipMalloc(&ctx->signalBaseBase, sizeof(uint64_t) * (size_t)config->nSignals * (size_t)ctx->nContexts) !=
-            hipSuccess) {
+    const size_t sentBytes = sizeof(uint64_t) * (size_t)ctx->nRanks * (size_t)config->nSignals * (size_t)ctx->nContexts;
+    const size_t locksBytes = sizeof(uint32_t) * (size_t)ctx->nRanks * (size_t)ctx->nContexts;
+    const size_t baseBytes = sizeof(uint64_t) * (size_t)config->nSignals * (size_t)ctx->nContexts;
+    if (hipMalloc(&ctx->signalSentBase, sentBytes) != hipSuccess ||
+        hipMemset(ctx->signalSentBase, 0, sentBytes) != hipSuccess ||
+        hipMalloc(&ctx->signalLocksBase, locksBytes) != hipSuccess ||
+        hipMemset(ctx->signalLocksBase, 0, locksBytes) != hipSuccess ||
+        hipMalloc(&ctx->signalBaseBase, baseBytes) != hipSuccess ||
+        hipMemset(ctx->signalBaseBase, 0, baseBytes) != hipSuccess) {
       ret = ncclSystemError;
       goto fail;
     }
-    (void)hipMemset(ctx->signalSentBase, 0, sizeof(uint64_t) * perCtxSent * (size_t)ctx->nContexts);
-    (void)hipMemset(ctx->signalLocksBase, 0, sizeof(uint32_t) * (size_t)ctx->nRanks * (size_t)ctx->nContexts);
-    (void)hipMemset(ctx->signalBaseBase, 0, sizeof(uint64_t) * (size_t)config->nSignals * (size_t)ctx->nContexts);
   }
 
   // One contiguous signal span for all logical contexts; each slot owns a stripe.

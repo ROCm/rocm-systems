@@ -22,10 +22,14 @@ struct RegMrCall {
 void Reset();
 
 void SetProbeResult(int result);
-// The bootstrap allgather fills every slot except `rank` with PeerRkey/PeerAddr.
+// The bootstrap allgather fills every slot except `rank` with PeerRkey/PeerAddr, or, for the
+// 1-byte write-only vote, with SetPeersWantWriteOnly (default false).
 void SetBootstrapLayout(int nranks, int rank);
 void SetCreateQpsFail(bool fail);
 void SetRegMrFail(bool fail);
+// IbCastDevs[].atomicSupported seeded by IbCastInitDevices: 1 (default), 0 or -1 (not probed).
+void SetNicAtomicSupported(int supported);
+void SetPeersWantWriteOnly(bool want);
 
 uint32_t PeerRkey(int pe);
 uintptr_t PeerAddr(int pe);

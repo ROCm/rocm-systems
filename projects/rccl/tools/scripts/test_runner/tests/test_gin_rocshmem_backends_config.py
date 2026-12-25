@@ -51,6 +51,40 @@ class MixedBackendsTwoNodeSuiteTest(unittest.TestCase):
         self.assertIn("--rocshmem-gin", self.proc.get_build_config()["install_flags"])
 
 
+class GdaWriteOnlySuiteTest(unittest.TestCase):
+    """The GDA NICs in this config pass the FETCH_ADD probe, so write-only signals only run when forced."""
+
+    @classmethod
+    def setUpClass(cls):
+        proc = TestConfigProcessor(str(_CONFIG))
+        cls.suites = [s for s in proc.parse_test_suites()
+                      if s["suite_details"]["name"] == "GIN Device MPI Tests - GDA write-only signals"]
+
+    def test_suite_is_enabled_once(self):
+        self.assertEqual(len(self.suites), 1)
+        self.assertTrue(self.suites[0]["suite_details"]["enabled"])
+
+    def test_every_case_forces_write_only_gda(self):
+        for test in self.suites[0]["tests"]:
+            env = {**self.suites[0].get("env_variables", {}), **test.get("env_variables", {})}
+            self.assertEqual(env.get("NCCL_GIN_TYPE"), "6", test["name"])
+            self.assertEqual(env.get("RCCL_GIN_GDA_WRITE_ONLY"), "1", test["name"])
+
+    def test_no_va_signal_case_runs(self):
+        # A VA signal traps the kernel in write-only mode.
+        for test in self.suites[0]["tests"]:
+            included = test["test_filter"].split(":-")[0]
+            self.assertNotIn("VASignal", included, test["name"])
+            self.assertNotIn("WaitSignalVA", included, test["name"])
+            if "GinMPIDeviceTests.*" in included:  # a leading wildcard could reach the VA cases
+                self.assertIn(":-GinMPIDeviceTests.VASignal_*", test["test_filter"], test["name"])
+
+    def test_multi_sender_cases_use_four_ranks(self):
+        shapes = {t["name"]: (t["num_ranks"], t["num_nodes"], t["num_gpus"]) for t in self.suites[0]["tests"]}
+        for name in ("WO_Barrier_FourRanks", "WO_Barrier_WorldMultiIndex", "WO_Alltoall"):
+            self.assertEqual(shapes[name], (4, 2, 2), name)
+
+
 class GinFinalizeMicroSuiteTest(unittest.TestCase):
     """Pin where gin_micro_finalize looks for its binary.
 
