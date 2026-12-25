@@ -76,3 +76,13 @@ $BLACKLIST_ALL_ASICS\
 "GpuFunctionalReadOnly.TestVoltCurvRead:"
 FILTER[90401]=${FILTER[90400]}
 FILTER[90402]=${FILTER[90400]}
+
+# Architectures the CI can route jobs to (the gfx values in .github/workflows/amdsmi-build.yml),
+# keyed by gfx_target_version like the entries above, each with its own entry so that excluding
+# a test on one of them is a deliberate decision. No exclusions are known yet for gfx950
+# (90500), gfx1100 (110000), gfx1151 (110501) and gfx1201 (120001). Add the tests to the list
+# when a target fails them.
+FILTER[90500]=$BLACKLIST_ALL_ASICS
+FILTER[110000]=$BLACKLIST_ALL_ASICS
+FILTER[110501]=$BLACKLIST_ALL_ASICS
+FILTER[120001]=$BLACKLIST_ALL_ASICS

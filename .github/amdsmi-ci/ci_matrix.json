@@ -1,0 +1,112 @@
+{
+ "_comment": "AMDSMI CI matrix, modelled on TheRock's amdgpu_family_matrix.py: one entry per gfx target with the runner label lstt-<gfx>, the distros it runs on a pull request or a push to develop (presubmit_distros), and the distros one ci:amdsmi-<gfx> label adds (label_distros). Read by .github/scripts/amdsmi_ci_plan.py.",
+ "schema_version": 1,
+ "distros": {
+  "Ubuntu20": {
+   "package_format": "deb",
+   "arch_suffix": "_amd64.deb"
+  },
+  "Ubuntu22": {
+   "package_format": "deb",
+   "arch_suffix": "_amd64.deb"
+  },
+  "Debian12": {
+   "package_format": "deb",
+   "arch_suffix": "_amd64.deb",
+   "image": "debian:12@sha256:6ebd97fa83deb272194a2cf015b3d26a4d538e9ad3a7a79d544c8af5b0a01443"
+  },
+  "Debian13": {
+   "package_format": "deb",
+   "arch_suffix": "_amd64.deb",
+   "image": "debian:13@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1"
+  },
+  "SLES": {
+   "package_format": "rpm",
+   "arch_suffix": ".rpm"
+  },
+  "RHEL8": {
+   "package_format": "rpm",
+   "arch_suffix": ".rpm"
+  },
+  "RHEL9": {
+   "package_format": "rpm",
+   "arch_suffix": ".rpm"
+  },
+  "RHEL10": {
+   "package_format": "rpm",
+   "arch_suffix": ".rpm"
+  },
+  "AlmaLinux8": {
+   "package_format": "rpm",
+   "arch_suffix": ".rpm"
+  },
+  "AzureLinux3": {
+   "package_format": "rpm",
+   "arch_suffix": ".rpm"
+  }
+ },
+ "_gfx_targets_comment": "shared_label: also require the shared runner label (vars.RUNNER_TYPE), which only the hosts with one GPU model carry. The hosts with two GPU models fail the CLI set sweep until it grades each GPU, so their targets have no presubmit_distros: a pull request opts in with the ci:amdsmi-<gfx> label. gfx950 runs on a host that goes offline while someone uses it, so a pull request never waits on it by default. gfx942 has no lstt-gfx942 runner yet.",
+ "gfx_targets": {
+  "gfx90a": {
+   "shared_label": true,
+   "presubmit_distros": [
+    "Ubuntu20",
+    "Ubuntu22",
+    "Debian13",
+    "SLES",
+    "RHEL8",
+    "RHEL9",
+    "RHEL10",
+    "AlmaLinux8",
+    "AzureLinux3"
+   ],
+   "label_distros": [
+    "Ubuntu22"
+   ]
+  },
+  "gfx1151": {
+   "shared_label": true,
+   "presubmit_distros": [
+    "Debian12"
+   ],
+   "label_distros": [
+    "Debian12"
+   ]
+  },
+  "gfx908": {
+   "shared_label": false,
+   "presubmit_distros": [],
+   "label_distros": [
+    "Ubuntu20"
+   ]
+  },
+  "gfx1030": {
+   "shared_label": false,
+   "presubmit_distros": [],
+   "label_distros": [
+    "RHEL10"
+   ]
+  },
+  "gfx1100": {
+   "shared_label": false,
+   "presubmit_distros": [],
+   "label_distros": [
+    "AlmaLinux8"
+   ]
+  },
+  "gfx1201": {
+   "shared_label": false,
+   "presubmit_distros": [],
+   "label_distros": [
+    "Debian13"
+   ]
+  },
+  "gfx950": {
+   "shared_label": true,
+   "presubmit_distros": [],
+   "label_distros": [
+    "RHEL9"
+   ]
+  }
+ }
+}
