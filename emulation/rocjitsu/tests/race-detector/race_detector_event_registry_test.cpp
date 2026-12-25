@@ -7,6 +7,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
@@ -196,6 +197,34 @@ TEST(EventRegistry, RetainsCapturedInstruction) {
   const auto id = events.add(WaveId{0}, kInstruction, MemoryEventType::GLOBAL_TO_VGPR, {},
                              kObligations, MemoryOrderClass::UNORDERED);
   EXPECT_EQ(events.instruction(id), kInstruction);
+}
+
+TEST(EventRegistry, PendingWaitMaskMatchesHasPendingWaitCounter) {
+  // A wave's wait skips the events whose mask lacks the wait's bit, so the mask
+  // must name every wait counter that covers an unsatisfied obligation,
+  // including one that covers only the obligation's subtype counter.
+  EventRegistry events;
+  const std::array obligations{
+      rocjitsu::amdgpu::MemoryCounterObligation{WaitCounterType::LOADCNT, MemoryOrderClass::VMEM},
+      rocjitsu::amdgpu::MemoryCounterObligation{WaitCounterType::DSCNT, MemoryOrderClass::LDS}};
+  const auto id = events.add(WaveId{0}, kInstruction, MemoryEventType::GLOBAL_TO_VGPR, {},
+                             obligations, MemoryOrderClass::UNORDERED);
+  const auto expectMaskMatches = [&] {
+    for (size_t index = 0; index <= static_cast<size_t>(WaitCounterType::BVHCNT); ++index) {
+      const auto wait = static_cast<WaitCounterType>(index);
+      SCOPED_TRACE(index);
+      EXPECT_EQ((events.pendingWaitMask(id) & EventRegistry::waitMaskBit(wait)) != 0,
+                events.hasPendingWaitCounter(id, wait));
+    }
+  };
+  expectMaskMatches();
+  EXPECT_TRUE(events.hasPendingWaitCounter(id, WaitCounterType::VMCNT));
+  EXPECT_TRUE(events.hasPendingWaitCounter(id, WaitCounterType::LGKMCNT));
+
+  EXPECT_FALSE(events.satisfyWaitCounter(id, WaitCounterType::DSCNT));
+  expectMaskMatches();
+  EXPECT_FALSE(events.hasPendingWaitCounter(id, WaitCounterType::LGKMCNT));
+  EXPECT_TRUE(events.hasPendingWaitCounter(id, WaitCounterType::VMCNT));
 }
 
 TEST_F(RaceEventRegistrationTest, WaveApisRetainCapturedPcAndEncoding) {
