@@ -248,6 +248,8 @@ struct ncclTopoRanks {
   int treeToChild1[MAXCHANNELS];
   int nvlsHeads[MAXCHANNELS];
   int nvlsHeadNum;
+  bool mnnvlEnabled;
+  bool crossCliqueEnabled;
 };
 
 ncclResult_t ncclTopoPreset(struct ncclComm* comm, struct ncclTopoGraph* (&graphs)[NCCL_NUM_ALGORITHMS],
