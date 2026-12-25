@@ -311,7 +311,7 @@ release(bool, DEBUG_CLR_GRAPH_DEV_SIGNALS, true,                              \
         "Place graph signals in device memory when ROCr reports a "           \
         "signal-capable device pool, the device has a large BAR, and no "     \
         "profiler tool is attached")                                          \
-release(bool, DEBUG_CLR_DEV_SIGNALS, true,                                    \
+release(bool, DEBUG_CLR_DEV_SIGNALS, false,                                   \
         "Place queue signals in device memory when ROCr reports a "           \
         "signal-capable device pool, the device has a large BAR, and no "     \
         "profiler tool is attached")                                          \

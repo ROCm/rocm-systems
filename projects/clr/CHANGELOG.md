@@ -11,6 +11,8 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Changed
 
+* Stream completion signals use host memory by default (`DEBUG_CLR_DEV_SIGNALS=0`). Set `DEBUG_CLR_DEV_SIGNALS=1` to opt into device-memory queue signals on supported GPUs.
+
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
   Previously this also required `ROC_P2P_SDMA_SIZE=0`. Same-device copies between device
   allocations stay on the shader. The default behavior is unchanged.
