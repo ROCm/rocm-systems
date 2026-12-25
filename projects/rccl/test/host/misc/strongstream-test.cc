@@ -187,6 +187,11 @@ hipError_t hipGraphAddEventRecordNode(hipGraphNode_t* node, hipGraph_t graph, co
   *node = NewHandle<hipGraphNode_t>(0x30000);
   return Hit({"hipGraphAddEventRecordNode", graph, event, *node, numDeps});
 }
+hipError_t hipGraphAddEventWaitNode(hipGraphNode_t* node, hipGraph_t graph, const hipGraphNode_t*, size_t numDeps,
+                                    hipEvent_t event) {
+  *node = NewHandle<hipGraphNode_t>(0x30000);
+  return Hit({"hipGraphAddEventWaitNode", graph, event, *node, numDeps});
+}
 hipError_t hipGraphAddDependencies(hipGraph_t graph, const hipGraphNode_t* from, const hipGraphNode_t* to,
                                    size_t numDeps) {
   return Hit({"hipGraphAddDependencies", *from, *to, graph, numDeps});
@@ -1011,6 +1016,43 @@ TEST_F(StrongstreamMicrotest, GraphRecordEvent_AddsANodeWithoutMovingTheFrontier
 
   FailNext("hipGraphAddEventRecordNode");
   EXPECT_EQ(ncclCudaGraphRecordEvent(Captured(1, 0), ev, kOrigin), ncclUnhandledCudaError);
+}
+
+// ncclCudaGraphWaitEvent is the wait counterpart: a node behind the stream's frontier, which then moves to
+// it, so the work captured next waits for the event. Never a capture-time hipStreamWaitEvent, which ROCm
+// mishandles once the frontier is not empty.
+TEST_F(StrongstreamMicrotest, GraphWaitEvent_AddsANodeAndMovesTheFrontierToIt) {
+  hipEvent_t ev = reinterpret_cast<hipEvent_t>(0x99);
+  hipGraphNode_t n1 = reinterpret_cast<hipGraphNode_t>(0x51);
+  g_capture[kOrigin].deps = {n1};
+  ASSERT_EQ(ncclCudaGraphWaitEvent(Captured(1, 0), ev, kOrigin), ncclSuccess);
+  auto node = CallsTo("hipGraphAddEventWaitNode");
+  ASSERT_EQ(node.size(), 1u);
+  EXPECT_EQ(node[0].b, ev);
+  auto deps = CallsTo("hipGraphAddDependencies");
+  ASSERT_EQ(deps.size(), 1u);
+  EXPECT_EQ(deps[0].a, n1);
+  EXPECT_EQ(deps[0].b, node[0].c) << "the wait node must depend on the frontier";
+  auto update = CallsTo("hipStreamUpdateCaptureDependencies");
+  ASSERT_EQ(update.size(), 1u);
+  EXPECT_EQ(update[0].c, node[0].c);
+  EXPECT_EQ(update[0].flags, (uint64_t)hipStreamSetCaptureDependencies);
+  EXPECT_EQ(Count("hipStreamWaitEvent"), 0);
+
+  // Outside a capture there is no graph to put a node in, so it is a plain stream wait.
+  g_calls.clear();
+  ASSERT_EQ(ncclCudaGraphWaitEvent(Live(), ev, kOrigin), ncclSuccess);
+  auto waits = CallsTo("hipStreamWaitEvent");
+  ASSERT_EQ(waits.size(), 1u);
+  EXPECT_EQ(waits[0].a, kOrigin);
+  EXPECT_EQ(waits[0].b, ev);
+
+  for (const char* fn : {"hipGraphAddEventWaitNode", "hipStreamGetCaptureInfo_v2", "hipGraphAddDependencies",
+                         "hipStreamUpdateCaptureDependencies"}) {
+    SCOPED_TRACE(fn);
+    FailNext(fn);
+    EXPECT_EQ(ncclCudaGraphWaitEvent(Captured(1, 0), ev, kOrigin), ncclUnhandledCudaError);
+  }
 }
 
 // Stream ordering helpers
