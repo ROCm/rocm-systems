@@ -33,6 +33,9 @@ rtc:
   Unit_hiprtc_devicemalloc:
     <<: *level_default
     tags: [integration]
+  Unit_hiprtcCompileProgram_StdinOptionsRejected:
+    <<: *level_default
+    tags: [compile]
   Unit_hiprtcGetLoweredName_templateKrnls:
     <<: *level_default
     disabled:

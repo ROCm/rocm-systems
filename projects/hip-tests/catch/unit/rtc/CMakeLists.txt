@@ -6,6 +6,7 @@
 set(TEST_SRC
     saxpy.cc
     warpsize.cc
+    hiprtcStdinOptions.cc
     hipRtcFunctional.cc
     hipStreamCaptureRtc.cc
     includepath.cc
