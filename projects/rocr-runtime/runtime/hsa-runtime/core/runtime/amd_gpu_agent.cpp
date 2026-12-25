@@ -3625,6 +3625,7 @@ uint32_t GpuAgent::CpFirmwareCaps() const {
     while (index - queue->LoadReadIndexRelaxed() >= hsa_queue.size) {
       os::YieldThread();
     }
+    queue->WaitForSlotsInvalidated(index, 1);
     auto* packet = reinterpret_cast<hsa_barrier_and_packet_t*>(hsa_queue.base_address) +
                    (index & (hsa_queue.size - 1));
     memset(reinterpret_cast<uint8_t*>(packet) + sizeof(uint32_t), 0,

@@ -1408,6 +1408,10 @@ bool BlitKernel::TryAcquireWriteIndex(uint32_t num_packet, uint64_t* write_index
   while (index + num_packet - read <= queue_size) {
     const uint64_t prev = queue_->CasWriteIndexAcqRel(index, index + num_packet);
     if (prev == index) {
+      // This wait depends only on the packet processor, never on another
+      // caller, so it is safe while holding reservation_lock_ and the
+      // unwritten range.
+      queue_->WaitForSlotsInvalidated(index, num_packet);
       *write_index = index;
       return true;
     }
