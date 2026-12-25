@@ -141,10 +141,13 @@ function readInitialState() {
   };
 }
 
+// Unchosen scope selects every option except opt-in suites.
+const defaultOptions = (data, key) => (key === 'suites' ? data.defaultSuites ?? data.suites : data[key]);
+
 // Copy defaults only once options arrive; never freeze empty bootstrap data.
 function snapshotScope(data, preferences) {
   return Object.fromEntries(filterKeys.map((key) => [key,
-    preferences[key] ?? (data[key]?.length ? [...data[key]] : null),
+    preferences[key] ?? (data[key]?.length ? [...defaultOptions(data, key)] : null),
   ]));
 }
 
@@ -152,7 +155,7 @@ function selectFilters(data, preferences) {
   const modes = data.modes ?? [];
   return {
     targets: preferences.targets === null ? data.targets : preferences.targets.filter((target) => data.targets.includes(target)),
-    suites: preferences.suites === null ? data.suites : preferences.suites.filter((suite) => data.suites.includes(suite)),
+    suites: preferences.suites === null ? defaultOptions(data, 'suites') : preferences.suites.filter((suite) => data.suites.includes(suite)),
     modes: preferences.modes === null ? modes : preferences.modes.filter((mode) => modes.includes(mode)),
   };
 }

@@ -546,6 +546,14 @@ class Preparation:
     def rocjitsu(self):
         self.sources()
         self.sdk_environment()
+        plugins = []
+        if self.manifest:
+            # Each manifest plugin profile loads the plugin of the same name.
+            # The corpus runner, not this helper, requires every case to name one.
+            profiles = {
+                case.get('plugin_profile', 'none') for case in self.recipe()['cases']
+            }
+            plugins = sorted(profiles - {'none'})
         self.run(
             'configure',
             [
@@ -577,6 +585,7 @@ class Preparation:
                 '--target',
                 'rocjitsu_bin',
                 'rocjitsu_shared',
+                *(f'rocjitsu_plugin_{plugin}_so' for plugin in plugins),
             ],
         )
         version = self.run(
@@ -589,7 +598,9 @@ class Preparation:
             'Built runtime source attribution mismatch',
         )
         self.binary_inventory(
-            'rocjitsu-build', ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so']
+            'rocjitsu-build',
+            ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so']
+            + [f'build/librocjitsu_plugin_{plugin}.so' for plugin in plugins],
         )
         self.sources()
 
@@ -884,22 +895,38 @@ class Preparation:
 
     def recipe(self):
         require(self.manifest, 'Manifest is required for inventory')
-        relative = Path(self.manifest)
-        require(
-            not relative.is_absolute()
-            and '..' not in relative.parts
-            and relative.suffix == '.toml',
-            'Manifest must be a corpus-relative TOML path without traversal',
-        )
         corpus = Path(self.env['CORPUS_SOURCE_DIR'])
-        manifest = corpus / relative
-        require(
-            not any(path.is_symlink() for path in (manifest, *manifest.parents))
-            and manifest.resolve().is_relative_to(corpus.resolve())
-            and manifest.is_file(),
-            'Manifest must be a contained regular file without symlinks',
-        )
-        return tomllib.loads(manifest.read_text())
+        relative = Path(self.manifest)
+        top, chain, cases = None, [], []
+        while True:
+            require(
+                not relative.is_absolute()
+                and '..' not in relative.parts
+                and relative.suffix == '.toml',
+                'Manifest must be a corpus-relative TOML path without traversal',
+            )
+            manifest = corpus / relative
+            require(
+                not any(path.is_symlink() for path in (manifest, *manifest.parents))
+                and manifest.resolve().is_relative_to(corpus.resolve())
+                and manifest.is_file(),
+                'Manifest must be a contained regular file without symlinks',
+            )
+            require(relative not in chain, 'Manifest extends cycle')
+            chain.append(relative)
+            value = tomllib.loads(manifest.read_text())
+            if top is None:
+                top = value
+            cases = value['cases'] + cases
+            if 'extends' not in value:
+                return {**top, 'cases': cases}
+            base = value['extends']
+            # Base manifests are siblings; their cases come first.
+            require(
+                isinstance(base, str) and Path(base).name == base,
+                'Manifest extends must name a manifest in the same directory',
+            )
+            relative = relative.with_name(base)
 
     def full_tensile_provider(self):
         corpus = Path(self.env['CORPUS_SOURCE_DIR'])
