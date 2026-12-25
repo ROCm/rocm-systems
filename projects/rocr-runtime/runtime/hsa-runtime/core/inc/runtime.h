@@ -1141,6 +1141,11 @@ class Runtime {
     MemoryRegion::AllocateFlags alloc_flag;
     core::Agent* drm_owner;  // Gpu agent used for import of host memory, NULL for device
                              // memory/imported handles
+    bool host_accessible;    // Backing store needs nothing further for the CPU to map it
+    // A GPU grant existed at some point, so the backing store may hold data worth preserving.
+    bool ever_gpu_mapped = false;
+    // Handed out as a dmabuf/fabric handle, so the backing store cannot be swapped under it.
+    bool exported = false;
   };
   // hsa_amd_vmem_alloc_handle_t (MemoryHandle*) to MemoryHandle mapping. Owns MemoryHandle
   // lifetime. Uniqueness is guaranteed by the runtime, independent of any driver-supplied
@@ -1195,6 +1200,26 @@ class Runtime {
   hsa_status_t VMemorySetAccessPerHandle(void* va, MappedHandle& MappedHandle,
                                          const hsa_amd_memory_access_desc_t* desc,
                                          const size_t desc_cnt);
+
+  /// @brief Applies @p desc to @p mappedHandle, exporting a dmabuf fd for the duration when the
+  /// handle carries none. Split out of VMemorySetAccessPerHandle so a caller that has already
+  /// settled the backing store can re-grant without re-entering the host-access check above it.
+  /// Caller holds memory_lock_.
+  hsa_status_t VMemoryApplyAccessDescs(void* va, MappedHandle& mappedHandle,
+                                       const hsa_amd_memory_access_desc_t* desc,
+                                       const size_t desc_cnt);
+
+  /// @brief Allocates a VMM backing store and makes it shareable, without creating the
+  /// MemoryHandle that owns it. On success @p alloc_flags and @p drm_owner report what the
+  /// allocation actually used, which the owning MemoryHandle must record; on failure nothing
+  /// is left allocated. Caller holds memory_lock_.
+  hsa_status_t VMemoryCreateBackingStore(const MemoryRegion* region, size_t size,
+                                         MemoryRegion::AllocateFlags& alloc_flags,
+                                         DriverMemoryHandle* driver_handle, Agent** drm_owner);
+
+  /// @brief Ensures @p handle carries a dmabuf fd, exporting one through @p exportAgent when it
+  /// has none. Sets @p created when this call produced the fd, so the caller knows to close it.
+  hsa_status_t EnsureDmaBufFd(Agent& exportAgent, DriverMemoryHandle& handle, bool* created);
 
   void InitIPCDmaBufSupport();
   bool ipc_dmabuf_supported_;
