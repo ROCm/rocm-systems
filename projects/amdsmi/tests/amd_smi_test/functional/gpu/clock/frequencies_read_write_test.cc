@@ -54,7 +54,13 @@ void TestFrequenciesReadWrite::Close() {
 
 // Number of writable DPM labels. The deep-sleep pseudo-level ('S') is listed in
 // the table but has no settable numeric label, so it is excluded.
+// A two-level clock lists its current frequency as an extra middle row, and the
+// driver logs an error for level 2. That row looks like a real middle level, so
+// the top row is not counted when the middle of three rows is the current one.
 static uint32_t settable_level_count(const amdsmi_frequencies_t& f) {
+  if (f.num_supported == 3 && f.current == 1) {
+    return 2;
+  }
   return (f.has_deep_sleep && f.num_supported > 0) ? f.num_supported - 1 : f.num_supported;
 }
 
@@ -335,8 +341,10 @@ void TestFrequenciesReadWrite::Run(void) {
           std::cout << "Resetting mask to all frequencies." << std::endl;
         }
 
-        freq_bitmask = 0xFFFFFFFF;
-        set_api = set_api_str("0xFFFFFFFF");
+        // All ones would let the library name the top row of a two-level clock,
+        // so name the settable levels plus one bit the library has to drop.
+        freq_bitmask = effective_level_mask(~0ULL, f) | (1ULL << AMDSMI_MAX_NUM_FREQUENCIES);
+        set_api = set_api_str("0b" + to_bit_string(freq_bitmask));
         DISPLAY_AMDSMI_API(set_api, gpu_tag_str(true), VERB(STANDARD));
         ret = amdsmi_set_clk_freq(processor_handles_[dv_ind], amdsmi_clk, freq_bitmask);
         DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret, AMDSMI_STATUS_SUCCESS,

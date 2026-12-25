@@ -1046,7 +1046,12 @@ class TestCliBase(unittest.TestCase):
             freq = table.get(clk_type)
             if freq and freq["num_supported"]:
                 # The deep-sleep row occupies a table slot but is not settable.
-                per_gpu.append(freq["num_supported"] - int(freq["has_deep_sleep"]))
+                levels = freq["num_supported"] - int(freq["has_deep_sleep"])
+                # A two-level clock lists its current frequency as an extra middle
+                # row, and the driver logs an error for level 2.
+                if freq["num_supported"] == 3 and freq["current"] == 1:
+                    levels = 2
+                per_gpu.append(levels)
         return min(per_gpu) if per_gpu else 0
 
     @staticmethod
