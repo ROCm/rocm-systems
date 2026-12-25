@@ -247,6 +247,15 @@ extern int ncclCuMemHostEnable();
 extern int64_t rcclParamForceEnableDMABUF();
 extern int64_t ncclParamDmaBufEnable();
 
+// [RCCL] rcclUseDmaBuf's rule (net.h) with every input explicit.
+static inline bool rcclGdrUseDmaBuf(bool peermemAvailable, bool dmabufAvailable, bool forceDmaBuf,
+                                    bool cuMemEnabled) {
+  if (forceDmaBuf || cuMemEnabled) {
+    return dmabufAvailable;
+  }
+  return dmabufAvailable && !peermemAvailable;
+}
+
 // Handle type used for cuMemCreate()
 extern CUmemAllocationHandleType ncclCuMemHandleType;
 
