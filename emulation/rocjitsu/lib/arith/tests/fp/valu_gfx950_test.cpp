@@ -278,29 +278,64 @@ TEST(ValuFpGfx950, PackedMulF32FlushesTinyAfterRounding) {
   const uint32_t *a[] = {a_lo, a_hi}, *b[] = {b_lo, b_hi};
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
-      for (auto semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
-        for (const Row &row : rows) {
-          const uint64_t flags =
-              cpu | semantics | (uint64_t(row.mode & 3) << 24) |
-              ((row.mode & 0x10) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
-              ((row.mode & 0x20) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
-              ((row.mode & 0x200) ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
-              ((row.mode & 0x100) ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
-          uint32_t d_lo[64], d_hi[64];
-          uint32_t *d[] = {d_lo, d_hi};
-          const int rc = wave64 ? rj_internal_arith_v_pk_mul_f32_w64_gfx950(
-                                      flags, ~0ULL, row.modifiers, d, a, b, nullptr)
-                                : rj_internal_arith_v_pk_mul_f32_w32_gfx950(
-                                      flags, ~0U, row.modifiers, d, a, b, nullptr);
-          ASSERT_EQ(rc, RJ_INTERNAL_ARITH_SUCCESS);
-          for (int lane = 0; lane < (wave64 ? 64 : 32); ++lane) {
-            SCOPED_TRACE(::testing::Message()
-                         << "cpu=" << cpu << " wave64=" << wave64 << " semantics=" << semantics
-                         << " mode=0x" << std::hex << row.mode << " modifiers=0x" << row.modifiers
-                         << std::dec << " lane=" << lane);
-            EXPECT_EQ(d_lo[lane], row.expected[lane % 8]);
-            EXPECT_EQ(d_hi[lane], row.expected[(lane + 3) % 8]);
+      for (bool gfx942 : {false, true}) {
+        for (auto semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+          for (const Row &row : rows) {
+            const uint64_t flags =
+                cpu | semantics | (uint64_t(row.mode & 3) << 24) |
+                ((row.mode & 0x10) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
+                ((row.mode & 0x20) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) |
+                ((row.mode & 0x200) ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0) |
+                ((row.mode & 0x100) ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
+            uint32_t d_lo[64], d_hi[64];
+            uint32_t *d[] = {d_lo, d_hi};
+            uint32_t trapsts = 0x55U;
+            const auto fn64 = gfx942 ? rj_internal_arith_v_pk_mul_f32_w64_gfx942
+                                     : rj_internal_arith_v_pk_mul_f32_w64_gfx950;
+            const auto fn32 = gfx942 ? rj_internal_arith_v_pk_mul_f32_w32_gfx942
+                                     : rj_internal_arith_v_pk_mul_f32_w32_gfx950;
+            const int rc = wave64 ? fn64(flags, ~0ULL, row.modifiers, d, a, b, &trapsts)
+                                  : fn32(flags, ~0U, row.modifiers, d, a, b, &trapsts);
+            ASSERT_EQ(rc, RJ_INTERNAL_ARITH_SUCCESS);
+            if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                (row.mode & 0x100) || (row.modifiers & RJ_INTERNAL_ARITH_PK_CLAMP)) {
+              EXPECT_EQ(trapsts, 0x55U);
+            } else {
+              // All rows have DX10_CLAMP=1 (0x300..0x3f0) above; verify DX10_CLAMP=0 below.
+              EXPECT_EQ(trapsts, 0x55U);
+            }
+            for (int lane = 0; lane < (wave64 ? 64 : 32); ++lane) {
+              SCOPED_TRACE(::testing::Message()
+                           << "cpu=" << cpu << " wave64=" << wave64 << " gfx942=" << gfx942
+                           << " semantics=" << semantics << " mode=0x" << std::hex << row.mode
+                           << " modifiers=0x" << row.modifiers << std::dec << " lane=" << lane);
+              EXPECT_EQ(d_lo[lane], row.expected[lane % 8]);
+              EXPECT_EQ(d_hi[lane], row.expected[(lane + 3) % 8]);
+            }
+          }
+          // Verify Mode-3 TRAPSTS 0x30 (UNDERFLOW | INEXACT) on (1 - 2^-24) * 2^-126 -> 0x00800000
+          // when DX10_CLAMP = 0 (MODE 0x2f0) and suppression under PK_CLAMP on both gfx942/gfx950.
+          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            uint32_t d_lo[64]{}, d_hi[64]{};
+            uint32_t *d[] = {d_lo, d_hi};
+            uint32_t ts = 0U;
+            const uint64_t m2f0 = cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                                  RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+            const auto fn64 = gfx942 ? rj_internal_arith_v_pk_mul_f32_w64_gfx942
+                                     : rj_internal_arith_v_pk_mul_f32_w64_gfx950;
+            const auto fn32 = gfx942 ? rj_internal_arith_v_pk_mul_f32_w32_gfx942
+                                     : rj_internal_arith_v_pk_mul_f32_w32_gfx950;
+            ASSERT_EQ(wave64 ? fn64(m2f0, 1ULL, 0, d, a, b, &ts) : fn32(m2f0, 1U, 0, d, a, b, &ts),
+                      RJ_INTERNAL_ARITH_SUCCESS);
+            EXPECT_EQ(d_lo[0], 0x00800000U);
+            EXPECT_EQ(ts, 0x30U);
+            ts = 0U;
+            ASSERT_EQ(wave64 ? fn64(m2f0, 1ULL, RJ_INTERNAL_ARITH_PK_CLAMP, d, a, b, &ts)
+                             : fn32(m2f0, 1U, RJ_INTERNAL_ARITH_PK_CLAMP, d, a, b, &ts),
+                      RJ_INTERNAL_ARITH_SUCCESS);
+            EXPECT_EQ(ts, 0U);
           }
         }
       }

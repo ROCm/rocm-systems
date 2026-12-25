@@ -666,7 +666,7 @@ TEST(ValuFloatingPolicy, PackedF32Mode) {
     util::FailureOr<uint32_t> round_up = machine.run(words, 0x3f800000, 0x33800000, 0, 0xf1);
     ASSERT_TRUE(round_up.succeeded());
     witness("packed_f32_round_up", arch, round_up.value(),
-            arch == rocjitsu::IsaFamily::Cdna4 ? 0x3f800001 : 0x3f800000);
+            arch != rocjitsu::IsaFamily::Cdna5 ? 0x3f800001 : 0x3f800000);
   }
 }
 TEST(ValuFloatingPolicy, PackedF16Clamp) {
@@ -960,7 +960,7 @@ TEST(ValuFloatingPolicy, PackedF32MultiplyAndFmaUseMode) {
       {
         util::FailureOr<uint32_t> result = machine.run(words, 0x3f800001, 0x3f800001, 0, 0xf1);
         ASSERT_TRUE(result.succeeded());
-        EXPECT_EQ(result.value(), arch == rocjitsu::IsaFamily::Cdna4 ? 0x3f800003u : 0x3f800002u);
+        EXPECT_EQ(result.value(), arch != rocjitsu::IsaFamily::Cdna5 ? 0x3f800003u : 0x3f800002u);
       }
       {
         util::FailureOr<uint32_t> result = machine.run(words, 1, 0x3f800000, 0, 0);

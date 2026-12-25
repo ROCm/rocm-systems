@@ -550,6 +550,18 @@ FP32 SFUs with `IEEE=0` `sNaN` preservation on `v_sin_f32_gfx942` `SDWA`, and
 entry points return `UNSUPPORTED_FP_STATUS` in
 `bit_exact_strict_with_fp_status`).
 
+gfx942 and gfx950 packed FP32 arithmetic (`v_pk_{add,mul,fma}_f32_gfx942` and
+`v_pk_{add,mul,fma}_f32_gfx950`) are calibrated against MI300X and MI350X
+hardware captures and accept `bit_exact_strict` and
+`bit_exact_strict_with_fp_status` across Wave32 and Wave64, all four guest
+rounding modes, all four input/output `FP32_DENORM` combinations, whole-word
+`OP_SEL`/`OP_SEL_HI`, `NEG`/`NEG_HI`, `CLAMP`, `DX10_CLAMP`, `MODE.IEEE` `sNaN`
+preservation/quieting, and unbounded-exponent `MUL`/`FMA` tininess, reporting
+sticky `TRAPSTS` causes (`0x3b`) across active lanes when `DX10_CLAMP == 0` and
+`CLAMP == 0` (CDNA2 VM execution rejects strict modes before entering the
+shared `_gfx942` bridge, and `v_pk_{add,mul,fma}_f32_gfx1250` remains
+loose-only).
+
 gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_{rcp,rcp_iflag,rsq,sqrt,exp,log,sin,cos}_f32_gfx950`), FP64 TRANS
 (`v_{rcp,rsq,sqrt}_f64_gfx950`), and IEEE division helpers
