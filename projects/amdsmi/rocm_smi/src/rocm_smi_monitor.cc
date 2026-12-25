@@ -446,7 +446,8 @@ static int get_supported_sensors(std::string dir_path, std::string fn_reg_ex,
 }
 
 uint32_t Monitor::getTempSensorIndex(rsmi_temperature_type_t type) {
-  return temp_type_index_map_.at(type);
+  const auto it = temp_type_index_map_.find(type);
+  return it == temp_type_index_map_.end() ? RSMI_TEMP_TYPE_INVALID : it->second;
 }
 
 rsmi_temperature_type_t Monitor::getTempSensorEnum(uint64_t ind) {
