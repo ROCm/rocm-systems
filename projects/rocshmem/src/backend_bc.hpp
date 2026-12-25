@@ -65,9 +65,12 @@ class TeamInfo;
  * The rocshmem.cpp implementation file wraps many the Backend public
  * members to implement the library's public API.
  */
+class OFITransport;
+
 class Backend {
  public:
   friend Context;
+  friend OFITransport;
 
   /**
    * @brief Constructor.
