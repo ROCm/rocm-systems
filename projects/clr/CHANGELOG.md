@@ -19,6 +19,9 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
+* `hiprtcAddNameExpression` after a successful compile now returns
+  `HIPRTC_ERROR_NO_NAME_EXPRESSIONS_AFTER_COMPILATION`, and `hiprtcGetLoweredName` before a compile
+  returns `HIPRTC_ERROR_NO_LOWERED_NAMES_BEFORE_COMPILATION`, as NVRTC does.
 
 ### Resolved issues
 
