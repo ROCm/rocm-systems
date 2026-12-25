@@ -35,7 +35,15 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 - rocpd schema bumped to 3.1.1 with a `pipe_id` column on `rocpd_kernel_dispatch` and the `kernels` data view (-1 if unknown). The rocpd CSV, Perfetto, and OTF2 conversions report it for databases of schema 3.1.1 or later; Perfetto and OTF2 leave it out when the pipe is unknown.
 
+**rocprofv3 (CLI):**
+
+  - `--att` can be combined with `--replay-mode kernel` (beta). The dispatch thread trace runs on the replay passes chosen with the new `--att-replay-pass` option, which takes one or more 0-based pass indices (default: the last pass). Pass `i` still collects counter group `i`, so a traced pass shares its pass with a counter group, and an index past the last counter group adds a pass that traces alone. Each traced pass of a dispatch is written separately: thread trace files are named `<agent>_pass_<pass>_shader_engine_<se>_<dispatch_id>.att` and decoded to `ui_output_agent_<agent>_dispatch_<dispatch_id>_pass_<pass>`. Device-mode thread trace options (`--att-consecutive-kernels`, `--att-no-intercept`, `--selected-regions`, `--collection-period`) and `--att-serialize-all` are rejected with `--replay-mode kernel`.
+
 ### Changed
+
+**rocprofv3 (CLI):**
+
+  - With `--replay-mode kernel`, a dispatch that the kernel filters do not select is no longer replayed. It runs once on the ordinary path instead of being snapshotted and re-executed once per counter group.
 
 - Profiling a child that continues after `fork()` without `exec()` is unsupported. Use
   `fork()` followed by `exec()` or a spawn operation to profile a new child process.

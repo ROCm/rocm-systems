@@ -255,18 +255,32 @@ def test_unreported_candidate_is_skipped_everywhere():
     for archs in AGENT_SETS:
         data = make_json(archs, grid(ABSENT), unreported=(TARGET,))
         assert constant(data) == "skip", archs
-        assert outcome(validate().test_expected_counters_present, data, COMMON) == "pass"
+        assert (
+            outcome(validate().test_expected_counters_present, data, None, COMMON)
+            == "pass"
+        )
         assert outcome(validate().test_some_common_counter_usable, data, COMMON) == "pass"
 
 
 def test_unreported_non_common_counter_still_required():
     data = make_json(("gfx1201",), grid(NONZERO), unreported=("GRBM_COUNT",))
-    assert outcome(validate().test_expected_counters_present, data, COMMON) == "fail"
+    assert (
+        outcome(validate().test_expected_counters_present, data, None, COMMON) == "fail"
+    )
 
 
 def test_reported_common_counter_still_required():
     data = make_json(("gfx1201",), grid(ABSENT))
-    assert outcome(validate().test_expected_counters_present, data, COMMON) == "fail"
+    assert (
+        outcome(validate().test_expected_counters_present, data, None, COMMON) == "fail"
+    )
+
+
+def test_custom_expected_counters():
+    data = make_json(("gfx942",), grid(NONZERO))
+    check = validate().test_expected_counters_present
+    assert outcome(check, data, ["SQ_WAVES"], COMMON) == "pass"
+    assert outcome(check, data, ["MISSING"], COMMON) == "fail"
 
 
 def test_wave_check_still_runs_when_target_skipped():
@@ -306,7 +320,7 @@ def test_baseline_passes_every_validator_check():
             (v.test_each_pass_collects_distinct_batch, data, 5, COMMON),
             (v.test_counters_differ_between_kernels, data, COMMON),
             (v.test_replayed_kernels_present, data),
-            (v.test_expected_counters_present, data, COMMON),
+            (v.test_expected_counters_present, data, None, COMMON),
             (v.test_launch_dimensions, data),
         ]
         for check in checks:
@@ -409,6 +423,62 @@ def test_nan_in_a_later_pass_fails():
         waves[1][2] = float("nan")
         data = make_json(archs, grid(NONZERO), waves=waves)
         assert constant(data, "SQ_WAVES") == "fail", archs
+
+
+def with_thread_traces(data, traces):
+    """Attach thread trace file names for (dispatch_id, pass) pairs, one shader engine each."""
+    data["rocprofiler-sdk-tool"][0]["strings"] = {
+        "att_filenames": [
+            f"100_pass_{replay_pass}_shader_engine_0_{dispatch_id}.att"
+            for dispatch_id, replay_pass in traces
+        ]
+    }
+    return data
+
+
+def trace_outcome(traces, expected, dispatches=3):
+    data = with_thread_traces(
+        make_json(("gfx942",), grid(NONZERO, dispatches, 2)), traces
+    )
+    return outcome(validate().test_thread_trace_on_requested_passes, data, expected)
+
+
+def test_thread_trace_on_each_requested_pass():
+    every = [(d, p) for d in (1, 2, 3) for p in (0, 1)]
+    assert trace_outcome([(d, 1) for d in (1, 2, 3)], [1]) == "pass"
+    assert trace_outcome([(d, 0) for d in (1, 2, 3)], [0]) == "pass"
+    assert trace_outcome(every, [0, 1]) == "pass"
+    # A pass past the last counter group traces the dispatch alone.
+    assert trace_outcome([(d, 2) for d in (1, 2, 3)], [2]) == "pass"
+    assert trace_outcome([(d, p) for d in (1, 2, 3) for p in (0, 2)], [0, 2]) == "pass"
+
+
+def test_thread_trace_on_the_wrong_pass_fails():
+    assert trace_outcome([(d, 0) for d in (1, 2, 3)], [1]) == "fail"
+    assert trace_outcome([(d, p) for d in (1, 2, 3) for p in (0, 1)], [1]) == "fail"
+    assert trace_outcome([(d, 1) for d in (1, 2, 3)], [0, 1]) == "fail"
+
+
+def test_thread_trace_missing_a_dispatch_fails():
+    assert trace_outcome([(1, 1), (2, 1)], [1]) == "fail"
+
+
+def test_thread_trace_of_an_unprofiled_dispatch_fails():
+    assert trace_outcome([(d, 1) for d in (1, 2, 3, 4)], [1]) == "fail"
+
+
+def test_thread_trace_written_twice_fails():
+    traces = [(d, 1) for d in (1, 2, 3)]
+    assert trace_outcome(traces + [(1, 1)], [1]) == "fail"
+
+
+def test_thread_trace_check_is_skipped_without_the_option():
+    assert trace_outcome([(1, 1)], None) == "skip"
+
+
+def test_thread_trace_without_files_fails():
+    data = make_json(("gfx942",), grid(NONZERO, 3, 2))
+    assert outcome(validate().test_thread_trace_on_requested_passes, data, [1]) == "fail"
 
 
 def main():

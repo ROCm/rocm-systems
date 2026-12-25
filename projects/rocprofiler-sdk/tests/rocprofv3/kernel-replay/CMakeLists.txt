@@ -15,6 +15,11 @@ set(rocprofv3-generate-env
     "PYTHONPATH=${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
     )
 
+# The ATT validators run validate.py directly, so they need the test package that
+# rocprofiler_add_integration_validate_test puts on PYTHONPATH for the other validators.
+set(rocprofv3-validate-env
+    "PYTHONPATH=${ROCPROFILER_SDK_TESTS_BINARY_DIR}/pytest-packages")
+
 rocprofiler_configure_pytest_files(COPY test_kernel_replay_cli.py
                                         test_kernel_replay_validate.py validate.py)
 
@@ -190,6 +195,166 @@ rocprofiler_add_integration_validate_test(
     PYTHON_PATH
         "${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
     FIXTURES_REQUIRED rocprofv3-test-kernel-replay-iteration-range-data)
+
+# Dispatch thread trace is one more service whose passes are chosen like counter groups:
+# pass i collects counter group i, and --att-replay-pass names the passes that also run
+# the dispatch thread trace (by default the last one). A traced pass that shares a pass
+# with a counter group collects both, and one past the last group traces alone. Counter
+# records must still number their groups 0..N-1, and each dispatch must be traced exactly
+# once on each requested pass.
+find_library(
+    kernel_replay_attdecoder_LIBRARY
+    NAMES rocprof-trace-decoder
+    HINTS ${ROCM_PATH}
+    PATHS ${ROCM_PATH}
+    PATH_SUFFIXES lib)
+
+set(KERNEL_REPLAY_ATT_DISABLED ON)
+if(kernel_replay_attdecoder_LIBRARY)
+    cmake_path(GET kernel_replay_attdecoder_LIBRARY PARENT_PATH
+               kernel_replay_attdecoder_LIB_DIR)
+    set(KERNEL_REPLAY_ATT_DISABLED OFF)
+endif()
+
+# Adds rocprofv3-test-kernel-replay-<NAME>-{generate,validate}: two counter groups
+# replayed with --att (plus ATT_ARGS) over the kernel-replay application (APP_ARGS), then
+# validate.py with --passes 2 and --thread-trace-passes TRACE_PASSES (plus VALIDATE_ARGS).
+function(kernel_replay_add_att_test NAME)
+    cmake_parse_arguments(ARG "" "" "ATT_ARGS;APP_ARGS;TRACE_PASSES;VALIDATE_ARGS"
+                          ${ARGN})
+
+    add_test(
+        NAME rocprofv3-test-kernel-replay-${NAME}-generate
+        COMMAND
+            $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --att --att-library-path
+            ${kernel_replay_attdecoder_LIB_DIR} ${ARG_ATT_ARGS} --pmc SQ_WAVES
+            SQ_INSTS_VALU GRBM_COUNT --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE
+            --replay-mode kernel --kernel-replay-beta-enabled --output-format json -d
+            ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-${NAME} -o out --
+            $<TARGET_FILE:kernel-replay> ${ARG_APP_ARGS})
+
+    # RUN_SERIAL: the validate step compares SQ counters, which count every wave on the
+    # device, across each dispatch's passes, so GPU work from concurrent tests makes it
+    # fail intermittently. The rocprofiler_kernel_replay lock only serializes the replay
+    # tests with each other.
+    set_tests_properties(
+        rocprofv3-test-kernel-replay-${NAME}-generate
+        PROPERTIES TIMEOUT
+                   120
+                   LABELS
+                   "integration-tests;kernel-replay;thread-trace"
+                   ENVIRONMENT
+                   "${rocprofv3-generate-env}"
+                   RESOURCE_LOCK
+                   rocprofiler_kernel_replay
+                   RUN_SERIAL
+                   ON
+                   FAIL_REGULAR_EXPRESSION
+                   "${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+                   FIXTURES_SETUP
+                   rocprofv3-test-kernel-replay-${NAME}-data
+                   DISABLED
+                   ${KERNEL_REPLAY_ATT_DISABLED})
+
+    add_test(
+        NAME rocprofv3-test-kernel-replay-${NAME}-validate
+        COMMAND
+            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_BINARY_DIR}/validate.py --json-input
+            ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-${NAME}/out_results.json --passes 2
+            --common-counters SQ_WAVES SQ_INSTS_VALU --expected-counters SQ_WAVES
+            SQ_INSTS_VALU GRBM_COUNT GRBM_GUI_ACTIVE --thread-trace-passes
+            ${ARG_TRACE_PASSES} ${ARG_VALIDATE_ARGS})
+
+    set_tests_properties(
+        rocprofv3-test-kernel-replay-${NAME}-validate
+        PROPERTIES TIMEOUT
+                   120
+                   LABELS
+                   "integration-tests;kernel-replay;thread-trace"
+                   ENVIRONMENT
+                   "${rocprofv3-validate-env}"
+                   FIXTURES_REQUIRED
+                   rocprofv3-test-kernel-replay-${NAME}-data
+                   FAIL_REGULAR_EXPRESSION
+                   "${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+                   DISABLED
+                   ${KERNEL_REPLAY_ATT_DISABLED})
+endfunction()
+
+# Default: the trace shares the last pass with the last counter group.
+kernel_replay_add_att_test(att APP_ARGS 1048576 1 TRACE_PASSES 1)
+
+# The trace shares the first pass with the first counter group.
+kernel_replay_add_att_test(
+    att-first-pass
+    ATT_ARGS
+    --att-replay-pass
+    0
+    APP_ARGS
+    1048576
+    1
+    TRACE_PASSES
+    0)
+
+# The trace runs on every pass, each beside its own counter group.
+kernel_replay_add_att_test(
+    att-every-pass
+    ATT_ARGS
+    --att-replay-pass
+    0
+    1
+    APP_ARGS
+    1048576
+    1
+    TRACE_PASSES
+    0
+    1)
+
+# Pass 2 is past the last counter group, so it runs the trace alone (a dedicated pass),
+# and the counter passes run untraced.
+kernel_replay_add_att_test(
+    att-dedicated-pass
+    ATT_ARGS
+    --att-replay-pass
+    2
+    APP_ARGS
+    1048576
+    1
+    TRACE_PASSES
+    2)
+
+# A dedicated trace pass together with a pass shared with a counter group.
+kernel_replay_add_att_test(
+    att-shared-and-dedicated-pass
+    ATT_ARGS
+    --att-replay-pass
+    0
+    2
+    APP_ARGS
+    1048576
+    1
+    TRACE_PASSES
+    0
+    2)
+
+# With --att and no --kernel-iteration-range, only each kernel's first launch is profiled.
+# The app launches its three kernels several times each, and the HIP runtime adds one copy
+# kernel for hipMemcpyToSymbol, so four dispatches are a kernel's first launch: the later
+# launches must be neither traced nor replayed, and each profiled one still carries both
+# counter passes.
+kernel_replay_add_att_test(
+    att-first-iteration
+    APP_ARGS
+    65536
+    3
+    TRACE_PASSES
+    1
+    VALIDATE_ARGS
+    --expected-dispatch-count
+    4
+    -k
+    "dispatch_id_constant_across_replay_passes or expected_logical_dispatch_count or each_pass_collects_distinct_batch or thread_trace_on_requested_passes or common_counters_constant_across_passes"
+    )
 
 # Under --selected-regions only the launches inside a region are profiled, so only they
 # count toward --kernel-iteration-range, with replay as without it. The application
