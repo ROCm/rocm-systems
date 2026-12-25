@@ -8,8 +8,9 @@ add_library(rocprofiler-sdk-collector-static-library STATIC)
 add_library(rocprofiler-sdk::rocprofiler-sdk-collector-static-library ALIAS
             rocprofiler-sdk-collector-static-library)
 
-target_sources(rocprofiler-sdk-collector-static-library PRIVATE buffers.cpp daemon.cpp
-                                                                launch.cpp session.cpp)
+target_sources(rocprofiler-sdk-collector-static-library
+               PRIVATE buffers.cpp clock.cpp daemon.cpp join.cpp launch.cpp session.cpp)
+add_subdirectory(ctf)
 
 target_include_directories(
     rocprofiler-sdk-collector-static-library
