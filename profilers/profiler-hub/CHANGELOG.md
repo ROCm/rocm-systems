@@ -22,6 +22,12 @@ downstream consumer of the library.
 
 ### Added
 
+- Versioned write API, version 1. Include `<profiler-hub/cpp/writer/writer.hpp>` and
+  define `PROFILER_HUB_WRITER_API_VERSION=1` in the build. `profiler_hub::writer_t`
+  and `profiler_hub::writer_types` then name the version 1 writer and its records.
+  The writer takes only the output path, generates the trace uuid itself and writes
+  RocPD schema 3.0.1. `profiler_hub::is_writer_api_supported()` reports whether the
+  loaded library provides a given version.
 - RocPD schema SQL is embedded in the profiler-hub library. Configure reads `versions.yml` from the cloned `rocprofiler-sdk-rocpd` tree and compiles each listed schema into the library.
 - Windows/MSVC build support. When SQLite is fetched, Windows downloads the
   official amalgamation zip instead of running `./configure`.
