@@ -21,17 +21,6 @@
 
 #define __syncwarp()
 
-// Define min for ssize_t
-inline __device__ int min(int a, ssize_t b) {
-  return (a < b) ? a : b;
-}
-
-inline __device__ int loadInt(int* ptr) {
-  int v;
-  v = __atomic_load_n(ptr, __ATOMIC_RELAXED);
-  return v;
-}
-
 inline __device__ ssize_t loadSsize(ssize_t* ptr) {
   ssize_t v;
   v = __atomic_load_n(ptr, __ATOMIC_RELAXED);

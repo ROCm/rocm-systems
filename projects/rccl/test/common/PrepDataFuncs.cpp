@@ -258,6 +258,14 @@ namespace RcclUnitTesting
                                           (double)collArgs.options.biasConstantValue));
         }
       }
+      else if (collArgs.options.biasPatternPeriod > 0)
+      {
+        for (size_t index = 0; index < collArgs.numBiasElements; index++)
+        {
+          int const value = index % collArgs.options.biasPatternPeriod + 1;
+          CHECK_CALL(collArgs.biasCpu.Set(collArgs.dataType, index, value, value / 256.0));
+        }
+      }
       else
       {
         // Use incremental pattern: bias[i] = i (default behavior)
