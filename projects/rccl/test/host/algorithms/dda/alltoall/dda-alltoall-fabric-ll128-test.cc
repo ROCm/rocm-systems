@@ -15,7 +15,7 @@
 #include <string>
 
 #include "../common/DdaFabricTestHelpers.hpp"
-#include "../common/ScopedEnv.hpp"
+#include "../common/ScopedEnvVar.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
 
 #include "fakes/param_redirect.h"
@@ -27,7 +27,7 @@
 namespace {
 
 using RcclUnitTesting::DdaFabricMockComm;
-using RcclUnitTesting::ScopedEnv;
+using RcclUnitTesting::ScopedEnvVar;
 
 void* const kSendbuff = reinterpret_cast<void*>(0x1000);
 void* const kRecvbuff = reinterpret_cast<void*>(0x2000);
@@ -80,8 +80,8 @@ class DdaAlltoallFabricLL128Microtest : public ::testing::Test {
 
   DdaFabricMockComm mock_;
   std::map<std::string, int64_t> params_;
-  ScopedEnv lpb_{"RCCL_DDA_LL128_A2A_LPB", nullptr};
-  ScopedEnv maxBpp_{"RCCL_DDA_LL128_A2A_MAXBPP", nullptr};
+  ScopedEnvVar lpb_{"RCCL_DDA_LL128_A2A_LPB", nullptr};
+  ScopedEnvVar maxBpp_{"RCCL_DDA_LL128_A2A_MAXBPP", nullptr};
 };
 
 TEST_F(DdaAlltoallFabricLL128Microtest, Eligible_BaselineFp32) {
@@ -281,29 +281,29 @@ TEST(DdaPeerGrid, GridStaysWithinTheCap) {
 TEST_F(DdaAlltoallFabricLL128Microtest, Launch_LinesPerBlockAndMaxBlocksPerPeerFromEnv) {
   const size_t big = 64 * kWarpsPerBlock * kSliceFloats;
   {
-    ScopedEnv lpb("RCCL_DDA_LL128_A2A_LPB", "4");
+    ScopedEnvVar lpb("RCCL_DDA_LL128_A2A_LPB", "4");
     EXPECT_EQ(RunOne(kSliceFloats).grid.y, 4u);
     EXPECT_EQ(RunOne(4).grid.y, 1u);
-    ScopedEnv whole("RCCL_DDA_LL128_A2A_LPB", "16");
+    ScopedEnvVar whole("RCCL_DDA_LL128_A2A_LPB", "16");
     EXPECT_EQ(RunOne(kSliceFloats).grid.y, 1u);
-    ScopedEnv one("RCCL_DDA_LL128_A2A_LPB", "1");
+    ScopedEnvVar one("RCCL_DDA_LL128_A2A_LPB", "1");
     EXPECT_EQ(RunOne(big).grid.y, 256u / 3) << "LPB stays within the CU budget";
-    ScopedEnv maxBpp("RCCL_DDA_LL128_A2A_MAXBPP", "3");
+    ScopedEnvVar maxBpp("RCCL_DDA_LL128_A2A_MAXBPP", "3");
     EXPECT_EQ(RunOne(kSliceFloats).grid.y, 3u) << "MAXBPP caps the LPB grid";
   }
   {
-    ScopedEnv maxBpp("RCCL_DDA_LL128_A2A_MAXBPP", "3");
+    ScopedEnvVar maxBpp("RCCL_DDA_LL128_A2A_MAXBPP", "3");
     EXPECT_EQ(RunOne(big).grid.y, 3u);
-    ScopedEnv one("RCCL_DDA_LL128_A2A_MAXBPP", "1");
+    ScopedEnvVar one("RCCL_DDA_LL128_A2A_MAXBPP", "1");
     EXPECT_EQ(RunOne(big).grid.y, 1u);
   }
   {
-    ScopedEnv aboveCap("RCCL_DDA_LL128_A2A_MAXBPP", "1000");
+    ScopedEnvVar aboveCap("RCCL_DDA_LL128_A2A_MAXBPP", "1000");
     EXPECT_EQ(RunOne(big).grid.y, 64u);
   }
   for (const char* bad : {"", "0", "-2", "x"}) {
-    ScopedEnv lpb("RCCL_DDA_LL128_A2A_LPB", bad);
-    ScopedEnv maxBpp("RCCL_DDA_LL128_A2A_MAXBPP", bad);
+    ScopedEnvVar lpb("RCCL_DDA_LL128_A2A_LPB", bad);
+    ScopedEnvVar maxBpp("RCCL_DDA_LL128_A2A_MAXBPP", bad);
     EXPECT_EQ(RunOne(kSliceFloats).grid.y, 1u) << "env '" << bad << "'";
     EXPECT_EQ(RunOne(big).grid.y, 64u) << "env '" << bad << "'";
   }

@@ -11,7 +11,7 @@
 
 #include "gin_rocshmem_gda_plugin_test_stubs.h"
 
-#include "../common/ScopedEnv.hpp"
+#include "../common/ScopedEnvVar.hpp"
 
 #include "gin/gin_host_rocshmem_gda.h"
 #include "comm.h"
@@ -94,41 +94,41 @@ TEST(GinRocshmemGdaPluginPropertiesTest, GinProperties_ReportDefaultBarrier) {
 // AICOMRCCL-3418: GDA stays off unless NCCL_GIN_TYPE=6, or NCCL_GIN_TYPE is unset
 // and RCCL_GIN_TYPE_LIST lists 6.
 TEST_F(GinRocshmemGdaPluginTest, Init_OffByDefault) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", nullptr);
   EXPECT_EQ(plugin_.init(&ictx_, 0, nullptr), ncclInternalError);
   EXPECT_EQ(ictx_, nullptr);
 }
 
 TEST_F(GinRocshmemGdaPluginTest, Init_ListedInGinTypes) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,7");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,7");
   ASSERT_EQ(plugin_.init(&ictx_, 0, nullptr), ncclSuccess);
   EXPECT_NE(ictx_, nullptr);
 }
 
 // An empty NCCL_GIN_TYPE is unset, so the list still turns GDA on.
 TEST_F(GinRocshmemGdaPluginTest, Init_EmptyGinTypeAndListed) {
-  ScopedEnv ty("NCCL_GIN_TYPE", "");
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,7");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", "");
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "6,7");
   ASSERT_EQ(plugin_.init(&ictx_, 0, nullptr), ncclSuccess);
   EXPECT_NE(ictx_, nullptr);
 }
 
 TEST_F(GinRocshmemGdaPluginTest, Init_NotListedInGinTypes) {
-  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "2,7");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "2,7");
   EXPECT_EQ(plugin_.init(&ictx_, 0, nullptr), ncclInternalError);
   EXPECT_EQ(ictx_, nullptr);
 }
 
 TEST_F(GinRocshmemGdaPluginTest, Init_GinTypeOverridesGinTypes) {
-  ScopedEnv list("RCCL_GIN_TYPE_LIST", "2,7");
+  ScopedEnvVar list("RCCL_GIN_TYPE_LIST", "2,7");
   ASSERT_EQ(plugin_.init(&ictx_, 0, nullptr), ncclSuccess);
   EXPECT_NE(ictx_, nullptr);
 
-  ScopedEnv ty("NCCL_GIN_TYPE", "7");
-  ScopedEnv listWithGda("RCCL_GIN_TYPE_LIST", "6,7");
+  ScopedEnvVar ty("NCCL_GIN_TYPE", "7");
+  ScopedEnvVar listWithGda("RCCL_GIN_TYPE_LIST", "6,7");
   void* other = nullptr;
   EXPECT_EQ(plugin_.init(&other, 0, nullptr), ncclInternalError);
   EXPECT_EQ(other, nullptr);
