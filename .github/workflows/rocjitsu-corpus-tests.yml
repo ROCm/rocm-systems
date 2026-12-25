@@ -518,16 +518,24 @@ jobs:
           cmake --build "${ROCJITSU_BUILD_DIR}" -j
           echo "built=true" >> "${GITHUB_OUTPUT}"
 
-          CTEST_SELECTION=()
-          if [[ -n "${TEST_REGEX}" ]]; then
-            CTEST_SELECTION=(-R "${TEST_REGEX}")
-          fi
           export PATH="${ROCJITSU_BUILD_DIR}/tools/rocjitsu:${PATH}"
-          ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
-            "${CTEST_SELECTION[@]}" \
-            -E "${EXCLUDED_TESTS}" \
-            --output-on-failure \
-            -j
+          if [[ "${{ matrix.name }}" == release || "${{ matrix.name }}" == ubsan-gcc ]]; then
+            python3 "${ROCJITSU_SOURCE_DIR}/tests/code/consan/run_required.py" \
+              --build "${ROCJITSU_BUILD_DIR}" \
+              --output "${ROCJITSU_BUILD_DIR}/Testing/ConSanRequired" \
+              --include "${TEST_REGEX}" --exclude "${EXCLUDED_TESTS}" --include-physical \
+              --jobs "$(nproc)"
+          else
+            CTEST_SELECTION=()
+            if [[ -n "${TEST_REGEX}" ]]; then
+              CTEST_SELECTION=(-R "${TEST_REGEX}")
+            fi
+            ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
+              "${CTEST_SELECTION[@]}" \
+              -E "${EXCLUDED_TESTS}" \
+              --output-on-failure \
+              -j
+          fi
 
           # Keep both mutation suites present in every lane, including
           # asan-ubsan and tsan, where all three ConSan components remain OFF.
@@ -597,14 +605,6 @@ jobs:
           cmake --build "${RUNNER_TEMP}/arith-debug" --target rj_arith rj_array
           ctest --test-dir "${RUNNER_TEMP}/arith-debug" \
             -R '^(rj_arith\.baseline_linkage|rj_array\.isa_symbols)$' --no-tests=error --output-on-failure
-
-      - name: Require ConSan unit, integration, and simulated end-to-end coverage
-        if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
-        run: |
-          python3 "${ROCJITSU_SOURCE_DIR}/tests/code/consan/run_required.py" \
-            --build "${ROCJITSU_BUILD_DIR}" \
-            --output "${ROCJITSU_BUILD_DIR}/Testing/ConSanRequired" \
-            --jobs "${ROCJITSU_CORPUS_WORKERS}"
 
       - name: Upload ConSan coverage and process evidence
         if: always() && (matrix.name == 'release' || matrix.name == 'ubsan-gcc')
