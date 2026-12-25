@@ -1400,7 +1400,7 @@ hipError_t hipLinkAddFile(hipLinkState_t hip_link_state, hipJitInputType input_t
   LinkProgram* hip_link_prog_ptr = reinterpret_cast<LinkProgram*>(hip_link_state);
 
   if (!LinkProgram::isLinkerValid(hip_link_prog_ptr)) {
-    HIP_RETURN(hipErrorInvalidValue);
+    HIP_RETURN(hipErrorInvalidHandle);
   }
 
   if (!hip_link_prog_ptr->AddLinkerFile(std::string(file_path), input_type)) {
@@ -1485,7 +1485,7 @@ hipError_t hipLinkComplete(hipLinkState_t hip_link_state, void** bin_out, size_t
   LinkProgram* hip_link_prog_ptr = reinterpret_cast<LinkProgram*>(hip_link_state);
 
   if (!LinkProgram::isLinkerValid(hip_link_prog_ptr)) {
-    HIP_RETURN(hipErrorInvalidValue);
+    HIP_RETURN(hipErrorInvalidHandle);
   }
 
   if (!hip_link_prog_ptr->LinkComplete(bin_out, size_out)) {
@@ -1501,7 +1501,7 @@ hipError_t hipLinkDestroy(hipLinkState_t hip_link_state) {
   LinkProgram* hip_link_prog_ptr = reinterpret_cast<LinkProgram*>(hip_link_state);
 
   if (!LinkProgram::isLinkerValid(hip_link_prog_ptr)) {
-    HIP_RETURN(hipErrorInvalidValue);
+    HIP_RETURN(hipErrorInvalidHandle);
   }
 
   delete hip_link_prog_ptr;

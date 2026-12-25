@@ -7903,7 +7903,7 @@ hipError_t hipLinkAddData(hipLinkState_t state, hipJitInputType type, void* data
  * @param [in] options  Array of options applied to this input
  * @param [in] optionValues  Array of option values cast to void*
  *
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle
  *
  * If adding the file fails, it will
  * @return #hipErrorInvalidConfiguration
@@ -7919,7 +7919,7 @@ hipError_t hipLinkAddFile(hipLinkState_t state, hipJitInputType type, const char
  * @param [out]  hipBinOut  Upon success, points to the output binary
  * @param [out]  sizeOut  Size of the binary is stored (optional)
  *
- * @returns #hipSuccess #hipErrorInvalidValue
+ * @returns #hipSuccess #hipErrorInvalidValue #hipErrorInvalidHandle
  *
  * If adding the data fails, it will
  * @return #hipErrorInvalidConfiguration
@@ -7946,7 +7946,7 @@ hipError_t hipLinkCreate(unsigned int numOptions, hipJitOption* options, void** 
  * @brief Deletes the linker instance.
  * @param [in] state link state instance
  *
- * @returns #hipSuccess #hipErrorInvalidValue
+ * @returns #hipSuccess #hipErrorInvalidHandle
  *
  * @see hipSuccess
  */
