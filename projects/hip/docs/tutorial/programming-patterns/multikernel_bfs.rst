@@ -197,33 +197,10 @@ Kernel 1: process current frontier
 Each thread processes one node from the current frontier, examining all of its
 outgoing edges:
 
-.. code-block:: c++
-
-    __global__ void Kernel1(
-        Node* g_graph_nodes,
-        int* g_graph_edges,
-        bool* g_graph_mask,
-        bool* g_updating_graph_mask,
-        bool* g_graph_visited,
-        int* g_graph_cost,
-        int no_of_nodes)
-    {
-        int tid = hipBlockIdx_x * MAX_THREADS_PER_BLOCK + hipThreadIdx_x;
-
-        if (tid < no_of_nodes && g_graph_mask[tid]) {
-            g_graph_mask[tid] = false;
-
-            for (int i = g_graph_nodes[tid].starting;
-                 i < g_graph_nodes[tid].starting + g_graph_nodes[tid].no_of_edges;
-                 i++) {
-                int id = g_graph_edges[i];
-                if (!g_graph_visited[id]) {
-                    g_graph_cost[id] = g_graph_cost[tid] + 1;
-                    g_updating_graph_mask[id] = true;
-                }
-            }
-        }
-    }
+.. literalinclude:: ../../tools/example_codes/programming_patterns_bfs.hip
+    :start-after: // [Sphinx HIP BFS kernel 1 start]
+    :end-before: // [Sphinx HIP BFS kernel 1 end]
+    :language: cpp
 
 **Kernel 1 responsibilities:**
 
@@ -242,24 +219,10 @@ Kernel 2: update frontier
 
 This kernel finalizes the next frontier:
 
-.. code-block:: c++
-
-    __global__ void Kernel2(
-        bool* g_graph_mask,
-        bool* g_updating_graph_mask,
-        bool* g_graph_visited,
-        bool* g_over,
-        int no_of_nodes)
-    {
-        int tid = hipBlockIdx_x * MAX_THREADS_PER_BLOCK + hipThreadIdx_x;
-
-        if (tid < no_of_nodes && g_updating_graph_mask[tid]) {
-            g_graph_mask[tid] = true;
-            g_graph_visited[tid] = true;
-            *g_over = true;
-            g_updating_graph_mask[tid] = false;
-        }
-    }
+.. literalinclude:: ../../tools/example_codes/programming_patterns_bfs.hip
+    :start-after: // [Sphinx HIP BFS kernel 2 start]
+    :end-before: // [Sphinx HIP BFS kernel 2 end]
+    :language: cpp
 
 **Kernel 2 responsibilities:**
 
@@ -278,13 +241,13 @@ Host-side control loop
         h_over = false;
         hipMemcpy(d_over, &h_over, sizeof(bool), hipMemcpyHostToDevice);
 
-        Kernel1<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
+        BFS_Kernel<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
             d_graph_nodes, d_graph_edges, d_graph_mask,
             d_graph_updating_graph_mask, d_graph_visited,
             d_graph_cost, no_of_nodes);
         hipDeviceSynchronize();
 
-        Kernel2<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
+        BFS_Update<<<num_blocks, MAX_THREADS_PER_BLOCK>>>(
             d_graph_mask, d_graph_updating_graph_mask,
             d_graph_visited, d_over, no_of_nodes);
         hipDeviceSynchronize();
