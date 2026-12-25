@@ -9,6 +9,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * `hipMemsetD2D16`, `hipMemsetD2D32` and their asynchronous variants now interpret width as an element count, including in existing binaries. Divide byte widths by 2 or 4 before upgrading. Passing a byte width can overwrite neighboring data within the pitch or return `hipErrorInvalidValue` if the row exceeds the pitch. Pitch remains in bytes. Multi-row fills require an aligned destination and pitch. Stream capture preserves the typed pattern.
 * HIP record and replay (HRR) archives use format v19 to distinguish typed fill widths. Record older archives again before replay.
 
+### Added
+
+* Added the environment variable `HIP_HOST_REGISTER_LAZY_MAP` (default `0`). When set to `1`, `hipHostRegister` without `hipHostRegisterPortable` maps the range only on the current device and maps other devices on their first HIP API use, so registering a large range no longer gets slower with each extra visible GPU. A kernel on another device that dereferences the registered host pointer before any HIP API call has used the range on that device faults.
+
 ### Changed
 
 * `GPU_FORCE_BLIT_COPY_SIZE=0` now sends host, staging, P2P and IPC copies of any size to SDMA.
