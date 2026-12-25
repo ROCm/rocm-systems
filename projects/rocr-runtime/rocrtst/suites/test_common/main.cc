@@ -907,25 +907,43 @@ TEST(rocrtstFunc, Memory_Atomic_Xchg_Test) {
     RunCustomTestEpilog(&ma);
 }
 
+// The system-memory cases of the Memory_Fragment tests cover sub-allocated
+// fragments (enabled by default; HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR=0 runs
+// the same checks against dedicated allocations). The tests preserve any
+// caller-exported value and otherwise set 1 explicitly for their runtime
+// instance.
+static const char kSystemFragmentEnv[] = "HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR";
+
+static std::string SystemFragmentSetting() {
+  const char* value = rocrtst::GetEnv(kSystemFragmentEnv);
+  return value != nullptr ? std::string(value) : std::string("1");
+}
+
 TEST(rocrtstFunc, Memory_Fragment_Overlap_Test) {
-    MemoryFragment mf;
-    if (!RunCustomTestProlog(&mf)) return;
-    mf.FragmentOverlapTest();
-    RunCustomTestEpilog(&mf);
+  // Declared before the test object so the variable is restored after Close().
+  RestoreEnvironmentVariable restore_fragment(kSystemFragmentEnv, SystemFragmentSetting().c_str());
+  MemoryFragment mf;
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.FragmentOverlapTest();
+  RunCustomTestEpilog(&mf);
 }
 
 TEST(rocrtstFunc, Memory_Fragment_ZeroInit_Test) {
-    MemoryFragment mf;
-    if (!RunCustomTestProlog(&mf)) return;
-    mf.FragmentZeroInitTest();
-    RunCustomTestEpilog(&mf);
+  // Declared before the test object so the variable is restored after Close().
+  RestoreEnvironmentVariable restore_fragment(kSystemFragmentEnv, SystemFragmentSetting().c_str());
+  MemoryFragment mf;
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.FragmentZeroInitTest();
+  RunCustomTestEpilog(&mf);
 }
 
 TEST(rocrtstFunc, Memory_Fragment_Coherence_Test) {
-    MemoryFragment mf;
-    if (!RunCustomTestProlog(&mf)) return;
-    mf.FragmentCoherenceTest();
-    RunCustomTestEpilog(&mf);
+  // Declared before the test object so the variable is restored after Close().
+  RestoreEnvironmentVariable restore_fragment(kSystemFragmentEnv, SystemFragmentSetting().c_str());
+  MemoryFragment mf;
+  if (!RunCustomTestProlog(&mf)) return;
+  mf.FragmentCoherenceTest();
+  RunCustomTestEpilog(&mf);
 }
 
 TEST(rocrtstFunc, Memory_Fragment_Device_Kernarg_Test) {

@@ -233,6 +233,12 @@ class Flag {
     var = os::GetEnvVar("HSA_DISABLE_FRAGMENT_ALLOCATOR");
     disable_fragment_alloc_ = (var == "1") ? true : false;
 
+    // Switch for sub-allocating system memory from fragment blocks, on by default.
+    // Setting it to 0 gives every system request an allocation of its own.
+    // HSA_DISABLE_FRAGMENT_ALLOCATOR=1 overrides it.
+    var = os::GetEnvVar("HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR");
+    enable_system_fragment_alloc_ = (var == "0") ? false : true;
+
     // Opt-in debug switch: make GPU device-local memory (all pools) non-host-accessible so
     // that CPU loads/stores fault instead of working through the implicit CPU mapping.
     device_mem_no_host_access_ = IsEnvVarTruthy("HSA_DEVICE_MEM_NO_HOST_ACCESS");
@@ -453,6 +459,8 @@ class Flag {
 
   bool disable_fragment_alloc() const { return disable_fragment_alloc_; }
 
+  bool enable_system_fragment_alloc() const { return enable_system_fragment_alloc_; }
+
   bool device_mem_no_host_access() const { return device_mem_no_host_access_; }
 
   bool rev_copy_dir() const { return rev_copy_dir_; }
@@ -649,6 +657,7 @@ class Flag {
   bool report_tool_register_failures_ = false;
   bool disable_tool_register_ = false;
   bool disable_fragment_alloc_;
+  bool enable_system_fragment_alloc_ = true;
   bool device_mem_no_host_access_ = false;
   bool rev_copy_dir_;
   bool fine_grain_pcie_;

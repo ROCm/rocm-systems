@@ -302,6 +302,34 @@ class HostQueue : public CommandQueue {
     size_ = 0;
   }
 
+  //! Hands the submitted batch over to the caller, if \p last is still the last enqueued command,
+  //! so the batch holds no command submitted after it. The caller holds vdev()->execution().
+  Command* TakeSubmissionBatch(const Command* last) {
+    if ((last == nullptr) || (last != lastEnqueueCommand_)) {
+      return nullptr;
+    }
+    Command* batch = head_;
+    ResetSubmissionBatch();
+    return batch;
+  }
+
+  //! Detaches the commands at the head of the submitted batch, up to the first one \p finished
+  //! rejects, and returns them as a list of their own. The caller holds vdev()->execution().
+  template <typename Finished> Command* TakeFinishedSubmissions(Finished&& finished) {
+    Command* const first = head_;
+    Command* last = nullptr;
+    while ((head_ != nullptr) && finished(*head_)) {
+      last = head_;
+      head_ = head_->getNext();
+      size_--;
+    }
+    if (last == nullptr) {
+      return nullptr;
+    }
+    last->setNext(nullptr);
+    return first;
+  }
+
   //! Set queue status
   void SetQueueStatus() { isActive_ = true; }
 

@@ -904,6 +904,7 @@ class VirtualGPU : public device::VirtualDevice {
   void submitNativeFn(amd::NativeFnCommand& cmd) override;
   void submitMarker(amd::Marker& cmd) override;
   void CompleteCpuWait(amd::Command& cmd) override;
+  void CompleteFinishedCommands(amd::HostQueue& queue, amd::Command* last) override;
   void submitAccumulate(amd::AccumulateCommand& cmd) override;
   void submitAcquireExtObjects(amd::AcquireExtObjectsCommand& cmd) override;
   void submitReleaseExtObjects(amd::ReleaseExtObjectsCommand& cmd) override;
