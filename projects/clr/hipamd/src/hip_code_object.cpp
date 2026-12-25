@@ -199,13 +199,20 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar) {
             status, managedVar.c_str());
     return status;
   }
+  // "<var>.managed" must come with the "<var>" symbol, which holds the pointer to the managed
+  // memory. A code object without it is malformed.
+  auto it = vars_.find(managedVar);
+  if (it == vars_.end()) {
+    ClPrint(amd::LOG_ERROR, amd::LOG_API, "Cannot find the managed device variable:%s",
+            managedVar.c_str());
+    return hipErrorInvalidImage;
+  }
   // Allocate managed memory for these symbols
   status = ihipMallocManaged(&pointer, mem->getSize(), 0, /*use_host_ptr=*/false,
                              ManagedMemOwner::kModuleVariable);
   guarantee(status == hipSuccess, "Status %d, failed to allocate managed memory", status);
 
   // update as manager variable and set managed memory pointer and size
-  auto it = vars_.find(managedVar);
   it->second->SetManagedVarInfo(pointer, mem->getSize());
 
   // copy initial value to the managed variable to the managed memory allocated
@@ -265,6 +272,9 @@ hipError_t DynCO::populateDynGlobalVars() {
       std::string managedVar = elem;
       managedVar.erase(managedVar.length() - managedVarExt.length(), managedVarExt.length());
       err = initDynManagedVars(managedVar);
+      if (err != hipSuccess) {
+        return err;
+      }
     }
   }
   return err;
