@@ -4832,11 +4832,18 @@ void check_permlane_swap_results(bool observe) {
             cu->write_vgpr(base, lane, 0xD0000000u | lane);
             cu->write_vgpr(base + 1, lane, 0x50000000u | lane);
           }
-          // Exercise both ways of suppressing writes to inactive lanes.
+          // Exercise both ways of suppressing writes to inactive lanes, and verify
+          // VCC and TRAPSTS remain untouched (qualified on MI350X gfx950).
+          const uint64_t expected_vcc =
+              wave_size == 64 ? 0x123456789abcdef0ULL : 0x000000009abcdef0ULL;
+          wf->set_vcc_raw(expected_vcc);
+          wf->set_trapsts(0x55u);
           wf->set_exec(observe ? exec : full_exec);
           wf->set_vgpr_write_mask(observe ? full_exec : exec);
           observed->writes.clear();
           ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+          EXPECT_EQ(wf->vcc(), expected_vcc);
+          EXPECT_EQ(wf->trapsts(), 0x55u);
           uint64_t writes[2] = {};
           for (const auto &[reg, lanes] : observed->writes) {
             ASSERT_GE(reg, base);

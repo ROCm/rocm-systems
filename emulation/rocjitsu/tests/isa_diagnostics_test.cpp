@@ -482,8 +482,9 @@ TEST_P(IsaDiagnosticsTest, Cdna4LdsTransposeWarningPreservesMemoryRequests) {
     EXPECT_EQ(data->lane_mask, ~uint64_t{0});
     EXPECT_EQ(data->exec_mask, ~uint64_t{0});
     EXPECT_EQ(data->elem_size * data->num_elems, read.bytes);
+    const uint64_t expected_offset = read.bytes == 12 ? 0u : 4u;
     for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
-      EXPECT_EQ(data->per_lane_addr[lane], lane * 64 + 4 + wf->lds_base());
+      EXPECT_EQ(data->per_lane_addr[lane], lane * 64 + expected_offset + wf->lds_base());
     }
   }
 }

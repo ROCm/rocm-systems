@@ -397,42 +397,66 @@ TEST_P(LegacyMathRegression, LegacyMathDecodesAndExecutesBothForms) {
   }
 }
 
-// The same truth table uses a full-word destination on gfx950, but a half write on gfx1250.
+// Both gfx950 (MI350X) and gfx1250 select B16 halves via OP_SEL[3:0] and preserve the
+// unselected destination half; B32 writes the full 32-bit truth-table result.
 TEST_P(NumericEncodingRegression, Bitop3TruthTableAndHalfPublication) {
   const bool is_cdna5 = GetParam() == rocjitsu::IsaFamily::Cdna5;
   constexpr uint32_t a = 0x1234abcdU, b = 0xff00aa55U, c = 0x55558888U;
+  constexpr uint32_t initial = 0xa5a55a5aU;
   put(0, a);
   put(1, b);
   put(2, c);
   wave_->set_exec(0x3333333333333333ULL);
+  auto select_half = [](uint32_t v, bool high) { return (v >> (high ? 16 : 0)) & 0xffffU; };
   for (bool half : {false, true}) {
     for (uint32_t table : {0x96U, 0xcaU}) {
-      uint32_t result = table == 0x96 ? a ^ b ^ c : (a & b) | (~a & c);
-      if (half) {
-        result = (result & 0xffffU) | (is_cdna5 ? 0xdead0000U : 0U);
-      }
-      // Populate only encoding fields: ABS/NEG/OMOD encode the table, not source modifiers.
-      auto encode = [&](auto inst, uint16_t op, uint32_t encoding) {
-        inst.encoding = encoding;
-        inst.op = op;
-        inst.vdst = 4;
-        inst.src0 = 256;
-        inst.src1 = 257;
-        inst.src2 = 258;
-        inst.omod = table >> 6;
-        inst.abs = (table >> 3) & 7;
-        inst.neg = table & 7;
-        inst.clamp = 1;
-        return std::bit_cast<std::array<uint32_t, 2>>(inst);
-      };
-      if (is_cdna5) {
-        check(encode(cdna5::Vop3MachineInst{},
-                     half ? cdna5::kVBitop3B16Vop3 : cdna5::kVBitop3B32Vop3, 0x35),
-              result);
-      } else {
-        check(encode(cdna4::Vop3MachineInst{},
-                     half ? cdna4::kVBitop3B16Vop3 : cdna4::kVBitop3B32Vop3, 0x34),
-              result);
+      static constexpr uint8_t kOpsels[] = {0x0U, 0x2U, 0xdU, 0xfU};
+      for (size_t opsel_idx = 0; opsel_idx < (half ? 4U : 1U); ++opsel_idx) {
+        const uint8_t opsel = kOpsels[opsel_idx];
+        uint32_t result = 0;
+        if (!half) {
+          result = table == 0x96 ? a ^ b ^ c : (a & b) | (~a & c);
+        } else {
+          const uint32_t ha = select_half(a, (opsel & 1U) != 0);
+          const uint32_t hb = select_half(b, (opsel & 2U) != 0);
+          const uint32_t hc = select_half(c, (opsel & 4U) != 0);
+          const uint32_t hres = (table == 0x96 ? ha ^ hb ^ hc : (ha & hb) | (~ha & hc)) & 0xffffU;
+          result = (opsel & 8U) ? (initial & 0x0000ffffU) | (hres << 16)
+                                : (initial & 0xffff0000U) | hres;
+        }
+        // Populate only encoding fields: ABS/NEG/OMOD encode the table, not source modifiers.
+        auto encode = [&](auto inst, uint16_t op, uint32_t encoding) {
+          inst.encoding = encoding;
+          inst.op = op;
+          inst.vdst = 4;
+          if constexpr (requires { inst.op_sel = opsel; }) {
+            inst.op_sel = opsel;
+          } else {
+            inst.opsel = opsel;
+          }
+          inst.src0 = 256;
+          inst.src1 = 257;
+          inst.src2 = 258;
+          inst.omod = table >> 6;
+          inst.abs = (table >> 3) & 7;
+          inst.neg = table & 7;
+          inst.clamp = 1;
+          return std::bit_cast<std::array<uint32_t, 2>>(inst);
+        };
+        const auto words =
+            is_cdna5 ? encode(cdna5::Vop3MachineInst{},
+                              half ? cdna5::kVBitop3B16Vop3 : cdna5::kVBitop3B32Vop3, 0x35)
+                     : encode(cdna4::Vop3MachineInst{},
+                              half ? cdna4::kVBitop3B16Vop3 : cdna4::kVBitop3B32Vop3, 0x34);
+        std::unique_ptr<Instruction> decoded(decode_valid(*decoder_, words.data()));
+        ASSERT_NE(decoded, nullptr);
+        ASSERT_NE(decoded->dst_operand(0), nullptr);
+        EXPECT_EQ(decoded->dst_operand(0)->register_byte_mask(),
+                  half ? ((opsel & 8U) ? 0xcU : 0x3U) : 0xfU);
+        EXPECT_EQ(decoded->dst_operand(0)->preserve_unwritten_bytes(), half);
+        wave_->set_trapsts(0x55U);
+        check(words, result, initial);
+        EXPECT_EQ(wave_->trapsts(), 0x55U);
       }
     }
   }
@@ -450,12 +474,56 @@ TEST_P(NumericEncodingRegression, PrngUsesFeedbackAndExecMask) {
     wave_->set_exec(mask);
     for (const auto &[input, expected] : cases) {
       put(0, input);
+      wave_->set_trapsts(0x55U);
       check(vop1(is_cdna5 ? cdna5::kVPrngB32Vop1 : cdna4::kVPrngB32Vop1), expected);
-      check(is_cdna5 ? cdna5::build_vop3(cdna5::kVPrngB32Vop3, {.vdst = 4, .src0 = 256})
-                     : vop3(cdna4::kVPrngB32Vop3),
-            expected);
+      EXPECT_EQ(wave_->trapsts(), 0x55U);
+      auto vop3_words = is_cdna5 ? cdna5::build_vop3(cdna5::kVPrngB32Vop3, {.vdst = 4, .src0 = 256})
+                                 : vop3(cdna4::kVPrngB32Vop3);
+      if (!is_cdna5) {
+        auto inst = std::bit_cast<cdna4::Vop3MachineInst>(vop3_words);
+        inst.clamp = 1;
+        vop3_words = std::bit_cast<std::array<uint32_t, 2>>(inst);
+      }
+      check(vop3_words, expected);
+      EXPECT_EQ(wave_->trapsts(), 0x55U);
     }
     if (!is_cdna5) {
+      // MI350X qualifies V_PRNG_B32 across SDWA (BYTE_2) and DPP16 (quad_perm:[1,0,3,2])
+      // without touching TRAPSTS.
+      cdna4::Vop1VopSdwaMachineInst sdwa{};
+      sdwa.encoding = 0x3f;
+      sdwa.op = cdna4::kVPrngB32Vop1;
+      sdwa.vdst = 4;
+      sdwa.src0 = amdgpu::SRC_SDWA;
+      sdwa.vsrc0 = 0;
+      sdwa.dst_sel = amdgpu::sdwa::DWORD;
+      sdwa.dst_unused = amdgpu::sdwa::UNUSED_PAD;
+      sdwa.src0_sel = amdgpu::sdwa::BYTE_2;
+      put(0, 0x12803456U);
+      wave_->set_trapsts(0x55U);
+      check(std::bit_cast<std::array<uint32_t, 2>>(sdwa), 0x00000100U);
+      EXPECT_EQ(wave_->trapsts(), 0x55U);
+
+      auto dpp = std::bit_cast<cdna4::Vop1VopDppMachineInst>(std::array{
+          cdna4::build_vop1(cdna4::kVPrngB32Vop1, {.src0 = amdgpu::SRC_DPP, .vdst = 4})[0], 0u});
+      dpp.vsrc0 = 0;
+      dpp.dpp_ctrl = 0xb1; // quad_perm:[1,0,3,2].
+      dpp.bank_mask = dpp.row_mask = 15;
+      const auto words = std::bit_cast<std::array<uint32_t, 2>>(dpp);
+      put(4, 0xdeadbeef);
+      for (unsigned lane = 0; lane < wave_->wf_size(); ++lane) {
+        cu_->write_vgpr(wave_->vgpr_alloc().base, lane, cases[lane % cases.size()][0]);
+      }
+      wave_->set_trapsts(0x55U);
+      std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
+      ASSERT_NE(instruction, nullptr);
+      ASSERT_TRUE(cu_->execute_instruction(instruction.get(), *wave_).succeeded());
+      EXPECT_EQ(wave_->trapsts(), 0x55U);
+      for (unsigned lane = 0; lane < wave_->wf_size(); ++lane) {
+        EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, lane),
+                  mask & (uint64_t{1} << lane) ? cases[(lane ^ 1) % cases.size()][1] : 0xdeadbeefu)
+            << "lane=" << lane;
+      }
       continue;
     }
 

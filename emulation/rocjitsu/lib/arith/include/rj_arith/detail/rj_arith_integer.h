@@ -1135,8 +1135,9 @@ int rj_internal_arith_v_bfrev_b32_w32(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a);
 
 // Shift signed A/B by C & 31, saturate to signed/unsigned bytes, and pack A below B.
-// HIGH_D selects the destination half; the other half and inactive lanes are preserved.
-// CLAMP is accepted but saturation is unconditional. Source half selectors are unsupported.
+// HIGH_D selects the destination half; the other half and inactive lanes are preserved
+// (qualified on MI350X gfx950). CLAMP is accepted but saturation is unconditional.
+// Source half selectors are unsupported.
 int rj_internal_arith_v_ashr_pk_u8_i32_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, const uint32_t *b, const uint32_t *c);
@@ -1246,7 +1247,8 @@ int rj_internal_arith_v_lshl_add_u64_w64(uint64_t flags, uint64_t exec_mask,
 
 // Advance the stochastic-rounding LFSR: (A << 1) XOR 0xc5 when A has its top bit set.
 // A and D each use one VGPR. Inactive lanes are preserved; whole-VGPR overlap is allowed.
-// CLAMP is ignored, DPP routes A, and other modifiers are rejected. All semantics are exact.
+// CLAMP is ignored, DPP/SDWA route A, and other modifiers are rejected. All semantics are
+// exact (qualified on MI350X gfx950 across VOP1/VOP3/SDWA/DPP16 with TRAPSTS untouched).
 int rj_internal_arith_v_prng_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *d, const uint32_t *a);
 
@@ -1256,7 +1258,8 @@ int rj_internal_arith_v_prng_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_
 // BITOP3 applies the low eight instruction_flags bits as a truth table to each bit.
 // Index = (A_bit << 2) | (B_bit << 1) | C_bit. These bits are not ALU NEG/ABS/OMOD.
 // Each operand occupies one VGPR. B16 selects halves with HIGH_A/B/C/D and preserves
-// the other destination half. CLAMP is ignored; DPP routes A. All semantics are exact.
+// the other destination half (qualified on MI350X gfx950). CLAMP is ignored; DPP routes A.
+// All semantics are exact.
 constexpr uint32_t RJ_INTERNAL_ARITH_BITOP3_TABLE_MASK = 0xffU;
 
 int rj_internal_arith_v_bitop3_b32_w32(uint64_t flags, uint32_t exec_mask,
