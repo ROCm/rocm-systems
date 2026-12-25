@@ -40,6 +40,7 @@
 #include "amd_smi/impl/amd_smi_cper.h"
 #include "amd_smi/impl/amd_smi_gpu_device.h"
 #include "amd_smi/impl/amd_smi_gpu_mutex.h"
+#include "amd_smi/impl/amd_smi_hsmp_testing.h"
 #include "amd_smi/impl/amd_smi_kfd_process_list.h"
 #include "amd_smi/impl/amd_smi_nic_stats.h"
 #include "amd_smi/impl/amd_smi_processor.h"
@@ -8033,7 +8034,7 @@ amdsmi_status_t amdsmi_set_cpu_pwr_efficiency_mode(amdsmi_processor_handle proce
     if (ret != AMDSMI_STATUS_SUCCESS) return ret;
 
     // Check if utilization and ppt_limit are valid for this family/model/mode combination
-    if ((0x1A == cpu_family) && ((cpu_model >= 0x50) && (cpu_model <= 0x5F))) {
+    if (smi_hsmp_is_family_1ah_model_50h_5fh(cpu_family, cpu_model)) {
       // User has to provide utilization and ppt limit when power_efficiency_mode is 4 or 5 , for
       // family 0x1A and model 0x50 onwards
       if ((pwreffmode_util > AMDSMI_MAX_POWER_EFFICIENCY_UTIL) ||
@@ -8330,6 +8331,84 @@ amdsmi_status_t amdsmi_set_cpu_xgmi_width(amdsmi_processor_handle processor_hand
   return AMDSMI_STATUS_SUCCESS;
 }
 
+bool smi_hsmp_is_family_1ah_model_50h_5fh(uint32_t family, uint32_t model) {
+  return family == 0x1A && model >= 0x50 && model <= 0x5F;
+}
+
+amdsmi_status_t smi_hsmp_readback_policy(uint32_t hsmp_proto_ver, uint32_t family, uint32_t model) {
+  if (hsmp_proto_ver < kSmiHsmpReadbackMinProto) return AMDSMI_STATUS_NOT_SUPPORTED;
+  if (!smi_hsmp_is_family_1ah_model_50h_5fh(family, model)) return AMDSMI_STATUS_NOT_SUPPORTED;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+namespace {
+// Gate for amdsmi_get_cpu_apb_status, amdsmi_get_cpu_xgmi_width and
+// amdsmi_get_cpu_df_pstate_range: HSMP protocol >= 7 and Family 1Ah Model 50h-5Fh.
+// Workaround: ESMI validates only sock_ind for these getters and does not enforce
+// HSMP protocol >= 7. Each getter reuses its setter's HSMP message with BIT(31) set,
+// so a firmware that ignores the read flag would turn the getter into a write.
+// The family/model range is observed, not documented.
+// Unconfirmed: which layer (ESMI, firmware or the status mapping) reports SUCCESS
+// on unsupported parts; see the setters below, which are not gated.
+// The same range gates power-efficiency modes 4 and 5. A later Family 1Ah model
+// above 5Fh is denied until smi_hsmp_is_family_1ah_model_50h_5fh() is updated.
+// ESMI's protocol/family/model lookups take no socket, so all sockets are
+// assumed to be the same part.
+amdsmi_status_t check_apb_xgmi_df_getters_supported() {
+  uint32_t hsmp_proto_ver = 0;
+  esmi_status_t ret = esmi_hsmp_proto_ver_get(&hsmp_proto_ver);
+  if (ret != ESMI_SUCCESS) return amd::smi::esmi_to_amdsmi_status(ret);
+  // Checked before the family/model lookups, so an old protocol reports
+  // NOT_SUPPORTED even when those lookups would fail.
+  if (hsmp_proto_ver < kSmiHsmpReadbackMinProto) return AMDSMI_STATUS_NOT_SUPPORTED;
+
+  uint32_t cpu_family = 0;
+  uint32_t cpu_model = 0;
+  amdsmi_status_t status = amdsmi_get_cpu_family(&cpu_family);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+  status = amdsmi_get_cpu_model(&cpu_model);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+
+  return smi_hsmp_readback_policy(hsmp_proto_ver, cpu_family, cpu_model);
+}
+
+// Common path of the three gated getters. The processor index is used as a
+// socket index, so a non-CPU handle is rejected instead of aliasing a socket.
+template <typename EsmiGet>
+amdsmi_status_t run_gated_cpu_getter(amdsmi_processor_handle processor_handle, EsmiGet esmi_get) {
+  amdsmi_processor_type_t type = AMDSMI_PROCESSOR_TYPE_UNKNOWN;
+  amdsmi_status_t status = amdsmi_get_processor_type(processor_handle, &type);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+  if (type != AMDSMI_PROCESSOR_TYPE_AMD_CPU) return AMDSMI_STATUS_INVAL;
+
+  char id[SIZE];
+  status = amdsmi_get_processor_info(processor_handle, SIZE, id);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+
+  status = check_apb_xgmi_df_getters_supported();
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+
+  errno = 0;
+  char* end = nullptr;
+  long sock = std::strtol(id, &end, 0);
+  if (errno != 0 || end == id || *end != '\0' || sock < 0 || sock > UINT8_MAX)
+    return AMDSMI_STATUS_INVAL;
+
+  esmi_status_t ret = esmi_get(static_cast<uint8_t>(sock));
+  return ret == ESMI_SUCCESS ? AMDSMI_STATUS_SUCCESS : amd::smi::esmi_to_amdsmi_status(ret);
+}
+}  // namespace
+
+amdsmi_status_t amdsmi_get_cpu_xgmi_width(amdsmi_processor_handle processor_handle, uint8_t* min,
+                                          uint8_t* max) {
+  AMDSMI_CHECK_INIT();
+
+  if (processor_handle == nullptr || min == nullptr || max == nullptr) return AMDSMI_STATUS_INVAL;
+
+  return run_gated_cpu_getter(
+      processor_handle, [&](uint8_t sock_ind) { return esmi_xgmi_width_get(sock_ind, min, max); });
+}
+
 amdsmi_status_t amdsmi_set_cpu_gmi3_link_width_range(amdsmi_processor_handle processor_handle,
                                                      uint8_t min_link_width,
                                                      uint8_t max_link_width) {
@@ -8388,6 +8467,18 @@ amdsmi_status_t amdsmi_cpu_apb_disable(amdsmi_processor_handle processor_handle,
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
 
   return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_cpu_apb_status(amdsmi_processor_handle processor_handle,
+                                          uint8_t* apb_disabled, uint8_t* pstate) {
+  AMDSMI_CHECK_INIT();
+
+  if (processor_handle == nullptr || apb_disabled == nullptr || pstate == nullptr)
+    return AMDSMI_STATUS_INVAL;
+
+  return run_gated_cpu_getter(processor_handle, [&](uint8_t sock_ind) {
+    return esmi_apb_status_get(sock_ind, apb_disabled, pstate);
+  });
 }
 
 amdsmi_status_t amdsmi_set_cpu_socket_lclk_dpm_level(amdsmi_processor_handle processor_handle,
@@ -8476,6 +8567,18 @@ amdsmi_status_t amdsmi_set_cpu_df_pstate_range(amdsmi_processor_handle processor
   if (status != AMDSMI_STATUS_SUCCESS) return amdsmi_errno_to_esmi_status(status);
 
   return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_cpu_df_pstate_range(amdsmi_processor_handle processor_handle,
+                                               uint8_t* min_pstate, uint8_t* max_pstate) {
+  AMDSMI_CHECK_INIT();
+
+  if (processor_handle == nullptr || min_pstate == nullptr || max_pstate == nullptr)
+    return AMDSMI_STATUS_INVAL;
+
+  return run_gated_cpu_getter(processor_handle, [&](uint8_t sock_ind) {
+    return esmi_df_pstate_range_get(sock_ind, min_pstate, max_pstate);
+  });
 }
 
 amdsmi_status_t amdsmi_get_cpu_current_io_bandwidth(amdsmi_processor_handle processor_handle,

@@ -53,6 +53,9 @@ class FakeCpu:
         self.power_cap = {"s0": 550000, "s1": 540000}
         self.lclk = {"s0": (0, 2), "s1": (0, 2)}
         self.boost = {"c0": 3700, "c1": 3600}
+        self.apb = {"s0": {"apb_disabled": 0, "pstate": 0}, "s1": {"apb_disabled": 1, "pstate": 2}}
+        self.df = {"s0": (0, 2), "s1": (0, 2)}
+        self.xgmi = {"s0": (0, 2), "s1": (1, 2)}
         self.calls = []
         self.overrides = {}
 
@@ -61,6 +64,9 @@ class FakeCpu:
             self.pwr_mode[s], self.power_cap[s], self.lclk[s] = (0, 0, 0), 0, (0, 0)
         for c in self.boost:
             self.boost[c] = 400
+        for s in self.apb:
+            self.apb[s] = {"apb_disabled": 1, "pstate": 7}
+            self.df[s], self.xgmi[s] = (5, 5), (0, 0)
 
     def _setter(self, name, state):
         def set_value(handle, *value):
@@ -72,6 +78,17 @@ class FakeCpu:
     def _set_lclk(self, handle, nbio_id, low, high):
         self.calls.append(("lclk_dpm_level", handle, (nbio_id, low, high)))
         self.lclk[handle] = (low, high)
+
+    def _set_apb(self, enabled):
+        def set_apb(handle, *pstate):
+            self.calls.append(("apb_status", handle, "enable" if enabled else pstate[0]))
+            self.apb[handle] = (
+                {"apb_disabled": 0, "pstate": 0}
+                if enabled
+                else {"apb_disabled": 1, "pstate": pstate[0]}
+            )
+
+        return set_apb
 
     def patches(self):
         api = {
@@ -86,6 +103,19 @@ class FakeCpu:
                 "nbio_max_dpm_level": self.lclk[h][1],
             },
             "amdsmi_get_cpu_core_boostlimit": lambda h: self.boost[h],
+            "amdsmi_get_cpu_apb_status": lambda h: dict(self.apb[h]),
+            "amdsmi_get_cpu_df_pstate_range": lambda h: {
+                "min_pstate": self.df[h][0],
+                "max_pstate": self.df[h][1],
+            },
+            "amdsmi_get_cpu_xgmi_width": lambda h: {
+                "min_width": self.xgmi[h][0],
+                "max_width": self.xgmi[h][1],
+            },
+            "amdsmi_cpu_apb_enable": self._set_apb(True),
+            "amdsmi_cpu_apb_disable": self._set_apb(False),
+            "amdsmi_set_cpu_df_pstate_range": self._setter("df_pstate_range", self.df),
+            "amdsmi_set_cpu_xgmi_width": self._setter("xgmi_width", self.xgmi),
             "amdsmi_set_cpu_pwr_efficiency_mode": self._setter(
                 "pwr_efficiency_mode", self.pwr_mode
             ),
@@ -132,6 +162,12 @@ class TestCpuStateRestore(unittest.TestCase):
                 ("socket_power_cap", "s1", 540000),
                 ("lclk_dpm_level", "s0", (0, 0, 2)),
                 ("lclk_dpm_level", "s1", (0, 0, 2)),
+                ("df_pstate_range", "s0", (0, 2)),
+                ("df_pstate_range", "s1", (0, 2)),
+                ("apb_status", "s0", "enable"),
+                ("apb_status", "s1", 2),
+                ("xgmi_width", "s0", (0, 2)),
+                ("xgmi_width", "s1", (1, 2)),
                 ("core_boostlimit", "c0", 3700),
                 ("core_boostlimit", "c1", 3600),
             ],
@@ -192,6 +228,52 @@ class TestCpuStateRestore(unittest.TestCase):
                     f"RESTORE FAILED: socket_power_cap socket 0 {reason}, expected 550000", lines
                 )
                 self.assertEqual(self.cpu.boost, {"c0": 3700, "c1": 3600})
+
+    def test_apb_compares_equal_while_enabled_whatever_pstate_reads(self):
+        self._run(lambda: self.cpu.apb["s0"].update(pstate=0xFF))
+        self.assertEqual(self.cpu.calls, [])
+
+    def test_hsmp_readback_settings_fail_when_the_value_does_not_take(self):
+        noop = lambda *_args: None
+        cases = (
+            ("df_pstate_range", "amdsmi_set_cpu_df_pstate_range"),
+            ("apb_status", "amdsmi_cpu_apb_disable"),
+            ("apb_status", "amdsmi_cpu_apb_enable"),
+            ("xgmi_width", "amdsmi_set_cpu_xgmi_width"),
+        )
+        for name, setter in cases:
+            with self.subTest(setting=name, setter=setter):
+                self.cpu = FakeCpu()
+                self.cpu.overrides[setter] = noop
+                lines = self._failure_lines(self.cpu.clobber)
+                self.assertTrue(any(f"RESTORE FAILED: {name} socket " in line for line in lines))
+
+    def test_later_write_that_changes_an_earlier_setting_fails(self):
+        def apb_disable_moves_df_range(handle, pstate):
+            self.cpu.apb[handle] = {"apb_disabled": 1, "pstate": pstate}
+            self.cpu.df[handle] = (5, 5)
+
+        self.cpu.overrides["amdsmi_cpu_apb_disable"] = apb_disable_moves_df_range
+        lines = self._failure_lines(self.cpu.clobber)
+        prefix = "RESTORE FAILED: df_pstate_range socket 1 is"
+        self.assertTrue(any(line.startswith(prefix) for line in lines))
+
+    def test_unchanged_setting_is_reread_after_all_writes(self):
+        def apb_disable_zeroes_power_cap(handle, pstate):
+            self.cpu.apb[handle] = {"apb_disabled": 1, "pstate": pstate}
+            self.cpu.power_cap[handle] = 0
+
+        self.cpu.overrides["amdsmi_cpu_apb_disable"] = apb_disable_zeroes_power_cap
+        lines = self._failure_lines(
+            lambda: self.cpu.apb.update(s1={"apb_disabled": 1, "pstate": 7})
+        )
+        self.assertEqual(self.cpu.calls, [])
+        self.assertIn("RESTORE FAILED: socket_power_cap socket 1 is 0, expected 540000", lines)
+
+    def test_write_error_is_reported_once(self):
+        self.cpu.overrides["amdsmi_set_cpu_socket_power_cap"] = _fail
+        lines = self._failure_lines(self.cpu.clobber)
+        self.assertEqual(sum("socket_power_cap socket 0" in line for line in lines), 1)
 
     def test_unreadable_value_is_written_and_confirmed(self):
         reads = {"fail_next": False}
