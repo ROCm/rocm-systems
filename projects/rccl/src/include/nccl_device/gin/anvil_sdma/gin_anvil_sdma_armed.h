@@ -6,11 +6,12 @@
 
 // Experimental, RCCL-only: pre-armed puts on the GIN Anvil SDMA backend, gfx1250 only.
 //
-// An armed channel is an SDMA queue of its own to one peer on the same host. A device thread posts
-// puts on it ahead of time (rcclGinArmedPost): each is one COPY_LINEAR_WAIT_SIGNAL packet that waits
-// until the channel's trigger word reaches the put's sequence number, copies, then adds 1 to a GIN
-// signal on the peer. The queue parks on the first put not yet released. rcclGinArmedSend releases the
-// next posted put with a single store, so building and submitting packets is off the critical path;
+// An armed channel is an SDMA queue of its own to one peer, on the same host or, in an MI450 fabric
+// pod, on another host (through its fabric-mapped memory). A device thread posts puts on it ahead of
+// time (rcclGinArmedPost): each is one COPY_LINEAR_WAIT_SIGNAL packet that waits until the channel's
+// trigger word reaches the put's sequence number, copies, then adds 1 to a GIN signal on the peer.
+// The queue parks on the first put not yet released. rcclGinArmedSend releases the next posted put
+// with a single store, so building and submitting packets is off the critical path;
 // rcclGinArmedSendMany does the same for several channels with one fence. A group of channels
 // (ncclGinAnvilArmedGroupCreate) shares one trigger word, so rcclGinArmedGroupSend sends a round, the
 // next put on every member, with a single store. The receiver waits with the ordinary gin.waitSignal.
@@ -67,9 +68,10 @@ struct ncclGinAnvilArmedChannel {
 typedef struct ncclGinAnvilArmedChannel* ncclGinAnvilArmedChannel_t;
 
 /**
- * Creates an armed channel from this rank to `peer` (a world rank on the same host). Needs the GIN
- * Anvil SDMA backend active on `comm` and a gfx1250 GPU; returns ncclInvalidUsage otherwise, or when
- * the process already holds RCCL_GIN_ARMED_MAX_QUEUES SDMA queues on the GPU. `depth` 0 picks
+ * Creates an armed channel from this rank to `peer` (a world rank on the same host, or on another
+ * host where the GIN Anvil SDMA backend spans hosts in an MI450 fabric pod). Needs the GIN Anvil SDMA
+ * backend active on `comm` and a gfx1250 GPU; returns ncclInvalidUsage otherwise, or when the process
+ * already holds RCCL_GIN_ARMED_MAX_QUEUES SDMA queues on the GPU. `depth` 0 picks
  * NCCL_GIN_ANVIL_ARMED_DEPTH_DEFAULT; it is capped at NCCL_GIN_ANVIL_ARMED_DEPTH_MAX. Not collective.
  */
 NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth,
