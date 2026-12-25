@@ -515,10 +515,18 @@ make_snapshot_storage(const capture_context_t& ctx, storage_budgets_t budgets)
 }
 
 bool
-region_is_live(const snapshot_region_t& region, const memory_tracker::tracked_map_t& inventory)
+region_is_live(const snapshot_region_t&             region,
+               const memory_tracker::tracked_map_t& inventory,
+               const memory_tracker::tracked_map_t* fine_grained_inventory = nullptr)
 {
     if(region.liveness == liveness_kind::module_variable) return true;
     if(region.liveness == liveness_kind::retired) return false;
+    if(region.liveness == liveness_kind::tracked_fine_grained_device)
+    {
+        if(fine_grained_inventory == nullptr) return false;
+        auto itr = fine_grained_inventory->find(region.live_address);
+        return itr != fine_grained_inventory->end() && itr->second.size >= region.size;
+    }
     auto itr = inventory.find(region.live_address);
     return itr != inventory.end() && itr->second.size >= region.size;
 }
@@ -702,13 +710,16 @@ snap(const capture_context_t& ctx, storage_budgets_t budgets, const batch_copy_f
     // capture below reports through ok==false, and snap()'s contract is that the caller declines
     // replay and runs the dispatch once. Aborting here instead would kill the application over an
     // opt-in beta feature, and a large allocation inventory is exactly when it would happen.
-    auto inventory = memory_tracker::alloc_map_t{};
-    auto scan      = module_variable_scan_t{};
+    auto inventory    = memory_tracker::alloc_map_t{};
+    auto fine_grained = memory_tracker::alloc_map_t{};
+    auto scan         = module_variable_scan_t{};
     try
     {
         inventory = memory_tracker::snap_inventory(ctx.agent);
-        scan      = discover_module_variables(ctx.agent);
-        out.regions.reserve(inventory.size() + scan.found.size());
+        if(ctx.include_fine_grained_device)
+            fine_grained = memory_tracker::snap_fine_grained_device_inventory(ctx.agent);
+        scan = discover_module_variables(ctx.agent);
+        out.regions.reserve(inventory.size() + fine_grained.size() + scan.found.size());
     } catch(const std::bad_alloc&)
     {
         LOG_FIRST_N(WARNING, 1) << "kernel-replay snapshot: out of memory reserving metadata; "
@@ -733,6 +744,15 @@ snap(const capture_context_t& ctx, storage_budgets_t budgets, const batch_copy_f
         if(size == 0) continue;
         out.regions.emplace_back(snapshot_region_t{size, ptr, liveness_kind::tracked_allocation});
     }
+
+    for(const auto& [ptr, size] : fine_grained)
+    {
+        if(size == 0) continue;
+        out.regions.emplace_back(
+            snapshot_region_t{size, ptr, liveness_kind::tracked_fine_grained_device});
+    }
+
+    out.includes_fine_grained_device = !fine_grained.empty();
 
     for(const auto& var : scan.found)
     {
@@ -839,14 +859,16 @@ snap(const capture_context_t& ctx, storage_budgets_t budgets, const batch_copy_f
     }
     out.batched = static_cast<bool>(batch_copy);
 
-    // One inventory read lock covers every copy, including the batch, so no tracked region can be
-    // freed while it is being read.
-    size_t     captured_regions = 0;
-    const auto status           = memory_tracker::inventory().rlock([&](const auto& map) {
-        out.inventory_generation = memory_tracker::inventory_generation();
+    // One inventory read lock (plus the fine-grained device lock when included, in canonical order)
+    // covers every copy, including the batch, so no tracked region can be freed while it is read.
+    size_t captured_regions = 0;
+    auto   run_capture      = [&](const memory_tracker::tracked_map_t& map,
+                           const memory_tracker::tracked_map_t* fg_map) -> hsa_status_t {
+        out.inventory_generation    = memory_tracker::inventory_generation();
+        out.fine_grained_generation = memory_tracker::fine_grained_device_generation();
         for(auto& region : out.regions)
         {
-            if(region_is_live(region, map))
+            if(region_is_live(region, map, fg_map))
             {
                 ++captured_regions;
                 continue;
@@ -871,6 +893,15 @@ snap(const capture_context_t& ctx, storage_budgets_t budgets, const batch_copy_f
             if(copy_status != HSA_STATUS_SUCCESS) return copy_status;
         }
         return batch.empty() ? HSA_STATUS_SUCCESS : batch_copy(batch);
+    };
+
+    const auto status = memory_tracker::inventory().rlock([&](const auto& map) {
+        if(out.includes_fine_grained_device)
+        {
+            return memory_tracker::fine_grained_device_inventory().rlock(
+                [&](const auto& fg_map) { return run_capture(map, &fg_map); });
+        }
+        return run_capture(map, nullptr);
     });
 
     if(status != HSA_STATUS_SUCCESS)
@@ -913,12 +944,12 @@ restore_locked(const snapshot_t& snapshot, const memory_tracker::tracked_map_t& 
     if(!snapshot.complete()) return false;
     if(snapshot.extents.empty()) return true;
 
-    size_t     restored = 0;
-    const auto status   = [&]() {
+    size_t restored    = 0;
+    auto   run_restore = [&](const memory_tracker::tracked_map_t* fg_inventory) -> hsa_status_t {
         for(const auto& extent : snapshot.extents)
         {
             const auto& region = snapshot.regions.at(extent.region_index);
-            if(!region_is_live(region, inventory))
+            if(!region_is_live(region, inventory, fg_inventory))
             {
                 ROCP_WARNING << fmt::format(
                     "kernel-replay restore: skipping region {} ({}B) that is no longer live",
@@ -933,6 +964,15 @@ restore_locked(const snapshot_t& snapshot, const memory_tracker::tracked_map_t& 
             ++restored;
         }
         return HSA_STATUS_SUCCESS;
+    };
+
+    const auto status = [&]() {
+        if(snapshot.includes_fine_grained_device)
+        {
+            return memory_tracker::fine_grained_device_inventory().rlock(
+                [&](const auto& fg_inventory) { return run_restore(&fg_inventory); });
+        }
+        return run_restore(nullptr);
     }();
 
     if(status != HSA_STATUS_SUCCESS)
@@ -980,15 +1020,18 @@ restore(const snapshot_t& snapshot, const batch_copy_fn_t& batch_copy)
     size_t restored = 0;
     size_t skipped  = 0;
 
-    const auto status = memory_tracker::inventory().rlock([&](const auto& map) {
+    auto run_restore = [&](const memory_tracker::tracked_map_t& map,
+                           const memory_tracker::tracked_map_t* fg_map) -> hsa_status_t {
         // Nothing recorded or freed since the capture, so every captured region is still live.
         const auto unchanged =
-            memory_tracker::inventory_generation() == snapshot.inventory_generation;
+            memory_tracker::inventory_generation() == snapshot.inventory_generation &&
+            (!snapshot.includes_fine_grained_device ||
+             memory_tracker::fine_grained_device_generation() == snapshot.fine_grained_generation);
         for(const auto& extent : snapshot.extents)
         {
             const auto& region = snapshot.regions.at(extent.region_index);
-            const auto  live =
-                unchanged ? region.liveness != liveness_kind::retired : region_is_live(region, map);
+            const auto  live   = unchanged ? region.liveness != liveness_kind::retired
+                                           : region_is_live(region, map, fg_map);
             if(!live)
             {
                 ROCP_WARNING << fmt::format(
@@ -1017,6 +1060,15 @@ restore(const snapshot_t& snapshot, const batch_copy_fn_t& batch_copy)
         if(copy_status != HSA_STATUS_SUCCESS) return copy_status;
         restored += batch.size();
         return HSA_STATUS_SUCCESS;
+    };
+
+    const auto status = memory_tracker::inventory().rlock([&](const auto& map) {
+        if(snapshot.includes_fine_grained_device)
+        {
+            return memory_tracker::fine_grained_device_inventory().rlock(
+                [&](const auto& fg_map) { return run_restore(map, &fg_map); });
+        }
+        return run_restore(map, nullptr);
     });
 
     if(status != HSA_STATUS_SUCCESS)
@@ -1035,11 +1087,19 @@ restore(const snapshot_t& snapshot, const batch_copy_fn_t& batch_copy)
 }
 
 bool
-captured_regions_live(const snapshot_t& snapshot, const memory_tracker::tracked_map_t& inventory)
+captured_regions_live(const snapshot_t&                    snapshot,
+                      const memory_tracker::tracked_map_t& inventory,
+                      const memory_tracker::tracked_map_t* fine_grained_inventory)
 {
-    if(memory_tracker::inventory_generation() == snapshot.inventory_generation) return true;
+    const auto coarse_unchanged =
+        memory_tracker::inventory_generation() == snapshot.inventory_generation;
+    const auto fg_unchanged =
+        !snapshot.includes_fine_grained_device ||
+        memory_tracker::fine_grained_device_generation() == snapshot.fine_grained_generation;
+    if(coarse_unchanged && fg_unchanged) return true;
     for(const auto& region : snapshot.regions)
-        if(region.liveness != liveness_kind::retired && !region_is_live(region, inventory))
+        if(region.liveness != liveness_kind::retired &&
+           !region_is_live(region, inventory, fine_grained_inventory))
             return false;
     return true;
 }

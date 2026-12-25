@@ -82,6 +82,33 @@ record_free(void* ptr);
 alloc_map_t
 snap_inventory(hsa_agent_t agent);
 
+// Side inventory of live fine-grained/uncached GPU-owned device VRAM allocations (excluding
+// kernarg and executable allocations). Ordinary single-GPU kernel replay omits these regions, but
+// collective kernels (such as RCCL P2P channel rings and head/tail counters) keep device
+// synchronization state in fine-grained/uncached VRAM that must rewind in lockstep with
+// coarse-grained communicator state. Lock ordering: always acquire inventory() before
+// fine_grained_device_inventory() when holding both.
+alloc_map_t
+snap_fine_grained_device_inventory(hsa_agent_t agent);
+
+rocprofiler::common::Synchronized<tracked_map_t>&
+fine_grained_device_inventory();
+
+uint64_t
+fine_grained_device_generation();
+
+void
+note_fine_grained_device_change();
+
+template <typename Change>
+void
+modify_fine_grained_device_inventory(Change&& change)
+{
+    fine_grained_device_inventory().wlock([&](tracked_map_t& _map) {
+        if(change(_map)) note_fine_grained_device_change();
+    });
+}
+
 // Unlike the ptr->size snapshot, this view distinguishes allocations that reused a freed address.
 tracked_map_t
 snap_allocation_identity(hsa_agent_t agent);
