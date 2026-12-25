@@ -1554,3 +1554,68 @@ TEST(evaluate_ast, counter_reduction_dimension)
         }
     }
 }
+
+TEST(evaluate_ast, counter_alias_expansion)
+{
+    using namespace rocprofiler::counters;
+
+    auto base_rec_id = [](uint64_t counter_id) {
+        rocprofiler_counter_instance_id_t id = 0;
+        set_counter_in_rec(id, {.handle = counter_id});
+        return id;
+    };
+
+    std::unordered_map<std::string, Metric> metrics = {
+        {"VOORHEES", Metric("gfx9", "VOORHEES", "a", "1", "a", "", "", 0)},
+        {"max_BATES",
+         Metric("gfx9", "max_BATES", "C", "1", "C", "reduce(VOORHEES,max,[DIMENSION_XCC])", "", 1)},
+        {"ALIAS_REDUCE", Metric("gfx9", "ALIAS_REDUCE", "C", "1", "C", "max_BATES", "", 2)},
+        {"ALIAS_BASE", Metric("gfx9", "ALIAS_BASE", "a", "1", "a", "VOORHEES", "", 3)},
+        {"ALIAS_ALIAS", Metric("gfx9", "ALIAS_ALIAS", "a", "1", "a", "ALIAS_BASE", "", 4)}};
+
+    auto decode = std::unordered_map<uint64_t, std::vector<rocprofiler_record_counter_t>>{
+        {0,
+         construct_test_data_dim(
+             base_rec_id(0), {ROCPROFILER_DIMENSION_XCC, ROCPROFILER_DIMENSION_AID}, 4)}};
+
+    std::unordered_map<std::string, EvaluateAST> asts;
+    for(const auto& [val, metric] : metrics)
+    {
+        RawAST* ast = nullptr;
+        auto*   buf = yy_scan_string(metric.expression().empty() ? metric.name().c_str()
+                                                                 : metric.expression().c_str());
+        yyparse(&ast);
+        ASSERT_TRUE(ast) << metric.name();
+        asts.emplace(val, EvaluateAST({.handle = metric.id()}, metrics, *ast, "gfx9"));
+        yy_delete_buffer(buf);
+        delete ast;
+    }
+
+    auto evaluate = [&](const std::string& name) {
+        auto cache = std::vector<std::unique_ptr<std::vector<rocprofiler_record_counter_t>>>{};
+        asts.at(name).expand_derived(asts);
+        auto* records = asts.at(name).evaluate(decode, cache);
+        asts.at(name).set_out_id(*records);
+        auto values = std::vector<double>{};
+        for(const auto& rec : *records)
+        {
+            EXPECT_EQ(rec_to_counter_id(rec.id).handle, metrics.at(name).id()) << name;
+            values.emplace_back(rec.counter_value);
+        }
+        std::sort(values.begin(), values.end());
+        return values;
+    };
+
+    // an alias of a dimension-reduced counter keeps the reduce dimensions
+    auto reduced = evaluate("max_BATES");
+    EXPECT_EQ(reduced.size(), 4u);
+    EXPECT_EQ(evaluate("ALIAS_REDUCE"), reduced);
+
+    // an alias of an alias of a base counter resolves to the base counter
+    auto base = std::vector<double>{};
+    for(const auto& rec : decode.at(0))
+        base.emplace_back(rec.counter_value);
+    std::sort(base.begin(), base.end());
+    EXPECT_EQ(evaluate("ALIAS_BASE"), base);
+    EXPECT_NO_THROW(EXPECT_EQ(evaluate("ALIAS_ALIAS"), base));
+}
