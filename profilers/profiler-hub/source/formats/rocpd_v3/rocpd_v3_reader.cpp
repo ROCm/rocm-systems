@@ -1193,6 +1193,259 @@ rocpd_v3_reader::get_correlated_events(const reader_types::timeline_event_t& eve
     return all_events;
 }
 
+namespace
+{
+
+// Name and placement columns of each duration table, the same ones the
+// timeline statements select, so a member reads like its track row.
+struct group_table_t
+{
+    reader_types::event_type_t type;
+    const char*                table;
+    const char*                alias;
+    const char*                name;
+    const char*                location;
+    const char*                kernel_id;
+};
+
+constexpr std::array<group_table_t, 5> k_group_tables{ {
+    { reader_types::event_type_t::region,
+      "rocpd_region",
+      "R",
+      "R.name_id",
+      "NULL, NULL, NULL",
+      "NULL" },
+    { reader_types::event_type_t::kernel_dispatch,
+      "rocpd_kernel_dispatch",
+      "K",
+      "K.region_name_id",
+      "K.agent_id, K.queue_id, K.stream_id",
+      "K.kernel_id" },
+    { reader_types::event_type_t::memory_copy,
+      "rocpd_memory_copy",
+      "MC",
+      "MC.region_name_id",
+      "MC.dst_agent_id, MC.queue_id, MC.stream_id",
+      "NULL" },
+    { reader_types::event_type_t::memory_allocate,
+      "rocpd_memory_allocate",
+      "MA",
+      "E.category_id",
+      "MA.agent_id, MA.queue_id, MA.stream_id",
+      "NULL" },
+    { reader_types::event_type_t::hip_event,
+      "rocpd_hip_event",
+      "HE",
+      "HE.name_id",
+      "HE.agent_id, HE.queue_id, HE.stream_id",
+      "NULL" },
+} };
+
+struct group_key_row
+{
+    size_t group_id{};
+    size_t id{};
+};
+
+struct grouped_event_row
+{
+    size_t                group_id{};
+    size_t                id{};
+    size_t                start_timestamp{};
+    size_t                end_timestamp{};
+    std::optional<size_t> display_name_id;
+    std::optional<size_t> category_id;
+    size_t                nid{};
+    std::optional<size_t> pid;
+    std::optional<size_t> tid;
+    std::optional<size_t> track_id;
+    std::optional<size_t> agent_id;
+    std::optional<size_t> queue_id;
+    std::optional<size_t> stream_id;
+    std::optional<size_t> kernel_id;
+};
+
+// Group ids per statement. The ids are integers from the trace, written into
+// the SQL text, which keeps clear of SQLite's bound-parameter limit.
+constexpr size_t k_group_ids_per_statement = 512;
+
+}  // namespace
+
+reader_types::event_group_key_list_t
+rocpd_v3_reader::get_event_group_keys()
+{
+    const std::string uuid        = m_backend->get_uuid();
+    const std::string event_table = m_read_statements->event_join_table_name();
+
+    reader_types::event_group_key_list_t keys;
+    for(const group_table_t& table : k_group_tables)
+    {
+        if(table.type == event_type_t::hip_event &&
+           !m_read_statements->hip_event_table_present())
+        {
+            continue;
+        }
+        const std::string alias = table.alias;
+        const std::string sql =
+            "SELECT E.stack_id, " + alias + ".id FROM " + table.table + "_" + uuid + " " +
+            alias + " INNER JOIN " + event_table + " E ON E.id = " + alias +
+            ".event_id WHERE E.stack_id IN (SELECT stack_id FROM " + event_table +
+            " WHERE stack_id != 0 GROUP BY stack_id HAVING COUNT(*) > 1)";
+        m_backend
+            ->create_read_statement_executor<group_key_row>(
+                sql, &group_key_row::group_id, &group_key_row::id)()
+            .for_each([&](const group_key_row& row) {
+                keys.push_back(reader_types::event_group_key_t{
+                    .group_id = row.group_id,
+                    .event    = { .id = row.id, .type = table.type } });
+            });
+    }
+    return keys;
+}
+
+namespace
+{
+
+// @p where receives the table alias and returns the WHERE condition.
+template <typename Where, typename Visit>
+void
+for_each_grouped_row(data_storage::sqlite_backend&             backend,
+                     data_storage::schema_v3::read_statements& statements,
+                     Where&&                                   where,
+                     Visit&&                                   visit)
+{
+    const std::string uuid         = backend.get_uuid();
+    const std::string event_table  = statements.event_join_table_name();
+    const std::string sample_table = statements.sample_join_table_name();
+    for(const group_table_t& table : k_group_tables)
+    {
+        if(table.type == reader_types::event_type_t::hip_event &&
+           !statements.hip_event_table_present())
+        {
+            continue;
+        }
+        const std::string alias = table.alias;
+        const std::string sql =
+            "SELECT E.stack_id, " + alias + ".id, " + alias + ".start, " + alias +
+            ".end, " + table.name + ", E.category_id, " + alias + ".nid, " + alias +
+            ".pid, " + alias + ".tid, S.track_id, " + table.location + ", " +
+            table.kernel_id + " FROM " + table.table + "_" + uuid + " " + alias +
+            " INNER JOIN " + event_table + " E ON E.id = " + alias +
+            ".event_id LEFT JOIN " + sample_table + " S ON S.event_id = " + alias +
+            ".event_id WHERE " + where(alias);
+        backend
+            .create_read_statement_executor<grouped_event_row>(
+                sql,
+                &grouped_event_row::group_id,
+                &grouped_event_row::id,
+                &grouped_event_row::start_timestamp,
+                &grouped_event_row::end_timestamp,
+                &grouped_event_row::display_name_id,
+                &grouped_event_row::category_id,
+                &grouped_event_row::nid,
+                &grouped_event_row::pid,
+                &grouped_event_row::tid,
+                &grouped_event_row::track_id,
+                &grouped_event_row::agent_id,
+                &grouped_event_row::queue_id,
+                &grouped_event_row::stream_id,
+                &grouped_event_row::kernel_id)()
+            .for_each([&](const grouped_event_row& row) { visit(row, table.type); });
+    }
+}
+
+data_storage::schema_v3::timeline_event_result
+to_timeline_row(const grouped_event_row& row)
+{
+    data_storage::schema_v3::timeline_event_result mapped;
+    mapped.id              = row.id;
+    mapped.start_timestamp = row.start_timestamp;
+    mapped.end_timestamp   = row.end_timestamp;
+    mapped.display_name_id = row.display_name_id;
+    mapped.kernel_id       = row.kernel_id;
+    mapped.category_id     = row.category_id;
+    mapped.nid             = row.nid;
+    mapped.pid             = row.pid;
+    mapped.tid             = row.tid;
+    mapped.track_id        = row.track_id;
+    mapped.agent_id        = row.agent_id;
+    mapped.queue_id        = row.queue_id;
+    mapped.stream_id       = row.stream_id;
+    return mapped;
+}
+
+}  // namespace
+
+reader_types::grouped_event_list_t
+rocpd_v3_reader::get_grouped_events(const reader_types::time_window_t& window)
+{
+    const auto where = [&window](const std::string& alias) {
+        std::string condition = "E.stack_id != 0";
+        if(window.end.has_value())
+        {
+            condition +=
+                " AND " + alias + ".start <= " + std::to_string(window.end.value());
+        }
+        if(window.start.has_value())
+        {
+            condition +=
+                " AND " + alias + ".\"end\" >= " + std::to_string(window.start.value());
+        }
+        return condition;
+    };
+
+    reader_types::grouped_event_list_t events;
+    timeline_event_builder             build_event{ *m_catalog };
+    for_each_grouped_row(*m_backend,
+                         *m_read_statements,
+                         where,
+                         [&](const grouped_event_row& row, event_type_t type) {
+                             events.push_back(reader_types::grouped_event_t{
+                                 .group_id = row.group_id,
+                                 .event    = build_event(to_timeline_row(row), type) });
+                         });
+    return events;
+}
+
+reader_types::grouped_event_list_t
+rocpd_v3_reader::get_event_group_members(const std::vector<size_t>& group_ids)
+{
+    reader_types::grouped_event_list_t events;
+    timeline_event_builder             build_event{ *m_catalog };
+    for(size_t first = 0; first < group_ids.size(); first += k_group_ids_per_statement)
+    {
+        const size_t last = std::min(group_ids.size(), first + k_group_ids_per_statement);
+        std::string  where = "E.stack_id IN (";
+        for(size_t index = first; index < last; ++index)
+        {
+            if(index != first) where += ",";
+            where += std::to_string(group_ids[index]);
+        }
+        where += ")";
+        for_each_grouped_row(
+            *m_backend,
+            *m_read_statements,
+            [&where](const std::string&) { return where; },
+            [&](const grouped_event_row& row, event_type_t type) {
+                events.push_back(reader_types::grouped_event_t{
+                    .group_id = row.group_id,
+                    .event    = build_event(to_timeline_row(row), type) });
+            });
+    }
+    return events;
+}
+
+std::optional<size_t>
+rocpd_v3_reader::get_event_group_id(const reader_types::timeline_event_t& event)
+{
+    const auto meta = resolve_event_metadata(event);
+    if(!meta.has_value() || !meta->stack_id.has_value() || meta->stack_id.value() == 0)
+    {
+        return std::nullopt;
+    }
+    return meta->stack_id;
+}
+
 // ============================================================================
 // Database metadata methods
 // ============================================================================

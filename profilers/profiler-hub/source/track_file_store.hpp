@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "event_group_index.hpp"
 #include "profiler-hub/c/profiler_hub_types.h"
 
 #include <cstdint>
@@ -49,12 +50,13 @@ struct stored_histogram_t
  *
  * The files are little-endian. A change of k_format_version, or of the
  * source identity, makes the next open rewrite them. Version 2 drops
- * kernel, copy, and allocation rows from host thread tracks.
+ * kernel, copy, and allocation rows from host thread tracks. Version 3 adds
+ * the event group file.
  */
 class track_file_store
 {
 public:
-    static constexpr uint32_t k_format_version      = 2;
+    static constexpr uint32_t k_format_version      = 3;
     static constexpr uint32_t k_checkpoint_interval = 4096;
 
     explicit track_file_store(uint32_t checkpoint_interval = k_checkpoint_interval);
@@ -96,7 +98,15 @@ public:
                        const std::vector<ph_sample_t>& samples,
                        uint64_t                        track_end);
 
+    /** Writes the event groups. Only valid while writing. Names go to the
+     *  string table like event names. */
+    void write_groups(const std::vector<event_group_member_t>& members);
+
     [[nodiscard]] bool finish_write();
+
+    /** The members write_groups() stored, with names from the string table.
+     *  Empty when the cache is not ready or has no readable group file. */
+    [[nodiscard]] std::optional<std::vector<event_group_member_t>> read_groups() const;
 
     [[nodiscard]] bool has_events(uint32_t global_id) const;
     [[nodiscard]] bool has_local_events(uint32_t source_index, uint32_t local_id) const;
