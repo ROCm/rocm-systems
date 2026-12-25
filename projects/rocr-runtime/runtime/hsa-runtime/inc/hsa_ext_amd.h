@@ -2806,11 +2806,9 @@ typedef struct hsa_amd_memory_copy_op_s {
  *
  * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A call with dependent signals or
  * waits needs more shader-blit queue packets on one queue than one queue
- * reservation holds, the shader-blit queue lacks room for the call at
- * submission time, or the call mixes, on one queue, an op this refusal
- * applies to with an SDMA-disabled linear copy (which always submits outside
- * any reservation); this refusal happens before any op is submitted. A call
- * refused for lack of room may be retried; the other causes depend on the
+ * reservation holds, or the shader-blit queue lacks room for the call at
+ * submission time; this refusal happens before any op is submitted. A call
+ * refused for lack of room may be retried; the other cause depends on the
  * call's ops, and such a call must be split. In a call with dependent
  * signals or waits, a lack of resources found after submission has begun
  * is reported as ::HSA_STATUS_ERROR instead. After any error other than
