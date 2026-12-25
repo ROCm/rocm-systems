@@ -708,10 +708,11 @@ def main():
             return {}
         return {"NCCL_HOSTID": f"two-level-host-{r // local}"}
 
-    # Communicators get every listed backend that reaches all their ranks (the
-    # world: proxy, and SDMA in a fabric pod; each host: SDMA and proxy); each
-    # devcomm pins the one it uses.
-    env = {"RCCL_GIN_TYPE_LIST": "{},{}".format(BACKENDS["proxy"], BACKENDS["sdma"])}
+    # List only the backends this run uses: --cross and SDMA. If a listed backend
+    # cannot connect (proxy on a node whose NICs cannot reach the GPUs), RCCL turns
+    # GIN off for the whole communicator. Each devcomm pins the one it uses.
+    gin_types = dict.fromkeys((CROSS[args.cross], SDMA))
+    env = {"RCCL_GIN_TYPE_LIST": ",".join(str(int(t)) for t in gin_types)}
     print(f"===== two-level allreduce: {args.nranks} ranks, {args.nranks // local} hosts of "
           f"{local}, stage 2 over {args.cross}, stage 3 over {', '.join(shares)} =====", flush=True)
     res = run_ranks(rank_main, args.nranks, None, timeout=args.timeout, env=env,
