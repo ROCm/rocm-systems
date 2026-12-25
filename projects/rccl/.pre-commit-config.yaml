@@ -24,8 +24,9 @@
 # pre-commit itself: `pip install pre-commit` (or `uv tool install pre-commit`).
 
 # Only ever look at files under projects/rccl, whatever file list pre-commit is
-# handed.
-files: ^projects/rccl/
+# handed, plus projects/rccl-tests for the hooks whose own files: pattern names
+# it.
+files: ^projects/rccl(-tests)?/
 
 repos:
   # C/C++ formatting, advisory only.
@@ -71,7 +72,7 @@ repos:
         name: gfx125x guards use RCCL_IS_GFX125X()
         language: script
         entry: projects/rccl/maint/check-gfx125x-guards.py
-        files: ^projects/rccl/.*\.(c|cc|cpp|cu|cuh|h|hpp|hip|in|inc|py)$
+        files: ^projects/rccl(-tests)?/.*\.(c|cc|cpp|cu|cuh|h|hpp|hip|in|inc|py)$
 
   # Python linting, advisory only.
   - repo: local

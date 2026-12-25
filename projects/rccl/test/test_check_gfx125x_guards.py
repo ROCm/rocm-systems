@@ -59,13 +59,34 @@ class CheckTest(unittest.TestCase):
     def test_inc_and_hip_are_scanned(self):
         # Through main(): the extension filter is there, not in check(). The .txt case shows the filter is live.
         for name, expected in (("x.inc", 1), ("x.hip", 1), ("x.txt", 0)):
-            with tempfile.TemporaryDirectory() as root:
+            with tempfile.TemporaryDirectory() as top:
+                # Not the temp dir itself: the no-argument run also walks RCCL_ROOT/../rccl-tests.
+                root = os.path.join(top, "rccl")
+                os.mkdir(root)
                 with open(os.path.join(root, name), "w") as f:
                     f.write("#if defined(__gfx1251__)\n")
                 out = io.StringIO()
                 with mock.patch.object(guards, "RCCL_ROOT", root), contextlib.redirect_stdout(out):
                     self.assertEqual(guards.main(["check-gfx125x-guards.py"]), expected, name)
                 self.assertEqual(name in out.getvalue(), bool(expected), name)
+
+    def test_rccl_tests_are_scanned(self):
+        # rccl-tests beside rccl is scanned, with its own header allowlisted; other siblings are not.
+        with tempfile.TemporaryDirectory() as top:
+            files = {"rccl-tests/src/x.cu": 1, "rccl-tests/src/rccl_tests_arch.h": 0, "other/y.h": 0}
+            for name in files:
+                os.makedirs(os.path.dirname(os.path.join(top, name)), exist_ok=True)
+                with open(os.path.join(top, name), "w") as f:
+                    f.write("#if defined(__gfx1251__)\n")
+            os.mkdir(os.path.join(top, "rccl"))
+            for args in ([], [os.path.join(top, name) for name in files]):
+                out = io.StringIO()
+                with mock.patch.object(guards, "RCCL_ROOT", os.path.join(top, "rccl")), \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(guards.main(["check-gfx125x-guards.py"] + args), 1, args)
+                self.assertEqual(out.getvalue(),
+                                 "../rccl-tests/src/x.cu:1: names __gfx1251__ directly; "
+                                 "use RCCL_IS_GFX125X() from ../rccl-tests/src/rccl_tests_arch.h\n")
 
 
 class HostDeviceListTest(unittest.TestCase):
@@ -95,6 +116,52 @@ class HostDeviceListTest(unittest.TestCase):
         for name in self.names:
             self.assertIn(name, self.arches,
                           "%s is in RCCL_GFX125X_ARCH_NAMES but not in RCCL_IS_GFX125X()" % name)
+
+
+class RcclTestsFallbackTest(unittest.TestCase):
+    """rccl-tests' fallback RCCL_IS_GFX125X(), for RCCL installs without rccl_arch.h, must match it."""
+
+    IF_LINE = "defined(__gfx1250__) || defined(__gfx1251__)"
+    FAMILY = "#if %s\n#define RCCL_IS_GFX125X() 1\n#endif\n"
+
+    def run_main(self, header_text, fallback_text):
+        # None leaves that file out.
+        with tempfile.TemporaryDirectory() as top:
+            root = os.path.join(top, "rccl")
+            os.mkdir(root)
+            for rel, text in ((guards.HEADER, header_text), (guards.TESTS_HEADER, fallback_text)):
+                if text is None:
+                    continue
+                path = os.path.normpath(os.path.join(root, rel))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write(text)
+            out = io.StringIO()
+            with mock.patch.object(guards, "RCCL_ROOT", root), contextlib.redirect_stdout(out):
+                return guards.main(["check-gfx125x-guards.py"]), out.getvalue()
+
+    def test_match_passes(self):
+        self.assertEqual(self.run_main(self.FAMILY % self.IF_LINE, self.FAMILY % self.IF_LINE), (0, ""))
+
+    def test_mismatch_fails(self):
+        rc, out = self.run_main(self.FAMILY % self.IF_LINE, self.FAMILY % "defined(__gfx1250__)")
+        self.assertEqual(rc, 1)
+        self.assertIn("must match", out)
+
+    def test_either_header_absent_skips(self):
+        # Standalone rccl (no rccl-tests beside it) and a tree without rccl_arch.h have nothing to compare.
+        self.assertEqual(self.run_main(self.FAMILY % self.IF_LINE, None), (0, ""))
+        self.assertEqual(self.run_main(None, self.FAMILY % self.IF_LINE), (0, ""))
+
+    def test_unparseable_if_line_fails(self):
+        # Either side without the "#if ...\n#define RCCL_IS_GFX125X() 1" pair, including both at once.
+        unparseable = "#define RCCL_IS_GFX125X() 1\n"
+        for header, fallback in ((self.FAMILY % self.IF_LINE, unparseable),
+                                 (unparseable, self.FAMILY % self.IF_LINE),
+                                 (unparseable, unparseable)):
+            rc, out = self.run_main(header, fallback)
+            self.assertEqual(rc, 1, (header, fallback))
+            self.assertIn("must match", out)
 
 
 class TreeTest(unittest.TestCase):
