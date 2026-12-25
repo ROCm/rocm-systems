@@ -79,6 +79,7 @@ struct output_config
     bool                     pftrace_output              = false;
     bool                     otf2_output                 = false;
     bool                     rocpd_output                = false;
+    bool                     rocpd_fast_path             = false;
     bool                     summary_output              = false;
     bool                     kernel_rename               = false;
     bool                     group_by_queue              = false;
@@ -147,6 +148,7 @@ output_config::save(ArchiveT& ar) const
     CFG_SERIALIZE_MEMBER(summary_output);
     CFG_SERIALIZE_MEMBER(rocpd_output);
     CFG_SERIALIZE_MEMBER(complete_isa_decode);
+    CFG_SERIALIZE_MEMBER(rocpd_fast_path);
     CFG_SERIALIZE_MEMBER(kernel_rename);
     CFG_SERIALIZE_MEMBER(group_by_queue);
     CFG_SERIALIZE_MEMBER(annotate_args);
