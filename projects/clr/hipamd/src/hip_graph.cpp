@@ -1026,7 +1026,7 @@ hipError_t capturehipMemcpyFromSymbolAsync(hipStream_t& stream, void*& dst, cons
           "[hipGraph] Current capture node MemcpyFromSymbolNode on stream : %p", stream);
 
   if (kind != hipMemcpyDeviceToHost && kind != hipMemcpyDeviceToDevice &&
-      kind != hipMemcpyDeviceToDeviceNoCU) {
+      kind != hipMemcpyDeviceToDeviceNoCU && kind != hipMemcpyDefault) {
     return hipErrorInvalidMemcpyDirection;
   }
 
@@ -1062,7 +1062,7 @@ hipError_t capturehipMemcpyToSymbolAsync(hipStream_t& stream, const void*& symbo
           "[hipGraph] Current capture node MemcpyToSymbolNode on stream : %p", stream);
 
   if (kind != hipMemcpyHostToDevice && kind != hipMemcpyDeviceToDevice &&
-      kind != hipMemcpyDeviceToDeviceNoCU) {
+      kind != hipMemcpyDeviceToDeviceNoCU && kind != hipMemcpyDefault) {
     return hipErrorInvalidMemcpyDirection;
   }
 
