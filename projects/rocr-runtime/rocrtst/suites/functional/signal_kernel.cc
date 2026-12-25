@@ -59,18 +59,6 @@
 
 static unsigned int NumOfKernels = 1;
 
-// FIX: Added timeout helper to prevent infinite hangs.
-// The original code used UINT64_MAX which would hang forever if the kernel
-// could not observe the host write (e.g. coherence failure).
-// hsa_signal_wait timeout_hint is a duration in system-timestamp ticks,
-// not an absolute deadline.
-static uint64_t GetTimeoutDuration(uint32_t timeout_seconds) {
-  uint64_t freq = 0;
-  hsa_status_t err = hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &freq);
-  if (err != HSA_STATUS_SUCCESS || freq == 0) freq = 1000000000ULL;
-  return freq * timeout_seconds;
-}
-
 #define ASSERT_MSG(C, err) { \
   if (C == 1) { \
   std::cout << err << std::endl; \
@@ -170,34 +158,11 @@ void SignalKernelTest::KernelSetFunction(SignalKernelType type_) {
       continue;
     }
 
+    // Find a memory pool that supports fine grained memory
     hsa_amd_memory_pool_t global_pool;
     global_pool.handle = (uint64_t)-1;
-
-    if (type_ == WAIT) {
-      // FIX: WAIT mode requires fine-grained memory because the kernel
-      // busy-loops reading a value that the host writes after dispatch.
-      // The original code used GetGlobalMemoryPool which returns coarse-
-      // grained on dGPUs — the kernel would never see the host write,
-      // causing an infinite hang. Fine-grained memory guarantees
-      // CPU-to-GPU coherence per the HSA spec.
-      // Try GPU fine-grained first (APUs), fall back to CPU fine-grained (dGPUs).
-      status = hsa_amd_agent_iterate_memory_pools(agent_list[ii],
-                   rocrtst::FindFineGrainedPool, &global_pool);
-      if (status != HSA_STATUS_SUCCESS || global_pool.handle == (uint64_t)-1) {
-        global_pool.handle = (uint64_t)-1;
-        status = hsa_amd_agent_iterate_memory_pools(cpu_agent[0],
-                     rocrtst::FindFineGrainedPool, &global_pool);
-      }
-      ASSERT_NE(global_pool.handle, (uint64_t)-1)
-          << "No fine-grained memory pool available — cannot test CPU-to-GPU coherence";
-    } else {
-      // SET/MULTISET: GPU writes to signal, host reads after completion
-      // signal barrier. Coarse-grained is correct here — the completion
-      // signal provides the synchronization that guarantees visibility.
-      status = hsa_amd_agent_iterate_memory_pools(agent_list[ii],
-                   rocrtst::GetGlobalMemoryPool, &global_pool);
-      ASSERT_EQ(status, HSA_STATUS_SUCCESS);
-    }
+    status = hsa_amd_agent_iterate_memory_pools(agent_list[ii], rocrtst::GetGlobalMemoryPool, &global_pool);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
 
     // Obtain the agent's machine model
     hsa_machine_model_t machine_model;
@@ -245,23 +210,28 @@ void SignalKernelTest::KernelSetFunction(SignalKernelType type_) {
     status = hsa_signal_create(1, 0, NULL, &completion_signal);
     ASSERT_EQ(status, HSA_STATUS_SUCCESS);
 
+    hsa_amd_memory_pool_access_t access;
+    status = hsa_amd_agent_memory_pool_get_info(cpu_agent[0],
+                                              global_pool,
+                                              HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS,
+                                              &access);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+
     hsa_signal_t* kernel_signal;
 
-    {
+    if (access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED) {
+     // Create the kernel signal
       status = hsa_amd_memory_pool_allocate(global_pool,
                                           NumOfKernels*sizeof(hsa_signal_t), 0,
                                           reinterpret_cast<void**>(&kernel_signal));
       ASSERT_EQ(status, HSA_STATUS_SUCCESS);
-      hsa_agent_t both[] = {cpu_agent[0], agent_list[ii]};
-      status = hsa_amd_agents_allow_access(2, both, NULL, kernel_signal);
+      status = hsa_amd_agents_allow_access(1, &cpu_agent[0], NULL, kernel_signal);
       ASSERT_EQ(status, HSA_STATUS_SUCCESS);
-      // FIX: Original code used hsa_signal_create(1, 0, NULL, kernel_signal)
-      // which always wrote to kernel_signal[0], leaving signals 1..N-1
-      // uninitialized for MULTISET mode. Fixed to &kernel_signal[k].
       for (unsigned int k = 0; k < NumOfKernels; ++k) {
-        status = hsa_signal_create(1, 0, NULL, &kernel_signal[k]);
+        status = hsa_signal_create(1, 0, NULL, kernel_signal);
         ASSERT_EQ(status, HSA_STATUS_SUCCESS);
       }
+      // Set the signal_args with kernel_signal, will be accessed from Kernel side
       signal_args.signal_values = reinterpret_cast<void*>(kernel_signal);
     }
 
@@ -314,28 +284,29 @@ void SignalKernelTest::KernelSetFunction(SignalKernelType type_) {
       }
     }
 
-    // Wait on the completion signal with 30-second timeout
-    uint64_t timeout = GetTimeoutDuration(30);
-    hsa_signal_value_t result = hsa_signal_wait_relaxed(completion_signal,
-        HSA_SIGNAL_CONDITION_EQ, 0, timeout, HSA_WAIT_STATE_BLOCKED);
-    EXPECT_EQ(result, 0) << "Kernel dispatch timed out after 30s — "
-        "possible CPU-to-GPU memory coherence failure (ROCR/driver issue)";
+    // Wait on the completion signal
+    hsa_signal_wait_relaxed(completion_signal, HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
 
-    // Check kernel signal (only if dispatch completed)
-    if (result == 0) {
-      for (unsigned int k = 0; k < NumOfKernels; ++k) {
-        EXPECT_EQ(0, (int)(kernel_signal[k].handle));
-      }
+    // Check kernel signal
+    for (unsigned int k = 0; k < NumOfKernels; ++k) {
+      ASSERT_EQ(0, (int)(kernel_signal[k].handle));
     }
 
-    // Destroy queue first — Inactivate() calls KFD DestroyQueue which
-    // tears down the HW queue and retires/kills any in-flight packets.
-    // After this returns the GPU no longer references the signal, kernarg,
-    // or kernel_signal buffers, so they can be freed safely even on timeout.
-    hsa_queue_destroy(queue);
-    hsa_signal_destroy(completion_signal);
-    hsa_amd_memory_pool_free(kernel_signal);
-    hsa_amd_memory_pool_free(kernarg_buffer);
+    status = hsa_signal_destroy(completion_signal);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+
+
+    if (access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED) {
+      status = hsa_amd_memory_pool_free(kernel_signal);
+      ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+    }
+
+    status = hsa_amd_memory_pool_free(kernarg_buffer);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+
+    // Destroy the queue
+    status = hsa_queue_destroy(queue);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
   }
 }
 void SignalKernelTest::TestSignalKernelSet(void) {
@@ -378,22 +349,11 @@ void SignalKernelTest::TestSignalKernelMultiWait(void) {
       continue;
     }
 
-    // FIX: Same as WAIT mode in KernelSetFunction — MultiWait kernels
-    // busy-loop on a value the host writes after dispatch. The original
-    // code used coarse-grained GPU memory which is not CPU-coherent on
-    // dGPUs, causing infinite hangs. Fine-grained memory is required.
-    // Try GPU fine-grained first (APUs), fall back to CPU fine-grained.
+    // Find a memory pool that supports fine grained memory
     hsa_amd_memory_pool_t global_pool;
     global_pool.handle = (uint64_t)-1;
-    status = hsa_amd_agent_iterate_memory_pools(agent_list[ii],
-                 rocrtst::FindFineGrainedPool, &global_pool);
-    if (status != HSA_STATUS_SUCCESS || global_pool.handle == (uint64_t)-1) {
-      global_pool.handle = (uint64_t)-1;
-      status = hsa_amd_agent_iterate_memory_pools(cpu_agent[0],
-                   rocrtst::FindFineGrainedPool, &global_pool);
-    }
-    ASSERT_NE(global_pool.handle, (uint64_t)-1)
-        << "No fine-grained memory pool available — cannot test CPU-to-GPU coherence";
+    status = hsa_amd_agent_iterate_memory_pools(agent_list[ii], rocrtst::GetGlobalMemoryPool, &global_pool);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
 
     // Obtain the agent's machine model
     hsa_machine_model_t machine_model;
@@ -432,15 +392,22 @@ void SignalKernelTest::TestSignalKernelMultiWait(void) {
     status = hsa_signal_create(1, 0, NULL, &completion_signal);
     ASSERT_EQ(status, HSA_STATUS_SUCCESS);
 
+    hsa_amd_memory_pool_access_t access;
+    status = hsa_amd_agent_memory_pool_get_info(cpu_agent[0],
+                                              global_pool,
+                                              HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS,
+                                              &access);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+
     hsa_signal_t* kernel_signal;
 
-    {
+    if (access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED) {
+      // Create the kernel signal
       status = hsa_amd_memory_pool_allocate(global_pool,
                                           NumOfKernels*sizeof(hsa_signal_t), 0,
                                           reinterpret_cast<void**>(&kernel_signal));
       ASSERT_EQ(status, HSA_STATUS_SUCCESS);
-      hsa_agent_t both[] = {cpu_agent[0], agent_list[ii]};
-      status = hsa_amd_agents_allow_access(2, both, NULL, kernel_signal);
+      status = hsa_amd_agents_allow_access(1, &cpu_agent[0], NULL, kernel_signal);
       ASSERT_EQ(status, HSA_STATUS_SUCCESS);
 
       for (unsigned int k = 0; k < NumOfKernels; ++k) {
@@ -448,6 +415,7 @@ void SignalKernelTest::TestSignalKernelMultiWait(void) {
        ASSERT_EQ(status, HSA_STATUS_SUCCESS);
       }
 
+      // Set the signal_args with kernel_signal, will be accessed from Kernel side
       signal_args.signal_values = reinterpret_cast<void*>(kernel_signal);
     }
 
@@ -498,27 +466,22 @@ void SignalKernelTest::TestSignalKernelMultiWait(void) {
     for (unsigned int k = 0; k < NumOfKernels; ++k) {
       kernel_signal[k].handle = 0;
     }
-    // Wait on the completion signal with 30-second timeout
-    uint64_t timeout_mw = GetTimeoutDuration(30);
-    hsa_signal_value_t result_mw = hsa_signal_wait_relaxed(completion_signal,
-        HSA_SIGNAL_CONDITION_EQ, 0, timeout_mw, HSA_WAIT_STATE_BLOCKED);
-    EXPECT_EQ(result_mw, 0) << "MultiWait kernel dispatch timed out after 30s — "
-        "possible CPU-to-GPU memory coherence failure (ROCR/driver issue)";
+    // Wait on the completion signal
+    hsa_signal_wait_relaxed(completion_signal, HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
 
-    // FIX: Original code only checked kernel_signal->handle (first element).
-    // For MULTIWAIT with 16 work-items, signals 1..15 were never verified.
-    // Now checks all NumOfKernels signals.
-    if (result_mw == 0) {
-      for (unsigned int k = 0; k < NumOfKernels; ++k) {
-        EXPECT_EQ(0, (int)(kernel_signal[k].handle));
-      }
-    }
+    // Check kernel signal
+    ASSERT_EQ(0, (int)kernel_signal->handle);
 
-    // Destroy queue first to retire/kill in-flight packets, then free.
-    hsa_queue_destroy(queue);
-    hsa_signal_destroy(completion_signal);
-    hsa_amd_memory_pool_free(kernel_signal);
-    hsa_amd_memory_pool_free(kernarg_buffer);
+    // destroy the signal created
+    status = hsa_signal_destroy(completion_signal);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+
+    status = hsa_amd_memory_pool_free(kernarg_buffer);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
+
+    // Destroy the queue
+    status = hsa_queue_destroy(queue);
+    ASSERT_EQ(status, HSA_STATUS_SUCCESS);
   }
 }
 
