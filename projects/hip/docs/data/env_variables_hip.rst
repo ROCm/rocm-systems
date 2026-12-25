@@ -50,7 +50,7 @@ The profiling environment variables in HIP are collected in the following table.
         | this mask will also be set for queues being profiled.
       - Example: ``0xf``, enables only 4 CUs
 
-    * - | ``HIP_FORCE_QUEUE_PROFILING``
+    * - | ``GPU_FORCE_QUEUE_PROFILING``
         | Used to run the app as if it were run in rocprof. Forces command queue
         | profiling on by default.
       - | 0: Disable

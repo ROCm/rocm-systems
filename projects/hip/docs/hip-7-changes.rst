@@ -20,11 +20,11 @@ Prior to the 7.0 release of the HIP API, :cpp:func:`hipGetLastError` was not ful
 
 .. code:: cpp
 
-  1: hipError_t err = hipMalloc(...); // returns hipOutOfMemory
+  1: hipError_t err = hipMalloc(...); // returns hipErrorOutOfMemory
   2: err = hipSetDevice(0); // returns hipSuccess
   3: err = hipGetLastError();
 
-The prior behavior was for ``hipGetLastError`` at line 3 to return ``hipSuccess`` from line 2. In the 7.0 release, the value of ``err`` at line 3 is ``hipOutOfMemory`` which is the error returned in Line 1, rather than simply the result returned in line 2. This matches CUDA behavior.
+The prior behavior was for ``hipGetLastError`` at line 3 to return ``hipSuccess`` from line 2. In the 7.0 release, the value of ``err`` at line 3 is ``hipErrorOutOfMemory`` which is the error returned in Line 1, rather than simply the result returned in line 2. This matches CUDA behavior.
 
 You can still use the prior functionality by using the ``hipExtGetLastError`` function. Notice that the function begins with ``hipExt`` which denotes a function call that is unique to HIP, without correlation to CUDA. This function was introduced with the 6.0 release.
 
