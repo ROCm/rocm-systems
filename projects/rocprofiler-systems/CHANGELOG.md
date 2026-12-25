@@ -36,6 +36,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+- Fixed the rocpd output losing every sample after the first asynchronous scratch memory
+  reclaim. The reclaim was written with a type name that the rocpd schema does not allow. It
+  is now written as `RECLAIM`.
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
   hardware counter was requested (for example `-C perf::INSTRUCTIONS`). PAPI
   `perf_event_uncore` events are no longer enumerated at initialization.
