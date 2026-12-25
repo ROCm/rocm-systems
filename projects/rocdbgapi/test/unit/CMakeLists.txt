@@ -18,3 +18,10 @@ add_dbgapi_unit_test(dbgapi_internal_symbol_test
   SOURCES internal_symbol_test.cpp
   LIBS amd-dbgapi-internal
 )
+
+# Move construction and move assignment of utils::doubly_linked_list_t and
+# its entries.  Header-only; links amd-dbgapi-internal for fatal_error ().
+add_dbgapi_unit_test(dbgapi_doubly_linked_list_test
+  SOURCES doubly_linked_list_test.cpp
+  LIBS amd-dbgapi-internal
+)
