@@ -130,7 +130,11 @@ To enable collection:
 
       export ROCPROFSYS_USE_HIPFILE=ON
 
-2. Optionally set ``ROCPROFSYS_HIPFILE_METRICS``. The default is:
+   The ``--use-hipfile`` option of ``rocprof-sys-sample`` and ``rocprof-sys-run`` does the same.
+   The hipFile sampler runs on the process-sampling thread, so ``ROCPROFSYS_USE_PROCESS_SAMPLING`` must
+   also be enabled (it is by default). Otherwise, a warning is logged.
+
+2. Optionally set ``ROCPROFSYS_HIPFILE_METRICS`` (or the ``--hipfile-metrics`` option). The default is:
 
    .. code-block:: shell
 

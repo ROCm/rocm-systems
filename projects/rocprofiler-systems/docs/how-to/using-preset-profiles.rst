@@ -61,7 +61,7 @@ The ``--help`` system is organized by topic to avoid overwhelming output:
 Available help topics:
 
 * **Group topics:** ``preset``, ``general``, ``tracing``, ``profiling``,
-  ``sampling``, ``process``, ``counters``, ``backend``, ``debug``, ``misc``
+  ``sampling``, ``process``, ``counters``, ``backend``, ``output``, ``debug``, ``misc``
 * **Domain topics:** ``gpu``, ``cpu``, ``rocm``, ``parallel``
 
 Available presets
@@ -84,7 +84,8 @@ General purpose presets
 
 **Configuration:**
 
-* Tracing: ON (Perfetto timeline)
+* Tracing: OFF (``ROCPROFSYS_TRACE=false``). Output is written as a rocpd database
+  (``ROCPROFSYS_USE_ROCPD=true``).
 * Profiling: ON (call-stack based)
 * CPU Sampling: ON @ 50 Hz
 * GPU Metrics: ON (via AMD SMI)

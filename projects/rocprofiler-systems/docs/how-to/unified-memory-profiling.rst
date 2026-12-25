@@ -54,8 +54,6 @@ Quick start
 
 To enable unified memory profiling, set the following environment variables:
 
-``ROCPROFSYS_USE_UNIFIED_MEMORY_PROFILING=ON``:
-
 .. code-block:: shell
 
    HSA_XNACK=1 \
@@ -63,10 +61,14 @@ To enable unified memory profiling, set the following environment variables:
    ROCPROFSYS_TRACE=ON \
    rocprof-sys-run -- ./my_managed_memory_app
 
+The ``--use-unified-memory-profiling`` and ``--unified-memory-output-path`` options of
+``rocprof-sys-sample`` and ``rocprof-sys-run`` set ``ROCPROFSYS_USE_UNIFIED_MEMORY_PROFILING`` and
+``ROCPROFSYS_UNIFIED_MEMORY_OUTPUT_PATH`` respectively.
+
 .. note::
 
    ``ROCPROFSYS_TRACE=ON`` enables Perfetto trace generation. This lets you view unified memory page fault and migration throughput tracks on a timeline. The
-   ``unified_memory.txt`` and ``unified_memory.json`` summary reports are
+   ``unified_memory-<pid>.txt`` and ``unified_memory-<pid>.json`` summary reports are
    enabled by ``ROCPROFSYS_USE_UNIFIED_MEMORY_PROFILING=ON``.
 
 The unified memory setting automatically enables the required KFD tracing

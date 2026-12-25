@@ -7,7 +7,10 @@ Video tutorials
 ****************************************************
 
 The following video tutorials provide a visual guide to using ROCm Systems Profiler.
-They were recorded using the former name of the tool, Omnitrace, but the content is still applicable.
+They were recorded using the former name of the tool, Omnitrace, but the concepts are still applicable.
+The videos use the ``omnitrace-*`` executables and ``OMNITRACE_*`` environment variables. In the current
+release, use the corresponding ``rocprof-sys-*`` executables (for example, ``rocprof-sys-instrument`` and
+``rocprof-sys-avail``) and ``ROCPROFSYS_*`` environment variables.
 
 Installing a binary release
 ========================================

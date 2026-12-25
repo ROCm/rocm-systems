@@ -95,6 +95,7 @@ Callback APIs, such as OMPT, can be traced using ``rocprof-sys-run`` with the ``
        rocprofsys-jacobi-fortran-targetdata-markers-output/<timestamp>/
 
    By default, a ``.pftrace`` trace file containing all captured traces from the profiling session is written under this directory.
+   A rocpd database is also written, because ``ROCPROFSYS_USE_ROCPD`` is enabled by default.
 
 For more information about presets, see :doc:`Using preset profiles <using-preset-profiles>`.
 
