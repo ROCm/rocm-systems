@@ -5688,9 +5688,19 @@ int SimulatedKfd::dispatch_ioctl(KfdProcess &proc, unsigned long request, void *
       // normal switch-dispatch style while still accepting those runtime-sized
       // request values.
       return svm_ioctl(proc, arg);
+    // kfd_chardev.c stubs the legacy debugger interface to fail for everyone.
+    case AMDKFD_IOC_DBG_REGISTER_DEPRECATED:
+    case AMDKFD_IOC_DBG_UNREGISTER_DEPRECATED:
+    case AMDKFD_IOC_DBG_ADDRESS_WATCH_DEPRECATED:
+    case AMDKFD_IOC_DBG_WAVE_CONTROL_DEPRECATED:
+      return -EPERM;
+    // Anything else is a command rocjitsu does not model, or a number the driver
+    // does not have. kfd_ioctl() fails a number outside its command table with
+    // -ENOTTY, which the libhsakmt probes for CREATE_PROCESS and the PC
+    // sampling capability query read as "not supported".
     default:
       util::Logger::debug_print("rocjitsu: unhandled ioctl 0x", std::hex, request);
-      return 0;
+      return -ENOTTY;
     }
   };
   int ret = dispatch_one();
@@ -10375,23 +10385,27 @@ int SimulatedKfd::runtime_enable_ioctl(KfdProcess &proc, void *arg) {
     // not toggle as a fatal "spurious runtime exception".
     std::lock_guard<std::mutex> session_lock(debug_sessions_mutex_);
     std::lock_guard<std::mutex> lock(proc.runtime_mutex_);
+    // rocjitsu reports no runtime capability. In particular it does not write
+    // KFD core dumps, so KFD_RUNTIME_ENABLE_CAPS_SUPPORTS_CORE_DUMP_MASK stays
+    // clear and ROCr writes the GPU core itself.
+    args->capabilities_mask = 0;
     if (enabling) {
-      if (proc.runtime_state_.pending) {
+      // runtime_enable() in kfd_chardev.c refuses any state but DISABLED, which
+      // includes an enable another thread of this process is still waiting on
+      // the debugger for, and does so before it looks at the queues.
+      if (proc.runtime_state_.enabled) {
         return -EBUSY;
       }
       bool has_queues = [&] {
         std::lock_guard<std::mutex> alock(proc.alloc_mutex_);
         return !proc.active_queue_ids_.empty();
       }();
-      if (!proc.runtime_state_.enabled && has_queues) {
+      if (has_queues) {
         return -EEXIST;
       }
       proc.runtime_state_.enabled = true;
-      proc.runtime_state_.pending = false;
       proc.runtime_state_.mode_mask = args->mode_mask;
-      proc.runtime_state_.capabilities_mask = KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK;
       proc.runtime_state_.r_debug = args->r_debug;
-      args->capabilities_mask = proc.runtime_state_.capabilities_mask;
       auto session = debug_sessions_.find(proc.client_pid());
       notify_debugger = session != debug_sessions_.end() && session->second.enabled;
     } else {
@@ -10409,7 +10423,6 @@ int SimulatedKfd::runtime_enable_ioctl(KfdProcess &proc, void *arg) {
       notify_disable = proc.runtime_state_.enabled && session != debug_sessions_.end() &&
                        session->second.enabled;
       proc.runtime_state_ = KfdProcess::RuntimeState{};
-      args->capabilities_mask = 0;
     }
   }
 
