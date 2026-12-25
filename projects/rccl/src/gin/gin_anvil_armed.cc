@@ -8,6 +8,7 @@
 
 #ifdef ENABLE_ROCSHMEM_GIN
 
+#include "archinfo.h"
 #include "comm.h"
 #include "debug.h"
 #include "param.h"
@@ -21,15 +22,16 @@
 #include <hsa/hsa_ext_amd.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <vector>
 
-// A gfx1250 GPU time-slices every SDMA queue once it has more than about 12 (measured on MI450), and
-// the GIN backend's own queues count too.
-RCCL_PARAM(GinArmedMaxQueues, "GIN_ARMED_MAX_QUEUES", 8);
+// Most SDMA queues this process may hold on the GPU, the GIN backend's included: past about 12 the GPU
+// time-slices them all (see the note in gin_anvil_sdma_armed.h).
+RCCL_PARAM(GinArmedMaxQueues, "GIN_ARMED_MAX_QUEUES", 12);
 
 namespace {
 
@@ -59,33 +61,38 @@ std::map<int, int> armedQueuesByDevice;
 std::map<std::pair<int, uint32_t>, int> armedQueuesByEngine;
 std::map<ncclGinAnvilArmedGroup*, ArmedGroupHost*> armedGroups;
 
-bool isGfx1250(int dev) {
-  hipDeviceProp_t prop{};
-  if (hipGetDeviceProperties(&prop, dev) != hipSuccess) return false;
-  return strncmp(prop.gcnArchName, "gfx1250", 7) == 0;
-}
+// SDMA queues this process holds on GPU dev: the GIN backend's (AnvilLib serves one GPU per process, so
+// all of its queues are on this GPU) and the armed channels'. Call with armedMutex held.
+int queuesOnDevice(int dev) { return (int)sdma_anvil::anvil.queuesUsed() + armedQueuesByDevice[dev]; }
 
-// The HSA agent of HIP device dev, matched on its PCI location (SdmaQueue needs it; AnvilLib keeps
-// its own map private).
+// The HSA agent of HIP device dev, matched on its full PCI address, function included: on a
+// partitioned gfx1250 (DPX/CPX) each partition is one function of the device. AnvilLib maps devices
+// the same way but keeps its map private, and SdmaQueue needs the agent.
 bool hsaAgentOf(int dev, hsa_agent_t* out) {
-  hipDeviceProp_t prop{};
-  if (hipGetDeviceProperties(&prop, dev) != hipSuccess) return false;
+  char busId[32];
+  unsigned domain = 0, bus = 0, device = 0, function = 0;
+  if (hipDeviceGetPCIBusId(busId, sizeof(busId), dev) != hipSuccess ||
+      sscanf(busId, "%x:%x:%x.%x", &domain, &bus, &device, &function) != 4) {
+    return false;
+  }
   struct Find {
     uint32_t bdf;
     uint32_t domain;
     hsa_agent_t agent;
     bool found;
-  } f{(uint32_t)((prop.pciBusID << 8) | (prop.pciDeviceID << 3)), (uint32_t)prop.pciDomainID, {}, false};
+  } f{(bus << 8) | (device << 3) | function, domain, {}, false};
   hsa_iterate_agents(
       [](hsa_agent_t agent, void* data) {
         auto* f = static_cast<Find*>(data);
         hsa_device_type_t type;
-        if (hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &type) != HSA_STATUS_SUCCESS || type != HSA_DEVICE_TYPE_GPU)
+        if (hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &type) != HSA_STATUS_SUCCESS ||
+            type != HSA_DEVICE_TYPE_GPU) {
           return HSA_STATUS_SUCCESS;
+        }
         uint32_t bdf = 0, domain = 0;
         hsa_agent_get_info(agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_BDFID, &bdf);
         hsa_agent_get_info(agent, (hsa_agent_info_t)HSA_AMD_AGENT_INFO_DOMAIN, &domain);
-        if (!f->found && (bdf & ~7u) == f->bdf && domain == f->domain) {
+        if (!f->found && bdf == f->bdf && domain == f->domain) {
           f->agent = agent;
           f->found = true;
         }
@@ -104,19 +111,22 @@ int localDeviceOfBusId(int64_t busId) {
   return hipDeviceGetByPCIBusId(&dev, str) == hipSuccess ? dev : -1;
 }
 
+// The queue goes first: destroying it stops the engine, which may still be waiting on the trigger word
+// (a queue that did not drain) when that word is freed.
 void freeChannel(ArmedChannelHost* c) {
+  c->queue.reset();
   if (c->dev) (void)hipFree(c->dev);
   if (c->endWptr) (void)hipFree(c->endWptr);
   if (c->trigger && !c->grouped) (void)hipHostFree(c->trigger);
-  c->queue.reset();
   delete c;
 }
 
 uint64_t* allocTrigger() {
   void* t = nullptr;
   if (hipHostMalloc(&t, sizeof(uint64_t), hipHostMallocCoherent | hipHostMallocPortable | hipHostMallocMapped) !=
-      hipSuccess)
+      hipSuccess) {
     return nullptr;
+  }
   *static_cast<uint64_t*>(t) = 0;
   return static_cast<uint64_t*>(t);
 }
@@ -157,9 +167,9 @@ ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* share
 
   std::lock_guard<std::mutex> lock(armedMutex);
   const int maxQueues = (int)rcclParamGinArmedMaxQueues();
-  if (armedQueuesByDevice[myDev] >= maxQueues) {
-    WARN("GIN armed: GPU %d already has %d armed channels (RCCL_GIN_ARMED_MAX_QUEUES=%d)", myDev,
-         armedQueuesByDevice[myDev], maxQueues);
+  if (queuesOnDevice(myDev) >= maxQueues) {
+    WARN("GIN armed: GPU %d already has %d SDMA queues, %d of them armed (RCCL_GIN_ARMED_MAX_QUEUES=%d)", myDev,
+         queuesOnDevice(myDev), armedQueuesByDevice[myDev], maxQueues);
     return ncclInvalidUsage;
   }
 
@@ -180,7 +190,9 @@ ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* share
     // has only a few queue slots, so a full one (NO_MEMORY) is skipped.
     const uint32_t total = base->selection().numSdmaEnginesTotal;
     std::vector<uint32_t> engines;
-    for (uint32_t i = 0; i < (total + 1) / 2; ++i) engines.push_back((base->engineId() + 2 * i) % (total ? total : 1));
+    for (uint32_t i = 0; i < (total + 1) / 2; ++i) {
+      engines.push_back((base->engineId() + 2 * i) % (total ? total : 1));
+    }
     std::stable_sort(engines.begin(), engines.end(), [myDev](uint32_t a, uint32_t b) {
       return armedQueuesByEngine[{myDev, a}] < armedQueuesByEngine[{myDev, b}];
     });
@@ -224,8 +236,9 @@ ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* share
   armedQueuesByDevice[myDev]++;
   armedQueuesByEngine[{myDev, c->engine}]++;
   *out = c;
-  INFO(NCCL_INIT, "GIN armed: %schannel to rank %d (GPU %d -> %d) on SDMA engine %u, depth %u, %d of %d on this GPU",
-       c->grouped ? "group " : "", peer, myDev, peerDev, c->engine, c->depth, armedQueuesByDevice[myDev], maxQueues);
+  INFO(NCCL_INIT, "GIN armed: %schannel to rank %d (GPU %d -> %d) on SDMA engine %u, depth %u, %d SDMA queues of %d "
+       "on this GPU", c->grouped ? "group " : "", peer, myDev, peerDev, c->engine, c->depth, queuesOnDevice(myDev),
+       maxQueues);
   (void)hipSetDevice(oldDev);
   return ncclSuccess;
 
@@ -243,11 +256,15 @@ void unregisterChannel(ArmedChannelHost* c) {
   armedQueuesByEngine[{c->device, c->engine}]--;
 }
 
-// The channel's last posted sequence number (0 if none, or on a read failure).
-uint64_t postedOf(ArmedChannelHost* c) {
-  uint64_t posted = 0;
-  if (hipMemcpy(&posted, &c->dev->postSeq, sizeof(posted), hipMemcpyDeviceToHost) != hipSuccess) return 0;
-  return posted;
+// The channel's last posted sequence number (0 if none).
+ncclResult_t postedOf(ArmedChannelHost* c, uint64_t* posted) {
+  *posted = 0;
+  if (hipMemcpy(posted, &c->dev->postSeq, sizeof(*posted), hipMemcpyDeviceToHost) != hipSuccess) {
+    WARN("GIN armed: could not read what the channel to rank %d has posted; destroying it without releasing its puts",
+         c->peer);
+    return ncclUnhandledCudaError;
+  }
+  return ncclSuccess;
 }
 
 // Waits (bounded, on the GPU: the queue's read index is only reliably visible there) until the engine
@@ -274,7 +291,7 @@ ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth
     return ncclInvalidArgument;
   }
   *channel = nullptr;
-  if (!isGfx1250(comm->cudaDev)) {
+  if (!IsArchMatch(comm->archName, "gfx1250")) {
     WARN("GIN armed: needs a gfx1250 GPU");
     return ncclInvalidUsage;
   }
@@ -306,9 +323,12 @@ ncclResult_t ncclGinAnvilArmedChannelDestroy(ncclComm_t comm, ncclGinAnvilArmedC
   CUDACHECK(hipGetDevice(&oldDev));
   CUDACHECK(hipSetDevice(c->device));
   // Release every posted put so the queue is not left parked, then wait until it has drained.
-  const uint64_t posted = postedOf(c);
-  if (posted != 0) __atomic_store_n(c->trigger, posted, __ATOMIC_RELEASE);
-  const ncclResult_t ret = waitDrained(c, posted);
+  uint64_t posted = 0;
+  ncclResult_t ret = postedOf(c, &posted);
+  if (ret == ncclSuccess) {
+    if (posted != 0) __atomic_store_n(c->trigger, posted, __ATOMIC_RELEASE);
+    ret = waitDrained(c, posted);
+  }
   freeChannel(c);
   (void)hipSetDevice(oldDev);
   return ret;
@@ -327,22 +347,24 @@ ncclResult_t ncclGinAnvilArmedGroupCreate(ncclComm_t comm, int nPeers, const int
   *group = nullptr;
   for (int i = 0; i < nPeers; ++i) {
     bool bad = peers[i] < 0 || peers[i] >= comm->nRanks || peers[i] == comm->rank;
-    for (int k = 0; k < i; ++k) bad |= peers[k] == peers[i];
+    for (int k = 0; k < i; ++k) {
+      bad |= peers[k] == peers[i];
+    }
     if (bad) {
       WARN("GIN armed: group peer %d (rank %d) is out of range, this rank, or repeated", i, peers[i]);
       return ncclInvalidArgument;
     }
   }
-  if (!isGfx1250(comm->cudaDev)) {
+  if (!IsArchMatch(comm->archName, "gfx1250")) {
     WARN("GIN armed: needs a gfx1250 GPU");
     return ncclInvalidUsage;
   }
   {
     std::lock_guard<std::mutex> lock(armedMutex);
     const int maxQueues = (int)rcclParamGinArmedMaxQueues();
-    if (armedQueuesByDevice[comm->cudaDev] + nPeers > maxQueues) {
-      WARN("GIN armed: a group of %d would exceed RCCL_GIN_ARMED_MAX_QUEUES=%d on GPU %d (%d in use)", nPeers,
-           maxQueues, comm->cudaDev, armedQueuesByDevice[comm->cudaDev]);
+    if (queuesOnDevice(comm->cudaDev) + nPeers > maxQueues) {
+      WARN("GIN armed: a group of %d would exceed RCCL_GIN_ARMED_MAX_QUEUES=%d on GPU %d (%d SDMA queues in use)",
+           nPeers, maxQueues, comm->cudaDev, queuesOnDevice(comm->cudaDev));
       return ncclInvalidUsage;
     }
   }
@@ -368,7 +390,9 @@ ncclResult_t ncclGinAnvilArmedGroupCreate(ncclComm_t comm, int nPeers, const int
   host.magic = NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC;
   host.n = nPeers;
   host.trigger = g->trigger;
-  for (int i = 0; i < nPeers; ++i) host.chans[i] = g->members[i]->dev;
+  for (int i = 0; i < nPeers; ++i) {
+    host.chans[i] = g->members[i]->dev;
+  }
   CUDACHECKGOTO(hipMalloc(&g->dev, sizeof(host)), ret, fail);
   CUDACHECKGOTO(hipMemcpy(g->dev, &host, sizeof(host), hipMemcpyHostToDevice), ret, fail);
   {
@@ -409,18 +433,25 @@ ncclResult_t ncclGinAnvilArmedGroupDestroy(ncclComm_t comm, ncclGinAnvilArmedGro
   int oldDev = 0;
   CUDACHECK(hipGetDevice(&oldDev));
   CUDACHECK(hipSetDevice(g->device));
-  // One store releases every member's posted puts: raise the shared trigger to the highest one.
-  std::vector<uint64_t> posted;
+  // One store releases every member's posted puts: raise the shared trigger to the highest one. A member
+  // whose count cannot be read is not waited for, and the failure is returned.
+  ncclResult_t ret = ncclSuccess;
+  std::vector<uint64_t> posted(g->members.size(), 0);
+  std::vector<bool> known(g->members.size(), false);
   uint64_t highest = 0;
-  for (ArmedChannelHost* c : g->members) {
-    posted.push_back(postedOf(c));
-    highest = std::max(highest, posted.back());
+  for (size_t i = 0; i < g->members.size(); ++i) {
+    const ncclResult_t res = postedOf(g->members[i], &posted[i]);
+    if (res != ncclSuccess) {
+      ret = res;
+      continue;
+    }
+    known[i] = true;
+    highest = std::max(highest, posted[i]);
   }
   if (highest != 0) __atomic_store_n(g->trigger, highest, __ATOMIC_RELEASE);
-  ncclResult_t ret = ncclSuccess;
   for (size_t i = 0; i < g->members.size(); ++i) {
     ArmedChannelHost* c = g->members[i];
-    if (waitDrained(c, posted[i]) != ncclSuccess) ret = ncclSystemError;
+    if (known[i] && waitDrained(c, posted[i]) != ncclSuccess && ret == ncclSuccess) ret = ncclSystemError;
     unregisterChannel(c);
     freeChannel(c);
   }

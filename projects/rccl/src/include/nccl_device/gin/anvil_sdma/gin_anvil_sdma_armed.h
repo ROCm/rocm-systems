@@ -26,7 +26,8 @@
 // - Reading the queue's read index from a kernel costs about 3 us on MI450, so rcclGinArmedDone reads
 //   it only when the completion it has cached falls short.
 // - Each channel takes one SDMA queue. A gfx1250 GPU time-slices all its SDMA queues once it has more
-//   than about 12, so channels are limited per GPU (RCCL_GIN_ARMED_MAX_QUEUES, default 8).
+//   than about 12, so a channel is refused once the process holds RCCL_GIN_ARMED_MAX_QUEUES (default 12)
+//   SDMA queues on the GPU, the GIN Anvil SDMA backend's included.
 
 #ifndef _NCCL_DEVICE_GIN_ANVIL_SDMA_ARMED_H_
 #define _NCCL_DEVICE_GIN_ANVIL_SDMA_ARMED_H_
@@ -42,7 +43,7 @@
 /** Channel flag: a member of a group, sent only through rcclGinArmedGroupSend. */
 #define NCCL_GIN_ANVIL_ARMED_FLAG_GROUPED 1u
 #define NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC 0xA4D3E902u
-/** Most channels in a group (as many as RCCL_GIN_ARMED_MAX_QUEUES allows by default). */
+/** Most channels in a group. */
 #define NCCL_GIN_ANVIL_ARMED_GROUP_MAX 8
 
 /** Device-visible channel state. Created and owned by ncclGinAnvilArmedChannelCreate. */
@@ -58,8 +59,7 @@ struct ncclGinAnvilArmedChannel {
   // Counters, kept in this struct (device memory) so that reaching one costs a single load:
   uint64_t postSeq;    // last posted sequence number
   uint64_t sendSeq;    // last sent sequence number
-  uint64_t doneSeq;    // highest sequence known complete, so rcclGinArmedDone need not read the queue's
-                       // read index (about 3 us on MI450) every time
+  uint64_t doneSeq;    // highest sequence known complete (a cache: see the read-index note at the top)
 };
 
 /** A channel, as passed to device code: a device pointer. */
@@ -68,7 +68,7 @@ typedef struct ncclGinAnvilArmedChannel* ncclGinAnvilArmedChannel_t;
 /**
  * Creates an armed channel from this rank to `peer` (a world rank on the same host). Needs the GIN
  * Anvil SDMA backend active on `comm` and a gfx1250 GPU; returns ncclInvalidUsage otherwise, or when
- * the GPU already has RCCL_GIN_ARMED_MAX_QUEUES channels. `depth` 0 picks
+ * the process already holds RCCL_GIN_ARMED_MAX_QUEUES SDMA queues on the GPU. `depth` 0 picks
  * NCCL_GIN_ANVIL_ARMED_DEPTH_DEFAULT; it is capped at NCCL_GIN_ANVIL_ARMED_DEPTH_MAX. Not collective.
  */
 NCCL_EXTERN_C ncclResult_t ncclGinAnvilArmedChannelCreate(ncclComm_t comm, int peer, int depth,
@@ -130,34 +130,37 @@ NCCL_DEVICE_INLINE ::sdma_anvil::SdmaQueueDeviceHandle* queueOf(ncclGinAnvilArme
 // not yet sent cannot be complete; for one that was, it reads the queue's read index once and tries
 // the newest sent put first, so one read usually covers the next several calls, then raises
 // ch->doneSeq.
+//
+// The endWptr slots it reads belong to the puts asked about: rcclGinArmedPost reuses put k's slot only
+// once doneUpTo(k) has held, so doneSeq >= postSeq - depth and every put after doneSeq still owns its
+// slot. (A caller on another thread than the poster may see an older doneSeq and read a slot a later put
+// has taken; that put's end is further on, so the answer is only conservative.)
 NCCL_DEVICE_INLINE bool doneUpTo(ncclGinAnvilArmedChannel_t ch, uint64_t seq) {
   using nccl::utility::loadConst;
-  if (seq <= __scoped_atomic_load_n(&ch->doneSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE)) return true;
+  if (seq <= __scoped_atomic_load_n(&ch->doneSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE)) {
+    return true;
+  }
   const uint64_t sent = __scoped_atomic_load_n(&ch->sendSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  if (seq > sent) return false;
-  const uint64_t posted = __scoped_atomic_load_n(&ch->postSeq, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
+  if (seq > sent) {
+    return false;
+  }
   const uint32_t depth = loadConst(&ch->depth);
-  uint64_t done;
-  if (sent + depth <= posted) {
-    // A later put reused sent's slot, which it could only do once sent had completed.
-    done = sent;
-  } else {
-    // One read of the read index; then find the newest sent put it covers (puts complete in order),
-    // looking back at most a few puts, so the cache moves as far as it can.
-    const uint64_t hw = __scoped_atomic_load_n(queueOf(ch)->rptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-    constexpr uint64_t kLookBack = 8;
-    done = 0;
-    for (uint64_t k = sent; k > seq && k + kLookBack > sent; --k)
-      if (hw >= ch->endWptr[k % depth]) {
-        done = k;
-        break;
-      }
-    if (done == 0) {
-      if (seq + depth <= posted || hw >= ch->endWptr[seq % depth])
-        done = seq;
-      else
-        return false;
+  // One read of the read index; then find the newest sent put it covers (puts complete in order),
+  // looking back at most a few puts, so the cache moves as far as it can.
+  const uint64_t hw = __scoped_atomic_load_n(queueOf(ch)->rptr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  constexpr uint64_t kLookBack = 8;
+  uint64_t done = 0;
+  for (uint64_t k = sent; k > seq && k + kLookBack > sent; --k) {
+    if (hw >= ch->endWptr[k % depth]) {
+      done = k;
+      break;
     }
+  }
+  if (done == 0) {
+    if (hw < ch->endWptr[seq % depth]) {
+      return false;
+    }
+    done = seq;
   }
   __scoped_atomic_fetch_max(&ch->doneSeq, done, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
   return true;
@@ -237,9 +240,9 @@ NCCL_DEVICE_INLINE uint64_t rcclGinArmedPost(ncclGin_BackendMask<beMask> const& 
  * MI450 a store to host memory (where the triggers are) holds up the next one, so this loads every
  * channel's state before the first trigger store and issues the stores back to back; for several
  * peers it is much cheaper than rcclGinArmedSend on each. A null or invalid channel, a group member
- * (see rcclGinArmedGroupSend), or one with no posted put waiting, is skipped. If `seqs` is not null, seqs[i] gets the sequence number sent on
- * chans[i], or 0. Call from one thread; each channel must be sent from one thread at a time. Returns
- * the number of puts sent.
+ * (see rcclGinArmedGroupSend), or one with no posted put waiting, is skipped. If `seqs` is not null,
+ * seqs[i] gets the sequence number sent on chans[i], or 0. Call from one thread; each channel must be
+ * sent from one thread at a time. Returns the number of puts sent.
  */
 NCCL_DEVICE_INLINE int rcclGinArmedSendMany(const ncclGinAnvilArmedChannel_t* chans, int n, uint64_t* seqs) {
 #if SDMA_IS_OSS7
@@ -277,8 +280,9 @@ NCCL_DEVICE_INLINE int rcclGinArmedSendMany(const ncclGinAnvilArmedChannel_t* ch
     // the postSeq loads above, so each put's packet is in its queue before it is released.
     __threadfence_system();
 #pragma unroll
-    for (int i = 0; i < kBatch; ++i)
+    for (int i = 0; i < kBatch; ++i) {
       if (seq[i] != 0) __scoped_atomic_store_n(trigger[i], seq[i], __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
+    }
 #pragma unroll
     for (int i = 0; i < kBatch; ++i) {
       if (base + i >= n) continue;
@@ -292,8 +296,9 @@ NCCL_DEVICE_INLINE int rcclGinArmedSendMany(const ncclGinAnvilArmedChannel_t* ch
   return sent;
 #else
   (void)chans, (void)n;
-  if (seqs != nullptr)
+  if (seqs != nullptr) {
     for (int i = 0; i < n; ++i) seqs[i] = 0;
+  }
   return 0;
 #endif
 }
@@ -332,8 +337,9 @@ NCCL_DEVICE_INLINE bool rcclGinArmedDone(ncclGinAnvilArmedChannel_t ch, uint64_t
 NCCL_DEVICE_INLINE ncclGinAnvilArmedChannel_t rcclGinArmedGroupChannel(ncclGinAnvilArmedGroup_t group, int i) {
   using nccl::utility::loadConst;
   if (group == nullptr || loadConst(&group->magic) != NCCL_GIN_ANVIL_ARMED_GROUP_MAGIC || i < 0 ||
-      i >= loadConst(&group->n))
+      i >= loadConst(&group->n)) {
     return nullptr;
+  }
   return loadConst(&group->chans[i]);
 }
 
@@ -361,9 +367,11 @@ NCCL_DEVICE_INLINE uint64_t rcclGinArmedGroupSend(ncclGinAnvilArmedGroup_t group
   for (int i = 0; i < kMax; ++i) ch[i] = i < n ? loadConst(&group->chans[i]) : nullptr;
   bool ready = true;
 #pragma unroll
-  for (int i = 0; i < kMax; ++i)
-    if (ch[i] != nullptr)
+  for (int i = 0; i < kMax; ++i) {
+    if (ch[i] != nullptr) {
       ready &= __scoped_atomic_load_n(&ch[i]->postSeq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) >= seq;
+    }
+  }
   if (!ready) return 0;
   // Orders the caller's writes (the sources) before the trigger store, and acts as the acquire for the
   // postSeq loads above, so every member's packet is in its queue before it is released.
@@ -371,8 +379,9 @@ NCCL_DEVICE_INLINE uint64_t rcclGinArmedGroupSend(ncclGinAnvilArmedGroup_t group
   __scoped_atomic_store_n(trigger, seq, __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM);
   __scoped_atomic_store_n(&group->sendSeq, seq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
 #pragma unroll
-  for (int i = 0; i < kMax; ++i)
+  for (int i = 0; i < kMax; ++i) {
     if (ch[i] != nullptr) __scoped_atomic_store_n(&ch[i]->sendSeq, seq, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  }
   return seq;
 #else
   (void)group;
