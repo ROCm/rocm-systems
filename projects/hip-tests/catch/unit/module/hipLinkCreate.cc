@@ -11,6 +11,10 @@
 #include <vector>
 #include <string>
 
+#if HT_LINUX
+#include <unistd.h>
+#endif
+
 static constexpr const char* SPIRV_FILE = "addKernel.spv";
 static constexpr const char* SPIRV_BUNDLED_FILE = "addKernel-bundle.spv";
 static constexpr int ARRAY_SIZE = 1;
@@ -263,4 +267,56 @@ HIP_TEST_CASE(Unit_hipLinkAddFile_Negative) {
     }
     HIP_CHECK(hipLinkDestroy(linkstate));
 }
+#if HT_LINUX
+/**
+ * Test Description
+ * ------------------------
+ *  - Calls hipLinkCreate with an option that is rejected many times. A failed call does not hand
+ * a link state to the caller, so it has to free the state itself. The test checks that the
+ * resident memory of the process does not grow with the number of failed calls.
+ *
+ * Test source
+ * ------------------------
+ *  - unit/module/hipLinkCreate.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipLinkCreate_Negative_NoLeak) {
+  auto residentBytes = []() {
+    std::ifstream statm("/proc/self/statm");
+    size_t total_pages = 0, resident_pages = 0;
+    statm >> total_pages >> resident_pages;
+    return resident_pages * static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  };
+
+  // The IR to ISA option array without an array is rejected once the link state is allocated
+  hipJitOption options[] = {hipJitOptionIRtoISAOptExt};
+  void* values[] = {nullptr};
+  auto failedCreate = [&]() {
+    hipLinkState_t linkstate = nullptr;
+    return hipLinkCreate(1, options, values, &linkstate);
+  };
+
+  // Warm up, so that one time allocations are not counted
+  for (int i = 0; i < 1000; ++i) {
+    REQUIRE(failedCreate() == hipErrorInvalidConfiguration);
+  }
+
+  static constexpr size_t kCalls = 50000;
+  const size_t before = residentBytes();
+  REQUIRE(before > 0);
+  for (size_t i = 0; i < kCalls; ++i) {
+    if (failedCreate() != hipErrorInvalidConfiguration) {
+      FAIL("hipLinkCreate accepted an invalid option");
+    }
+  }
+  const size_t after = residentBytes();
+  const size_t growth = after > before ? after - before : 0;
+  INFO("resident memory grew by " << growth << " bytes over " << kCalls << " failed calls");
+
+  // A leaked link state is several hundred bytes. Allow 64 bytes per call for noise.
+  REQUIRE(growth < kCalls * 64);
+}
+#endif
 #endif

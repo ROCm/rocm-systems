@@ -294,6 +294,8 @@ hiprtcResult hiprtcLinkCreate(unsigned int num_options, hiprtcJIT_option* option
   std::string name("LinkerProgram");
   hip::LinkProgram* rtc_link_prog_ptr = new hip::LinkProgram(name);
   if (!rtc_link_prog_ptr->AddLinkerOptions(num_options, options_ptr, options_vals_pptr)) {
+    // The link state is not handed to the caller, so it has to be freed here
+    delete rtc_link_prog_ptr;
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_OPTION);
   }
 
