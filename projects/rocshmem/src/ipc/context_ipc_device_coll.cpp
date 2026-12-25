@@ -54,7 +54,9 @@ __device__ void IPCContext::internal_direct_barrier(int pe, int PE_start, int st
 #endif /* __gfx90a__ */
     }
   } else {
-    // Mark current PE offset as reached
+    // Publish earlier stores before the arrival flag. The root reads our
+    // memory after it observes this flag.
+    threadfence_system();
     size_t pe_offset = (pe - PE_start) / stride;
     internal_putmem(&pSync[pe_offset], &flag_val, sizeof(*pSync), PE_start);
 #if defined(__gfx90a__)
