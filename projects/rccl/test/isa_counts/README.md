@@ -7,8 +7,10 @@ occupancy, serialized LDS reads) without a GPU. Each TU is compiled device-only
 its compiler and ROCm to `<build>/device_build/fat_object_toolchain.txt`, and its
 flags (HIP, defines, include path, with Release optimization and no coverage
 instrumentation) to `fat_object_flags.txt`, so the script adds only `-x hip`, the
-arch, `--offload-device-only`, `-S` and the files. The asm is counted in text
-order. Nothing here counts executed instructions.
+arch, `--offload-device-only`, `-S` and the files. ROCm 7's clang writes IR
+instead of asm for those flags (`-fgpu-rdc`); the script then codegens the IR,
+as newer clang does for `-S`. The asm is counted in text order.
+Nothing here counts executed instructions.
 
 | File | What |
 |------|------|
