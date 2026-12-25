@@ -151,6 +151,44 @@ HIP_TEST_CASE(Unit_hiprtcGetLoweredName_templateKrnls) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Name expressions are added before the program is compiled and lowered names are read after
+ *    it. The calls in the wrong order return the error of that order:
+ *    hiprtcGetLoweredName before the compilation returns
+ *    HIPRTC_ERROR_NO_LOWERED_NAMES_BEFORE_COMPILATION and hiprtcAddNameExpression after it
+ *    returns HIPRTC_ERROR_NO_NAME_EXPRESSIONS_AFTER_COMPILATION.
+ * Test source
+ * ------------------------
+ *  - unit/rtc/hiprtcGetLoweredName.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hiprtcGetLoweredName_CallOrder) {
+  hiprtcProgram prog;
+  HIPRTC_CHECK(hiprtcCreateProgram(&prog, gpuProgram3, "prog.cu", 0, nullptr, nullptr));
+  HIPRTC_CHECK(hiprtcAddNameExpression(prog, "nontype_kernel<3>"));
+
+  const char* name = nullptr;
+  HIPRTC_CHECK_ERROR(hiprtcGetLoweredName(prog, "nontype_kernel<3>", &name),
+                     HIPRTC_ERROR_NO_LOWERED_NAMES_BEFORE_COMPILATION);
+
+  HIPRTC_CHECK(hiprtcCompileProgram(prog, 0, nullptr));
+
+  HIPRTC_CHECK(hiprtcGetLoweredName(prog, "nontype_kernel<3>", &name));
+  REQUIRE(std::string(name) == "_Z14nontype_kernelILi3EEvv");
+
+  HIPRTC_CHECK_ERROR(hiprtcAddNameExpression(prog, "nontype_kernel<4>"),
+                     HIPRTC_ERROR_NO_NAME_EXPRESSIONS_AFTER_COMPILATION);
+  // The rejected name expression is not part of the program.
+  HIPRTC_CHECK_ERROR(hiprtcGetLoweredName(prog, "nontype_kernel<4>", &name),
+                     HIPRTC_ERROR_NAME_EXPRESSION_NOT_VALID);
+
+  HIPRTC_CHECK(hiprtcDestroyProgram(&prog));
+}
+
+/**
  * End doxygen group hiprtc.
  * @}
  */

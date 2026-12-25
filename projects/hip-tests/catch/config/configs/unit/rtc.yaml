@@ -39,6 +39,12 @@ rtc:
       targets: [asan]
       reason: "AIRUNTIME-2410 - fails on asan; needs to be re-triaged on asan"
     tags: [compile]
+  Unit_hiprtcGetLoweredName_CallOrder:
+    <<: *level_default
+    disabled:
+      targets: [asan]
+      reason: "AIRUNTIME-2410 - fails on asan; needs to be re-triaged on asan"
+    tags: [compile]
   Unit_hiprtc_cpp17:
     <<: *level_default
     tags: [compile]
