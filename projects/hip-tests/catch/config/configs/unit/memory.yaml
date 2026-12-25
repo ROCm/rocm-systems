@@ -75,6 +75,9 @@ memory:
   Unit_hipMemcpy3D_multiDevice_Negative:
     <<: *level_default
     tags: [multigpu, image, P1]
+  Unit_hipMemcpy3DAsync_DeepPinnedPlanes:
+    <<: *level_default
+    tags: [transfer, P1]
   Unit_hipMemcpy3DAsync_Positive_Basic:
     <<: *level_default
     tags: [transfer, P0]

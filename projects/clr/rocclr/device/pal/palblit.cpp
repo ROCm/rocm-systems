@@ -505,15 +505,12 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
     return HostBlitManager::copyBufferRect(srcMemory, dstMemory, srcRect, dstRect, size, entire,
                                            copyMetadata);
   } else {
-    size_t srcOffset;
-    size_t dstOffset;
-
     uint bytesPerElement = 16;
     bool optimalElementSize = false;
     bool subWindowRectCopy = true;
 
-    srcOffset = srcRect.offset(0, 0, 0);
-    dstOffset = dstRect.offset(0, 0, 0);
+    const size_t srcOffset = srcRect.offset(0, 0, 0);
+    const size_t dstOffset = dstRect.offset(0, 0, 0);
 
     while (bytesPerElement >= 1) {
       if (((srcOffset % 4) == 0) && ((dstOffset % 4) == 0) && ((size[0] % bytesPerElement) == 0) &&
@@ -550,13 +547,52 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
         return false;
       }
     } else {
+      constexpr size_t maxSlices = 0x7ff;
+      // Keep the existing SDMA engine when only depth exceeds the subwindow limit.
+      // Preserve the allocation's slice stride even when the active height is cropped.
+      if (amd::IS_HIP && size[2] > maxSlices && size[1] > 0 && size[1] <= 0x3fff &&
+          optimalElementSize && bytesPerElement == 16 && size[0] != 0 && size[0] <= sizeLimit &&
+          size[0] >= dev().settings().cpDmaCopySizeMax_ && !dev().settings().disableSdma_ &&
+          srcRect.rowPitch_ >= size[0] && dstRect.rowPitch_ >= size[0] &&
+          srcRect.rowPitch_ <= pitchLimit && dstRect.rowPitch_ <= pitchLimit &&
+          srcRect.slicePitch_ >= srcRect.rowPitch_ * size[1] &&
+          dstRect.slicePitch_ >= dstRect.rowPitch_ * size[1] &&
+          srcRect.slicePitch_ <= 0xffffff && dstRect.slicePitch_ <= 0xffffff &&
+          gpuMem(srcMemory).isHostMemDirectAccess() != gpuMem(dstMemory).isHostMemDirectAccess() &&
+          gpuMem(srcMemory).iMem() != gpuMem(dstMemory).iMem() &&
+          ((srcOffset | dstOffset | srcRect.rowPitch_ | dstRect.rowPitch_ | size[0] |
+            gpuMem(srcMemory).offset() | gpuMem(dstMemory).offset()) & 15) == 0) {
+        const size_t planeBytes = size[0] * size[1];
+        if (srcRect.rowPitch_ == size[0] && dstRect.rowPitch_ == size[0] &&
+            srcRect.slicePitch_ == planeBytes && dstRect.slicePitch_ == planeBytes &&
+            size[2] <= 0xffffffffu / planeBytes) {
+          const size_t bytes = planeBytes * size[2];
+          if (!gpuMem(srcMemory).partialMemCopyTo(
+                  gpu(), amd::Coord3D(srcOffset, 0, 0), amd::Coord3D(dstOffset, 0, 0),
+                  amd::Coord3D(bytes, 0, 0), gpuMem(dstMemory))) {
+            LogPrintfError("Deep linear copyBufferRect failed: bytes=%zu", bytes);
+            return false;
+          }
+          return true;
+        }
+        for (size_t z = 0; z < size[2];) {
+          const size_t slices = std::min(maxSlices, size[2] - z);
+          const amd::Coord3D src(srcRect.offset(0, 0, z), srcRect.rowPitch_, srcRect.slicePitch_);
+          const amd::Coord3D dst(dstRect.offset(0, 0, z), dstRect.rowPitch_, dstRect.slicePitch_);
+          if (!gpuMem(srcMemory).partialMemCopyTo(gpu(), src, dst, amd::Coord3D(size[0], size[1], slices),
+                                                  gpuMem(dstMemory), true, false, bytesPerElement)) {
+            LogError("Deep copyBufferRect failed!");
+            return false;
+          }
+          z += slices;
+        }
+        return true;
+      }
+
       for (size_t z = 0; z < size[2]; ++z) {
         for (size_t y = 0; y < size[1]; ++y) {
-          srcOffset = srcRect.offset(0, y, z);
-          dstOffset = dstRect.offset(0, y, z);
-
-          amd::Coord3D src(srcOffset, 0, 0);
-          amd::Coord3D dst(dstOffset, 0, 0);
+          amd::Coord3D src(srcRect.offset(0, y, z), 0, 0);
+          amd::Coord3D dst(dstRect.offset(0, y, z), 0, 0);
           amd::Coord3D copySize(size[0], 0, 0);
 
           // Copy data
