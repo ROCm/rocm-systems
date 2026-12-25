@@ -139,13 +139,17 @@ fail:
 
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
 // RCCL: one step of the segment walk: the bytes from segPtr to the end of its segment, capped at remaining.
-static ncclResult_t rcclIbRangeSegmentStep(uintptr_t segPtr, size_t remaining, size_t* thisLen) {
+// fdOffset, if set, gets the offset of segPtr's page in its segment's DMA-BUF fd, which covers the whole handle
+// mapped there. The MR starts at that page.
+static ncclResult_t rcclIbRangeSegmentStep(uintptr_t segPtr, size_t remaining, size_t* thisLen,
+                                           uint64_t* fdOffset = NULL) {
   CUdeviceptr segBase = 0;
   size_t segSize = 0;
   CUCHECK(cuMemGetAddressRange(&segBase, &segSize, (CUdeviceptr)segPtr));
   size_t inSeg = IbMsegBytesRemainingInSegment(segPtr, (uintptr_t)segBase, segSize);
   if (inSeg == 0) return ncclInvalidUsage;
   *thisLen = remaining < inSeg ? remaining : inSeg;
+  if (fdOffset) *fdOffset = segBase ? (segPtr & -(uintptr_t)ncclOsGetPageSize()) - (uintptr_t)segBase : 0;
   return ncclSuccess;
 }
 
@@ -204,14 +208,13 @@ static ncclResult_t rcclIbRegMrDmaBufFromRange(void* comm, void* data, size_t si
     size_t remaining = size;
     for (int s = 0; s < nSeg; s++) {
       size_t thisLen = 0;
-      NCCLCHECKGOTO(rcclIbRangeSegmentStep(segPtr, remaining, &thisLen), ret, fail);
+      uint64_t fdOffset = 0;
+      NCCLCHECKGOTO(rcclIbRangeSegmentStep(segPtr, remaining, &thisLen, &fdOffset), ret, fail);
       int fd = -1;
-      CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&fd, (CUdeviceptr)segPtr, thisLen,
-                                                CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, handleFlags),
-                  ret, fail);
+      CUCHECKGOTO(ncclCuMemGetDmaBufFd(&fd, (CUdeviceptr)segPtr, thisLen, handleFlags), ret, fail);
       segAddrs[s] = (void*)segPtr;
       segLens[s] = thisLen;
-      segOffsets[s] = 0ULL;
+      segOffsets[s] = fdOffset;
       segFds[s] = fd;
       segPtr += thisLen;
       remaining -= thisLen;

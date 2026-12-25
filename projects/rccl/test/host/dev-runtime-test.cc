@@ -17,6 +17,7 @@
 #include "fakes/hip_fakes.h"      // the shared g_hip* seams this suite drives
 #include "fakes/mgmt_task_enq_fakes.h"  // g_ncclMgmtTaskEnqueue
 #include "fakes/nccl_fakes.h"     // g_ncclProxyClientGetFdBlocking
+#include "fakes/rocmwrap_fakes.h"  // g_ncclCuMemExportPosixFdQuiet
 #include "fakes/devcomm_fakes.h"  // g_ncclTeamLsa
 #include "fakes/nccl_device_core_fakes.h"  // g_ncclTeamWorld and the rest of the ncclTeam* family
 
@@ -1201,19 +1202,27 @@ TEST_F(SymImportAndMapSegmentTest, ReuseLocal_MapsWithoutImportingOrReleasing) {
   EXPECT_EQ(mapped, kLocal);
 }
 
-// Branch: POSIX-FD import. The fd comes from the proxy and is closed after the
-// import, so the descriptor must be real for the SYSCHECK on close() to pass.
+// Branch: POSIX-FD import. The fd comes from the proxy and stays open until
+// set-access (ROCm 7.14 reads it there), so the descriptor must be real for
+// the SYSCHECK on close() to pass.
 TEST_F(SymImportAndMapSegmentTest, PosixFd_ImportsThenReleases) {
   UseHandleType(hipMemHandleTypePosixFileDescriptor);
-  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, [](ncclComm*, int, void*, int* fd) {
-    *fd = open("/dev/null", O_RDONLY);
+  int handedOut = -1;
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, [&handedOut](ncclComm*, int, void*, int* fd) {
+    handedOut = *fd = open("/dev/null", O_RDONLY);
     return *fd < 0 ? ncclSystemError : ncclSuccess;
+  });
+  ScopedHook setAccess(g_hipMemSetAccess, [&](void*, size_t, const hipMemAccessDesc*, size_t) {
+    EXPECT_NE(fcntl(handedOut, F_GETFD), -1);
+    return hipSuccess;
   });
   ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
 
   EXPECT_EQ(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
   EXPECT_EQ(proxy.calls, 1);
+  EXPECT_EQ(setAccess.calls, 1);
   EXPECT_EQ(release.calls, 1);
+  EXPECT_EQ(fcntl(handedOut, F_GETFD), -1);
 }
 
 // Branch: the importer follows the exporter's per-segment type, so a POSIX segment in a non-POSIX comm still goes
@@ -1254,6 +1263,40 @@ TEST_F(SymImportAndMapSegmentTest, NonPosixHandle_ImportsWithoutProxy) {
   EXPECT_EQ(import.calls, 1);
 }
 
+// Branch: set-access fails after the import and map, so the imported handle is
+// released exactly once on the way out instead of leaking.
+TEST_F(SymImportAndMapSegmentTest, SetAccessFails_ReleasesImportedHandleOnce) {
+  UseHandleType(kMemHandleTypeNonPosix);
+  const hipMemGenericAllocationHandle_t kImported = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x5);
+  ScopedHook import(g_hipMemImportFromShareableHandle,
+                    [&](hipMemGenericAllocationHandle_t* h, void*, hipMemAllocationHandleType) {
+                      *h = kImported;
+                      return hipSuccess;
+                    });
+  ScopedHook setAccess(g_hipMemSetAccess,
+                       [](void*, size_t, const hipMemAccessDesc*, size_t) { return hipErrorInvalidValue; });
+  std::vector<hipMemGenericAllocationHandle_t> released;
+  ScopedHook release(g_hipMemRelease, [&](hipMemGenericAllocationHandle_t h) {
+    released.push_back(h);
+    return hipSuccess;
+  });
+
+  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, {}, /*reuseLocal=*/false), ncclSuccess);
+  ASSERT_EQ(released.size(), 1u);
+  EXPECT_EQ(released[0], kImported);
+}
+
+// Branch: with reuseLocal the handle is the caller's, so a failing set-access
+// must not release it.
+TEST_F(SymImportAndMapSegmentTest, ReuseLocal_SetAccessFails_DoesNotRelease) {
+  ScopedHook setAccess(g_hipMemSetAccess,
+                       [](void*, size_t, const hipMemAccessDesc*, size_t) { return hipErrorInvalidValue; });
+  ScopedHook release(g_hipMemRelease, [](hipMemGenericAllocationHandle_t) { return hipSuccess; });
+
+  EXPECT_NE(symMemoryImportAndMapSegmentHandle(comm, 1, kAddr, &msg, kLocal, /*reuseLocal=*/true), ncclSuccess);
+  EXPECT_EQ(release.calls, 0);
+}
+
 // Branch: the proxy cannot supply an fd, so the import never runs.
 TEST_F(SymImportAndMapSegmentTest, ProxyFdFails_ReturnsErrorWithoutImporting) {
   UseHandleType(hipMemHandleTypePosixFileDescriptor);
@@ -1281,16 +1324,7 @@ TEST_F(SymImportAndMapSegmentTest, ImportFails_ReturnsErrorWithoutMapping) {
 }
 
 // Branch: import failure on the POSIX-FD path, which is a separate CUCHECKGOTO
-// from the fabric one above.
-//
-// The descriptor is owned by the test rather than by DefaultProxyClientGetFdBlocking
-// so the leak below is contained: symMemoryImportAndMapSegmentHandle's POSIX-FD
-// arm jumps to fail on import
-// failure, skipping the close(fd) at :362, so the fd is still open when this
-// returns -- one leaked descriptor per failed import. EXPECT_EQ(fcntl(fd,
-// F_GETFD), -1) is the assertion that belongs here and fails today; see
-// AICOMRCCL-2180 finding 14. Pinning the current state instead would lock the
-// leak in, so the test just cleans up after it.
+// from the fabric one above. The fail path closes the descriptor.
 TEST_F(SymImportAndMapSegmentTest, PosixFdImportFails_ReturnsError) {
   UseHandleType(hipMemHandleTypePosixFileDescriptor);
   int handedOut = -1;
@@ -1308,7 +1342,7 @@ TEST_F(SymImportAndMapSegmentTest, PosixFdImportFails_ReturnsError) {
   EXPECT_EQ(import.calls, 1);
 
   ASSERT_GE(handedOut, 0);
-  if (fcntl(handedOut, F_GETFD) != -1) close(handedOut);  // no double close if the leak is ever fixed
+  EXPECT_EQ(fcntl(handedOut, F_GETFD), -1);
 }
 
 // Branch: the SYSCHECK on close(). A stale descriptor from the proxy fails with
@@ -2218,6 +2252,52 @@ TEST_F(SymMemoryMapLsaTest, LocalExport_KeepsOwnFd) {
   EXPECT_NE(fcntl(exported, F_GETFD), -1);
 }
 
+// The kept fd is closed with the window, so it has to come from the export wrapper,
+// which dups a runtime-cached fd, and not from a direct export.
+TEST_F(SymMemoryMapLsaTest, LocalExport_KeepsTheExportWrapperFd) {
+  ASSERT_EQ(pipe(pipeFds), 0);
+  const int owned = dup(pipeFds[1]);
+  ASSERT_GE(owned, 0);
+  ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+  ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+  ScopedHook exportFd(g_hipMemExportToShareableHandle, ExportReturns(hipErrorNotSupported));
+  ScopedHook wrapper(g_ncclCuMemExportPosixFdQuiet, [owned](int* fd, hipMemGenericAllocationHandle_t) {
+    *fd = owned;
+    return ncclSuccess;
+  });
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+  ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+  EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+  EXPECT_EQ(wrapper.calls, 1);
+  EXPECT_EQ(exportFd.calls, 0);
+  ASSERT_NE(mem.hostOwnerFds, nullptr);
+  EXPECT_EQ(mem.hostOwnerFds[0], owned);
+}
+
+// A system error is the creating rank's own fd going bad, so the window fails on every rank. An imported handle
+// failing the export itself is expected and leaves the status alone.
+TEST_F(SymMemoryMapLsaTest, LocalExportSystemError_ReportsFailureButImportedHandleDoesNot) {
+  for (const ncclResult_t exportRes : {ncclSystemError, ncclUnhandledCudaError}) {
+    SCOPED_TRACE(exportRes);
+    ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 1));
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, PropsAt(kLocHost));
+    ScopedHook wrapper(g_ncclCuMemExportPosixFdQuiet, [exportRes](int* fd, hipMemGenericAllocationHandle_t) {
+      *fd = -1;
+      return exportRes;
+    });
+    ScopedHook gather(g_devrBootstrapIntraNodeAllGather, PeerSegments({{1, hipMemLocationTypeDevice, -1}}));
+    ScopedHook proxy(g_ncclProxyClientGetFdBlocking, FdFetchFails());
+
+    EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
+    EXPECT_EQ(wrapper.calls, 1);
+    EXPECT_EQ(proxy.calls, 0);
+    EXPECT_EQ(mem.hostOwnerFdStatus, exportRes == ncclSystemError ? ncclSystemError : ncclSuccess);
+    EXPECT_TRUE(mem.hostOwnerFds == nullptr || mem.hostOwnerFds[0] == -1);
+    symMemoryCloseHostOwnerFds(&mem);
+  }
+}
+
 // Only SYM_REUSE_SYSMEM_HANDLES consumes the owner's fd, so with it off nothing is exported.
 TEST_F(SymMemoryMapLsaTest, ReuseSysmemOff_DoesNotExportOwnerFd) {
   ScopedHook loadParam(g_loadParam, ParamSetTo("SYM_REUSE_SYSMEM_HANDLES", 0));
@@ -2266,9 +2346,9 @@ TEST_F(SymMemoryMapLsaTest, Importer_NoExporterSkipsProxy) {
   EXPECT_EQ(mem.hostOwnerFds, nullptr);
 }
 
-// Export reported success but handed back -1, so this rank is not an exporter. The gathered messages cannot tell
-// that from an imported handle, so it borrows the one exporter's fd and never keeps the -1.
-TEST_F(SymMemoryMapLsaTest, NegativeExportFd_BorrowsTheOneExporter) {
+// Export reported success but handed back -1. The wrapper reports that as a system error on this rank's own
+// allocation, so the window fails instead of borrowing a peer's fd, and the -1 is never kept.
+TEST_F(SymMemoryMapLsaTest, NegativeExportFd_FailsWithoutBorrowing) {
   const int ranks[] = {8, 9};
   SetTeam(ranks, 2, /*self=*/0);
   ASSERT_EQ(pipe(pipeFds), 0);
@@ -2281,10 +2361,10 @@ TEST_F(SymMemoryMapLsaTest, NegativeExportFd_BorrowsTheOneExporter) {
 
   EXPECT_EQ(symMemoryMapLsa(comm, &mem), ncclSuccess);
   EXPECT_EQ(exportFd.calls, 1);
-  EXPECT_EQ(proxy.calls, 1);
-  EXPECT_EQ(asked, 9);
-  ASSERT_NE(mem.hostOwnerFds, nullptr);
-  EXPECT_GE(mem.hostOwnerFds[0], 0);
+  EXPECT_EQ(mem.hostOwnerFdStatus, ncclSystemError);
+  EXPECT_EQ(proxy.calls, 0);
+  EXPECT_EQ(asked, -1);
+  EXPECT_TRUE(mem.hostOwnerFds == nullptr || mem.hostOwnerFds[0] == -1);
   symMemoryCloseHostOwnerFds(&mem);
 }
 

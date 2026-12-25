@@ -97,9 +97,11 @@ std::function<FILE*(const char*, const char*)> g_fopen;
 std::function<hipError_t(int*)> g_driverGetVersion;
 std::function<hipError_t(hipDevice_t*, int)> g_deviceGet;
 std::function<bool(std::string*, char*, size_t)> g_readKernelConfig;
+std::function<ssize_t(const char*, char*, size_t)> g_readlink;
 PFN_hsa_amd_portable_export_dmabuf g_exportDmabuf = nullptr;
 }  // namespace
 
+static ssize_t RocmWrapTestReadlink(const char* path, char* buf, size_t len) { return g_readlink(path, buf, len); }
 static int RocmWrapTestUname(struct utsname* u) { return g_uname(u); }
 static FILE* RocmWrapTestFopen(const char* path, const char* mode) { return g_fopen(path, mode); }
 static hipError_t RocmWrapTestDriverGetVersion(int* v) { return g_driverGetVersion(v); }
@@ -114,7 +116,9 @@ static bool RocmWrapTestReadKernelConfig(std::string* content, char* pathOut, si
 #define hipDeviceGet RocmWrapTestDeviceGet
 #define ncclKernelConfigReadFirstAvailable RocmWrapTestReadKernelConfig
 #define hsa_amd_portable_export_dmabuf g_exportDmabuf
+#define readlink RocmWrapTestReadlink
 #include ROCMWRAP_CC_PATH
+#undef readlink
 #undef hsa_amd_portable_export_dmabuf
 #undef ncclKernelConfigReadFirstAvailable
 #undef hipDeviceGet
@@ -184,6 +188,7 @@ protected:
       return hipSuccess;
     };
     g_readKernelConfig = [](std::string*, char*, size_t) { return false; };
+    g_readlink = [](const char*, char*, size_t) -> ssize_t { return -1; };
     g_exportDmabuf = DmaBufExportStub;
     g_hsaSystemGetInfo = [](hsa_system_info_t attribute, void* value) {
       if (attribute == HSA_SYSTEM_INFO_VERSION_MAJOR) *static_cast<uint16_t*>(value) = 1;
@@ -203,6 +208,21 @@ protected:
     ncclCumemHostEnable = -1;
     initResult = ncclSuccess;
     pfn_hsa_amd_portable_export_dmabuf = nullptr;
+    cuMemExportFdBehaviour.store(cuMemExportFdUnknown);
+  }
+
+  // Makes every /proc fd link read as link.
+  static void SetFdLink(std::string link) {
+    g_readlink = [link](const char*, char* buf, size_t len) -> ssize_t {
+      std::snprintf(buf, len, "%s", link.c_str());
+      return (ssize_t)std::strlen(link.c_str());
+    };
+  }
+
+  // Both forms in the ncclFdIsDmabuf check: the dma-buf pseudo filesystem reports
+  // the first, a kernel without it the second.
+  static std::vector<std::string> DmabufLinkForms() {
+    return {"/dmabuf:nccl-export", "anon_inode:dmabuf"};
   }
 
   static void SetKernelRelease(std::string release) {
@@ -265,13 +285,22 @@ protected:
       *size = 4096;
       return step("addressRange");
     };
-    g_hipPointerGetAttribute = [step](void*, hipPointer_attribute, hipDeviceptr_t) { return step("pointerAttr"); };
+    // As HIP answers for VMM memory.
+    g_hipPointerGetAttribute = [step](void* data, hipPointer_attribute attribute, hipDeviceptr_t) {
+      if (attribute == HIP_POINTER_ATTRIBUTE_IS_LEGACY_HIP_IPC_CAPABLE) *static_cast<int*>(data) = 0;
+      if (attribute == HIP_POINTER_ATTRIBUTE_MEMORY_TYPE) *static_cast<hipMemoryType*>(data) = hipMemoryTypeDevice;
+      return step("pointerAttr");
+    };
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
     g_hipMemGetHandleForAddressRange = [&log, step](void* handle, hipDeviceptr_t, size_t, hipMemRangeHandleType type,
                                                     unsigned long long) {
       hipError_t e = step(type == hipMemRangeHandleTypeDmaBufFd ? "dmabufExport" : "exportWrongType");
       *static_cast<int*>(handle) = (e != hipSuccess || log.exportInvalidFd) ? -1 : open("/dev/null", O_RDONLY);
       return e;
+    };
+    g_hipMemRetainAllocationHandle = [step](hipMemGenericAllocationHandle_t* h, void*) {
+      *h = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+      return step("retain");
     };
 #endif
     g_hipMemUnmap = [step](void*, size_t) { return step("unmap"); };
@@ -348,7 +377,8 @@ TEST_F(RocmwrapMicrotest, FunctionalProbe_AllStepsSucceed_ReturnsOneAndUndoesEve
   expected.insert(expected.begin() + 7, "pointerAttr");  // the legacy-IPC capability query
 #endif
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
-  expected.insert(expected.end() - 3, "dmabufExport");
+  // The export, then the wrapper's cuMem check (legacy query, retain) and its probe for a runtime-cached fd.
+  expected.insert(expected.end() - 3, {"dmabufExport", "pointerAttr", "retain", "release", "dmabufExport"});
 #endif
   EXPECT_EQ(log.calls, expected);
   // One granularity unit of pinned device memory on the probed ordinal.
@@ -422,6 +452,27 @@ TEST_F(RocmwrapMicrotest, FunctionalProbe_DmaBufExportFailureFailsTheProbe) {
               std::vector<std::string>({"dmabufExport", "unmap", "addressFree", "release"}));
     EXPECT_TRUE(Logged(NCCL_LOG_INFO, "cuMem functional probe failed on device 0"));
   }
+}
+
+// The wrapper's repeat export succeeding without an fd fails the probe, and the probe does not close the first fd.
+TEST_F(RocmwrapMicrotest, FunctionalProbe_InvalidRepeatDmaBufExportFailsWithoutClosingTheFirstFd) {
+  VmmLog log;
+  InstallVmm(log);
+  const int firstFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(firstFd, 0);
+  int exports = 0;
+  g_hipMemGetHandleForAddressRange = [&log, &exports, firstFd](void* handle, hipDeviceptr_t, size_t,
+                                                               hipMemRangeHandleType, unsigned long long) {
+    log.calls.push_back("dmabufExport");
+    *static_cast<int*>(handle) = exports++ == 0 ? firstFd : -1;
+    return hipSuccess;
+  };
+  EXPECT_EQ(ncclCuMemFunctionalProbe(0, 0), 0);
+  EXPECT_EQ(exports, 2);
+  EXPECT_NE(::fcntl(firstFd, F_GETFD), -1) << "the first fd may be the runtime's and must stay open";
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdUnknown);
+  EXPECT_TRUE(Logged(NCCL_LOG_INFO, "cuMem functional probe failed on device 0"));
+  EXPECT_EQ(::close(firstFd), 0);
 }
 #endif
 
@@ -919,6 +970,538 @@ TEST_F(RocmwrapMicrotest, Fini_WithoutAReferenceDoesNotShutDown) {
   ASSERT_EQ(g_hsaInitCalls, 1);
   rocmLibraryFini();
   EXPECT_EQ(g_hsaShutDownCalls, 0);
+}
+
+// --- ncclCuMemExportPosixFd: the ROCm 7.14 runtime-cached-fd workaround.
+
+// A runtime that mints an fd per export is probed once; later exports skip the probe.
+TEST_F(RocmwrapMicrotest, ExportPosixFd_FreshFdRuntimeIsProbedOnlyOnce) {
+  std::vector<int> handedOut;
+  g_hipMemExportToShareableHandle = [&handedOut](void* shareable, hipMemGenericAllocationHandle_t,
+                                                 hipMemAllocationHandleType, unsigned long long) {
+    const int fd = ::dup(STDERR_FILENO);
+    handedOut.push_back(fd);
+    *static_cast<int*>(shareable) = fd;
+    return fd < 0 ? hipErrorOutOfMemory : hipSuccess;
+  };
+
+  int fd = -1;
+  ASSERT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclSuccess);
+  ASSERT_EQ(handedOut.size(), 2u);
+  EXPECT_EQ(fd, handedOut[0]);  // the caller owns the first export, not the probe's second
+  EXPECT_EQ(::fcntl(handedOut[1], F_GETFD), -1) << "the probe's second fd was not closed";
+  EXPECT_EQ(::close(fd), 0);
+
+  ASSERT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclSuccess);
+  ASSERT_EQ(handedOut.size(), 3u) << "the probe repeated instead of reusing its verdict";
+  EXPECT_EQ(fd, handedOut[2]);
+  EXPECT_EQ(::close(fd), 0);
+}
+
+// A runtime that returns one fd it owns is handed out as a dup, and its own fd stays
+// open. Runs once per dmabuf link form, so neither arm of ncclFdIsDmabuf is dead.
+TEST_F(RocmwrapMicrotest, ExportPosixFd_CachedFdRuntimeHandsOutADup) {
+  for (const std::string& link : DmabufLinkForms()) {
+    SCOPED_TRACE(link);
+    cuMemExportFdBehaviour.store(cuMemExportFdUnknown);
+    const int runtimeFd = ::dup(STDERR_FILENO);
+    ASSERT_GE(runtimeFd, 0);
+    int exports = 0;
+    g_hipMemExportToShareableHandle = [&exports, runtimeFd](void* shareable, hipMemGenericAllocationHandle_t,
+                                                           hipMemAllocationHandleType, unsigned long long) {
+      ++exports;
+      *static_cast<int*>(shareable) = runtimeFd;
+      return hipSuccess;
+    };
+    SetFdLink(link);
+
+    int fd = -1;
+    ASSERT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclSuccess);
+    EXPECT_EQ(exports, 2);
+    EXPECT_NE(fd, runtimeFd);
+    EXPECT_NE(::fcntl(fd, F_GETFD), -1);
+    EXPECT_NE(::fcntl(runtimeFd, F_GETFD), -1) << "the runtime's own fd must not be closed";
+    EXPECT_NE(::fcntl(fd, F_GETFD) & FD_CLOEXEC, 0);
+    EXPECT_EQ(::close(fd), 0);
+
+    int second = -1;
+    ASSERT_EQ(ncclCuMemExportPosixFd(&second, nullptr), ncclSuccess);
+    EXPECT_EQ(exports, 3) << "the probe repeated instead of reusing its verdict";
+    EXPECT_NE(second, runtimeFd);
+    EXPECT_EQ(::close(second), 0);
+    EXPECT_EQ(::close(runtimeFd), 0);
+  }
+}
+
+// A cached fd that no longer names a dmabuf is a stale number, not a buffer to share.
+TEST_F(RocmwrapMicrotest, ExportPosixFd_CachedFdThatIsNoLongerADmabufFails) {
+  const int runtimeFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(runtimeFd, 0);
+  g_hipMemExportToShareableHandle = [runtimeFd](void* shareable, hipMemGenericAllocationHandle_t,
+                                                hipMemAllocationHandleType, unsigned long long) {
+    *static_cast<int*>(shareable) = runtimeFd;
+    return hipSuccess;
+  };
+
+  // An unreadable link, then a live link that is not a dmabuf.
+  for (const char* link : {static_cast<const char*>(nullptr), "/dev/pts/0"}) {
+    SCOPED_TRACE(link ? link : "unreadable");
+    if (link) SetFdLink(link);
+    int fd = -1;
+    EXPECT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclSystemError);
+    EXPECT_EQ(fd, -1);
+    EXPECT_TRUE(Logged(NCCL_LOG_WARN, "stale runtime-cached fd"));
+  }
+  EXPECT_EQ(::close(runtimeFd), 0);
+}
+
+// A repeat export that fails, as on EMFILE with one slot left, means the first fd is the caller's.
+TEST_F(RocmwrapMicrotest, ExportPosixFd_FailedProbeExportHandsOutTheFirstFd) {
+  int exports = 0;
+  const int firstFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(firstFd, 0);
+  g_hipMemExportToShareableHandle = [&exports, firstFd](void* shareable, hipMemGenericAllocationHandle_t,
+                                                        hipMemAllocationHandleType, unsigned long long) {
+    if (exports++ == 0) {
+      *static_cast<int*>(shareable) = firstFd;
+      return hipSuccess;
+    }
+    return hipErrorOutOfMemory;
+  };
+
+  int fd = -1;
+  EXPECT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclSuccess);
+  EXPECT_EQ(fd, firstFd);
+  EXPECT_EQ(exports, 2);
+  EXPECT_NE(::fcntl(firstFd, F_GETFD), -1) << "the first export's fd must stay open for the caller";
+  EXPECT_FALSE(Logged(NCCL_LOG_WARN, ""));
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdUnknown) << "a failed probe must not record a verdict";
+  EXPECT_EQ(::close(firstFd), 0);
+}
+
+// A repeat export that succeeds without an fd cannot tell whose the first fd is: it is neither handed out
+// nor closed, no verdict is recorded, and the next export probes again.
+TEST_F(RocmwrapMicrotest, ExportPosixFd_ProbeExportWithoutAnFdFailsAndRecordsNoVerdict) {
+  int exports = 0;
+  const int firstFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(firstFd, 0);
+  g_hipMemExportToShareableHandle = [&exports, firstFd](void* shareable, hipMemGenericAllocationHandle_t,
+                                                        hipMemAllocationHandleType, unsigned long long) {
+    *static_cast<int*>(shareable) = exports++ == 0 ? firstFd : -1;
+    return hipSuccess;
+  };
+
+  int fd = -1;
+  EXPECT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclSystemError);
+  EXPECT_EQ(fd, NCCL_INVALID_IPC_FD);
+  EXPECT_EQ(exports, 2);
+  EXPECT_TRUE(Logged(NCCL_LOG_WARN, "probe succeeded but returned invalid fd -1"));
+  EXPECT_NE(::fcntl(firstFd, F_GETFD), -1) << "the first fd may be the runtime's and must stay open";
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdUnknown) << "an invalid probe must not record a verdict";
+
+  exports = 0;
+  EXPECT_EQ(ncclCuMemExportPosixFdQuiet(&fd, nullptr), ncclSystemError);
+  EXPECT_EQ(exports, 2) << "the next export did not probe again";
+  EXPECT_TRUE(Logged(NCCL_LOG_INFO, "probe succeeded but returned invalid fd -1"));
+  EXPECT_EQ(::close(firstFd), 0);
+}
+
+// Handles expected to fail the export, such as imported ones, fail without a warning.
+TEST_F(RocmwrapMicrotest, ExportPosixFdQuiet_FailedExportFailsWithoutWarning) {
+  g_hipMemExportToShareableHandle = [](void*, hipMemGenericAllocationHandle_t, hipMemAllocationHandleType,
+                                       unsigned long long) { return hipErrorNotSupported; };
+
+  int fd = -1;
+  EXPECT_EQ(ncclCuMemExportPosixFdQuiet(&fd, nullptr), ncclUnhandledCudaError);
+  EXPECT_EQ(fd, -1);
+  EXPECT_TRUE(g_logged.empty());
+  EXPECT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclUnhandledCudaError);
+  EXPECT_TRUE(Logged(NCCL_LOG_WARN, "HIP failure"));
+}
+
+// A successful export that hands back a negative fd fails before the probe, so no verdict is recorded.
+TEST_F(RocmwrapMicrotest, ExportPosixFd_NegativeFdFromSuccessfulExportFails) {
+  int exports = 0;
+  g_hipMemExportToShareableHandle = [&exports](void* shareable, hipMemGenericAllocationHandle_t,
+                                               hipMemAllocationHandleType, unsigned long long) {
+    ++exports;
+    *static_cast<int*>(shareable) = -1;
+    return hipSuccess;
+  };
+
+  int fd = 0;
+  EXPECT_EQ(ncclCuMemExportPosixFdQuiet(&fd, nullptr), ncclSystemError);
+  EXPECT_EQ(fd, -1);
+  EXPECT_TRUE(g_logged.empty());
+  EXPECT_EQ(ncclCuMemExportPosixFd(&fd, nullptr), ncclSystemError);
+  EXPECT_EQ(fd, -1);
+  EXPECT_TRUE(Logged(NCCL_LOG_WARN, "invalid fd"));
+  EXPECT_EQ(exports, 2);
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdUnknown);
+}
+
+// The quiet variant still hands out a dup of a runtime-cached fd, never the runtime's own.
+TEST_F(RocmwrapMicrotest, ExportPosixFdQuiet_CachedFdRuntimeHandsOutADup) {
+  const int runtimeFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(runtimeFd, 0);
+  g_hipMemExportToShareableHandle = [runtimeFd](void* shareable, hipMemGenericAllocationHandle_t,
+                                                hipMemAllocationHandleType, unsigned long long) {
+    *static_cast<int*>(shareable) = runtimeFd;
+    return hipSuccess;
+  };
+  SetFdLink(DmabufLinkForms()[0]);
+
+  int fd = -1;
+  ASSERT_EQ(ncclCuMemExportPosixFdQuiet(&fd, nullptr), ncclSuccess);
+  EXPECT_NE(fd, runtimeFd);
+  EXPECT_EQ(::close(fd), 0);
+  EXPECT_NE(::fcntl(runtimeFd, F_GETFD), -1) << "the runtime's own fd must not be closed";
+  EXPECT_EQ(::close(runtimeFd), 0);
+}
+
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+// --- ncclCuMemGetDmaBufFd: the same workaround for address-range DMA-BUF exports.
+
+namespace {
+// Counts retains and releases, failing the retain for memory that is not a cuMem allocation.
+struct RetainLog {
+  int retains = 0, releases = 0;
+  void Install(bool cuMem) {
+    g_hipMemRetainAllocationHandle = [this, cuMem](hipMemGenericAllocationHandle_t* h, void*) {
+      if (!cuMem) return hipErrorInvalidValue;
+      ++retains;
+      *h = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+      return hipSuccess;
+    };
+    g_hipMemRelease = [this](hipMemGenericAllocationHandle_t) {
+      ++releases;
+      return hipSuccess;
+    };
+  }
+};
+
+// Every range export returns fd, as a runtime that caches it does.
+void ExportAlways(int fd, int* exports) {
+  g_hipMemGetHandleForAddressRange = [fd, exports](void* handle, hipDeviceptr_t, size_t, hipMemRangeHandleType,
+                                                   unsigned long long) {
+    ++*exports;
+    *static_cast<int*>(handle) = fd;
+    return hipSuccess;
+  };
+}
+
+// Every range export returns a new fd, recorded in handedOut.
+void ExportFresh(std::vector<int>* handedOut) {
+  g_hipMemGetHandleForAddressRange = [handedOut](void* handle, hipDeviceptr_t, size_t, hipMemRangeHandleType,
+                                                 unsigned long long) {
+    const int fd = ::dup(STDERR_FILENO);
+    handedOut->push_back(fd);
+    *static_cast<int*>(handle) = fd;
+    return fd < 0 ? hipErrorOutOfMemory : hipSuccess;
+  };
+}
+}  // namespace
+
+const hipDeviceptr_t kRangePtr = reinterpret_cast<hipDeviceptr_t>(0x200000);
+
+// The double export also answers for a runtime that caches cuMem range exports: a dup, the runtime's fd kept open.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_CachedCuMemFdIsHandedOutAsADup) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  const int runtimeFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(runtimeFd, 0);
+  int exports = 0;
+  ExportAlways(runtimeFd, &exports);
+  SetFdLink(DmabufLinkForms()[0]);
+
+  int fd = -1;
+  ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  EXPECT_EQ(exports, 2);
+  EXPECT_NE(fd, runtimeFd);
+  EXPECT_NE(::fcntl(fd, F_GETFD) & FD_CLOEXEC, 0);
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdCached);
+  EXPECT_EQ(::close(fd), 0);
+
+  ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  EXPECT_EQ(exports, 3) << "the probe repeated instead of reusing its verdict";
+  EXPECT_NE(fd, runtimeFd);
+  EXPECT_EQ(::close(fd), 0);
+  EXPECT_NE(::fcntl(runtimeFd, F_GETFD), -1) << "the runtime's own fd must not be closed";
+  EXPECT_EQ(retain.retains, retain.releases);
+  EXPECT_EQ(::close(runtimeFd), 0);
+}
+
+// A runtime that mints an fd per export is probed once, and the probe's own fd is closed.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_FreshCuMemFdRuntimeIsProbedOnlyOnce) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  std::vector<int> handedOut;
+  ExportFresh(&handedOut);
+
+  int fd = -1;
+  ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  ASSERT_EQ(handedOut.size(), 2u);
+  EXPECT_EQ(fd, handedOut[0]);
+  EXPECT_EQ(::fcntl(handedOut[1], F_GETFD), -1) << "the probe's second fd was not closed";
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdFresh);
+  EXPECT_EQ(::close(fd), 0);
+
+  ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  ASSERT_EQ(handedOut.size(), 3u);
+  EXPECT_EQ(fd, handedOut[2]);
+  EXPECT_EQ(::close(fd), 0);
+  EXPECT_EQ(retain.retains, retain.releases);
+}
+
+// A POSIX export's verdict holds for range exports, which return the same cached fd.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_SharesThePosixExportVerdict) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  const int runtimeFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(runtimeFd, 0);
+  g_hipMemExportToShareableHandle = [runtimeFd](void* shareable, hipMemGenericAllocationHandle_t,
+                                                hipMemAllocationHandleType, unsigned long long) {
+    *static_cast<int*>(shareable) = runtimeFd;
+    return hipSuccess;
+  };
+  int exports = 0;
+  ExportAlways(runtimeFd, &exports);
+  SetFdLink(DmabufLinkForms()[1]);
+
+  int posixFd = -1;
+  ASSERT_EQ(ncclCuMemExportPosixFd(&posixFd, nullptr), ncclSuccess);
+  int fd = -1;
+  ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  EXPECT_EQ(exports, 1) << "a recorded verdict needs no probe";
+  EXPECT_NE(fd, runtimeFd);
+  EXPECT_NE(fd, posixFd);
+  EXPECT_EQ(::close(fd), 0);
+  EXPECT_EQ(::close(posixFd), 0);
+  EXPECT_EQ(::close(runtimeFd), 0);
+}
+
+// Memory that is not a cuMem allocation gets a fresh fd from every runtime: the caller's own, with no verdict.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_NonCuMemFdIsHandedOutAsIs) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/false);
+  for (int verdict : {cuMemExportFdUnknown, cuMemExportFdFresh, cuMemExportFdCached}) {
+    SCOPED_TRACE(verdict);
+    cuMemExportFdBehaviour.store(verdict);
+    std::vector<int> handedOut;
+    ExportFresh(&handedOut);
+
+    int fd = -1;
+    ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+    ASSERT_EQ(handedOut.size(), 1u);
+    EXPECT_EQ(fd, handedOut[0]);
+    EXPECT_EQ(cuMemExportFdBehaviour.load(), verdict);
+    EXPECT_EQ(::close(fd), 0);
+  }
+  EXPECT_EQ(retain.releases, 0);
+}
+
+// The export's error and flags reach the caller unchanged, and a successful export without an fd fails.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_PassesErrorsThroughAndRejectsANegativeFd) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  std::vector<unsigned long long> flagsSeen;
+  hipError_t result = hipErrorNotSupported;
+  g_hipMemGetHandleForAddressRange = [&flagsSeen, &result](void* handle, hipDeviceptr_t ptr, size_t size,
+                                                           hipMemRangeHandleType type, unsigned long long flags) {
+    EXPECT_EQ(ptr, kRangePtr);
+    EXPECT_EQ(size, 8192u);
+    EXPECT_EQ(type, hipMemRangeHandleTypeDmaBufFd);
+    flagsSeen.push_back(flags);
+    *static_cast<int*>(handle) = -1;
+    return result;
+  };
+
+  int fd = 7;
+  EXPECT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 8192, 5), hipErrorNotSupported);
+  EXPECT_EQ(fd, -1);
+  result = hipSuccess;
+  fd = 7;
+  EXPECT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 8192, 5), hipErrorInvalidValue);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(flagsSeen, std::vector<unsigned long long>({5, 5}));
+  EXPECT_EQ(retain.retains, 0);
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdUnknown);
+}
+
+// Retaining a hipMalloc pointer segfaults before HIP 7.14, so legacy memory is classified without a retain.
+TEST_F(RocmwrapMicrotest, IsCuMemPtr_LegacyMemoryIsNeverRetained) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  g_hipPointerGetAttribute = ForceLegacyIpcCapable();
+  EXPECT_FALSE(ncclIsCuMemPtr(kRangePtr));
+  EXPECT_EQ(retain.retains, 0);
+
+  cuMemExportFdBehaviour.store(cuMemExportFdCached);
+  std::vector<int> handedOut;
+  ExportFresh(&handedOut);
+  int fd = -1;
+  ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  ASSERT_EQ(handedOut.size(), 1u);
+  EXPECT_EQ(fd, handedOut[0]);
+  EXPECT_EQ(retain.retains, 0);
+  EXPECT_EQ(::close(fd), 0);
+}
+
+// ROCm 7.0.1 answers the legacy query with hipErrorNotSupported for hipMalloc and VMM memory alike, and its retain
+// segfaults on hipMalloc memory, so an unanswered query never leads to a retain. The export goes out undup'd.
+TEST_F(RocmwrapMicrotest, IsCuMemPtr_UnsupportedLegacyQueryNeverRetains) {
+  for (bool vmm : {false, true}) {
+    SCOPED_TRACE(vmm ? "VMM" : "hipMalloc");
+    int retains = 0;
+    g_hipMemRetainAllocationHandle = [&retains, vmm](hipMemGenericAllocationHandle_t* h, void*) {
+      ++retains;
+      if (!vmm) ADD_FAILURE() << "retain of a hipMalloc pointer segfaults on ROCm 7.0.1";
+      *h = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1);
+      return hipSuccess;
+    };
+    g_hipMemRelease = [](hipMemGenericAllocationHandle_t) { return hipSuccess; };
+    g_hipPointerGetAttribute = [](void* data, hipPointer_attribute, hipDeviceptr_t) {
+      *static_cast<int*>(data) = 0;
+      return hipErrorNotSupported;
+    };
+    EXPECT_FALSE(ncclIsCuMemPtr(kRangePtr));
+
+    cuMemExportFdBehaviour.store(cuMemExportFdCached);
+    std::vector<int> handedOut;
+    ExportFresh(&handedOut);
+    int fd = -1;
+    ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+    ASSERT_EQ(handedOut.size(), 1u);
+    EXPECT_EQ(fd, handedOut[0]);
+    EXPECT_EQ(::close(fd), 0);
+    EXPECT_EQ(retains, 0);
+  }
+}
+
+// A failed repeat export means the first fd is the caller's, and records no verdict.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_FailedProbeExportHandsOutTheFirstFd) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  int exports = 0;
+  const int firstFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(firstFd, 0);
+  g_hipMemGetHandleForAddressRange = [&exports, firstFd](void* handle, hipDeviceptr_t, size_t, hipMemRangeHandleType,
+                                                         unsigned long long) {
+    if (exports++ == 0) {
+      *static_cast<int*>(handle) = firstFd;
+      return hipSuccess;
+    }
+    return hipErrorOutOfMemory;
+  };
+
+  int fd = -1;
+  ASSERT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  EXPECT_EQ(fd, firstFd);
+  EXPECT_EQ(exports, 2);
+  EXPECT_FALSE(Logged(NCCL_LOG_WARN, ""));
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdUnknown);
+  EXPECT_EQ(::close(firstFd), 0);
+}
+
+// A repeat range export that succeeds without an fd fails the export and records no verdict.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_ProbeExportWithoutAnFdFailsAndRecordsNoVerdict) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  int exports = 0;
+  const int firstFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(firstFd, 0);
+  g_hipMemGetHandleForAddressRange = [&exports, firstFd](void* handle, hipDeviceptr_t, size_t, hipMemRangeHandleType,
+                                                         unsigned long long) {
+    *static_cast<int*>(handle) = exports++ == 0 ? firstFd : -1;
+    return hipSuccess;
+  };
+
+  int fd = 7;
+  EXPECT_EQ(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipErrorInvalidValue);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(exports, 2);
+  EXPECT_TRUE(Logged(NCCL_LOG_WARN, "probe succeeded but returned invalid fd -1"));
+  EXPECT_NE(::fcntl(firstFd, F_GETFD), -1) << "the first fd may be the runtime's and must stay open";
+  EXPECT_EQ(cuMemExportFdBehaviour.load(), cuMemExportFdUnknown);
+  EXPECT_EQ(retain.retains, retain.releases);
+  EXPECT_EQ(::close(firstFd), 0);
+}
+
+// A cached fd that no longer names a dmabuf fails the export instead of being shared.
+TEST_F(RocmwrapMicrotest, GetDmaBufFd_StaleCachedFdFails) {
+  RetainLog retain;
+  retain.Install(/*cuMem=*/true);
+  const int runtimeFd = ::dup(STDERR_FILENO);
+  ASSERT_GE(runtimeFd, 0);
+  int exports = 0;
+  ExportAlways(runtimeFd, &exports);
+  SetFdLink("/dev/pts/0");
+
+  int fd = 0;
+  EXPECT_NE(ncclCuMemGetDmaBufFd(&fd, kRangePtr, 4096, 0), hipSuccess);
+  EXPECT_EQ(fd, -1);
+  EXPECT_TRUE(Logged(NCCL_LOG_WARN, "stale runtime-cached fd"));
+  EXPECT_NE(::fcntl(runtimeFd, F_GETFD), -1);
+  EXPECT_EQ(::close(runtimeFd), 0);
+}
+
+// Only a range from the start of its mapping and inside it, as with one handle of a reservation that holds several.
+TEST_F(RocmwrapMicrotest, RangeStartsMapping_OnlyFromTheMappingStartAndInsideIt) {
+  const uintptr_t mapping = 0x400000;
+  const size_t mappingSize = 0x200000;
+  hipError_t result = hipSuccess;
+  g_hipMemGetAddressRange = [&](hipDeviceptr_t* base, size_t* size, hipDeviceptr_t ptr) {
+    if (result != hipSuccess) return result;
+    EXPECT_GE(reinterpret_cast<uintptr_t>(ptr), mapping);
+    EXPECT_LT(reinterpret_cast<uintptr_t>(ptr), mapping + mappingSize);
+    *base = reinterpret_cast<hipDeviceptr_t>(mapping);
+    *size = mappingSize;
+    return hipSuccess;
+  };
+  const auto at = [](uintptr_t p) { return reinterpret_cast<hipDeviceptr_t>(p); };
+
+  EXPECT_TRUE(ncclCuMemRangeStartsMapping(at(mapping), mappingSize));
+  EXPECT_TRUE(ncclCuMemRangeStartsMapping(at(mapping), 4096));
+  EXPECT_FALSE(ncclCuMemRangeStartsMapping(at(mapping + 4096), 4096)) << "interior buffer";
+  EXPECT_FALSE(ncclCuMemRangeStartsMapping(at(mapping), mappingSize + 4096)) << "runs into the next handle";
+  result = hipErrorInvalidValue;
+  EXPECT_FALSE(ncclCuMemRangeStartsMapping(at(mapping), 4096)) << "failed range query";
+}
+#endif
+
+// Only the two dmabuf link forms count, not a live link to anything else.
+TEST_F(RocmwrapMicrotest, FdIsDmabuf_AcceptsOnlyDmabufLinks) {
+  for (const std::string& link : DmabufLinkForms()) {
+    SetFdLink(link);
+    EXPECT_TRUE(ncclFdIsDmabuf(3)) << link;
+  }
+  for (const char* link : {"/dev/pts/0", "pipe:[4242]", "anon_inode:[eventfd]", "/dmabuf", "anon_inode:dmabu"}) {
+    SetFdLink(link);
+    EXPECT_FALSE(ncclFdIsDmabuf(3)) << link;
+  }
+  g_readlink = [](const char*, char*, size_t) -> ssize_t { return -1; };
+  EXPECT_FALSE(ncclFdIsDmabuf(3)) << "unreadable link";
+}
+
+// After the main thread exits only /proc/thread-self/fd resolves. A kernel without
+// thread-self still resolves /proc/self/fd.
+TEST_F(RocmwrapMicrotest, FdIsDmabuf_ResolvesThroughTheCallingThread) {
+  for (const std::string resolves : {"/proc/thread-self/fd/3", "/proc/self/fd/3"}) {
+    SCOPED_TRACE(resolves);
+    std::vector<std::string> asked;
+    g_readlink = [&asked, resolves](const char* path, char* buf, size_t len) -> ssize_t {
+      asked.emplace_back(path);
+      if (resolves != path) {
+        errno = ENOENT;
+        return -1;
+      }
+      std::snprintf(buf, len, "%s", "/dmabuf:nccl-export");
+      return (ssize_t)std::strlen("/dmabuf:nccl-export");
+    };
+    EXPECT_TRUE(ncclFdIsDmabuf(3));
+    ASSERT_FALSE(asked.empty());
+    EXPECT_EQ(asked.front(), "/proc/thread-self/fd/3");
+  }
 }
 
 // pthread_once state is process-wide, so check the once-only behaviour in a forked child.

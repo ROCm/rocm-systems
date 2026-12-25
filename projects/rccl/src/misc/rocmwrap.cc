@@ -15,7 +15,11 @@
 #include "bootstrap.h"
 
 #include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
 #include <sys/utsname.h>
+#include <atomic>
 #include <fstream>
 #include <mutex>
 
@@ -116,10 +120,7 @@ static int ncclCuMemFunctionalProbe(CUdevice dev, int devOrdinal) {
   // Net transport exports every cuMem buffer as DMA-BUF; a host that cannot must keep cuMem off.
   {
     int dmaBufFd = -1;
-    if (CUPROBE(cuMemGetHandleForAddressRange((void*)&dmaBufFd, ptr, granularity, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-                                              0)) != hipSuccess ||
-        dmaBufFd < 0)
-      goto cleanup;
+    if (rcclHipProbe(ncclCuMemGetDmaBufFd(&dmaBufFd, ptr, granularity, 0)) != hipSuccess || dmaBufFd < 0) goto cleanup;
     close(dmaBufFd);
   }
 #endif
@@ -413,6 +414,173 @@ error:
 ncclResult_t rocmLibraryInit() {
   pthread_once(&initOnceControl, initOnceFunc);
   return initResult;
+}
+
+/* Confirms fd still names a live dmabuf. It cannot confirm that it is the dmabuf
+ * backing handle: the driver exposes no handle-to-fd identity, and proxyGetFd()
+ * receives a handle without an allocation size to compare against. A runtime that
+ * cached an fd number since reused for an unrelated dmabuf would pass this, so the
+ * check only rules out a number that no longer names a dmabuf at all. */
+static bool ncclFdIsDmabuf(int fd) {
+  char path[64], link[64];
+  // /proc/self/fd stops resolving once the main thread exits, while fds stay live for other threads.
+  // Kernels before 3.17 have no /proc/thread-self.
+  snprintf(path, sizeof(path), "/proc/thread-self/fd/%d", fd);
+  ssize_t n = readlink(path, link, sizeof(link) - 1);
+  if (n <= 0) {
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    n = readlink(path, link, sizeof(link) - 1);
+  }
+  if (n <= 0) return false;
+  link[n] = '\0';
+  return strncmp(link, "/dmabuf:", 8) == 0 || strncmp(link, "anon_inode:dmabuf", 17) == 0;
+}
+
+/* Whether the runtime hands out a fresh fd per export or always returns one fd it
+ * owns is a property of the runtime, not of an allocation, so the double-export
+ * probe runs once and every later export reuses the verdict. Without this a
+ * well-behaved runtime pays an extra export and close on every proxyGetFd() and
+ * registration segment. */
+enum CuMemExportFdBehaviour { cuMemExportFdUnknown = 0, cuMemExportFdFresh, cuMemExportFdCached };
+static std::atomic<int> cuMemExportFdBehaviour{cuMemExportFdUnknown};
+
+// The runtime closes its cached fd when the allocation is released, so the caller gets a dup it may close.
+static ncclResult_t dupRuntimeCachedFd(int cached, int* fd) {
+  if (!ncclFdIsDmabuf(cached)) {
+    WARN("cuMem export returned stale runtime-cached fd %d", cached);
+    return ncclSystemError;
+  }
+  int dupFd = fcntl(cached, F_DUPFD_CLOEXEC, 0);
+  if (dupFd < 0) {
+    WARN("fcntl(F_DUPFD_CLOEXEC) of runtime-cached fd %d failed: %s", cached, strerror(errno));
+    return ncclSystemError;
+  }
+  INFO(NCCL_ALLOC, "cuMem export returned runtime-cached fd %d, using dup %d", cached, dupFd);
+  *fd = dupFd;
+  return ncclSuccess;
+}
+
+static ncclResult_t cuMemExportPosixFd(ncclIpcFd* fd, CUmemGenericAllocationHandle handle, bool warnOnExportFailure) {
+  int a = -1;
+  *fd = NCCL_INVALID_IPC_FD;
+  hipError_t exportRes = cuMemExportToShareableHandle(&a, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0);
+  if (exportRes != hipSuccess) {
+    if (warnOnExportFailure) CUCHECK(exportRes);
+    (void)hipGetLastError();
+    return ncclUnhandledCudaError;
+  }
+  if (a < 0) {
+    if (warnOnExportFailure) WARN("cuMem export succeeded but returned invalid fd %d", a);
+    return ncclSystemError;
+  }
+
+  int behaviour = cuMemExportFdBehaviour.load(std::memory_order_relaxed);
+  if (behaviour == cuMemExportFdUnknown) {
+    int b = -1;
+    // While a is open, a runtime that creates a new fd per export cannot return the same number again.
+    hipError_t res = cuMemExportToShareableHandle(&b, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0);
+    if (res != hipSuccess) {
+      // A runtime that caches the fd allocates nothing on a repeat export, so a failure here, such as
+      // EMFILE with a holding the last free slot, means a is ours. The next export probes again.
+      (void)hipGetLastError();
+      INFO(NCCL_ALLOC, "cuMem export probe failed (%d), handing out fd %d without a verdict", (int)res, a);
+      *fd = a;
+      return ncclSuccess;
+    }
+    if (b < 0) {
+      // Without a second fd the probe cannot tell whether a is ours or the runtime's, so a is neither
+      // handed out nor closed, and the next export probes again.
+      if (warnOnExportFailure) {
+        WARN("cuMem export probe succeeded but returned invalid fd %d, not handing out fd %d", b, a);
+      } else {
+        INFO(NCCL_ALLOC, "cuMem export probe succeeded but returned invalid fd %d, not handing out fd %d", b, a);
+      }
+      return ncclSystemError;
+    }
+    behaviour = (a != b) ? cuMemExportFdFresh : cuMemExportFdCached;
+    cuMemExportFdBehaviour.store(behaviour, std::memory_order_relaxed);
+    if (behaviour == cuMemExportFdFresh) (void)close(b);
+  }
+
+  if (behaviour == cuMemExportFdFresh) {
+    *fd = a;
+    return ncclSuccess;
+  }
+  return dupRuntimeCachedFd(a, fd);
+}
+
+#if NCCL_CUMEM_DMABUF_EXPORT_GATE
+bool ncclIsCuMemPtr(CUdeviceptr ptr) {
+  // Retaining a hipMalloc pointer segfaults before HIP 7.14, and 7.0.1 answers this query with hipErrorNotSupported
+  // for every pointer, so only memory that HIP reports as not legacy is retained.
+  int legacyIpcCap = 1;
+  if (CUPROBE(cuPointerGetAttribute((void*)&legacyIpcCap, CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE, ptr)) !=
+        hipSuccess ||
+      legacyIpcCap) {
+    return false;
+  }
+  CUmemGenericAllocationHandle handle;
+  if (CUPROBE(cuMemRetainAllocationHandle(&handle, (void*)ptr)) != hipSuccess) return false;
+  CUCHECKIGNORE(cuMemRelease(handle));
+  return true;
+}
+
+bool ncclCuMemRangeStartsMapping(CUdeviceptr ptr, size_t size) {
+  CUdeviceptr base = 0;
+  size_t baseSize = 0;
+  if (CUPROBE(cuMemGetAddressRange(&base, &baseSize, ptr)) != hipSuccess) return false;
+  return base == ptr && size <= baseSize;
+}
+
+/* A cuMem allocation's DMA-BUF fd is the one its POSIX export returns, so it shares that export's verdict.
+ * Any other device memory gets a fresh fd per export on every runtime, and it says nothing about the verdict. */
+hipError_t ncclCuMemGetDmaBufFd(int* fd, CUdeviceptr ptr, size_t size, unsigned long long flags) {
+  int a = -1;
+  *fd = -1;
+  hipError_t res = cuMemGetHandleForAddressRange((void*)&a, ptr, size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, flags);
+  if (res != hipSuccess) return res;
+  if (a < 0) {
+    WARN("DMA-BUF export succeeded but returned invalid fd %d", a);
+    return hipErrorInvalidValue;
+  }
+  if (!ncclIsCuMemPtr(ptr)) {
+    *fd = a;
+    return hipSuccess;
+  }
+
+  int behaviour = cuMemExportFdBehaviour.load(std::memory_order_relaxed);
+  if (behaviour == cuMemExportFdUnknown) {
+    int b = -1;
+    if (cuMemGetHandleForAddressRange((void*)&b, ptr, size, CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, flags) != hipSuccess) {
+      (void)hipGetLastError();
+      INFO(NCCL_ALLOC, "cuMem DMA-BUF export probe failed, handing out fd %d without a verdict", a);
+      *fd = a;
+      return hipSuccess;
+    }
+    if (b < 0) {
+      // As in cuMemExportPosixFd: a may be the runtime's, so it is neither handed out nor closed.
+      WARN("cuMem DMA-BUF export probe succeeded but returned invalid fd %d, not handing out fd %d", b, a);
+      return hipErrorInvalidValue;
+    }
+    behaviour = (a != b) ? cuMemExportFdFresh : cuMemExportFdCached;
+    cuMemExportFdBehaviour.store(behaviour, std::memory_order_relaxed);
+    if (behaviour == cuMemExportFdFresh) (void)close(b);
+  }
+
+  if (behaviour == cuMemExportFdFresh) {
+    *fd = a;
+    return hipSuccess;
+  }
+  return dupRuntimeCachedFd(a, fd) == ncclSuccess ? hipSuccess : hipErrorInvalidValue;
+}
+#endif
+
+ncclResult_t ncclCuMemExportPosixFd(ncclIpcFd* fd, CUmemGenericAllocationHandle handle) {
+  return cuMemExportPosixFd(fd, handle, /*warnOnExportFailure=*/true);
+}
+
+ncclResult_t ncclCuMemExportPosixFdQuiet(ncclIpcFd* fd, CUmemGenericAllocationHandle handle) {
+  return cuMemExportPosixFd(fd, handle, /*warnOnExportFailure=*/false);
 }
 
 // librccl depends on libamdhip64, so this runs before HIP's own teardown and
