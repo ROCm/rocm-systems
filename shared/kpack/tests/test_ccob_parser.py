@@ -1,5 +1,6 @@
 """Tests for CCOB parser module."""
 
+import struct
 import subprocess
 from pathlib import Path
 
@@ -10,11 +11,15 @@ from rocm_kpack.ccob_parser import (
     CCOBHeader,
     UncompressedBundle,
     decompress_ccob,
+    extract_all_code_objects,
     extract_code_objects_from_fatbin,
     list_ccob_targets,
     parse_ccob_file,
+    parse_concatenated_bundles,
     parse_fatbin_data,
 )
+from rocm_kpack.coff import SECTION_HIP_FATBIN, CoffSurgery
+from rocm_kpack.elf import ElfSurgery
 
 
 def test_ccob_header_parse():
@@ -251,3 +256,209 @@ def test_parse_fatbin_data_empty_raises():
 
     with pytest.raises(ValueError, match="Unrecognized fatbin format"):
         parse_fatbin_data(b"\x00" * 100)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"prefixCCOB" + struct.pack("<HHIIQ", 2, 1, 3024224256, 0, 0) + bytes(40),
+        b"prefix" + make_uncompressed_bundle([("nested", b"not another bundle")]),
+    ],
+    ids=["ccob-magic", "nested-bundle"],
+)
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("compressed_following", [False, True])
+def test_payload_magic_is_not_a_bundle_boundary(
+    payload, compressed, compressed_following
+):
+    """Payload magic must neither truncate code objects nor create extra bundles."""
+    first = make_uncompressed_bundle([("hipv4-amdgcn-amd-amdhsa--gfx950", payload)])
+    following = make_uncompressed_bundle(
+        [("hipv4-amdgcn-amd-amdhsa--gfx950", b"following kernel")]
+    )
+    if compressed:
+        first = make_ccob(first)
+    if compressed_following:
+        following = make_ccob(following)
+    fatbin = bytes(16) + first + bytes(64) + following + bytes(16)
+
+    objects = extract_code_objects_from_fatbin(fatbin)
+
+    assert [obj.data for obj in objects] == [payload, b"following kernel"]
+    assert [obj.bundle_index for obj in objects] == [0, 1]
+
+
+def test_parse_ccob_file_keeps_every_bundle_in_the_envelope(tmp_path: Path):
+    """The public file entry point must hand back the whole decompressed buffer.
+
+    `parse_ccob_file()` returns one UncompressedBundle, but callers go on to
+    run extract_all_code_objects() over its `.data` to reach every bundle in
+    the envelope. Enumeration trims `.data` to a single bundle's extent, so
+    routing the public path through that trim silently reduced this chain to
+    the first bundle only. Pin the whole chain, payloads and indices both.
+    """
+    payloads = {
+        "gfx900": b"first kernel payload",
+        "gfx1030": b"second kernel payload",
+        "gfx1100": b"third kernel payload",
+    }
+    envelope = tmp_path / "three_bundles.ccob"
+    envelope.write_bytes(
+        make_ccob(
+            b"".join(
+                make_uncompressed_bundle(
+                    [
+                        ("host-x86_64-unknown-linux-gnu", b""),
+                        (f"hipv4-amdgcn-amd-amdhsa--{arch}", payload),
+                    ]
+                )
+                for arch, payload in payloads.items()
+            )
+        )
+    )
+
+    objects = extract_all_code_objects(parse_ccob_file(envelope).data)
+
+    assert [obj.target for obj in objects] == [
+        f"hipv4-amdgcn-amd-amdhsa--{arch}" for arch in payloads
+    ]
+    assert [obj.data for obj in objects] == list(payloads.values())
+    assert [obj.bundle_index for obj in objects] == [0, 1, 2]
+
+
+def test_concatenated_bundles_ignore_nested_bundle():
+    """The uncompressed-only entry point also skips complete payloads."""
+    payload = make_uncompressed_bundle([("nested", b"nested payload")])
+    first = make_uncompressed_bundle([("first", payload)])
+    following = make_uncompressed_bundle([("following", b"next payload")])
+
+    bundles = parse_concatenated_bundles(first + bytes(16) + following)
+
+    assert len(bundles) == 2
+    assert bundles[0].get_code_object("first") == payload
+    assert bundles[1].get_code_object("following") == b"next payload"
+
+
+@pytest.mark.parametrize(
+    "parse", [UncompressedBundle.parse, parse_concatenated_bundles, parse_fatbin_data]
+)
+@pytest.mark.parametrize("invalid_offset", [0, (1 << 64) - 1])
+def test_uncompressed_bundle_rejects_invalid_entry_range(parse, invalid_offset):
+    """Reject payloads that overlap descriptors or extend beyond the input."""
+    bundle = bytearray(make_uncompressed_bundle([("target", b"payload")]))
+    struct.pack_into("<Q", bundle, 32, invalid_offset)
+
+    with pytest.raises(ValueError, match="Entry 0"):
+        parse(bytes(bundle))
+
+
+@pytest.mark.parametrize("parse", [parse_concatenated_bundles, parse_fatbin_data])
+def test_uncompressed_bundle_rejects_truncated_payload(parse):
+    bundle = make_uncompressed_bundle([("target", b"payload")])
+
+    with pytest.raises(ValueError, match="Entry 0"):
+        parse(bundle[:-1])
+
+
+def _truncate_payload(bundle: bytes) -> bytes:
+    return bundle[:-1]
+
+
+def _overlap_descriptors(bundle: bytes) -> bytes:
+    corrupted = bytearray(bundle)
+    struct.pack_into("<Q", corrupted, 32, 0)
+    return bytes(corrupted)
+
+
+@pytest.mark.parametrize("parse", [parse_fatbin_data, extract_code_objects_from_fatbin])
+@pytest.mark.parametrize(
+    "corrupt, match",
+    [
+        (_truncate_payload, "Entry 0 payload truncated"),
+        (_overlap_descriptors, "Entry 0 payload overlaps"),
+    ],
+    ids=["truncated-payload", "descriptor-overlap"],
+)
+def test_malformed_bundle_after_valid_one_in_ccob_raises(parse, corrupt, match):
+    """A bad bundle behind a good one in one envelope must not be skipped.
+
+    Enumeration used to swallow ValueError and continue, so a malformed
+    trailing bundle silently vanished and the caller got a short, plausible
+    result instead of an error. Put the damage after a bundle that parses
+    cleanly, so reaching it requires the walk to have advanced correctly.
+    """
+    good = make_uncompressed_bundle([("hipv4-amdgcn-amd-amdhsa--gfx1100", b"good")])
+    bad = corrupt(
+        make_uncompressed_bundle([("hipv4-amdgcn-amd-amdhsa--gfx1030", b"bad!")])
+    )
+
+    assert len(parse(make_ccob(good))) == 1, "the good bundle alone must parse"
+
+    with pytest.raises(ValueError, match=match):
+        parse(make_ccob(good + bad))
+
+
+def test_uncompressed_boundary_uses_all_entries():
+    """Descriptor order need not match payload order; empty host entries are valid."""
+    bundle = bytearray(
+        make_uncompressed_bundle([("first", b"first payload"), ("host", b"")])
+    )
+    first_offset = struct.unpack_from("<Q", bundle, 32)[0]
+    struct.pack_into("<Q", bundle, 32 + 24 + len("first"), first_offset)
+    following = make_uncompressed_bundle([("next", b"next payload")])
+
+    bundles = parse_fatbin_data(bytes(bundle) + following)
+
+    assert len(bundles) == 2
+    assert bundles[0].get_code_object("first") == b"first payload"
+    assert bundles[0].get_code_object("host") == b""
+    assert bundles[1].get_code_object("next") == b"next payload"
+
+
+def test_empty_uncompressed_bundle_makes_progress():
+    empty = make_uncompressed_bundle([])
+    following = make_uncompressed_bundle([("next", b"payload")])
+
+    bundles = parse_fatbin_data(empty + bytes(16) + following)
+
+    assert len(bundles) == 2
+    assert bundles[0].num_entries == 0
+    assert bundles[1].get_code_object("next") == b"payload"
+
+
+def test_parse_fatbin_data_real_elf_binary(test_assets_dir):
+    """Parses the .hip_fatbin section of a real, compiled ELF binary."""
+    binary = test_assets_dir / "bundled_binaries/linux/cov5/libtest_kernel_single.so"
+    if not binary.exists():
+        pytest.skip(f"test asset not found: {binary}")
+
+    data = ElfSurgery.read_section(binary, ".hip_fatbin")
+    assert data is not None
+
+    bundles = parse_fatbin_data(data)
+    assert len(bundles) == 1
+
+    code_objects = extract_code_objects_from_fatbin(data)
+    assert len(code_objects) == 1
+    assert code_objects[0].target == "hipv4-amdgcn-amd-amdhsa--gfx1100"
+    assert len(code_objects[0].data) > 0
+
+
+def test_parse_fatbin_data_real_coff_binary(test_assets_dir):
+    """Parses the .hip_fat section of a real, compiled PE/COFF binary.
+
+    Pure byte-format parsing, so this runs on any host OS, not just Windows.
+    """
+    binary = test_assets_dir / "bundled_binaries/windows/cov5/test_kernel_single.dll"
+    if not binary.exists():
+        pytest.skip(f"test asset not found: {binary}")
+
+    data = CoffSurgery.load(binary).get_section_content(SECTION_HIP_FATBIN)
+
+    bundles = parse_fatbin_data(data)
+    assert len(bundles) == 1
+
+    code_objects = extract_code_objects_from_fatbin(data)
+    assert len(code_objects) == 1
+    assert code_objects[0].target == "hipv4-amdgcn-amd-amdhsa--gfx1100"
+    assert len(code_objects[0].data) > 0
