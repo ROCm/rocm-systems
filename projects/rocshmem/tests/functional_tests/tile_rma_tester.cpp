@@ -6,7 +6,9 @@
 
 #include "tile_rma_tester.hpp"
 
+#include <algorithm>
 #include <rocshmem/rocshmem.hpp>
+#include <vector>
 
 // Include internal context types before the tile API implementations
 #include "../../src/context_incl.hpp"
@@ -413,6 +415,15 @@ __global__ void TileRMATest(int loop, int skip, long long int* start_time, long 
  * HOST TESTER CLASS METHODS
  *****************************************************************************/
 
+namespace {
+
+// Never zero, and different per tile, so untouched and swapped tiles are both detected.
+float tile_value(size_t tile_id, size_t tile_linear_idx) {
+  return static_cast<float>((tile_linear_idx + tile_id * 7) % 255 + 1);
+}
+
+}  // namespace
+
 TileRMATester::TileRMATester(TesterArguments args) : Tester(args) {
   // Derive tile dimensions from max_msg_size if provided.
   // max_msg_size is the total tile payload in bytes: tile_extent_0 * tile_extent_1 * sizeof(float).
@@ -476,7 +487,7 @@ TileRMATester::TileRMATester(TesterArguments args) : Tester(args) {
   // more address space than a contiguous tile_extent_0 * tile_extent_1 region.
   int t0_alloc = tile_extent_0 + start_coord_offset;
   int t1_alloc = tile_extent_1 + start_coord_offset;
-  size_t buffer_elements_per_thread;
+  size_t slot_elements;
   switch (_type) {
   case TilePutRowMajorTestType:
   case TileGetRowMajorTestType:
@@ -485,7 +496,7 @@ TileRMATester::TileRMATester(TesterArguments args) : Tester(args) {
   case TilePutWGRowMajorTestType:
   case TileGetWGRowMajorTestType:
     // row_stride = 2 * tile_extent_1
-    buffer_elements_per_thread = static_cast<size_t>(tile_extent_0) * (2 * tile_extent_1);
+    slot_elements = static_cast<size_t>(tile_extent_0) * (2 * tile_extent_1);
     break;
   case TilePutRowMajorStartCoordTestType:
   case TileGetRowMajorStartCoordTestType:
@@ -494,7 +505,7 @@ TileRMATester::TileRMATester(TesterArguments args) : Tester(args) {
   case TilePutWGRowMajorStartCoordTestType:
   case TileGetWGRowMajorStartCoordTestType:
     // row_stride = 2 * (tile_extent_1 + start_coord_offset)
-    buffer_elements_per_thread = static_cast<size_t>(t0_alloc) * (2 * t1_alloc);
+    slot_elements = static_cast<size_t>(t0_alloc) * (2 * t1_alloc);
     break;
   case TilePutColumnMajorTestType:
   case TileGetColumnMajorTestType:
@@ -503,23 +514,20 @@ TileRMATester::TileRMATester(TesterArguments args) : Tester(args) {
   case TilePutWGColumnMajorTestType:
   case TileGetWGColumnMajorTestType:
     // col_stride = tile_extent_0; contiguous in col direction
-    buffer_elements_per_thread = static_cast<size_t>(tile_extent_0) * tile_extent_1;
+    slot_elements = static_cast<size_t>(tile_extent_0) * tile_extent_1;
     break;
   case TilePutArbitraryTestType:
   case TileGetArbitraryTestType:
     // row_stride = 257 (fixed constant), col_stride = 3
-    buffer_elements_per_thread = static_cast<size_t>(tile_extent_0) * 257;
+    slot_elements = static_cast<size_t>(tile_extent_0) * 257;
     break;
   default:
     // Contiguous, wave, wg, 1D: tile_extent_0 * tile_extent_1
-    buffer_elements_per_thread = static_cast<size_t>(tile_extent_0) * tile_extent_1;
+    slot_elements = static_cast<size_t>(tile_extent_0) * tile_extent_1;
     break;
   }
 
-  // For now, allocate one buffer per thread to keep it simple
-  // TODO: Optimize to allocate only num_tiles (wave/wg count) for collective ops
-  size_t total_threads = args.num_wgs * args.num_threads;
-  size_t num_elements  = buffer_elements_per_thread * total_threads;
+  num_elements = slot_elements * numTiles();
 
   // Allocate using rocshmem symmetric heap
   local_alloc  = new SymmetricTensorBuffer<float>();
@@ -570,60 +578,6 @@ TileRMATester::TileRMATester(TesterArguments args) : Tester(args) {
     source = remote;
     break;
   }
-
-  // Initialize source buffer with pattern
-  int row_stride, col_stride, init_rows, init_cols;
-  switch (_type) {
-  case TilePutRowMajorTestType:
-  case TileGetRowMajorTestType:
-    row_stride = 2 * tile_extent_1;
-    col_stride = 1;
-    init_rows  = tile_extent_0;
-    init_cols  = tile_extent_1;
-    break;
-  case TilePutColumnMajorTestType:
-  case TileGetColumnMajorTestType:
-    row_stride = 1;
-    col_stride = tile_extent_0;
-    init_rows  = tile_extent_0;
-    init_cols  = tile_extent_1;
-    break;
-  case TilePutArbitraryTestType:
-  case TileGetArbitraryTestType:
-    row_stride = 257;
-    col_stride = 3;
-    init_rows  = tile_extent_0;
-    init_cols  = tile_extent_1;
-    break;
-  case TilePutRowMajorStartCoordTestType:
-  case TileGetRowMajorStartCoordTestType:
-  case TilePutWaveRowMajorStartCoordTestType:
-  case TileGetWaveRowMajorStartCoordTestType:
-  case TilePutWGRowMajorStartCoordTestType:
-  case TileGetWGRowMajorStartCoordTestType:
-    row_stride = 2 * t1_alloc;
-    col_stride = 1;
-    init_rows  = t0_alloc;
-    init_cols  = t1_alloc;
-    break;
-  default:
-    row_stride = tile_extent_1;
-    col_stride = 1;
-    init_rows  = tile_extent_0;
-    init_cols  = tile_extent_1;
-    break;
-  }
-
-  for (size_t tile_id = 0; tile_id < total_threads; tile_id++) {
-    size_t base_offset = tile_id * buffer_elements_per_thread;
-    for (int row = 0; row < init_rows; row++) {
-      for (int col = 0; col < init_cols; col++) {
-        size_t tile_linear_idx = row * init_cols + col;
-        size_t buffer_idx      = base_offset + row * row_stride + col * col_stride;
-        source[buffer_idx]     = static_cast<float>(tile_linear_idx % 256);
-      }
-    }
-  }
 }
 
 TileRMATester::~TileRMATester() {
@@ -637,35 +591,35 @@ TileRMATester::~TileRMATester() {
   }
 }
 
-void TileRMATester::resetBuffers(uint64_t size) {
-  int t0_alloc = tile_extent_0 + start_coord_offset;
-  int t1_alloc = tile_extent_1 + start_coord_offset;
-  size_t buffer_elements_per_thread;
+size_t TileRMATester::numTiles() const {
   switch (_type) {
-  case TilePutRowMajorTestType:
-  case TileGetRowMajorTestType:
-    buffer_elements_per_thread = static_cast<size_t>(tile_extent_0) * (2 * tile_extent_1);
-    break;
-  case TilePutRowMajorStartCoordTestType:
-  case TileGetRowMajorStartCoordTestType:
+  case TilePutWaveContiguousTestType:
+  case TileGetWaveContiguousTestType:
+  case TilePutWaveRowMajorTestType:
+  case TilePutWaveColumnMajorTestType:
+  case TileGetWaveRowMajorTestType:
+  case TileGetWaveColumnMajorTestType:
   case TilePutWaveRowMajorStartCoordTestType:
   case TileGetWaveRowMajorStartCoordTestType:
+    return static_cast<size_t>(args.num_wgs) * num_warps;
+  case TilePutWGContiguousTestType:
+  case TileGetWGContiguousTestType:
+  case TilePutWGRowMajorTestType:
+  case TilePutWGColumnMajorTestType:
+  case TileGetWGRowMajorTestType:
+  case TileGetWGColumnMajorTestType:
   case TilePutWGRowMajorStartCoordTestType:
   case TileGetWGRowMajorStartCoordTestType:
-    buffer_elements_per_thread = static_cast<size_t>(t0_alloc) * (2 * t1_alloc);
-    break;
-  case TilePutArbitraryTestType:
-  case TileGetArbitraryTestType:
-    buffer_elements_per_thread = static_cast<size_t>(tile_extent_0) * 257;
-    break;
+    return args.num_wgs;
   default:
-    buffer_elements_per_thread = static_cast<size_t>(tile_extent_0) * tile_extent_1;
-    break;
+    return static_cast<size_t>(args.num_wgs) * args.wg_size;
   }
+}
 
-  size_t total_threads = args.num_wgs * args.num_threads;
-  size_t buff_size     = buffer_elements_per_thread * total_threads * sizeof(float);
-  memset(dest, 0, buff_size);
+void TileRMATester::resetBuffers(uint64_t size) {
+  memset(dest, 0, num_elements * sizeof(float));
+  // Padding differs from both the tile values and the cleared destination.
+  std::fill(source, source + num_elements, -1.0f);
 
   // Re-initialize source using the current iteration's tile dimensions so that
   // tile_linear_idx and buffer offsets match exactly what the kernel expects.
@@ -741,13 +695,13 @@ void TileRMATester::resetBuffers(uint64_t size) {
     init_cols = tile_extent_1 + start_coord_offset;
   }
 
-  for (size_t tile_id = 0; tile_id < total_threads; tile_id++) {
+  for (size_t tile_id = 0; tile_id < numTiles(); tile_id++) {
     size_t base_offset = tile_id * src_elements_per_slot;
     for (int row = 0; row < init_rows; row++) {
       for (int col = 0; col < init_cols; col++) {
         size_t tile_linear_idx = row * init_cols + col;
         size_t buffer_idx      = base_offset + row * src_row_stride + col * src_col_stride;
-        source[buffer_idx]     = static_cast<float>(tile_linear_idx % 256);
+        source[buffer_idx]     = tile_value(tile_id, tile_linear_idx);
       }
     }
   }
@@ -881,36 +835,9 @@ void TileRMATester::launchKernel(dim3 gridSize, dim3 blockSize, int loop, uint64
 #undef LAUNCH_TILE_RMA_TEST
 #undef LAUNCH_TILE_RMA_TEST_SC
 
-  // Count tiles transferred, not threads: wave transfers one tile per wave,
-  // wg transfers one tile per workgroup, thread transfers one tile per thread.
-  size_t tiles_per_loop;
-  switch (_type) {
-  case TilePutWaveContiguousTestType:
-  case TileGetWaveContiguousTestType:
-  case TilePutWaveRowMajorTestType:
-  case TilePutWaveColumnMajorTestType:
-  case TileGetWaveRowMajorTestType:
-  case TileGetWaveColumnMajorTestType:
-  case TilePutWaveRowMajorStartCoordTestType:
-  case TileGetWaveRowMajorStartCoordTestType:
-    tiles_per_loop = gridSize.x * num_warps;
-    break;
-  case TilePutWGContiguousTestType:
-  case TileGetWGContiguousTestType:
-  case TilePutWGRowMajorTestType:
-  case TilePutWGColumnMajorTestType:
-  case TileGetWGRowMajorTestType:
-  case TileGetWGColumnMajorTestType:
-  case TilePutWGRowMajorStartCoordTestType:
-  case TileGetWGRowMajorStartCoordTestType:
-    tiles_per_loop = gridSize.x;
-    break;
-  default:
-    tiles_per_loop = gridSize.x * blockSize.x;
-    break;
-  }
-  num_msgs       = (loop + args.skip) * tiles_per_loop;
-  num_timed_msgs = loop * tiles_per_loop;
+  const size_t tiles_per_loop = numTiles();
+  num_msgs                    = (loop + args.skip) * tiles_per_loop;
+  num_timed_msgs              = loop * tiles_per_loop;
 }
 
 void TileRMATester::verifyResults(uint64_t size) {
@@ -998,34 +925,7 @@ void TileRMATester::verifyResults(uint64_t size) {
       break;
     }
 
-    size_t num_tiles_transferred;
-    switch (_type) {
-    case TilePutWaveContiguousTestType:
-    case TileGetWaveContiguousTestType:
-    case TilePutWaveRowMajorTestType:
-    case TilePutWaveColumnMajorTestType:
-    case TileGetWaveRowMajorTestType:
-    case TileGetWaveColumnMajorTestType:
-    case TilePutWaveRowMajorStartCoordTestType:
-    case TileGetWaveRowMajorStartCoordTestType:
-      num_tiles_transferred = (args.num_wgs * args.num_threads) / wf_size;
-      break;
-    case TilePutWGContiguousTestType:
-    case TileGetWGContiguousTestType:
-    case TilePutWGRowMajorTestType:
-    case TilePutWGColumnMajorTestType:
-    case TileGetWGRowMajorTestType:
-    case TileGetWGColumnMajorTestType:
-    case TilePutWGRowMajorStartCoordTestType:
-    case TileGetWGRowMajorStartCoordTestType:
-      num_tiles_transferred = args.num_wgs;
-      break;
-    default:
-      num_tiles_transferred = args.num_wgs * args.num_threads;
-      break;
-    }
-
-    size_t buffer_elements_per_thread;
+    size_t slot_elements_used;
     switch (_type) {
     case TilePutRowMajorTestType:
     case TileGetRowMajorTestType:
@@ -1033,7 +933,7 @@ void TileRMATester::verifyResults(uint64_t size) {
     case TileGetWaveRowMajorTestType:
     case TilePutWGRowMajorTestType:
     case TileGetWGRowMajorTestType:
-      buffer_elements_per_thread = static_cast<size_t>(t0) * (2 * t1);
+      slot_elements_used = static_cast<size_t>(t0) * (2 * t1);
       break;
     case TilePutRowMajorStartCoordTestType:
     case TileGetRowMajorStartCoordTestType:
@@ -1041,14 +941,14 @@ void TileRMATester::verifyResults(uint64_t size) {
     case TileGetWaveRowMajorStartCoordTestType:
     case TilePutWGRowMajorStartCoordTestType:
     case TileGetWGRowMajorStartCoordTestType:
-      buffer_elements_per_thread = static_cast<size_t>(t0_verify) * (2 * t1_verify);
+      slot_elements_used = static_cast<size_t>(t0_verify) * (2 * t1_verify);
       break;
     case TilePutArbitraryTestType:
     case TileGetArbitraryTestType:
-      buffer_elements_per_thread = static_cast<size_t>(t0) * 257;
+      slot_elements_used = static_cast<size_t>(t0) * 257;
       break;
     default:
-      buffer_elements_per_thread = static_cast<size_t>(t0) * t1;
+      slot_elements_used = static_cast<size_t>(t0) * t1;
       break;
     }
 
@@ -1059,20 +959,27 @@ void TileRMATester::verifyResults(uint64_t size) {
     int verify_rows      = t0;
     int verify_cols      = t1;
 
-    for (size_t tile_id = 0; tile_id < num_tiles_transferred; tile_id++) {
-      size_t base_offset = tile_id * buffer_elements_per_thread;
+    // Everything outside the tiles, including the padding between rows, must stay zero.
+    std::vector<float> expected(num_elements, 0.0f);
+    for (size_t tile_id = 0; tile_id < numTiles(); tile_id++) {
+      size_t base_offset = tile_id * slot_elements_used;
       for (int row = verify_row_start; row < verify_row_start + verify_rows; row++) {
         for (int col = verify_col_start; col < verify_col_start + verify_cols; col++) {
           size_t tile_linear_idx = (size_t)(row) * (is_start_coord_test ? t1_verify : t1) + col;
-          size_t buffer_idx      = base_offset + row * row_stride + col * col_stride;
-          float expected         = static_cast<float>(tile_linear_idx % 256);
-          if (dest[buffer_idx] != expected) {
-            std::cerr << "Data validation error at buffer idx " << buffer_idx << " (tile pos ["
-                      << row << "," << col << "], tile_id=" << tile_id << ")" << std::endl;
-            std::cerr << " Got " << dest[buffer_idx] << ", Expected " << expected << std::endl;
-            exit(-1);
-          }
+          expected[base_offset + row * row_stride + col * col_stride] =
+              tile_value(tile_id, tile_linear_idx);
         }
+      }
+    }
+
+    std::vector<float> actual(num_elements);
+    CHECK_HIP(hipMemcpy(actual.data(), dest, num_elements * sizeof(float), hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < num_elements; i++) {
+      if (actual[i] != expected[i]) {
+        std::cerr << "Data validation error at buffer idx " << i
+                  << " (tile_id=" << i / slot_elements_used << ")" << std::endl;
+        std::cerr << " Got " << actual[i] << ", Expected " << expected[i] << std::endl;
+        exit(-1);
       }
     }
   }

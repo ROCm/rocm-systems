@@ -591,6 +591,8 @@ extern const var<bool> enabled;
 extern const var<size_t> threshold;
 extern const var<int32_t> num_channels;
 extern const var<bool> spread_channels;
+extern const var<bool> tile_enabled;
+extern const var<size_t> tile_threshold;
 }  // namespace sdma
 
 namespace lds_stage {

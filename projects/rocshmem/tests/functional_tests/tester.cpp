@@ -82,6 +82,7 @@
 #include "tile_allgather_tester.hpp"
 #include "tile_reduce_tester.hpp"
 #include "tile_nd_rma_tester.hpp"
+#include "tile_shapes_tester.hpp"
 #include "reduce_on_stream_tester.hpp"
 #include "host_ctx_create_tester.hpp"
 #include "team_split_2d_tester.hpp"
@@ -1256,6 +1257,30 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
     testers.push_back(new SdmaPutNbiTester(args));
     break;
 #endif
+  case TileShapesPutTestType:
+    test_name = "Tile Shapes Put";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesGetTestType:
+    test_name = "Tile Shapes Get";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesPutWaveTestType:
+    test_name = "Tile Shapes Put Wave";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesGetWaveTestType:
+    test_name = "Tile Shapes Get Wave";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesPutWGTestType:
+    test_name = "Tile Shapes Put WG";
+    testers.push_back(new TileShapesTester(args));
+    break;
+  case TileShapesGetWGTestType:
+    test_name = "Tile Shapes Get WG";
+    testers.push_back(new TileShapesTester(args));
+    break;
   default:
     test_name = "Empty";
     break;

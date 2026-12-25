@@ -28,6 +28,9 @@ class TileRMATester : public Tester {
 
   virtual void verifyResults(uint64_t size) override;
 
+  // Tiles transferred per iteration: one per thread, wavefront or workgroup.
+  size_t numTiles() const;
+
   float* source = nullptr;
   float* dest   = nullptr;
 
@@ -50,7 +53,8 @@ class TileRMATester : public Tester {
   static constexpr int DEFAULT_START_COORD_OFFSET = 4;
   int start_coord_offset                          = 0;
 
-  // Symmetric heap allocations
+  // Symmetric heap allocations, each num_elements long
+  size_t num_elements                        = 0;
   SymmetricTensorBuffer<float>* local_alloc  = nullptr;
   SymmetricTensorBuffer<float>* remote_alloc = nullptr;
 };

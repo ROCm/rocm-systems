@@ -38,7 +38,9 @@ const unsigned int SDMA_OP_CONST_FILL = 11;
 
 /* ---- Pre-OSS7 sub-opcodes ------------------------------- */
 const unsigned int SDMA_SUBOP_COPY_LINEAR = 0;
-const unsigned int SDMA_SUBOP_COPY_LINEAR_SUB_WINDOW = 36;
+const unsigned int SDMA_SUBOP_COPY_LINEAR_SUB_WINDOW = 4;
+/* SDMA 6.x (gfx11) only; gfx9 parts, including OSS7, use the 13-DWORD sub-op 4 packet. */
+const unsigned int SDMA_SUBOP_COPY_LINEAR_SUB_WINDOW_LARGE = 36;
 
 const unsigned int SDMA_SUBOP_WRITE_LINEAR = 0;
 const unsigned int SDMA_ATOMIC_ADD64 = 47;
