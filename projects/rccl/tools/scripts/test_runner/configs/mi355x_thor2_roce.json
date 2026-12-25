@@ -900,6 +900,11 @@
           "test_filter": "TimeoutTests.*"
         },
         {
+          "name": "ChannelDefaults",
+          "description": "P2P channel pool and per-peer defaults, including the 256-channel P2P pool cap of an ENABLE_WARP_SPEED build",
+          "test_filter": "ChannelDefaults.*"
+        },
+        {
           "name": "RcclAlltoAllDecision",
           "description": "AlltoAll dispatch decision unit tests (DDA, CE, pivot selection)",
           "test_filter": "RcclAlltoAllDecision.*"
