@@ -13,6 +13,11 @@ set(_MICRO_TUNING_DEFS
   COLLNET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/collnet.cc"
   CE_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/ce_model.cc"
   COST_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/cost_model.cc"
+  PIPELINE_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/pipeline_model/pipeline_model.cc"
+  PIPELINE_RING_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/pipeline_model/ring.cc"
+  PIPELINE_TREE_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/pipeline_model/tree.cc"
+  GENK_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/genk_model.cc"
+  RUBIN_H_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/platforms/rubin.h"
   ALGORITHM_REGISTRY_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/config/algorithm_registry.cc"
   WRAP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/rccl_wrap.cc"
   SYM_MODEL_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/tuning/sym_model.cc"
@@ -103,6 +108,22 @@ rccl_add_tuning_micro_binary(rccl-UnitTestsMicroTuningCeModel ce-model-test.cc
     fakes/hip_fakes.cc
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc)  # ncclCudaDriverVersionCache
+
+foreach(_unit IN ITEMS Model Ring Tree)
+  string(TOLOWER "${_unit}" _stem)
+  rccl_add_tuning_micro_binary(rccl-UnitTestsMicroTuningPipeline${_unit} pipeline-${_stem}-test.cc
+    SOURCES
+      fakes/nccl_fakes.cc
+      ${RCCL_HOST_HIPIFY_DIR}/src/tuning/tuning_general.cc)
+endforeach()
+
+rccl_add_tuning_micro_binary(rccl-UnitTestsMicroTuningGenkModel genk-model-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc
+    fakes/sym_kernels_index_fakes.cc)
+
+rccl_add_tuning_micro_binary(rccl-UnitTestsMicroTuningRubin rubin-test.cc
+  SOURCES fakes/nccl_fakes.cc)
 
 # sym_kernels_host.cc only exists when sym kernels are generated.
 if(_MICRO_BUILD_SYM_KERNELS)
