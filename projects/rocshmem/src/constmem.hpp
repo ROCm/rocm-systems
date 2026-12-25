@@ -61,6 +61,7 @@ __device__ inline int logd_pe_number() {
   return constmem.logd.pe_number;
 }
 void init_constant_memory(void);
+void upload_constmem(const constmem_t* values);
 
 }  // namespace rocshmem
 

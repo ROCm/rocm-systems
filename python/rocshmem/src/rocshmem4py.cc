@@ -483,10 +483,6 @@ NB_MODULE(_rocshmem4py, m) {
   m.def("rocshmem_reset_stats", []() { rocshmem_reset_stats(); },
     "Reset runtime telemetry counters.");
 
-  m.def("rocshmem_get_device_ctx", []() -> intptr_t {
-    return (intptr_t)rocshmem_get_device_ctx();
-  }, "Return the default device context as an intptr_t.");
-
   // Constants
   m.attr("ROCSHMEM_SUCCESS") = int_(0);
 

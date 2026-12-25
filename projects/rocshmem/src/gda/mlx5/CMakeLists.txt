@@ -22,14 +22,14 @@
 # IN THE SOFTWARE.
 ###############################################################################
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_host
   PRIVATE
     provider_gda_mlx5.cpp
 )
 
 if(GDA_MLX5)
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_host
   PRIVATE
     backend_gda_mlx5.cpp
 )

@@ -24,12 +24,46 @@
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
 #include "context_gda_host.hpp"
+#include "context_gda_device.hpp"
 #include "backend_type.hpp"
 #include "context_incl.hpp"
 #include "backend_gda.hpp"
 #include "host/host.hpp"
 
 namespace rocshmem {
+
+__host__ GDAContext::GDAContext(Backend* b, unsigned int ctx_id) : Context(b) {
+  GDABackend* backend{static_cast<GDABackend*>(b)};
+  base_heap = backend->heap.get_heap_bases().data();
+
+  barrier_sync         = backend->barrier_sync;
+  wrk_sync_pool_bases_ = backend->get_wrk_sync_bases();
+
+  ctx_id_        = ctx_id;
+  num_qps_per_pe = ctx_id_ ? backend->qps_per_pe_usr_ctx_ : backend->qps_per_pe_default_ctx_;
+
+  num_qps = num_qps_per_pe * num_pes;
+
+  int offset = (ctx_id_ > 0) *
+               (backend->qps_per_pe_default_ctx_ + backend->qps_per_pe_usr_ctx_ * (ctx_id_ - 1));
+  offset *= num_pes;
+
+  CHECK_HIP(hipMalloc(&qp_counter, sizeof(uint32_t) * num_pes));
+  CHECK_HIP(hipMemset(qp_counter, 0, sizeof(uint32_t) * num_pes));
+  CHECK_HIP(hipMalloc(&qps, sizeof(QueuePair) * num_qps));
+  CHECK_HIP(hipMemset(qps, 0, sizeof(QueuePair) * num_qps));
+
+  CHECK_HIP(
+      hipMemcpy(qps, &backend->gpu_qps[offset], num_qps * sizeof(QueuePair), hipMemcpyDefault));
+
+  ipcImpl_.initFrom(backend->ipcImpl);
+  ipcImpl_.assignSdmaChannel(ctx_id);
+}
+
+__host__ GDAContext::~GDAContext() {
+  CHECK_HIP(hipFree(qp_counter));
+  CHECK_HIP(hipFree(qps));
+}
 
 __host__ GDAHostContext::GDAHostContext(Backend* backend, [[maybe_unused]] int64_t options)
     : Context(backend), backend_(backend) {
