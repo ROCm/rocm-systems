@@ -200,6 +200,8 @@ __device__ void Context::sync_wg(rocshmem_team_t team) {
 }
 
 __device__ void Context::putmem_wg(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -210,6 +212,8 @@ __device__ void Context::putmem_wg(void* dest, const void* source, size_t nelems
 }
 
 __device__ void Context::getmem_wg(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -220,6 +224,8 @@ __device__ void Context::getmem_wg(void* dest, const void* source, size_t nelems
 }
 
 __device__ void Context::putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -230,6 +236,8 @@ __device__ void Context::putmem_nbi_wg(void* dest, const void* source, size_t ne
 }
 
 __device__ void Context::getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -240,6 +248,8 @@ __device__ void Context::getmem_nbi_wg(void* dest, const void* source, size_t ne
 }
 
 __device__ void Context::putmem_wave(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -250,6 +260,8 @@ __device__ void Context::putmem_wave(void* dest, const void* source, size_t nele
 }
 
 __device__ void Context::getmem_wave(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -260,6 +272,8 @@ __device__ void Context::getmem_wave(void* dest, const void* source, size_t nele
 }
 
 __device__ void Context::putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -270,6 +284,8 @@ __device__ void Context::putmem_nbi_wave(void* dest, const void* source, size_t 
 }
 
 __device__ void Context::getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }
@@ -300,6 +316,8 @@ __device__ void Context::alltoallmem_wg(rocshmem_team_t team, void* dest, const 
 
 __device__ int Context::alltoallmem_wave(rocshmem_team_t team, void* dest, const void* source,
                                          int nelems) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -311,10 +329,12 @@ __device__ int Context::alltoallmem_wave(rocshmem_team_t team, void* dest, const
   DISPATCH_RET(alltoallmem_wave(team, dest, source, nelems));
 }
 
-#define CONTEXT_PUTMEM_SIGNAL_DEF(SUFFIX, STATS_SUFFIX)                                           \
+#define CONTEXT_PUTMEM_SIGNAL_DEF(SUFFIX, STATS_SUFFIX, UNIFORM)                                  \
   __device__ void Context::putmem_signal##SUFFIX(void* dest, const void* source, size_t nelems,   \
                                                  uint64_t* sig_addr, uint64_t signal, int sig_op, \
                                                  int pe) {                                        \
+    /* _wave/_wg: uniform by API contract (see wave_uniform); guards a collective call. */        \
+    nelems = wave_uniform_if<UNIFORM>(nelems);                                                    \
     if (nelems == 0) {                                                                            \
       return;                                                                                     \
     }                                                                                             \
@@ -324,12 +344,12 @@ __device__ int Context::alltoallmem_wave(rocshmem_team_t team, void* dest, const
     DISPATCH(putmem_signal##SUFFIX(dest, source, nelems, sig_addr, signal, sig_op, pe));          \
   }
 
-CONTEXT_PUTMEM_SIGNAL_DEF(, )
-CONTEXT_PUTMEM_SIGNAL_DEF(_wg, _WG)
-CONTEXT_PUTMEM_SIGNAL_DEF(_wave, _WAVE)
-CONTEXT_PUTMEM_SIGNAL_DEF(_nbi, _NBI)
-CONTEXT_PUTMEM_SIGNAL_DEF(_nbi_wg, _NBI_WG)
-CONTEXT_PUTMEM_SIGNAL_DEF(_nbi_wave, _NBI_WAVE)
+CONTEXT_PUTMEM_SIGNAL_DEF(, , false)
+CONTEXT_PUTMEM_SIGNAL_DEF(_wg, _WG, true)
+CONTEXT_PUTMEM_SIGNAL_DEF(_wave, _WAVE, true)
+CONTEXT_PUTMEM_SIGNAL_DEF(_nbi, _NBI, false)
+CONTEXT_PUTMEM_SIGNAL_DEF(_nbi_wg, _NBI_WG, true)
+CONTEXT_PUTMEM_SIGNAL_DEF(_nbi_wave, _NBI_WAVE, true)
 
 #define CONTEXT_SIGNAL_FETCH_DEF(SUFFIX)                                        \
   __device__ uint64_t Context::signal_fetch##SUFFIX(const uint64_t* sig_addr) { \
@@ -355,6 +375,8 @@ __device__ int Context::tile_collective_wait(rocshmem_team_t team, uint64_t flag
 
 __device__ int Context::fcollectmem_wave(rocshmem_team_t team, void* dest, const void* source,
                                          int nelems) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return ROCSHMEM_SUCCESS;
   }
@@ -368,6 +390,8 @@ __device__ int Context::fcollectmem_wave(rocshmem_team_t team, void* dest, const
 
 __device__ void Context::fcollectmem_wg(rocshmem_team_t team, void* dest, const void* source,
                                         int nelems) {
+  // Uniform by API contract (see wave_uniform); guards a collective call.
+  nelems = wave_uniform(nelems);
   if (nelems == 0) {
     return;
   }

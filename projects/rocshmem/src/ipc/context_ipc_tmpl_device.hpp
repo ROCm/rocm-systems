@@ -268,8 +268,8 @@ __device__ int IPCContext::reduce_wave(rocshmem_team_t team, T* dest, const T* s
   IPCTeam* team_obj = reinterpret_cast<IPCTeam*>(team);
 
   // Wave-uniform by API contract; see reduce_wg for why this is explicit.
-  nreduce     = __builtin_amdgcn_readfirstlane(nreduce);
-  int PE_size = __builtin_amdgcn_readfirstlane(team_obj->tinfo_wrt_world->size);
+  nreduce     = wave_uniform(nreduce);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
 
   // pWrk is indexed by world rank in internal_direct_allreduce_wave, so its
   // required capacity is bounded by the largest world rank in the team, not
@@ -567,8 +567,8 @@ __device__ int IPCContext::reduce_wg(rocshmem_team_t team, T* dest, const T* sou
   // nreduce and the team size are workgroup-uniform by API contract. Making
   // that explicit turns the path selection below into scalar branches
   // instead of exec-mask regions.
-  nreduce     = __builtin_amdgcn_readfirstlane(nreduce);
-  int PE_size = __builtin_amdgcn_readfirstlane(team_obj->tinfo_wrt_world->size);
+  nreduce     = wave_uniform(nreduce);
+  int PE_size = wave_uniform(team_obj->tinfo_wrt_world->size);
 
   // pWrk is indexed by world rank in internal_direct_allreduce_wg, so its
   // required capacity is bounded by the largest world rank in the team, not
@@ -822,6 +822,8 @@ __device__ void IPCContext::broadcast_wg(rocshmem_team_t team, T* dst, const T* 
 
 template <typename T>
 __device__ void IPCContext::alltoall_wg(rocshmem_team_t team, T* dst, const T* src, int nelems) {
+  // Uniform by API contract (see wave_uniform): selects between paths with barriers.
+  nelems = wave_uniform(nelems);
 #if defined(USE_SDMA)
   if (sizeof(T) * nelems < 512 || constmem.ipc_sdma_threshold != SDMA_THRESHOLD_DISABLED)
 #else
@@ -1028,10 +1030,12 @@ __device__ inline int IPCContext::tile_put_wave(void* dst_data, const void* src_
                                                 const size_t* start_coord, const size_t* boundary,
                                                 int ndim, size_t element_size, int pe,
                                                 [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): keeps the ndim check scalar.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   void* remote_base = shmem_ptr(dst_data, pe);
-  if (!remote_base) {
+  if (wave_uniform(remote_base == nullptr)) {
     return ROCSHMEM_ERROR;
   }
 
@@ -1048,10 +1052,12 @@ __device__ inline int IPCContext::tile_put_wg(void* dst_data, const void* src_da
                                               const size_t* start_coord, const size_t* boundary,
                                               int ndim, size_t element_size, int pe,
                                               [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the early returns below are ahead of a barrier.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   void* remote_base = shmem_ptr(dst_data, pe);
-  if (!remote_base) {
+  if (wave_uniform(remote_base == nullptr)) {
     return ROCSHMEM_ERROR;
   }
 
@@ -1089,10 +1095,12 @@ __device__ inline int IPCContext::tile_get_wave(void* dst_data, const void* src_
                                                 const size_t* start_coord, const size_t* boundary,
                                                 int ndim, size_t element_size, int pe,
                                                 [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): keeps the ndim check scalar.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   void* remote_base = shmem_ptr(const_cast<void*>(src_data), pe);
-  if (!remote_base) {
+  if (wave_uniform(remote_base == nullptr)) {
     return ROCSHMEM_ERROR;
   }
 
@@ -1109,10 +1117,12 @@ __device__ inline int IPCContext::tile_get_wg(void* dst_data, const void* src_da
                                               const size_t* start_coord, const size_t* boundary,
                                               int ndim, size_t element_size, int pe,
                                               [[maybe_unused]] uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the early returns below are ahead of a barrier.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   void* remote_base = shmem_ptr(const_cast<void*>(src_data), pe);
-  if (!remote_base) {
+  if (wave_uniform(remote_base == nullptr)) {
     return ROCSHMEM_ERROR;
   }
 
@@ -1168,10 +1178,13 @@ __device__ inline int IPCContext::tile_allgather_wave(
     rocshmem_team_t team, void* dst_data, const void* src_data, const size_t* dst_strides,
     const size_t* src_strides, const size_t* start_coord, const size_t* boundary, int ndim,
     size_t element_size, uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the ndim check and the loop of
+  // tile_get_wave calls.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   IPCTeam* team_obj = reinterpret_cast<IPCTeam*>(team);
-  int team_size     = team_obj->num_pes;
+  int team_size     = wave_uniform(team_obj->num_pes);
 
   // Calculate tile extent along dimension 0
   size_t tile_extent_dim0 = boundary[0] - start_coord[0];
@@ -1186,8 +1199,9 @@ __device__ inline int IPCContext::tile_allgather_wave(
                        src_pe_in_team * tile_extent_dim0 * dst_strides[0] * element_size;
 
     // Use tile_get_wave to fetch this PE's tile
-    int result = tile_get_wave(dst_offset, src_data, dst_strides, src_strides, start_coord,
-                               boundary, ndim, element_size, src_pe_world, flags);
+    int result =
+        wave_uniform(tile_get_wave(dst_offset, src_data, dst_strides, src_strides, start_coord,
+                                   boundary, ndim, element_size, src_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
@@ -1205,10 +1219,13 @@ __device__ inline int IPCContext::tile_allgather_wg(rocshmem_team_t team, void* 
                                                     const size_t* start_coord,
                                                     const size_t* boundary, int ndim,
                                                     size_t element_size, uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): the ndim check and the loop of
+  // tile_get_wg calls.
+  ndim = wave_uniform(ndim);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   IPCTeam* team_obj = reinterpret_cast<IPCTeam*>(team);
-  int team_size     = team_obj->num_pes;
+  int team_size     = wave_uniform(team_obj->num_pes);
 
   // Calculate tile extent along dimension 0
   size_t tile_extent_dim0 = boundary[0] - start_coord[0];
@@ -1223,8 +1240,9 @@ __device__ inline int IPCContext::tile_allgather_wg(rocshmem_team_t team, void* 
                        src_pe_in_team * tile_extent_dim0 * dst_strides[0] * element_size;
 
     // Use tile_get_wg to fetch this PE's tile
-    int result = tile_get_wg(dst_offset, src_data, dst_strides, src_strides, start_coord, boundary,
-                             ndim, element_size, src_pe_world, flags);
+    int result =
+        wave_uniform(tile_get_wg(dst_offset, src_data, dst_strides, src_strides, start_coord,
+                                 boundary, ndim, element_size, src_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
@@ -1274,20 +1292,24 @@ __device__ inline int IPCContext::tile_broadcast_wave(
     rocshmem_team_t team, void* dst_data, const void* src_data, const size_t* dst_strides,
     const size_t* src_strides, const size_t* start_coord, const size_t* boundary, int ndim,
     size_t element_size, int pe_root, uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): root selection.
+  ndim    = wave_uniform(ndim);
+  pe_root = wave_uniform(pe_root);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   IPCTeam* team_obj = reinterpret_cast<IPCTeam*>(team);
-  int my_pe_in_team = team_obj->my_pe;
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
   int root_pe_world = team_obj->get_pe_in_world(pe_root);
 
   if (my_pe_in_team != pe_root) {
     // Non-root PEs fetch the tile from the root using a wave-collective GET.
-    int result = tile_get_wave(dst_data, src_data, dst_strides, src_strides, start_coord, boundary,
-                               ndim, element_size, root_pe_world, flags);
+    int result =
+        wave_uniform(tile_get_wave(dst_data, src_data, dst_strides, src_strides, start_coord,
+                                   boundary, ndim, element_size, root_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
-  } else if (dst_data != src_data) {
+  } else if (wave_uniform(dst_data != src_data)) {
     // Root PE: copy src tile into dst locally when they are different buffers.
     tile_memcpy_rma<MemcpyKind::Put, TileScope::Wave>(dst_data, src_data, dst_strides, src_strides,
                                                       start_coord, boundary, ndim, element_size);
@@ -1303,20 +1325,23 @@ __device__ inline int IPCContext::tile_broadcast_wg(
     rocshmem_team_t team, void* dst_data, const void* src_data, const size_t* dst_strides,
     const size_t* src_strides, const size_t* start_coord, const size_t* boundary, int ndim,
     size_t element_size, int pe_root, uint64_t flags) {
+  // Uniform by API contract (see wave_uniform): root selection.
+  ndim    = wave_uniform(ndim);
+  pe_root = wave_uniform(pe_root);
   if (ndim < 1 || ndim > TileView::MAX_NDIM)
     return ROCSHMEM_ERROR;
   IPCTeam* team_obj = reinterpret_cast<IPCTeam*>(team);
-  int my_pe_in_team = team_obj->my_pe;
+  int my_pe_in_team = wave_uniform(team_obj->my_pe);
   int root_pe_world = team_obj->get_pe_in_world(pe_root);
 
   if (my_pe_in_team != pe_root) {
     // Non-root PEs fetch the tile from the root using a workgroup-collective GET.
-    int result = tile_get_wg(dst_data, src_data, dst_strides, src_strides, start_coord, boundary,
-                             ndim, element_size, root_pe_world, flags);
+    int result = wave_uniform(tile_get_wg(dst_data, src_data, dst_strides, src_strides, start_coord,
+                                          boundary, ndim, element_size, root_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
-  } else if (dst_data != src_data) {
+  } else if (wave_uniform(dst_data != src_data)) {
     // Root PE: copy src tile into dst locally when they are different buffers.
     tile_memcpy_rma<MemcpyKind::Put, TileScope::Wg>(dst_data, src_data, dst_strides, src_strides,
                                                     start_coord, boundary, ndim, element_size);
@@ -1590,10 +1615,10 @@ __device__ inline int IPCContext::tile_reduce_typed_wave(
   for (size_t segment_start = 0; segment_start < tile_elements;
        segment_start += segment_capacity, flag_val++) {
     const size_t segment_elems = min(segment_capacity, tile_elements - segment_start);
-    int result                 = tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
+    int result                 = wave_uniform(tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
         team, src_data, src_strides, start_coord, boundary, ndim, root, segment_start,
-        segment_elems, segment_capacity, wave_id, WF_SIZE);
-    if (wave_uniform(result != ROCSHMEM_SUCCESS)) {
+        segment_elems, segment_capacity, wave_id, WF_SIZE));
+    if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
 
@@ -1662,10 +1687,10 @@ __device__ inline int IPCContext::tile_reduce_typed_wg(rocshmem_team_t team, voi
   for (size_t segment_start = 0; segment_start < tile_elements;
        segment_start += segment_capacity, flag_val++) {
     const size_t segment_elems = min(segment_capacity, tile_elements - segment_start);
-    int result                 = tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
+    int result                 = wave_uniform(tile_reduce_typed_impl<T, Op, /*Uniform=*/true>(
         team, src_data, src_strides, start_coord, boundary, ndim, root, segment_start,
-        segment_elems, segment_capacity, thread_id, block_size);
-    if (wave_uniform(result != ROCSHMEM_SUCCESS)) {
+        segment_elems, segment_capacity, thread_id, block_size));
+    if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
 
