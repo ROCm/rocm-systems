@@ -207,8 +207,14 @@ strvec_t lib_search_paths = rocprofsys::delimit(
 strvec_t bin_search_paths =
     rocprofsys::delimit(rocprofsys::get_env<std::string>("PATH"), ":");
 
-const auto libdir            = path::get_internal_libdir();
-strvec_t   _dyn_api_rt_paths = { libdir, libdir + "/rocprofiler-systems" };
+strvec_t&
+get_dyn_api_rt_paths()
+{
+    static auto s_paths =
+        strvec_t{ path::get_internal_libdir(),
+                  path::get_internal_libdir() + "/rocprofiler-systems" };
+    return s_paths;
+}
 // only the paths passed with --dyninst-rt (without the defaults above)
 strvec_t g_dyn_api_rt_user_paths = {};
 
@@ -1176,8 +1182,9 @@ try
         .action([](parser_t& _p) {
             auto user_paths         = _p.get<strvec_t>("dyninst-rt");
             g_dyn_api_rt_user_paths = user_paths;
-            std::ranges::copy(_dyn_api_rt_paths, std::back_inserter(user_paths));
-            std::swap(_dyn_api_rt_paths, user_paths);
+            auto& rt_paths          = get_dyn_api_rt_paths();
+            std::ranges::copy(rt_paths, std::back_inserter(user_paths));
+            std::swap(rt_paths, user_paths);
         });
     parser
         .add_argument({ "--dyninst-options" },
@@ -1499,7 +1506,7 @@ try
     //
     //----------------------------------------------------------------------------------//
 
-    for(const auto& itr : _dyn_api_rt_paths)
+    for(const auto& itr : get_dyn_api_rt_paths())
     {
         lib_search_paths.emplace_back(itr);
         lib_search_paths.emplace_back(path::parent_path(itr));
@@ -3254,9 +3261,31 @@ parse_numeric_version(std::string_view suffix)
     return version;
 }
 
+// Compare two versioned candidates. When both point to the same underlying file
+// (e.g. .so.13.0 -> .so.13.0.0), prefer the shorter version so the basename matches
+// the SONAME; otherwise prefer the higher numeric version.
+bool
+is_better_versioned_candidate(const std::filesystem::path& candidate_path,
+                              const std::vector<long>&     candidate_version,
+                              const std::string&           best_path,
+                              const std::vector<long>&     best_version)
+{
+    if(best_path.empty())
+    {
+        return true;
+    }
+
+    auto eq_err = std::error_code{};
+    if(std::filesystem::equivalent(candidate_path, best_path, eq_err) && !eq_err)
+    {
+        return candidate_version.size() != best_version.size()
+                   ? candidate_version.size() < best_version.size()
+                   : best_version < candidate_version;
+    }
+    return best_version < candidate_version;
+}
+
 // Highest numeric version among the regular files named "<prefix><version>" in dir.
-// When two names point to the same underlying file (e.g. .so.13.0 -> .so.13.0.0),
-// prefer the shorter version so the basename matches the SONAME.
 std::string
 find_best_versioned_in_dir(const std::string& dir, const std::string& prefix)
 {
@@ -3280,28 +3309,8 @@ find_best_versioned_in_dir(const std::string& dir, const std::string& prefix)
 
         auto const parsed_version =
             parse_numeric_version(std::string_view{ file_name }.substr(prefix.size()));
-        if(!parsed_version)
-        {
-            continue;
-        }
-
-        auto is_better = best_path.empty();
-        if(!is_better)
-        {
-            auto eq_err = std::error_code{};
-            if(fs::equivalent(entry.path(), best_path, eq_err) && !eq_err)
-            {
-                is_better = parsed_version->size() != best_version.size()
-                                ? parsed_version->size() < best_version.size()
-                                : best_version < *parsed_version;
-            }
-            else
-            {
-                is_better = best_version < *parsed_version;
-            }
-        }
-
-        if(is_better)
+        if(parsed_version && is_better_versioned_candidate(entry.path(), *parsed_version,
+                                                           best_path, best_version))
         {
             best_version = *parsed_version;
             best_path    = entry.path().string();
