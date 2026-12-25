@@ -150,10 +150,10 @@ bool anvilPodRunRequested() {
   return isOne("RCCL_GIN_ANVIL_FABRIC_POD") && isOne("RCCL_GIN_ANVIL_FABRIC_MEM");
 }
 
-// anvil-SDMA spans hosts only in a fabric pod. Skip (rather than fail/hang) if it is
-// launched with ranks on more than one physical node outside a pod run.
+// anvil-SDMA is a single-node backend. Skip (rather than fail/hang) if it is
+// accidentally launched with ranks spanning more than one physical node.
 std::string anvilSingleNodeReason() {
-  if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA || anvilPodRunRequested()) return "";
+  if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA) return "";
   int worldSize = 0;
   MPI_Comm_size(MPI_COMM_WORLD, &worldSize);
   if (nodeLocalRanks() != worldSize)
@@ -3005,8 +3005,18 @@ static std::string anvilArmedSkipReason() {
 // Armed channels reach a peer on another host only in a fabric pod, so a pod run may span hosts.
 static std::string armedNodeReason() { return anvilPodRunRequested() ? std::string() : singleNodeReason(); }
 
+// ginProxyTestSkipReason for the armed tests: in a pod run they may span hosts, while other Anvil
+// tests keep to one node (anvilSingleNodeReason).
+static std::string armedGinSkipReason() {
+  if (!anvilPodRunRequested()) return ginProxyTestSkipReason();
+  for (auto check : {ginEnvDisabledReason, ginTypeReason, cuMemReason, intranetReason}) {
+    if (auto reason = check(); !reason.empty()) return reason;
+  }
+  return "";
+}
+
 TEST_F(GinMPIDeviceTests, AnvilArmed_PingPongPayload_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = armedGinSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3141,7 +3151,7 @@ __global__ void anvilArmedParkKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, s
 TEST_F(GinMPIDeviceTests, AnvilArmed_PingPongLatency_SingleNode) {
   if (std::getenv("RCCL_GIN_ARMED_LATENCY") == nullptr)
     GTEST_SKIP() << "Opt-in latency report: set RCCL_GIN_ARMED_LATENCY=1";
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = armedGinSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3348,7 +3358,7 @@ __global__ void anvilAllPeersKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, ui
 // every peer), the slowest rank's median over 5 runs. The armed modes need a queue per peer on top of
 // the backend's (RCCL_GIN_ARMED_MAX_QUEUES); if any rank is refused one, they are skipped.
 TEST_F(GinMPIDeviceTests, AnvilArmed_AllPeersExchange_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = armedGinSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3496,7 +3506,7 @@ __global__ void anvilArmedDoneKernel(ncclWindow_t srcWin, ncclWindow_t dstWin, n
 }
 
 TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFollowsTheCopy_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = armedGinSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3589,7 +3599,7 @@ __global__ void anvilWaitSignalKernel(ncclGinSignal_t signal, uint64_t least, in
 }
 
 TEST_F(GinMPIDeviceTests, AnvilArmed_GroupRules_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = armedGinSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3882,7 +3892,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_DestroyReleasesParkedPuts_SingleNode) {
 // queues, at least one per rank on the node (this one included), so fewer than 12 - nRanks channels
 // fit, and at least one must.
 TEST_F(GinMPIDeviceTests, AnvilArmed_CreateLimits_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = armedGinSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3925,7 +3935,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_CreateLimits_SingleNode) {
 // Everywhere but gfx1250, creation is refused cleanly rather than handing out a channel the device
 // functions would ignore.
 TEST_F(GinMPIDeviceTests, AnvilArmed_RefusedOffGfx1250_SingleNode) {
-  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+  if (auto reason = armedGinSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
     GTEST_SKIP() << "Armed channels need the Anvil SDMA backend";
