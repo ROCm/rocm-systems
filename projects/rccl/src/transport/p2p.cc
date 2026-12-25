@@ -592,19 +592,23 @@ static ncclResult_t p2pMap(struct ncclComm* comm, struct ncclProxyConnector* pro
                                              ncclMemOffload, peerInfo->rank, peerInfo->cudaDev, p2pBuff->directPtr));
       }
 #else
-      // RCCL keeps the device-wide peer grant under cuMem as well. Upstream skips it there to avoid
-      // ATS munmap invalidation cost on NVIDIA; dropping it has not been validated on ROCm.
-      // Legacy CUDA IPC
-      cudaError_t err = cudaDeviceEnablePeerAccess(peerInfo->cudaDev, 0);
-      if (err == cudaErrorPeerAccessAlreadyEnabled) {
-        (void)cudaGetLastError();
-      } else if (err != cudaSuccess) {
-        WARN("failed to peer with device %d(=%lx): %d %s", peerInfo->cudaDev, peerInfo->busId, err,
-             cudaGetErrorString(err));
-        return ncclInternalError;
-      }
-      if (ncclCuMemEnable() && !p2pBuff->forceLegacyIpc) {
+      // Only legacy IPC, where this device uses the peer's directPtr, needs device-wide peer access. Under cuMem, ROCm
+      // would also map every allocation the peer already owns, undoing ncclMemAlloc's owner-only access.
+      if (!ncclCuMemEnable() || p2pBuff->forceLegacyIpc) {
+        // Legacy CUDA IPC
+        cudaError_t err = cudaDeviceEnablePeerAccess(peerInfo->cudaDev, 0);
+        if (err == cudaErrorPeerAccessAlreadyEnabled) {
+          (void)cudaGetLastError();
+        } else if (err != cudaSuccess) {
+          WARN("failed to peer with device %d(=%lx): %d %s", peerInfo->cudaDev, peerInfo->busId, err,
+               cudaGetErrorString(err));
+          return ncclInternalError;
+        }
+        *devMem = p2pBuff->directPtr;
+        *ipcPtr = NULL;
+      } else {
 #if ROCM_VERSION >= 70000
+        // CUMEM -- cuMemSetAccess will be invoked by ncclCuMemAllocAddr
         // for intra-process ranks, we should map memHandle of the peers to increase refcount.
         // Otherwise, if peers abort and free the buffer, the rank can suffer invalid access.
         NCCLCHECK(ncclCuMemAllocAddr(devMem, &p2pBuff->ipcDesc.memHandle, p2pBuff->size));
@@ -616,9 +620,6 @@ static ncclResult_t p2pMap(struct ncclComm* comm, struct ncclProxyConnector* pro
         NCCLCHECK(ncclMemTrackImportFromPeer(comm->memManager, *devMem, p2pBuff->size, 0, ncclCuMemHandleType,
                                              ncclMemOffload, peerInfo->rank, peerInfo->cudaDev, p2pBuff->directPtr));
 #endif
-      } else {
-        *devMem = p2pBuff->directPtr;
-        *ipcPtr = NULL;
       }
 #endif
     } else {
