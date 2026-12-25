@@ -25,6 +25,7 @@ COCO_PATH_PATTERNS = [
     *RCCL_PATTERNS,
     "projects/rccl-tests/*",
     ".github/workflows/rccl-coco-pr.yml",
+    ".github/workflows/rccl-coco-pr-summaries.yml",
     ".github/workflows/rccl-coco-scheduled.yml",
     ".github/workflows/rccl-coco-run.yml",
     ".github/scripts/rccl_coco_matrix.py",
