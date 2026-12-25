@@ -340,6 +340,8 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   bool InternalDependencies() const { return (state_.internal_dependencies_) ? true : false; }
   bool GraphInUse() const { return (state_.graph_in_use_) ? true : false; }
   void SetGraphInUse() { state_.graph_in_use_ = true; }
+  bool UserReleased() const { return (state_.user_released_) ? true : false; }
+  void SetUserReleased() { state_.user_released_ = true; }
 
   /// Increments refcount for the given memory in either busy or free heap
   void IncrementRefCount(amd::Memory* memory) {
@@ -372,6 +374,7 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
       uint32_t graph_in_use_ : 1;  //!< Memory pool was used in a graph execution
       uint32_t phys_mem_ : 1;     //!< Mempool is used for graphs and will have physical allocations
       uint32_t use_vm_heap_ : 1;  //!< Use VM heap or direct allocations
+      uint32_t user_released_ : 1;  //!< hipMemPoolDestroy() dropped the app's reference
     };
     uint32_t value_;
   } state_;
