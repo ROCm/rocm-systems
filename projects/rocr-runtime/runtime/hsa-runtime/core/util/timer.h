@@ -47,6 +47,7 @@
 #include "core/util/os.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <limits>
 #include <time.h>
 #include <type_traits>
@@ -79,15 +80,18 @@ static __forceinline To
 
   unit_convert_t temp = std::chrono::duration_cast<unit_convert_t>(d);
   if constexpr (std::is_floating_point<wide>::value) {
-    // Compare against bounds before casting, not after a std::min/std::max pre-clamp -
-    // the bound can round past to_rep's true extreme in wide. NaN falls through to the
-    // first check (max); lowest(), not min(), gives the correct negative extreme for To.
-    const wide to_rep_max = static_cast<wide>(std::numeric_limits<to_rep>::max());
+    // Clamp the operand rather than branch around the narrowing: the conversion raises
+    // FE_INVALID for an out-of-range or NaN operand, and optimizers execute it ahead of
+    // range checks. lowest(), not min(), gives the correct negative extreme for To.
+    wide to_rep_max = static_cast<wide>(std::numeric_limits<to_rep>::max());
+    // max() rounds up out of range when wide has fewer digits; use the value below it.
+    if (std::numeric_limits<to_rep>::digits > std::numeric_limits<wide>::digits)
+      to_rep_max = std::nextafter(to_rep_max, wide(0));
     const wide to_rep_lowest = static_cast<wide>(std::numeric_limits<to_rep>::lowest());
     const wide count = temp.count();
-    if (!(count < to_rep_max)) return To(std::numeric_limits<to_rep>::max());
-    if (count <= to_rep_lowest) return To(std::numeric_limits<to_rep>::lowest());
-    return To(static_cast<to_rep>(count));
+    // NaN fails the comparison and takes to_rep_max.
+    const wide clamped = std::max(to_rep_lowest, count < to_rep_max ? count : to_rep_max);
+    return To(static_cast<to_rep>(clamped));
   } else {
     // wide is intmax_t/uintmax_t here, so this narrowing is well-defined (modulo 2^n)
     // under C++20; no live caller passes an integral Rep.
