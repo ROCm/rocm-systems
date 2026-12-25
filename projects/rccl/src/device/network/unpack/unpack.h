@@ -9,6 +9,8 @@
 #ifndef NET_DEVICE_UNPACK_H
 #define NET_DEVICE_UNPACK_H
 
+#if !defined(__HIP_PLATFORM_AMD__)
+
 #include "unpack_defs.h"
 
 #include "op128.h"
@@ -298,5 +300,7 @@ inline __device__ void ncclNetDeviceUnpackInner(const int tid, const int tidInBl
     __syncwarp();
   }
 }
+
+#endif // !defined(__HIP_PLATFORM_AMD__)
 
 #endif  // NET_DEVICE_UNPACK_DEFS_H_
