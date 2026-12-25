@@ -15,7 +15,13 @@ rtc:
       targets: [gfx1251]
       reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [compile]
+  Unit_hiprtcCreateProgram_NameWithPathStaysInTempDir:
+    <<: *level_default
+    tags: [compile]
   Unit_hiprtc_warpsize:
+    <<: *level_default
+    tags: [compile]
+  Unit_hiprtc_program_name_is_a_label:
     <<: *level_default
     tags: [compile]
   Unit_hiprtc_functional:
