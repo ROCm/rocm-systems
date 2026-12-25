@@ -522,6 +522,11 @@ jobs:
           if [[ -n "${TEST_REGEX}" ]]; then
             CTEST_SELECTION=(-R "${TEST_REGEX}")
           fi
+          if [[ ! -e /dev/kfd ]]; then
+            # Native ROCr cannot enumerate an AMD GPU without KFD.
+            echo "Excluding physical GPU tests because /dev/kfd is absent."
+            CTEST_SELECTION+=(-LE '^physical-gpu$')
+          fi
           export PATH="${ROCJITSU_BUILD_DIR}/tools/rocjitsu:${PATH}"
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             "${CTEST_SELECTION[@]}" \
@@ -1243,16 +1248,6 @@ jobs:
           ROCJITSU_CORPUS_DIR: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}
         run: bash "${ROCJITSU_SOURCE_DIR}/tests/corpus/run-vulkan-cts.sh" gfx1201 --case ci
 
-      - name: Upload Vulkan CTS diagnostics
-        if: ${{ always() && matrix.name == 'release' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: rocjitsu-vulkan-cts-release
-          path: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}/.pytest-artifacts/vulkan-*
-          include-hidden-files: true
-          if-no-files-found: warn
-          retention-days: 7
-
       # All consumers of the interposed build finish before its mode changes.
       # The explicit build can reuse the tree even if a default test failed.
       - name: Test explicit library embedding
@@ -1271,3 +1266,13 @@ jobs:
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             -R '^HostAccessGuardDeathTest\.DisabledRecoveryDeliversRealFaultsToTheHost$' \
             --no-tests=error --output-on-failure --timeout 60 -j4
+
+      - name: Upload Vulkan CTS diagnostics
+        if: ${{ always() && matrix.name == 'release' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rocjitsu-vulkan-cts-release
+          path: ${{ env.ROCJITSU_VULKAN_CORPUS_DIR }}/.pytest-artifacts/${{ job.status == 'success' && 'vulkan-*/junit.xml' || 'vulkan-*' }}
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 7
