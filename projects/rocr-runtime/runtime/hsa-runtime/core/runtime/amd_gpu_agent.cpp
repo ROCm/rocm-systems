@@ -170,6 +170,10 @@ GpuAgent::GpuAgent(HSAuint32 node, const HsaNodeProperties& node_props, bool xna
   t1_ = t0_;
   historical_clock_ratio_ = 0.0;
   gpu_clock_offset_ = 0;
+  // Seeded, not zeroed: a system that suspended before this process started is not a
+  // resume this agent has to react to, and leaving it at zero would make the very
+  // first detection take the resumed path instead of the window test.
+  gpu_clock_offset_suspend_ns_ = os::SuspendedTimeNanos();
   assert(err == HSA_STATUS_SUCCESS && "hsaGetClockCounters error");
 
   num_h2d_d2h_engines_ = properties_.NumSdmaEngines > 2 ? 2 : properties_.NumSdmaEngines;
@@ -4202,7 +4206,7 @@ void GpuAgent::SyncClocksForTick(uint64_t tick) {
 
 // @brief Remove any packet-clock epoch offset from @p tick.  Assumes t1_lock_ is held.
 //
-// Packet timestamps may have a fixed epoch offset from GetClockCounters'
+// Packet timestamps may have an epoch offset from GetClockCounters'
 // GPUClockCounter (same clock domain, different base), e.g. on Windows and WSL
 // (DXG).  The offset is subtracted before interpolation (0 until first
 // detection).  gpu_clock_offset_ is read and written under t1_lock_ to avoid
@@ -4215,10 +4219,10 @@ int64_t GpuAgent::EpochOffsetForTickLocked(uint64_t tick) {
   // hsa_amd_profiling_convert_tick_to_system_domain (e.g. CLR's batched
   // CacheTimingFromTicks, which reads raw start_ts/end_ts and converts them
   // directly) latch it without depending on an earlier signal-based profiling
-  // query.  t1_lock_ is already held, so call the locked helper directly; it is a
-  // no-op once latched.  Detecting before the tick < t0_ branch in
-  // TranslateTimeLocked also keeps an epoch-offset tick from seeding
-  // historical_clock_ratio_.
+  // query.  t1_lock_ is already held, so call the locked helper directly; once
+  // latched it returns without touching the driver until the system suspends again.
+  // Detecting before the tick < t0_ branch in TranslateTimeLocked also keeps an
+  // epoch-offset tick from seeding historical_clock_ratio_.
   return ClockEpochOffsetLocked(tick);
 #endif
 }
@@ -4345,8 +4349,8 @@ bool GpuAgent::RawTsValid(uint64_t start, uint64_t end) {
   // is the common case on every platform and keeps t1_lock_ off the native path.
   if ((start >= t0_.GPUClockCounter) && (end >= t0_.GPUClockCounter)) return true;
   // A tick predates t0_: valid only if the packet clock lags the calibration clock
-  // by an epoch offset (WSL/DXG, negative offset) that explains it.  A zero or
-  // positive offset (KFD, native Windows) leaves these ticks invalid, as upstream.
+  // by an epoch offset (negative) that explains it.  A zero or positive offset
+  // (native Windows) leaves these ticks invalid, as upstream.
   const int64_t off = ClockEpochOffset(end);
   if (off >= 0) return false;
   const uint64_t lag = uint64_t(-off);
@@ -4359,17 +4363,42 @@ int64_t GpuAgent::ClockEpochOffset(uint64_t raw_tick) {
 }
 
 // The caller must hold t1_lock_.  Only a tick that predates t0_ can reveal an
-// offset, so ticks at or after t0_ (every valid tick on KFD) return without asking
-// the driver.  The driver decides whether such a tick is an epoch offset; see
-// KfdDriver::GetTimestampEpochOffset for the WSL heuristic and its limits.
+// offset, so ticks at or after t0_ return without asking the driver.  The driver
+// decides whether such a tick is an epoch offset; see
+// KfdDriver::GetTimestampEpochOffset for the heuristic and its limits.
+//
+// An offset is good only for the epoch it was derived in.  Each s2idle restarts the
+// packet clock from a later zero, so a latched offset that predates a suspend
+// under-states the lag by the gap between the two resumes.  That does not bring back
+// the zero durations: the lag always exceeds t0_.GPUClockCounter (the resume it was
+// derived at post-dates agent creation), so RawTsValid keeps accepting the ticks and
+// reports exact durations at absolute times that far in the past.  A silent error,
+// hence worth re-deriving rather than leaving to the caller to notice.
+//
+// os::SuspendedTimeNanos only grows when the system suspends, so comparing it with
+// the value stored at the last derivation says whether the packet clock may have
+// restarted since.  The old offset is kept unless a new one is actually found, so a
+// suspend that did not reset the packet clock - or a resume with no usable tick yet
+// - cannot drop back to "no offset" and start reporting zeros again.
 int64_t GpuAgent::ClockEpochOffsetLocked(uint64_t raw_tick) {
-  if (gpu_clock_offset_ != 0 || raw_tick == 0 || raw_tick >= t0_.GPUClockCounter)
-    return gpu_clock_offset_;
+  // Ordered ahead of the latched-offset check so the common path still returns
+  // before reading any clock.
+  if (raw_tick == 0 || raw_tick >= t0_.GPUClockCounter) return gpu_clock_offset_;
+  // The two clocks behind SuspendedTimeNanos are not read atomically, so successive
+  // values wobble by the gap between the reads.  Require more growth than that
+  // before calling it a suspend: nanoseconds of jitter against a suspend that is
+  // never shorter than a scheduler tick, so the margin is ample at either end.
+  constexpr uint64_t kSuspendSlackNs = 1000000;  // 1 ms
+  const uint64_t suspended = os::SuspendedTimeNanos();
+  const bool resumed = suspended > gpu_clock_offset_suspend_ns_ + kSuspendSlackNs;
+  if (gpu_clock_offset_ != 0 && !resumed) return gpu_clock_offset_;
   int64_t offset = 0;
-  if (driver().GetTimestampEpochOffset(node_id(), raw_tick, t0_, &t1_, &offset) ==
+  if (driver().GetTimestampEpochOffset(node_id(), raw_tick, t0_, &t1_, resumed, &offset) ==
           HSA_STATUS_SUCCESS &&
-      offset != 0)
+      offset != 0) {
     gpu_clock_offset_ = offset;
+    gpu_clock_offset_suspend_ns_ = suspended;
+  }
   return gpu_clock_offset_;
 }
 
