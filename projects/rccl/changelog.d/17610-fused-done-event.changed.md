@@ -1,0 +1,1 @@
+* `RCCL_FUSED_DONE_EVENT` (default `0`): record the communicator's done event with a separate `hipEventRecord` on eager single-stream launches and addon collectives. Set `1` to fuse the event into a kernel launch, as before. The fused form can deadlock cross-stream collectives when rocprofiler-sdk inline queue interposition is active.
