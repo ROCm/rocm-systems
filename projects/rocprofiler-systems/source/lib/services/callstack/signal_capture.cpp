@@ -31,6 +31,8 @@
 
 #include "services/callstack/signal_capture.hpp"
 #include "common/clocks.hpp"
+#include "logger/debug.hpp"
+#include "services/callstack/display_name.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/snapshot_regs.hpp"
@@ -157,6 +159,39 @@ private:
     int m_saved;
 };
 
+// Copies @p size bytes of our own memory at @p addr. Runs inside signal_handler.
+ssize_t
+copy_own_memory(std::uint64_t addr, void* target, std::size_t size) noexcept
+{
+    iovec local{};
+    local.iov_base = target;
+    local.iov_len  = size;
+    iovec remote{};
+    // NOLINTNEXTLINE(performance-no-int-to-ptr): the address comes from a register
+    remote.iov_base = reinterpret_cast<void*>(addr);
+    remote.iov_len  = size;
+    return ::process_vm_readv(g_own_pid.load(std::memory_order_relaxed), &local, 1,
+                              &remote, 1, 0);
+}
+
+// Reads our own memory once, as the handler will do, and warns when that is not possible:
+// a filter of system calls (seccomp) can forbid it, and the handler cannot report it.
+// This call also makes the dynamic linker bind the function here and not in the handler.
+void
+check_stack_copy()
+{
+    const std::uint64_t source = 0;
+    std::uint64_t       target = 0;
+    if(copy_own_memory(reinterpret_cast<std::uint64_t>(&source), &target,
+                       sizeof(target)) < 0)
+    {
+        const int err = errno;
+        LOG_WARNING("{}: the stacks cannot be copied, process_vm_readv() fails: {}; each "
+                    "sample has only its innermost frame",
+                    k_display_name, std::generic_category().message(err));
+    }
+}
+
 // Fills one ring slot from the interrupted context. Runs inside signal_handler
 // with the ring's table slot entered; see the audit at the top of this file.
 void
@@ -187,15 +222,7 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
     // the bound, and a memcpy would SIGSEGV inside the handler. process_vm_readv is a
     // plain syscall (async-signal-safe) and returns a SHORT read on EFAULT instead of
     // faulting, so we record exactly the bytes that were actually readable.
-    iovec local{};
-    local.iov_base = slot->stack;
-    local.iov_len  = wanted;
-    iovec remote{};
-    // NOLINTNEXTLINE(performance-no-int-to-ptr): rsp is a sampled VA by nature
-    remote.iov_base   = reinterpret_cast<void*>(rsp);
-    remote.iov_len    = wanted;
-    const ssize_t got = ::process_vm_readv(g_own_pid.load(std::memory_order_relaxed),
-                                           &local, 1, &remote, 1, 0);
+    const ssize_t got = copy_own_memory(rsp, slot->stack, wanted);
     slot->stack_size  = (got > 0) ? static_cast<std::uint32_t>(got) : 0;
 
     const std::size_t depth = ring.commit();
@@ -384,6 +411,7 @@ signal_capture::signal_capture(double freq_hz)
     }
 
     g_own_pid.store(::getpid(), std::memory_order_relaxed);
+    check_stack_copy();
     g_wake_fd.store(m_wake_fd, std::memory_order_release);
 }
 
