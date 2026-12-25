@@ -4,6 +4,7 @@
 """Exercise separate preparation, real HSA recording, and capture-reader processes."""
 
 import argparse
+import ctypes
 import datetime
 import hashlib
 import json
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -24,6 +26,15 @@ from group_flat_width_oracle import FLAT_WIDTH_CASES, assert_flat_width_observat
 ROW_ENTERED = 1
 ROW_EXITED = 2
 ROW_EXHAUSTED = 4
+
+# Every command normally finishes in about a second. The diagnostics taken
+# after a timeout must also fit within the 120-second CTest limit.
+RUN_TIMEOUT_SECONDS = 60
+GDB_TIMEOUT_SECONDS = 30
+
+# Yama lets the named tracer and its descendants attach. Naming the driver
+# allows the gdb process it launches.
+PR_SET_PTRACER = 0x59616D61
 
 REPEATED_RECORDING_SECOND_LANES = {
     'recording_distinct_lanes': 1,
@@ -316,6 +327,109 @@ def uniform_store_masks(wave_size):
     return (3 << 62, 1 << 63) if wave_size == 64 else (3, 1)
 
 
+def allow_driver_tracer():
+    driver_pid = ctypes.c_ulong(os.getppid())
+    zero = ctypes.c_ulong(0)
+    ctypes.CDLL(None).prctl(PR_SET_PTRACER, driver_pid, zero, zero, zero)
+
+
+def read_proc(path):
+    try:
+        return path.read_text(errors='replace').strip()
+    except OSError as error:
+        return f'<{error.strerror or error}>'
+
+
+def stat_fields(text):
+    # Fields after the parenthesized command name, starting with the state.
+    end = text.rfind(')')
+    return [] if end < 0 else text[end + 2 :].split()
+
+
+def process_group_members(group):
+    members = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        fields = stat_fields(read_proc(entry / 'stat'))
+        if len(fields) > 2 and fields[2] == str(group):
+            members.append(int(entry.name))
+    return sorted(members)
+
+
+def describe_hung_process(pid, gdb, deadline):
+    process = Path('/proc') / str(pid)
+    command = read_proc(process / 'cmdline').replace('\0', ' ').strip()
+    lines = [f'process {pid}: {command}']
+    try:
+        tasks = sorted((process / 'task').iterdir(), key=lambda task: int(task.name))
+    except OSError as error:
+        tasks = []
+        lines.append(f'  threads unavailable: {error.strerror or error}')
+    for task in tasks:
+        state = (stat_fields(read_proc(task / 'stat')) or ['?'])[0]
+        syscall_text = read_proc(task / 'syscall')
+        syscall = (
+            syscall_text
+            if syscall_text.startswith('<')
+            else (syscall_text.split() or ['?'])[0]
+        )
+        lines.append(
+            f'  thread {task.name} {read_proc(task / "comm")}: state {state}, '
+            f'wchan {read_proc(task / "wchan")}, syscall {syscall}'
+        )
+    if gdb is None:
+        lines.append('  gdb not found; no user-space backtraces')
+        return lines
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        lines.append('  gdb time budget exhausted')
+        return lines
+    try:
+        result = subprocess.run(
+            [
+                gdb,
+                '-nx',
+                '-batch',
+                '-iex',
+                'set debuginfod enabled off',
+                '-p',
+                str(pid),
+                '-ex',
+                'thread apply all bt',
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors='replace',
+            timeout=timeout,
+            check=False,
+        )
+        lines += [result.stdout, result.stderr]
+        if result.returncode:
+            lines.append(f'  gdb exited with status {result.returncode}')
+    except subprocess.TimeoutExpired:
+        lines.append(f'  gdb did not finish within {timeout:g} seconds')
+    except OSError as error:
+        lines.append(f'  gdb could not start: {error.strerror or error}')
+    return lines
+
+
+def describe_hung_group(group):
+    gdb = shutil.which('gdb')
+    deadline = time.monotonic() + GDB_TIMEOUT_SECONDS
+    try:
+        members = process_group_members(group)
+    except OSError as error:
+        return f'process list unavailable: {error.strerror or error}\n'
+    if not members:
+        return 'no live processes found in process group\n'
+    lines = []
+    for pid in members:
+        lines += describe_hung_process(pid, gdb, deadline)
+    return '\n'.join(lines) + '\n'
+
+
 class Driver:
     def __init__(self, args):
         self.args = args
@@ -374,34 +488,60 @@ class Driver:
                     *argv,
                 ]
         started = time.perf_counter()
-        result = subprocess.run(
+        hang = None
+        with subprocess.Popen(
             argv,
             env=environment or self.environment,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=60,
-            check=False,
-        )
-        (self.directory / f'{label}.stdout').write_text(result.stdout)
-        (self.directory / f'{label}.stderr').write_text(result.stderr)
+            # Killing the command can leave a partial multibyte character.
+            errors='backslashreplace',
+            start_new_session=True,
+            preexec_fn=allow_driver_tracer,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=RUN_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                hang = describe_hung_group(process.pid)
+            finally:
+                # Terminal interrupts do not reach the command's own session.
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            if hang is not None:
+                stdout, stderr = process.communicate()
+        (self.directory / f'{label}.stdout').write_text(stdout)
+        (self.directory / f'{label}.stderr').write_text(stderr)
         self.commands.append(
             {
                 'label': label,
                 'argv': argv,
-                'exit_status': result.returncode,
+                'exit_status': None if hang is not None else process.returncode,
+                'timed_out': hang is not None,
                 'elapsed_seconds': time.perf_counter() - started,
             }
         )
-        if result.returncode == 77:
+        if hang is not None:
+            (self.directory / f'{label}.hang').write_text(hang)
+            stdout_tail = '' if not stdout or stdout.endswith('\n') else '\n'
+            raise AssertionError(
+                f'{label}: no exit after {RUN_TIMEOUT_SECONDS} seconds\n'
+                f'command: {argv!r}\n{hang}'
+                f'--- stdout ---\n{stdout}{stdout_tail}--- stderr ---\n{stderr}'
+            )
+        if process.returncode == 77:
             if self.args.require_agent:
                 raise AssertionError(
                     f'{label}: required simulated {self.args.target} agent unavailable'
                 )
             raise HardwareUnavailable()
         assert (
-            result.returncode == expected
-        ), f'{label}: expected exit {expected}, got {result.returncode}\n{result.stderr}'
-        return result.stdout
+            process.returncode == expected
+        ), f'{label}: expected exit {expected}, got {process.returncode}\n{stderr}'
+        return stdout
 
     def execute(self):
         args = self.args
