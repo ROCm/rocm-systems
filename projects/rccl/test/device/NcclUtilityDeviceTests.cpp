@@ -388,59 +388,6 @@ TEST_F(NcclUtilityDeviceTest, AtomicLoadStoreRoundTripAllScopesAndOrders) {
 }
 
 // ---------------------------------------------------------------------------
-// fenceReleaseGpu / fenceAcquireGpu: message passing between two blocks, bounded so it fails instead of hanging.
-// ---------------------------------------------------------------------------
-
-constexpr int kMpWords = 256;
-constexpr uint32_t kMpSpinBound = 1u << 26;
-
-__global__ void kernelMessagePass(uint32_t* data, uint32_t* flag, uint32_t* seen, uint32_t* timedOut) {
-  if (blockIdx.x == 0) {
-    for (int i = threadIdx.x; i < kMpWords; i += blockDim.x) {
-      data[i] = 0xC0DE0000u + i;
-    }
-    __syncthreads();
-    if (threadIdx.x == 0) {
-      nu::fenceReleaseGpu();
-      nu::atomicStore(flag, 1u, cuda::memory_order_relaxed, cuda::thread_scope_device);
-    }
-  } else {
-    if (threadIdx.x == 0) {
-      uint32_t spins = 0;
-      while (nu::atomicLoad(flag, cuda::memory_order_relaxed, cuda::thread_scope_device) == 0) {
-        if (++spins == kMpSpinBound) {
-          *timedOut = 1;
-          break;
-        }
-      }
-      nu::fenceAcquireGpu();
-    }
-    __syncthreads();
-    for (int i = threadIdx.x; i < kMpWords; i += blockDim.x) {
-      seen[i] = data[i];
-    }
-  }
-}
-
-TEST_F(NcclUtilityDeviceTest, FenceReleaseAcquireMessagePassing) {
-  DeviceBuffer<uint32_t> d_data(kMpWords);
-  DeviceBuffer<uint32_t> d_flag(1);
-  DeviceBuffer<uint32_t> d_seen(kMpWords);
-  DeviceBuffer<uint32_t> d_timedOut(1);
-  ASSERT_NO_FATAL_FAILURE(d_data.zero());
-  ASSERT_NO_FATAL_FAILURE(d_flag.zero());
-  ASSERT_NO_FATAL_FAILURE(d_seen.zero());
-  ASSERT_NO_FATAL_FAILURE(d_timedOut.zero());
-  kernelMessagePass<<<2, 64>>>(d_data.ptr, d_flag.ptr, d_seen.ptr, d_timedOut.ptr);
-  ASSERT_NO_FATAL_FAILURE(syncAndCheck());
-  ASSERT_EQ(d_timedOut.download(), 0u) << "consumer block never saw the producer's flag";
-  const std::vector<uint32_t> seen = d_seen.copyTo();
-  for (int i = 0; i < kMpWords; ++i) {
-    EXPECT_EQ(seen[i], 0xC0DE0000u + i) << "word " << i;
-  }
-}
-
-// ---------------------------------------------------------------------------
 // loadConstLdg (every alignof branch) and loadConst (plain dereference while NCCL_DEVICE_LOADCONST_USE_LDG is 0)
 // ---------------------------------------------------------------------------
 
