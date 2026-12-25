@@ -17,6 +17,7 @@
 #include <hip_test_common.hh>
 #include <hip_test_checkers.hh>
 #include <hip_test_kernels.hh>
+#include <atomic>
 #include <chrono>
 #include <thread>
 
@@ -1872,6 +1873,94 @@ HIP_TEST_CASE(Unit_hipGraphExecUpdate_MultiThreadRecapture) {
   }
   HIP_CHECK(hipGraphExecDestroy(exec));
   HIP_CHECK(hipGraphDestroy(graph));
+}
+
+namespace {
+std::atomic<int> g_upd_host_calls{0};
+int g_upd_host_data[2];  // value behind userData, per call
+
+void UpdHostCallback(void* userData) {
+  const int i = g_upd_host_calls.fetch_add(1);
+  if (i < 2) {
+    g_upd_host_data[i] = *reinterpret_cast<int*>(userData);
+  }
+}
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verify hipGraphExecUpdate on a host node leaves an already submitted launch running the
+ *    userData it was submitted with, and that only the next launch picks up the update. A
+ *    kernel node gates the graph on a host flag, so the first launch is held with its host
+ *    node pending without relying on timing.
+ * Test source
+ * ------------------------
+ *  - unit/graph/hipGraphExecUpdate.cc
+ */
+HIP_TEST_CASE(Unit_hipGraphExecUpdate_InFlightHostNodeKeepsItsParams) {
+  g_upd_host_calls.store(0);
+  g_upd_host_data[0] = g_upd_host_data[1] = -1;
+
+  int* release = nullptr;
+  HIP_CHECK(hipHostMalloc(&release, sizeof(int)));
+  *release = 0;
+
+  hipStream_t stream = nullptr;
+  hipGraph_t graph = nullptr;
+  hipGraphExec_t exec = nullptr;
+  hipGraphNode_t gate_node = nullptr;
+  hipGraphNode_t host_node = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  constexpr int kWatchdogSeconds = 10;
+  long long timeout_ticks = static_cast<long long>(kWatchdogSeconds) * 1000000 * SpinTicksPerUs();
+  void* gate_args[] = {&release, &timeout_ticks};
+  hipKernelNodeParams gate_params{};
+  gate_params.func = reinterpret_cast<void*>(WaitForHostReleaseWithTimeout);
+  gate_params.gridDim = dim3(1);
+  gate_params.blockDim = dim3(1);
+  gate_params.kernelParams = gate_args;
+  HIP_CHECK(hipGraphAddKernelNode(&gate_node, graph, nullptr, 0, &gate_params));
+
+  int first_value = 1;
+  int second_value = 2;
+  hipHostNodeParams host_params = {UpdHostCallback, &first_value};
+  HIP_CHECK(hipGraphAddHostNode(&host_node, graph, &gate_node, 1, &host_params));
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+
+  // Launch 1 is submitted and then held at the gate, with its host node still pending.
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+
+  // Same topology, host node repointed - update the exec from it while launch 1 is in flight.
+  hipHostNodeParams updated_params = {UpdHostCallback, &second_value};
+  const hipError_t set_params = hipGraphHostNodeSetParams(host_node, &updated_params);
+  hipGraphNode_t error_node = nullptr;
+  hipGraphExecUpdateResult result = hipGraphExecUpdateError;
+  const hipError_t update = hipGraphExecUpdate(exec, graph, &error_node, &result);
+  const hipError_t query = hipStreamQuery(stream);
+
+  // Release before anything that can throw, or the cleanup below waits on the gate forever.
+  *release = 1;
+  HIP_CHECK(set_params);
+  HIP_CHECK(update);
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  const int calls = g_upd_host_calls.load();
+  INFO("calls=" << calls << " data=[" << g_upd_host_data[0] << ", " << g_upd_host_data[1] << "]");
+  REQUIRE(result == hipGraphExecUpdateSuccess);
+  // Confirms launch 1 really was still in flight when the exec was updated.
+  REQUIRE(query == hipErrorNotReady);
+  REQUIRE(calls == 2);
+  REQUIRE(g_upd_host_data[0] == first_value);   // launch 1 keeps the userData it was given
+  REQUIRE(g_upd_host_data[1] == second_value);  // launch 2 picks up the update
+
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipHostFree(release));
 }
 
 /**
