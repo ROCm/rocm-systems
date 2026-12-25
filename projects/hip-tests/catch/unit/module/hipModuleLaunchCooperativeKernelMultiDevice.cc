@@ -141,6 +141,14 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_Paramete
         hipErrorInvalidValue);
   }
 
+  SECTION("Legacy default stream") {
+    auto params = params_list.front();
+    params.hStream = hipStreamLegacy;
+    HIP_CHECK_ERROR(hipModuleLaunchCooperativeKernelMultiDevice(&params, 1u, 0u),
+                    hipErrorInvalidResourceHandle);
+    (void)hipGetLastError();
+  }
+
   if (device_count > 1) {
     SECTION("launchParamsList.func doesn't match across all devices") {
       params_list[1].function = GetKernel(mg.module(), "NOPKernel");

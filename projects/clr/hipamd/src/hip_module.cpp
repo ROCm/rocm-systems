@@ -995,7 +995,7 @@ hipError_t ihipModuleLaunchCooperativeKernelMultiDevice(hipFunctionLaunchParams*
     if (0 == blockDims) {
       return hipErrorInvalidConfiguration;
     }
-    if (launch.hStream != nullptr) {
+    if (launch.hStream != nullptr && launch.hStream != hipStreamLegacy) {
       // Validate devices to make sure it dosn't have duplicates
       hip::Stream* hip_stream = reinterpret_cast<hip::Stream*>(launch.hStream);
       auto device = &hip_stream->vdev()->device();
