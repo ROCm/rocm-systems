@@ -90,9 +90,26 @@ void check(Call call) {
   }
   expect_invalid_flags(
       [&](uint64_t flags, uint64_t mode) {
-        return call(flags, ~Mask(0), mode, nullptr, nullptr, nullptr);
+        if constexpr (!ByteScale && Dst != 2) {
+          uint32_t trapsts = 0;
+          return call(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, &trapsts);
+        } else {
+          return call(flags, ~Mask(0), mode, nullptr, nullptr, nullptr);
+        }
       },
       ByteScale ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : 0);
+  if constexpr (!ByteScale && Dst != 2) {
+    auto unchanged = input;
+    EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1), 0,
+                   unchanged.v + 8, unchanged.template operand<elements * width / 32>(0),
+                   unchanged.v[6], nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    unchanged.expect_preserved(input, 8, 0);
+    EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0,
+                   unchanged.v + 8, unchanged.template operand<elements * width / 32>(0),
+                   unchanged.v[6], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+  }
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       for (int scenario = 0; scenario < 5; ++scenario) {
@@ -105,18 +122,24 @@ void check(Call call) {
         int shift = ByteScale ? (scenario % 4) * 8 : 23;
         uint64_t mode = ByteScale ? uint64_t(scenario % 4) << 16 : 0;
         auto actual = input;
-        int error = call(flags, exec_mask, mode, actual.v + destination,
-                         actual.template operand<elements * width / 32>(0), actual.v[6]);
+        const uint32_t initial_trapsts = (scenario & 1) ? 0x55U : 0U;
+        uint32_t trapsts = initial_trapsts;
+        int error = [&] {
+          if constexpr (!ByteScale && Dst != 2) {
+            return call(flags, exec_mask, mode, actual.v + destination,
+                        actual.template operand<elements * width / 32>(0), actual.v[6], &trapsts);
+          } else {
+            return call(flags, exec_mask, mode, actual.v + destination,
+                        actual.template operand<elements * width / 32>(0), actual.v[6]);
+          }
+        }();
         bool exact = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-        bool status_rejected =
-            !ByteScale && Dst != 2 &&
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-        bool rejected = (ByteScale && exact) || status_rejected;
-        ASSERT_EQ(error, ByteScale && exact ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                         : status_rejected  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                            : RJ_INTERNAL_ARITH_SUCCESS);
+        bool rejected = ByteScale && exact;
+        ASSERT_EQ(error, rejected ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                  : RJ_INTERNAL_ARITH_SUCCESS);
         auto expected = input;
+        uint32_t expected_causes = 0;
         if (!rejected) {
           for (int lane = 0; lane < Lanes; ++lane) {
             int scale = (input.v[6][lane] >> shift) & 255;
@@ -133,6 +156,35 @@ void check(Call call) {
               uint32_t value = reference(
                   Source, Dst, code, scale, ByteScale && (flags & RJ_INTERNAL_ARITH_FP16_OVFL),
                   ByteScale, flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+              if (!ByteScale && Dst != 2 && scale != 255 && (code & 31U) != 0U) {
+                int fraction = Source == 3 ? 3 : 2;
+                int bias = Source == 4 ? 3 : 1;
+                int sign = (code >> 5) & 1;
+                int mag_bits = code & 31;
+                int exp_c = mag_bits >> fraction, mant_c = mag_bits & ((1 << fraction) - 1);
+                double mag = std::ldexp(double(exp_c ? (1 << fraction) + mant_c : mant_c),
+                                        (exp_c ? exp_c : 1) - bias - fraction);
+                float prod = float((sign ? -mag : mag) * std::ldexp(1.0, scale - 127));
+                if (Dst == 0) {
+                  if ((value & 0x7fffffffU) == 0x7f800000U) {
+                    expected_causes |=
+                        RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+                  } else if ((value & 0x7fffffffU) == 0U) {
+                    expected_causes |=
+                        RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+                  }
+                } else {
+                  float roundtrip =
+                      std::bit_cast<float>(uint32_t(conversion_reencode(value, 10, 15, 23, 127)));
+                  if ((value & 0x7fffU) == 0x7c00U) {
+                    expected_causes |=
+                        RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+                  } else if ((value & 0x7c00U) == 0U && roundtrip != prod) {
+                    expected_causes |=
+                        RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+                  }
+                }
+              }
               int reg = destination + (Dst == 0 ? element : element / 2);
               if (Dst == 0 || element % 2 == 0) {
                 expected.v[reg][lane] = value;
@@ -141,6 +193,13 @@ void check(Call call) {
               }
             }
           }
+        }
+        if constexpr (!ByteScale && Dst != 2) {
+          EXPECT_EQ(trapsts,
+                    initial_trapsts |
+                        (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                             ? expected_causes
+                             : 0U));
         }
         for (int reg = 0; reg < words; ++reg) {
           for (int lane = 0; lane < Lanes; ++lane) {

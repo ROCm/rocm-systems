@@ -33,13 +33,39 @@ template <Source Src> float decode(uint32_t raw, bool flush_input) {
   }
 }
 
+template <Source Src> uint32_t input_cause(uint32_t raw, bool flush_input) {
+  if constexpr (Src == Source::F32) {
+    uint32_t exp = (raw >> 23) & 0xffU, frac = raw & 0x7fffffU;
+    if (exp == 0xffU && frac != 0U && !(frac & 0x400000U)) {
+      return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+    }
+    if (!flush_input && exp == 0U && frac != 0U) {
+      return RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+    }
+    return 0;
+  } else if constexpr (Src == Source::F16) {
+    uint16_t h = uint16_t(raw);
+    uint32_t exp = (h >> 10) & 0x1fU, frac = h & 0x3ffU;
+    if (exp == 0x1fU && frac != 0U && !(frac & 0x200U)) {
+      return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+    }
+    if (!flush_input && exp == 0U && frac != 0U) {
+      return RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+    }
+    return 0;
+  } else {
+    return 0;
+  }
+}
+
 // Scale and pack each active lane. gfx950 FP32 RNE interleaves two 16-register
 // inputs; stochastic FP32 uses one 32-register input. FP16/BF16 occupy 16 A
 // registers. gfx1250 consumes one contiguous source and uses only the scale's
 // exponent field. Staging results before stores permits source/destination overlap.
 template <int Lanes, Source Src, Destination Dst, bool Stochastic, bool Gfx1250 = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c) {
+            const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c,
+            uint32_t *trapsts = nullptr) {
   constexpr uint64_t allowed_flags =
       (!Gfx1250 || Src == Source::F32) ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0;
   if (int error = validate(flags, mode, allowed_flags)) {
@@ -49,12 +75,13 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
-  // MI350X Wave 4A (raw HW_REG_TRAPSTS[8:0]): F32/F16-source wide scaled narrowing latches INVALID
-  // (0x01) and INPUT_DENORM (0x02) in TRAPSTS across all 8 MODE presets (including DX10_CLAMP set),
-  // whereas BF16-source PK32/SR_PK32 forms never modify TRAPSTS.
+  // MI350X Wave 7 (raw HW_REG_TRAPSTS[8:0]): F32/F16-source wide scaled narrowing latches INVALID
+  // (0x01) and INPUT_DENORM (0x02) in TRAPSTS across all 32 elements on active lanes (including
+  // scale exponent 255 and unconditionally across DX10_CLAMP), whereas BF16-source PK32/SR_PK32
+  // forms never modify TRAPSTS.
   if constexpr (!Gfx1250 && Src != Source::Bf16) {
-    if (reports_fp_status(flags)) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (missing_fp_status(flags, exec_mask, trapsts)) {
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
   }
   if (!exec_mask) {
@@ -66,6 +93,31 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   constexpr int elements = Gfx1250 ? (bits == 6 ? 16 : 8) : 32;
   constexpr int words = elements * bits / 32;
   const uint32_t *scale = Stochastic || (!Gfx1250 && Src == Source::F32) ? c : b[0];
+  const bool flush_input = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
+  uint32_t causes = 0;
+  if constexpr (!Gfx1250 && Src != Source::Bf16) {
+    if (reports_fp_status(flags)) {
+      // Accumulate MI350X TRAPSTS causes before any SIMD/scalar destination stores so
+      // aliased A/B/D ranges are inspected intact, including on scale-255 active lanes.
+      for (uint64_t active = exec_mask; active; active &= active - 1) {
+        int lane = __builtin_ctzll(active);
+        for (int element = 0; element < elements; ++element) {
+          uint32_t raw;
+          if constexpr (Src == Source::F32) {
+            if constexpr (Stochastic) {
+              raw = a[element][lane];
+            } else {
+              // Index each array before selecting (GCC 13.3 UBSan workaround).
+              raw = element % 2 ? b[element / 2][lane] : a[element / 2][lane];
+            }
+          } else {
+            raw = a[element / 2][lane] >> ((element % 2) * 16);
+          }
+          causes |= input_cause<Src>(raw, flush_input);
+        }
+      }
+    }
+  }
   [[maybe_unused]] auto level = flags & RJ_INTERNAL_CPU_LEVEL_MASK;
 #if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
   if (!has_more_than_four_lanes(exec_mask)) {
@@ -85,6 +137,11 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
     wide_scaled_narrow_x86_64_v4<Dst, Stochastic, Gfx1250>(
         Lanes, exec_mask, Src, d, a, b, scale, flags & RJ_INTERNAL_ARITH_FP16_OVFL,
         flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
+    if constexpr (!Gfx1250 && Src != Source::Bf16) {
+      if (reports_fp_status(flags)) {
+        *trapsts |= causes;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -93,11 +150,15 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
     wide_scaled_narrow_x86_64_v3<Dst, Stochastic, Gfx1250>(
         Lanes, exec_mask, Src, d, a, b, scale, flags & RJ_INTERNAL_ARITH_FP16_OVFL,
         flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS);
+    if constexpr (!Gfx1250 && Src != Source::Bf16) {
+      if (reports_fp_status(flags)) {
+        *trapsts |= causes;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   constexpr uint32_t sig_mask = scaled_sig_mask(Src);
-  const bool flush_input = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
   uint32_t result[words][Lanes];
   for (uint64_t active = exec_mask; active; active &= active - 1) {
     int lane = __builtin_ctzll(active);
@@ -145,6 +206,11 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       d[word][lane] = result[word][lane];
     }
   }
+  if constexpr (!Gfx1250 && Src != Source::Bf16) {
+    if (reports_fp_status(flags)) {
+      *trapsts |= causes;
+    }
+  }
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
@@ -152,33 +218,33 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
 // Scale and narrow 32 F32 values to FP6 with nearest-even rounding.
 int rj_internal_arith_v_cvt_scalef32_2xpk16_fp6_f32_w32_gfx950(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<32, Source::F32, Destination::Fp6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, b, c);
+                                                           a, b, c, trapsts);
 }
 
 // Scale and narrow 32 F32 values to FP6 with nearest-even rounding.
 int rj_internal_arith_v_cvt_scalef32_2xpk16_fp6_f32_w64_gfx950(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<64, Source::F32, Destination::Fp6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, b, c);
+                                                           a, b, c, trapsts);
 }
 
 // Scale and narrow 32 F32 values to FP6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f32_w32_gfx950(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<32, Source::F32, Destination::Fp6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 F32 values to FP6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f32_w64_gfx950(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<64, Source::F32, Destination::Fp6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 F16 values to FP6 with nearest-even rounding.
@@ -186,9 +252,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_fp6_f16_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<32, Source::F16, Destination::Fp6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, &b, nullptr);
+                                                           a, &b, nullptr, trapsts);
 }
 
 // Scale and narrow 32 F16 values to FP6 with nearest-even rounding.
@@ -196,25 +262,25 @@ int rj_internal_arith_v_cvt_scalef32_pk32_fp6_f16_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<64, Source::F16, Destination::Fp6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, &b, nullptr);
+                                                           a, &b, nullptr, trapsts);
 }
 
 // Scale and narrow 32 F16 values to FP6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f16_w32_gfx950(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<32, Source::F16, Destination::Fp6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 F16 values to FP6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_f16_w64_gfx950(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<64, Source::F16, Destination::Fp6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 BF16 values to FP6 with nearest-even rounding.
@@ -256,33 +322,33 @@ int rj_internal_arith_v_cvt_scalef32_sr_pk32_fp6_bf16_w64_gfx950(
 // Scale and narrow 32 F32 values to BF6 with nearest-even rounding.
 int rj_internal_arith_v_cvt_scalef32_2xpk16_bf6_f32_w32_gfx950(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<32, Source::F32, Destination::Bf6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, b, c);
+                                                           a, b, c, trapsts);
 }
 
 // Scale and narrow 32 F32 values to BF6 with nearest-even rounding.
 int rj_internal_arith_v_cvt_scalef32_2xpk16_bf6_f32_w64_gfx950(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<64, Source::F32, Destination::Bf6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, b, c);
+                                                           a, b, c, trapsts);
 }
 
 // Scale and narrow 32 F32 values to BF6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f32_w32_gfx950(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<32, Source::F32, Destination::Bf6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 F32 values to BF6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f32_w64_gfx950(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<64, Source::F32, Destination::Bf6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 F16 values to BF6 with nearest-even rounding.
@@ -290,9 +356,9 @@ int rj_internal_arith_v_cvt_scalef32_pk32_bf6_f16_w32_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<32, Source::F16, Destination::Bf6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, &b, nullptr);
+                                                           a, &b, nullptr, trapsts);
 }
 
 // Scale and narrow 32 F16 values to BF6 with nearest-even rounding.
@@ -300,25 +366,25 @@ int rj_internal_arith_v_cvt_scalef32_pk32_bf6_f16_w64_gfx950(uint64_t flags, uin
                                                              uint64_t instruction_flags,
                                                              uint32_t *const *d,
                                                              const uint32_t *const *a,
-                                                             const uint32_t *b) {
+                                                             const uint32_t *b, uint32_t *trapsts) {
   return convert<64, Source::F16, Destination::Bf6, false>(flags, exec_mask, instruction_flags, d,
-                                                           a, &b, nullptr);
+                                                           a, &b, nullptr, trapsts);
 }
 
 // Scale and narrow 32 F16 values to BF6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f16_w32_gfx950(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<32, Source::F16, Destination::Bf6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 F16 values to BF6 with stochastic rounding.
 int rj_internal_arith_v_cvt_scalef32_sr_pk32_bf6_f16_w64_gfx950(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *b, const uint32_t *c) {
+    const uint32_t *const *a, const uint32_t *b, const uint32_t *c, uint32_t *trapsts) {
   return convert<64, Source::F16, Destination::Bf6, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          &b, c);
+                                                          &b, c, trapsts);
 }
 
 // Scale and narrow 32 BF16 values to BF6 with nearest-even rounding.
