@@ -199,6 +199,13 @@ sampler::stop()
     {
         return;
     }
+    {
+        // Before the wait for the worker: the calling thread may be a sampled one, and
+        // its samples would be of that wait. The worker takes the mutex too, so it must
+        // be free again before the join.
+        const std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_capture.disable_all();
+    }
     // A stopped sampler is not a paused one: a later resume() has nothing to resume.
     m_paused.store(false, std::memory_order_release);
     discard_requests();
@@ -212,6 +219,8 @@ sampler::stop()
     // A failed worker may have left a sink error behind: the stream ends where the
     // worker stopped, and nothing more is written to it.
     const bool worker_failed = m_worker_failed.load(std::memory_order_acquire);
+    // Again: a resume() that had checked m_running before it became false may have armed
+    // the timers since.
     m_capture.disable_all();
     if(!worker_failed)
     {

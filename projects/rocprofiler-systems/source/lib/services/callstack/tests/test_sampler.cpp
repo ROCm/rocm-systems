@@ -86,6 +86,9 @@ private:
 constexpr double      k_freq_hz = 1'000.0;
 constexpr std::size_t k_samples = 5;
 
+// So much CPU time is more periods of k_freq_hz than a ring holds samples.
+constexpr auto k_ring_fill_time = std::chrono::milliseconds{ 80 };
+
 /// Has @p UsedBytes on its stack until the sampler has some samples.
 template <std::size_t UsedBytes>
 void
@@ -302,6 +305,8 @@ run_with_failing_stop(sampler& instance, failing_stop_sink& sink)
     sink.worker_held.store(false);
     sink.hold_worker.store(true);
     EXPECT_TRUE(wait_until([&sink] { return sink.worker_held.load(); }));
+    // stop() turns the timers off at once: the rings must be full before it.
+    EXPECT_TRUE(threads.wait_until_each_has_run(k_ring_fill_time));
     try
     {
         instance.stop();
@@ -388,15 +393,12 @@ void
 detach_all_with_full_rings(sampler& instance, failing_detach_sink& sink,
                            const busy_threads& threads)
 {
-    // So much CPU time is more periods of k_freq_hz than a ring holds samples.
-    constexpr auto k_fill_time = std::chrono::milliseconds{ 80 };
-
     sink.held.store(false);
     sink.release.store(false);
     sink.all_timers.store(timer_count());
     sink.hold_next.store(true);
     EXPECT_TRUE(wait_until([&sink] { return sink.held.load(); }));
-    EXPECT_TRUE(threads.wait_until_each_has_run(k_fill_time));
+    EXPECT_TRUE(threads.wait_until_each_has_run(k_ring_fill_time));
     // First the calling thread: every detach after it finds fewer timers.
     instance.unregister_thread(current_tid());
     for(const pid_t tid : threads.tids())
@@ -718,6 +720,22 @@ wait_for_more_samples(const sampler& instance)
     constexpr std::size_t k_more = 100;
     const auto            wanted = instance.total_samples() + k_more;
     return wait_until([&] { return instance.total_samples() >= wanted; });
+}
+
+/// The samples that the calling thread gets while it stops @p instance, in one run.
+[[nodiscard]] std::size_t
+samples_in_stop(sampler& instance, test_sink& sink)
+{
+    sink.units.clear();
+    instance.start();
+    instance.register_thread(current_tid());
+    EXPECT_TRUE(wait_for_more_samples(instance));
+
+    const auto called_at = clocks::timeline::now_ns();
+    instance.stop();
+
+    return count_between(snapshots_of(sink.units), called_at,
+                         std::numeric_limits<std::uint64_t>::max());
 }
 
 /// A run of @p instance in which every counter of the run gets above 0.
@@ -1190,6 +1208,27 @@ TEST(callstack_sampler_test, sampler_stopped_while_paused_samples_and_pauses_aga
     instance.stop();
 
     EXPECT_LE(count_between(snapshots_of(sink.units), window.from, window.until), 1U);
+}
+
+TEST(callstack_sampler_test, thread_that_calls_stop_is_not_sampled_while_it_waits)
+{
+    constexpr double k_high_freq_hz = 10'000.0;
+    constexpr int    k_runs         = 20;
+    // One signal may be on its way at the call, and one more tick may come before the
+    // timers are off.
+    constexpr std::size_t k_allowed_per_run = 2;
+
+    test_sink sink;
+    auto      cfg      = config_for(sink);
+    cfg.sample_freq_hz = k_high_freq_hz;
+    sampler     instance{ std::move(cfg) };
+    std::size_t samples = 0;
+    for(int run = 0; run < k_runs; ++run)
+    {
+        samples += samples_in_stop(instance, sink);
+    }
+
+    EXPECT_LE(samples, k_runs * k_allowed_per_run);
 }
 
 TEST(callstack_sampler_test, errno_of_the_sampled_thread_is_unchanged)
