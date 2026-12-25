@@ -1111,6 +1111,11 @@ class Graph {
   //! the destroy / instantiate / re-parent restrictions apply only to moved graphs.
   void MarkMovedIntoNode() { movedIntoNode_ = true; }
   bool IsMovedIntoNode() const { return movedIntoNode_; }
+  //! Makes this a standalone graph again, owned by no node. See ChildGraphNode::ReleaseChildGraph.
+  void ClearOwningNode() {
+    owningNode_ = nullptr;
+    movedIntoNode_ = false;
+  }
 
   //! True for an executable graph (GraphExecBase and derived), false for a graph being built.
   virtual bool IsExec() const { return false; }
@@ -1676,6 +1681,17 @@ class ChildGraphNode : public GraphNode {
 
   //! The child's exec state. Null unless this node belongs to an executable graph.
   GraphExecSegmented* GetChildExec() const { return childExec_; }
+
+  //! Gives up the child graph, which becomes a standalone graph that this node no longer
+  //! destroys, and leaves the node empty. Only for a node that is about to be destroyed along
+  //! with its parent graph, so the empty node is never used: see Stream::EndCapture.
+  Graph* ReleaseChildGraph() {
+    assert(childExec_ == nullptr && "an exec copy's child graph is not releasable");
+    Graph* graph = childGraph_;
+    childGraph_ = nullptr;
+    graph->ClearOwningNode();
+    return graph;
+  }
 
   void SetGraphCaptureStatus(bool status) { graphCaptureStatus_ = status; }
 
