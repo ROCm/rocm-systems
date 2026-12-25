@@ -50,8 +50,15 @@ void check(Call call) {
   using Mask = WaveMask<Lanes>;
   using Sources = const uint32_t *const *;
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Sources a,
-                    Sources b, Sources c) {
-    if constexpr (Stochastic || (!Gfx1250 && Src == 0)) {
+                    Sources b, Sources c, uint32_t *trapsts = nullptr) {
+    if constexpr (!Gfx1250 && Src != 2) {
+      if constexpr (Stochastic || Src == 0) {
+        return call(flags, exec_mask, mode, RegisterOperand{d}, a, RegisterOperand{b},
+                    RegisterOperand{c}, trapsts);
+      } else {
+        return call(flags, exec_mask, mode, RegisterOperand{d}, a, RegisterOperand{c}, trapsts);
+      }
+    } else if constexpr (Stochastic || (!Gfx1250 && Src == 0)) {
       return call(flags, exec_mask, mode, RegisterOperand{d}, a, RegisterOperand{b},
                   RegisterOperand{c});
     } else {
@@ -94,6 +101,11 @@ void check(Call call) {
   input.v[1][0] = Format == 2 ? fp4_cutoff : cutoff;
   input.v[2][0] = Src == 0 ? 0x7fc12345U : Src == 1 ? 0x7e017c00U : 0x7fc17f80U;
   input.v[3][0] = Src == 0 ? 0xff800000U : Src == 1 ? 0xfc007c00U : 0xff807f80U;
+  if constexpr (!Gfx1250 && Src != 2) {
+    // Lane 3 has scale exponent 255; inject an sNaN there to verify INVALID (0x01)
+    // is latched even on scale-255 active lanes.
+    input.v[0][3] = Src == 0 ? 0x7f800001U : 0x7c013c00U;
+  }
   if constexpr (Src == 0) {
     // Scaling by 2^-127 makes input-denormal handling observable after narrowing.
     input.v[0][1] = 0x00400000U;
@@ -108,9 +120,20 @@ void check(Call call) {
   }
   expect_invalid_flags(
       [&](uint64_t flags, uint64_t mode) {
-        return invoke(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, nullptr);
+        uint32_t trapsts = 0;
+        return invoke(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, nullptr, &trapsts);
       },
       0);
+  if constexpr (!Gfx1250 && Src != 2) {
+    auto unchanged = input;
+    EXPECT_EQ(invoke(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1), 0,
+                     unchanged.v + 50, unchanged.v, unchanged.v + 32, unchanged.v + 48, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    unchanged.expect_preserved(input, 50, 0);
+    EXPECT_EQ(invoke(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0,
+                     unchanged.v + 50, unchanged.v, unchanged.v + 32, unchanged.v + 48, nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+  }
   constexpr int src_fraction = Src == 0 ? 23 : Src == 1 ? 10 : 7;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
@@ -126,18 +149,18 @@ void check(Call call) {
                        ((!Gfx1250 || Src == 0) ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0)
                  : 0);
         auto actual = input, expected = input;
+        const uint32_t initial_trapsts = (scenario & 1) ? 0x55U : 0U;
+        uint32_t trapsts = initial_trapsts;
         int error = invoke(flags, exec_mask, 0, actual.v + destination, actual.v, actual.v + 32,
-                           actual.v + 48);
+                           actual.v + 48, &trapsts);
         bool exact = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-        bool status_rejected =
-            !Gfx1250 && Src != 2 &&
-            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-        bool rejected = (Gfx1250 && exact) || status_rejected;
-        ASSERT_EQ(error, Gfx1250 && exact  ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                         : status_rejected ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                           : RJ_INTERNAL_ARITH_SUCCESS);
+        bool rejected = Gfx1250 && exact;
+        ASSERT_EQ(error, rejected ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                  : RJ_INTERNAL_ARITH_SUCCESS);
+        uint32_t expected_causes = 0;
         if (!rejected) {
+          const bool flush_in = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
           for (int lane = 0; lane < Lanes; ++lane) {
             int exponent = (input.v[48][lane] >> 23) & 255;
             if (!((exec_mask >> lane) & 1)) {
@@ -152,6 +175,24 @@ void check(Call call) {
                                              ? input.v[element][lane]
                                              : input.v[(element % 2 ? 32 : 0) + element / 2][lane])
                                       : input.v[element / 2][lane] >> ((element % 2) * 16);
+              if (!Gfx1250 && Src != 2) {
+                if (Src == 0) {
+                  uint32_t e = (raw >> 23) & 0xffU, f = raw & 0x7fffffU;
+                  if (e == 0xffU && f != 0U && !(f & 0x400000U)) {
+                    expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+                  } else if (!flush_in && e == 0U && f != 0U) {
+                    expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+                  }
+                } else {
+                  uint16_t h = uint16_t(raw);
+                  uint32_t e = (h >> 10) & 0x1fU, f = h & 0x3ffU;
+                  if (e == 0x1fU && f != 0U && !(f & 0x200U)) {
+                    expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+                  } else if (!flush_in && e == 0U && f != 0U) {
+                    expected_causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+                  }
+                }
+              }
               float decoded =
                   decode(Src, raw, (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0);
               float value =
@@ -184,6 +225,13 @@ void check(Call call) {
             EXPECT_EQ(actual.v[destination + word][lane], expected.v[destination + word][lane])
                 << "word=" << word << ", lane=" << lane;
           }
+        }
+        if constexpr (!Gfx1250 && Src != 2) {
+          EXPECT_EQ(trapsts,
+                    initial_trapsts |
+                        (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                             ? expected_causes
+                             : 0U));
         }
         actual.expect_preserved(input, destination, rejected ? 0 : words);
       }

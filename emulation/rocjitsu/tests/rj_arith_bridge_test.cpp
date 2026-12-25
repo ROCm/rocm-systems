@@ -20808,10 +20808,7 @@ TEST(ArithBridgeTest, WideScaledWidenRegionsAndAliases) {
                 const int byte = (variant & 2) + (width == 8 ? 0 : lane / 16);
                 exponent = exponents[(provider + byte) % 4];
               }
-              const bool status_rejected =
-                  !gfx1250 && form.destination != 2 &&
-                  semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
-              if (variant < 4 && !status_rejected && ((exec_mask >> lane) & 1)) {
+              if (variant < 4 && ((exec_mask >> lane) & 1)) {
                 for (int e = 0; e < elements; ++e) {
                   float value = form.source == 0   ? util::fp4_e2m1_to_f32(codes[e])
                                 : form.source == 1 ? util::fp8_e4m3_to_f32(codes[e])
@@ -20867,10 +20864,6 @@ TEST(ArithBridgeTest, WideScaledWidenRegionsAndAliases) {
               uint32_t invalid = fixture.base() + fixture.cu->vgpr_allocation_block_size() - 4;
               arith_test::widen_cdna4_fp6(fixture, variant == 4 ? invalid : fixture.base(),
                                           variant == 5 ? invalid : fixture.base());
-            } else if (!gfx1250 && form.destination != 2 &&
-                       semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
-              ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .failed());
             } else {
               ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                               .succeeded());
@@ -20878,9 +20871,6 @@ TEST(ArithBridgeTest, WideScaledWidenRegionsAndAliases) {
             if (fixture.recorder) {
               if (variant >= 4) {
                 EXPECT_TRUE(fixture.recorder->reads.empty());
-                EXPECT_TRUE(fixture.recorder->writes.empty());
-              } else if (!gfx1250 && form.destination != 2 &&
-                         semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
                 EXPECT_TRUE(fixture.recorder->writes.empty());
               } else {
                 ASSERT_EQ(fixture.recorder->writes.size(),
@@ -21137,30 +21127,19 @@ TEST(ArithBridgeTest, WideScaledNarrowLayoutsAndAliases) {
               fixture.recorder->reads.clear();
               fixture.recorder->writes.clear();
             }
-            const bool status_rejected =
-                !gfx1250 && form.source != 2 &&
-                semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
-            if (status_rejected) {
-              ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .failed());
-              if (fixture.recorder) {
-                EXPECT_TRUE(fixture.recorder->writes.empty());
+            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                            .succeeded());
+            // gfx950 scale-255 lanes do not observe stochastic seeds. Check before verification
+            // reads themselves notify the recorder.
+            if (fixture.recorder) {
+              ASSERT_EQ(fixture.recorder->writes.size(), unsigned(output_words));
+              for (auto write : fixture.recorder->writes) {
+                EXPECT_EQ(write.lanes, exec_mask);
+                EXPECT_EQ(write.bytes, 15);
               }
-            } else {
-              ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .succeeded());
-              // gfx950 scale-255 lanes do not observe stochastic seeds. Check before verification
-              // reads themselves notify the recorder.
-              if (fixture.recorder) {
-                ASSERT_EQ(fixture.recorder->writes.size(), unsigned(output_words));
-                for (auto write : fixture.recorder->writes) {
-                  EXPECT_EQ(write.lanes, exec_mask);
-                  EXPECT_EQ(write.bytes, 15);
-                }
-                for (const auto &read : fixture.recorder->reads) {
-                  if (!gfx1250 && form.stochastic && read.reg == 32) {
-                    EXPECT_EQ(read.lanes & 0x8888888888888888ULL, 0U);
-                  }
+              for (const auto &read : fixture.recorder->reads) {
+                if (!gfx1250 && form.stochastic && read.reg == 32) {
+                  EXPECT_EQ(read.lanes & 0x8888888888888888ULL, 0U);
                 }
               }
             }
@@ -21171,7 +21150,7 @@ TEST(ArithBridgeTest, WideScaledNarrowLayoutsAndAliases) {
                 expected[word] = input[aliasing + word][lane];
               }
               int exponent = (input[48][lane] >> 23) & 255;
-              if (!status_rejected && ((exec_mask >> lane) & 1)) {
+              if ((exec_mask >> lane) & 1) {
                 uint8_t codes[32];
                 uint32_t seed = input[32][lane];
                 for (int element = 0; element < elements; ++element) {
@@ -21623,6 +21602,122 @@ TEST(ArithBridgeTest, ScaledWideningMode3TrapstsIgnoresDx10ClampAndBf8Specials) 
       ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
       EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), c.expected_d);
       EXPECT_EQ(f.wave->trapsts(), c.expected_trapsts);
+    }
+  }
+}
+
+// MI350X (gfx950) Wave 7 qualification for all 18 wide PK32 / 2XPK16 / SR_PK32
+// V_CVT_SCALEF32_* forms in BitExactStrictWithFpStatus:
+// - PK32 F32/F16 widening raises OVERFLOW | INEXACT (0x28) on finite overflow to +-Inf and
+//   UNDERFLOW | INEXACT (0x30) on output-flushed F32 subnormals or inexact/flushed F16 subnormals
+//   across DX10_CLAMP = 0 and 1, with 0x00 on scale exponent 255 or zero source codes.
+// - 2XPK16 / PK32 / SR_PK32 FP6/BF6 F32/F16 narrowing raises INVALID (0x01) on sNaN and
+//   INPUT_DENORM (0x02) on unflushed input subnormals unconditionally across DX10_CLAMP = 0 and 1,
+//   including on scale-255 active lanes (and on both direct and observed write paths).
+// - All 6 BF16 wide forms leave TRAPSTS untouched.
+TEST(ArithBridgeTest, WideScaledMode3TrapstsGfx950) {
+  for (bool observe : {false, true}) {
+    BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64,
+                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus}, 128);
+    ASSERT_NE(f.wave, nullptr);
+    if (!observe) {
+      f.cu->set_plugin_group(nullptr);
+      f.recorder = nullptr;
+    }
+    for (uint32_t dx10_bit : {0x000U, 0x100U}) {
+      // 1) Wide PK32 widening (4 status-raising F32/F16 forms + 2 status-silent BF16 forms).
+      const uint16_t widen_ops[] = {
+          cdna4::kVCvtScalef32Pk32F32Fp6Vop3,  cdna4::kVCvtScalef32Pk32F32Bf6Vop3,
+          cdna4::kVCvtScalef32Pk32F16Fp6Vop3,  cdna4::kVCvtScalef32Pk32F16Bf6Vop3,
+          cdna4::kVCvtScalef32Pk32Bf16Fp6Vop3, cdna4::kVCvtScalef32Pk32Bf16Bf6Vop3,
+      };
+      for (int idx = 0; idx < 6; ++idx) {
+        const bool is_f32 = idx < 2;
+        const bool is_f16 = idx >= 2 && idx < 4;
+        auto run_widen = [&](uint32_t code0, uint32_t scale, uint32_t mode_low, uint32_t seed_ts) {
+          f.wave->set_exec(1);
+          f.wave->set_mode_raw(dx10_bit | mode_low);
+          f.wave->set_trapsts(seed_ts);
+          for (uint32_t r = 0; r < 6; ++r) {
+            f.cu->write_vgpr(f.base() + r, 0, r == 0 ? code0 : 0U);
+          }
+          f.cu->write_vgpr(f.base() + 6, 0, scale);
+          const auto words =
+              cdna4::build_vop3(widen_ops[idx], {.vdst = 8, .src0 = 256, .src1 = 262});
+          auto inst = f.decoder->decode_window(words);
+          EXPECT_TRUE(inst.succeeded());
+          EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          return f.wave->trapsts();
+        };
+        // Non-zero code 0x1f with huge scale 2^127 (0x7f000000) overflows F32/F16 -> 0x28.
+        EXPECT_EQ(run_widen(0x1fU, 0x7f000000U, 0x0f0U, 0x00U), (is_f32 || is_f16) ? 0x28U : 0x00U);
+        EXPECT_EQ(run_widen(0x1fU, 0x7f000000U, 0x0f0U, 0x55U),
+                  0x55U | ((is_f32 || is_f16) ? 0x28U : 0x00U));
+        // Scale exponent 255 emits canonical -qNaN without raising TRAPSTS.
+        EXPECT_EQ(run_widen(0x1fU, 0x7f800000U, 0x0f0U, 0x00U), 0x00U);
+        // Tiny scale 2^-127 (0x00000000): F32 subnormal preserved at 0x0f0 -> 0x00, flushed at
+        // 0x000 -> 0x30; F16 underflows to +0 even at 0x0f0 -> 0x30.
+        EXPECT_EQ(run_widen(0x01U, 0x00000000U, 0x0f0U, 0x00U), is_f16 ? 0x30U : 0x00U);
+        EXPECT_EQ(run_widen(0x01U, 0x00000000U, 0x000U, 0x00U), (is_f32 || is_f16) ? 0x30U : 0x00U);
+      }
+
+      // 2) Wide FP6/BF6 narrowing (8 status-raising F32/F16 forms + 4 status-silent BF16 forms).
+      struct NarrowOp {
+        uint16_t opcode;
+        int src_kind; // 0 = F32, 1 = F16, 2 = BF16
+        bool ternary;
+        bool interleaved;
+      };
+      const NarrowOp narrow_ops[] = {
+          {cdna4::kVCvtScalef322xpk16Fp6F32Vop3, 0, true, true},
+          {cdna4::kVCvtScalef322xpk16Bf6F32Vop3, 0, true, true},
+          {cdna4::kVCvtScalef32SrPk32Fp6F32Vop3, 0, true, false},
+          {cdna4::kVCvtScalef32SrPk32Bf6F32Vop3, 0, true, false},
+          {cdna4::kVCvtScalef32Pk32Fp6F16Vop3, 1, false, false},
+          {cdna4::kVCvtScalef32Pk32Bf6F16Vop3, 1, false, false},
+          {cdna4::kVCvtScalef32SrPk32Fp6F16Vop3, 1, true, false},
+          {cdna4::kVCvtScalef32SrPk32Bf6F16Vop3, 1, true, false},
+          {cdna4::kVCvtScalef32Pk32Fp6Bf16Vop3, 2, false, false},
+          {cdna4::kVCvtScalef32Pk32Bf6Bf16Vop3, 2, false, false},
+          {cdna4::kVCvtScalef32SrPk32Fp6Bf16Vop3, 2, true, false},
+          {cdna4::kVCvtScalef32SrPk32Bf6Bf16Vop3, 2, true, false},
+      };
+      for (const auto &op : narrow_ops) {
+        auto run_narrow = [&](uint32_t elem_word, bool put_in_b, uint32_t scale, uint32_t mode_low,
+                              uint32_t seed_ts) {
+          f.wave->set_exec(1);
+          f.wave->set_mode_raw(dx10_bit | mode_low);
+          f.wave->set_trapsts(seed_ts);
+          for (uint32_t r = 0; r < 56; ++r) {
+            f.cu->write_vgpr(f.base() + r, 0, 0U);
+          }
+          if (put_in_b && op.interleaved) {
+            f.cu->write_vgpr(f.base() + 32, 0, elem_word);
+          } else {
+            f.cu->write_vgpr(f.base() + 0, 0, elem_word);
+          }
+          f.cu->write_vgpr(f.base() + 48, 0, scale);
+          const auto words = cdna4::build_vop3(
+              op.opcode, {.vdst = 50,
+                          .src0 = 256,
+                          .src1 = static_cast<uint16_t>(256 + (op.ternary ? 32 : 48)),
+                          .src2 = static_cast<uint16_t>(op.ternary ? 256 + 48 : 0)});
+          auto inst = f.decoder->decode_window(words);
+          EXPECT_TRUE(inst.succeeded());
+          EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          return f.wave->trapsts();
+        };
+        const uint32_t snan = op.src_kind == 0   ? 0x7f800001U
+                              : op.src_kind == 1 ? 0x7c010000U
+                                                 : 0x7f810000U;
+        const uint32_t subn = op.src_kind == 0 ? 0x00000001U : 0x00010000U;
+        const bool raises = op.src_kind != 2;
+        // sNaN raises INVALID (0x01) even on scale-255 lanes and across DX10_CLAMP.
+        EXPECT_EQ(run_narrow(snan, true, 0x7f800000U, 0x0f0U, 0x00U), raises ? 0x01U : 0x00U);
+        // Subnormal raises INPUT_DENORM (0x02) when preserved (0x0f0), suppressed when flushed.
+        EXPECT_EQ(run_narrow(subn, false, 0x7f800000U, 0x0f0U, 0x00U), raises ? 0x02U : 0x00U);
+        EXPECT_EQ(run_narrow(subn, false, 0x3f800000U, 0x000U, 0x55U), 0x55U);
+      }
     }
   }
 }
