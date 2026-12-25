@@ -205,6 +205,11 @@ bool RTCCompileProgram::transformOptions(std::vector<std::string>& compile_optio
 }
 
 bool RTCCompileProgram::compile(const std::vector<std::string>& options, bool fgpu_rdc) {
+  // Compiling the program again must not keep the log or the output of the previous compilation.
+  build_log_.clear();
+  executable_.clear();
+  ir_.clear();
+
   if (!addSource_impl()) {
     LogError("Error in hiprtc: unable to add source code");
     return false;
