@@ -19,6 +19,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `ROC_P2P_SDMA_SIZE=0` no longer sends P2P and IPC copies up to 1 MB to SDMA; use
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
+* `hipLinkAddFile`, `hipLinkComplete` and `hipLinkDestroy` now return `hipErrorInvalidHandle` for an invalid or destroyed link state, as `hipLinkAddData` does. Previously they returned `hipErrorInvalidValue`.
 
 ### Resolved issues
 
