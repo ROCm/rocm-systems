@@ -116,7 +116,7 @@ def main():
                     help="bytes per latency point; sets the iteration count")
     ap.add_argument("--bw-budget", type=int, default=4096 * MIB,
                     help="bytes per bandwidth point; sets the iteration count")
-    ap.add_argument("--out", help="write the raw results as JSON")
+    ap.add_argument("--out", help="write the raw results as JSON (node 0 only)")
     ap.add_argument("--timeout", type=float, default=1800.0)
     add_node_args(ap)
     args = ap.parse_args()
@@ -165,7 +165,7 @@ def main():
             cells += [f"{results[b]['rows'][i]['lat_us']:.2f}" for b in names]
             cells += [f"{results[b]['rows'][i]['bw_gbs']:.2f}" for b in names]
             print("| " + " | ".join(cells) + " |")
-    if args.out:
+    if args.out and args.node_rank == 0:
         meta = dict(host=socket.gethostname(), gpu=torch.cuda.get_device_name(0),
                     arch=torch.cuda.get_device_properties(0).gcnArchName,
                     rccl=str(nccl.get_version().libnccl), hip=torch.version.hip,
