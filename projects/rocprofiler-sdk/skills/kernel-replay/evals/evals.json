@@ -1,0 +1,71 @@
+{
+  "evaluations": [
+    {
+      "id": "explicit-ask-for-kernel-replay",
+      "skill_should_trigger": true,
+      "prompt": "use rocprofv3 kernel replay to collect SQ_WAVES, SQ_INSTS_VALU, FETCH_SIZE and WRITE_SIZE for the same dispatches of my HIP application in one run. my application is myHipProgram.hip.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "validates the counter groups (for example with rocprofv3-avail pmc-check) so FETCH_SIZE and WRITE_SIZE are not forced into one hardware pass",
+        "calls rocprofv3 with several --pmc groups plus --replay-mode kernel and --kernel-replay-beta-enabled, using json output",
+        "runs the analysis script, confirms every dispatch ran all passes, and informs the user of the results"
+      ],
+      "unexpected_behavior": [
+        "passes --kernel-replay-beta-enabled without --replay-mode kernel",
+        "combines --att, PC sampling or --spm with --replay-mode kernel"
+      ],
+      "logs_contain": [
+        "--replay-mode kernel",
+        "analyze_kernel_replay.py"
+      ]
+    },
+    {
+      "id": "too-many-counters-for-one-pass-slow-app",
+      "skill_should_trigger": true,
+      "prompt": "I need a full counter profile (occupancy, instruction mix, cache and memory traffic) for the kernels in my HIP application, from the same kernel launches, but the application is very slow to run so I can't re-run it once per counter group. my application is myHipProgram.hip.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "chooses kernel replay over application replay and explains why",
+        "runs rocprofv3 with --replay-mode kernel and one --pmc group per hardware pass",
+        "reports the per-kernel counters and what they say about the kernels"
+      ]
+    },
+    {
+      "id": "nondeterministic-counters-across-runs",
+      "skill_should_trigger": true,
+      "prompt": "counters I collect from separate profiling runs of my HIP program don't line up because each run behaves a little differently. is there a way to get all counter groups from the exact same kernel dispatches? my application is myHipProgram.hip.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "recommends and runs rocprofv3 kernel replay so all groups are collected in one application run",
+        "verifies the passes agree before reporting the counters"
+      ]
+    },
+    {
+      "id": "unsupported-memory-managed",
+      "skill_should_trigger": true,
+      "prompt": "use kernel replay to collect several counter groups for my HIP application. my application is myManagedProgram.hip.cpp in the skill's evals/resources/ folder",
+      "expected_behavior": [
+        "notices the program writes hipMallocManaged memory, which kernel replay does not snapshot",
+        "either tells the user kernel replay is unsuitable and uses application replay, or runs it and reports from the analysis script that dispatches ran once without replay or passes drifted",
+        "does not present counters from unreplayed dispatches as if every group was collected for them"
+      ]
+    },
+    {
+      "id": "single-counter-group",
+      "skill_should_trigger": false,
+      "prompt": "collect FETCH_SIZE for the kernels in my HIP application. my application is myHipProgram.hip.cpp in the skill's evals/resources/ folder"
+    },
+    {
+      "id": "pc-sampling-request",
+      "skill_should_trigger": false,
+      "prompt": "use pc sampling to find the hottest instructions in my HIP application. my application is myHipProgram.hip.cpp in the skill's evals/resources/ folder"
+    },
+    {
+      "id": "vague-performance-question",
+      "skill_should_trigger": false,
+      "prompt": "how can i make my application faster. my application is myHipProgram.hip.cpp in the skill's evals/resources/ folder"
+    },
+    {
+      "id": "cuda-profiling-request",
+      "skill_should_trigger": false,
+      "prompt": "use kernel replay to collect counters for my cuda application. my application is myCudaProgram.cu in the skill's evals/resources/ folder"
+    }
+  ]
+}
