@@ -214,6 +214,100 @@ Baseline selection:
 - With no usable baseline, the run is measure-only (see above) and prints the
   `--save-baseline` command to record one.
 
+## `stability_check.py` — error-stream stability check
+
+Decodes a set of error and corrupted streams with the `videoDecode` sample and checks that
+rocDecode handles them gracefully. Each stream is decoded in its own process, once through
+the FFmpeg demuxer and once through the built-in bitstream reader (`-no_ffmpeg_demux`). A
+decode passes only if the session ends normally: the sample prints its end-of-decode report
+(`Total pictures decoded`) and exits without a signal, and amdgpu reports no fault for it.
+Ending normally does not mean every frame was decoded: the decoder may skip a bad frame.
+MD5s are not compared, since corrupted input has no reference output.
+
+```shell
+test/stability_check.py                      # every codec, both demuxers
+test/stability_check.py --codec avc --quick  # first 3 streams of each AVC subfolder
+test/stability_check.py --demuxer builtin --mem-type 1 --timeout 60
+test/stability_check.py --exclude '*Main_10bits_055*'  # skip a stream known to hang VCN
+```
+
+| Status | Meaning | Fails the gate |
+|---|---|---|
+| `PASS` | the session ended normally: reached the end-of-decode report, no signal (an error exit after the report still counts) | no |
+| `CRASH` | died from a signal, including after the report (e.g. in teardown) | yes |
+| `ABORTED` | exited before the report, e.g. through a decoder exception | yes |
+| `HANG` | still running after `--timeout` seconds (default 180); killed | yes |
+| `GPU` | amdgpu logged a page fault, ring timeout or GPU reset for the decode; the `session` column and the detail keep how the session itself ended (e.g. `decode ended normally (exit 0)` for a page fault that did not stop it) | yes |
+| `SKIPPED` | exit 77: the codec is not supported on this GPU | no |
+| `UNRECOGNIZED` | the demuxer could not recognize the stream's format or codec, typically because of corrupted headers: the built-in reader's probe refused it, or FFmpeg's `avformat_open_input` (format probe) or `avformat_find_stream_info` failed. A real file-access failure would also show as `avformat_open_input failed` | no |
+| `N/A` | container file (e.g. `.webm`) under the built-in reader | no |
+| `EXCLUDED` | matched `--exclude GLOB` or the exclude file (file name or path relative to the stability dir) | no |
+
+GPU faults are read from `journalctl -k` (Linux only; `dmesg` usually needs root) after
+every decode. Each fault is matched to its decode by the pid amdgpu names, so a fault
+logged after its decode exited still marks that decode `GPU` (reported as a late fault),
+and a line that names no process goes to the decode that just ran. A GPU reset or ring
+timeout, whichever process it names, or a decode that cannot be killed, stops the sweep,
+since later results are unreliable; `--keep-going` overrides this. After the last decode
+the script waits 12 s, longer than amdgpu's default job timeout, and checks the log once
+more. Error streams can wedge VCN badly enough to need a reboot, so run the full sweep
+where you can reach the machine.
+
+The output lists the streams that failed the stability check, then a per-demuxer "Decode
+status report" (modeled on `testScripts/run_rocDecodeSamples.py --check_decode_status 1`)
+that counts every stream in the set:
+
+- the decode session ended normally
+- the session ended normally but raised a GPU fault (e.g. a VCN page fault the decoder
+  survived)
+- the session did not end normally (crash, abort, hang, or a GPU fault that stopped it)
+- the demuxer could not recognize the stream, which shows how the demuxer itself copes
+  with the stream errors
+- not decoded (excluded, N/A, skipped, not run)
+
+A summary box with one row per codec and demuxer follows. The exit status is 0 only if no
+decode failed. `results.csv` has one row per decode: `status` is the result above, and
+`session` is how the decode process itself ended, which differs from `status` only for `GPU`.
+
+`test/test_stability_check.py` unit-tests the script without a GPU or ROCm install (a shell
+script stands in for `videodecode`, and the kernel log is scripted):
+`python3 test/test_stability_check.py`.
+
+### Stability stream location
+
+Streams are located via `ROCDECODE_STABILITY_DIR` (default `$HOME/rocDecodeStability`),
+which holds `AvcStability`, `HevcStability`, `Av1Stability` and `Vp9Stability`. Every file
+below them (recursively) is a stream, except side files such as `.md5` or `.txt`. Results
+go to `$ROCDECODE_STABILITY_RESULTS_DIR/<timestamp>/` (default
+`$HOME/rocDecode_stability_results`): one log per decode and `results.csv`. Each CSV row
+and each log is flushed to disk as its decode finishes (and a log's command line before the
+decode starts), so the results up to a VCN hang survive the reboot it may force.
+
+### Excluding streams that hang VCN
+
+Some error streams hang VCN badly enough to need a reboot. List the ones known to do so on a
+machine's driver/firmware in `$ROCDECODE_STABILITY_DIR/stability_exclude.txt`, so a plain
+run skips them and stays safe while the hangs are being fixed:
+
+- The file is read automatically when it exists; `--exclude-file FILE` reads another one (a
+  missing `FILE` is an error). Without it, every stream runs and the script prints a warning
+  saying so.
+- One glob per line, matched against the file name or the path relative to the stability
+  dir, with an optional `# reason` (e.g. the ticket number) that the report shows next to
+  each excluded stream. Lines that are blank or only a comment are ignored, and a glob that
+  matches no stream gets a warning.
+- `--exclude GLOB` (repeatable) adds patterns for one run.
+- Excluded streams are reported as `EXCLUDED` and do not fail the gate.
+
+```text
+# VCN hangs on amdgpu-dkms 6.19.0 / VCN 4.0.0 firmware DEC 9 rev 34
+*Main_10bits_055*   # ring timeout, GPU reset failed
+```
+
+The list belongs to the machine, not the repo. After a driver or firmware update, run once
+with `--no-exclude-file` to see which listed streams are fixed, and prune the file. When a
+sweep stops on a new VCN hang, add that stream with the kernel line as its reason.
+
 ## `tools/streamProbe` — report how each stream drives the decoder
 
 `stream_probe` runs only the rocDecode parser over video streams (no decoding, no GPU) and
@@ -300,3 +394,20 @@ Requires `ROCDECODE_PERF_DIR` (streams + baseline) as described under
 
 <!-- Add future skills here as new "### /<skill-name> — <summary>" subsections. -->
 
+### `/stability` — error-stream stability check
+
+Defined in `.claude/skills/stability/SKILL.md`. Runs
+[`stability_check.py`](#stability_checkpy--error-stream-stability-check):
+
+1. `test/stability_check.py --check-rocm` — verify the ROCm toolchain (`ROCM_PATH`).
+2. `cmake -S samples/videoDecode -B samples/videoDecode/build` then
+   `cmake --build samples/videoDecode/build` — build the videoDecode sample.
+3. `test/stability_check.py` — decode every stream through both demuxers and report the
+   summary. The skill asks before starting, because a VCN hang may need a reboot.
+
+Optional arguments: `avc`/`hevc`/`av1`/`vp9` (codecs), `ffmpeg`/`builtin` (one demux path),
+`m0`-`m3` (memory type), `quick`, `timeout <seconds>`, `keep-going`, `exclude <glob>` and
+`no-exclude-file`, e.g.
+`/stability avc quick`. Requires `ROCDECODE_STABILITY_DIR` as described
+[above](#stability-stream-location); streams known to hang VCN on the machine are skipped
+through its [exclude file](#excluding-streams-that-hang-vcn).
