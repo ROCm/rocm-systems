@@ -1045,6 +1045,12 @@ env_vars_to_json_schema(const std::map<std::string, std::string>& env_map)
     //                                        files; depends on the system's
     //                                        filesystem layout, not profiling
     //                                        intent.
+    //
+    // Temporary (removed when the call-stack sampler replaces the old one):
+    //   ROCPROFSYS_USE_EXPERIMENTAL_CALLSTACK_SAMPLER
+    //                                      - Selects the sampler
+    //                                        implementation, not what to
+    //                                        profile.
 
     return config;
 }

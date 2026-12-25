@@ -926,7 +926,10 @@ configure_settings(bool _init)
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_EXPERIMENTAL_CALLSTACK_SAMPLER,
                               "Use the experimental call-stack sampler when "
-                              "ROCPROFSYS_USE_SAMPLING is enabled. Wall time only.",
+                              "ROCPROFSYS_USE_SAMPLING is enabled. Wall time only: "
+                              "it also interrupts sleeping threads, and poll() then "
+                              "fails with EINTR. Known issue: an application that uses "
+                              "RCCL can hang in ncclCommDestroy()",
                               false, "sampling", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_THREAD_SAMPLING,
