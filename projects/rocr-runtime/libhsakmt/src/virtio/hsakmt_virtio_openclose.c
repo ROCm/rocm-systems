@@ -32,6 +32,7 @@ vhsakmt_device_handle vhsakmt_dev(void) { return dev_list; }
 static HSAKMT_STATUS vhsakmt_openKFD_cmd(vhsakmt_device_handle dev) {
   void* vm_start = vhsakmt_vm_start();
   if (!vm_start) return -HSAKMT_STATUS_NO_MEMORY;
+  VHSAKMT_RSP_SLOT(slot);
   struct vhsakmt_ccmd_query_info_rsp* rsp;
   struct vhsakmt_ccmd_query_info_req req = {
       .hdr = VHSAKMT_CCMD(QUERY_INFO, sizeof(struct vhsakmt_ccmd_query_info_req)),
@@ -47,14 +48,19 @@ static HSAKMT_STATUS vhsakmt_openKFD_cmd(vhsakmt_device_handle dev) {
     return -HSAKMT_STATUS_ERROR;
   }
 
-  rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
+  rsp = vhsakmt_alloc_rsp(&slot, dev, &req.hdr, sizeof(struct vhsakmt_ccmd_query_info_rsp));
   if (!rsp) return -HSAKMT_STATUS_NO_MEMORY;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  HSAKMT_STATUS ret = vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
+  if (ret) return ret;
+  if (rsp->ret) return rsp->ret;
   if (!rsp->open_kfd_rsp.vm_start || !rsp->open_kfd_rsp.vm_size) {
     vhsa_err("%s: failed to get KFD VM area\n", __FUNCTION__);
     return -HSAKMT_STATUS_ERROR;
   }
+
+  dev->wire_features = rsp->open_kfd_rsp.features;
+  dev->wire_features_valid = true;
 
   vhsakmt_set_vm_area(dev, rsp->open_kfd_rsp.vm_start, rsp->open_kfd_rsp.vm_size);
   if (vhsakmt_reserve_va(dev->vm_start, dev->vm_size)) {
@@ -81,6 +87,7 @@ static vhsakmt_device_handle vhsakmt_device_init(void) {
 
   dev = calloc(1, sizeof(struct vhsakmt_device));
   if (!dev) goto open_failed;
+  dev->owner_pid = getpid();
 
   dev->vgdev = virtio_gpu_init(fd, 0);
   if (!dev->vgdev) goto malloc_failed;
@@ -119,6 +126,11 @@ static void vhsakmt_init_vars_from_env(void) {
 HSAKMT_STATUS HSAKMTAPI vhsaKmtOpenKFD(void) {
   vhsakmt_device_handle dev;
 
+  if (dev_list) {
+    /* A child must exec before reopening: inherited mutexes and host RPC state
+     * cannot safely be torn down or reused after fork. */
+    CHECK_VIRTIO_KFD_OPEN();
+  }
   dev = vhsakmt_device_init();
   if (!dev) return HSAKMT_STATUS_ERROR;
 
@@ -143,6 +155,7 @@ static void vhsakmt_device_destroy(struct vhsakmt_device* dev) {
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtCloseKFD(void) {
+  CHECK_VIRTIO_KFD_OPEN();
   vhsakmt_device_handle dev = vhsakmt_dev();
   pthread_mutex_lock(&dev_mutex);
   if (vhsakmt_atomic_dec_return(&dev->refcount) <= 0) vhsakmt_device_destroy(dev);
