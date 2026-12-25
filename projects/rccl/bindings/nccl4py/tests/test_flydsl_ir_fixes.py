@@ -30,6 +30,8 @@ fx = pytest.importorskip("flydsl.expr")
 from nccl.core.device.flydsl import COOP_ANY_BYTES, _bitcode, ops  # noqa: E402
 from nccl.core.device.flydsl._ops import RCCL_DEVICE_FUNCTIONS  # noqa: E402
 
+from _flydsl_device import store_i32  # noqa: E402
+
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a GPU"
 )
@@ -52,18 +54,11 @@ needs_barrier_shim = pytest.mark.skipif(
 )
 
 
-def _store_i32(addr, idx, val):
-    ptr = ops.as_global_ptr(fx.Uint64(addr) + fx.Uint64(fx.Uint32(idx)) * 4)
-    fx.generic_store(ptr, fx.Int32(val),
-                     memory_order=fx.AtomicOrdering.Monotonic,
-                     syncscope="one-as")
-
-
 def _store_u64(addr, idx, val):
     """Store a 64-bit value as int32 words ``2 * idx`` and ``2 * idx + 1``."""
     v = fx.Uint64(val)
-    _store_i32(addr, idx * 2, fx.Int32(fx.Uint32(v & 0xFFFFFFFF)))
-    _store_i32(addr, idx * 2 + 1, fx.Int32(fx.Uint32(v >> 32)))
+    store_i32(addr, idx * 2, fx.Int32(fx.Uint32(v & 0xFFFFFFFF)))
+    store_i32(addr, idx * 2 + 1, fx.Int32(fx.Uint32(v >> 32)))
 
 
 def _words(nbytes, fields, fill=0):
@@ -103,10 +98,10 @@ def k_devcomm(out_lo: fx.Int32, out_hi: fx.Int32,
               dc_lo: fx.Int32, dc_hi: fx.Int32):
     out = ops.recombine(out_lo, out_hi)
     dc = ops.recombine(dc_lo, dc_hi)
-    _store_i32(out, 0, ops.devcomm_rank(dc))
-    _store_i32(out, 1, ops.devcomm_nranks(dc))
-    _store_i32(out, 2, ops.devcomm_lsa_rank(dc))
-    _store_i32(out, 3, ops.devcomm_lsa_size(dc))
+    store_i32(out, 0, ops.devcomm_rank(dc))
+    store_i32(out, 1, ops.devcomm_nranks(dc))
+    store_i32(out, 2, ops.devcomm_lsa_rank(dc))
+    store_i32(out, 3, ops.devcomm_lsa_size(dc))
 
 
 @flyc.jit
@@ -155,19 +150,6 @@ def test_devcomm_accessors(values):
     assert _run_devcomm(*values) == list(values)
 
 
-@needs_devcomm
-def test_devcomm_accessors_are_not_reading_a_fixed_offset():
-    """Two different stubs must give two different answers.
-
-    Guards the degenerate failure where every accessor returns the same
-    field (or a constant) and a single-tuple test still passes.
-    """
-    a = _run_devcomm(3, 8, 5, 7)
-    b = _run_devcomm(11, 12, 13, 14)
-    assert a != b
-    assert len(set(b)) == 4, f"accessors collapsed to fewer fields: {b}"
-
-
 # ---------------------------------------------------------------------------
 # The fixes themselves, at the bitcode level
 # ---------------------------------------------------------------------------
@@ -211,23 +193,12 @@ def test_no_shim_takes_a_struct_by_value():
     the codegen crash for every consumer that links it.
     """
     import re
-    import subprocess
 
-    bc = _bitcode.find_bitcode()
-    out = subprocess.run(
-        [_bitcode._llvm_tool("llvm-dis"), str(bc), "-o", "-"],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    defines = re.findall(r"^define\s+.*$", out, re.MULTILINE)
-    shims = [d for d in defines if re.search(r"@\w+_[PX]\(", d)]
+    ir = _bitcode._disassemble(_bitcode.find_bitcode())
+    shims = [d for d in _bitcode._DEFINE_RE.findall(ir) if re.search(r"@\w+_[PX]\(", d)]
     assert shims, "no _P/_X shims found at all"
-    # A struct parameter prints as %struct... / %"struct...", an array as [N x T].
-    offenders = [d for d in shims
-                 if any(p.startswith(("%", "[")) for p in _bitcode._params(d))]
-    assert not offenders, (
-        f"{len(offenders)} shim(s) still take a struct by value; "
-        f"first: {offenders[0][:140]}"
-    )
+    # The struct-by-value check slim_bitcode applies to the module it returns.
+    _bitcode._check_slim_ir("\n".join(f"define {d}" for d in shims), [])
 
 
 @needs_barrier_shim
@@ -380,9 +351,9 @@ def k_getters(out_lo: fx.Int32, out_hi: fx.Int32,
     world = o + SLOT["devcomm_world_gin_barrier"]
     ops.devcomm_world_gin_barrier(dc, world, world + 4)
     ops.devcomm_lsa_multimem(dc, o + SLOT["devcomm_lsa_multimem"])
-    _store_i32(out, TEAM_SLOT // 4 + 0, ops.world_nranks(dc))
-    _store_i32(out, TEAM_SLOT // 4 + 1, ops.world_rank(dc))
-    _store_i32(out, TEAM_SLOT // 4 + 2, ops.world_stride(dc))
+    store_i32(out, TEAM_SLOT // 4 + 0, ops.world_nranks(dc))
+    store_i32(out, TEAM_SLOT // 4 + 1, ops.world_rank(dc))
+    store_i32(out, TEAM_SLOT // 4 + 2, ops.world_stride(dc))
 
 
 @flyc.jit

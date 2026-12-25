@@ -27,6 +27,8 @@ fx = pytest.importorskip("flydsl.expr")
 
 from nccl.core.device.flydsl import _bitcode, ops  # noqa: E402
 
+from _flydsl_device import store_i32  # noqa: E402
+
 pytestmark = [
     pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU"),
     pytest.mark.skipif(
@@ -120,15 +122,8 @@ def k_peer_ptr(out_lo: fx.Int32, out_hi: fx.Int32,
     # Store the 64-bit result as two 32-bit halves.
     lo = fx.Int32(fx.Uint32(fx.Uint64(res) & 0xFFFFFFFF))
     hi = fx.Int32(fx.Uint32(fx.Uint64(res) >> 32))
-    _store_i32(out, 0, lo)
-    _store_i32(out, 1, hi)
-
-
-def _store_i32(addr, idx, val):
-    ptr = ops.as_global_ptr(fx.Uint64(addr) + fx.Uint64(fx.Uint32(idx)) * 4)
-    fx.generic_store(ptr, fx.Int32(val),
-                     memory_order=fx.AtomicOrdering.Monotonic,
-                     syncscope="one-as")
+    store_i32(out, 0, lo)
+    store_i32(out, 1, hi)
 
 
 @flyc.jit
