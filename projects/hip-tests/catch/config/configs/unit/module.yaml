@@ -408,6 +408,12 @@ module:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - fixture fatbin_mismatch_module.code is built only on the amd platform; needs to be re-triaged."
     tags: [load]
+  Unit_hipModuleLoad_Negative_NoCodeObjectForDevice:
+    <<: *level_default
+    disabled:
+      targets: [nvidia_linux, nvidia_windows]
+      reason: "ROCM-37003 - fixture fatbin_mismatch_module.code is built only on the amd platform."
+    tags: [load]
   Unit_FatBin_NoCompatibleCodeObject_StaticKernel:
     <<: *level_default
     disabled:
