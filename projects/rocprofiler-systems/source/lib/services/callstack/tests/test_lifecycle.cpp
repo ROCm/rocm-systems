@@ -28,7 +28,9 @@
 #include <thread>
 #include <vector>
 
+#include <signal.h>
 #include <stdlib.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -369,6 +371,16 @@ sample_in_forked_child(stream_units& units)
     ::_exit(::testing::Test::HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
 }
 
+/// Waits for the process @p child and checks that it ends with EXIT_SUCCESS.
+void
+expect_success_of(threads::pid_type child)
+{
+    int status = 0;
+    EXPECT_GT(child, 0);
+    EXPECT_EQ(::waitpid(child, &status, 0), child);
+    EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS) << status;
+}
+
 void
 forked_child_samples_its_own_stack()
 {
@@ -382,10 +394,32 @@ forked_child_samples_its_own_stack()
     {
         sample_in_forked_child(units);
     }
-    int status = 0;
-    EXPECT_GT(child, 0);
-    EXPECT_EQ(::waitpid(child, &status, 0), child);
-    EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS) << status;
+    expect_success_of(child);
+    stop();
+
+    exit_with_the_result();
+}
+
+void
+stop_in_a_child_without_fork_handlers()
+{
+    limit_the_time();
+    stream_units units;
+    setup_into(units);
+
+    std::fflush(nullptr);
+    // Unlike fork(), the system call runs no handlers: no postfork_child() here.
+    const auto child =
+        static_cast<threads::pid_type>(::syscall(SYS_clone, SIGCHLD, 0, 0, 0, 0));
+    if(child == 0)
+    {
+        limit_the_time();
+        const auto units_before = units.size();
+        stop();
+        // The sink belongs to the parent.
+        ::_exit(units.size() == units_before ? EXIT_SUCCESS : EXIT_FAILURE);
+    }
+    expect_success_of(child);
     stop();
 
     exit_with_the_result();
@@ -434,6 +468,12 @@ TEST_F(callstack_lifecycle_test_interface,
        forked_child_that_samples_again_gets_its_own_stack)
 {
     EXPECT_EXIT(forked_child_samples_its_own_stack(),
+                ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST_F(callstack_lifecycle_test_interface, stop_returns_in_a_child_without_fork_handlers)
+{
+    EXPECT_EXIT(stop_in_a_child_without_fork_handlers(),
                 ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
 

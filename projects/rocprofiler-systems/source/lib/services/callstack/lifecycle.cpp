@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "services/callstack/lifecycle.hpp"
+#include "backends/posix/backend.hpp"
 #include "common/clocks.hpp"
 #include "common/static_object.hpp"
 #include "logger/debug.hpp"
@@ -41,6 +42,11 @@ get_sampler()
 // plain function pointer: like the sampler it is still there at process exit, which a
 // stored std::function would not be.
 on_resume_fn g_on_resume = nullptr;
+
+using posix = backends::posix::backend;
+
+// The process that the sampler runs in, set by setup().
+posix::pid_type g_owner_pid = 0;
 }  // namespace
 
 void
@@ -63,6 +69,7 @@ setup(double sample_freq_hz, sink_fn sink, on_resume_fn on_resume, on_attach_fn 
         // subscribe() makes for the threads already listed.
         threads::get_thread_registry().subscribe(owner);
     }
+    g_owner_pid = posix::current_pid();
     instance->start();
     LOG_INFO("{}: sampling wall time (signal trigger) at {} Hz", k_display_name,
              sample_freq_hz);
@@ -100,6 +107,14 @@ stop()
     auto* instance = get_sampler();
     if(instance == nullptr)
     {
+        return;
+    }
+    // A child made by the clone system call or by _Fork() runs no fork handlers, so it
+    // gets here with the state of its parent. The worker does not exist in it: a join
+    // would never return.
+    if(posix::current_pid() != g_owner_pid)
+    {
+        postfork_child();
         return;
     }
     // stop() runs inside finalization (atexit, a destructor or the C API), where an

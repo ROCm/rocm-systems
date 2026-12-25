@@ -46,6 +46,8 @@ resume();
 
 /// Stops sampling and flushes the remaining data into the sink. Call before the sink
 /// shuts down. A sink error while flushing is logged, and the last samples are lost.
+/// In a child process that inherited the running sampler, only does what
+/// postfork_child() does.
 void
 stop();
 
