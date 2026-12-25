@@ -1654,7 +1654,7 @@ Field | Description
 `min_clk` | Minimum clock for given clock type
 `max_clk` | Maximum clock for given clock type
 `clk_locked` | flag only supported on GFX clock domain
-`clk_deep_sleep` | clock deep sleep mode flag
+`clk_deep_sleep` | `True` while the clock is in deep sleep, `False` otherwise. `N/A` when unavailable
 
 Exceptions that can be thrown by `amdsmi_get_clock_info` function:
 

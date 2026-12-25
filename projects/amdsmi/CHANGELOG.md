@@ -209,6 +209,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amd-smi static --ampp` adds value legends for mode fields and relabels three fields for clarity**.  
   - `BOOST_MODE`, `NODE_POWER_MANAGEMENT_BOOST_MODE` (was `NODE_POWER_BOOST_MODE`), `NODE_POWER_MANAGEMENT_BALANCING_MODE` (was `NODE_POWER_BALANCING_MODE`), `MAX_UCIE_DPM_LEVEL`, and `MIN_UCIE_DPM_LEVEL` now show a decoded legend (e.g. `2 (1=Power, 2=Frequency)`), and `NODE_POWER_LIMIT` is renamed to `NODE_POWER_MANAGEMENT_LIMIT`. Human-readable display only. `--json` is unchanged. `--ampp-configure` accepts either the renamed or raw driver name as KEY.
 
+- **`clk_deep_sleep` from `amdsmi_get_clock_info()` is a true/false value again on Linux bare metal** (breaking).  
+  - It is 1 (`True` in Python) while the clock is in deep sleep and 0 (`False`) otherwise. This reverses the ROCm 7.0.0 change that made it return the sleep clock in MHz (255 when there was none).
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  

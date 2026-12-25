@@ -260,12 +260,12 @@ TEST(GpuUnit, SysfsDrmRootClockInfoUsesOverride) {
   // Prevent an unmigrated path from reading a physical GPU's clock data.
   const std::string gpu_path = "card_test_clock_info";
 
-  // DPM levels supply the highest level index and the sleep frequency.
+  // The table as amdgpu prints it in deep sleep: the "S:" row is the current level.
   tree.WriteFile(gpu_path + "/device/pp_dpm_sclk",
-                 "S: 100Mhz\n"
-                 "0: 600Mhz\n"
-                 "1: 1200Mhz *\n"
-                 "2: 1800Mhz\n");
+                 "S: 100Mhz *\n"
+                 "1: 600Mhz\n"
+                 "2: 1200Mhz\n"
+                 "3: 1800Mhz\n");
 
   // Distinct OD limits prove this file was read instead of falling back
   // to the DPM range of 600-1800 MHz.
@@ -299,7 +299,7 @@ TEST(GpuUnit, SysfsDrmRootClockInfoUsesOverride) {
   // Exact values verify that both sysfs files came from the overridden root.
   EXPECT_EQ(info.max_clk, 2100u);
   EXPECT_EQ(info.min_clk, 500u);
-  EXPECT_EQ(info.clk_deep_sleep, 100u);
+  EXPECT_EQ(info.clk_deep_sleep, 1u);
 
   // The current clock comes from the metrics fixture, not sysfs.
   EXPECT_EQ(info.clk, 1500u);
