@@ -2465,6 +2465,15 @@ static inline uint64_t hsa_amd_signal_get_hints(hsa_signal_t signal) {
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT The source or destination
  * pointers are NULL, or the completion signal is 0.
+ *
+ * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES The copy runs on an internal blit
+ * kernel queue, needed room on that queue, and the queue's read index did not
+ * advance for HSA_BLIT_RING_WAIT_TIMEOUT_MS milliseconds (default 5000, 0 waits
+ * indefinitely), for example because a copy queued earlier is still waiting on its
+ * dependent signals. On some GPUs the command processor publishes the read index
+ * in steps of several packets rather than per packet, so a copy with a very large
+ * number of dependent signals can get this error even when the queue has finished
+ * all of its earlier work. Nothing of the failed copy was submitted.
  */
 hsa_status_t HSA_API
     hsa_amd_memory_async_copy(void* dst, hsa_agent_t dst_agent, const void* src,
@@ -2809,11 +2818,19 @@ typedef struct hsa_amd_memory_copy_op_s {
  * reservation holds, the shader-blit queue lacks room for the call at
  * submission time, or the call mixes, on one queue, an op this refusal
  * applies to with an SDMA-disabled linear copy (which always submits outside
- * any reservation); this refusal happens before any op is submitted. A call
- * refused for lack of room may be retried; the other causes depend on the
- * call's ops, and such a call must be split. In a call with dependent
- * signals or waits, a lack of resources found after submission has begun
- * is reported as ::HSA_STATUS_ERROR instead. After any error other than
+ * any reservation); this refusal happens before any op is submitted. In a
+ * call without dependent signals or waits, the error is also returned when
+ * the first submission of the call needed room on an internal shader-blit
+ * queue and that queue's read index did not advance for
+ * HSA_BLIT_RING_WAIT_TIMEOUT_MS milliseconds (default 5000, 0 waits
+ * indefinitely); nothing of the call was submitted. Once any part of a call
+ * is submitted, every later submission of the same call waits for room
+ * instead. A call refused for lack of room may be retried; the other causes
+ * depend on the call's ops, and such a call must be split. A lack of
+ * resources found after an op of the call has been submitted, or, in a call
+ * with dependent signals or waits, at any point after the refusals above
+ * (including that ring-wait timeout), is reported as ::HSA_STATUS_ERROR
+ * instead. After any error other than
  * the refusals above, some ops of the call may already have been
  * submitted; the completion signal and the buffers are then in an
  * undefined state and the call must not be retried.
@@ -3292,6 +3309,11 @@ hsa_status_t HSA_API hsa_amd_memory_unlock(void* host_ptr);
  *
  * @retval HSA_STATUS_ERROR_INVALID_ALLOCATION if the given memory
  * region was not allocated with HSA runtime APIs.
+ *
+ * @retval HSA_STATUS_ERROR_OUT_OF_RESOURCES The fill needed room on the internal
+ * blit kernel queue it runs on, and that queue's read index did not advance for
+ * HSA_BLIT_RING_WAIT_TIMEOUT_MS milliseconds (default 5000, 0 waits
+ * indefinitely). Nothing of the failed fill was submitted.
  *
  */
 hsa_status_t HSA_API

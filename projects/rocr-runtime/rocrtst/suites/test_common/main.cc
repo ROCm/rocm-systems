@@ -63,6 +63,7 @@
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/concurrent_first_copy.h"
+#include "suites/functional/head_of_line_blocking_test.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
 #include "suites/functional/self_modifying_code.h"
@@ -575,6 +576,65 @@ TEST(rocrtstFunc, MemoryCopyEngine_Concurrent_First_D2H) {
     if (!RunCustomTestProlog(&cf)) return;
     cf.TestConcurrentFirstDeviceToHostCopy();
     RunCustomTestEpilog(&cf);
+}
+
+TEST(rocrtstFunc, HeadOfLineBlocking_QueueFullBoundedWait) {
+    RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+    RestoreEnvironmentVariable restore_timeout("HSA_BLIT_RING_WAIT_TIMEOUT_MS");
+    rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+    rocrtst::SetEnv("HSA_BLIT_RING_WAIT_TIMEOUT_MS", "5000");
+    HeadOfLineBlockingTest ht;
+    if (!RunCustomTestProlog(&ht)) return;
+    ht.QueueFullBoundedWaitTest();
+    RunCustomTestEpilog(&ht);
+}
+
+TEST(rocrtstFunc, HeadOfLineBlocking_DrainingRingDoesNotTimeOut) {
+    RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+    RestoreEnvironmentVariable restore_timeout("HSA_BLIT_RING_WAIT_TIMEOUT_MS");
+    rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+    rocrtst::SetEnv("HSA_BLIT_RING_WAIT_TIMEOUT_MS", "3000");
+    HeadOfLineBlockingTest ht;
+    if (!RunCustomTestProlog(&ht)) return;
+    ht.DrainingRingDoesNotTimeOutTest();
+    RunCustomTestEpilog(&ht);
+}
+
+TEST(rocrtstFunc, HeadOfLineBlocking_LazyBlitInitNotBlockedByPendingDependency) {
+    RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+    RestoreEnvironmentVariable restore_force("HSA_FORCE_SDMA_SIZE");
+    rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+    // A same-GPU copy below this size is routed to the device-to-host blit the test has
+    // already built; 0 sends the probe to the device-to-device blit, which is built lazily.
+    rocrtst::SetEnv("HSA_FORCE_SDMA_SIZE", "0");
+    HeadOfLineBlockingTest ht;
+    if (!RunCustomTestProlog(&ht)) return;
+    ht.LazyBlitInitNotBlockedByPendingDependencyTest();
+    RunCustomTestEpilog(&ht);
+}
+
+TEST(rocrtstFunc, HeadOfLineBlocking_AqlExtensionsQueryNotBlockedByPendingDependency) {
+    RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+    rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+    HeadOfLineBlockingTest ht;
+    if (!RunCustomTestProlog(&ht)) return;
+    ht.AqlExtensionsQueryNotBlockedByPendingDependencyTest();
+    RunCustomTestEpilog(&ht);
+}
+
+TEST(rocrtstFunc, HeadOfLineBlocking_BatchCallNotFailedAfterPartialSubmission) {
+    RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+    RestoreEnvironmentVariable restore_timeout("HSA_BLIT_RING_WAIT_TIMEOUT_MS");
+    RestoreEnvironmentVariable restore_force("HSA_FORCE_SDMA_SIZE");
+    rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+    // Under the 3 s the test holds the ring, so a reservation that is bounded times out.
+    rocrtst::SetEnv("HSA_BLIT_RING_WAIT_TIMEOUT_MS", "1000");
+    // Keeps the gating same-GPU copy on the device-to-device blit the swap ops use.
+    rocrtst::SetEnv("HSA_FORCE_SDMA_SIZE", "0");
+    HeadOfLineBlockingTest ht;
+    if (!RunCustomTestProlog(&ht)) return;
+    ht.BatchCallNotFailedAfterPartialSubmissionTest();
+    RunCustomTestEpilog(&ht);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {

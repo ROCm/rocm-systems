@@ -813,6 +813,10 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
     if (status != HSA_STATUS_SUCCESS) return status;
   }
 
+  // Only a kernel-blit reservation made before any part of this call is submitted may fail on a
+  // stalled ring; see AMD::BlitCallScope.
+  AMD::BlitCallScope call_scope;
+
   // Dispatch each agent's batch via DmaCopyBatch.
   for (auto& [copy_agent, ops] : agent_batches) {
     hsa_status_t status;
@@ -825,8 +829,10 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     }
     if (status == HSA_STATUS_SUCCESS) continue;
-    // Ops of this call may already be queued; only Reserve() above refuses retryably.
-    if (gated && status == HSA_STATUS_ERROR_OUT_OF_RESOURCES) return HSA_STATUS_ERROR;
+    // Once any part of this call is queued, a lack of resources is no longer retryable. In a
+    // gated call only Reserve() above refuses retryably.
+    if (status == HSA_STATUS_ERROR_OUT_OF_RESOURCES && (gated || AMD::BlitCallScope::Submitted()))
+      return HSA_STATUS_ERROR;
     return status;
   }
 
