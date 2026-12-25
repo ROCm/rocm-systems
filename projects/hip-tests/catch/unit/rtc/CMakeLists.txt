@@ -37,6 +37,7 @@ set(AMD_TEST_SRC
     hiprtc_fp4.cc
     hiprtc_fp6.cc
     hiprtcProfileRuntimeLink.cc
+    hiprtcThreadSafeInit.cc
 )
 
 add_custom_target(copyRtcHeaders ALL
