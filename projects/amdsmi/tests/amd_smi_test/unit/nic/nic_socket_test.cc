@@ -15,22 +15,13 @@
 #include "amd_smi/impl/amd_smi_processor.h"
 #include "amd_smi/impl/amd_smi_socket.h"
 #include "nic_unit_fixture.h"
+#include "test_fixture_utils.h"
 
 namespace {
 
 using amd::smi::AMDSmiProcessor;
 using amd::smi::AMDSmiSocket;
-
-// Counts its own destruction, so ownership is observable without a sanitizer.
-class CountedNic_t : public AMDSmiProcessor {
- public:
-  explicit CountedNic_t(int* num_destroyed)
-      : AMDSmiProcessor(AMDSMI_PROCESSOR_TYPE_AMD_NIC), m_num_destroyed(num_destroyed) {}
-  ~CountedNic_t() override { ++(*m_num_destroyed); }
-
- private:
-  int* m_num_destroyed;
-};
+using amd::smi::testing::CountedNic_t;
 
 TEST_F(NicUnit, SocketDestroysItsNicProcessors) {
   auto num_destroyed = int{0};
