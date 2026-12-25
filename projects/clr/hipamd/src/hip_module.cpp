@@ -916,6 +916,9 @@ hipError_t hipHccModuleLaunchKernel(hipFunction_t f, uint32_t globalWorkSizeX,
   amd::LaunchParams launch_params(globalWorkSizeX, globalWorkSizeY, globalWorkSizeZ, blockDimX,
                                   blockDimY, blockDimZ, sharedMemBytes, *device, 1, 1, 1, 1, 1, 1,
                                   false);
+  if (!launch_params.IsValidConfig()) {
+    HIP_RETURN(hipErrorInvalidConfiguration);
+  }
 
   HIP_RETURN(ihipModuleLaunchKernel(f, launch_params, hStream, kernelParams, extra, startEvent,
                                     stopEvent));

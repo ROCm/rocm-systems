@@ -364,6 +364,21 @@ static inline bool IsGfx11() {
 #endif
 }
 
+static inline bool IsGfx12() {
+#if HT_NVIDIA
+  return false;
+#elif HT_AMD
+  int device = -1;
+  hipDeviceProp_t props{};
+  HIP_CHECK(hipGetDevice(&device));
+  HIP_CHECK(hipGetDeviceProperties(&props, device));
+  return std::string(props.gcnArchName).rfind("gfx12", 0) == 0;
+#else
+  std::cout << "Have to be either Nvidia or AMD platform, asserting" << std::endl;
+  assert(false);
+#endif
+}
+
 static inline bool IsNavi4X() {
 #if HT_NVIDIA
   return false;
