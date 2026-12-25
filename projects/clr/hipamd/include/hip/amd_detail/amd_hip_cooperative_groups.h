@@ -452,10 +452,9 @@ class coalesced_group : public thread_group {
  protected:
   // Constructor
   explicit __CG_QUALIFIER__ coalesced_group(lane_mask member_mask)
-      : thread_group(internal::cg_coalesced_group) {
-    coalesced_info.member_mask = member_mask;  // Which threads are active
-    coalesced_info.num_threads =
-        __popcll(coalesced_info.member_mask);    // How many threads are active
+      : thread_group(internal::cg_coalesced_group, __popcll(member_mask)) {
+    coalesced_info.member_mask = member_mask;    // Which threads are active
+    coalesced_info.num_threads = _num_threads;   // How many threads are active
     coalesced_info.tiled_info.is_tiled = false;  // Not a partitioned group
     coalesced_info.tiled_info.meta_group_rank = 0;
     coalesced_info.tiled_info.meta_group_size = 1;
