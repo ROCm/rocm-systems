@@ -140,8 +140,7 @@ register_win(hub_t& hub, correlation_key key, window_ptr window, uint64_t corr_i
 {
     auto batch = std::vector<hub_t::registration>{};
     batch.emplace_back(reg_of(key, std::move(window), corr_id));
-    auto evicted = std::vector<hub_t::leaked>{};
-    return hub.register_batch(std::move(batch), evicted);
+    return hub.register_batch(std::move(batch));
 }
 
 std::optional<hub_t::proven>
@@ -269,8 +268,7 @@ TEST(DispatchHub, admissibility_and_batch_atomicity)
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(key_of(4, 10), mk_window(4, 100)));
         batch.emplace_back(reg_of(key_of(4, 2), mk_window(4, 100)));  // collides (open)
-        auto evicted = std::vector<hub_t::leaked>{};
-        EXPECT_FALSE(hub.register_batch(std::move(batch), evicted));
+        EXPECT_FALSE(hub.register_batch(std::move(batch)));
         EXPECT_EQ(hub.pending_count(), 1u) << "no partial registration";
     }
     {  // a duplicate key within one batch is rejected.
@@ -278,8 +276,7 @@ TEST(DispatchHub, admissibility_and_batch_atomicity)
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(key_of(4, 1), mk_window(4, 100)));
         batch.emplace_back(reg_of(key_of(4, 1), mk_window(4, 100)));
-        auto evicted = std::vector<hub_t::leaked>{};
-        EXPECT_FALSE(hub.register_batch(std::move(batch), evicted));
+        EXPECT_FALSE(hub.register_batch(std::move(batch)));
         EXPECT_EQ(hub.pending_count(), 0u);
     }
     {  // quarantine refuses every future registration and is permanent.
@@ -314,8 +311,7 @@ TEST(DispatchHub, gc_closed_windows)
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(key_of(5, 1), w, /*corr_id=*/11));
         batch.emplace_back(reg_of(key_of(5, 2), w, /*corr_id=*/12));
-        auto evicted = std::vector<hub_t::leaked>{};
-        ASSERT_TRUE(hub.register_batch(std::move(batch), evicted));
+        ASSERT_TRUE(hub.register_batch(std::move(batch)));
     }
     w->gc_deadline_ns = 1000;
     w->t_close.store(200, std::memory_order_release);
@@ -389,8 +385,7 @@ TEST(DispatchHub, recycle_maps_each_start_to_its_own_window)
     {
         auto batch = std::vector<hub_t::registration>{};
         batch.emplace_back(reg_of(K, mk_window(5, 100, 200), /*corr_id=*/10, /*payload_id=*/1));
-        auto evicted = std::vector<hub_t::leaked>{};
-        ASSERT_TRUE(hub.register_batch(std::move(batch), evicted));
+        ASSERT_TRUE(hub.register_batch(std::move(batch)));
     }
     {
         auto batch = std::vector<hub_t::registration>{};
@@ -398,8 +393,7 @@ TEST(DispatchHub, recycle_maps_each_start_to_its_own_window)
                                   mk_window(5, 200, kWindowOpen, /*first=*/false),
                                   /*corr_id=*/20,
                                   /*payload_id=*/2));
-        auto evicted = std::vector<hub_t::leaked>{};
-        ASSERT_TRUE(hub.register_batch(std::move(batch), evicted));
+        ASSERT_TRUE(hub.register_batch(std::move(batch)));
     }
     EXPECT_EQ(hub.pending_count(), 2u) << "both recycled owners live at once";
 
@@ -841,34 +835,6 @@ TEST(fork_safety, forked_child_short_circuits_and_survives_normal_exit)
 
     EXPECT_EQ(parent_only.pending_count(), 1u);
     EXPECT_TRUE(end_nostart(parent_only, key_of(9, 1), 300).has_value());
-}
-
-// ---------------------------------------------------------------------------
-// D9 (F7) per-GPU cap ARITHMETIC seam. hub_cap_need is the pure branch the review
-// flagged: it must never form `live + batch` (overflow) or subtract into a wrap on
-// a healthy GPU (the underflow that would evict everything). Spec 1191-1202,1227-1230.
-// ---------------------------------------------------------------------------
-TEST(HubCapArithmetic, checked_shortfall_never_wraps)
-{
-    // cap 1, empty GPU: a one-entry batch fits; a two-entry batch needs one victim.
-    EXPECT_EQ(hub_cap_need(/*live=*/0, /*batch=*/1, /*cap=*/1), 0u);
-    EXPECT_EQ(hub_cap_need(0, 2, 1), 1u);
-
-    // A batch LARGER than the whole cap must report the exact shortfall, never wrap
-    // into "no shortfall" (the `live + batch - cap` overflow bug).
-    EXPECT_EQ(hub_cap_need(0, 5, 2), 3u);
-
-    // live == cap exactly with a one-entry batch takes the shortfall path.
-    EXPECT_EQ(hub_cap_need(1, 1, 1), 1u);
-    EXPECT_EQ(hub_cap_need(10, 1, 10), 1u);
-
-    // live < cap on a healthy GPU takes ZERO victims -- the underflow regression the
-    // `live + batch - cap` form causes (it would wrap to a huge need here).
-    EXPECT_EQ(hub_cap_need(1, 1, 10), 0u);
-    EXPECT_EQ(hub_cap_need(5, 1, 10), 0u);
-
-    // live > cap: exact overflow-free shortfall.
-    EXPECT_EQ(hub_cap_need(12, 3, 10), 5u);
 }
 
 // ---------------------------------------------------------------------------

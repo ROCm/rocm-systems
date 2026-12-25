@@ -177,7 +177,6 @@ signal_less_counter_name(signal_less_counter which)
         case signal_less_counter::finalizer_emitted: return "emitted";
         case signal_less_counter::finalizer_no_timing: return "no-timing";
         case signal_less_counter::register_refused: return "register-refused";
-        case signal_less_counter::cap_evicted: return "cap-evicted";
         case signal_less_counter::kCount: break;
     }
     return "?";
@@ -339,7 +338,6 @@ signal_less_prime_env()
     // application is dispatching -- makes the cached value deterministic and takes
     // the environ scan off every concurrent thread.
     signal_less_feature_enabled();
-    hub_max_pending_per_gpu();
     close_drain_budget_ns();
     quiesce_budget_ns();
 }
