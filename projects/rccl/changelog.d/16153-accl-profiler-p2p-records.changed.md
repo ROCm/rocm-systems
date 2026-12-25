@@ -1,1 +1,0 @@
-* The ACCL profiler plugin now also subscribes to `ncclProfileCollApi`, `ncclProfileP2pApi` and `ncclProfileP2p`, and writes one record per launch of each `AlltoAll`, `Gather`, `Scatter` and Direct `AllGather` call that RCCL runs as per-peer Send/Recv tasks, with `coll_algo` set to `"P2P"` and an empty `coll_proto`.

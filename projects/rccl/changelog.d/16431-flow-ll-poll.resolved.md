@@ -1,1 +1,0 @@
-* Fixed LL-protocol Flow transfers hanging in device API kernels. `ncclFlowLLLoad` polled the FIFO line with a nontemporal load, which the compiler hoisted out of the spin loop; it now polls with a system-scope load on every spin.
