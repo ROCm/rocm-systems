@@ -712,6 +712,17 @@ TEST(SysfsTopologyTest, CpuNodePublishesNameFile) {
   EXPECT_EQ(read_sysfs_file(gpu_name_path), "Test GPU\n");
 }
 
+// GC 12.1 translates 57-bit virtual addresses, so the KFD GPUVM aperture and libdrm's VA range
+// end at 2^56; earlier GC versions split their 48-bit space at 2^47.
+TEST(AmdgpuPropertiesTest, GpuvmLowerHalfFollowsTheGcVersion) {
+  for (const uint32_t version : {0u, 90402u, 90500u, 110000u, 120001u}) {
+    EXPECT_FALSE(rocjitsu::kmd::gpu_translates_57_bit_va(version)) << version;
+  }
+  EXPECT_TRUE(rocjitsu::kmd::gpu_translates_57_bit_va(120500)); // gfx1250
+  EXPECT_EQ(rocjitsu::kmd::gpuvm_low_half_end(false), uint64_t{1} << 47);
+  EXPECT_EQ(rocjitsu::kmd::gpuvm_low_half_end(true), uint64_t{1} << 56);
+}
+
 TEST(SysfsTopologyDebugCapabilityTest, PerGfxipDebugBitsMatchDriver) {
   for (const auto &e : kDebugCapExpectations) {
     SCOPED_TRACE(e.name);

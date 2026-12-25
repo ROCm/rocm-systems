@@ -3923,6 +3923,13 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   const bool thread_dimensions = initiator & (1u << 5);
   const auto arch = cus_[0]->config().arch;
   const bool gfx10 = arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2;
+  // Program and scratch addresses have 256-byte granularity and are sign-extended from the
+  // GPU VA width: 57 bits on GC 12.1, 48 bits before it.
+  const unsigned unused_va_bits = arch == IsaFamily::Cdna5 ? 64 - 57 : 64 - 48;
+  const auto pm4_address = [unused_va_bits](uint32_t lo, uint32_t hi) {
+    const uint64_t address = ((uint64_t{hi} << 32) | lo) << 8;
+    return static_cast<uint64_t>(static_cast<int64_t>(address << unused_va_bits) >> unused_va_bits);
+  };
   const uint32_t rsrc1 = regs[kPm4ComputePgmRsrc1], rsrc2 = regs[kPm4ComputePgmRsrc2];
   DispatchEntry dp;
   dp.kind = DispatchPacketKind::Kernel;
@@ -3957,14 +3964,10 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
         gfx10 ? waves : waves * std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
     dp.pm4_scratch_pool = std::make_shared<Pm4ScratchPool>(dp.pm4_scratch_slots);
     if (!gfx10) {
-      const uint64_t scratch =
-          ((uint64_t{regs[kPm4ComputeScratchHi]} << 32) | regs[kPm4ComputeScratchLo]) << 8;
-      dp.scratch_backing_addr = static_cast<uint64_t>(static_cast<int64_t>(scratch << 16) >> 16);
+      dp.scratch_backing_addr = pm4_address(regs[kPm4ComputeScratchLo], regs[kPm4ComputeScratchHi]);
     }
   }
-  // Program addresses have 256-byte granularity and are sign-extended from 48 bits.
-  uint64_t pc = ((uint64_t{regs[kPm4ComputePgmHi]} << 32) | regs[kPm4ComputePgmLo]) << 8;
-  dp.kernel_entry_pc = static_cast<uint64_t>(static_cast<int64_t>(pc << 16) >> 16);
+  dp.kernel_entry_pc = pm4_address(regs[kPm4ComputePgmLo], regs[kPm4ComputePgmHi]);
   dp.num_user_sgprs = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT);
   if (dp.num_user_sgprs > dp.user_sgprs.size()) {
     return emit_error.emit() << "PM4 launch exceeds compute user-data registers";

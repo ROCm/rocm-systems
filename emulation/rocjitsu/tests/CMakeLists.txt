@@ -5041,6 +5041,16 @@ foreach(_config IN ITEMS gfx1010_rx5700xt gfx1030_rx6800xt)
         CONFIG "${PROJECT_SOURCE_DIR}/configs/${_config}.json"
     )
 endforeach()
+rj_add_interposer_test_suite(
+    InterposerDrmTest
+    Gfx1250KfdAndDrmReportTheSameGpuvmEnd
+    CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json"
+)
+rj_add_interposer_test_suite(
+    InterposerDrmTest
+    Gfx1201KfdAndDrmReportTheSameGpuvmEnd
+    CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx1201_r9700.json"
+)
 foreach(_config IN ITEMS gfx1100_w7900 gfx1151_8060s gfx1201_r9700)
     rj_add_interposer_test_suite(
         InterposerDrmTest

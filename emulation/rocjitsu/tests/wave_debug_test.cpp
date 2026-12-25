@@ -15,6 +15,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -1565,7 +1566,7 @@ TEST(WaveDebugTest, Rdna4DrainsPendingMemoryBeforeEnteringTheConfiguredTrapHandl
 }
 
 TEST(WaveDebugTest, FlatB64AtomicPreservesPrivateDwordsAndNeighboringLane) {
-  constexpr uint64_t private_base = uint64_t{4} << 32;
+  constexpr uint64_t gfx9_private_base = uint64_t{4} << 32;
   constexpr uint64_t scratch = 0x20000;
   constexpr unsigned pid = 9;
   constexpr unsigned shift = amdgpu::GpuMemory::PAGE_SHIFT;
@@ -1585,6 +1586,8 @@ TEST(WaveDebugTest, FlatB64AtomicPreservesPrivateDwordsAndNeighboringLane) {
         arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5 ||
         arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
     const bool encoded_scratch = arch == rocjitsu::IsaFamily::Cdna5;
+    // CDNA5 matches a pointer's top bits against the private aperture tag.
+    const uint64_t private_base = encoded_scratch ? 0x1000'0000'0000'0000ULL : gfx9_private_base;
     const uint64_t global = encoded_scratch ? 0x200050000ull : 0x50000;
     for (bool private_lane : {false, true}) {
       for (const auto &[global_mapped, shader] : {std::pair{false, false}, std::pair{true, false},
@@ -1627,7 +1630,11 @@ TEST(WaveDebugTest, FlatB64AtomicPreservesPrivateDwordsAndNeighboringLane) {
         wf->set_scratch_lane_size(256);
         wf->set_exec(private_lane ? 3 : 2);
         for (unsigned lane = 0; lane < 2; ++lane) {
-          const uint64_t address = lane ? global : (encoded_scratch ? scratch : private_base);
+          const uint64_t address =
+              lane ? global
+                   : (encoded_scratch
+                          ? amdgpu::encode_flat_scratch_base(private_base, scratch, wf->wf_size())
+                          : private_base);
           const auto base = wf->vgpr_alloc().base;
           fx.cu->write_vgpr(base + 2, lane, uint32_t(address));
           fx.cu->write_vgpr(base + 3, lane, uint32_t(address >> 32));

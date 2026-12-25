@@ -4,6 +4,7 @@
 #ifndef ROCJITSU_ISA_AMDGPU_SHARED_SCALAR_OPERAND_RESOLVE_H_
 #define ROCJITSU_ISA_AMDGPU_SHARED_SCALAR_OPERAND_RESOLVE_H_
 
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
@@ -92,10 +93,10 @@ inline uint32_t resolve_src_scalar_value(const Wavefront &wf, int ev, int m0_ev)
     return static_cast<uint32_t>(static_cast<int32_t>(-(ev - 192)));
   }
   if (ev == static_cast<int>(kFlatScratchBaseSelectorFirst)) {
-    return static_cast<uint32_t>(wf.scratch_base()); // SRC_FLAT_SCRATCH_BASE_LO
+    return static_cast<uint32_t>(flat_scratch_base_operand(wf)); // SRC_FLAT_SCRATCH_BASE_LO
   }
   if (ev == static_cast<int>(kFlatScratchBaseSelectorLast)) {
-    return static_cast<uint32_t>(wf.scratch_base() >> 32); // SRC_FLAT_SCRATCH_BASE_HI
+    return static_cast<uint32_t>(flat_scratch_base_operand(wf) >> 32); // SRC_FLAT_SCRATCH_BASE_HI
   }
   if (ev == 240) {
     return 0x3F000000u; // 0.5f
@@ -225,6 +226,9 @@ inline uint64_t resolve_src_scalar64(const Wavefront &wf, int ev, int m0_ev) {
     return RegisterAccess(wf).read_sgpr64(wf.sgpr_alloc().base + static_cast<uint32_t>(ev));
   }
   observe_scalar_selector_alias(wf, ev, 2, false);
+  if (is_cdna5_flat_scratch_base(wf.cu().arch(), ev)) {
+    return flat_scratch_base_operand(wf);
+  }
   if (scalar_pair_crosses_register_region(wf, ev)) {
     wf.report_undefined_behavior("64-bit scalar source crosses a register region");
     return 0u;

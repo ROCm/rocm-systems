@@ -6991,24 +6991,26 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
   wf->set_exec(0x7ULL);
 
   constexpr uint64_t kScratchBase = 0x0002'0000'0000'0000ULL;
-  constexpr uint64_t kPrivateBase = 0x0007'0000'0000'0000ULL;
+  constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ULL;
+  // { PRIVATE_BASE[63:58], 1'0, 5'0, SCRATCH_BASE[56:7] at 51:2, 2'0 }.
+  constexpr uint64_t kFlatScratchBase = 0x1000'1000'0000'0000ULL;
   constexpr uint32_t kPrivateSegmentSize = 0x80;
   wf->set_scratch_base(kScratchBase);
   wf->set_scratch_lane_size(kPrivateSegmentSize);
-  wf->set_apertures(0x0001'0000'0000'0000ULL, 0x0001'0000'ffff'ffffULL, kPrivateBase,
-                    kPrivateBase + 0xffff'ffffULL, /*override_launch=*/true);
+  wf->set_apertures(0x2000'0000'0000'0000ULL, 0x2000'0000'ffff'ffffULL, kPrivateBase,
+                    kPrivateBase + (uint64_t{1} << 57) - 1, /*override_launch=*/true);
 
   cdna5::Operand flat_scratch_base(
       64, cdna5::OperandType::OPR_SRC,
       static_cast<int>(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO));
-  ASSERT_EQ(amdgpu::RegisterAccess(*wf).read_scalar64(flat_scratch_base), kScratchBase);
+  ASSERT_EQ(amdgpu::RegisterAccess(*wf).read_scalar64(flat_scratch_base), kFlatScratchBase);
 
   const uint64_t private_offsets[] = {0x10, 0x14, kPrivateSegmentSize + 0x20};
   uint32_t vbase = wf->vgpr_alloc().base;
   for (uint32_t lane = 0; lane < 3; ++lane) {
     uint64_t private_offset = private_offsets[lane];
     uint64_t flat_private_addr =
-        kScratchBase + (static_cast<uint64_t>(lane) << 52) + private_offset;
+        kFlatScratchBase + (static_cast<uint64_t>(lane) << 52) + private_offset;
     cu->write_vgpr(vbase, lane, static_cast<uint32_t>(flat_private_addr));
     cu->write_vgpr(vbase + 1, lane, static_cast<uint32_t>(flat_private_addr >> 32));
   }
@@ -7032,6 +7034,244 @@ TEST(Gfx1250AddrCalcTest, FlatPrivateScratchDecodesLaneBits) {
   EXPECT_TRUE(d.requires_scratch_backing);
   EXPECT_EQ(d.scratch_lane_mask, 0x7u);
   EXPECT_EQ(d.scratch_addr_stride, 32u * sizeof(uint32_t));
+}
+
+namespace {
+
+// A CDNA5 wave with globally addressable scratch at kBackingBase.
+class Gfx1250PrivateWave {
+public:
+  static constexpr uint64_t kBackingBase = 0x7fef'e913'0000ULL;
+  static constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ULL;
+
+  explicit Gfx1250PrivateWave(uint32_t wave_size, uint64_t scratch_base = kBackingBase)
+      : execution_backend(&cdna5::execution_backend()) {
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna5;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 128;
+    cfg.vgprs_per_wf = 32;
+    cfg.lds_size_kb = 64;
+    cu = amdgpu::ComputeUnitCore::create("gfx1250_private_wave_cu", cfg, &mem, &l2);
+    if (cu) {
+      wf = cu->dispatch_wf(0, 0, 128, 32, wave_size);
+    }
+    if (wf) {
+      wf->set_scratch_base(scratch_base);
+      wf->set_scratch_lane_size(0x100);
+      wf->set_apertures(0, 0, kPrivateBase, kPrivateBase + (uint64_t{1} << 57) - 1,
+                        /*override_launch=*/true);
+    }
+  }
+
+  uint64_t read_flat_scratch_base(cdna5::OpSelSrc selector, int width = 64) const {
+    cdna5::Operand operand(width, cdna5::OperandType::OPR_SRC, static_cast<int>(selector));
+    return width == 64 ? amdgpu::RegisterAccess(*wf).read_scalar64(operand)
+                       : amdgpu::RegisterAccess(*wf).read_scalar(operand);
+  }
+
+  ScopedIsaExecutionBackend execution_backend;
+  amdgpu::GpuMemory mem{"gfx1250_private_wave_mem"};
+  amdgpu::L2Cache l2{"gfx1250_private_wave_l2"};
+  std::unique_ptr<amdgpu::ComputeUnitCore> cu;
+  amdgpu::Wavefront *wf = nullptr;
+};
+
+} // namespace
+
+// SRC_FLAT_SCRATCH_BASE as the ISA documents it.
+TEST(Gfx1250AddrCalcTest, FlatScratchBaseOperandEncodesTheScratchBase) {
+  Gfx1250PrivateWave wave(32);
+  ASSERT_NE(wave.wf, nullptr);
+  ASSERT_EQ(wave.wf->wf_size(), 32u);
+  // { PRIVATE_BASE[63:58], 1'0, 5'0, SCRATCH_BASE[56:7] at 51:2, 2'0 }
+  constexpr uint64_t kExpected = 0x1000'03ff'7f48'9800ULL;
+  using Selector = cdna5::OpSelSrc;
+  EXPECT_EQ(wave.read_flat_scratch_base(Selector::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO), kExpected);
+  // Either selector supplies the whole base to a 64-bit source.
+  EXPECT_EQ(wave.read_flat_scratch_base(Selector::OPR_SRC_SRC_FLAT_SCRATCH_BASE_HI), kExpected);
+  EXPECT_EQ(wave.read_flat_scratch_base(Selector::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO, 32),
+            static_cast<uint32_t>(kExpected));
+  // The ISA leaves a 32-bit HI read undefined; rocjitsu returns the high word.
+  EXPECT_EQ(wave.read_flat_scratch_base(Selector::OPR_SRC_SRC_FLAT_SCRATCH_BASE_HI, 32),
+            kExpected >> 32);
+  EXPECT_EQ(amdgpu::flat_scratch_base_operand(*wave.wf), kExpected);
+
+  // The CDNA5 ISA tops out at wave32, so wave64's layout is only checked on the
+  // encoder: { PRIVATE_BASE[63:58], 1'1, 6'0, SCRATCH_BASE[56:8] at 50:2, 2'0 }.
+  EXPECT_EQ(amdgpu::encode_flat_scratch_base(Gfx1250PrivateWave::kPrivateBase,
+                                             Gfx1250PrivateWave::kBackingBase, 64),
+            0x1200'01ff'bfa4'4c00ULL);
+
+  // SCRATCH_BASE[6:0] (wave32) and [7:0] (wave64) are not part of the operand.
+  constexpr uint64_t kLowBits = 0x7f;
+  Gfx1250PrivateWave unaligned_wave(32, Gfx1250PrivateWave::kBackingBase | kLowBits);
+  ASSERT_NE(unaligned_wave.wf, nullptr);
+  EXPECT_EQ(unaligned_wave.read_flat_scratch_base(Selector::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO),
+            kExpected);
+  EXPECT_EQ(amdgpu::encode_flat_scratch_base(Gfx1250PrivateWave::kPrivateBase,
+                                             Gfx1250PrivateWave::kBackingBase | 0xff, 64),
+            0x1200'01ff'bfa4'4c00ULL);
+
+  // SCRATCH_BASE[56] is the top bit of the field, at bit 51 (wave32) or 50 (wave64).
+  // SCRATCH_BASE[57] is discarded rather than reaching the lane number at bit 52 or 51.
+  constexpr uint64_t kTopBits = uint64_t{3} << 56;
+  Gfx1250PrivateWave top_wave(32, kTopBits);
+  ASSERT_NE(top_wave.wf, nullptr);
+  EXPECT_EQ(top_wave.read_flat_scratch_base(Selector::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO),
+            Gfx1250PrivateWave::kPrivateBase | uint64_t{1} << 51);
+  EXPECT_EQ(amdgpu::encode_flat_scratch_base(Gfx1250PrivateWave::kPrivateBase, kTopBits, 64),
+            Gfx1250PrivateWave::kPrivateBase | uint64_t{1} << 57 | uint64_t{1} << 50);
+}
+
+// The generic pointer for (lane, private offset) that rocm-dbgapi builds
+// (generic_address_for_address_space + global_swizzled convert_from_global) is
+// what LLVM computes as (lane << 52) + src_flat_scratch_base + offset, and the
+// translation maps it back to the dword-interleaved backing address.
+TEST(Gfx1250AddrCalcTest, EncodedPrivatePointersRoundTripToTheInterleavedBacking) {
+  constexpr uint64_t kAlignedBase = Gfx1250PrivateWave::kBackingBase;
+  constexpr uint64_t kHighHalfBase = 0xff00'0000'0080'0000ULL;
+  constexpr uint64_t kWaveSize = 32;
+  // The second backing has the low SCRATCH_BASE bits that SRC_FLAT_SCRATCH_BASE drops set, so
+  // its pointers map to the first's aligned backing. The third lies in the high half of the
+  // 57-bit VA, which the translation returns in canonical form.
+  for (const uint64_t backing : {kAlignedBase, kAlignedBase | 0x7f, kHighHalfBase}) {
+    SCOPED_TRACE(backing);
+    const uint64_t aligned_base = backing & ~uint64_t{0x7f};
+    Gfx1250PrivateWave wave(kWaveSize, backing);
+    ASSERT_NE(wave.wf, nullptr);
+    const uint64_t base =
+        wave.read_flat_scratch_base(cdna5::OpSelSrc::OPR_SRC_SRC_FLAT_SCRATCH_BASE_LO);
+    const auto translate = [&](uint64_t pointer) {
+      return amdgpu::translate_flat_address(*wave.wf, pointer, 0,
+                                            amdgpu::FlatPrivateLayout::EncodedLane);
+    };
+    for (const uint64_t lane : {0u, 1u, 11u, 31u}) {
+      for (const uint64_t offset : {0u, 1u, 4u, 0x24u, 0xfcu, 0x1'0000u, 0xffff'fffcu}) {
+        SCOPED_TRACE(testing::Message() << "lane " << lane << " offset " << offset);
+        const uint64_t pointer = (lane << 52) + base + offset;
+        // rocm-dbgapi: the lane's byte in the scratch memory, with the lane id moved
+        // from global bits [6:2] up to [56:52], added to the private aperture base.
+        const auto global_address = [&](uint64_t scratch) {
+          return scratch + (offset / 4) * (kWaveSize * 4) + lane * 4 + offset % 4;
+        };
+        const uint64_t aligned_global = global_address(aligned_base);
+        const uint64_t swizzled = (lane << 52) |
+                                  (((aligned_global >> 7) & ((uint64_t{1} << 50) - 1)) << 2) |
+                                  (aligned_global & 3);
+        EXPECT_EQ(pointer, Gfx1250PrivateWave::kPrivateBase + swizzled);
+
+        const auto translated = translate(pointer);
+        EXPECT_TRUE(translated.private_address);
+        EXPECT_TRUE(translated.swizzled);
+        EXPECT_EQ(translated.value, aligned_global);
+      }
+    }
+    // The aperture tag selects scratch and the backing comes from the pointer bits, so addresses
+    // outside this wave's own scratch decode too: below it and 4 GiB beyond it.
+    EXPECT_EQ(translate(base - 4).value, aligned_base - kWaveSize * 4);
+    EXPECT_EQ(translate(base + (uint64_t{1} << 32)).value, aligned_base + (uint64_t{1} << 37));
+    // Other apertures, and the wave64 space that no CDNA5 wave uses, stay ordinary addresses.
+    const uint64_t not_private[] = {
+        backing,                    // the raw backing address
+        base ^ (uint64_t{1} << 58), // another aperture tag
+        base ^ (uint64_t{1} << 57), // the wave64 space
+        0x400000,                   // a plain global address
+    };
+    for (const uint64_t pointer : not_private) {
+      SCOPED_TRACE(pointer);
+      const auto translated = translate(pointer);
+      EXPECT_FALSE(translated.private_address);
+      EXPECT_EQ(translated.value, pointer);
+    }
+  }
+}
+
+// With no private aperture programmed the encoded tag is 0, which a pointer built from the
+// scratch base and a lane number would otherwise match. Such a wave has no private addresses.
+TEST(Gfx1250AddrCalcTest, UnprogrammedPrivateApertureNeverMatchesEncodedPointers) {
+  Gfx1250PrivateWave wave(32);
+  ASSERT_NE(wave.wf, nullptr);
+  wave.wf->set_apertures(0, 0, 0, 0, /*override_launch=*/true);
+  wave.wf->set_exec(1);
+  ASSERT_NE(wave.wf->scratch_base(), 0u);
+  ASSERT_NE(wave.wf->scratch_lane_size(), 0u);
+
+  constexpr uint64_t kLane = 1;
+  constexpr uint32_t kOffset = 0x10;
+  const uint64_t pointer =
+      amdgpu::encode_flat_scratch_base(0, wave.wf->scratch_base(), wave.wf->wf_size()) +
+      (kLane << 52) + kOffset;
+  const auto translated =
+      amdgpu::translate_flat_address(*wave.wf, pointer, 0, amdgpu::FlatPrivateLayout::EncodedLane);
+  EXPECT_FALSE(translated.private_address);
+  EXPECT_EQ(translated.value, pointer);
+
+  const uint32_t vbase = wave.wf->vgpr_alloc().base;
+  wave.cu->write_vgpr(vbase, 0, static_cast<uint32_t>(pointer));
+  wave.cu->write_vgpr(vbase + 1, 0, static_cast<uint32_t>(pointer >> 32));
+  cdna5::VflatMachineInst inst{};
+  inst.saddr = cdna5::OPR_SREG_NULL;
+  inst.vaddr = 0;
+  amdgpu::VectorMemState d(amdgpu::GLOBAL_MEM);
+  cdna5::flat_calculate_addresses(inst, *wave.wf, d);
+  EXPECT_EQ(d.per_lane_addr[0], pointer);
+  EXPECT_FALSE(d.scratch_swizzle);
+  EXPECT_FALSE(d.requires_scratch_backing);
+}
+
+// A CDNA5 CU starts from the GC 12.1 windows, which a standalone queue relies on, and explicit
+// programming still replaces them, including disabled apertures.
+TEST(Gfx1250AddrCalcTest, CuStartsFromTheGc121AperturesUntilProgrammed) {
+  ScopedIsaExecutionBackend execution_backend(&cdna5::execution_backend());
+  amdgpu::GpuMemory mem("gfx1250_default_apertures_mem");
+  amdgpu::L2Cache l2("gfx1250_default_apertures_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Cdna5;
+  cfg.num_wf_slots = 2;
+  cfg.sgprs_per_wf = 128;
+  cfg.vgprs_per_wf = 32;
+  auto cu = amdgpu::ComputeUnitCore::create("gfx1250_default_apertures_cu", cfg, &mem, &l2);
+  ASSERT_NE(cu, nullptr);
+  const auto *wave = cu->dispatch_wf(0, 0, 128, 32);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_EQ(wave->shared_aperture_base(), amdgpu::kGc121ShaderApertures.shared_base);
+  EXPECT_EQ(wave->shared_aperture_limit(), amdgpu::kGc121ShaderApertures.shared_limit);
+  EXPECT_EQ(wave->private_aperture_base(), amdgpu::kGc121ShaderApertures.private_base);
+  EXPECT_EQ(wave->private_aperture_limit(), amdgpu::kGc121ShaderApertures.private_limit);
+  cu->set_apertures(0, 0, 0, 0);
+  const auto *disabled = cu->dispatch_wf(0, 0, 128, 32);
+  ASSERT_NE(disabled, nullptr);
+  EXPECT_EQ(disabled->shared_aperture_base(), 0u);
+  EXPECT_EQ(disabled->private_aperture_base(), 0u);
+}
+
+// Only the CDNA5 SRC_FLAT_SCRATCH_BASE operand is encoded. The architected
+// SCRATCH_BASE, which the CWSR slot saves and rocm-dbgapi reads back as the raw
+// scratch address, and the operand on every other target keep the backing address.
+TEST(Gfx1250AddrCalcTest, ScratchBaseStaysRawWhereItIsArchitected) {
+  Gfx1250PrivateWave cdna5_wave(32);
+  ASSERT_NE(cdna5_wave.wf, nullptr);
+  EXPECT_EQ(cdna5_wave.wf->scratch_base(), Gfx1250PrivateWave::kBackingBase);
+  EXPECT_NE(amdgpu::flat_scratch_base_operand(*cdna5_wave.wf), Gfx1250PrivateWave::kBackingBase);
+
+  ScopedIsaExecutionBackend execution_backend_scope{&rdna4::execution_backend()};
+  amdgpu::GpuMemory mem("gfx12_flat_scratch_base_mem");
+  amdgpu::L2Cache l2("gfx12_flat_scratch_base_l2");
+  amdgpu::ComputeUnitCore::Config cfg{};
+  cfg.arch = rocjitsu::IsaFamily::Rdna4;
+  cfg.num_wf_slots = 1;
+  cfg.sgprs_per_wf = 128;
+  cfg.vgprs_per_wf = 32;
+  cfg.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("gfx12_flat_scratch_base_cu", cfg, &mem, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto *wf = cu->dispatch_wf(0, 0, 128, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_scratch_base(Gfx1250PrivateWave::kBackingBase);
+  wf->set_apertures(0, 0, Gfx1250PrivateWave::kPrivateBase,
+                    Gfx1250PrivateWave::kPrivateBase + 0xffff'ffffULL, /*override_launch=*/true);
+  EXPECT_EQ(amdgpu::flat_scratch_base_operand(*wf), Gfx1250PrivateWave::kBackingBase);
 }
 
 TEST(Gfx12AddrCalcTest, ScratchSignedOffsetsAreWidenedBeforeScalingAndAddressing) {
@@ -7432,7 +7672,8 @@ TEST(Gfx1250AddrCalcTest, DecodesBufferResourceFields) {
 
   cdna5::BufferResource resource =
       cdna5::decode_buffer_resource(words[0], words[1], words[2], words[3]);
-  EXPECT_EQ(resource.base_address, kBase);
+  // Bit 56 of the 57-bit base is set, so the base decodes to its canonical form.
+  EXPECT_EQ(resource.base_address, 0xff01'2345'6789'ABCDULL);
   EXPECT_EQ(resource.num_records, kNumRecords);
   EXPECT_EQ(resource.raw_stride, kRawStride);
   EXPECT_EQ(resource.stride_scale_encoding, 3);
@@ -7512,7 +7753,8 @@ TEST(Gfx1250AddrCalcTest, VbufferUses45BitBufferOffsetAnd57BitBase) {
   address_state.num_elems = 1;
   cdna5::mubuf_calculate_addresses(inst, *wf, address_state);
   EXPECT_EQ(address_state.lane_mask, 1ULL);
-  EXPECT_EQ(address_state.per_lane_addr[0], kBase + kOffset);
+  // kBase + kOffset in canonical form, as DRM maps the upper half.
+  EXPECT_EQ(address_state.per_lane_addr[0], 0xff00'0003'0000'1000ULL);
   expect_element_lane_masks(address_state.element_lane_masks, {1ULL});
 }
 
@@ -8140,6 +8382,8 @@ TEST(Gfx1250AddrCalcTest, VbufferSwizzlePreserves57BitBaseAndUsesLegalOffsets) {
   wf->set_exec(1ULL);
 
   constexpr uint64_t kBase = (uint64_t{1} << 56) | 0x1000;
+  // Bit 56 of the 57-bit base is set, so accesses use its canonical form.
+  constexpr uint64_t kAddress = 0xff00'0000'0000'1000ULL;
   constexpr uint32_t kStride = 64;
   constexpr uint32_t kSoffset = 5;
   constexpr uint32_t kIoffset = 11;
@@ -8167,7 +8411,7 @@ TEST(Gfx1250AddrCalcTest, VbufferSwizzlePreserves57BitBaseAndUsesLegalOffsets) {
   indexed_state.elem_size = 4;
   indexed_state.num_elems = 1;
   cdna5::mubuf_calculate_addresses(inst, *wf, indexed_state);
-  EXPECT_EQ(indexed_state.per_lane_addr[0], kBase + kExpectedIndexedOffset);
+  EXPECT_EQ(indexed_state.per_lane_addr[0], kAddress + kExpectedIndexedOffset);
 
   inst.idxen = 0;
   inst.offen = 1;
@@ -8176,7 +8420,7 @@ TEST(Gfx1250AddrCalcTest, VbufferSwizzlePreserves57BitBaseAndUsesLegalOffsets) {
   offset_state.elem_size = 4;
   offset_state.num_elems = 1;
   cdna5::mubuf_calculate_addresses(inst, *wf, offset_state);
-  EXPECT_EQ(offset_state.per_lane_addr[0], kBase + kExpectedOffsetOnlyOffset);
+  EXPECT_EQ(offset_state.per_lane_addr[0], kAddress + kExpectedOffsetOnlyOffset);
 
   inst.offen = 0;
   inst.soffset = cdna5::OPR_SREG_NULL;
@@ -8186,7 +8430,7 @@ TEST(Gfx1250AddrCalcTest, VbufferSwizzlePreserves57BitBaseAndUsesLegalOffsets) {
   immediate_state.num_elems = 1;
   cdna5::mubuf_calculate_addresses(inst, *wf, immediate_state);
   constexpr uint64_t kExpectedImmediateOffset = 268'434'959;
-  EXPECT_EQ(immediate_state.per_lane_addr[0], kBase + kExpectedImmediateOffset);
+  EXPECT_EQ(immediate_state.per_lane_addr[0], kAddress + kExpectedImmediateOffset);
 }
 
 TEST(Gfx1250AddrCalcTest, VbufferStrideScaleAppliesToSwizzledAndLinearAddresses) {

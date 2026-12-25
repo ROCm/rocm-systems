@@ -1159,6 +1159,68 @@ TEST(CommandProcessorTest, Cdna5RuntimeScratchAcceptsTargetGranules) {
   EXPECT_FALSE(f.cp()->queue_faulted_for_test(19, 7));
 }
 
+// No driver programs SH_MEM_BASES for a standalone CDNA5 queue, so its waves start from the
+// GC 12.1 windows, and the pointer each wave builds from SRC_FLAT_SCRATCH_BASE reaches its own
+// scratch backing.
+TEST(CommandProcessorTest, Cdna5StandaloneQueueReadsScratchThroughGenericPointers) {
+  using namespace rocjitsu::amdhsa;
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("cdna5", 1, 2));
+  constexpr uint64_t kRing = 0xF0000000, kQueue = 0xF0010000, kDoorbell = 0xF0020000;
+  constexpr uint64_t kBacking = 0x800000, kStride = 1536;
+  constexpr uint32_t kSlots = 2, kValue = 0x1234abcd;
+  util::FailureOr<uint32_t> endpgm = build_s_endpgm(f.cu()->arch());
+  ASSERT_TRUE(endpgm.succeeded());
+  // s_mov_b64 s[4:5], src_flat_scratch_base; v_mov_b32 v0, s4; v_mov_b32 v1, s5;
+  // flat_load_b32 v2, v[0:1]; s_wait_loadcnt 0; s_endpgm
+  const auto load =
+      cdna5::build_vflat(cdna5::kFlatLoadB32Vflat, {.saddr = 124, .vdst = 2, .vaddr = 0});
+  const uint32_t code[] = {cdna5::build_sop1(cdna5::kSMovB64Sop1, {.ssrc0 = 230, .sdst = 4})[0],
+                           cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 4, .vdst = 0})[0],
+                           cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 5, .vdst = 1})[0],
+                           load[0],
+                           load[1],
+                           load[2],
+                           cdna5::build_sopp(cdna5::kSWaitLoadcntSopp)[0],
+                           endpgm.value()};
+  const uint64_t kernel = f.write_kernel(0x1000, code, sizeof(code));
+  f.mem()->write32(kernel + offsetof(kernel_descriptor_t, private_segment_fixed_size), 48);
+  for (uint32_t slot = 0; slot < kSlots; ++slot) {
+    f.mem()->write32(kBacking + slot * kStride, kValue + slot);
+  }
+  f.mem()->write64(kQueue + offsetof(amd_queue_t, scratch_backing_memory_location), kBacking);
+  f.mem()->write32(kQueue + offsetof(amd_queue_t, compute_tmpring_size), kSlots | (6u << 12));
+  f.mem()->write64(kQueue + offsetof(amd_queue_t, read_dispatch_id), 0);
+  f.mem()->write64(kQueue + offsetof(amd_queue_t, write_dispatch_id), 1);
+  f.mem()->write64(kDoorbell, 1);
+  auto packet = make_dispatch_packet(kernel, 0, 64, 64);
+  f.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet), kRing);
+  amdgpu::ComputeQueueConfig queue{};
+  queue.process_id = 0; // The waves address the fixture's memory directly.
+  queue.queue_id = 21;
+  queue.ring_base_va = kRing;
+  queue.ring_size = amdgpu::kAqlPacketBytes;
+  queue.read_ptr_va = kQueue + offsetof(amd_queue_t, read_dispatch_id);
+  queue.write_ptr_va = kQueue + offsetof(amd_queue_t, write_dispatch_id);
+  queue.doorbell_va = kDoorbell;
+  queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
+  queue.uses_kfd_queue_abi = true;
+  queue.queue_desc_va = kQueue;
+  ASSERT_NE(f.cp()->register_queue(std::move(queue)), 0u);
+  auto *snapshots = f.capture_halts();
+  f.engine->schedule_event_now(f.cp()->doorbell_event());
+  f.engine->run();
+  ASSERT_EQ(snapshots->snapshots().size(), 2u);
+  for (const auto &wave : snapshots->snapshots()) {
+    ASSERT_LT(wave.scratch_scoreboard_id, kSlots);
+    EXPECT_EQ(wave.scratch_base, kBacking + wave.scratch_scoreboard_id * kStride);
+    for (const uint32_t lane : {0u, 31u}) {
+      EXPECT_EQ(wave.vgpr(2, lane), kValue + wave.scratch_scoreboard_id) << "lane " << lane;
+    }
+  }
+  EXPECT_FALSE(f.cp()->queue_faulted_for_test(21, 0));
+}
+
 TEST(CommandProcessorTest, AqlPublicationAcceptsOutOfOrderDoorbells) {
   constexpr uint32_t kQueueId = 20;
   constexpr uint64_t kRing = 0xF0100000;

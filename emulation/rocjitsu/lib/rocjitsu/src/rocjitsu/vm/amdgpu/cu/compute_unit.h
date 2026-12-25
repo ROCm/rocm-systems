@@ -75,6 +75,17 @@ struct ShaderApertures {
   uint64_t shared_limit = 0;
   uint64_t private_base = 0;
   uint64_t private_limit = 0;
+
+  bool operator==(const ShaderApertures &) const = default;
+};
+
+/// GC 12.1 (CDNA5) apertures as the amdgpu KFD programs them (kfd_init_apertures_v12): a 4 GiB
+/// LDS window at 2^61 and a 2^57-byte private window at 2^60.
+inline constexpr ShaderApertures kGc121ShaderApertures{
+    .shared_base = uint64_t{1} << 61,
+    .shared_limit = (uint64_t{1} << 61) + 0xFFFFFFFF,
+    .private_base = uint64_t{1} << 60,
+    .private_limit = (uint64_t{1} << 60) + (uint64_t{1} << 57) - 1,
 };
 
 /// @brief Reporting policy for pending memory-result register accesses.
@@ -1477,6 +1488,12 @@ public:
     private_aperture_base_ = private_base;
     private_aperture_limit_ = private_limit;
     flat_pointer32_ = arch() == rocjitsu::IsaFamily::Rdna1 && ptr32;
+  }
+
+  /// @brief CU fallback apertures that new waves copy.
+  ShaderApertures launch_apertures() const {
+    return {shared_aperture_base_, shared_aperture_limit_, private_aperture_base_,
+            private_aperture_limit_};
   }
 
   /// @brief Program the shader aperture register bank selected by a guest VMID.

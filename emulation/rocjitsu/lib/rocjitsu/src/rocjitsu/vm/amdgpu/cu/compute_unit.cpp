@@ -509,6 +509,13 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
 
   direct_alu_hints_ = config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
                       config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
+  // No driver programs SH_MEM_BASES for a standalone queue, so CDNA5 starts from the windows the
+  // amdgpu KFD programs. KFD and guest programming still replace them, including a guest bank
+  // that disables an aperture.
+  if (config.arch == IsaFamily::Cdna5) {
+    set_apertures(kGc121ShaderApertures.shared_base, kGc121ShaderApertures.shared_limit,
+                  kGc121ShaderApertures.private_base, kGc121ShaderApertures.private_limit);
+  }
 
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.

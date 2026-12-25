@@ -51,6 +51,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
@@ -1375,6 +1376,8 @@ TEST(Gfx1250MemoryExecutionHarness, B64AtomicsPreflightEveryParticipatingLane) {
       cfg.vgprs_per_wf = 32;
       cfg.lds_size_kb = 64;
       Gfx1250MemoryTestCu cu("atomic", cfg, &memory, &l2);
+      constexpr uint64_t private_base = 0x1000'0000'0000'0000ULL;
+      cu.set_apertures(0, 0, private_base, private_base + 0xffff);
       auto *wf = cu.dispatch_wf(0, 0, 128, 32, 32);
       ASSERT_NE(wf, nullptr);
       wf->set_exec(3);
@@ -1385,7 +1388,11 @@ TEST(Gfx1250MemoryExecutionHarness, B64AtomicsPreflightEveryParticipatingLane) {
       constexpr uint64_t global = 0x2000;
       constexpr uint32_t lds_offset = 16;
       const uint64_t base = local ? lds_offset : global;
-      const uint64_t second = valid ? base + 8 : local ? base + 4 : (uint64_t{1} << 52) | 0x10000;
+      const uint64_t second =
+          valid ? base + 8
+          : local
+              ? base + 4
+              : amdgpu::encode_flat_scratch_base(private_base, 0x10000, 32) + (uint64_t{1} << 52);
       const uint32_t vgpr = wf->vgpr_alloc().base;
       for (unsigned lane = 0; lane < 2; ++lane) {
         const uint64_t address = lane ? second : base;
@@ -1511,7 +1518,9 @@ template <typename Isa> void check_mixed_flat_global_scratch_lds(rocjitsu::IsaFa
       cfg.lds_size_kb = 64;
       MemoryTestCu<Isa> cu("three_way_flat", cfg, &memory, &l2);
       constexpr uint64_t shared_base = uint64_t{1} << 48;
-      constexpr uint64_t private_base = uint64_t{2} << 48;
+      // CDNA5 matches a pointer's top bits against the private aperture tag.
+      const uint64_t private_base =
+          arch == rocjitsu::IsaFamily::Cdna5 ? 0x1000'0000'0000'0000ULL : uint64_t{2} << 48;
       constexpr uint64_t global_base = 0x4000;
       constexpr uint64_t scratch_base = 0x8000;
       constexpr uint32_t offset = 32;
@@ -1550,7 +1559,9 @@ template <typename Isa> void check_mixed_flat_global_scratch_lds(rocjitsu::IsaFa
         // CDNA5 private pointers encode the lane above bit 51. RDNA4 pointers
         // instead identify the private aperture; the issuing lane selects backing.
         const uint64_t private_address =
-            is_cdna5 ? scratch_base + offset + (uint64_t{lane} << 52) : private_base + offset;
+            is_cdna5 ? amdgpu::encode_flat_scratch_base(private_base, scratch_base, 32) + offset +
+                           (uint64_t{lane} << 52)
+                     : private_base + offset;
         const uint64_t address = lane == global_lane   ? global_base + lane * 128 + offset
                                  : lane == shared_lane ? shared_base + lane * 128 + offset
                                                        : private_address;
@@ -1622,6 +1633,61 @@ template <typename Isa> void check_mixed_flat_global_scratch_lds(rocjitsu::IsaFa
 
 TEST(Gfx1250MemoryExecutionHarness, MixedFlatGlobalScratchAndLdsPreserveCanaries) {
   check_mixed_flat_global_scratch_lds<cdna5::Isa>(rocjitsu::IsaFamily::Cdna5);
+}
+
+// Globally addressable scratch: one wave's generic private pointer, shared as through LDS, reaches
+// that wave's scratch from another wave whose own scratch lies above it, so the pointer falls below
+// the reader's own window, or does not exist.
+TEST(Gfx1250MemoryExecutionHarness, FlatReachesAnotherWavesScratchThroughItsPrivatePointer) {
+  constexpr uint64_t kPrivateBase = 0x1000'0000'0000'0000ULL;
+  constexpr uint64_t kWriterScratch = 0x800000;
+  constexpr uint32_t kLane = 3, kOffset = 0x40, kValue = 0x5ca1ab1e, kCanary = 0xdeadbeef;
+  for (const uint64_t reader_scratch : {uint64_t{0x900000}, uint64_t{0}}) {
+    SCOPED_TRACE(reader_scratch);
+    amdgpu::GpuMemory memory("cross_wave_scratch_memory");
+    amdgpu::L2Cache l2("cross_wave_scratch_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = rocjitsu::IsaFamily::Cdna5;
+    cfg.num_wf_slots = 2;
+    cfg.sgprs_per_wf = 128;
+    cfg.vgprs_per_wf = 256;
+    MemoryTestCu<cdna5::Isa> cu("cross_wave_scratch", cfg, &memory, &l2);
+    cu.set_apertures(0, 0, kPrivateBase, kPrivateBase + (uint64_t{1} << 57) - 1);
+    auto *writer = cu.dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    auto *reader = cu.dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(writer, nullptr);
+    ASSERT_NE(reader, nullptr);
+    writer->set_scratch_base(kWriterScratch);
+    writer->set_scratch_lane_size(0x100);
+    reader->set_scratch_base(reader_scratch);
+    reader->set_scratch_lane_size(reader_scratch ? 0x100 : 0);
+    const uint64_t pointer = amdgpu::encode_flat_scratch_base(kPrivateBase, kWriterScratch, 32) +
+                             (uint64_t{kLane} << 52) + kOffset;
+    auto decoder = Decoder::create(cfg.arch);
+    const auto run = [&](amdgpu::Wavefront &wave, uint16_t opcode, uint8_t vdst, uint8_t vsrc) {
+      const uint32_t vb = wave.vgpr_alloc().base;
+      wave.set_exec(uint64_t{1} << kLane);
+      cu.write_vgpr(vb, kLane, static_cast<uint32_t>(pointer));
+      cu.write_vgpr(vb + 1, kLane, static_cast<uint32_t>(pointer >> 32));
+      const auto words =
+          cdna5::build_vflat(opcode, {.saddr = 124, .vdst = vdst, .vsrc = vsrc, .vaddr = 0});
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+      ASSERT_NE(inst, nullptr);
+      ASSERT_TRUE(cu.execute_instruction(inst.get(), wave).succeeded());
+      ASSERT_EQ(cu.route_memory_inst(inst, wave), amdgpu::VmAccessOutcome::Complete);
+      cu.flush_all();
+      EXPECT_TRUE(wave.wait_counters().empty());
+    };
+    cu.write_vgpr(writer->vgpr_alloc().base + 2, kLane, kValue);
+    run(*writer, cdna5::kFlatStoreB32Vflat, 0, 2);
+    EXPECT_EQ(memory.read32(amdgpu::scratch_lane_address(kWriterScratch, kOffset, kLane, 32)),
+              kValue);
+    cu.write_vgpr(reader->vgpr_alloc().base + 3, kLane, kCanary);
+    run(*reader, cdna5::kFlatLoadB32Vflat, 3, 0);
+    EXPECT_EQ(cu.read_vgpr(reader->vgpr_alloc().base + 3, kLane), kValue);
+    writer->halt();
+    reader->halt();
+  }
 }
 
 TEST(Gfx1250MemoryExecutionHarness, UnalignedScratchUsesExactByteOffset) {
