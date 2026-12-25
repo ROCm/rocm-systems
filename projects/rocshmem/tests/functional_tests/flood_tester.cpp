@@ -33,8 +33,8 @@ using namespace rocshmem;
  *****************************************************************************/
 template <TestType Type>
 __global__ void FloodTest(int loop, int skip, long long int* start_time, long long int* end_time,
-                          uint64_t* r_buf, uint64_t* s_buf, ShmemContextType ctx_type,
-                          int wf_size) {
+                          uint64_t* r_buf, uint64_t* s_buf, ShmemContextType ctx_type, int wf_size,
+                          bool default_ctx) {
   __shared__ rocshmem_ctx_t ctx;
 
   /**
@@ -46,7 +46,12 @@ __global__ void FloodTest(int loop, int skip, long long int* start_time, long lo
    */
   __shared__ long long int wf_start_time[32];
 
-  rocshmem_wg_ctx_create(ctx_type, &ctx);
+  // default_ctx: every WG shares ROCSHMEM_CTX_DEFAULT (and its QPs) instead of a private context
+  if (get_flat_block_id() == 0)
+    ctx = ROCSHMEM_CTX_DEFAULT;
+  if (!default_ctx)
+    rocshmem_wg_ctx_create(ctx_type, &ctx);
+  __syncthreads();
 
   int num_pe{rocshmem_ctx_n_pes(ctx)};
   int num_wg{get_grid_num_blocks()};
@@ -108,7 +113,8 @@ __global__ void FloodTest(int loop, int skip, long long int* start_time, long lo
     start_time[wg_id] = wf_start_time[0];
   }
 
-  rocshmem_wg_ctx_destroy(&ctx);
+  if (!default_ctx)
+    rocshmem_wg_ctx_destroy(&ctx);
 }
 
 static __global__ void verify_results_kernel(uint64_t* dest, [[maybe_unused]] size_t buf_size,
@@ -206,29 +212,33 @@ void FloodTester::launchKernel(dim3 gridSize, dim3 blockSize, int loop,
   switch (_type) {
   case FloodPutTestType:
     hipLaunchKernelGGL(FloodTest<FloodPutTestType>, gridSize, blockSize, shared_bytes, stream, loop,
-                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size);
+                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size,
+                       args.default_ctx);
     break;
   case FloodPutNBITestType:
     hipLaunchKernelGGL(FloodTest<FloodPutNBITestType>, gridSize, blockSize, shared_bytes, stream,
-                       loop, args.skip, start_time, end_time, r_buf, s_buf, _shmem_context,
-                       wf_size);
+                       loop, args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size,
+                       args.default_ctx);
     break;
   case FloodPTestType:
     hipLaunchKernelGGL(FloodTest<FloodPTestType>, gridSize, blockSize, shared_bytes, stream, loop,
-                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size);
+                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size,
+                       args.default_ctx);
     break;
   case FloodGetTestType:
     hipLaunchKernelGGL(FloodTest<FloodGetTestType>, gridSize, blockSize, shared_bytes, stream, loop,
-                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size);
+                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size,
+                       args.default_ctx);
     break;
   case FloodGetNBITestType:
     hipLaunchKernelGGL(FloodTest<FloodGetNBITestType>, gridSize, blockSize, shared_bytes, stream,
-                       loop, args.skip, start_time, end_time, r_buf, s_buf, _shmem_context,
-                       wf_size);
+                       loop, args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size,
+                       args.default_ctx);
     break;
   case FloodGTestType:
     hipLaunchKernelGGL(FloodTest<FloodGTestType>, gridSize, blockSize, shared_bytes, stream, loop,
-                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size);
+                       args.skip, start_time, end_time, r_buf, s_buf, _shmem_context, wf_size,
+                       args.default_ctx);
     break;
   default:
     std::cerr << "Invalid Test: unhandled TestType " << _type << " in FloodTester::launchKernel"
