@@ -37,13 +37,19 @@ test_categories:
       - "full_regression"
       - "microtest"
 
-# The whole host tree runs in ~30s instrumented, and touches no GPU and no network, so nothing
-# here should approach 120s: a run that does has a hang in it, not a slow machine. The per-binary
-# yamls this replaces each allowed 600s, which for one sub-second binary said nothing at all.
+# Timed on a 32-thread laptop, install.sh --debug --enable-code-coverage -t: the whole run took
+# 13s and its slowest binary 13s; with --address-sanitizer, 25s and 20s. Its binaries' cases
+# add up to ~75s under ASan, which is about what a run with one core would take.
+#
+# RCCL_HOST_DISPATCH_CHILD_TIMEOUT is the hang guard: a binary still running after it is killed
+# and reported by name, and the run goes on. The ctest timeout is only a backstop, above any
+# honest run on a small machine plus one binary's timeout.
 execution_settings:
+  environment:
+    RCCL_HOST_DISPATCH_CHILD_TIMEOUT: "120"
   timeout_multiplier: 1
   category_timeouts:
-    quick: 120
-    standard: 120
-    comprehensive: 120
-    full: 120
+    quick: 600
+    standard: 600
+    comprehensive: 600
+    full: 600

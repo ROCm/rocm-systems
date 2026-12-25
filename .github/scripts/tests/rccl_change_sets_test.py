@@ -25,8 +25,7 @@ EXAMPLES = {
             "projects/rccl/test/host/CMakeLists.txt",
             "projects/rccl/test/host/run_host_tests.sh",
             "projects/rccl/test/host/fakes/os_fakes.cc",
-            "projects/rccl/test/test_categories_micro.yaml",
-            "projects/rccl/test/test_categories_micro_net.yaml",
+            "projects/rccl/test/test_categories_host_all.yaml",
         ],
         [
             "projects/rccl/test/host",
@@ -38,8 +37,10 @@ EXAMPLES = {
             "projects/rccl/test/test_categories.yaml",
             "projects/rccl/test/test_categories_fixtures.yaml",
             "projects/rccl/test/test_categories_mpi.yaml",
-            "projects/rccl/test/test_categories_micro.yml",
-            "projects/rccl/test/test_categories_microbench.yaml",
+            "projects/rccl/test/test_categories_host_all.yml",
+            "projects/rccl/test/test_categories_host_allreduce.yaml",
+            "projects/rccl/test/test_categories_host.yaml",
+            "projects/rccl/test/test_categories_micro.yaml",
         ],
     ),
     "test runner": (

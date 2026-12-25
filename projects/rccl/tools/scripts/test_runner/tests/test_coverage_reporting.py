@@ -450,18 +450,21 @@ class CoverageReportingTest(unittest.TestCase):
 
             self.assertFalse([c for c in recorded if "export" in c or "--add-tracefile" in c])
 
-    def test_host_tracefile_is_found_where_run_host_tests_writes_it(self):
-        # Found by the path it is written to, under the configured workdir -- not by
-        # searching, which would pick up a tracefile from some unrelated tree.
+    def test_a_tracefile_run_host_tests_left_is_used_only_when_named(self):
+        # It is from another run: found unasked, it would report that run's host
+        # coverage as this one's whenever this run wrote none of its own.
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             executor, _ = self._coverage_executor(root)
             written = Path(executor.paths["workdir"], "test", "host", "build", "coverage")
             written.mkdir(parents=True)
-            (written / "host-coverage.lcov").write_text("TN:\nend_of_record\n")
+            named = written / "host-coverage.lcov"
+            named.write_text("TN:\nend_of_record\n")
 
-            self.assertEqual(executor._host_coverage_tracefile(),
-                             str(written / "host-coverage.lcov"))
+            self.assertIsNone(executor._host_coverage_tracefile())
+
+            executor.args = _args(host_coverage_lcov=str(named))
+            self.assertEqual(executor._host_coverage_tracefile(), str(named))
 
     def test_host_tracefile_is_taken_from_where_this_run_wrote_it(self):
         # When this runner drives the host binary itself, LLVM_PROFILE_FILE points at
