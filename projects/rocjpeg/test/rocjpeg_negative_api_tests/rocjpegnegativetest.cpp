@@ -22,7 +22,15 @@ THE SOFTWARE.
 
 #include "rocjpeg_api_negative_tests.h"
 
+#include <cstdlib>
+#include <cstring>
+
 int main(int argc, char **argv) {
+    // TestInaccessibleDestinationDecode starts this executable again with these arguments to run its decodes in a
+    // child process.
+    if (argc == 5 && std::strcmp(argv[1], RocJpegApiNegativeTests::kInaccessibleDestinationChildArg) == 0) {
+        return RocJpegApiNegativeTests::RunInaccessibleDestinationChild(std::atoi(argv[2]), std::atoi(argv[3]), std::atol(argv[4]));
+    }
     RocJpegApiNegativeTests rocjpeg_negative_test;
     if (rocjpeg_negative_test.RunTests()) {
         std::cout << "Test Failed!" << std::endl;

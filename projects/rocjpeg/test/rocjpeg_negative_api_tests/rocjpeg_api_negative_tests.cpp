@@ -25,9 +25,17 @@ THE SOFTWARE.
 
 #include <hip/hip_runtime_api.h>
 
+#include <signal.h>
+#include <spawn.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +44,8 @@ THE SOFTWARE.
 #include <sstream>
 #include <thread>
 #include <utility>
+
+extern char **environ;
 
 namespace {
 
@@ -1364,6 +1374,105 @@ RocJpegDecodeParams OutputFormatDecodeParams(int32_t output_format) {
     static_assert(sizeof(decode_params.output_format) == sizeof(output_format), "RocJpegOutputFormat is not 32 bits wide");
     std::memcpy(&decode_params.output_format, &output_format, sizeof(output_format));
     return decode_params;
+}
+
+/** @brief How long a child process of TestInaccessibleDestinationDecode may run before it counts as hung. */
+constexpr int kChildTimeoutSeconds = 60;
+
+/**
+ * @brief The size of each allocation that RunInaccessibleDestinationChild makes for output buffers.
+ *
+ * The runtime gives an allocation of more than 2 MiB a memory block of its own, while smaller allocations can share
+ * one. When the devices are peers, the first copy into memory of another device makes HIP map that memory for the
+ * devices that can access it, and the runtime maps its whole block, so a copy into one buffer could make another
+ * accessible if they shared a block.
+ */
+constexpr size_t kOwnBlockBytes = 4 << 20;
+
+/**
+ * @brief Gives SIGCHLD its default action while it exists, and then restores the previous one.
+ *
+ * The test can inherit SIGCHLD ignored from the process that started it. The system then reaps a child itself, and
+ * waitpid cannot wait for it.
+ */
+class DefaultSigchldAction {
+  public:
+    DefaultSigchldAction() {
+        struct sigaction action = {};
+        action.sa_handler = SIG_DFL;
+        sigemptyset(&action.sa_mask);
+        restore_ = sigaction(SIGCHLD, &action, &previous_) == 0;
+    }
+    ~DefaultSigchldAction() {
+        if (restore_) {
+            (void)sigaction(SIGCHLD, &previous_, nullptr);
+        }
+    }
+    DefaultSigchldAction(const DefaultSigchldAction &) = delete;
+    DefaultSigchldAction &operator=(const DefaultSigchldAction &) = delete;
+
+  private:
+    struct sigaction previous_ = {};
+    bool restore_ = false;
+};
+
+/**
+ * @brief Runs RocJpegApiNegativeTests::RunInaccessibleDestinationChild for one direction in a new process of this
+ *        executable, and waits for it, killing it if it has not finished within kChildTimeoutSeconds.
+ *
+ * @param handle_device The device the decoder handle is created on.
+ * @param destination_device The device the output buffers are allocated on.
+ * @return The exit code of the child process, or -1 if it could not be started, was killed by a signal or timed out.
+ */
+int RunInaccessibleDestinationChildProcess(int handle_device, int destination_device) {
+    const std::string label = "with a handle on device " + std::to_string(handle_device) + " into memory of device " +
+                              std::to_string(destination_device);
+    const std::string args[] = {"/proc/self/exe", RocJpegApiNegativeTests::kInaccessibleDestinationChildArg,
+                                std::to_string(handle_device), std::to_string(destination_device),
+                                std::to_string(static_cast<long>(getpid()))};
+    char *const argv[] = {const_cast<char *>(args[0].c_str()), const_cast<char *>(args[1].c_str()),
+                          const_cast<char *>(args[2].c_str()), const_cast<char *>(args[3].c_str()),
+                          const_cast<char *>(args[4].c_str()), nullptr};
+    // Flush, so that what this process printed so far comes before the output of the child.
+    std::cout << std::flush;
+    std::cerr << std::flush;
+    const DefaultSigchldAction sigchld_action;
+    pid_t pid = 0;
+    const int spawn_error = posix_spawn(&pid, args[0].c_str(), nullptr, nullptr, argv, environ);
+    if (spawn_error != 0) {
+        std::cerr << "Failed to start the child process for decoding " << label << ": posix_spawn returned " << spawn_error << std::endl;
+        return -1;
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kChildTimeoutSeconds);
+    int wait_status = 0;
+    for (;;) {
+        const pid_t waited = waitpid(pid, &wait_status, WNOHANG);
+        if (waited == pid) {
+            break;
+        }
+        if (waited < 0 && errno != EINTR) {
+            const int wait_errno = errno;
+            std::cerr << "Failed to wait for the child process decoding " << label << ": waitpid failed with errno " << wait_errno << std::endl;
+            // ECHILD means that the child is gone, and its process ID may belong to another process by now.
+            if (wait_errno != ECHILD) {
+                (void)kill(pid, SIGKILL);
+                (void)waitpid(pid, &wait_status, 0);
+            }
+            return -1;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            (void)kill(pid, SIGKILL);
+            (void)waitpid(pid, &wait_status, 0);
+            std::cerr << "Decoding " << label << " did not finish within " << kChildTimeoutSeconds << " seconds" << std::endl;
+            return -1;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (WIFSIGNALED(wait_status)) {
+        std::cerr << "The child process decoding " << label << " was killed by signal " << WTERMSIG(wait_status) << std::endl;
+        return -1;
+    }
+    return WIFEXITED(wait_status) ? WEXITSTATUS(wait_status) : -1;
 }
 
 }  // namespace
@@ -4128,12 +4237,765 @@ int RocJpegApiNegativeTests::TestOddDimensionChroma() {
     return result;
 }
 
+int RocJpegApiNegativeTests::TestInaccessibleDestinationDecode() {
+    std::cout << "info: Executing decode tests into memory of another GPU" << std::endl;
+    int num_devices = 0;
+    if (hipGetDeviceCount(&num_devices) != hipSuccess || num_devices < 2) {
+        std::cout << "info: Skipping the decode tests into memory of another GPU, which need at least two GPUs" << std::endl;
+        return EXIT_SUCCESS;
+    }
+    const int last_device = num_devices - 1;
+    const struct {
+        int handle_device;
+        int destination_device;
+    } directions[] = {{last_device, 0}, {0, last_device}};
+    for (const auto &[handle_device, destination_device] : directions) {
+        // A fresh process also starts without the mappings that earlier tests may have made between the devices.
+        const int exit_code = RunInaccessibleDestinationChildProcess(handle_device, destination_device);
+        if (exit_code != EXIT_SUCCESS && exit_code != kChildSkipped) {
+            std::cerr << "Decoding with a handle on device " << handle_device << " into memory of device " << destination_device
+                      << " failed in the child process, which returned " << exit_code << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+int RocJpegApiNegativeTests::RunInaccessibleDestinationChild(int handle_device, int destination_device, long parent_pid) {
+    // Exit with the test: CTest kills a test that runs too long, and a child that hung or faulted a GPU would otherwise
+    // outlive it. Checking the parent covers a test that was killed before this call.
+    (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (static_cast<long>(getppid()) != parent_pid) {
+        std::cerr << "The test process " << parent_pid << " that started this child process is gone" << std::endl;
+        return EXIT_FAILURE;
+    }
+    const std::string direction = "with a handle on device " + std::to_string(handle_device) + " into memory of device " +
+                                  std::to_string(destination_device);
+    std::cout << "info: Decoding " << direction << std::endl;
+    // The outputs. rocJPEG writes the first six with a kernel: RGB and RGB planar from a YUV image, the chroma planes of
+    // YUV planar from a 4:2:0 image and, where 4:2:2 images decode to packed YUYV, Y, YUV planar and, on GPUs that do
+    // not crop in hardware, a native output cropped from an odd column. Some GPUs write some of them with a copy
+    // instead. Every GPU writes the last two, Y and native from a 4:2:0 image, with copies only, which HIP makes
+    // whether or not handle_device can access the memory, directly between peers and through host memory otherwise, so
+    // they must succeed. Each plane is given as its pitch and number of rows.
+    struct Output {
+        std::string name;
+        const std::vector<uint8_t> *jpeg;
+        RocJpegOutputFormat output_format;
+        int16_t crop_left;
+        std::vector<std::pair<uint32_t, uint32_t>> planes;
+        bool copy_only;
+    };
+    constexpr size_t kRgb = 0;
+    constexpr size_t kYuvPlanar420 = 2;
+    constexpr size_t kY420 = 6;
+    const std::vector<Output> outputs = {
+        {"the 4:2:0 image to ROCJPEG_OUTPUT_RGB", &CrossDeviceJpeg(), ROCJPEG_OUTPUT_RGB, 0, {{64 * 3, 64}}, false},
+        {"the 4:2:0 image to ROCJPEG_OUTPUT_RGB_PLANAR", &CrossDeviceJpeg(), ROCJPEG_OUTPUT_RGB_PLANAR, 0, {{64, 64}, {64, 64}, {64, 64}}, false},
+        {"the 4:2:0 image to ROCJPEG_OUTPUT_YUV_PLANAR", &CrossDeviceJpeg(), ROCJPEG_OUTPUT_YUV_PLANAR, 0, {{64, 64}, {32, 32}, {32, 32}}, false},
+        {"the 4:2:2 image to ROCJPEG_OUTPUT_Y", &Gradient422Jpeg(), ROCJPEG_OUTPUT_Y, 0, {{64, 64}}, false},
+        {"the 4:2:2 image to ROCJPEG_OUTPUT_YUV_PLANAR", &Gradient422Jpeg(), ROCJPEG_OUTPUT_YUV_PLANAR, 0, {{64, 64}, {32, 64}, {32, 64}}, false},
+        {"the 4:2:2 image cropped from column 1 to ROCJPEG_OUTPUT_NATIVE", &Gradient422Jpeg(), ROCJPEG_OUTPUT_NATIVE, 1, {{128, 64}}, false},
+        {"the 4:2:0 image to ROCJPEG_OUTPUT_Y", &CrossDeviceJpeg(), ROCJPEG_OUTPUT_Y, 0, {{64, 64}}, true},
+        {"the 4:2:0 image to ROCJPEG_OUTPUT_NATIVE", &CrossDeviceJpeg(), ROCJPEG_OUTPUT_NATIVE, 0, {{64, 64}, {64, 32}}, true},
+    };
+    auto decode_params_of = [](const Output &output) {
+        RocJpegDecodeParams decode_params = {};
+        decode_params.output_format = output.output_format;
+        if (output.crop_left != 0) {
+            decode_params.crop_rectangle.left = output.crop_left;
+            decode_params.crop_rectangle.right = 64;
+            decode_params.crop_rectangle.bottom = 64;
+        }
+        return decode_params;
+    };
+    // Describes a failed HIP call with its status.
+    auto hip_failure = [](const std::string &call, hipError_t status) {
+        return call + " returned " + hipGetErrorName(status) + " (" + std::to_string(static_cast<int>(status)) + ")";
+    };
+    // allocate, fill and read return an empty string on success, or the HIP call that failed.
+    // allocate puts the planes of an output on a device, each in an allocation of kOwnBlockBytes, or all in one.
+    auto allocate = [&](int device, const Output &output, bool one_allocation,
+                        std::vector<std::unique_ptr<void, HipBufferDeleter>> &owners, RocJpegImage &image) {
+        image = {};
+        hipError_t status = hipSetDevice(device);
+        if (status != hipSuccess) {
+            return hip_failure("hipSetDevice(" + std::to_string(device) + ")", status);
+        }
+        uint8_t *allocation = nullptr;
+        size_t offset = 0;
+        for (size_t p = 0; p < output.planes.size(); p++) {
+            if (allocation == nullptr || !one_allocation) {
+                void *buffer = nullptr;
+                status = hipMalloc(&buffer, kOwnBlockBytes);
+                if (status != hipSuccess) {
+                    return hip_failure("hipMalloc on device " + std::to_string(device), status);
+                }
+                owners.emplace_back(buffer);
+                allocation = static_cast<uint8_t *>(buffer);
+                offset = 0;
+            }
+            image.channel[p] = allocation + offset;
+            image.pitch[p] = output.planes[p].first;
+            offset += static_cast<size_t>(output.planes[p].first) * output.planes[p].second;
+        }
+        return std::string();
+    };
+    // The buffers are filled and read with the device that owns them current: a copy run by another device could make
+    // them accessible from that device.
+    auto fill = [&](int device, const Output &output, const RocJpegImage &image) {
+        hipError_t status = hipSetDevice(device);
+        if (status != hipSuccess) {
+            return hip_failure("hipSetDevice(" + std::to_string(device) + ")", status);
+        }
+        for (size_t p = 0; p < output.planes.size(); p++) {
+            const std::vector<uint8_t> fill_value(static_cast<size_t>(output.planes[p].first) * output.planes[p].second, 0xA5);
+            status = hipMemcpy(image.channel[p], fill_value.data(), fill_value.size(), hipMemcpyHostToDevice);
+            if (status != hipSuccess) {
+                return hip_failure("hipMemcpy into plane " + std::to_string(p) + " on device " + std::to_string(device), status);
+            }
+        }
+        status = hipDeviceSynchronize();
+        return status == hipSuccess ? std::string() : hip_failure("hipDeviceSynchronize on device " + std::to_string(device), status);
+    };
+    auto read = [&](int device, const Output &output, const RocJpegImage &image, std::vector<std::vector<uint8_t>> &planes) {
+        planes.clear();
+        hipError_t status = hipSetDevice(device);
+        if (status != hipSuccess) {
+            return hip_failure("hipSetDevice(" + std::to_string(device) + ")", status);
+        }
+        for (size_t p = 0; p < output.planes.size(); p++) {
+            planes.emplace_back(static_cast<size_t>(output.planes[p].first) * output.planes[p].second);
+            status = hipMemcpy(planes.back().data(), image.channel[p], planes.back().size(), hipMemcpyDeviceToHost);
+            if (status != hipSuccess) {
+                return hip_failure("hipMemcpy from plane " + std::to_string(p) + " on device " + std::to_string(device), status);
+            }
+        }
+        return std::string();
+    };
+
+    hipError_t hip_status = hipSetDevice(handle_device);
+    if (hip_status != hipSuccess) {
+        std::cout << "info: Skipping, " << hip_failure("hipSetDevice(" + std::to_string(handle_device) + ")", hip_status) << std::endl;
+        return kChildSkipped;
+    }
+    RocJpegHandle handle = nullptr;
+    RocJpegStatus rocjpeg_status = rocJpegCreate(ROCJPEG_BACKEND_HARDWARE, handle_device, &handle);
+    // rocJpegCreate returns the handle even if initializing it fails, so it is owned before the status is checked.
+    std::unique_ptr<void, RocJpegHandleDeleter> handle_owner(handle);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cout << "info: Skipping, rocJpegCreate on device " << handle_device << " returned " << rocJpegGetErrorName(rocjpeg_status)
+                  << " (" << rocjpeg_status << ")" << std::endl;
+        return kChildSkipped;
+    }
+    // Creates a stream handle, owned by owner.
+    auto create_stream = [&](std::unique_ptr<void, decltype(&rocJpegStreamDestroy)> &owner) {
+        RocJpegStreamHandle stream = nullptr;
+        const RocJpegStatus status = rocJpegStreamCreate(&stream);
+        if (status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "rocJpegStreamCreate " << direction << ": Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(status)
+                      << " (" << status << ")" << std::endl;
+            return false;
+        }
+        owner.reset(stream);
+        return true;
+    };
+    std::unique_ptr<void, decltype(&rocJpegStreamDestroy)> stream_owner(nullptr, rocJpegStreamDestroy);
+    if (!create_stream(stream_owner)) {
+        return EXIT_FAILURE;
+    }
+    RocJpegStreamHandle stream_handle = stream_owner.get();
+    auto parse = [&](const Output &output, RocJpegStreamHandle stream) {
+        const RocJpegStatus parse_status = rocJpegStreamParse(output.jpeg->data(), output.jpeg->size(), stream);
+        if (parse_status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << "Parsing the JPEG for " << output.name << " " << direction << ": Expected ROCJPEG_STATUS_SUCCESS but got "
+                      << rocJpegGetErrorName(parse_status) << " (" << parse_status << ")" << std::endl;
+            return false;
+        }
+        return true;
+    };
+
+    // The references, decoded into memory of handle_device. A plane holding a single value means that handle_device
+    // did not decode the image, as on a GPU that rocJPEG has no kernels for.
+    std::vector<std::vector<std::vector<uint8_t>>> references(outputs.size());
+    std::vector<std::unique_ptr<void, HipBufferDeleter>> handle_device_buffers;
+    std::vector<RocJpegImage> handle_device_images(outputs.size());
+    for (size_t i = 0; i < outputs.size(); i++) {
+        const Output &output = outputs[i];
+        const RocJpegDecodeParams decode_params = decode_params_of(output);
+        if (!parse(output, stream_handle)) {
+            return EXIT_FAILURE;
+        }
+        std::string hip_error = allocate(handle_device, output, false, handle_device_buffers, handle_device_images[i]);
+        if (hip_error.empty()) {
+            hip_error = fill(handle_device, output, handle_device_images[i]);
+        }
+        if (!hip_error.empty()) {
+            std::cout << "info: Skipping, the output buffers cannot be set up on device " << handle_device << ": " << hip_error << std::endl;
+            return kChildSkipped;
+        }
+        rocjpeg_status = rocJpegDecode(handle, stream_handle, &decode_params, &handle_device_images[i]);
+        std::vector<std::vector<uint8_t>> planes;
+        std::string skip_reason;
+        if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+            skip_reason = std::string("returned ") + rocJpegGetErrorName(rocjpeg_status) + " (" + std::to_string(static_cast<int>(rocjpeg_status)) + ")";
+        } else if (!(hip_error = read(handle_device, output, handle_device_images[i], planes)).empty()) {
+            skip_reason = "cannot be read back: " + hip_error;
+        } else if (std::any_of(planes.begin(), planes.end(), [](const std::vector<uint8_t> &plane) {
+                       return std::all_of(plane.begin(), plane.end(), [&](uint8_t value) { return value == plane[0]; });
+                   })) {
+            skip_reason = "produced a blank plane";
+        }
+        if (!skip_reason.empty()) {
+            if (i == kRgb) {
+                std::cout << "info: Skipping, the reference decode of " << output.name << " on device " << handle_device << " " << skip_reason << std::endl;
+                return kChildSkipped;
+            }
+            std::cout << "info: Skipping " << output.name << ", whose reference decode on device " << handle_device << " " << skip_reason << std::endl;
+            continue;
+        }
+        references[i] = std::move(planes);
+    }
+    std::vector<std::unique_ptr<void, HipBufferDeleter>> destination_buffers;
+    std::vector<RocJpegImage> destination_images(outputs.size());
+    for (size_t i = 0; i < outputs.size(); i++) {
+        if (references[i].empty()) {
+            continue;
+        }
+        const std::string hip_error = allocate(destination_device, outputs[i], false, destination_buffers, destination_images[i]);
+        if (!hip_error.empty()) {
+            std::cout << "info: Skipping, the output buffers cannot be allocated on device " << destination_device << ": " << hip_error << std::endl;
+            return kChildSkipped;
+        }
+    }
+
+    const char *const api_names[] = {"rocJpegDecode", "rocJpegDecodeBatched", "rocJpegDecodeAsync and rocJpegDecodeSync",
+                                     "rocJpegDecodeBatchedAsync and rocJpegDecodeBatchedSync"};
+    constexpr int kNumApis = static_cast<int>(sizeof(api_names) / sizeof(api_names[0]));
+    auto decode_with = [&](int api, const RocJpegDecodeParams &decode_params, RocJpegImage &image) {
+        RocJpegStatus status = ROCJPEG_STATUS_SUCCESS;
+        switch (api) {
+            case 0:
+                return rocJpegDecode(handle, stream_handle, &decode_params, &image);
+            case 1:
+                return rocJpegDecodeBatched(handle, &stream_handle, 1, &decode_params, &image);
+            case 2:
+                status = rocJpegDecodeAsync(handle, stream_handle, &decode_params, &image);
+                return status != ROCJPEG_STATUS_SUCCESS ? status : rocJpegDecodeSync(handle, &image);
+            default:
+                status = rocJpegDecodeBatchedAsync(handle, &stream_handle, 1, &decode_params, &image);
+                return status != ROCJPEG_STATUS_SUCCESS ? status : rocJpegDecodeBatchedSync(handle, &image, 1);
+        }
+    };
+    // Checks that a decode that returned status left no HIP error for the application to find. The caller clears any
+    // error before the decode.
+    auto check_no_pending_hip_error = [&](const std::string &label, RocJpegStatus status) {
+        const hipError_t pending = hipGetLastError();
+        if (pending == hipSuccess) {
+            return true;
+        }
+        std::cerr << label << ": The decode returned " << rocJpegGetErrorName(status) << " (" << status << ") but left a HIP error: "
+                  << hip_failure("hipGetLastError", pending) << std::endl;
+        return false;
+    };
+    // Fills the buffers of an image of destination_device, decodes an output into them with a decode API and checks
+    // the result: the decode must succeed and match the reference, or, if may_reject is set, it may instead fail with
+    // ROCJPEG_STATUS_INVALID_PARAMETER, which sets rejected. Either way, it must leave no HIP error for the application
+    // to find.
+    auto decode_and_check = [&](const std::string &label, int api, const Output &output, RocJpegImage &image,
+                                const std::vector<std::vector<uint8_t>> &reference, bool may_reject, bool &rejected) {
+        rejected = false;
+        if (!parse(output, stream_handle)) {
+            return false;
+        }
+        std::string hip_error = fill(destination_device, output, image);
+        if (!hip_error.empty()) {
+            std::cerr << label << ": Failed to fill the output buffers: " << hip_error << std::endl;
+            return false;
+        }
+        // Clear any error of an earlier call, such as the hipErrorPeerAccessAlreadyEnabled that enabling peer access
+        // can return, so that only the decode's own errors are seen below.
+        (void)hipGetLastError();
+        const RocJpegDecodeParams decode_params = decode_params_of(output);
+        const RocJpegStatus status = decode_with(api, decode_params, image);
+        if ((status == ROCJPEG_STATUS_SUCCESS || status == ROCJPEG_STATUS_INVALID_PARAMETER) && !check_no_pending_hip_error(label, status)) {
+            return false;
+        }
+        if (status == ROCJPEG_STATUS_INVALID_PARAMETER && may_reject) {
+            rejected = true;
+            return true;
+        }
+        if (status != ROCJPEG_STATUS_SUCCESS) {
+            std::cerr << label << ": Expected " << (may_reject ? "ROCJPEG_STATUS_INVALID_PARAMETER or " : "")
+                      << "ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(status) << " (" << status << ")" << std::endl;
+            return false;
+        }
+        std::vector<std::vector<uint8_t>> planes;
+        hip_error = read(destination_device, output, image, planes);
+        if (!hip_error.empty()) {
+            std::cerr << label << ": Failed to read the output back: " << hip_error << std::endl;
+            return false;
+        }
+        if (planes != reference) {
+            std::cerr << label << ": The output does not match the reference decoded into memory of device " << handle_device << std::endl;
+            return false;
+        }
+        return true;
+    };
+    // Decodes every output with every decode API into memory of destination_device, or only RGB if kernel_outputs_only
+    // is set. Without peer access, a decode to an output written with a kernel must fail with
+    // ROCJPEG_STATUS_INVALID_PARAMETER or match the reference; every other decode must match it.
+    bool kernel_outputs_only = false;
+    auto check_decodes = [&](bool peer_access, int &num_rejected, int &num_decoded) {
+        num_rejected = 0;
+        num_decoded = 0;
+        for (size_t i = 0; i < outputs.size(); i++) {
+            if (references[i].empty() || (kernel_outputs_only && i != kRgb)) {
+                continue;
+            }
+            for (int api = 0; api < kNumApis; api++) {
+                const std::string label = "Decoding " + outputs[i].name + " " + direction + (peer_access ? " with" : " without") +
+                                          " peer access, with " + api_names[api];
+                bool rejected = false;
+                if (!decode_and_check(label, api, outputs[i], destination_images[i], references[i], !peer_access && !outputs[i].copy_only,
+                                      rejected)) {
+                    return false;
+                }
+                if (rejected) {
+                    num_rejected++;
+                } else {
+                    num_decoded++;
+                }
+            }
+        }
+        return true;
+    };
+
+    // HIP copies into memory of destination_device on a stream of handle_device directly when handle_device can access
+    // that memory, and through a staging buffer in host memory otherwise. HIP creates that buffer only when no two
+    // visible devices are peers, so when handle_device cannot access memory of destination_device while two devices are
+    // peers, such a copy fails in HIP, before rocJPEG can check anything. Only RGB, which rocJPEG always writes with a
+    // kernel, is then decoded into memory of destination_device.
+    int can_access_peer = 0;
+    const hipError_t peer_status = hipDeviceCanAccessPeer(&can_access_peer, handle_device, destination_device);
+    if (peer_status == hipSuccess && can_access_peer == 0) {
+        int num_devices = 0;
+        if (hipGetDeviceCount(&num_devices) == hipSuccess) {
+            for (int a = 0; a < num_devices && !kernel_outputs_only; a++) {
+                for (int b = 0; b < num_devices && !kernel_outputs_only; b++) {
+                    int peers = 0;
+                    kernel_outputs_only = a != b && hipDeviceCanAccessPeer(&peers, a, b) == hipSuccess && peers != 0;
+                }
+            }
+        }
+        if (kernel_outputs_only) {
+            std::cout << "info: Decoding only " << outputs[kRgb].name << " " << direction << " without peer access: device " << handle_device
+                      << " cannot access memory of device " << destination_device
+                      << ", and while other devices are peers, HIP has no staging buffer to copy into that memory" << std::endl;
+        }
+    }
+    int num_rejected = 0;
+    int num_decoded = 0;
+    if (!check_decodes(false, num_rejected, num_decoded)) {
+        return EXIT_FAILURE;
+    }
+    std::cout << "info: Without peer access, " << num_rejected << " decodes " << direction
+              << " failed with ROCJPEG_STATUS_INVALID_PARAMETER and " << num_decoded << " succeeded" << std::endl;
+    // The handle must still decode, and neither device may be left with an error.
+    const std::string after = " after decoding " + direction;
+    const std::string after_label = "Decoding " + outputs[kRgb].name + " into memory of device " + std::to_string(handle_device) + after;
+    if (!parse(outputs[kRgb], stream_handle)) {
+        return EXIT_FAILURE;
+    }
+    std::string hip_error = fill(handle_device, outputs[kRgb], handle_device_images[kRgb]);
+    if (!hip_error.empty()) {
+        std::cerr << after_label << ": Failed to fill the output buffers: " << hip_error << std::endl;
+        return EXIT_FAILURE;
+    }
+    const RocJpegDecodeParams rgb_params = decode_params_of(outputs[kRgb]);
+    (void)hipGetLastError();
+    rocjpeg_status = rocJpegDecode(handle, stream_handle, &rgb_params, &handle_device_images[kRgb]);
+    if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+        std::cerr << after_label << ": Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << " (" << rocjpeg_status
+                  << ")" << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (!check_no_pending_hip_error(after_label, rocjpeg_status)) {
+        return EXIT_FAILURE;
+    }
+    std::vector<std::vector<uint8_t>> planes;
+    hip_error = read(handle_device, outputs[kRgb], handle_device_images[kRgb], planes);
+    if (!hip_error.empty()) {
+        std::cerr << after_label << ": Failed to read the output back: " << hip_error << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (planes != references[kRgb]) {
+        std::cerr << after_label << ": The output does not match the reference" << std::endl;
+        return EXIT_FAILURE;
+    }
+    for (int device : {handle_device, destination_device}) {
+        hip_status = hipSetDevice(device);
+        if (hip_status != hipSuccess) {
+            std::cerr << hip_failure("hipSetDevice(" + std::to_string(device) + ")", hip_status) << after << std::endl;
+            return EXIT_FAILURE;
+        }
+        hip_status = hipDeviceSynchronize();
+        if (hip_status != hipSuccess) {
+            std::cerr << hip_failure("hipDeviceSynchronize on device " + std::to_string(device), hip_status) << after
+                      << ", expected hipSuccess" << std::endl;
+            return EXIT_FAILURE;
+        }
+    }
+
+    // The rest assumes that devices that hipDeviceCanAccessPeer reports as peers can map each other's memory, so that
+    // a kernel on handle_device can write memory of destination_device once that memory is mapped for it.
+    if (peer_status != hipSuccess || can_access_peer == 0) {
+        std::cout << "info: Skipping the decodes " << direction << " into memory that a copy wrote first and the decodes with access, as "
+                  << hip_failure("hipDeviceCanAccessPeer(" + std::to_string(handle_device) + ", " + std::to_string(destination_device) + ")", peer_status)
+                  << " and reported " << can_access_peer << std::endl;
+        return EXIT_SUCCESS;
+    }
+    // Even without peer access, the first copy into memory of destination_device then maps that memory for
+    // handle_device. Decodes that rely on this must succeed, each into new memory: a 4:2:0 decode to
+    // ROCJPEG_OUTPUT_YUV_PLANAR into one allocation, whose luma plane rocJPEG copies before a kernel writes the chroma
+    // planes, and a 4:2:0 decode to ROCJPEG_OUTPUT_RGB into memory that a decode to ROCJPEG_OUTPUT_Y, which copies the
+    // luma plane, wrote first.
+    if (references[kYuvPlanar420].empty() || references[kY420].empty()) {
+        std::cout << "info: Skipping the decodes " << direction << " into memory that a copy wrote first, which use the references of "
+                  << outputs[kYuvPlanar420].name << " and " << outputs[kY420].name << std::endl;
+    } else {
+        for (int api = 0; api < kNumApis; api++) {
+            RocJpegImage yuv_image = {};
+            RocJpegImage rgb_image = {};
+            hip_error = allocate(destination_device, outputs[kYuvPlanar420], true, destination_buffers, yuv_image);
+            if (hip_error.empty()) {
+                hip_error = allocate(destination_device, outputs[kRgb], true, destination_buffers, rgb_image);
+            }
+            if (!hip_error.empty()) {
+                std::cout << "info: Skipping, the output buffers cannot be allocated on device " << destination_device << ": " << hip_error << std::endl;
+                return kChildSkipped;
+            }
+            RocJpegImage y_image = {};
+            y_image.channel[0] = rgb_image.channel[0];
+            y_image.pitch[0] = outputs[kY420].planes[0].first;
+            const std::string suffix = ", without peer access, with " + std::string(api_names[api]);
+            bool rejected = false;
+            if (!decode_and_check("Decoding " + outputs[kYuvPlanar420].name + " " + direction + ", all planes in one new allocation" + suffix, api,
+                                  outputs[kYuvPlanar420], yuv_image, references[kYuvPlanar420], false, rejected) ||
+                !decode_and_check("Decoding " + outputs[kY420].name + " " + direction + ", into new memory" + suffix, api, outputs[kY420], y_image,
+                                  references[kY420], false, rejected) ||
+                !decode_and_check("Decoding " + outputs[kRgb].name + " " + direction + ", into the memory that the decode to ROCJPEG_OUTPUT_Y wrote" + suffix,
+                                  api, outputs[kRgb], rgb_image, references[kRgb], false, rejected)) {
+                return EXIT_FAILURE;
+            }
+        }
+        std::cout << "info: Without peer access, " << 2 * kNumApis << " decodes " << direction
+                  << " succeeded in which a kernel writes new memory that a copy wrote first" << std::endl;
+    }
+    // The batched decode functions check the destinations of a group of images only once every copy of the group is
+    // issued, so the copy for one image can map memory that the kernel for another image of the group writes. Decode the
+    // 4:2:0 image twice in one batch of the two batched decode functions, to ROCJPEG_OUTPUT_RGB and to
+    // ROCJPEG_OUTPUT_Y, into one new allocation. The two images form one group if the handle has at least two JPEG
+    // cores.
+    RocJpegDecodeCaps decode_caps = {};
+    rocjpeg_status = rocJpegGetDecoderCaps(handle, &decode_caps);
+    if (references[kY420].empty() || rocjpeg_status != ROCJPEG_STATUS_SUCCESS || decode_caps.num_jpeg_cores < 2) {
+        std::cout << "info: Skipping the batched decodes of two images " << direction << ", in which the copy for one image maps the memory "
+                  << "that the kernel for the other writes. They need the reference of " << outputs[kY420].name
+                  << " and at least two JPEG cores: rocJpegGetDecoderCaps returned " << rocJpegGetErrorName(rocjpeg_status) << " ("
+                  << rocjpeg_status << ") and reported " << decode_caps.num_jpeg_cores << std::endl;
+    } else {
+        std::unique_ptr<void, decltype(&rocJpegStreamDestroy)> second_stream_owner(nullptr, rocJpegStreamDestroy);
+        if (!create_stream(second_stream_owner)) {
+            return EXIT_FAILURE;
+        }
+        constexpr size_t kSecondImageOffset = 16384;
+        const size_t batch_outputs[2] = {kRgb, kY420};
+        const RocJpegDecodeParams batch_params[2] = {decode_params_of(outputs[kRgb]), decode_params_of(outputs[kY420])};
+        RocJpegStreamHandle batch_streams[2] = {stream_handle, second_stream_owner.get()};
+        for (int api : {1, 3}) {
+            const std::string label = "Decoding " + outputs[kRgb].name + " and " + outputs[kY420].name + " in one batch " + direction +
+                                      ", both into one new allocation, without peer access, with " + api_names[api];
+            void *buffer = nullptr;
+            const char *buffer_call = "hipSetDevice";
+            hip_status = hipSetDevice(destination_device);
+            if (hip_status == hipSuccess) {
+                buffer_call = "hipMalloc";
+                hip_status = hipMalloc(&buffer, kOwnBlockBytes);
+            }
+            if (hip_status != hipSuccess) {
+                std::cout << "info: Skipping, the output buffers cannot be allocated on device " << destination_device << ": "
+                          << hip_failure(buffer_call, hip_status) << std::endl;
+                return kChildSkipped;
+            }
+            destination_buffers.emplace_back(buffer);
+            RocJpegImage batch_images[2] = {};
+            batch_images[0].channel[0] = static_cast<uint8_t *>(buffer);
+            batch_images[0].pitch[0] = outputs[kRgb].planes[0].first;
+            batch_images[1].channel[0] = static_cast<uint8_t *>(buffer) + kSecondImageOffset;
+            batch_images[1].pitch[0] = outputs[kY420].planes[0].first;
+            for (int b = 0; b < 2; b++) {
+                if (!parse(outputs[batch_outputs[b]], batch_streams[b])) {
+                    return EXIT_FAILURE;
+                }
+                hip_error = fill(destination_device, outputs[batch_outputs[b]], batch_images[b]);
+                if (!hip_error.empty()) {
+                    std::cerr << label << ": Failed to fill the output buffers: " << hip_error << std::endl;
+                    return EXIT_FAILURE;
+                }
+            }
+            (void)hipGetLastError();
+            if (api == 1) {
+                rocjpeg_status = rocJpegDecodeBatched(handle, batch_streams, 2, batch_params, batch_images);
+            } else {
+                rocjpeg_status = rocJpegDecodeBatchedAsync(handle, batch_streams, 2, batch_params, batch_images);
+                if (rocjpeg_status == ROCJPEG_STATUS_SUCCESS) {
+                    rocjpeg_status = rocJpegDecodeBatchedSync(handle, batch_images, 2);
+                }
+            }
+            if (rocjpeg_status != ROCJPEG_STATUS_SUCCESS) {
+                std::cerr << label << ": Expected ROCJPEG_STATUS_SUCCESS but got " << rocJpegGetErrorName(rocjpeg_status) << " (" << rocjpeg_status
+                          << ")" << std::endl;
+                return EXIT_FAILURE;
+            }
+            if (!check_no_pending_hip_error(label, rocjpeg_status)) {
+                return EXIT_FAILURE;
+            }
+            for (int b = 0; b < 2; b++) {
+                hip_error = read(destination_device, outputs[batch_outputs[b]], batch_images[b], planes);
+                if (!hip_error.empty()) {
+                    std::cerr << label << ": Failed to read the output of " << outputs[batch_outputs[b]].name << " back: " << hip_error << std::endl;
+                    return EXIT_FAILURE;
+                }
+                if (planes != references[batch_outputs[b]]) {
+                    std::cerr << label << ": The output of " << outputs[batch_outputs[b]].name
+                              << " does not match the reference decoded into memory of device " << handle_device << std::endl;
+                    return EXIT_FAILURE;
+                }
+            }
+        }
+        std::cout << "info: Without peer access, 2 batched decodes of two images " << direction
+                  << " succeeded in which the copy for one image maps the memory that the kernel for the other writes" << std::endl;
+    }
+
+    const char *peer_call = "hipSetDevice";
+    hip_status = hipSetDevice(handle_device);
+    if (hip_status == hipSuccess) {
+        peer_call = "hipDeviceEnablePeerAccess";
+        hip_status = hipDeviceEnablePeerAccess(destination_device, 0);
+    }
+    if (hip_status != hipSuccess && hip_status != hipErrorPeerAccessAlreadyEnabled) {
+        std::cout << "info: Skipping the decodes with peer access, as enabling access from device " << handle_device << " to device "
+                  << destination_device << " failed: " << hip_failure(peer_call, hip_status) << std::endl;
+        return EXIT_SUCCESS;
+    }
+    if (!check_decodes(true, num_rejected, num_decoded)) {
+        return EXIT_FAILURE;
+    }
+    std::cout << "info: With peer access, " << num_decoded << " decodes " << direction << " succeeded" << std::endl;
+
+    // Enabling peer access does not give handle_device access to memory that the runtime maps afterwards with its
+    // virtual memory functions: memory from a new memory pool, by default, and memory mapped with hipMemMap. A decode
+    // into such memory must fail with ROCJPEG_STATUS_INVALID_PARAMETER or match the reference, and once handle_device is
+    // given read-write access, it must match. check_access_grant runs these decodes into the memory at buffer, and gives
+    // handle_device read-write access with grant_access, which makes the HIP call named grant_call.
+    auto check_access_grant = [&](const std::string &memory, void *buffer, const char *grant_call, const auto &grant_access) {
+        RocJpegImage image = {};
+        image.channel[0] = static_cast<uint8_t *>(buffer);
+        image.pitch[0] = outputs[kRgb].planes[0].first;
+        const std::string label = "Decoding " + outputs[kRgb].name + " " + direction + " " + memory + ", with peer access, ";
+        const std::string access = std::string(grant_call) + " gives device " + std::to_string(handle_device) + " read-write access";
+        int num_access_rejected = 0;
+        for (int api = 0; api < kNumApis; api++) {
+            bool rejected = false;
+            if (!decode_and_check(label + "before " + access + ", with " + api_names[api], api, outputs[kRgb], image, references[kRgb], true,
+                                  rejected)) {
+                return false;
+            }
+            num_access_rejected += rejected ? 1 : 0;
+        }
+        const hipError_t grant_status = grant_access();
+        if (grant_status != hipSuccess) {
+            std::cerr << label << "giving device " << handle_device << " access: " << hip_failure(grant_call, grant_status) << std::endl;
+            return false;
+        }
+        for (int api = 0; api < kNumApis; api++) {
+            bool rejected = false;
+            if (!decode_and_check(label + "after " + access + ", with " + api_names[api], api, outputs[kRgb], image, references[kRgb], false,
+                                  rejected)) {
+                return false;
+            }
+        }
+        std::cout << "info: With peer access, " << num_access_rejected << " of " << kNumApis << " decodes " << direction << " " << memory
+                  << " failed with ROCJPEG_STATUS_INVALID_PARAMETER before " << access << ", and " << kNumApis << " succeeded after" << std::endl;
+        return true;
+    };
+    hipMemAccessDesc handle_device_access = {};
+    handle_device_access.location.type = hipMemLocationTypeDevice;
+    handle_device_access.location.id = handle_device;
+    handle_device_access.flags = hipMemAccessFlagsProtReadWrite;
+
+    int pools_supported = 0;
+    hip_status = hipDeviceGetAttribute(&pools_supported, hipDeviceAttributeMemoryPoolsSupported, destination_device);
+    if (hip_status != hipSuccess || pools_supported == 0) {
+        std::cout << "info: Skipping the decodes " << direction << " from a new memory pool, as "
+                  << hip_failure("hipDeviceGetAttribute(hipDeviceAttributeMemoryPoolsSupported)", hip_status) << " and reported "
+                  << pools_supported << std::endl;
+    } else {
+        hipMemPoolProps pool_props = {};
+        pool_props.allocType = hipMemAllocationTypePinned;
+        pool_props.location.type = hipMemLocationTypeDevice;
+        pool_props.location.id = destination_device;
+        hipMemPool_t pool = nullptr;
+        hipStream_t pool_stream = nullptr;
+        void *pool_buffer = nullptr;
+        const char *pool_call = "hipSetDevice";
+        hip_status = hipSetDevice(destination_device);
+        if (hip_status == hipSuccess) {
+            pool_call = "hipMemPoolCreate";
+            hip_status = hipMemPoolCreate(&pool, &pool_props);
+        }
+        if (hip_status == hipSuccess) {
+            pool_call = "hipStreamCreate";
+            hip_status = hipStreamCreate(&pool_stream);
+        }
+        if (hip_status == hipSuccess) {
+            pool_call = "hipMallocFromPoolAsync";
+            hip_status = hipMallocFromPoolAsync(&pool_buffer, kOwnBlockBytes, pool, pool_stream);
+        }
+        if (hip_status == hipSuccess) {
+            pool_call = "hipStreamSynchronize";
+            hip_status = hipStreamSynchronize(pool_stream);
+        }
+        if (hip_status != hipSuccess) {
+            std::cout << "info: Skipping the decodes " << direction << " from a new memory pool, as setting it up failed: "
+                      << hip_failure(pool_call, hip_status) << std::endl;
+        } else if (!check_access_grant("from a new memory pool", pool_buffer, "hipMemPoolSetAccess",
+                                       [&]() { return hipMemPoolSetAccess(pool, &handle_device_access, 1); })) {
+            return EXIT_FAILURE;
+        }
+        (void)hipSetDevice(destination_device);
+        if (pool_buffer != nullptr) {
+            (void)hipFreeAsync(pool_buffer, pool_stream);
+            (void)hipStreamSynchronize(pool_stream);
+        }
+        if (pool_stream != nullptr) {
+            (void)hipStreamDestroy(pool_stream);
+        }
+        if (pool != nullptr) {
+            (void)hipMemPoolDestroy(pool);
+        }
+    }
+
+    int vmm_supported = 0;
+    hip_status = hipDeviceGetAttribute(&vmm_supported, hipDeviceAttributeVirtualMemoryManagementSupported, destination_device);
+    if (hip_status != hipSuccess || vmm_supported == 0) {
+        std::cout << "info: Skipping the decodes " << direction << " mapped with hipMemMap, as "
+                  << hip_failure("hipDeviceGetAttribute(hipDeviceAttributeVirtualMemoryManagementSupported)", hip_status) << " and reported "
+                  << vmm_supported << std::endl;
+    } else {
+        hipMemAllocationProp vmm_props = {};
+        vmm_props.type = hipMemAllocationTypePinned;
+        vmm_props.location.type = hipMemLocationTypeDevice;
+        vmm_props.location.id = destination_device;
+        hipMemAccessDesc destination_device_access = {};
+        destination_device_access.location = vmm_props.location;
+        destination_device_access.flags = hipMemAccessFlagsProtReadWrite;
+        size_t granularity = 0;
+        size_t vmm_size = 0;
+        hipMemGenericAllocationHandle_t vmm_handle = nullptr;
+        void *vmm_address = nullptr;
+        bool vmm_mapped = false;
+        const char *vmm_call = "hipSetDevice";
+        hip_status = hipSetDevice(destination_device);
+        if (hip_status == hipSuccess) {
+            vmm_call = "hipMemGetAllocationGranularity";
+            hip_status = hipMemGetAllocationGranularity(&granularity, &vmm_props, hipMemAllocationGranularityMinimum);
+            if (hip_status == hipSuccess && granularity == 0) {
+                vmm_call = "hipMemGetAllocationGranularity, with a granularity of 0,";
+                hip_status = hipErrorInvalidValue;
+            }
+        }
+        if (hip_status == hipSuccess) {
+            vmm_size = (kOwnBlockBytes + granularity - 1) / granularity * granularity;
+            vmm_call = "hipMemCreate";
+            hip_status = hipMemCreate(&vmm_handle, vmm_size, &vmm_props, 0);
+        }
+        if (hip_status == hipSuccess) {
+            vmm_call = "hipMemAddressReserve";
+            hip_status = hipMemAddressReserve(&vmm_address, vmm_size, 0, nullptr, 0);
+        }
+        if (hip_status == hipSuccess) {
+            vmm_call = "hipMemMap";
+            hip_status = hipMemMap(vmm_address, vmm_size, 0, vmm_handle, 0);
+            vmm_mapped = hip_status == hipSuccess;
+        }
+        // No device has access to the mapping yet, not even destination_device, so its buffers cannot be filled or read
+        // back. A decode into it must fail with ROCJPEG_STATUS_INVALID_PARAMETER, as no kernel can write it.
+        if (hip_status == hipSuccess) {
+            RocJpegImage unmapped_image = {};
+            unmapped_image.channel[0] = static_cast<uint8_t *>(vmm_address);
+            unmapped_image.pitch[0] = outputs[kRgb].planes[0].first;
+            const RocJpegDecodeParams decode_params = decode_params_of(outputs[kRgb]);
+            for (int api = 0; api < kNumApis; api++) {
+                const std::string label = "Decoding " + outputs[kRgb].name + " " + direction +
+                                          " mapped with hipMemMap, before any device has access, with " + api_names[api];
+                if (!parse(outputs[kRgb], stream_handle)) {
+                    return EXIT_FAILURE;
+                }
+                (void)hipGetLastError();
+                const RocJpegStatus status = decode_with(api, decode_params, unmapped_image);
+                if (status != ROCJPEG_STATUS_INVALID_PARAMETER) {
+                    std::cerr << label << ": Expected ROCJPEG_STATUS_INVALID_PARAMETER but got " << rocJpegGetErrorName(status) << " ("
+                              << status << ")" << std::endl;
+                    return EXIT_FAILURE;
+                }
+                if (!check_no_pending_hip_error(label, status)) {
+                    return EXIT_FAILURE;
+                }
+            }
+            std::cout << "info: With peer access, " << kNumApis << " decodes " << direction
+                      << " mapped with hipMemMap, before any device had access, failed with ROCJPEG_STATUS_INVALID_PARAMETER" << std::endl;
+        }
+        if (hip_status == hipSuccess) {
+            vmm_call = "hipMemSetAccess";
+            hip_status = hipMemSetAccess(vmm_address, vmm_size, &destination_device_access, 1);
+        }
+        // Read-only access for handle_device is not enough either.
+        hipMemAccessDesc handle_device_read_access = handle_device_access;
+        handle_device_read_access.flags = hipMemAccessFlagsProtRead;
+        if (hip_status == hipSuccess) {
+            vmm_call = "hipMemSetAccess, for read-only access of the handle's device,";
+            hip_status = hipMemSetAccess(vmm_address, vmm_size, &handle_device_read_access, 1);
+        }
+        if (hip_status != hipSuccess) {
+            std::cout << "info: Skipping the decodes " << direction << " mapped with hipMemMap, as setting it up failed: "
+                      << hip_failure(vmm_call, hip_status) << std::endl;
+        } else if (!check_access_grant("mapped with hipMemMap, read-only for device " + std::to_string(handle_device), vmm_address,
+                                       "hipMemSetAccess",
+                                       [&]() { return hipMemSetAccess(vmm_address, vmm_size, &handle_device_access, 1); })) {
+            return EXIT_FAILURE;
+        }
+        if (vmm_mapped) {
+            (void)hipMemUnmap(vmm_address, vmm_size);
+        }
+        if (vmm_address != nullptr) {
+            (void)hipMemAddressFree(vmm_address, vmm_size);
+        }
+        if (vmm_handle != nullptr) {
+            (void)hipMemRelease(vmm_handle);
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
 int RocJpegApiNegativeTests::RunTests() {
     if (TestInvalidStreamCreate() || TestInvalidStreamParse () || TestInvalidStreamDestroy() || TestInvalidCreate() || TestInvalidDestroy() ||
         TestInvalidGetImageInfo() || TestInvalidDecode() || TestInvalidDecodeBatched() || TestUnsupportedSamplingDecode() ||
         TestComponentIdentifiers() ||
         TestInvalidGetErrorName() || TestPlanarChromaPitches() || TestInvalidGetDecoderCaps() || TestStreamParseFuzz() ||
-        TestCropMatchesFullDecode() || TestOddDimensionChroma() || TestCreateKeepsCurrentDevice() || TestCrossDeviceDecode()) {
+        TestCropMatchesFullDecode() || TestOddDimensionChroma() || TestCreateKeepsCurrentDevice() || TestCrossDeviceDecode() ||
+        TestInaccessibleDestinationDecode()) {
         std::cerr << "One or more negative tests failed." << std::endl;
         return EXIT_FAILURE;
     } else {

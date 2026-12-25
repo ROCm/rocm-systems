@@ -98,6 +98,14 @@ typedef enum {
  *
  * This structure holds the information about a JPEG image, including the pointers to the image channels
  * and the pitch (stride) of each channel.
+ *
+ * Allocate the channels on the device that the decoder handle was created on. To decode into memory of another
+ * device, the handle's device needs read-write access to that memory, which is possible only if
+ * hipDeviceCanAccessPeer() reports that the handle's device can access the other device. For memory from hipMalloc(),
+ * call hipDeviceEnablePeerAccess() while the handle's device is current. For memory from a memory pool, for example
+ * from hipMallocAsync(), give the handle's device read-write access with hipMemPoolSetAccess(), and for memory mapped
+ * with hipMemMap(), with hipMemSetAccess(). Without that access, decoding into memory of another device can fail with
+ * ROCJPEG_STATUS_INVALID_PARAMETER.
  */
 typedef struct {
     uint8_t* channel[ROCJPEG_MAX_COMPONENT]; /**< Pointers to the image channels. */
