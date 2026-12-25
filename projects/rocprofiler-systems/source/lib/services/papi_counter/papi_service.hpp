@@ -99,11 +99,47 @@ public:
 
     void abandon() noexcept override { m_abandoned = true; }
 
+    void release_thread_counters() noexcept override
+    {
+        throw_if_abandoned();
+        const internal_lock lock{ m_mutex };
+        for(const auto& counted : m_threads)
+        {
+            if(counted.event_set)
+            {
+                m_backend.release_set(*counted.event_set);
+            }
+        }
+        const internal_lock         pending{ m_pending_mutex };
+        std::vector<pending_thread> again;
+        for(const auto& counted : m_threads)
+        {
+            const auto found = m_registered.find(counted.tid);
+            if(found != m_registered.end() && found->second == counted.incarnation)
+            {
+                again.push_back(
+                    { .tid = counted.tid, .incarnation = counted.incarnation });
+            }
+        }
+        // Older than every queued registration, so they go first
+        m_to_attach.insert(m_to_attach.begin(), again.begin(), again.end());
+        m_threads.clear();
+        m_to_release.clear();  // nothing is left to release
+    }
+
     [[nodiscard]] std::vector<backends::papi::event_info> probe() const override
     {
         throw_if_abandoned();
         const internal_lock lock{ m_mutex };
         return m_backend.countable_events();
+    }
+
+    [[nodiscard]] std::vector<std::string> countable(
+        const std::vector<std::string>& events) const override
+    {
+        throw_if_abandoned();
+        const internal_lock lock{ m_mutex };
+        return m_backend.countable(events);
     }
 
     [[nodiscard]] std::vector<backends::papi::component_status> unavailable_components()

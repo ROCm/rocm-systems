@@ -7,6 +7,7 @@ add_library(
     pmc-pollers-tests
     OBJECT
     test_cpu.cpp
+    test_cpu_hw_counter.cpp
     test_gpu_smi.cpp
     test_hipfile.cpp
     test_nic_smi.cpp

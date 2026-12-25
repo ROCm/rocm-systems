@@ -360,6 +360,10 @@ to_json(const collection::counter_schema& description)
     {
         result["columns"].push_back(to_json(column));
     }
+    if(description.thread_id)
+    {
+        result["thread_id"] = *description.thread_id;
+    }
     return result;
 }
 
@@ -375,6 +379,10 @@ from_json_schema(const nlohmann::json& json_value)
     for(const auto& column : json_value.at("columns"))
     {
         description.columns.push_back(from_json_column(column));
+    }
+    if(json_value.contains("thread_id"))
+    {
+        description.thread_id = json_value.at("thread_id").get<std::uint64_t>();
     }
     return description;
 }

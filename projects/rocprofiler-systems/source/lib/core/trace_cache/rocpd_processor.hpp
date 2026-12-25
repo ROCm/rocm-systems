@@ -28,6 +28,7 @@
 #include <rocprofiler-sdk/fwd.h>
 #include <rocprofiler-sdk/version.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -118,7 +119,8 @@ private:
     void register_process(size_t node_id, const info::process& process_info);
     void register_agents(size_t node_id, const info::process& process_info);
     void register_strings();
-    void register_threads(size_t node_id, const info::process& process_info);
+    void register_threads(size_t node_id, const info::process& process_info,
+                          const std::vector<collection::counter_schema>& counter_schemas);
     /** Registers the registry tracks and those of the counter schemas. */
     void register_tracks(size_t node_id, const info::process& process_info,
                          const std::vector<collection::counter_schema>& counter_schemas);
@@ -229,11 +231,36 @@ merge_counter_tracks(const std::vector<info::track>&                tracks,
         for(const auto& column : description.columns)
         {
             merged.insert(info::track{ .track_name = column.rocpd_track_name,
-                                       .thread_id  = std::nullopt,
+                                       .thread_id  = description.thread_id,
                                        .extdata    = "{}" });
         }
     }
     return merged;
+}
+
+// The registry's threads, plus those only a counter schema knows: a track can be linked
+// to a registered thread only.
+[[nodiscard]] inline std::vector<info::thread>
+merge_counter_threads(std::vector<info::thread>                      threads,
+                      const std::vector<collection::counter_schema>& schemas,
+                      const info::process&                           process)
+{
+    for(const auto& description : schemas)
+    {
+        if(!description.thread_id ||
+           std::ranges::find(threads, *description.thread_id, &info::thread::thread_id) !=
+               threads.end())
+        {
+            continue;
+        }
+        threads.push_back({ .parent_process_id = process.ppid,
+                            .process_id        = process.pid,
+                            .thread_id         = *description.thread_id,
+                            .start             = 0,
+                            .end               = 0,
+                            .extdata           = "{}" });
+    }
+    return threads;
 }
 
 // Add output_path and output_file to the process extdata for rocpd summary CLI
@@ -738,8 +765,8 @@ rocpd_processor_t<Policy>::post_process_metadata()
     register_process(n_info.id, process_info);
     register_agents(n_info.id, process_info);
     register_strings();
-    register_threads(n_info.id, process_info);
     auto const counter_schemas = m_metadata->get_counter_schemas();
+    register_threads(n_info.id, process_info, counter_schemas);
     register_tracks(n_info.id, process_info, counter_schemas);
     register_code_objects(n_info.id, process_info);
     register_kernel_symbols(n_info.id, process_info);
@@ -827,10 +854,12 @@ rocpd_processor_t<Policy>::register_strings()
 
 template <typename Policy>
 void
-rocpd_processor_t<Policy>::register_threads(size_t               node_id,
-                                            const info::process& process_info)
+rocpd_processor_t<Policy>::register_threads(
+    size_t node_id, const info::process& process_info,
+    const std::vector<collection::counter_schema>& counter_schemas)
 {
-    auto thread_info_list = m_metadata->get_thread_info_list();
+    auto thread_info_list = rocpd_detail::merge_counter_threads(
+        m_metadata->get_thread_info_list(), counter_schemas, process_info);
     for(auto& t_info : thread_info_list)
     {
         const auto& extended_info =

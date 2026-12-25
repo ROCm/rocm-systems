@@ -142,6 +142,35 @@ captured_log(const std::function<void()>& action)
     return testing::internal::GetCapturedStdout();
 }
 
+TEST(papi_counter_papi_service, release_thread_counters_releases_and_attaches_again)
+{
+    const rig_type rig;
+    rig.configure();
+    rig.service->register_thread(k_first_tid);
+    rig.service->register_thread(k_first_tid + 1);
+    static_cast<void>(rig.service->read_threads());
+    rig.service->unregister_thread(k_first_tid + 1);
+    rig.service->register_thread(k_first_tid + 2);
+
+    rig.service->release_thread_counters();
+
+    EXPECT_TRUE(rig.state.event_sets.empty());
+    const auto rows = rig.service->read_threads();
+    EXPECT_EQ(tids_of(rows), (std::vector<pid_t>{ k_first_tid, k_first_tid + 2 }))
+        << "no row for the unregistered thread, registration order kept";
+    EXPECT_EQ(rig.state.event_sets.size(), 2U);
+}
+
+TEST(papi_counter_papi_service, countable_leaves_out_events_that_cannot_be_counted)
+{
+    const rig_type rig;
+
+    EXPECT_EQ(
+        rig.service->countable({ "perf::INSTRUCTIONS", "perf::NOPE", "perf::CYCLES" }),
+        (std::vector<std::string>{ "perf::INSTRUCTIONS", "perf::CYCLES" }));
+    EXPECT_TRUE(rig.service->countable({ "perf::NOPE" }).empty());
+}
+
 TEST(papi_counter_papi_service, register_before_configure_throws_logic_error)
 {
     const rig_type rig;

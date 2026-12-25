@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <fmt/format.h>
@@ -12,6 +13,9 @@
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/papi/types.hpp"
+#include "backends/papi/wrapper.hpp"
+#include "backends/posix/backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -69,6 +73,8 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/papi_counter/papi_service.hpp"
+#include "services/papi_counter/probe_interface.hpp"
 #include "services/threads/thread_registry.hpp"
 
 #include <timemory/hash/types.hpp>
@@ -98,6 +104,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -106,6 +113,7 @@
 #include <pthread.h>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <unistd.h>
@@ -134,6 +142,67 @@ get_control_session()
 {
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
+}
+
+// The events that can be counted here; warns about every other one.
+[[nodiscard]] std::vector<std::string>
+countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
+                        const std::vector<std::string>&                events)
+{
+    auto countable = probe.countable(events);
+    for(auto const& event : events)
+    {
+        if(std::ranges::find(countable, event) == countable.end())
+        {
+            LOG_WARNING("CPU HW counter {} cannot be counted here, skipping it", event);
+        }
+    }
+    return countable;
+}
+
+// Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
+// the thread registry and hands it to the process sampler, its only reader. A failure is
+// logged and leaves the app running without counters.
+void
+setup_cpu_hw_counters()
+{
+    auto const events = config::get_papi_events();
+    if(events.empty())
+    {
+        return;
+    }
+    if(!get_use_process_sampling())
+    {
+        LOG_WARNING(
+            "CPU HW counters are disabled: PAPI events are configured but process "
+            "sampling is off (ROCPROFSYS_USE_PROCESS_SAMPLING).");
+        return;
+    }
+
+    auto const mode = config::get_papi_multiplexing() ? backends::papi::multiplexing::on
+                                                      : backends::papi::multiplexing::off;
+    try
+    {
+        auto       service   = std::make_shared<services::papi_counter::papi_service<
+                    backends::papi::wrapper, backends::posix::backend>>();
+        auto const countable = countable_cpu_hw_events(*service, events);
+        if(countable.empty())
+        {
+            LOG_WARNING("CPU HW counters are disabled: none of the configured PAPI "
+                        "events can be counted here");
+            return;
+        }
+        service->configure(countable, mode);
+        // register_thread() throws when no event is counted per thread
+        if(!service->thread_events().empty())
+        {
+            services::threads::get_thread_registry().subscribe(service);
+        }
+        process_sampler::set_cpu_hw_counters(std::move(service));
+    } catch(const std::exception& e)
+    {
+        LOG_ERROR("CPU HW counters are disabled: {}", e.what());
+    }
 }
 
 void
@@ -792,6 +861,9 @@ rocprofsys_init_tooling_hidden(void)
             set_metadata_environment_json(dump_environment(environment));
         });
 #endif
+
+        // Before the sampler is set up and the main thread is registered
+        setup_cpu_hw_counters();
 
         if(get_use_process_sampling())
         {

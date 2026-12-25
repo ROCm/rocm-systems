@@ -16,10 +16,13 @@
 #include "library/pmc/device_providers/create_provider.hpp"
 #include "library/pmc/device_providers/procfs/provider.hpp"
 #include "library/pmc/pollers/cpu.hpp"
+#include "library/pmc/pollers/cpu_hw_counter.hpp"
 #include "library/pmc/pollers/gpu_smi.hpp"
 #include "library/pmc/readers/common/settings.hpp"
 #include "library/pmc/readers/gpu/device.hpp"
+#include "library/thread_info.hpp"
 #include "logger/debug.hpp"
+#include "services/papi_counter/service_interface.hpp"
 
 #include <rocprofiler-sdk/version.h>
 
@@ -44,7 +47,11 @@
 #    include "library/pmc/readers/hipfile/device.hpp"
 #endif
 
+#include <sys/types.h>
+
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -114,10 +121,25 @@ add_hipfile_source(sources_t& result, const collection::source_options& options)
     }
 }
 #endif
+
+// The index that names a thread's other tracks; none while it has no thread_info.
+[[nodiscard]] std::optional<std::int64_t>
+thread_index(pid_t tid)
+{
+    const auto& info = thread_info::get(static_cast<std::int64_t>(tid), SystemTID);
+    if(!info || !info->index_data)
+    {
+        return std::nullopt;
+    }
+    return info->index_data->sequent_value;
+}
 }  // namespace
 
 std::vector<std::unique_ptr<collection::source_interface>>
-make_default_sources(const collection::source_options& options)
+make_default_sources(
+    const collection::source_options& options,
+    [[maybe_unused]] const std::shared_ptr<services::papi_counter::service_interface>&
+        cpu_hw_counters)
 {
     sources_t result;
     if(auto provider =
@@ -136,6 +158,11 @@ make_default_sources(const collection::source_options& options)
         add_hipfile_source(result, options);
     }
 #endif
+    if(cpu_hw_counters)
+    {
+        result.push_back(std::make_unique<pmc::pollers::cpu_hw_counter>(
+            cpu_hw_counters, options, &thread_index));
+    }
     return result;
 }
 

@@ -119,6 +119,18 @@ public:
         return std::move(found.events);
     }
 
+    // The names that can each be counted alone here, in the given order. Throws
+    // std::runtime_error if PAPI cannot create an event set.
+    [[nodiscard]] std::vector<std::string> countable(
+        const std::vector<std::string>& names) const
+    {
+        std::vector<std::string> result;
+        std::ranges::copy_if(
+            names, std::back_inserter(result),
+            [this](const std::string& name) { return can_count_alone(name); });
+        return result;
+    }
+
     // The components whose events countable_events() leaves out, with the reason: PAPI
     // disabled them (perf_event also names the kernel's perf_event_paranoid level), or
     // this service does not count them (appio, or a component that is not known).

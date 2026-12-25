@@ -5,6 +5,7 @@
 
 #include "backends/papi/types.hpp"
 
+#include <string>
 #include <vector>
 
 namespace rocprofsys::services::papi_counter
@@ -30,6 +31,13 @@ public:
     /// @throws std::runtime_error if the counter library cannot be used here.
     /// @throws std::logic_error after the service is abandoned.
     [[nodiscard]] virtual std::vector<backends::papi::event_info> probe() const = 0;
+
+    /// @brief The @p events that can be counted alone, in the given order; the others
+    /// are left out. Which of them can be combined is checked only by configure().
+    /// @throws std::runtime_error if the counter library cannot be used here.
+    /// @throws std::logic_error after the service is abandoned.
+    [[nodiscard]] virtual std::vector<std::string> countable(
+        const std::vector<std::string>& events) const = 0;
 
     /// @brief The components whose events probe() leaves out because they cannot be
     /// counted here, each with the reason (e.g. perf_event disabled by the kernel's
