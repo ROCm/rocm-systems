@@ -141,10 +141,19 @@ std::string crossNodeReason() {
   return "";
 }
 
-// anvil-SDMA is a single-node backend. Skip (rather than fail/hang) if it is
-// accidentally launched with ranks spanning more than one physical node.
+// A run that asks for an MI450 fabric pod: both pod opt-ins set, so Anvil SDMA may span hosts.
+bool anvilPodRunRequested() {
+  auto isOne = [](const char* name) {
+    const char* v = std::getenv(name);
+    return v != nullptr && std::strcmp(v, "1") == 0;
+  };
+  return isOne("RCCL_GIN_ANVIL_FABRIC_POD") && isOne("RCCL_GIN_ANVIL_FABRIC_MEM");
+}
+
+// anvil-SDMA spans hosts only in a fabric pod. Skip (rather than fail/hang) if it is
+// launched with ranks on more than one physical node outside a pod run.
 std::string anvilSingleNodeReason() {
-  if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA) return "";
+  if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA || anvilPodRunRequested()) return "";
   int worldSize = 0;
   MPI_Comm_size(MPI_COMM_WORLD, &worldSize);
   if (nodeLocalRanks() != worldSize)
@@ -2993,12 +3002,15 @@ static std::string anvilArmedSkipReason() {
   return "";
 }
 
+// Armed channels reach a peer on another host only in a fabric pod, so a pod run may span hosts.
+static std::string armedNodeReason() { return anvilPodRunRequested() ? std::string() : singleNodeReason(); }
+
 TEST_F(GinMPIDeviceTests, AnvilArmed_PingPongPayload_SingleNode) {
   if (auto reason = ginProxyTestSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+  if (auto reason = armedNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
@@ -3133,7 +3145,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_PingPongLatency_SingleNode) {
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+  if (auto reason = armedNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2) || MPIEnvironment::world_size % 2 != 0)
     GTEST_SKIP() << "Requires an even number of ranks";
@@ -3340,7 +3352,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_AllPeersExchange_SingleNode) {
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+  if (auto reason = armedNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/8))
     GTEST_SKIP() << "Requires 2 to 8 ranks";
@@ -3488,7 +3500,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_DoneFollowsTheCopy_SingleNode) {
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+  if (auto reason = armedNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
@@ -3581,7 +3593,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_GroupRules_SingleNode) {
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+  if (auto reason = armedNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
@@ -3874,7 +3886,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_CreateLimits_SingleNode) {
     GTEST_SKIP() << reason;
   if (auto reason = anvilArmedSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
-  if (auto reason = singleNodeReason(); !reason.empty())
+  if (auto reason = armedNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";
@@ -3918,7 +3930,7 @@ TEST_F(GinMPIDeviceTests, AnvilArmed_RefusedOffGfx1250_SingleNode) {
   if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
     GTEST_SKIP() << "Armed channels need the Anvil SDMA backend";
   if (anvilArmedSkipReason().empty()) GTEST_SKIP() << "gfx1250 supports armed channels";
-  if (auto reason = singleNodeReason(); !reason.empty())
+  if (auto reason = armedNodeReason(); !reason.empty())
     GTEST_SKIP() << reason;
   if (!validateTestPrerequisites(/*min_processes=*/2, /*max_processes=*/2))
     GTEST_SKIP() << "Requires exactly 2 ranks";

@@ -133,11 +133,31 @@ uint64_t* allocTrigger() {
   return static_cast<uint64_t*>(t);
 }
 
+// True when Anvil SDMA is one of comm's active GIN backends. On a communicator that spans hosts, that
+// means every rank agreed on an MI450 fabric pod: ncclGinSetDefaultBackend removes Anvil SDMA otherwise.
+bool anvilActive(ncclComm_t comm) {
+  for (int i = 0; i < comm->ginState.numActiveBackends; ++i) {
+    if (comm->ginState.backends[i].ginType == NCCL_GIN_TYPE_ANVIL_SDMA) return true;
+  }
+  return false;
+}
+
 // Checks shared by single channels and group members. Returns ncclSuccess with the peer's HIP device.
-ncclResult_t checkPeer(ncclComm_t comm, int peer, int* peerDev) {
-  if (comm->peerInfo[peer].hostHash != comm->peerInfo[comm->rank].hostHash) {
-    WARN("GIN armed: rank %d is on another host; armed channels reach peers on this host only", peer);
-    return ncclInvalidUsage;
+// A peer on another host is reachable only in a fabric pod, where its windows and signals are
+// fabric-mapped; *remote is then set and *peerDev is this GPU, since the queue's destination is a
+// fabric address rather than a GPU on this host (as for AnvilLib::connectRemotePeer).
+ncclResult_t checkPeer(ncclComm_t comm, int peer, int* peerDev, bool* remote) {
+  *remote = comm->peerInfo[peer].hostHash != comm->peerInfo[comm->rank].hostHash;
+  if (*remote) {
+    if (!anvilActive(comm)) {
+      WARN("GIN armed: rank %d is on another host, and the GIN Anvil SDMA backend does not span hosts on this "
+           "communicator; armed channels reach other hosts only in a fabric pod (RCCL_GIN_ANVIL_FABRIC_POD=1 and "
+           "RCCL_GIN_ANVIL_FABRIC_MEM=1 on every rank)",
+           peer);
+      return ncclInvalidUsage;
+    }
+    *peerDev = comm->cudaDev;
+    return ncclSuccess;
   }
   *peerDev = localDeviceOfBusId(comm->peerInfo[peer].busId);
   if (*peerDev < 0) {
@@ -153,11 +173,13 @@ ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* share
   *out = nullptr;
   const int myDev = comm->cudaDev;
   int peerDev = -1;
-  NCCLCHECK(checkPeer(comm, peer, &peerDev));
+  bool remote = false;
+  NCCLCHECK(checkPeer(comm, peer, &peerDev, &remote));
   // AnvilLib's queue maps change under the factory's lock, so hold it while reading them (queue lookup,
   // engine choice, the queue count). Lock order: the factory's, then armedMutex.
   std::lock_guard<std::mutex> anvilLock(ginAnvilSdmaQueueMapMutex());
-  // The GIN Anvil SDMA backend made a queue to every peer it connected; the armed queue shares its engine.
+  // The GIN Anvil SDMA backend made a queue to every GPU of the communicator on this host, this one
+  // included; the armed queue starts from that queue's engine (this GPU's own for a peer on another host).
   sdma_anvil::SdmaQueue* base = sdma_anvil::anvil.getSdmaQueue(myDev, peerDev, 0);
   if (base == nullptr) {
     WARN("GIN armed: no Anvil SDMA queue to rank %d; the GIN Anvil SDMA backend is not active on this communicator",
@@ -241,9 +263,9 @@ ncclResult_t createChannel(ncclComm_t comm, int peer, int depth, uint64_t* share
   armedQueuesByDevice[myDev]++;
   armedQueuesByEngine[{myDev, c->engine}]++;
   *out = c;
-  INFO(NCCL_INIT, "GIN armed: %schannel to rank %d (GPU %d -> %d) on SDMA engine %u, depth %u, %d SDMA queues of %d "
-       "on this GPU", c->grouped ? "group " : "", peer, myDev, peerDev, c->engine, c->depth, queuesOnDevice(myDev),
-       maxQueues);
+  INFO(NCCL_INIT, "GIN armed: %schannel to rank %d (GPU %d -> %s%d) on SDMA engine %u, depth %u, %d SDMA queues of %d "
+       "on this GPU", c->grouped ? "group " : "", peer, myDev, remote ? "another host over the fabric, queue on GPU " : "",
+       peerDev, c->engine, c->depth, queuesOnDevice(myDev), maxQueues);
   (void)hipSetDevice(oldDev);
   return ncclSuccess;
 
