@@ -94,7 +94,7 @@ public:
         if(queue) hsa_queue_destroy(queue);
     }
 
-    bool Submit(hsa_ext_amd_aql_pm4_packet_t* packet) const;
+    bool Submit(hsa_ext_amd_aql_pm4_packet_t* packet, bool wait = true) const;
     void flush();
 
     hsa_queue_t*               queue = nullptr;

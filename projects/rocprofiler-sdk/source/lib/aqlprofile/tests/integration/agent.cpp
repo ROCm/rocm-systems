@@ -86,119 +86,6 @@ AgentInfo::get_agent_handle_cb(hsa_agent_t agent, void* /*userdata*/)
     info->info.agent_gfxip = info->gfxip.data();
     CHECK_HSA(aqlprofile_register_agent(&info->handle, &info->info));
 
-    aqlprofile_pmc_event_flags_t flags{.raw = 0};
-
-    aqlprofile_pmc_event_t grbm{.block_index = 0,
-                                .event_id    = 0,
-                                .flags       = flags,
-                                .block_name  = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_GRBM};
-    aqlprofile_pmc_event_t sq{.block_index = 0,
-                              .event_id    = 0,
-                              .flags       = flags,
-                              .block_name  = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ};
-    aqlprofile_pmc_event_t ta{.block_index = 0,
-                              .event_id    = 0,
-                              .flags       = flags,
-                              .block_name  = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_TA};
-    aqlprofile_pmc_event_t tcp{.block_index = 0,
-                               .event_id    = 0,
-                               .flags       = flags,
-                               .block_name  = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_TCP};
-    aqlprofile_pmc_event_t tcc{.block_index = 0,
-                               .event_id    = 0,
-                               .flags       = flags,
-                               .block_name  = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_TCC};
-    aqlprofile_pmc_event_t gl2c{.block_index = 0,
-                                .event_id    = 0,
-                                .flags       = flags,
-                                .block_name  = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_GL2C};
-
-    info->add_event(grbm, "GRBM_COUNT", 1, 0);
-    info->add_event(grbm, "GRBM_GUI_ACTIVE", 1, 2);
-    info->add_event(sq, "SQ_WAVES", 1, 4);
-    info->add_event(sq, "SQ_BUSY_CYCLES", 1, 3);
-    info->add_event(sq, "SQ_INSTS_VALU", 1, (info->gfxip.find("gfx1") == 0) ? 62 : 26);
-
-    if(info->gfxip.find("gfx94") == 0 || info->gfxip.find("gfx95") == 0)
-        info->add_event(ta, "TA_BUSY", 16, 13);
-    else
-        info->add_event(ta, "TA_BUSY", 16, 15);
-
-    if(info->gfxip.find("gfx1") == 0)
-    {
-        info->add_event(gl2c, "GL2C_REQ", 32, 3);
-        info->add_event(gl2c, "GL2C_READ", 32, 6);
-        info->add_event(gl2c, "GL2C_WRITE", 32, 7);
-    }
-    else if(info->gfxip.find("gfx95") == 0)
-    {
-        info->add_event(sq, "SQ_INSTS_VALU_FLOPS_FP32", 10, 82);
-        info->add_event(sq, "SQ_INSTS_VALU_FLOPS_FP64", 10, 83);
-        info->add_event(sq, "SQ_INSTS_VALU_FLOPS_FP32_TRANS", 10, 85);
-        info->add_event(sq, "SQ_INSTS_VALU_FLOPS_FP64_TRANS", 10, 86);
-
-        info->add_event(tcp, "TCP_READ", 10, 28);
-        info->add_event(tcp, "TCP_WRITE", 10, 30);
-        info->add_event(tcp, "TCP_CACHE_ACCESS", 10, 58);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG0", 10, 59);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG1", 10, 60);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG2", 10, 61);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG3", 10, 62);
-        info->add_event(tcp, "TCP_CACHE_MISS", 10, 63);
-
-        info->add_event(tcc, "TCC_EA0_RDREQ", 16, 42);
-        info->add_event(tcc, "TCC_EA0_RDREQ_DRAM", 16, 108);
-        info->add_event(tcc, "TCC_EA0_WRREQ_DRAM", 16, 109);
-        info->add_event(tcc, "TCC_EA0_WRREQ_WRITE_DRAM", 16, 110);
-        info->add_event(tcc, "TCC_EA0_WRREQ_ATOMIC_DRAM", 16, 111);
-        info->add_event(tcc, "TCC_EA0_RDREQ_DRAM_32B", 16, 112);
-        info->add_event(tcc, "TCC_EA0_RDREQ_GMI_32B", 16, 113);
-        info->add_event(tcc, "TCC_EA0_RDREQ_IO_32B", 16, 114);
-        info->add_event(tcc, "TCC_EA0_WRREQ_WRITE_DRAM_32B", 16, 115);
-        info->add_event(tcc, "TCC_EA0_WRREQ_ATOMIC_DRAM_32B", 16, 116);
-        info->add_event(tcc, "TCC_EA0_WRREQ_WRITE_GMI_32B", 16, 117);
-        info->add_event(tcc, "TCC_EA0_WRREQ_ATOMIC_GMI_32B", 16, 118);
-        info->add_event(tcc, "TCC_EA0_WRREQ_WRITE_IO_32B", 16, 119);
-        info->add_event(tcc, "TCC_EA0_WRREQ_ATOMIC_IO_32B", 16, 120);
-    }
-    else if(info->gfxip.find("gfx94") == 0)
-    {
-        info->add_event(tcc, "TCC_REQ", 16, 3);
-        info->add_event(tcc, "TCC_ATOMIC", 16, 14);
-        info->add_event(tcc, "TCC_EA0_ATOMIC", 16, 36);
-
-        info->add_event(tcc, "TCC_EA0_WRREQ_CREDIT_STALL", 16, 30);
-        info->add_event(tcc, "TCC_EA0_WRREQ_IO_CREDIT_STALL", 16, 31);
-        info->add_event(tcc, "TCC_EA0_WRREQ_GMI_CREDIT_STALL", 16, 32);
-        info->add_event(tcc, "TCC_EA0_WRREQ_DRAM_CREDIT_STALL", 16, 33);
-        info->add_event(tcc, "TCC_EA0_RDREQ", 16, 38);
-        info->add_event(tcc, "TCC_EA0_RDREQ_IO_CREDIT_STALL", 16, 41);
-        info->add_event(tcc, "TCC_EA0_RDREQ_GMI_CREDIT_STALL", 16, 42);
-        info->add_event(tcc, "TCC_EA0_RDREQ_DRAM_CREDIT_STALL", 16, 43);
-
-        info->add_event(tcp, "TCP_READ", 10, 28);
-        info->add_event(tcp, "TCP_WRITE", 10, 30);
-        info->add_event(tcp, "TCP_CACHE_ACCESS", 10, 60);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG0", 10, 61);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG1", 10, 62);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG2", 10, 63);
-        info->add_event(tcp, "TCP_CACHE_MISS_TG3", 10, 64);
-    }
-    else if(info->gfxip.find("gfx90a") == 0)
-    {
-        info->add_event(tcp, "TCP_READ", 16, 30);
-        info->add_event(tcp, "TCP_WRITE", 16, 32);
-    }
-    else if(info->gfxip.find("gfx900") == 0)
-    {
-        info->add_event(tcp, "TCP_READ", 16, 30);
-        info->add_event(tcp, "TCP_WRITE", 16, 32);
-    }
-    else
-    {
-        assert(false);
-    }
-
     gpu_agents.push_back(info);
     return HSA_STATUS_SUCCESS;
 }
@@ -231,8 +118,15 @@ AgentInfo::iterate_agents()
 }
 
 bool
-Queue::Submit(hsa_ext_amd_aql_pm4_packet_t* packet) const
+Queue::Submit(hsa_ext_amd_aql_pm4_packet_t* packet, bool wait) const
 {
+    hsa_signal_t completion_signal{};
+    if(wait)
+    {
+        CHECK_HSA(hsa_signal_create(1, 0, nullptr, &completion_signal));
+        packet->completion_signal = completion_signal;
+    }
+
     const uint64_t write_idx = hsa_queue_add_write_index_relaxed(queue, 1);
 
     size_t index      = (write_idx % queue->size) * sizeof(hsa_ext_amd_aql_pm4_packet_t);
@@ -247,17 +141,17 @@ Queue::Submit(hsa_ext_amd_aql_pm4_packet_t* packet) const
     header->store(slot_data[0], std::memory_order_release);
     hsa_signal_store_screlease(queue->doorbell_signal, write_idx);
 
-    int loops = 0;
-    while(hsa_queue_load_read_index_relaxed(queue) <= write_idx)
+    if(wait)
     {
-        loops++;
-        usleep(1);
-        if(loops > 10000)
-        {
-            std::cerr << "Codeobj packet submission failed!" << std::endl;
-            return false;
-        }
+        hsa_signal_wait_acquire(completion_signal,
+                                HSA_SIGNAL_CONDITION_LT,
+                                1,
+                                static_cast<uint64_t>(-1),
+                                HSA_WAIT_STATE_BLOCKED);
+        hsa_signal_destroy(completion_signal);
+        packet->completion_signal.handle = 0;
     }
+
     return true;
 }
 
