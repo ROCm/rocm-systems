@@ -1,0 +1,1 @@
+* Added an experimental native Windows build that produces `rccl.dll`, validated only for single-GPU `ncclAllReduce`. On Windows, `RCCL_ENABLE_SIGNALHANDLER=1` prints a warning instead of installing the crash handler.
