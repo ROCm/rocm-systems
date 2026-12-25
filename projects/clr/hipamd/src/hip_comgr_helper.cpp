@@ -717,6 +717,8 @@ LinkProgram::LinkProgram(const std::string &name) : RTCProgram(name) {
   if (link_input_.Create() != AMD_COMGR_STATUS_SUCCESS) {
     guarantee(false, "Failed to allocate internal comgr structure");
   }
+  // Mirrors RTCCompileProgram, which applies HIPRTC_COMPILE_OPTIONS_APPEND in its constructor.
+  AppendLinkerOptions();
   std::scoped_lock lock(lock_);
   linker_set_.insert(this);
 }
