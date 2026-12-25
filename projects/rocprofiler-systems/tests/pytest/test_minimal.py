@@ -403,6 +403,12 @@ def pthreads_rules(validation_rules_dir: Path) -> list[Path]:
 
 
 @pytest.fixture
+def thread_metrics_rules(validation_rules_dir: Path) -> list[Path]:
+    rules_dir = validation_rules_dir / "minimal"
+    return [rules_dir / "thread-metrics-rules.json"]
+
+
+@pytest.fixture
 def main_end_rules(validation_rules_dir: Path) -> list[Path]:
     rules_dir = validation_rules_dir / "minimal"
     return [rules_dir / "main-end-rules.json"]
@@ -821,6 +827,38 @@ class TestMinimal(RocprofsysTest):
             pass_regex=[r"Sampler for thread \d+ will be triggered .*of CPU-time"],
         )
         _assert_cputime_samples_after_resume(result)
+
+    @pytest.mark.rocpd("rocpd_env")
+    def test_sampled_thread_metrics(self, rocpd_env, thread_metrics_rules):
+        """
+        Every sampled thread gets CPU time, page fault, context switch and peak
+        memory counter tracks, without any hardware counter being configured.
+        """
+        result = self.run_test(
+            "sys_run",
+            "parallel-overhead",
+            env={
+                **rocpd_env,
+                "ROCPROFSYS_USE_SAMPLING": "ON",
+                "ROCPROFSYS_PAPI_EVENTS": "",
+            },
+            run_args=self.CPU_WORKLOAD_ARGS,
+        )
+        self.assert_perfetto(
+            result,
+            subtest_name="Perfetto thread metric tracks",
+            counter_names_present=[
+                "thread_cpu_time",
+                "thread_page_fault",
+                "thread_context_switch",
+                "thread_peak_memory",
+            ],
+        )
+        self.assert_rocpd(
+            result,
+            subtest_name="ROCpd thread metric events",
+            rules_files=thread_metrics_rules,
+        )
 
     # 2 worker threads + thread 0 (main), all spawned before TRACE_DELAY elapses.
     WORKLOAD_THREAD_COUNT = 3

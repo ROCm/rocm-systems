@@ -1,0 +1,43 @@
+{
+    "required_tables": [
+        {
+            "min_rows": 1,
+            "name_prefix": "rocpd_pmc_event_",
+            "required_columns": [
+                "event_id",
+                "pmc_id",
+                "value"
+            ],
+            "validation_queries": [
+                {
+                    "comparison": "greater_than",
+                    "description": "thread_cpu_time is recorded for sampled threads",
+                    "error_message": "No thread_cpu_time PMC events",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.name LIKE 'thread_cpu_time [%]'"
+                },
+                {
+                    "comparison": "greater_than",
+                    "description": "thread_page_fault is recorded for sampled threads",
+                    "error_message": "No thread_page_fault PMC events",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.name LIKE 'thread_page_fault [%]'"
+                },
+                {
+                    "comparison": "greater_than",
+                    "description": "thread_context_switch is recorded for sampled threads",
+                    "error_message": "No thread_context_switch PMC events",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.name LIKE 'thread_context_switch [%]'"
+                },
+                {
+                    "comparison": "greater_than",
+                    "description": "thread_peak_memory is recorded for sampled threads",
+                    "error_message": "No thread_peak_memory PMC events",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.name LIKE 'thread_peak_memory [%]'"
+                }
+            ]
+        }
+    ]
+}
