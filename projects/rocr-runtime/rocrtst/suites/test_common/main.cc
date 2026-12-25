@@ -1381,11 +1381,18 @@ TEST(rocrtstNeg, Memory_Negative_Tests) {
     if (!RunCustomTestProlog(&mt)) return;
     mt.ZeroMemoryAllocateTest();
     mt.MaxMemoryAllocateTest();
+    RunCustomTestEpilog(&mt);
+}
 
-    // Disabled temporarily - Renable this test only
-    // on recent GPUs - gfx94x+
-    // mt.FreeQueueRingBufferTest();
-
+// FreeQueueRingBufferTest deliberately corrupts the runtime's internal
+// allocation table (the test verifies that freeing a live queue's ring
+// buffer is rejected). This corruption can leak KFD-level state that
+// affects subsequent tests. Running it in its own TEST() gives it a
+// separate hsa_init/hsa_shut_down cycle to isolate the damage.
+TEST(rocrtstNeg, FreeQueueRingBuffer) {
+    MemoryAllocateNegativeTest mt;
+    if (!RunCustomTestProlog(&mt)) return;
+    mt.FreeQueueRingBufferTest();
     RunCustomTestEpilog(&mt);
 }
 

@@ -46,6 +46,7 @@
 
 #include <fcntl.h>
 #include <algorithm>
+#include <cstring>
 #include <iostream>
 #include <vector>
 #include <memory>
@@ -324,25 +325,26 @@ typedef struct test_validation_data_t {
 hsa_status_t CallbackSystemErrorHandling(const hsa_amd_event_t* event, void* data) {
   test_validation_data* user_data = reinterpret_cast<test_validation_data*>(data);
 
+  // Filter: this handler stays registered for the lifetime of the runtime,
+  // so it also receives HSA_AMD_SYSTEM_SHUTDOWN_EVENT and
+  // HSA_AMD_GPU_HW_EXCEPTION_EVENT. Only act on the memory error event.
   if (event->event_type != HSA_AMD_GPU_MEMORY_ERROR_EVENT) {
-    std::cout << "ERROR: Invalid error type" << std::endl;
     return HSA_STATUS_SUCCESS;
   }
 
   const hsa_amd_gpu_memory_error_info_t& error_info =
       reinterpret_cast<const hsa_amd_gpu_memory_error_info_t&>(event->memory_error);
 
-  if (error_info.virtual_address != user_data->expected_address) {
-    std::cout << "ERROR: Invalid virtual address" << std::endl;
-    return HSA_STATUS_SUCCESS;
-  }
+  EXPECT_EQ(error_info.virtual_address, user_data->expected_address)
+      << "System error callback reported wrong virtual address";
 
-  if (!(error_info.error_reason_mask & HSA_AMD_MEMORY_ERROR_MEMORY_IN_USE)) {
-    std::cout << "ERROR: HSA_AMD_MEMORY_ERROR_MEMORY_IN_USE flag not set" << std::endl;
-    return HSA_STATUS_SUCCESS;
-  }
+  EXPECT_TRUE(error_info.error_reason_mask & HSA_AMD_MEMORY_ERROR_MEMORY_IN_USE)
+      << "HSA_AMD_MEMORY_ERROR_MEMORY_IN_USE flag not set";
 
-  user_data->cb_triggered = true;
+  if (error_info.virtual_address == user_data->expected_address &&
+      (error_info.error_reason_mask & HSA_AMD_MEMORY_ERROR_MEMORY_IN_USE)) {
+    user_data->cb_triggered = true;
+  }
 
   return HSA_STATUS_SUCCESS;
 }
@@ -369,8 +371,27 @@ void MemoryAllocateNegativeTest::FreeQueueRingBufferTest(void) {
   err = hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
-  for (unsigned int i = 0; i < gpus.size(); ++i) {
-    FreeQueueRingBufferTest(gpus[i]);
+  // Filter to gfx940+ GPUs — older GPUs lack ring buffer free protection.
+  // Parse the numeric GFX version from the agent name (e.g. "gfx942" → 942).
+  static const unsigned kMinGfxVersion = 940;
+  std::vector<hsa_agent_t> supported_gpus;
+  for (auto& gpu : gpus) {
+    char name[64] = {0};
+    hsa_agent_get_info(gpu, HSA_AGENT_INFO_NAME, name);
+    unsigned gfx_ver = 0;
+    if (sscanf(name, "gfx%u", &gfx_ver) == 1 && gfx_ver >= kMinGfxVersion) {
+      supported_gpus.push_back(gpu);
+    }
+  }
+
+  if (supported_gpus.empty()) {
+    std::cout << "  SKIPPED: FreeQueueRingBufferTest requires gfx"
+              << kMinGfxVersion << "+ GPU" << std::endl;
+    return;
+  }
+
+  for (unsigned int i = 0; i < supported_gpus.size(); ++i) {
+    FreeQueueRingBufferTest(supported_gpus[i]);
   }
 
   if (verbosity() > 0) {
