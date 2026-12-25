@@ -39,7 +39,7 @@ DeviceBuffer::DeviceBuffer(std::size_t size, bool useVmm, struct ncclMemManager*
     ptr_ = nullptr; // fall back to legacy allocation
   }
 #if defined(HIP_UNCACHED_MEMORY)
-  HIP_CALL(hipExtMallocWithFlags((void**)&ptr_, size, hipDeviceMallocUncached));
+  HIP_CALL(hipExtMallocWithFlags((void**)&ptr_, size, rcclDeviceMallocUncachedFlag()));
 #else
   HIP_CALL(hipExtMallocWithFlags((void**)&ptr_, size, hipDeviceMallocFinegrained));
 #endif
