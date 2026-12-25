@@ -6050,18 +6050,24 @@ rsmi_status_t rsmi_event_notification_init(uint32_t dv_ind);
 rsmi_status_t rsmi_event_notification_mask_set(uint32_t dv_ind, uint64_t mask);
 
 /**
- * @brief Collect event notifications, waiting a specified amount of time
+ * @brief Collect event notifications, waiting up to a specified amount of time
  *
  * @details Given a time period @p timeout_ms in milliseconds and a caller-
  * provided buffer of ::rsmi_evt_notification_data_t's @p data with a length
  * (in ::rsmi_evt_notification_data_t's, also specified by the caller) in the
- * memory location pointed to by @p num_elem, this function will collect
- * ::rsmi_evt_notification_type_t events for up to @p timeout_ms milliseconds,
- * and write up to *@p num_elem event items to @p data. Upon return @p num_elem
- * is updated with the number of events that were actually written. If events
- * are already present when this function is called, it will write the events
- * to the buffer then poll for new events if there is still caller-provided
- * buffer available to write any new events that would be found.
+ * memory location pointed to by @p num_elem, this function will write up to
+ * *@p num_elem ::rsmi_evt_notification_type_t event items to @p data. If events
+ * are already waiting when this function is called, it writes them and returns
+ * at once. Otherwise it waits up to @p timeout_ms milliseconds for new events
+ * and returns as soon as some arrive, or ::RSMI_STATUS_NO_DATA if none do.
+ * Events that do not fit stay queued for the next call. Upon return @p num_elem
+ * is updated with the number of events that were actually written. If no
+ * device has event notification initialized, it returns ::RSMI_STATUS_NO_DATA
+ * at once. If reading an event stream fails, the events that were read are
+ * still returned. If no event was read, the read error (of the last stream
+ * that failed) is returned instead of ::RSMI_STATUS_NO_DATA, without waiting
+ * if the read failed before the wait. If the wait itself fails, its error is
+ * returned.
  *
  * This function requires prior calls to ::rsmi_event_notification_init() and
  * ::rsmi_event_notification_mask_set(). This function polls for the
@@ -6086,7 +6092,8 @@ rsmi_status_t rsmi_event_notification_mask_set(uint32_t dv_ind, uint64_t mask);
  * that were found are written to @p data and @p num_elems is updated
  * with the number of elements that were written.
  *
- * @retval ::RSMI_STATUS_NO_DATA No events were found to collect.
+ * @retval ::RSMI_STATUS_NO_DATA No events were found to collect, or no device
+ * has event notification initialized.
  *
  */
 rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,

@@ -7511,6 +7511,16 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
     fd_indx_to_dev_id.push_back(i);
   }
 
+  // Without an event stream there is nothing to read or wait for.
+  if (fds.empty()) {
+    return RSMI_STATUS_NO_DATA;
+  }
+
+  // errno of the last stream read that failed other than with EAGAIN (nothing
+  // to read), or 0. It is taken right where a read fails, so a value left over
+  // from earlier work is never used.
+  int read_errno = 0;
+
   auto fill_data_buffer = [&](bool did_poll) {
     for (uint32_t i = 0; i < fds.size(); ++i) {
       if (did_poll) {
@@ -7539,6 +7549,7 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
       }
 
       flockfile(anon_fp);  // serialize stdio on this stream
+      clearerr(anon_fp);   // ferror() below then reflects this call's reads only
 
       data_item = reinterpret_cast<rsmi_evt_notification_data_t*>(&data[*num_elem]);
 
@@ -7777,33 +7788,40 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
         }
         data_item = reinterpret_cast<rsmi_evt_notification_data_t*>(&data[*num_elem]);
       }
+      // The loop ends when fgets() fails, which leaves that read's errno, or when
+      // the buffer is full, and then the events that were read come first.
+      if (ferror(anon_fp) && errno != EAGAIN) {
+        read_errno = errno;
+      }
       funlockfile(anon_fp);  // // paired with flockfile; RAII unlock of device mutex on scope exit
     }
   };
 
-  // Collect any left-over events from a poll in a previous call to
-  // rsmi_event_notification_get()
+  // Collect events that are already waiting, including any left over from a
+  // previous call to rsmi_event_notification_get()
   fill_data_buffer(false);
 
-  if (*num_elem < buffer_size && errno != EAGAIN) {
-    return amd::smi::ErrnoToRsmiStatus(errno);
+  // Wait up to timeout_ms for new events only if that read got no event and
+  // no error: events that were already waiting are returned without waiting
+  // for more, and so is a read error.
+  if (*num_elem == 0 && read_errno == 0) {
+    int p_ret = poll(fds.data(), fds.size(), timeout_ms);
+    if (p_ret > 0) {
+      fill_data_buffer(true);
+    } else if (p_ret < 0) {
+      return amd::smi::ErrnoToRsmiStatus(errno);
+    }
   }
-  if (*num_elem >= buffer_size) {
+
+  // Events that were read are returned even if another stream failed to read;
+  // a read error is returned only when no event was read.
+  if (*num_elem > 0) {
     return RSMI_STATUS_SUCCESS;
   }
-
-  // We still have buffer left, see if there are any new events
-  int p_ret = poll(fds.data(), fds.size(), timeout_ms);
-  if (p_ret > 0) {
-    fill_data_buffer(true);
-  } else if (p_ret < 0) {
-    return amd::smi::ErrnoToRsmiStatus(errno);
+  if (read_errno != 0) {
+    return amd::smi::ErrnoToRsmiStatus(read_errno);
   }
-  if (*num_elem == 0) {
-    return RSMI_STATUS_NO_DATA;
-  }
-
-  return RSMI_STATUS_SUCCESS;
+  return RSMI_STATUS_NO_DATA;
   CATCH
 }
 

@@ -31,6 +31,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
   - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
 
+- **Fixed `amdsmi_get_gpu_event_notification()` delaying events that were already waiting**.  
+  - Waiting events are now returned at once, instead of when another event arrived or the timeout ran out.
+
+- **Fixed `amdsmi_get_gpu_event_notification()` returning an unrelated status when no GPU had event notification initialized**.  
+  - The call could return success with no events, return an error left over from earlier calls, or wait out its timeout; it now returns `AMDSMI_STATUS_NO_DATA` at once.
+
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
