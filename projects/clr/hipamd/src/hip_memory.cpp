@@ -4862,6 +4862,14 @@ hipError_t hipIpcCloseMemHandle(void* dev_ptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
 
+  // Only the exact pointer returned by hipIpcOpenMemHandle is valid. FindMemObj() also matches
+  // interior addresses, which must not release a reference of the mapping.
+  if (dev_ptr != amd_mem_obj->getSvmPtr()) {
+    ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_MEM,
+            "ptr: %p is not the base of the IPC mapping: %p \n", dev_ptr, amd_mem_obj->getSvmPtr());
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+
   auto device_id = amd_mem_obj->getUserData().deviceId;
   g_devices[device_id]->SyncAllStreams();
 
