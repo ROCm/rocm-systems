@@ -13,7 +13,7 @@
 //   * atomic operations on the ring table + relaxed/acquire/release
 //     atomics on the per-thread ring                                  -- AS-safe
 //   * process_vm_readv() of the user stack into a PREALLOCATED ring slot
-//     (syscall, AS-safe; short-reads on EFAULT instead of faulting)   -- AS-safe
+//     (syscall; a short or a failed read instead of a fault)          -- AS-safe
 //   * the write system call of a u64 to the eventfd, at the ring's wake
 //     depth; made with syscall(), see post_wake()                     -- AS-safe
 //   * errno is saved on entry and restored on every exit path
@@ -220,8 +220,9 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
     // Copy via process_vm_readv rather than a raw memcpy: the thread may run on a stack
     // that we do not know (a coroutine, an alternate signal stack), which can end before
     // the bound, and a memcpy would SIGSEGV inside the handler. process_vm_readv is a
-    // plain syscall (async-signal-safe) and returns a SHORT read on EFAULT instead of
-    // faulting, so we record exactly the bytes that were actually readable.
+    // plain syscall (async-signal-safe) and does not fault. We rely on the kernel for a
+    // SHORT read, up to the first page that cannot be read: the manual page does not
+    // promise one inside a single iovec.
     const ssize_t got = copy_own_memory(rsp, slot->stack, wanted);
     slot->stack_size  = (got > 0) ? static_cast<std::uint32_t>(got) : 0;
 
@@ -338,9 +339,9 @@ release_signal(int signal_no) noexcept
 //
 // A thread may block the capture signal. The expiration of its timer then stays in
 // the thread's private pending set, and timer_delete() may leave it there
-// (timer_delete(2): "unspecified"). It would survive an exec(): that resets our
-// handler, and when the new program unblocks the signal, the default action kills
-// the process.
+// (timer_delete(2): "unspecified"). The destructor restores the disposition that the
+// signal had before, normally the default action: if the thread unblocks the signal
+// after that and it is still delivered, it kills the process.
 //
 // Setting the disposition to SIG_IGN is the one cross-thread lever that clears
 // them: signal disposition is a per-process attribute, so the kernel discards
@@ -694,9 +695,10 @@ signal_capture::close_all() noexcept
 void
 signal_capture::on_child_fork() noexcept
 {
-    // The child has one thread and none of the parent's POSIX timers, so no handler is
-    // inside a ring. timer_delete() must not run: an id here can only be a timer that
-    // the application created in the child.
+    // The child has one thread and none of the parent's POSIX timers, so no handler
+    // starts. That thread was in our handler at the fork() only if the application calls
+    // fork() in its handler for a fault, see make_capture_action(). timer_delete() must
+    // not run: an id here can only be a timer that the application created in the child.
     g_ring_table.clear();
     // The handler copies the stack with process_vm_readv() of this process id.
     g_own_pid.store(::getpid(), std::memory_order_relaxed);

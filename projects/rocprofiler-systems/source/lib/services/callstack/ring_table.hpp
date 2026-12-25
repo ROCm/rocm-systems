@@ -70,7 +70,9 @@ public:
             return std::nullopt;
         }
         free_slot->is_reserved = true;
-        // No handler is inside a free slot. The release below publishes it to them.
+        // A handler with an old ticket may be passing through the free slot. It does not
+        // read stack_end: enter() rejects it. The release below publishes stack_end to
+        // the handlers with the new ticket.
         free_slot->stack_end = stack_end;
         free_slot->ring.store(&ring, std::memory_order_release);
         return ticket{ .slot = static_cast<std::uint32_t>(free_slot - m_slots.begin()),
