@@ -20,6 +20,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
   `GPU_FORCE_BLIT_COPY_SIZE=0` instead. It also sends host copies of 16 KB or less to SDMA, which
   stay on the shader by default; larger copies already use SDMA by default.
 
+### Removed
+
+* Removed the embedded precompiled header (PCH) and the `__HIP_ENABLE_PCH` CMake option, which has been off by default since ROCm 10.2. `__hipGetPCH` is still exported for binary compatibility and always returns a null pointer and a size of 0, and `__HIP_HAS_GET_PCH` is always `0`.
+
 ### Resolved issues
 
 * Fixed `hipMemset3D` and `hipMemset3DAsync` overwriting intervening rows in cropped full-width subvolumes. Direct, asynchronous and captured fills honor the allocation slice height, and reject invalid slice heights or out-of-allocation strided spans.
