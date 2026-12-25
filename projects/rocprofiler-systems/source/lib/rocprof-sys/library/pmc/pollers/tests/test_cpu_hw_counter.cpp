@@ -15,8 +15,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace
@@ -43,6 +45,7 @@ struct mock_service : service_interface
     MOCK_METHOD(std::vector<thread_row>, read_threads, (), (override));
     MOCK_METHOD(std::vector<long long>, read_process, (), (override));
     MOCK_METHOD(void, release_process_counters, (), (noexcept, override));
+    MOCK_METHOD(void, release_thread_counters, (), (noexcept, override));
     MOCK_METHOD(void, abandon, (), (noexcept, override));
 };
 
@@ -87,9 +90,20 @@ struct harness
     };
     std::shared_ptr<StrictMock<mock_service>> service =
         std::make_shared<StrictMock<mock_service>>();
+    /** Thread index of each tid; a tid that is not listed has none. */
+    std::unordered_map<pid_t, std::int64_t>  indexes{ { k_first_tid, 1 },
+                                                      { k_second_tid, 2 } };
     fake_sink                                sink;
     rocprofsys::pmc::pollers::cpu_hw_counter source{
-        service, rocprofsys::collection::source_options{}
+        service, rocprofsys::collection::source_options{},
+        [this](pid_t tid) -> std::optional<std::int64_t> {
+            const auto found = indexes.find(tid);
+            if(found == indexes.end())
+            {
+                return std::nullopt;
+            }
+            return found->second;
+        }
     };
 };
 
@@ -165,6 +179,7 @@ TEST(cpu_hw_counter_test, first_read_after_release_is_only_a_baseline)
         .WillOnce(Return(values_t{ k_low, 2 }))
         .WillOnce(Return(values_t{ k_high, 3 }));
     EXPECT_CALL(*test.service, release_process_counters());
+    EXPECT_CALL(*test.service, release_thread_counters());
 
     test.source.poll(k_tick);
     test.source.stop();
@@ -278,10 +293,12 @@ TEST(cpu_hw_counter_test, each_thread_gets_its_own_tracks_and_history)
     EXPECT_EQ(schemas[0].event_category, "thread_hardware_counter");
     const auto& column = schemas[0].columns.at(0);
     EXPECT_EQ(column.pmc_name, "PAPI_TOT_INS");
-    EXPECT_EQ(column.perfetto_track_name, "Thread PAPI_TOT_INS [100] (S)");
-    EXPECT_EQ(column.rocpd_track_name, "PAPI_TOT_INS [100]");
+    EXPECT_EQ(column.perfetto_track_name, "Thread PAPI_TOT_INS [1] (S)");
+    EXPECT_EQ(column.rocpd_track_name, "PAPI_TOT_INS [1]");
     EXPECT_EQ(column.category_id, ROCPROFSYS_CATEGORY_THREAD_HARDWARE_COUNTER);
-    EXPECT_EQ(schemas[1].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [200]");
+    EXPECT_EQ(schemas[0].thread_id, k_first_tid);
+    EXPECT_EQ(schemas[1].thread_id, k_second_tid);
+    EXPECT_EQ(schemas[1].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [2]");
     // A first delta is measured from zero
     EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_low), ElementsAre(k_high),
                                             ElementsAre(k_high - k_low), ElementsAre(0)));
@@ -317,8 +334,25 @@ TEST(cpu_hw_counter_test, reused_tid_gets_new_tracks_and_history)
 
     const auto schemas = test.sink.schemas();
     ASSERT_EQ(schemas.size(), 2U);
-    EXPECT_EQ(schemas[1].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [100 #2]");
+    EXPECT_EQ(schemas[1].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [1 #2]");
     EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high), ElementsAre(k_low)));
+}
+
+TEST(cpu_hw_counter_test, recycled_thread_index_gets_new_track_names)
+{
+    thread_harness test;
+    test.indexes[k_second_tid] = 1;  // taken over from the first thread
+    test.connect_threads();
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_low) }))
+        .WillOnce(Return(rows_t{ row(k_second_tid, 2, k_low) }));
+
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+
+    const auto schemas = test.sink.schemas();
+    ASSERT_EQ(schemas.size(), 2U);
+    EXPECT_EQ(schemas[1].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [1 #2]");
 }
 
 TEST(cpu_hw_counter_test, rows_that_are_not_ok_write_nothing_and_keep_the_history)
@@ -363,6 +397,60 @@ TEST(cpu_hw_counter_test, after_resume_new_and_failed_threads_only_set_baselines
     EXPECT_THAT(test.written(),
                 ElementsAre(ElementsAre(1), ElementsAre(k_high - k_low),
                             ElementsAre(k_high - k_low), ElementsAre(k_higher - k_high)));
+}
+
+TEST(cpu_hw_counter_test, thread_without_index_waits_one_poll_then_uses_its_tid)
+{
+    thread_harness test;
+    test.indexes.clear();
+    test.connect_threads();
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_low) }))
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_high) }));
+
+    test.source.poll(k_tick);
+    EXPECT_TRUE(test.sink.schemas().empty());
+    test.source.poll(k_tick);
+
+    const auto schemas = test.sink.schemas();
+    ASSERT_EQ(schemas.size(), 1U);
+    EXPECT_EQ(schemas[0].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [tid 100]");
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high)))
+        << "nothing counted while waiting is lost";
+}
+
+TEST(cpu_hw_counter_test, index_that_appears_on_the_second_poll_is_used)
+{
+    thread_harness test;
+    test.indexes.clear();
+    test.connect_threads();
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_low) }))
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_high) }));
+
+    test.source.poll(k_tick);
+    test.indexes[k_first_tid] = 1;
+    test.source.poll(k_tick);
+
+    EXPECT_EQ(test.sink.schemas().at(0).columns.at(0).rocpd_track_name,
+              "PAPI_TOT_INS [1]");
+}
+
+TEST(cpu_hw_counter_test, stop_releases_thread_counters_and_forgets_their_totals)
+{
+    thread_harness test;
+    test.connect_threads();
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_high) }))
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_low) }));
+    EXPECT_CALL(*test.service, release_process_counters());
+    EXPECT_CALL(*test.service, release_thread_counters());
+
+    test.source.poll(k_tick);
+    test.source.stop();
+    test.source.poll(k_tick);
+
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high), ElementsAre(k_low)));
 }
 
 TEST(cpu_hw_counter_test, thread_read_failure_disables_thread_polling)

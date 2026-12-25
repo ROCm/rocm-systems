@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -63,6 +64,8 @@ struct counter_schema
     /** rocpd event category of the samples. rocpd only. */
     std::string              event_category;
     std::vector<column_spec> columns;
+    /** OS id of the thread the columns count, for per-thread schemas. rocpd only. */
+    std::optional<std::uint64_t> thread_id;
 
     bool operator==(const counter_schema&) const = default;
 };

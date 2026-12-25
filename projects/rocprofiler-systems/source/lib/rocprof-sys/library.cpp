@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <fmt/format.h>
@@ -73,6 +74,7 @@
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
 #include "services/papi_counter/papi_service.hpp"
+#include "services/papi_counter/probe_interface.hpp"
 #include "services/threads/thread_registry.hpp"
 
 #include <timemory/hash/types.hpp>
@@ -111,6 +113,7 @@
 #include <pthread.h>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <tuple>
 #include <unistd.h>
@@ -141,6 +144,22 @@ get_control_session()
     return s_instance;
 }
 
+// The events that can be counted here; warns about every other one.
+[[nodiscard]] std::vector<std::string>
+countable_cpu_hw_events(const services::papi_counter::probe_interface& probe,
+                        const std::vector<std::string>&                events)
+{
+    auto countable = probe.countable(events);
+    for(auto const& event : events)
+    {
+        if(std::ranges::find(countable, event) == countable.end())
+        {
+            LOG_WARNING("CPU HW counter {} cannot be counted here, skipping it", event);
+        }
+    }
+    return countable;
+}
+
 // Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
 // the thread registry and hands it to the process sampler, its only reader. A failure is
 // logged and leaves the app running without counters.
@@ -164,9 +183,16 @@ setup_cpu_hw_counters()
                                                       : backends::papi::multiplexing::off;
     try
     {
-        auto service = std::make_shared<services::papi_counter::papi_service<
-            backends::papi::wrapper, backends::posix::backend>>();
-        service->configure(events, mode);
+        auto       service   = std::make_shared<services::papi_counter::papi_service<
+                    backends::papi::wrapper, backends::posix::backend>>();
+        auto const countable = countable_cpu_hw_events(*service, events);
+        if(countable.empty())
+        {
+            LOG_WARNING("CPU HW counters are disabled: none of the configured PAPI "
+                        "events can be counted here");
+            return;
+        }
+        service->configure(countable, mode);
         // register_thread() throws when no event is counted per thread
         if(!service->thread_events().empty())
         {

@@ -15,6 +15,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   sampling (`ROCPROFSYS_USE_PROCESS_SAMPLING`), at `ROCPROFSYS_PROCESS_SAMPLING_FREQ`: one
   track per thread and event, and one per process-wide event. A counter is written as its
   change since the previous sample. `ROCPROFSYS_PAPI_MULTIPLEXING` remains.
+  Per-thread counter tracks are named `Thread <event> [<thread index>] (S)`, using the
+  PAPI event name instead of its short description (`[tid <thread id>]` for a thread
+  without a thread index). A configured event that cannot be counted on the machine is
+  skipped with a warning; the other events are still counted.
   `rocprof-sys-avail -H -c CPU` now lists only the events that can be counted on the machine.
   `appio` and `infiniband` PAPI events are no longer counted.
 - Every sampling run now writes the per-thread CPU time, page fault, context switch and
