@@ -203,6 +203,29 @@ func GO_gpu_dev_power_get(i int) (C.uint64_t) {
     return C.goamdsmi_gpu_dev_power_get(C.uint(i))
 }
 
+// ``GO_gpu_dev_energy_count_get`` returns the accumulated energy of the GPU at
+// the specified GPU index, in micro Joules. The counter is cumulative, so take
+// the difference between two reads to get the energy used over that interval.
+//
+// Input parameter: ``int``, GPU index.
+//
+// Output: ``uint64``, returns GPU energy in micro Joules on success or
+// ``0xFFFFFFFFFFFFFFFF`` on fail.
+//
+// Example:
+//
+//   import "github.com/ROCm/rocm-systems/projects/amdsmi"
+//
+//   if true == goamdsmi.GO_gpu_init() {
+//       num_gpus := int(goamdsmi.GO_gpu_num_monitor_devices())
+//       for i := 0; i < num_gpus; i++ {
+//           dev_energy := int(goamdsmi.GO_gpu_dev_energy_count_get(i))
+//       }
+//   }
+func GO_gpu_dev_energy_count_get(i int) (C.uint64_t) {
+    return C.goamdsmi_gpu_dev_energy_count_get(C.uint(i))
+}
+
 // ``GO_gpu_dev_temp_metric_get`` returns the temperature of the GPU at the
 // specified GPU index, sensor, and metric number.
 //
