@@ -608,7 +608,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
 
-// gfx950: DDA-IPC cap is 64 MiB for AG, 128 MiB for AR/RS, 4 MiB for AlltoAll and 256 KiB for Broadcast. No fabric
+// gfx950: DDA-IPC cap is 64 MiB for AG and AlltoAll, 128 MiB for AR/RS and 256 KiB for Broadcast. No fabric
 // LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   // ddaLLMax: no fabric LL on gfx950.
@@ -645,8 +645,9 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
-    4ULL*1024*1024,       // [8] AlltoAll
+    64ULL*1024*1024,      // [8] AlltoAll        -- beats Direct p2p to 64M on the default grid; Direct above
   },
+  .ddaA2aIpcZeroCtaMaxBytes = 4ULL*1024*1024,
   // ddaVmmMaxR2: not used on gfx950 (no R2 DDA path).
   .ddaVmmMaxR2 = {
     0,                    // [0] Broadcast      -- not used
@@ -823,7 +824,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
-    4ULL*1024*1024,       // [8] AlltoAll
+    4ULL*1024*1024,       // [8] AlltoAll        -- Direct p2p is faster above 4M
   },
   // ddaVmmMaxR2: not used on gfx942 (no R2 DDA path).
   .ddaVmmMaxR2 = {
