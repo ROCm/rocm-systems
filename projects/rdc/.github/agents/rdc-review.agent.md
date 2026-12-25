@@ -36,6 +36,8 @@ You are an automated code review orchestrator for the **RDC** project (ROCm Data
 - Any `RDC_FI_PROF_*` field ID additions or changes
 - `projects/rocprofiler-sdk/source/share/rocprofiler-sdk/config.yaml` (cross-repo)
 - `rdc_libs/rdc_modules/rdc_rocp/CMakeLists.txt`
+- `rdc_libs/rdc/src/RdcRocpLib.cc`, `include/rdc_lib/impl/RdcRocpLib.h` (librdc's loader of the module)
+- `tests/unit/test_rocp.cc`, `tests/unit/test_rocp_fields.cc`, `tests/unit/fake_rocprofiler*` (the module's and the helper's tests)
 
 **Comprehensive reviews (default — includes rebuttal):**
 1. **Build & Install** — Load the `rdc-build-install` skill and execute it. Clean build, package, uninstall previous, install, verify. If the build fails, stop the review immediately and report the build failure as ❌ BLOCKING (no subagents are dispatched). Capture build warnings even on success — pass them to the build and tests subagents.
@@ -133,9 +135,9 @@ Files with high historical change frequency — warrant comprehensive review:
 | `rdc_libs/rdc/src/RdcSmiLib.cc` | AMDSMI abstraction — all amdsmi calls go through here |
 | `rdci/src/` | CLI command parsing and output formatting |
 | `CMakeLists.txt` | Build system, gRPC linkage, packaging |
-| `rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc` | Profiler field map, entity mapping, field transformation math — **always dispatch profiler subagent** |
+| `rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc`, `RdcRocpFields.cc`, `rdc_rocp_helper.cc`, `RdcRocpHelperClient.cc` | Profiler field map (`RdcRocpFields.cc`), GPU-to-agent mapping (`RdcRocpHelperClient.cc`), field transformation math, the profiler helper program — **always dispatch profiler subagent** |
 | `rdc_libs/rdc_modules/rdc_rocp/RdcRocpCounterSampler.cc` | rocprofiler-sdk sampling, greedy packing — performance-critical |
-| `rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc` | Module init, env var handling, ROCPROFILER_METRICS_PATH discovery |
+| `rdc_libs/rdc_modules/rdc_rocp/RdcTelemetryLib.cc` | Module init, env var handling (the helper, `rdc_rocp_helper.cc`, finds ROCPROFILER_METRICS_PATH) |
 
 ## Review Output
 

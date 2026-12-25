@@ -84,7 +84,7 @@ The agent can edit only these 11 existing files under `projects/rdc/`:
 - `common/rdc_field.data`
 - `rdc_libs/rdc/src/RdcMetricFetcherImpl.cc`
 - `rdc_libs/rdc/src/RdcSmiLib.cc`
-- `rdc_libs/rdc_modules/rdc_rocp/RdcRocpBase.cc`
+- `rdc_libs/rdc_modules/rdc_rocp/RdcRocpFields.cc`
 - `python_binding/rdc_bootstrap.py`
 - `tools/dme_rdc_metric_mapping.json`
 - `CHANGELOG.md`

@@ -24,6 +24,9 @@ THE SOFTWARE.
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include "rdc_lib/RdcLibraryLoader.h"
@@ -59,6 +62,14 @@ class RdcRocpLib : public RdcTelemetry {
 
   rdc_status_t (*rdc_module_init_)(uint64_t);
   rdc_status_t (*rdc_module_destroy_)();
+
+  // The profiling fields this handle watches, by GPU index and field id. The watch table passes all
+  // of them to each watch and the ones it stops watching to each unwatch. The module, which the
+  // handles of the process share, runs its profiler while any handle watches profiling fields: it
+  // is told when this handle starts watching them and when it stops watching the last of them.
+  std::mutex watched_mutex_;
+  std::set<std::pair<uint32_t, uint32_t>> watched_;
+  bool module_counts_this_handle_ = false;
 };
 
 using RdcRocpLibPtr = std::shared_ptr<RdcRocpLib>;

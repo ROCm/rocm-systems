@@ -17,6 +17,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdci policy` sets exactly one condition per command**.
   - A set fails when it gives none or more than one of `-M`, `-T` and `-P`. It kept only one of them, or with `-A` alone sent an undefined condition.
 
+- **RDC reads profiling fields in a helper process, `rdc_rocp_helper`, while they are watched**.
+  - The helper, not `rdcd` or the program that embeds RDC, then holds the GPUs and shows in GPU process lists.
+
 - `rdci diag` reports a check as skipped, instead of passed, when it or one GPU in it compared nothing (a group without GPUs, a group of one GPU for the topology check, a GPU whose sensors cannot be read, processes whose GPUs cannot be read); `rdc_diagnostic_run()`, and `rdc_test_case_run()` in embedded mode, also report a check whose module returned without writing a result as skipped.
 
 - `rdci diag`'s GPU parameters line gives one sentence per GPU (limits in range, or how many crossed), and its per-GPU lines state each crossed limit, for example `Edge temperature 105 is at or above its maximum 100.`
@@ -69,6 +72,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **A GPU reset policy resets a GPU once per violation**.
   - A policy with the GPU reset action (`rdci policy -A 1`) reset the GPU at every policy check, twice a second, while its condition was met, which could leave the GPUs wedged. RDC now resets the GPU again only after the condition clears or the policy is set again, and resets an XGMI hive once. The callback reports the reset once, and RDC waits 5 seconds after a reset before it checks the next GPU of any group, so GPUs that need a reset at the same time are reset 5 seconds apart.
+
+- **Changing the GPU compute partition mode no longer fails once RDC's profiling watches have ended**.
+  - It still fails while a profiling field is watched, and after `rdci diag` until `rdcd` stops. When no other profiling field is watched, every new watch's first profiling values take about 0.7 seconds on MI300A GPUs, as only the first watch after `rdcd` started did before.
 
 - **Deleting policies and destroying GPU groups frees their policy data**.
   - `rdcd` and processes that embed RDC kept memory for each GPU group whose policies were deleted or that was destroyed. `rdc_policy_get()` now returns `RDC_ST_NOT_FOUND` for such a group.
