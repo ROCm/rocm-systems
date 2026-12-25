@@ -1912,7 +1912,9 @@ typedef enum hipGraphExecUpdateResult {
       0x5,  ///< The update failed because the parameters changed in a way that is not supported
   hipGraphExecUpdateErrorNotSupported =
       0x6,  ///< The update failed because something about the node is not supported
-  hipGraphExecUpdateErrorUnsupportedFunctionChange = 0x7
+  hipGraphExecUpdateErrorUnsupportedFunctionChange = 0x7,
+  hipGraphExecUpdateErrorAttributesChanged =
+      0x8  ///< The update failed because the attributes changed in a way that is not supported
 } hipGraphExecUpdateResult;
 
 typedef enum hipStreamCaptureMode {
@@ -9752,13 +9754,14 @@ hipError_t hipGraphExecDestroy(hipGraphExec_t graphExec);
 
 // Check whether an executable graph can be updated with a graph and perform the update if possible.
 /**
- * @brief Check whether an executable graph can be updated with a graph and perform the update if  *
- * possible.
+ * @brief Updates an executable graph if the requested changes are supported.
  *
  * @param [in] hGraphExec - instance of executable graph to update.
  * @param [in] hGraph - graph that contains the updated parameters.
- * @param [in] hErrorNode_out -  node which caused the permissibility check to forbid the update.
- * @param [in] updateResult_out - Return code whether the graph update was performed.
+ * @param [out] hErrorNode_out - Node that prevented the update.
+ * @param [out] updateResult_out - Result of the update. Switching a kernel node between cooperative
+ * and non-cooperative launch sets this to #hipGraphExecUpdateErrorAttributesChanged and causes
+ * the function to return #hipErrorGraphExecUpdateFailure.
  * @returns #hipSuccess, #hipErrorGraphExecUpdateFailure
  *
  */
@@ -9865,10 +9868,14 @@ hipError_t hipGraphMemcpyNodeSetParams(hipGraphNode_t node, const hipMemcpy3DPar
 /**
  * @brief Sets a node's attribute.
  *
+ * Enabling #hipKernelNodeAttributeCooperative makes the kernel launch cooperatively.
+ * If the grid is too large for cooperative launch, the function returns
+ * #hipErrorCooperativeLaunchTooLarge and leaves the attribute unchanged.
+ *
  * @param [in] hNode - Instance of the node to set parameters of.
  * @param [in] attr - The attribute type to be set.
  * @param [in] value - const pointer to the parameters.
- * @returns #hipSuccess, #hipErrorInvalidValue
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorCooperativeLaunchTooLarge
  *
  */
 hipError_t hipGraphKernelNodeSetAttribute(hipGraphNode_t hNode, hipKernelNodeAttrID attr,
@@ -10448,14 +10455,15 @@ hipError_t hipGraphDebugDotPrint(hipGraph_t graph, const char* path, unsigned in
 /**
  * @brief Copies attributes from source node to destination node.
  *
- * Copies attributes from source node to destination node.
- * Both node must have the same context.
+ * Both nodes must have the same context. If copying #hipKernelNodeAttributeCooperative
+ * would enable cooperative launch on a destination grid that is too large, the function
+ * returns #hipErrorInvalidValue and leaves the destination attributes unchanged.
  *
  * @param [out] hDst - Destination node.
  * @param [in] hSrc - Source node.
  * For list of attributes see ::hipKernelNodeAttrID.
  *
- * @returns #hipSuccess, #hipErrorInvalidContext
+ * @returns #hipSuccess, #hipErrorInvalidContext, #hipErrorInvalidValue
  *
  */
 hipError_t hipGraphKernelNodeCopyAttributes(hipGraphNode_t hSrc, hipGraphNode_t hDst);

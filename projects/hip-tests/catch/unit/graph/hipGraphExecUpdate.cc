@@ -983,7 +983,7 @@ HIP_TEST_CASE(Unit_hipGraphExecUpdate_CooperativeTransition) {
     hipGraphExecUpdateResult result = hipGraphExecUpdateSuccess;
     HIP_CHECK_ERROR(hipGraphExecUpdate(exec, replacement, &error_node, &result),
                     hipErrorGraphExecUpdateFailure);
-    REQUIRE(result == hipGraphExecUpdateErrorParametersChanged);
+    REQUIRE(result == hipGraphExecUpdateErrorAttributesChanged);
     HIP_CHECK(hipGraphExecDestroy(exec));
   };
   expect_rejected(normal, cooperative);
@@ -992,6 +992,68 @@ HIP_TEST_CASE(Unit_hipGraphExecUpdate_CooperativeTransition) {
   HIP_CHECK(hipGraphDestroy(cooperative));
   HIP_CHECK(hipGraphDestroy(normal));
   HIP_CHECK(hipStreamDestroy(stream));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verify that a cooperative/normal change of a kernel node nested in a child graph is reported
+ *    as hipGraphExecUpdateErrorAttributesChanged, like the same change on a top-level node.
+ * Test source
+ * ------------------------
+ *  - unit/graph/hipGraphExecUpdate.cc
+ */
+HIP_TEST_CASE(Unit_hipGraphExecUpdate_CooperativeTransition_ChildGraph) {
+  if (!DeviceAttributesSupport(0, hipDeviceAttributeCooperativeLaunch)) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
+  }
+  LinearAllocGuard<int> output(LinearAllocs::hipMalloc, sizeof(int));
+
+  auto make_parent = [&](bool cooperative) {
+    int* output_ptr = output.ptr();
+    int value = 1;
+    void* args[] = {&output_ptr, &value};
+    hipKernelNodeParams params{};
+    params.func = reinterpret_cast<void*>(GraphExecUpdateStore);
+    params.gridDim = dim3(1);
+    params.blockDim = dim3(1);
+    params.kernelParams = args;
+
+    hipGraph_t child = nullptr;
+    HIP_CHECK(hipGraphCreate(&child, 0));
+    hipGraphNode_t kernel = nullptr;
+    HIP_CHECK(hipGraphAddKernelNode(&kernel, child, nullptr, 0, &params));
+    if (cooperative) {
+      hipKernelNodeAttrValue attr{};
+      attr.cooperative = 1;
+      HIP_CHECK(hipGraphKernelNodeSetAttribute(kernel, hipKernelNodeAttributeCooperative, &attr));
+    }
+
+    hipGraph_t parent = nullptr;
+    HIP_CHECK(hipGraphCreate(&parent, 0));
+    hipGraphNode_t child_node = nullptr;
+    HIP_CHECK(hipGraphAddChildGraphNode(&child_node, parent, nullptr, 0, child));
+    HIP_CHECK(hipGraphDestroy(child));
+    return parent;
+  };
+
+  hipGraph_t normal = make_parent(false);
+  hipGraph_t cooperative = make_parent(true);
+  auto expect_rejected = [](hipGraph_t initial, hipGraph_t replacement) {
+    hipGraphExec_t exec = nullptr;
+    HIP_CHECK(hipGraphInstantiate(&exec, initial, nullptr, nullptr, 0));
+    hipGraphNode_t error_node = nullptr;
+    hipGraphExecUpdateResult result = hipGraphExecUpdateSuccess;
+    HIP_CHECK_ERROR(hipGraphExecUpdate(exec, replacement, &error_node, &result),
+                    hipErrorGraphExecUpdateFailure);
+    REQUIRE(result == hipGraphExecUpdateErrorAttributesChanged);
+    HIP_CHECK(hipGraphExecDestroy(exec));
+  };
+  expect_rejected(normal, cooperative);
+  expect_rejected(cooperative, normal);
+
+  HIP_CHECK(hipGraphDestroy(cooperative));
+  HIP_CHECK(hipGraphDestroy(normal));
 }
 
 __global__ void GraphExecUpdateSumTwo(int* output, const int* a, const int* b, int addend) {

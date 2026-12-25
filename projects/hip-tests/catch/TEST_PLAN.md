@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 668 | 668 | 0 |
-| **total** | **668** | **668** | **0** |
+| `contract` | 670 | 670 | 0 |
+| **total** | **670** | **670** | **0** |
 
 ## Tier: `contract`
 
@@ -546,13 +546,14 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphMemcpy3DNode_HipGraphMemcpyNodeGetParams_Default_ReflectsAddedNode` | hipGraphMemcpyNodeGetParams | getter reports the copy kind, extent, and endpoints the 3D memcpy node was created with |
 | `Contract_GraphMemcpy3DNode_HipGraphMemcpyNodeSetParams_Default_RetargetsSourceBeforeInstantiate` | hipGraphMemcpyNodeSetParams | re-pointing the 3D memcpy node's source before instantiation makes the launched graph copy the new buffer |
 
-### `graph_node_attributes` (3 cases)
+### `graph_node_attributes` (4 cases)
 
 | Case | API | Asserts |
 |---|---|---|
 | `Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_AccessPolicyWindow_RoundTrips` | hipGraphKernelNodeSetAttribute | an access-policy-window attribute set on a kernel node round-trips through a subsequent get |
 | `Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_Cooperative_RoundTrips` | hipGraphKernelNodeSetAttribute | the cooperative kernel-node attribute set on a node is observable through a subsequent get |
 | `Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_Default_RejectsInvalidInputs` | hipGraphKernelNodeSetAttribute | rejects a null node, a non-kernel node, and an out-of-range attribute id with hipErrorInvalidValue |
+| `Contract_GraphNodeAttributes_HipGraphKernelNodeSetAttribute_OversizedGrid_RejectsCooperative` | hipGraphKernelNodeSetAttribute | an oversized cooperative grid returns hipErrorCooperativeLaunchTooLarge and leaves the attribute unchanged |
 
 ### `graph_node_enabled` (3 cases)
 
@@ -620,7 +621,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphTopology_HipGraphNodeGetDependencies_NodeDependencies_ReturnsConfiguredDependency` | hipGraphNodeGetDependencies | returns the upstream nodes a given node depends on |
 | `Contract_GraphTopology_HipGraphNodeGetDependentNodes_NodeDependents_ReturnsConfiguredDependent` | hipGraphNodeGetDependentNodes | returns the downstream nodes that depend on a given node |
 
-### `graph_update` (9 cases)
+### `graph_update` (10 cases)
 
 | Case | API | Asserts |
 |---|---|---|
@@ -631,6 +632,7 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_GraphUpdate_HipGraphExecMemcpyNodeSetParams1D_Default_UpdatesCopyDestination` | hipGraphExecMemcpyNodeSetParams1D | updating an instantiated memcpy node's destination redirects the copy to the new buffer |
 | `Contract_GraphUpdate_HipGraphExecMemcpyNodeSetParams1D_Default_UpdatesCopySource` | hipGraphExecMemcpyNodeSetParams1D | updating an instantiated memcpy node's source is reflected in launched output |
 | `Contract_GraphUpdate_HipGraphExecMemsetNodeSetParams_Default_UpdatesFillValue` | hipGraphExecMemsetNodeSetParams | updating an instantiated memset node's fill value changes the launched result |
+| `Contract_GraphUpdate_HipGraphExecUpdate_CooperativeTransition_ReportsAttributesChanged` | hipGraphExecUpdate | changing only the cooperative flag fails with hipGraphExecUpdateErrorAttributesChanged |
 | `Contract_GraphUpdate_HipGraphExecUpdate_Default_AppliesChangedMemsetValue` | hipGraphExecUpdate | a whole-graph update with a topology-identical graph applies the changed memset value |
 | `Contract_GraphUpdate_HipGraphExecUpdate_Default_ReportsTopologyChanged` | hipGraphExecUpdate | updating against a graph with different topology reports failure via return code or result enum |
 
