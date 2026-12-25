@@ -4,14 +4,10 @@
 #include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna1/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna2/register_destinations.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/encodings.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_buffer.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/branch_stack.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/direct_scalar_accesses.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
@@ -24,6 +20,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/valu_operand_bytes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
+#include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/buffer_format.h"
@@ -418,69 +415,6 @@ void MemoryWaitScoreboard::check_image_store_payload(const Instruction &inst, co
 }
 
 namespace {
-// These encoded operations name all ordinary SGPRs in their operand lists.
-bool direct_scalar_accesses(const Instruction &inst) {
-  // A synthetic instruction can list every VGPR while hiding SGPRs.
-  if (!inst.raw_encoding() || inst.amdgpu_operation() == Operation::Unknown) {
-    return false;
-  }
-  if (inst.flags() & VALU) {
-    // Sparse matrix operations can read a tied accumulator wider than
-    // the listed VGPR result. Keep the detailed mixed-register check.
-    if (inst.flags() & (MATRIX_OP | MATRIX_REGISTER_ACCESSES)) {
-      return false;
-    }
-    // The remaining direct VALU families have no hidden SGPRs. READFIRSTLANE
-    // names both registers and uses EXEC to select the source lane.
-    return (inst.flags() & DIRECT_REGISTER_ACCESSES) ||
-           inst.amdgpu_operation() == Operation::V_READFIRSTLANE_B32;
-  }
-  if (inst.flags() & SMEM) {
-    return inst.flags() & SIMPLE_MEMORY_RESULT;
-  }
-  if (!(inst.flags() & SALU)) {
-    return false;
-  }
-  // Ordinary SOP2 and SOPC instructions list all scalar operands except SCC.
-  // A partial write may read the other half of its explicit destination.
-  constexpr auto same_selectors = [](uint16_t sop2, uint16_t sopk, uint16_t sopc) {
-    return sop2 == cdna5::encoding::kSop2 && sopk == cdna5::encoding::kSopk &&
-           sopc == cdna5::encoding::kSopc;
-  };
-  static_assert(
-      same_selectors(cdna4::encoding::kSop2, cdna4::encoding::kSopk, cdna4::encoding::kSopc));
-  static_assert(
-      same_selectors(rdna3::encoding::kSop2, rdna3::encoding::kSopk, rdna3::encoding::kSopc));
-  static_assert(
-      same_selectors(rdna3_5::encoding::kSop2, rdna3_5::encoding::kSopk, rdna3_5::encoding::kSopc));
-  static_assert(
-      same_selectors(rdna4::encoding::kSop2, rdna4::encoding::kSopk, rdna4::encoding::kSopc));
-  const auto encoding = inst.encoding_id();
-  if (encoding >= cdna5::encoding::kSop2 && encoding < cdna5::encoding::kSopk) {
-    // CDNA4 also encodes a dynamic branch-stack push and exception return here.
-    return !inst.writes_pc();
-  }
-  if (encoding == cdna5::encoding::kSopc) {
-    // CDNA4 index-mode changes read and write a fieldless M0.
-    return inst.amdgpu_operation() != Operation::S_SET_GPR_IDX_ON;
-  }
-  switch (inst.amdgpu_operation()) {
-  case Operation::S_MOV_B32:
-  case Operation::S_MOV_B64:
-  case Operation::S_CMOV_B32:
-  case Operation::S_CMOV_B64:
-  case Operation::S_CBRANCH_SCC0:
-  case Operation::S_CBRANCH_SCC1:
-  case Operation::S_CBRANCH_VCCZ:
-  case Operation::S_CBRANCH_VCCNZ:
-  case Operation::S_CBRANCH_EXECZ:
-  case Operation::S_CBRANCH_EXECNZ:
-    return true;
-  default:
-    return false;
-  }
-}
-
 // Cover implicit EXEC and fieldless condition registers before skipping
 // fieldless operands. Both VCC halves share a shadow slot on the qualified targets.
 bool implicit_scalar_pending(const Instruction &inst, const MemoryWaitShadow &shadow) {
@@ -556,11 +490,46 @@ template <typename Probe> bool any_operand_pending(const Instruction &inst, cons
 }
 } // namespace
 
+// A tuple that fits the allocation can still read v0 across a bank boundary.
+unsigned MemoryWaitScoreboard::direct_vector_limit(const Wavefront &wf) {
+  const bool check_bank = RegisterAccess::checks_valu_source_bank(wf.cu().arch());
+  return std::min<unsigned>(check_bank ? wf.vgpr_bank(false).count : wf.vgpr_alloc().count,
+                            REGISTER_SET_MAX_VGPRS);
+}
+
 void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront &wf) {
-  if (empty()) {
+  // A scalar instruction needs no operand analysis with only vector results pending.
+  if (empty() || (!pending_scalar_ && (inst.flags() & (SALU | SMEM)))) {
     return;
   }
 
+  // A clear shadow word rules out a short range of listed operands. Keep
+  // the larger operand and matrix analysis frame off this path.
+  static_assert(Instruction::AluOperandSpan::kMaxWidth <= sizeof(uint64_t));
+  const auto &span = inst.alu_operand_span();
+  if (span.known() && inst.has_builtin_operands(wf.cu().arch()) &&
+      (!pending_scalar_ || pending_.conditions_are_clear())) {
+    bool clear;
+    if (inst.flags() & SALU) {
+      static_assert(kScalarSgprSelectorLast + sizeof(uint64_t) <=
+                    MemoryWaitShadow::kScalarShadowSlots);
+      clear = !span.width || (wf.has_direct_sgprs(span.first, span.width) &&
+                              pending_.word_is_clear(REGISTER_SET_MAX_VGPRS + span.first));
+    } else {
+      static_assert(UINT8_MAX + sizeof(uint64_t) <= REGISTER_SET_MAX_VGPRS);
+      clear = wf.cu().arch() != IsaFamily::Cdna2 && !wf.gpr_idx_en() && !wf.vgpr_msb_mode() &&
+              static_cast<unsigned>(span.first) + span.width <= direct_vector_limit(wf) &&
+              pending_.word_is_clear(span.first);
+    }
+    // Module bindings update this same counter through the exported accessor.
+    if (clear && !rocjitsu::detail::has_operand_delegates()) {
+      return;
+    }
+  }
+  check_instruction_operands(inst, wf);
+}
+
+void MemoryWaitScoreboard::check_instruction_operands(const Instruction &inst, Wavefront &wf) {
   const auto arch = wf.cu().arch();
   const bool check_scalar = pending_scalar_;
   bool direct = inst.flags() & DIRECT_REGISTER_ACCESSES;
@@ -578,16 +547,10 @@ void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront 
         return;
       }
     }
-    direct = builtin &&
-             (arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Rdna3 ||
-              arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4 ||
-              arch == rocjitsu::IsaFamily::Cdna5) &&
-             direct_scalar_accesses(inst) && !implicit_scalar_pending(inst, pending_);
+    direct =
+        builtin && direct_scalar_accesses(inst, arch) && !implicit_scalar_pending(inst, pending_);
   }
   if (inst.flags() & (SALU | SMEM)) {
-    if (!check_scalar) {
-      return;
-    }
     const auto pending = [&](const Operand &op) {
       if (op.delegate()) [[unlikely]] {
         return true;
@@ -604,11 +567,7 @@ void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront 
   // Only a possible overlap needs the precise instruction-specific footprints.
   if (direct && !wf.gpr_idx_en()) {
     const bool remap = cdna2_valu || wf.vgpr_msb_mode() != 0;
-    // A tuple that fits the allocation can still read v0 across a bank
-    // boundary. A pending scalar result has no bearing on that alias.
-    const bool check_bank = RegisterAccess::checks_valu_source_bank(arch);
-    const auto limit = std::min<unsigned>(
-        check_bank ? wf.vgpr_bank(false).count : wf.vgpr_alloc().count, REGISTER_SET_MAX_VGPRS);
+    const unsigned limit = direct_vector_limit(wf);
     auto pending = [&](const Operand &op) __attribute__((always_inline)) {
       // A temporary delegate can redirect a read away from the decoded register.
       if (check_scalar && op.delegate()) [[unlikely]] {
@@ -2874,6 +2833,11 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
   // retires a memory event in wait(WaitFields).
   if (inst.is_waitcnt() && (inst.amdgpu_operation() == Operation::S_WAIT_ALU ||
                             inst.amdgpu_operation() == Operation::S_WAITCNT_DEPCTR)) {
+    return;
+  }
+  // Validated immediate waits have already selected their counter and threshold.
+  if (auto limit = inst.immediate_wait(); limit.known() && inst.has_builtin_operands(arch)) {
+    wait(limit.counter, limit.threshold);
     return;
   }
   const auto fields = inst.is_waitcnt() ? WaitCounterPolicy::explicit_wait_fields(inst, arch)

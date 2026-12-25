@@ -398,32 +398,29 @@ void Operand::notify_vgpr_write64_mut_exec(amdgpu::Wavefront &wf, uint64_t lane_
   }
 }
 
-const void *Operand::full_execution_backend() {
-  static const ExecutionBackend backend{
-      &Operand::supports_bulk_access_exec,
-      &Operand::read_lane_chunk_exec,
-      &Operand::write_lane_chunk_exec,
-      &Operand::read_scalar_exec,
-      &Operand::read_lane_exec,
-      &Operand::write_scalar_exec,
-      &Operand::write_lane_exec,
-      &Operand::read_lane64_exec,
-      &Operand::write_lane64_exec,
-      &Operand::read_scalar64_exec,
-      &Operand::write_scalar64_exec,
-      &Operand::vgpr_base_exec,
-      &Operand::vgpr_base_mut_exec,
-      &Operand::vgpr_storage_exec,
-      &Operand::vgpr_storage_mut_exec,
-      &Operand::vgpr_storage64_exec,
-      &Operand::vgpr_storage64_mut_exec,
-      &Operand::notify_vgpr_read_exec,
-      &Operand::notify_vgpr_read64_exec,
-      &Operand::notify_vgpr_write_mut_exec,
-      &Operand::notify_vgpr_write64_mut_exec,
-  };
-  return &backend;
-}
+constinit const Operand::ExecutionBackend Operand::full_backend_{
+    &Operand::supports_bulk_access_exec,
+    &Operand::read_lane_chunk_exec,
+    &Operand::write_lane_chunk_exec,
+    &Operand::read_scalar_exec,
+    &Operand::read_lane_exec,
+    &Operand::write_scalar_exec,
+    &Operand::write_lane_exec,
+    &Operand::read_lane64_exec,
+    &Operand::write_lane64_exec,
+    &Operand::read_scalar64_exec,
+    &Operand::write_scalar64_exec,
+    &Operand::vgpr_base_exec,
+    &Operand::vgpr_base_mut_exec,
+    &Operand::vgpr_storage_exec,
+    &Operand::vgpr_storage_mut_exec,
+    &Operand::vgpr_storage64_exec,
+    &Operand::vgpr_storage64_mut_exec,
+    &Operand::notify_vgpr_read_exec,
+    &Operand::notify_vgpr_read64_exec,
+    &Operand::notify_vgpr_write_mut_exec,
+    &Operand::notify_vgpr_write64_mut_exec,
+};
 
 bool Operand::full_execution_backend_complete() {
   const auto is_complete = [](const ExecutionBackend &backend) {
@@ -441,7 +438,7 @@ bool Operand::full_execution_backend_complete() {
 
            backend.notify_vgpr_write_mut != nullptr && backend.notify_vgpr_write64_mut != nullptr;
   };
-  return is_complete(*static_cast<const ExecutionBackend *>(full_execution_backend()));
+  return is_complete(full_backend_);
 }
 
 } // namespace rdna1

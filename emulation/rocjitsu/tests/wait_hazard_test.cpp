@@ -51,6 +51,29 @@ void with_wait(rocjitsu::IsaFamily arch, std::span<const uint32_t> words, Consum
   consume(*decoded.value());
 }
 
+TEST(WaitDecodeTest, OnlyOneStaticMemoryLimitCanUseTheDecodedThreshold) {
+  const auto check = [](IsaFamily family, uint32_t word, std::optional<WaitCounterKind> counter,
+                        uint32_t threshold = 0) {
+    SCOPED_TRACE(word);
+    with_wait(family, {&word, 1}, [&](const Instruction &inst) {
+      const auto wait = inst.immediate_wait();
+      ASSERT_EQ(wait.known(), counter.has_value());
+      if (counter) {
+        EXPECT_EQ(wait.counter, *counter);
+        EXPECT_EQ(wait.threshold, threshold);
+      }
+    });
+  };
+  check(IsaFamily::Cdna4, 0xbf8c0f70u, WaitCounterKind::Load);
+  check(IsaFamily::Rdna3, 0xbf89fc07u, WaitCounterKind::Ds);
+  check(IsaFamily::Rdna4, 0xbfc6ff81u, WaitCounterKind::Ds, 1);
+  check(IsaFamily::Cdna5, 0xbfc8003fu, WaitCounterKind::Load);
+  check(IsaFamily::Cdna5, 0xbfc80000u, std::nullopt); // Load and DS.
+  check(IsaFamily::Cdna5, 0xbfc0003fu, std::nullopt); // No wait.
+  check(IsaFamily::Cdna5, 0xbf880000u, std::nullopt); // ALU dependencies.
+  check(IsaFamily::Rdna2, 0xbb800000u, std::nullopt); // Relative to s0.
+}
+
 class CoreWaitBackend {
 public:
   explicit CoreWaitBackend(rocjitsu::IsaFamily arch) : arch_(arch) {

@@ -2531,6 +2531,7 @@ class CodeGenerator:
         # not decoded encoding or operand members.
         source = textwrap.dedent(f'''\
             {CppFile._prologue_comment()}
+            #include "rocjitsu/base/rj_compiler.h"
             #include "{generated_arch}/execution_backend.h"
             #include "{generated_arch}/insts.h"
             #include "{generated_arch}/operand.h"
@@ -2543,7 +2544,7 @@ class CodeGenerator:
             namespace {{
 
             // Keep the delegate checks shared across all instruction callbacks.
-            bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {{
+            RJ_NOINLINE bool validate_delegated_operands(Instruction &instruction, Isa::Context &wf) {{
               for (int i = 0; i < instruction.num_src_operands(); ++i) {{
                 if (!instruction.src_operand(i)->execution_backend_available()) {{
                   wf.report_instruction_execution_error(
@@ -2567,8 +2568,10 @@ class CodeGenerator:
               // Decode captures immutable operands and this callback under the
               // same backend scope. Only scoped delegates installed on this
               // execution thread can introduce a different operand backend.
-              if (ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)) {{
-                return;
+              if (rocjitsu::detail::has_operand_delegates()) [[unlikely]] {{
+                if (!validate_delegated_operands(instruction, wf)) {{
+                  return;
+                }}
               }}
               // execute_impl may construct temporary operands (for example,
               // indexed SOP1/VOP1 sources). Re-enter the ISA scope so those
@@ -2587,7 +2590,7 @@ class CodeGenerator:
             }} // namespace
 
             const IsaExecutionBackend &execution_backend() {{
-              static const IsaExecutionBackend backend{{
+              static constexpr IsaExecutionBackend backend{{
                   .instruction_callbacks = kInstructionCallbacks.data(),
                   .instruction_callback_count = kInstructionCallbacks.size(),
                   .operand_backend = Operand::full_execution_backend(),
@@ -19886,7 +19889,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             operand_base_init = 'IsaOperand<Isa>'
             execution_backend_public_decl = (
                 '  /// @brief Return the immutable full-simulator operand table.\n'
-                '  static const void *full_execution_backend();\n'
+                '  static constexpr const void *full_execution_backend() { return &full_backend_; }\n'
                 '  /// @brief Validate that every full-simulator operand callback is present.\n'
                 '  static bool full_execution_backend_complete();\n'
             ) + execution_backend_public_decl
@@ -19931,6 +19934,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 '    void (Operand::*notify_vgpr_write_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '    void (Operand::*notify_vgpr_write64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;\n'
                 '  };\n'
+                '  static const ExecutionBackend full_backend_;\n'
                 '  const ExecutionBackend *execution_backend_ = nullptr;\n'
                 '  bool supports_bulk_access_exec() const;\n'
                 '  void read_lane_chunk_exec(const amdgpu::Wavefront &, uint32_t, uint32_t, uint32_t *) const;\n'
@@ -21169,32 +21173,29 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                   }
                 }
 
-                const void *Operand::full_execution_backend() {
-                  static const ExecutionBackend backend{
-                      &Operand::supports_bulk_access_exec,
-                      &Operand::read_lane_chunk_exec,
-                      &Operand::write_lane_chunk_exec,
-                      &Operand::read_scalar_exec,
-                      &Operand::read_lane_exec,
-                      &Operand::write_scalar_exec,
-                      &Operand::write_lane_exec,
-                      &Operand::read_lane64_exec,
-                      &Operand::write_lane64_exec,
-                      &Operand::read_scalar64_exec,
-                      &Operand::write_scalar64_exec,
-                      &Operand::vgpr_base_exec,
-                      &Operand::vgpr_base_mut_exec,
-                      &Operand::vgpr_storage_exec,
-                      &Operand::vgpr_storage_mut_exec,
-                      &Operand::vgpr_storage64_exec,
-                      &Operand::vgpr_storage64_mut_exec,
-                      &Operand::notify_vgpr_read_exec,
-                      &Operand::notify_vgpr_read64_exec,
-                      &Operand::notify_vgpr_write_mut_exec,
-                      &Operand::notify_vgpr_write64_mut_exec,
-                  };
-                  return &backend;
-                }
+                constinit const Operand::ExecutionBackend Operand::full_backend_{
+                    &Operand::supports_bulk_access_exec,
+                    &Operand::read_lane_chunk_exec,
+                    &Operand::write_lane_chunk_exec,
+                    &Operand::read_scalar_exec,
+                    &Operand::read_lane_exec,
+                    &Operand::write_scalar_exec,
+                    &Operand::write_lane_exec,
+                    &Operand::read_lane64_exec,
+                    &Operand::write_lane64_exec,
+                    &Operand::read_scalar64_exec,
+                    &Operand::write_scalar64_exec,
+                    &Operand::vgpr_base_exec,
+                    &Operand::vgpr_base_mut_exec,
+                    &Operand::vgpr_storage_exec,
+                    &Operand::vgpr_storage_mut_exec,
+                    &Operand::vgpr_storage64_exec,
+                    &Operand::vgpr_storage64_mut_exec,
+                    &Operand::notify_vgpr_read_exec,
+                    &Operand::notify_vgpr_read64_exec,
+                    &Operand::notify_vgpr_write_mut_exec,
+                    &Operand::notify_vgpr_write64_mut_exec,
+                };
 
                 bool Operand::full_execution_backend_complete() {
                   const auto is_complete = [](const ExecutionBackend &backend) {
@@ -21222,8 +21223,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                            backend.notify_vgpr_write_mut != nullptr &&
                            backend.notify_vgpr_write64_mut != nullptr;
                   };
-                  return is_complete(*static_cast<const ExecutionBackend *>(
-                      full_execution_backend()));
+                  return is_complete(full_backend_);
                 }
                 ''')
             if uses_packed_16bit_sources:
