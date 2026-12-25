@@ -263,7 +263,7 @@ private:
     /** Empty until the first read, which is only a baseline. */
     std::vector<long long> m_process_highest;
     /** Never opened: only disables the per-thread part after a failed read. */
-    sample_stream m_thread_reader{ .source = "cpu_hw threads" };
+    sample_stream m_thread_reader{ .values = {}, .source = "cpu_hw threads" };
     std::unordered_map<pid_t, thread_history> m_threads;
     /** Set by connect(). */
     collection::sink_interface* m_sink = nullptr;
