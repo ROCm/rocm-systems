@@ -1,5 +1,9 @@
 ---
 virtualMemoryManagement:
+  Unit_hipMemLifecycle_Full: *level_default
+  Unit_hipMemLifecycle_ReserveOnly: *level_default
+  Unit_hipMemLifecycle_ReuseReservation: *level_default
+  Unit_hipMemLifecycle_CumulativeAddressSpace: *level_stress
   Unit_hipMemGetAllocationGranularity_AllGPUs:
     <<: *level_default
   Unit_hipMemGetAllocationGranularity_NegativeTests:
