@@ -2330,7 +2330,10 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
               dsts, op.src, op.size, dep_signals, out_signal, profiling_enabled());
         }
         // Larger than the multicast limit: fall through to fan-out below.
-      } else {
+      } else if (const uint32_t engine =
+                     SingleCopyEngine(op.src_agent, op.dst_agent_list, num_entries)) {
+        // The single-engine routes below run on the engine matching the op's direction.
+        sdma_blit = static_cast<BlitSdmaBase*>((*GetBlitObject(engine)).get());
         // Non-gfx125+: linearB2B for [16KB, 64KB], broadcast for < 16KB,
         // else fall through to fan-out which parallelises across engines.
         // HSA_SDMA_LINEAR_B2B: 1=force B2B, 0=force broadcast, unset=auto
@@ -2344,7 +2347,7 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
           LogPrint(HSA_AMD_LOG_FLAG_SDMA,
                    "SDMA linearB2B engine %02u, src=%p, num_entries=%u, size=%zu, "
                    "dsts=%s, dep_signal=0x%zx, completion_signal=0x%zx",
-                   BlitHostToDev, op.src, num_entries, op.size,
+                   engine, op.src, num_entries, op.size,
                    FormatDstList(op.dst_list, num_entries).c_str(),
                    dep_signals.empty() ? 0 : core::Signal::Convert(dep_signals[0]).handle,
                    core::Signal::Convert(out_signal_obj).handle);
@@ -2353,14 +2356,14 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
           return DmaCopyFanOutOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, out_signal,
                                  dep_signals, num_entries, srcs.data(),
                                  op.dst_list, nullptr, sizes.data(),
-                                 BlitHostToDev, 1);
+                                 engine, 1);
         }
 
         if (sdma_blit->BroadcastSupported() && op.size < kB2BMinSize) {
           LogPrint(HSA_AMD_LOG_FLAG_SDMA,
                    "SDMA Broadcast engine %02u, src=%p, num_entries=%u, size=%zu, "
                    "dsts=%s, dep_signal=0x%zx, completion_signal=0x%zx",
-                   BlitHostToDev, op.src, num_entries, op.size,
+                   engine, op.src, num_entries, op.size,
                    FormatDstList(op.dst_list, num_entries).c_str(),
                    dep_signals.empty() ? 0 : core::Signal::Convert(dep_signals[0]).handle,
                    core::Signal::Convert(out_signal_obj).handle);
@@ -2399,6 +2402,30 @@ bool GpuAgent::LinearEntriesUseB2B(const hsa_amd_memory_copy_op_t& op) {
   return true;
 }
 
+uint32_t GpuAgent::SingleCopyEngine(hsa_agent_t src, const hsa_agent_t* dst_agent_list,
+                                    uint16_t num_entries) {
+  core::Agent* src_agent = core::Agent::Convert(src);
+  uint32_t engine = BlitDevToHost;
+  if (src_agent->device_type() == core::Agent::kAmdCpuDevice) {
+    engine = BlitHostToDev;
+  } else if (num_p2p_engines_ && properties_.NumSdmaXgmiEngines) {
+    // A peer that ResolveDmaEngine bars from the D2H engine moves the op onto an xGMI engine,
+    // which may also carry the op's host and local entries.
+    for (uint16_t e = 0; e < num_entries; e++) {
+      core::Agent* dst_agent = core::Agent::Convert(dst_agent_list[e]);
+      int offset = BlitDevToHost;
+      if (ResolveDmaEngine(*dst_agent, *src_agent, true, &offset) == HSA_STATUS_SUCCESS)
+        continue;
+      uint32_t rec_mask = 0;
+      DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
+      const uint32_t rec = NthSdmaEngine(rec_mask, 0);
+      engine = (rec >= DefaultBlitCount && rec < blits_.size()) ? rec : DefaultBlitCount;
+      break;
+    }
+  }
+  return GetBlitObject(engine)->isSDMA() ? engine : 0;
+}
+
 bool GpuAgent::BroadcastMayFanOut(const hsa_amd_memory_copy_op_t& op) {
   // Mirrors DmaCopyBroadcast's route selection.
   lazy_ptr<core::Blit>& blit = GetBlitObject(BlitHostToDev);
@@ -2413,6 +2440,10 @@ bool GpuAgent::BroadcastMayFanOut(const hsa_amd_memory_copy_op_t& op) {
          (mc_flag == Flag::SDMA_DEFAULT && op.size <= kBcastMulticastMaxSize));
     return !use_multicast;
   }
+  // Non-gfx125+ single-engine routes run on the engine matching the op's direction.
+  const uint32_t engine = SingleCopyEngine(op.src_agent, op.dst_agent_list, op.num_entries);
+  if (!engine) return true;
+  sdma_blit = static_cast<BlitSdmaBase*>((*GetBlitObject(engine)).get());
   const auto b2b_flag = flag.sdma_linear_b2b();
   const bool use_linear_b2b = (b2b_flag == Flag::SDMA_ENABLE) ||
       (b2b_flag == Flag::SDMA_DEFAULT && op.size >= kLinearB2BMinSize &&
@@ -2437,10 +2468,16 @@ void GpuAgent::PrepareBatchOpEngines(const hsa_amd_memory_copy_op_t& op, uint32_
   switch (op.type) {
   case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
     if (op.num_entries > 0) {
-      // linearB2B runs on BlitHostToDev alone, which planning already created.
-      if (!LinearEntriesUseB2B(op))
+      if (LinearEntriesUseB2B(op)) {
+        // SingleCopyEngine creates linearB2B's engine now, not in the submission under
+        // reservation; without an SDMA one the op takes the full fan-out.
+        if (!SingleCopyEngine(op.src_agent, op.dst_agent_list, op.num_entries))
+          (void)ResolveFanOutEngines(op.num_entries, op.dst_agent_list, op.size_list, 0, 0,
+                                     &coord, &engines);
+      } else {
         (void)ResolveFanOutEngines(op.num_entries, op.dst_agent_list, op.size_list, 0, 0, &coord,
                                    &engines);
+      }
       return;
     }
     // Without a wait or signal, planning already created this op's engine.
@@ -2975,11 +3012,14 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
       if (op.num_entries > 0) {
         // Multi-entry linear: check if all entries qualify for B2B (serialize
         // on one engine) or use full fan-out across engines.
-        const bool all_b2b = LinearEntriesUseB2B(op);
-        if (all_b2b) {
+        const uint32_t b2b_engine =
+            LinearEntriesUseB2B(op)
+                ? SingleCopyEngine(op.src_agent, op.dst_agent_list, op.num_entries)
+                : 0;
+        if (b2b_engine) {
           status = DmaCopyFanOutOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, out_signal, *op_deps,
                                    op.num_entries, const_cast<const void* const*>(op.src_list),
-                                   op.dst_list, nullptr, op.size_list, BlitHostToDev, 1);
+                                   op.dst_list, nullptr, op.size_list, b2b_engine, 1);
         } else {
           status = DmaCopyFanOutOp(HSA_AMD_MEMORY_COPY_OP_LINEAR, out_signal, *op_deps,
                                    op.num_entries, const_cast<const void* const*>(op.src_list),
