@@ -1350,11 +1350,14 @@ hsa_signal_t VirtualGPU::HwQueueTracker::ActiveSignal(hsa_signal_value_t init_va
         (ts->command().Callback() != nullptr || ts->command().GetBatchHead() != nullptr) &&
         !ts->command().CpuWaitRequested();
   }
-  bool use_irq = enqueHandler || (IS_WINDOWS && gpu_.ForceIrq());
+  // Blocking waits and callbacks need interrupt signals. The scheduling mode can change after
+  // the queue created its signals (hipSetDeviceFlags), so check the signal in every mode.
+  bool use_irq = enqueHandler || (IS_WINDOWS && gpu_.ForceIrq()) || !gpu_.dev().ActiveWait();
   // Check if the signal doesn't match the requested one.
-  // Note: runtime needs the interrupts for the callbacks and the marker events, but it can reuse
-  // the non-interrupt signals for the regular dispatches
-  if ((signal_list_[current_id_]->flags_.interrupt_ != use_irq) && gpu_.dev().ActiveWait()) {
+  // Note: with active wait on, runtime needs the interrupts only for the callbacks and the marker
+  // events and reuses the non-interrupt signals for the regular dispatches. With active wait off,
+  // every dispatch uses an interrupt signal.
+  if (signal_list_[current_id_]->flags_.interrupt_ != use_irq) {
     // Use different stacks if an interrupt is required or not.
     // @note: if runtime needs an interrupt, then the tracking list replaces the original signal
     // with the interrupt signal and saves the signal without interrupt, or vise versa
