@@ -1316,24 +1316,6 @@ add_group_arguments(parser_t& _parser, const std::string& _group_name, parser_da
 
         itr.second->set_enabled(true);
         _settings.emplace_back(itr.second);
-
-        if(itr.second->get_name() == "papi_events")
-        {
-            auto _choices = itr.second->get_choices();
-            _choices.erase(std::ranges::remove_if(
-                               _choices,
-                               [](const auto& citr) {
-                                   return std::regex_search(
-                                              citr,
-                                              std::regex{ "[A-Za-z0-9]:([A-Za-z_]+)" }) ||
-                                          std::regex_search(citr, std::regex{ "io:::" });
-                               })
-                               .begin(),
-                           _choices.end());
-            _choices.emplace_back(
-                "... run `rocprof-sys-avail -H -c CPU` for full list ...");
-            itr.second->set_choices(_choices);
-        }
     }
 
     std::ranges::sort(_settings, [](const auto& _lhs, const auto& _rhs) {
@@ -1395,24 +1377,6 @@ add_extended_arguments(parser_t& _parser, parser_data& _data)
 
         itr.second->set_enabled(true);
         _settings.emplace_back(itr.second);
-
-        if(itr.second->get_name() == "papi_events")
-        {
-            auto _choices = itr.second->get_choices();
-            _choices.erase(std::ranges::remove_if(
-                               _choices,
-                               [](const auto& citr) {
-                                   return std::regex_search(
-                                              citr,
-                                              std::regex{ "[A-Za-z0-9]:([A-Za-z_]+)" }) ||
-                                          std::regex_search(citr, std::regex{ "io:::" });
-                               })
-                               .begin(),
-                           _choices.end());
-            _choices.emplace_back(
-                "... run `rocprof-sys-avail -H -c CPU` for full list ...");
-            itr.second->set_choices(_choices);
-        }
 
         for(const auto& citr : itr.second->get_categories())
         {

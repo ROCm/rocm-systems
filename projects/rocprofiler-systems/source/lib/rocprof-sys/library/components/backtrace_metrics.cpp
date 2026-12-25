@@ -17,7 +17,6 @@
 #include <cstdint>
 
 #include <fmt/format.h>
-#include <functional>
 #include <timemory/backends/threading.hpp>
 #include <timemory/components/data_tracker/components.hpp>
 #include <timemory/components/macros.hpp>
@@ -45,7 +44,6 @@
 #include <initializer_list>
 #include <mutex>
 #include <regex>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -134,13 +132,10 @@ metadata_init_categories()
 }
 
 template <typename Category>
-void
-apply_for_all_thread_names(std::int64_t                            _tid,
-                           std::function<void(const std::string&)> _apply)
+std::string
+get_track_name(std::int64_t tid)
 {
-    std::stringstream track_name_ss;
-    track_name_ss << trait::name<Category>::value << " [" << _tid << "]";
-    _apply(track_name_ss.str());
+    return fmt::format("{} [{}]", trait::name<Category>::value, tid);
 }
 
 template <typename Category>
@@ -164,9 +159,8 @@ metadata_init_tracks(std::int64_t _tid)
                                           .extdata           = "{}" };
     });
 
-    apply_for_all_thread_names<Category>(_tid, [&](const std::string& _track_name) {
-        trace_cache::get_metadata_registry().ensure_track(_track_name, thread_id);
-    });
+    trace_cache::get_metadata_registry().ensure_track(get_track_name<Category>(_tid),
+                                                      thread_id);
 }
 
 template <typename Category>
@@ -182,13 +176,11 @@ metadata_initialize_backtrace_metrics_pmc(size_t dev_id, const char* _units,
     const char*      EXPRESSION       = "";
     const char*      TARGET_ARCH      = "CPU";
 
-    apply_for_all_thread_names<Category>(_tid, [&](const std::string& _track_name) {
-        trace_cache::get_metadata_registry().add_pmc_info(
-            { agent_type::cpu, dev_id, TARGET_ARCH, EVENT_CODE, INSTANCE_ID, _track_name,
-              trait::name<Category>::value, trait::name<Category>::description,
-              LONG_DESCRIPTION, COMPONENT, _units, trace_cache::k_absolute, BLOCK,
-              EXPRESSION, 0, 0, "{}" });
-    });
+    trace_cache::get_metadata_registry().add_pmc_info(
+        { agent_type::cpu, dev_id, TARGET_ARCH, EVENT_CODE, INSTANCE_ID,
+          get_track_name<Category>(_tid), trait::name<Category>::value,
+          trait::name<Category>::description, LONG_DESCRIPTION, COMPONENT, _units,
+          trace_cache::k_absolute, BLOCK, EXPRESSION, 0, 0, "{}" });
 }
 
 template <typename Category, typename Value>
@@ -220,9 +212,8 @@ cache_backtrace_metrics_events(const std::uint32_t device_id, std::uint64_t time
             _track_name, _value, _system_tid });
     };
 
-    apply_for_all_thread_names<Category>(_tid, [&](const std::string& track_name) {
-        insert_event_and_sample(track_name.c_str(), value);
-    });
+    const auto track_name = get_track_name<Category>(_tid);
+    insert_event_and_sample(track_name.c_str(), value);
 }
 }  // namespace
 
