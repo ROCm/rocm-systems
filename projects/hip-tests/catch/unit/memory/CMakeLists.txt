@@ -278,6 +278,18 @@ hip_add_exe_to_target(NAME MemoryTest2
   TEST_TARGET_NAME build_tests COMMON_SHARED_SRC ${COMMON_SHARED_SRC})
 
 if(HIP_PLATFORM MATCHES "amd" AND UNIX)
+  # Helper spawned by Unit_hipMallocAsync_EventSynchronize_NoDeadlock (see hipMallocAsync.cc).
+  set_source_files_properties(hipMallocAsyncEventSyncDeadlock_Exe.cc PROPERTIES LANGUAGE HIP)
+  add_executable(hipMallocAsyncEventSyncDeadlock_Exe EXCLUDE_FROM_ALL
+    hipMallocAsyncEventSyncDeadlock_Exe.cc)
+  set_target_properties(hipMallocAsyncEventSyncDeadlock_Exe PROPERTIES LINKER_LANGUAGE HIP)
+  add_dependencies(MemoryTest2 hipMallocAsyncEventSyncDeadlock_Exe)
+  if(TARGET hipMallocAsync)  # STANDALONE_TESTS per-file target
+    add_dependencies(hipMallocAsync hipMallocAsyncEventSyncDeadlock_Exe)
+  endif()
+  set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS hipMallocAsyncEventSyncDeadlock_Exe)
+  target_link_libraries(hipMallocAsyncEventSyncDeadlock_Exe hip::host hip::device pthread)
+
   # Helper spawned by Unit_hipMemGetInfo_ConsistentAcrossConcurrentInit (ROCM-35934). Separate
   # process because it re-execs itself once per concurrent reader.
   set_source_files_properties(hipMemGetInfo_ConcurrentInit_Exe.cc PROPERTIES LANGUAGE HIP)

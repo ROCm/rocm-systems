@@ -8,6 +8,8 @@
 
 #include <limits>
 
+#include <hip_test_process.hh>
+
 #pragma clang diagnostic ignored "-Wunused-parameter"
 
 static bool thread_results[NUMBER_OF_THREADS];
@@ -755,6 +757,33 @@ HIP_TEST_CASE(Unit_hipMallocAsync_InteriorPointer_Memcpy2DAsync) {
     }
   }
 }
+
+#if (HT_AMD == 1) && (HT_LINUX == 1)
+/**
+ * Test Description
+ * ------------------------
+ *  - The first hipMallocAsync from the default pool creates the null stream inside the
+ * allocation, while other threads call hipEventSynchronize, which releases freed pool memory.
+ * Each trial runs in a new process, since the race needs a device whose null stream does not
+ * exist yet; the child exits 3 if its threads deadlock.
+ * Test source
+ * ------------------------
+ *  - /unit/memory/hipMallocAsync.cc
+ *  - /unit/memory/hipMallocAsyncEventSyncDeadlock_Exe.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipMallocAsync_EventSynchronize_NoDeadlock) {
+  const int trials = isQuickLevel() ? 5 : 20;
+  for (int trial = 0; trial < trials; ++trial) {
+    hip::SpawnProc proc("hipMallocAsyncEventSyncDeadlock_Exe", true, true);
+    const int status = proc.run("4 324 60");
+    INFO("trial " << trial << ": " << proc.getOutput());
+    REQUIRE(status == 0);
+  }
+}
+#endif
 
 /**
  * End doxygen group StreamOTest.
