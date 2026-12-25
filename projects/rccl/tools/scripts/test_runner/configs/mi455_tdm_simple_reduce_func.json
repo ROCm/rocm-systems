@@ -153,6 +153,11 @@
           "name": "TDM_Reduce_Device",
           "description": "reduceCopy with the TDM reduce switch on and off against a host reference, including the TDM gate's decision, pre-op and post-op handling, and the fallback cases",
           "test_filter": "TdmReduceCopyTest.*:-TdmReduceCopyTest.BuildFlagMatchesExpectation"
+        },
+        {
+          "name": "DataMover_Device",
+          "description": "Device data mover (src/device/datamover) on TDM, async-to-LDS and vector backends: every space pair, misaligned offsets, fan-out, sub-teams, DMA-only and fallback chains. TDM_Capability above guards the DMA-only suites, which skip when the engine is compiled out",
+          "test_filter": "Dm*:Gamut/Dm*"
         }
       ]
     }
