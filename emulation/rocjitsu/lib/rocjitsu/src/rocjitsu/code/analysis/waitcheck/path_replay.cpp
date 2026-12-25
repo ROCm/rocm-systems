@@ -582,6 +582,30 @@ bool Analyzer::low_selector(const Operand *op, uint32_t selector) {
   return op && op->has_register_selector() && op->encoding_value() == static_cast<int>(selector);
 }
 
+void Analyzer::update_path_scalar_results(PathMasks &masks, const CfgInstructionView &view) {
+  // A nonzero wait can leave any unordered scalar result pending.
+  masks.scalar_pending_counters &= ~view.zero_wait_counters;
+  if (masks.scalar_pending_counters == 0) {
+    masks.scalar_pending_sgprs.clear();
+    masks.scalar_pending_exec = false;
+    masks.scalar_pending_vcc = false;
+    masks.scalar_pending_scc = false;
+    masks.scalar_pending_unknown = false;
+  }
+  masks.scalar_pending_counters |= view.issued_scalar_result_counters;
+  for (uint16_t reg : view.scalar_result_dest_sgprs) {
+    auto &pending = masks.scalar_pending_sgprs;
+    const auto pos = std::ranges::lower_bound(pending, reg);
+    if (pos == pending.end() || *pos != reg) {
+      pending.insert(pos, reg);
+    }
+  }
+  masks.scalar_pending_exec |= view.scalar_result_dest_exec;
+  masks.scalar_pending_vcc |= view.scalar_result_dest_vcc;
+  masks.scalar_pending_scc |= view.scalar_result_dest_scc;
+  masks.scalar_pending_unknown |= view.scalar_result_dest_unknown;
+}
+
 void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &view,
                                  const ScalarConstraints &facts, bool track_exec_source,
                                  bool writes_only_sgpr, bool track_saved_exec,
@@ -667,26 +691,7 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
     masks.scalar_pending_unknown = true;
     return;
   }
-  masks.scalar_pending_counters &= ~view.zero_wait_counters;
-  if (masks.scalar_pending_counters == 0) {
-    masks.scalar_pending_sgprs.clear();
-    masks.scalar_pending_exec = false;
-    masks.scalar_pending_vcc = false;
-    masks.scalar_pending_scc = false;
-    masks.scalar_pending_unknown = false;
-  }
-  masks.scalar_pending_counters |= view.issued_scalar_result_counters;
-  for (uint16_t reg : view.scalar_result_dest_sgprs) {
-    auto &pending = masks.scalar_pending_sgprs;
-    const auto pos = std::ranges::lower_bound(pending, reg);
-    if (pos == pending.end() || *pos != reg) {
-      pending.insert(pos, reg);
-    }
-  }
-  masks.scalar_pending_exec |= view.scalar_result_dest_exec;
-  masks.scalar_pending_vcc |= view.scalar_result_dest_vcc;
-  masks.scalar_pending_scc |= view.scalar_result_dest_scc;
-  masks.scalar_pending_unknown |= view.scalar_result_dest_unknown;
+  update_path_scalar_results(masks, view);
   if (masks.scalar_pending_unknown || masks.scalar_pending_exec ||
       (view.invalidates_exec && !writes_only_sgpr)) {
     masks.unchanged_issue_exec = false;
@@ -1440,7 +1445,9 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     std::optional<WaitRange> weakened, std::optional<LaneOperand> lane_operand,
     bool scalar_full_drains_only, bool track_younger_predicates,
     std::optional<MaskedSccPredicate> masked_guard, std::optional<LoopParity> parity,
-    std::optional<WaitcheckAccessKind> query_access, std::optional<unsigned> source_lookback) {
+    std::optional<WaitcheckAccessKind> query_access, std::optional<unsigned> source_lookback,
+    bool include_post_issue_repeats) {
+  include_post_issue_repeats &= !scalar_full_drains_only && !track_younger_predicates;
   const bool producer_root = source_lookback.has_value();
   const bool partial_trans = event.partial_trans_write;
   const bool rdna3_trans_root = producer_root && arch == rocjitsu::IsaFamily::Rdna3 &&
@@ -1515,6 +1522,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
                                     lane_operand,
                                     scalar_full_drains_only,
                                     track_younger_predicates,
+                                    include_post_issue_repeats,
                                     masked_guard,
                                     parity,
                                     expert ? event.kind : WaitEventKind::Unknown,
@@ -1560,8 +1568,8 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
       (before_target || query_access == WaitcheckAccessKind::Def)) {
     for (unsigned lookback : {0u, 3u}) {
       if (has_cfg_path_with_event_pending(event, consumer_offset, arch, before_target, false, 0, {},
-                                          {}, false, false, {}, {}, query_access,
-                                          lookback) == false) {
+                                          {}, false, false, {}, {}, query_access, lookback,
+                                          include_post_issue_repeats) == false) {
         return feasible_path_cache_[cache_key] = false;
       }
     }
@@ -1679,12 +1687,13 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   const auto &can_reach_producer = *producer_reaching;
   const auto &reachable_from_producer = *producer_reachable;
 
-  // An earlier predicate can select the producer. A repeated predicate after
-  // issue can select younger ordered operations and the consuming matrix path.
-  // Track the second group only on the additional check of a reported hazard.
+  // Tests before issue can select the producer. Repeated tests after issue
+  // can tie a younger operation to the partial wait that depends on it.
   using PredicateKey = std::tuple<SccPredicate::Kind, uint16_t, uint32_t>;
   std::set<PredicateKey> predicates_before_producer;
   std::set<PredicateKey> predicates_after_producer;
+  std::set<PredicateKey> lower_address_successor_predicates;
+  std::set<PredicateKey> repeated_after_producer;
   std::set<uint16_t> split_counts;
   // The CFG is immutable during these searches. Index scalar comparisons
   // once rather than re-decoding every instruction for every event pair.
@@ -1704,26 +1713,43 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     if (can_reach_producer[block_index] != 0 && section_offset < event.section_offset) {
       predicates_before_producer.insert(key);
     }
-    if (reachable_from_producer[block_index] != 0 && can_reach_consumer[block_index] != 0 &&
-        section_offset >= event.section_offset) {
-      const bool repeated = !predicates_after_producer.insert(key).second;
-      if (track_younger_predicates && section_offset <= consumer_offset) {
-        if (repeated) {
-          relevant_predicates.insert(key);
-        }
-        if (predicate.kind == SccPredicate::Kind::LeUnsignedImm) {
-          split_counts.insert(predicate.sgpr);
-        }
-        if (find_cyclic_vmem_guard && predicate.kind == SccPredicate::Kind::EqImm &&
-            std::ranges::any_of(producer_block_indices, [&](size_t producer) {
-              return cfg_component_[producer] == cfg_component_[block_index] &&
-                     std::ranges::any_of(cfg_views_[producer].predecessors, [&](size_t pred) {
-                       return cfg_component_[pred] == cfg_component_[producer];
-                     });
-            })) {
-          cyclic_guard_registers.insert(predicate.sgpr);
-        }
+    if (reachable_from_producer[block_index] == 0 || can_reach_consumer[block_index] == 0) {
+      continue;
+    }
+    if (section_offset < event.section_offset) {
+      // A successor at a lower address can still run after issue. If it
+      // cannot return to the producer, it is safe to count as a later test.
+      if (include_post_issue_repeats && can_reach_producer[block_index] == 0 &&
+          !lower_address_successor_predicates.insert(key).second) {
+        repeated_after_producer.insert(key);
       }
+      continue;
+    }
+    const bool repeated = !predicates_after_producer.insert(key).second;
+    if (include_post_issue_repeats && repeated) {
+      repeated_after_producer.insert(key);
+    }
+    if (track_younger_predicates && section_offset <= consumer_offset) {
+      if (repeated) {
+        relevant_predicates.insert(key);
+      }
+      if (predicate.kind == SccPredicate::Kind::LeUnsignedImm) {
+        split_counts.insert(predicate.sgpr);
+      }
+      if (find_cyclic_vmem_guard && predicate.kind == SccPredicate::Kind::EqImm &&
+          std::ranges::any_of(producer_block_indices, [&](size_t producer) {
+            return cfg_component_[producer] == cfg_component_[block_index] &&
+                   std::ranges::any_of(cfg_views_[producer].predecessors, [&](size_t pred) {
+                     return cfg_component_[pred] == cfg_component_[producer];
+                   });
+          })) {
+        cyclic_guard_registers.insert(predicate.sgpr);
+      }
+    }
+  }
+  for (const auto &key : lower_address_successor_predicates) {
+    if (predicates_before_producer.contains(key) || predicates_after_producer.contains(key)) {
+      repeated_after_producer.insert(key);
     }
   }
   // The same count can skip younger issues at equality and select its
@@ -1746,6 +1772,23 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   }
   std::ranges::set_intersection(predicates_before_producer, predicates_after_producer,
                                 std::inserter(relevant_predicates, relevant_predicates.end()));
+  const size_t original_predicate_count = relevant_predicates.size();
+  relevant_predicates.merge(repeated_after_producer);
+  const bool added_predicates = relevant_predicates.size() != original_predicate_count;
+  if (added_predicates) {
+    // Repeated tests after issue only refine a path that the original
+    // predicates admit. Keep the original answer if it is a disproof or the
+    // search ran out of states. If the expanded search runs out of states,
+    // the query stays inconclusive: the path that the original predicates
+    // admit may contradict a repeated test.
+    const auto original = has_cfg_path_with_event_pending(
+        event, consumer_offset, arch, before_target, requires_active_lane, minimum_younger,
+        weakened, lane_operand, scalar_full_drains_only, track_younger_predicates, masked_guard,
+        parity, query_access, source_lookback, /*include_post_issue_repeats=*/false);
+    if (original != true) {
+      return feasible_path_cache_[cache_key] = original;
+    }
+  }
   // Scalar memory is unordered, so a zero wait discharges its result on a
   // particular path. Wave32 EXEC_LO and VCC_LO each describe the whole wave.
   const bool track_masks =
@@ -1757,6 +1800,28 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
        cfg_has_exec_guards_) ||
       (!before_target && event.kind == WaitEventKind::Smem && event.counter != WaitCounterKind::X &&
        current_kernel_ && wavefront_size_ == 32 && cfg_has_mask_branches_);
+  // A comparison before a scalar load drains may observe a different value
+  // from a later comparison, even on paths that never change EXEC. Without
+  // mask tracking, a pending destination matters only if a correlated
+  // comparison or the masked or parity proof reads it. Dropping the others
+  // keeps unrelated scalar loads from multiplying the replay states.
+  std::vector<uint16_t> correlated_sgprs;
+  if (!track_masks) {
+    for (const auto &[kind, reg, value] : relevant_predicates) {
+      correlated_sgprs.push_back(reg);
+    }
+    if (masked_guard) {
+      correlated_sgprs.push_back(masked_guard->source);
+    }
+    if (parity) {
+      correlated_sgprs.push_back(parity->saved);
+      correlated_sgprs.push_back(parity->live);
+    }
+    std::ranges::sort(correlated_sgprs);
+    const auto duplicates = std::ranges::unique(correlated_sgprs);
+    correlated_sgprs.erase(duplicates.begin(), duplicates.end());
+  }
+  const bool track_scalar_results = track_masks || !correlated_sgprs.empty();
   const bool track_exec_source =
       track_masks && wavefront_size_ == 32 &&
       (partial_trans ||
@@ -1869,7 +1934,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     for (size_t producer_block_index : producer_block_indices) {
       PathMasks masks;
       masks.pending_scc_write_counters = UINT64_MAX;
-      if (track_masks) {
+      if (track_scalar_results) {
         masks.scalar_pending_counters = UINT64_MAX;
         masks.scalar_pending_unknown = true;
       }
@@ -2031,10 +2096,17 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
                       static_cast<char>(state.parity.on_true),
                       static_cast<char>(state.parity.on_false));
       }
+      const auto flag = [](std::optional<bool> value) { return !value ? '?' : *value ? '1' : '0'; };
+      if (track_scalar_results) {
+        const auto &masks = state.masks;
+        append_fields(key, ':', masks.scalar_pending_counters);
+        for (uint16_t reg : masks.scalar_pending_sgprs) {
+          append_fields(key, ':', reg);
+        }
+        append_fields(key, ';', flag(masks.scalar_pending_exec), flag(masks.scalar_pending_vcc),
+                      flag(masks.scalar_pending_scc), flag(masks.scalar_pending_unknown));
+      }
       if (track_masks) {
-        const auto flag = [](std::optional<bool> value) {
-          return !value ? '?' : *value ? '1' : '0';
-        };
         const auto &masks = state.masks;
         append_fields(key, flag(masks.exec), flag(masks.vcc), flag(masks.scc),
                       flag(masks.vcc_is_exec), flag(masks.vcc_subset_exec),
@@ -2042,12 +2114,6 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
         for (const auto &mask : masks.intersections) {
           append_fields(key, 'i', mask.sgpr, !mask.nonzero ? '?' : *mask.nonzero ? '+' : '-');
         }
-        append_fields(key, ':', masks.scalar_pending_counters);
-        for (uint16_t reg : masks.scalar_pending_sgprs) {
-          append_fields(key, ':', reg);
-        }
-        append_fields(key, ';', flag(masks.scalar_pending_exec), flag(masks.scalar_pending_vcc),
-                      flag(masks.scalar_pending_scc), flag(masks.scalar_pending_unknown));
         if (track_saved_exec) {
           key.push_back(masks.active_exec_overlaps_vcc ? '1' : '0');
           for (const auto *facts :
@@ -2590,6 +2656,29 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
          (inst.mnemonic().starts_with("s_movrel") && !scratch_sgpr_write))) {
       return feasible_path_cache_[cache_key] = std::nullopt;
     }
+    // The masked and parity proofs treat every read of their inputs as
+    // seeing the same value. A read before a scalar load into an input
+    // returns may see an older one. Check the read itself: a drain between
+    // an AND and the comparison of its result comes too late.
+    if (masked_guard || parity) {
+      const auto proof_input = [&](uint16_t reg) {
+        return (masked_guard && reg == masked_guard->source) ||
+               (parity && (reg == parity->saved || reg == parity->live));
+      };
+      for (int i = 0; i < inst.num_src_operands(); ++i) {
+        const auto *op = inst.src_operand(i);
+        const auto ref = op ? op->to_register_ref() : std::nullopt;
+        if (!ref || ref->cls != RegClass::SGPR) {
+          continue;
+        }
+        for (uint16_t reg = ref->index; reg < ref->index + ref->width; ++reg) {
+          if (proof_input(reg) &&
+              (state.masks.scalar_pending_unknown || state.masks.has_pending_sgpr(reg))) {
+            return feasible_path_cache_[cache_key] = std::nullopt;
+          }
+        }
+      }
+    }
     std::span<const uint16_t> scalar_defs = path_scalar_defs(inst_view);
     if (scratch_sgpr_write) {
       scalar_defs = std::span{&*inst_view.scratch_relative_sgpr, 1};
@@ -2615,6 +2704,11 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     pending_scc_write_counters |= inst_view.issued_scc_write_counters;
     if (unknown_path_transfer) {
       pending_scc_write_counters = UINT64_MAX;
+      if (track_scalar_results) {
+        state.constraints.clear();
+        state.scc_predicate.reset();
+        state.constraint_id.reset();
+      }
     }
     if (track_masks) {
       // A skipped then-arm saves zero EXEC. XORing its saved value
@@ -2644,11 +2738,6 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
         if (state.masks != previous_masks) {
           state.constraint_id.reset();
         }
-      }
-      if (unknown_path_transfer) {
-        state.constraints.clear();
-        state.scc_predicate.reset();
-        state.constraint_id.reset();
       }
       if (pc_guard && !pending_scc_write_counters && !state.masks.scalar_pending_scc &&
           (inst.mnemonic() == "s_cselect_b32" || scc_branch)) {
@@ -2687,6 +2776,24 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
           }
         }
       }
+    } else if (track_scalar_results &&
+               (inst_view.issued_scalar_result_counters ||
+                (state.masks.scalar_pending_counters & inst_view.zero_wait_counters))) {
+      auto &masks = state.masks;
+      update_path_scalar_results(masks, inst_view);
+      std::erase_if(masks.scalar_pending_sgprs, [&](uint16_t reg) {
+        return !std::ranges::binary_search(correlated_sgprs, reg);
+      });
+      // Once no correlated register is pending, the remaining results
+      // cannot change a trusted comparison. Treat them as drained so their
+      // counters do not split the replay states.
+      if (masks.scalar_pending_sgprs.empty() && !masks.scalar_pending_unknown) {
+        masks.scalar_pending_counters = 0;
+        masks.scalar_pending_exec = false;
+        masks.scalar_pending_vcc = false;
+        masks.scalar_pending_scc = false;
+      }
+      state.constraint_id.reset();
     }
     if (state.masks.pending_scc_write_counters != pending_scc_write_counters) {
       state.masks.pending_scc_write_counters = pending_scc_write_counters;

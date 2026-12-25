@@ -8687,6 +8687,453 @@ TEST(WaitcheckTest, UnrelatedScalarExecAndKeepsGuardedWaitProof) {
   EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
 }
 
+TEST(WaitcheckTest, Gfx942RepeatedTestCorrelatesSkippedIssueAndPartialWait) {
+  // The second load and the partial wait share one guard. Skipping the load
+  // also skips the use, so vmcnt(1) always has a younger load behind v[4:7].
+  // Testing a different register makes the skipped-load path reach the use.
+  for (const bool same_guard : {true, false}) {
+    SCOPED_TRACE(same_guard);
+    const std::vector<uint32_t> program{
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+        0xbf068104u, // s_cmp_eq_u32 s4, 1
+        0xbf850002u, // s_cbranch_scc1 +2
+        0xe05c1000u,
+        0x80040802u, // buffer_load_dwordx4 v[8:11], v2, s[16:19], 0 offen
+        same_guard ? 0xbf068104u : 0xbf068105u, // s_cmp_eq_u32 s4 or s5, 1
+        0xbf850002u,                            // s_cbranch_scc1 +2
+        0xbf8c0f71u,                            // s_waitcnt vmcnt(1)
+        0x02280904u,                            // v_add_f32 v20, v4, v4
+        0xbf8c0f70u,                            // s_waitcnt vmcnt(0)
+        0xbf810000u,                            // s_endpgm
+    };
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (same_guard) {
+      EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+      continue;
+    }
+    ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+    const auto &diagnostic = report.diagnostics.front();
+    EXPECT_EQ(diagnostic.access, WaitcheckAccessKind::Use);
+    EXPECT_EQ(diagnostic.reg.index, 4u);
+    EXPECT_EQ(diagnostic.producer_section_offset, 0u);
+    EXPECT_EQ(diagnostic.section_offset, 36u);
+  }
+}
+
+TEST(WaitcheckTest, Gfx942RepeatedTestDoesNotCorrelatePendingScalarLoad) {
+  // The first comparison can see the old s4 and skip the younger load.
+  // After the scalar wait, the same comparison can reach the v4 use.
+  // An unrelated test of s4 before the producer makes the search correlate
+  // s4 even without the repeated tests.
+  for (const bool earlier_test : {false, true}) {
+    SCOPED_TRACE(earlier_test);
+    std::vector<uint32_t> program;
+    if (earlier_test) {
+      program.insert(program.end(), {0xbf068104u,   // s_cmp_eq_u32 s4, 1
+                                     0xbf850001u,   // s_cbranch_scc1 +1
+                                     0x7e2c0280u}); // v_mov_b32 v22, 0
+    }
+    const uint64_t start = 4 * program.size();
+    program.insert(program.end(),
+                   {
+                       0xbe840081u, // s_mov_b32 s4, 1
+                       0xc0020100u,
+                       0u, // s_load_dword s4, s[0:1], 0
+                       0xe05c1000u,
+                       0x80040402u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+                       0xbf068104u, // s_cmp_eq_u32 s4, 1
+                       0xbf850002u, // s_cbranch_scc1 +2
+                       0xe05c1000u,
+                       0x80040802u, // buffer_load_dwordx4 v[8:11], v2, s[16:19], 0 offen
+                       0xbf8cc07fu, // s_waitcnt lgkmcnt(0)
+                       0xbf068104u, // s_cmp_eq_u32 s4, 1
+                       0xbf850002u, // s_cbranch_scc1 +2
+                       0xbf8c0f71u, // s_waitcnt vmcnt(1)
+                       0x02280904u, // v_add_f32 v20, v4, v4
+                       0xbf8c0f70u, // s_waitcnt vmcnt(0)
+                       0xbf810000u, // s_endpgm
+                   });
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    ASSERT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::SGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == start + 4 &&
+             diagnostic.section_offset == start + 20;
+    }));
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::VGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == start + 12 &&
+             diagnostic.section_offset == start + 52;
+    }));
+  }
+}
+
+TEST(WaitcheckTest, Gfx942RepeatedTestsPreserveProofWhenSearchRunsOutOfStates) {
+  // The first comparison guards the producer. The second ensures that
+  // every path that issued it also issues the younger load and waits.
+  std::vector<uint32_t> program{
+      0xbf068104u, // s_cmp_eq_u32 s4, 1
+      0xbf850002u, // s_cbranch_scc1 +2
+      0xe05c1000u,
+      0x80000402u, // buffer_load_dwordx4 v[4:7], v2, s[0:3], 0 offen
+  };
+  // These independent tests multiply the replay states without affecting
+  // either load or the guard on the partial wait.
+  constexpr unsigned flag_count = 13;
+  for (unsigned test_index = 0; test_index < 2 * flag_count; ++test_index) {
+    const unsigned flag = test_index % flag_count;
+    const unsigned sgpr = flag < 4 ? flag : flag + 1;
+    program.insert(program.end(), {0xbf068100u | sgpr, // s_cmp_eq_u32 s[sgpr], 1
+                                   0xbf850001u,        // s_cbranch_scc1 +1
+                                   0x7e3c031fu});      // v_mov_b32 v30, v31
+  }
+  program.insert(program.end(), {0xbf068104u, // s_cmp_eq_u32 s4, 1
+                                 0xbf850003u, // s_cbranch_scc1 +3
+                                 0xe05c1000u,
+                                 0x80000802u,   // buffer_load_dwordx4 v[8:11], v2, s[0:3], 0 offen
+                                 0xbf8c0f71u,   // s_waitcnt vmcnt(1)
+                                 0x02280904u,   // v_add_f32 v20, v4, v4
+                                 0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                 0xbf810000u}); // s_endpgm
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+}
+
+TEST(WaitcheckTest, Gfx942RepeatedTestsKeepHazardWhenSearchRunsOutOfStates) {
+  // The producer always issues. With s4 == 1 the younger load is skipped,
+  // and with s18 != 1 the use follows a partial wait that is too weak.
+  std::vector<uint32_t> program{
+      0xe05c1000u,
+      0x80000402u, // buffer_load_dwordx4 v[4:7], v2, s[0:3], 0 offen
+      0xbf068104u, // s_cmp_eq_u32 s4, 1
+      0xbf850002u, // s_cbranch_scc1 +2
+      0xe05c1000u,
+      0x80000802u, // buffer_load_dwordx4 v[8:11], v2, s[0:3], 0 offen
+  };
+  // Repeating these independent tests exhausts the search with the added
+  // predicates.
+  constexpr unsigned flag_count = 13;
+  for (unsigned test_index = 0; test_index < 2 * flag_count; ++test_index) {
+    const unsigned sgpr = 5 + test_index % flag_count;
+    program.insert(program.end(), {0xbf068100u | sgpr, // s_cmp_eq_u32 s[sgpr], 1
+                                   0xbf850001u,        // s_cbranch_scc1 +1
+                                   0x7e3c031fu});      // v_mov_b32 v30, v31
+  }
+  program.insert(program.end(), {0xbf068112u,   // s_cmp_eq_u32 s18, 1
+                                 0xbf850002u}); // s_cbranch_scc1 +2
+  const uint64_t use_offset = 4 * (program.size() + 1);
+  program.insert(program.end(), {0xbf8c0f71u,   // s_waitcnt vmcnt(1)
+                                 0x02280904u,   // v_add_f32 v20, v4, v4
+                                 0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                 0xbf810000u}); // s_endpgm
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+  const auto &diagnostic = report.diagnostics.front();
+  EXPECT_EQ(diagnostic.access, WaitcheckAccessKind::Use);
+  EXPECT_EQ(diagnostic.reg.cls, RegClass::VGPR);
+  EXPECT_EQ(diagnostic.reg.index, 4u);
+  EXPECT_EQ(diagnostic.producer_section_offset, 0u);
+  EXPECT_EQ(diagnostic.section_offset, use_offset);
+}
+
+TEST(WaitcheckTest, Gfx942FullDrainRetryDoesNotCorrelatePendingScalarLoad) {
+  // If the first test sees the old s4 and the scalar load returns 1, the
+  // wave issues the global load and branches past vmcnt(0) to the use.
+  // The repeated independent tests exhaust the search with the added
+  // predicates, so the full-drain retry decides the result.
+  std::vector<uint32_t> program{
+      0u,          // s_cbranch_execz to s_endpgm, patched below
+      0xbe840080u, // s_mov_b32 s4, 0
+      0xc0020100u,
+      0u,          // s_load_dword s4, s[0:1], 0
+      0xbf068104u, // s_cmp_eq_u32 s4, 1
+      0xbf850002u, // s_cbranch_scc1 +2
+      0xdc508000u,
+      0x047f0002u, // global_load_dword v4, v[2:3], off
+      0xbf8cc07fu, // s_waitcnt lgkmcnt(0)
+      0xbf068104u, // s_cmp_eq_u32 s4, 1
+      0u,          // s_cbranch_scc1 to the use, patched below
+  };
+  const size_t use_branch = program.size() - 1;
+  constexpr unsigned flag_count = 14;
+  for (unsigned test_index = 0; test_index < 2 * flag_count; ++test_index) {
+    const unsigned sgpr = 5 + test_index % flag_count;
+    program.insert(program.end(), {0xbf068100u | sgpr, // s_cmp_eq_u32 s[sgpr], 1
+                                   0xbf850001u,        // s_cbranch_scc1 +1
+                                   0x7e3c031fu});      // v_mov_b32 v30, v31
+  }
+  program.push_back(0xbf8c0f70u); // s_waitcnt vmcnt(0)
+  const size_t use = program.size();
+  program[use_branch] = 0xbf850000u | static_cast<uint32_t>(use - use_branch - 1);
+  program.push_back(0x02280904u); // v_add_f32 v20, v4, v4
+  program[0] = 0xbf880000u | static_cast<uint32_t>(program.size() - 1);
+  program.push_back(0xbf810000u); // s_endpgm
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  ASSERT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+  EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [](const auto &diagnostic) {
+    return diagnostic.access == WaitcheckAccessKind::Use && diagnostic.reg.cls == RegClass::SGPR &&
+           diagnostic.reg.index == 4u && diagnostic.producer_section_offset == 8u &&
+           diagnostic.section_offset == 16u;
+  }));
+  EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+    return diagnostic.access == WaitcheckAccessKind::Use && diagnostic.reg.cls == RegClass::VGPR &&
+           diagnostic.reg.index == 4u && diagnostic.producer_section_offset == 24u &&
+           diagnostic.section_offset == 4 * use;
+  }));
+}
+
+TEST(WaitcheckTest, Gfx942RepeatedTestIgnoresUnrelatedPendingScalarLoads) {
+  // Both s4 tests follow the producer, as in the shared-guard case. Each
+  // scalar load between them has its own guard, so the loads can leave any
+  // subset of their destinations pending. Only a pending load into s4 can
+  // make the two tests disagree.
+  for (const bool loads_guard : {false, true}) {
+    SCOPED_TRACE(loads_guard);
+    std::vector<uint32_t> program{
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+    };
+    const uint64_t guard_load_offset = 4 * program.size();
+    if (loads_guard) {
+      program.insert(program.end(), {0xc0020100u, 0u}); // s_load_dword s4, s[0:1], 0
+    }
+    const uint64_t first_test_offset = 4 * program.size();
+    program.insert(program.end(),
+                   {0xbf068104u, // s_cmp_eq_u32 s4, 1
+                    0xbf850002u, // s_cbranch_scc1 +2
+                    0xe05c1000u,
+                    0x80040802u}); // buffer_load_dwordx4 v[8:11], v2, s[16:19], 0 offen
+    for (unsigned flag = 5; flag < 25; ++flag) {
+      const unsigned dest = flag + 27;
+      program.insert(program.end(), {0xbf068100u | flag,        // s_cmp_eq_u32 s[flag], 1
+                                     0xbf850002u,               // s_cbranch_scc1 +2
+                                     0xc0020000u | (dest << 6), // s_load_dword s[dest], s[0:1], 0
+                                     0u});
+    }
+    program.insert(program.end(), {0xbf8cc07fu,   // s_waitcnt lgkmcnt(0)
+                                   0xbf068104u,   // s_cmp_eq_u32 s4, 1
+                                   0xbf850002u}); // s_cbranch_scc1 +2
+    const uint64_t use_offset = 4 * (program.size() + 1);
+    program.insert(program.end(), {0xbf8c0f71u,   // s_waitcnt vmcnt(1)
+                                   0x02280904u,   // v_add_f32 v20, v4, v4
+                                   0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                   0xbf810000u}); // s_endpgm
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    // Allocate every register used here so none aliases s0.
+    auto kernel = waitcheck_kernels(object).at(0);
+    kernel.min_sgprs = kernel.max_sgprs = 64;
+    const auto report = analyze_waitcnts_for_kernel(object, rocjitsu::IsaFamily::Cdna3, kernel);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (!loads_guard) {
+      EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+      continue;
+    }
+    ASSERT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::SGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == guard_load_offset &&
+             diagnostic.section_offset == first_test_offset;
+    }));
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::VGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == 0u && diagnostic.section_offset == use_offset;
+    }));
+  }
+}
+
+TEST(WaitcheckTest, Gfx942RepeatedTestCorrelatesLowerAddressSuccessors) {
+  for (const bool same_guard : {true, false}) {
+    SCOPED_TRACE(same_guard);
+    const std::vector<uint32_t> program{
+        0xbf82000au, // s_branch to the producer after s_endpgm
+        0xbf068104u, // s_cmp_eq_u32 s4, 1
+        0xbf850002u, // s_cbranch_scc1 +2
+        0xe05c1000u,
+        0x80040802u, // buffer_load_dwordx4 v[8:11], v2, s[16:19], 0 offen
+        same_guard ? 0xbf068104u : 0xbf068105u, // s_cmp_eq_u32 s4 or s5, 1
+        0xbf850002u,                            // s_cbranch_scc1 +2
+        0xbf8c0f71u,                            // s_waitcnt vmcnt(1)
+        0x02280904u,                            // v_add_f32 v20, v4, v4
+        0xbf8c0f70u,                            // s_waitcnt vmcnt(0)
+        0xbf810000u,                            // s_endpgm
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+        0xbf82fff3u, // s_branch to the first comparison
+    };
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    if (same_guard) {
+      EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+      continue;
+    }
+    ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+    const auto &diagnostic = report.diagnostics.front();
+    EXPECT_EQ(diagnostic.access, WaitcheckAccessKind::Use);
+    EXPECT_EQ(diagnostic.reg.index, 4u);
+    EXPECT_EQ(diagnostic.producer_section_offset, 44u);
+    EXPECT_EQ(diagnostic.section_offset, 32u);
+  }
+}
+
+TEST(WaitcheckTest, Gfx942MaskedGuardDoesNotTrustPendingScalarLoad) {
+  // Each guard skips its block if (s4 & 1) == 1. The first AND can read the
+  // old s4 and skip the younger load. After the scalar wait, the second AND
+  // can read the loaded value and reach the v4 use behind only vmcnt(1).
+  // An extra s5 test in each guard must not hide that path, and neither may
+  // a drain between the first AND and its comparison.
+  for (const bool s5_guard : {false, true}) {
+    for (const bool drain_before_compare : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << "s5_guard=" << s5_guard << " drain_before_compare=" << drain_before_compare);
+      std::vector<uint32_t> program{
+          0xbe840081u, // s_mov_b32 s4, 1
+          0xc0020100u,
+          0u, // s_load_dword s4, s[0:1], 0
+          0xe05c1000u,
+          0x80040402u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+      };
+      std::vector<size_t> skip_load;
+      std::vector<size_t> skip_use;
+      const auto append_guard = [&](std::vector<size_t> &branches, bool drain) {
+        if (s5_guard) {
+          program.push_back(0xbf068105u); // s_cmp_eq_u32 s5, 1
+          branches.push_back(program.size());
+          program.push_back(0u); // s_cbranch_scc1, patched below
+        }
+        program.push_back(0x86068104u); // s_and_b32 s6, s4, 1
+        if (drain) {
+          program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+        }
+        program.push_back(0xbf068106u); // s_cmp_eq_u32 s6, 1
+        branches.push_back(program.size());
+        program.push_back(0u); // s_cbranch_scc1, patched below
+      };
+      const auto branch_to = [&](const std::vector<size_t> &branches) {
+        for (size_t branch : branches) {
+          program[branch] = 0xbf850000u | static_cast<uint32_t>(program.size() - branch - 1);
+        }
+      };
+      const uint64_t first_read = 4 * (program.size() + (s5_guard ? 2 : 0));
+      append_guard(skip_load, drain_before_compare);
+      // buffer_load_dwordx4 v[8:11], v2, s[16:19], 0 offen
+      program.insert(program.end(), {0xe05c1000u, 0x80040802u});
+      branch_to(skip_load);
+      program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+      append_guard(skip_use, false);
+      program.push_back(0xbf8c0f71u); // s_waitcnt vmcnt(1)
+      const uint64_t use_offset = 4 * program.size();
+      program.insert(program.end(), {0xd3d94000u, 0x18000104u}); // v_accvgpr_write_b32 a0, v4
+      branch_to(skip_use);
+      program.insert(program.end(), {0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                     0xbf810000u}); // s_endpgm
+      const auto image =
+          waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+      const AmdGpuCodeObject object(image.data(), image.size());
+      const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+      ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+      EXPECT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+      EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+        return diagnostic.access == WaitcheckAccessKind::Use &&
+               diagnostic.reg.cls == RegClass::SGPR && diagnostic.reg.index == 4u &&
+               diagnostic.producer_section_offset == 4u && diagnostic.section_offset == first_read;
+      })) << diagnostic_summary(report);
+      EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+        return diagnostic.access == WaitcheckAccessKind::Use &&
+               diagnostic.reg.cls == RegClass::VGPR && diagnostic.reg.index == 4u &&
+               diagnostic.producer_section_offset == 12u && diagnostic.section_offset == use_offset;
+      })) << diagnostic_summary(report);
+    }
+  }
+}
+
+TEST(WaitcheckTest, Gfx942LoopParityDoesNotTrustPendingScalarLoad) {
+  // Each guard skips its block if s4 is odd. The epilogue copies s7 into s4
+  // and decrements s7, so s4 is treated as the saved parity of a loop count.
+  // The first AND can read the old s4 and skip the younger load. After the
+  // scalar wait, the second can read the loaded value and reach the v4 use
+  // behind only vmcnt(1). An extra s5 test in each guard must not hide that.
+  for (const bool s5_guard : {false, true}) {
+    SCOPED_TRACE(s5_guard);
+    std::vector<uint32_t> program{
+        0xbe840081u, // s_mov_b32 s4, 1
+        0xc0020100u,
+        0u, // s_load_dword s4, s[0:1], 0
+        0xe05c1000u,
+        0x80040402u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+    };
+    std::vector<size_t> skip_load;
+    std::vector<size_t> skip_use;
+    const auto append_guard = [&](std::vector<size_t> &branches) {
+      if (s5_guard) {
+        program.push_back(0xbf068105u); // s_cmp_eq_u32 s5, 1
+        branches.push_back(program.size());
+        program.push_back(0u); // s_cbranch_scc1, patched below
+      }
+      program.push_back(0x86068104u); // s_and_b32 s6, s4, 1
+      branches.push_back(program.size());
+      program.push_back(0u); // s_cbranch_scc1, patched below
+    };
+    const auto branch_to = [&](const std::vector<size_t> &branches) {
+      for (size_t branch : branches) {
+        program[branch] = 0xbf850000u | static_cast<uint32_t>(program.size() - branch - 1);
+      }
+    };
+    const uint64_t first_read = 4 * (program.size() + (s5_guard ? 2 : 0));
+    append_guard(skip_load);
+    // buffer_load_dwordx4 v[8:11], v2, s[16:19], 0 offen
+    program.insert(program.end(), {0xe05c1000u, 0x80040802u});
+    branch_to(skip_load);
+    program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+    append_guard(skip_use);
+    program.push_back(0xbf8c0f71u); // s_waitcnt vmcnt(1)
+    const uint64_t use_offset = 4 * program.size();
+    program.insert(program.end(), {0xd1ed0014u, 0x00220904u}); // v_perm_b32 v20, v4, v4, s8
+    branch_to(skip_use);
+    program.insert(program.end(), {0xbf8c0f70u,   // s_waitcnt vmcnt(0)
+                                   0xbe840007u,   // s_mov_b32 s4, s7
+                                   0x80878107u,   // s_sub_u32 s7, s7, 1
+                                   0xbf810000u}); // s_endpgm
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX942);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    EXPECT_EQ(report.diagnostics.size(), 2u) << diagnostic_summary(report);
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::SGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == 4u && diagnostic.section_offset == first_read;
+    })) << diagnostic_summary(report);
+    EXPECT_TRUE(std::ranges::any_of(report.diagnostics, [&](const auto &diagnostic) {
+      return diagnostic.access == WaitcheckAccessKind::Use &&
+             diagnostic.reg.cls == RegClass::VGPR && diagnostic.reg.index == 4u &&
+             diagnostic.producer_section_offset == 12u && diagnostic.section_offset == use_offset;
+    })) << diagnostic_summary(report);
+  }
+}
+
 TEST(WaitcheckTest, ObjectAnalysisIgnoresBranchInfeasibleSkippedWaitPath) {
   std::vector<uint32_t> program;
   append_inst(program, s_cmp_eq_u32(0, 129)); // s0 == 1
