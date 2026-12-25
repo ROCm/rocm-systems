@@ -1787,6 +1787,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${CMAKE_CURRENT_SOURCE_DIR}/corpus/test-run-corpus-tests.py -v
     )
     add_test(
+        NAME RocgdbSuiteRunnerUnitTest
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_run_rocgdb_official.py -v
+    )
+    add_test(
         NAME VfioUserBenchUnitTest
         COMMAND
             ${Python3_EXECUTABLE} -B
