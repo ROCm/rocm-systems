@@ -180,6 +180,9 @@ class GraphKernelArgManager : public amd::ReferenceCountedObject,
       //! Release the kernel arg pools
       for (auto& element : kernarg.second) {
         kernarg.first->hostFree(element.kernarg_pool_addr_, element.kernarg_pool_size_);
+        if (element.in_device_memory_ && !kernarg.first->info().largeBar_) {
+          kernarg.first->ReleaseHostAccessKernargBytes(element.kernarg_pool_size_);
+        }
       }
       kernarg.second.clear();
     }
@@ -197,13 +200,19 @@ class GraphKernelArgManager : public amd::ReferenceCountedObject,
 
  private:
   struct KernelArgPoolGraph {
-    KernelArgPoolGraph(address base_addr, size_t size)
-        : kernarg_pool_addr_(base_addr), kernarg_pool_size_(size), kernarg_pool_offset_(0) {}
+    KernelArgPoolGraph(address base_addr, size_t size, bool in_device_memory)
+        : kernarg_pool_addr_(base_addr),
+          kernarg_pool_size_(size),
+          kernarg_pool_offset_(0),
+          in_device_memory_(in_device_memory) {}
     address kernarg_pool_addr_;   //! Base address of the kernel arg pool
     size_t kernarg_pool_size_;    //! Size of the pool
     size_t kernarg_pool_offset_;  //! Current offset in the kernel arg alloc
+    bool in_device_memory_;       //! Pool in device memory
   };
-  bool device_kernarg_pool_ = false;  //! Indicate if kernel pool in device mem
+  //! At least one pool is in device memory, so ReadBackOrFlush has work to do. Pools can be a mix
+  //! of device and host memory (per-allocation fallback); per-pool placement is in_device_memory_.
+  bool device_kernarg_pool_ = false;
   std::unordered_map<amd::Device*, std::vector<KernelArgPoolGraph>>
       kernarg_graph_;  //! Vector of allocated kernarg pool per device
   using KernelArgImpl = device::Settings::KernelArgImpl;

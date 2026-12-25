@@ -690,6 +690,9 @@ struct Info : public amd::EmbeddedObject {
   //! large bar support.
   bool largeBar_;
 
+  //! VRAM allocations can be made host accessible on request.
+  bool hostAccessAllocSupported_;
+
   //! CPU supports MOVDIR64B (atomic 64-byte write with WC buffer close).
   bool movdir64b_;
 
@@ -2051,7 +2054,8 @@ class Device : public RuntimeObject {
       uint32_t contiguous_ : 1;        //!< True if contiguous memory allocation is required
       uint32_t executable_ : 1;        //!< True if executable memory is required
       uint32_t uncached_ : 1;          //!< True if uncached memory is required
-      uint32_t reserved_ : 27;         //!< Reserved for future use
+      uint32_t host_access_ : 1;       //!< True if host access is required
+      uint32_t reserved_ : 26;         //!< Reserved for future use
     };
     uint32_t data_;
   } AllocationFlags;
@@ -2060,6 +2064,23 @@ class Device : public RuntimeObject {
       size_t size, const AllocationFlags& flags = AllocationFlags{}, bool allowAllAgentsAccess = true) const {
     ShouldNotCallThis();
     return NULL;
+  }
+
+  //! Without large BAR, kernel argument pools in host-access VRAM stay pinned in the small
+  //! CPU-visible window, so they share a per-device budget (DEBUG_CLR_HOST_ACCESS_KERNARG_BUDGET).
+  //! A pool that doesn't fit goes to system memory.
+  bool ReserveHostAccessKernargBytes(size_t bytes) const {
+    if (host_access_kernarg_bytes_.fetch_add(bytes) + bytes <=
+        DEBUG_CLR_HOST_ACCESS_KERNARG_BUDGET) {
+      return true;
+    }
+    host_access_kernarg_bytes_.fetch_sub(bytes);
+    ClPrint(amd::LOG_INFO, amd::LOG_MEM,
+            "Host-access kernarg budget exhausted, %zu-byte pool goes to system memory", bytes);
+    return false;
+  }
+  void ReleaseHostAccessKernargBytes(size_t bytes) const {
+    host_access_kernarg_bytes_.fetch_sub(bytes);
   }
 
   virtual bool isXgmi() const {
@@ -2664,6 +2685,7 @@ class Device : public RuntimeObject {
   amd::Monitor activeQueuesLock_{};                     //!< Guards access to the activeQueues set
   std::unordered_map<amd::CommandQueue*, bool> activeQueues;  //!< The set of active queues
   std::atomic<int8_t> group_mem_carveout_hint_{-1};  //!< LDS carveout %, -1 = no preference
+  mutable std::atomic<size_t> host_access_kernarg_bytes_{0};  //!< Host-access kernarg bytes
  private:
   const Isa* isa_;  //!< Device isa
   bool IsTypeMatching(cl_device_type type, bool offlineDevices);

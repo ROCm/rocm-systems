@@ -103,9 +103,11 @@
  * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
  * - 1.42 - hsa_amd_log_flag_t: HSA_AMD_LOG_FLAG_MEM, HSA_AMD_LOG_FLAG_ERROR
  * - 1.43 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES
+ * - 1.44 - hsa_amd_memory_pool_allocate: HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG,
+ *          HSA_AMD_MEMORY_POOL_INFO_HOST_ACCESS_ALLOC_SUPPORTED
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
-#define HSA_AMD_INTERFACE_VERSION_MINOR 43
+#define HSA_AMD_INTERFACE_VERSION_MINOR 44
 
 #ifdef __cplusplus
 extern "C" {
@@ -2141,6 +2143,11 @@ typedef enum {
    * sees a signal completion. The type of this attribute is bool.
    */
   HSA_AMD_MEMORY_POOL_INFO_SIGNAL_CAPABLE = 19,
+  /**
+   * Whether this pool supports ::HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG. The type of this
+   * attribute is bool.
+   */
+  HSA_AMD_MEMORY_POOL_INFO_HOST_ACCESS_ALLOC_SUPPORTED = 20,
 } hsa_amd_memory_pool_info_t;
 
 /**
@@ -2174,6 +2181,18 @@ typedef enum hsa_amd_memory_pool_flag_s {
    *  ::hsa_amd_vmem_handle_create.
    */
   HSA_AMD_MEMORY_POOL_UNCACHED_FLAG = (1 << 3),
+  /**
+   *  Allocates device memory the host can access. Only works where
+   *  ::HSA_AMD_MEMORY_POOL_INFO_HOST_ACCESS_ALLOC_SUPPORTED is true.
+   *  Honored by ::hsa_amd_memory_pool_allocate. It is a no-op on pools whose
+   *  memory is host accessible already.
+   *
+   *  Where the flag takes effect, the allocation is accessible only by the
+   *  owning GPU agent and the host: it cannot be exported with
+   *  ::hsa_amd_ipc_memory_create (which fails), and access from other GPU
+   *  agents is not supported.
+   */
+  HSA_AMD_MEMORY_POOL_HOST_ACCESS_FLAG = (1 << 4),
 } hsa_amd_memory_pool_flag_t;
 
 /**
