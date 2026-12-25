@@ -49,6 +49,7 @@
 #include <climits>
 #include <cstddef>
 #include <fstream>
+#include <mutex>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -812,7 +813,7 @@ struct DeviceBuffer {
 
 /// @brief Creates a device BO carved from the driver's device heap.
 ///
-/// A dev-heap BO's VA is carved from the mapping @ref XdnaDriver::InitDeviceHeap already made, so
+/// A dev-heap BO's VA is carved from the mapping @ref XdnaDriver::EnsureDeviceHeap has made, so
 /// there is no mmap here and @ref DestroyBOHandle leaves that mapping intact.
 ///
 /// @param[in] fd driver file descriptor
@@ -1294,9 +1295,12 @@ hsa_status_t XdnaDriver::DiscoverDriver(std::unique_ptr<core::Driver>& driver) {
   for (uint32_t i = 0; i < devnode_max_minor_num; ++i) {
     auto tmp_driver = std::make_unique<XdnaDriver>(std::string(devnode_prefix) + std::to_string(i));
     if (tmp_driver->Open() == HSA_STATUS_SUCCESS) {
-      if (tmp_driver->QueryKernelModeDriver(core::DriverQuery::GET_DRIVER_VERSION) ==
-          HSA_STATUS_SUCCESS) {
-        // XDNADriver supports only one XDNA device. Once found, the driver is initialized.
+      // Recognize the device from sysfs alone. Discovery runs in every process that initializes
+      // the runtime, most of which never use the NPU, and an idle NPU is runtime suspended. A
+      // DRM_IOCTL_AMDXDNA_GET_INFO can resume it, and a resume is slow (over 100 ms where it
+      // was measured), so nothing is asked of the device until an AIE agent is actually used.
+      if (tmp_driver->IsSupportedDevice()) {
+        // XdnaDriver supports only one XDNA device, so the first supported one is used.
         driver = std::move(tmp_driver);
         return HSA_STATUS_SUCCESS;
       } else {
@@ -1310,10 +1314,19 @@ hsa_status_t XdnaDriver::DiscoverDriver(std::unique_ptr<core::Driver>& driver) {
 
 uint64_t XdnaDriver::GetDevHeapByteSize() { return dev_heap_size; }
 
-hsa_status_t XdnaDriver::Init() { return InitDeviceHeap(); }
+hsa_status_t XdnaDriver::Init() {
+  // Whether there is a dev heap depends only on the device type; AieAgent needs to know when it
+  // builds its region list. The heap itself is created on first use, see EnsureDeviceHeap().
+  has_dev_heap_ = !UsesUserModeQueue();
+  return HSA_STATUS_SUCCESS;
+}
 
 hsa_status_t XdnaDriver::ShutDown() {
-  const hsa_status_t heap_err = FreeDeviceHeap();
+  hsa_status_t heap_err;
+  {
+    std::lock_guard<std::mutex> guard(dev_heap_lock_);
+    heap_err = FreeDeviceHeap();
+  }
   const hsa_status_t close_err = Close();
   return (heap_err != HSA_STATUS_SUCCESS) ? heap_err : close_err;
 }
@@ -1337,6 +1350,24 @@ static hsa_status_t ReadDeviceId(const std::string& sysfs_device_path, uint16_t*
   // Device ID is in hex, with a "0x" prefix.
   std::ifstream is(device_id_file);
   if (!is.good() || !(is >> std::hex >> *device_id)) {
+    return HSA_STATUS_ERROR;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+/// @brief PCI vendor ID of AMD, the vendor of every device this driver supports.
+static constexpr uint16_t kAmdPciVendorId = 0x1022;
+
+/// @brief Reads the PCI vendor ID from the sysfs device directory @p sysfs_device_path.
+///
+/// @param[in] sysfs_device_path sysfs directory holding the device's attributes
+/// @param[out] vendor_id PCI vendor ID read from that directory
+static hsa_status_t ReadVendorId(const std::string& sysfs_device_path, uint16_t* vendor_id) {
+  const std::string vendor_id_file = sysfs_device_path + "/vendor";
+
+  // Vendor ID is in hex, with a "0x" prefix.
+  std::ifstream is(vendor_id_file);
+  if (!is.good() || !(is >> std::hex >> *vendor_id)) {
     return HSA_STATUS_ERROR;
   }
   return HSA_STATUS_SUCCESS;
@@ -1385,6 +1416,55 @@ static hsa_status_t ReadDeviceType(const std::string& sysfs_device_path, int* de
   return HSA_STATUS_SUCCESS;
 }
 
+bool XdnaDriver::IsSupportedDevice() const {
+  const std::string sysfs_device_path = std::string(sysfs_path) + "/" + devnode_name_ + "/device";
+
+  // Accel device nodes belong to other vendors' drivers too, and a PCI device ID is unique only
+  // within its vendor, so the vendor is checked as well as the device.
+  uint16_t vendor_id = 0;
+  if (ReadVendorId(sysfs_device_path, &vendor_id) != HSA_STATUS_SUCCESS ||
+      vendor_id != kAmdPciVendorId) {
+    return false;
+  }
+
+  uint16_t device_id = 0;
+  if (ReadDeviceId(sysfs_device_path, &device_id) != HSA_STATUS_SUCCESS) {
+    return false;
+  }
+  return DeviceTypeOf(device_id) != XDNADeviceType::Unknown;
+}
+
+hsa_status_t XdnaDriver::GetAieGeometry(uint16_t device_id, uint32_t* num_arrays,
+                                        uint32_t* num_cus_per_array) const {
+  amdxdna_drm_query_aie_metadata aie_metadata = {};
+  amdxdna_drm_get_info get_info_args = {};
+  get_info_args.param = DRM_AMDXDNA_QUERY_AIE_METADATA;
+  get_info_args.buffer_size = sizeof(aie_metadata);
+  get_info_args.buffer = reinterpret_cast<uintptr_t>(&aie_metadata);
+
+  hsa_status_t err = xdna_ioctl(fd_, DRM_IOCTL_AMDXDNA_GET_INFO, &get_info_args);
+  if (err != HSA_STATUS_SUCCESS) {
+    return err;
+  }
+
+  switch (DeviceTypeOf(device_id)) {
+    case XDNADeviceType::Aie2:
+      // Only target N-1 columns as that is the number of shim DMAs in NPU1 devices.
+      *num_arrays = aie_metadata.cols - 1;
+      break;
+    case XDNADeviceType::Aie2p:
+    case XDNADeviceType::Aie4:
+      *num_arrays = aie_metadata.cols;
+      break;
+    default:
+      assert(false && "Unsupported XDNA device.");
+      return HSA_STATUS_ERROR;
+  }
+  // An AIE column is the array; its core tiles are the compute units in it.
+  *num_cus_per_array = aie_metadata.core.row_count;
+  return HSA_STATUS_SUCCESS;
+}
+
 hsa_status_t XdnaDriver::Open() {
   const std::string devnode_path = std::string(devnodes_path) + "/" + devnode_name_;
   fd_ = open(devnode_path.c_str(), O_RDWR | O_CLOEXEC);
@@ -1412,21 +1492,13 @@ hsa_status_t XdnaDriver::GetSystemProperties(HsaSystemProperties& sys_props) con
 }
 
 hsa_status_t XdnaDriver::GetNodeProperties(HsaNodeProperties& node_props, uint32_t node_id) const {
-  amdxdna_drm_query_aie_metadata aie_metadata = {};
-  amdxdna_drm_get_info get_info_args = {};
-  get_info_args.param = DRM_AMDXDNA_QUERY_AIE_METADATA;
-  get_info_args.buffer_size = sizeof(aie_metadata);
-  get_info_args.buffer = reinterpret_cast<uintptr_t>(&aie_metadata);
-
-  hsa_status_t err = xdna_ioctl(fd_, DRM_IOCTL_AMDXDNA_GET_INFO, &get_info_args);
-  if (err != HSA_STATUS_SUCCESS) {
-    return err;
-  }
-
+  // Everything here comes from sysfs, which can be read without resuming the device. The array
+  // geometry (NumArrays, NumCUPerArray, NumNeuralCores) needs a query that can resume it, so it
+  // is not set here; AieAgent::GetGeometry fetches it through GetAieGeometry() when first asked.
   const std::string sysfs_device_path = std::string(sysfs_path) + "/" + devnode_name_ + "/device";
 
   uint16_t device_id = 0;
-  err = ReadDeviceId(sysfs_device_path, &device_id);
+  hsa_status_t err = ReadDeviceId(sysfs_device_path, &device_id);
   if (err != HSA_STATUS_SUCCESS) {
     assert(false && "Failed to read the XDNA device ID from sysfs.");
     return err;
@@ -1437,36 +1509,23 @@ hsa_status_t XdnaDriver::GetNodeProperties(HsaNodeProperties& node_props, uint32
 
   // Fill in node properties that depend on device type.
   std::fill_n(node_props.AMDName, HSA_PUBLIC_NAME_SIZE, 0);
+  std::string_view name;
   switch (DeviceTypeOf(device_id)) {
-    case XDNADeviceType::Aie2: {
-      constexpr std::string_view name("aie2");
-      assert(name.size() < HSA_PUBLIC_NAME_SIZE);
-      std::copy(name.begin(), name.end(), node_props.AMDName);
-      // Only target N-1 columns as that is the number of shim DMAs in NPU1 devices.
-      node_props.NumArrays = aie_metadata.cols - 1;
-    } break;
-
-    case XDNADeviceType::Aie2p: {
-      constexpr std::string_view name("aie2p");
-      assert(name.size() < HSA_PUBLIC_NAME_SIZE);
-      std::copy(name.begin(), name.end(), node_props.AMDName);
-      node_props.NumArrays = aie_metadata.cols;
-    } break;
-
-    case XDNADeviceType::Aie4: {
-      constexpr std::string_view name("aie4");
-      assert(name.size() < HSA_PUBLIC_NAME_SIZE);
-      std::copy(name.begin(), name.end(), node_props.AMDName);
-      node_props.NumArrays = aie_metadata.cols;
-    } break;
-
+    case XDNADeviceType::Aie2:
+      name = "aie2";
+      break;
+    case XDNADeviceType::Aie2p:
+      name = "aie2p";
+      break;
+    case XDNADeviceType::Aie4:
+      name = "aie4";
+      break;
     default:
       assert(false && "Unsupported XDNA device.");
       return HSA_STATUS_ERROR;
   }
-  // An AIE column is the array; its core tiles are the compute units in it.
-  node_props.NumCUPerArray = aie_metadata.core.row_count;
-  node_props.NumNeuralCores = node_props.NumArrays * node_props.NumCUPerArray;
+  assert(name.size() < HSA_PUBLIC_NAME_SIZE);
+  std::copy(name.begin(), name.end(), node_props.AMDName);
 
   // Read device name from sysfs.
   {
@@ -1525,6 +1584,11 @@ hsa_status_t XdnaDriver::AllocateMemory(const core::MemoryRegion& mem_region,
     create_bo_args.type = AMDXDNA_BO_SHARE;
   } else {
     create_bo_args.type = AMDXDNA_BO_DEV;
+    // BO_DEV allocations are carved out of the dev heap.
+    const hsa_status_t heap_err = EnsureDeviceHeap();
+    if (heap_err != HSA_STATUS_SUCCESS) {
+      return heap_err;
+    }
   }
 
   hsa_status_t err = xdna_ioctl(fd_, DRM_IOCTL_AMDXDNA_CREATE_BO, &create_bo_args);
@@ -1558,7 +1622,7 @@ hsa_status_t XdnaDriver::AllocateMemory(const core::MemoryRegion& mem_region,
       }
     }
   } else {
-    /// This is dev heap and is already mapped. See InitDeviceHeap().
+    /// This is dev heap and is already mapped: EnsureDeviceHeap() ran above.
     bo_handle.vaddr = reinterpret_cast<void*>(get_bo_info_args.vaddr);
   }
 
@@ -1648,18 +1712,25 @@ hsa_status_t XdnaDriver::DestroyQueue(HSA_QUEUEID queue_id) const {
 
 hsa_status_t XdnaDriver::CreateKernelModeQueue(size_t queue_size, uint32_t num_cols,
                                                uint32_t num_core_rows, uint16_t device_id,
-                                               void** queue_metadata) const {
+                                               void** queue_metadata) {
   // A queue with no packet slots would give the pool no entries, and an empty pool cannot hand
   // one out.
   if (queue_size == 0) {
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
+  // The kernel driver requires the client's dev heap to exist before it creates a hardware
+  // context, and the command BO pool below allocates from it.
+  hsa_status_t err = EnsureDeviceHeap();
+  if (err != HSA_STATUS_SUCCESS) {
+    return err;
+  }
+
   auto kmq_metadata = std::make_unique<KmqMetadata>();
   kmq_metadata->num_cols = num_cols;
   kmq_metadata->num_core_rows = num_core_rows;
   kmq_metadata->device_type = DeviceTypeOf(device_id);
-  hsa_status_t err = CreateHwCtx(fd_, kmq_metadata.get());
+  err = CreateHwCtx(fd_, kmq_metadata.get());
   if (err != HSA_STATUS_SUCCESS) {
     return err;
   }
@@ -2206,11 +2277,21 @@ hsa_status_t XdnaDriver::QueryDriverVersion() {
   return HSA_STATUS_SUCCESS;
 }
 
+hsa_status_t XdnaDriver::EnsureDeviceHeap() {
+  std::lock_guard<std::mutex> guard(dev_heap_lock_);
+  if (dev_heap_ready_) {
+    return HSA_STATUS_SUCCESS;
+  }
+  const hsa_status_t err = InitDeviceHeap();
+  if (err == HSA_STATUS_SUCCESS) {
+    dev_heap_ready_ = true;
+  }
+  return err;
+}
+
 hsa_status_t XdnaDriver::InitDeviceHeap() {
-  // UMQ (AIE4) devices have no dev heap (see HasDevHeap); leave dev_heap_bo/dev_heap_vaddr unset so
-  // AieAgent sizes its device-local memory region at 0 instead of assuming one.
-  if (UsesUserModeQueue()) {
-    has_dev_heap_ = false;
+  // UMQ (AIE4) devices have no dev heap (see HasDevHeap); leave dev_heap_bo/dev_heap_vaddr unset.
+  if (!has_dev_heap_) {
     return HSA_STATUS_SUCCESS;
   }
 
@@ -2244,7 +2325,6 @@ hsa_status_t XdnaDriver::InitDeviceHeap() {
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   dev_heap_vaddr = heap;
-  has_dev_heap_ = true;
 
   dev_heap_guard.Dismiss();
 
@@ -2252,6 +2332,7 @@ hsa_status_t XdnaDriver::InitDeviceHeap() {
 }
 
 hsa_status_t XdnaDriver::FreeDeviceHeap() {
+  dev_heap_ready_ = false;
   if (dev_heap_bo == AMDXDNA_INVALID_BO_HANDLE) {
     return HSA_STATUS_SUCCESS;
   }
