@@ -23,8 +23,10 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -42,10 +44,15 @@ namespace rocprofsys::pmc::pollers
 class cpu_hw_counter final : public collection::source_interface
 {
 public:
-    /** @param service the configured counter service, not null */
+    /** The index that names a thread's tracks, empty while the thread has none. */
+    using thread_index_t = std::function<std::optional<std::int64_t>(pid_t tid)>;
+
+    /** @param service the configured counter service, not null
+     *  @param thread_index called by the poll thread, not empty */
     cpu_hw_counter(std::shared_ptr<services::papi_counter::service_interface> service,
-                   collection::source_options                                 options)
+                   collection::source_options options, thread_index_t thread_index)
     : m_service(std::move(service))
+    , m_thread_index(std::move(thread_index))
     , m_driver("cpu_hw", std::move(options),
                [this](std::uint64_t timeline_ns) { poll(timeline_ns); })
     {}
@@ -79,14 +86,18 @@ public:
     void before_fork() override { m_driver.before_fork(); }
     void after_fork() override { m_driver.after_fork(); }
 
-    /** The service outlives the source; only its process-wide counters are released. */
+    /** The service outlives the source; only its counters are released. */
     void stop() override
     {
         // On the poll thread the read in progress may hold the service's lock
         if(m_driver.stop())
         {
             m_service->release_process_counters();
+            m_service->release_thread_counters();
             m_process_highest.clear();
+            // New counters start at zero
+            m_threads.clear();
+            m_label_uses.clear();
         }
     }
 
@@ -112,8 +123,8 @@ private:
     {
         /** Of the thread row; the service numbers from 1. */
         std::uint64_t incarnation = 0;
-        /** How many threads with this tid have been written. */
-        std::uint32_t generation = 0;
+        /** A poll passed without a thread index. */
+        bool is_index_awaited = false;
         /** m_resumes when `highest` was last updated. */
         std::uint64_t resumes = 0;
         /** Highest total seen of each event; zeros for a new thread. */
@@ -162,9 +173,10 @@ private:
             }
             const bool is_baseline = thread.resumes != m_resumes.load();
             thread.resumes         = resumes;
-            if(thread.samples.values.empty())
+            if(thread.samples.values.empty() &&
+               !try_open_tracks(thread, row.tid, is_baseline))
             {
-                open_tracks(thread, row.tid);
+                continue;
             }
             to_deltas(m_thread_events, row.values, thread.highest, thread.samples.values);
             if(!is_baseline)
@@ -175,6 +187,21 @@ private:
         }
     }
 
+    /** A thread registers just before it gets its index, so it is given one poll;
+     * `highest` stays untouched meanwhile, so nothing counted is lost. A baseline cannot
+     * wait, as it must set `highest`. */
+    [[nodiscard]] bool try_open_tracks(thread_history& thread, pid_t tid,
+                                       bool is_baseline)
+    {
+        const auto index = m_thread_index(tid);
+        if(!index && !std::exchange(thread.is_index_awaited, true) && !is_baseline)
+        {
+            return false;
+        }
+        open_tracks(thread, tid, index);
+        return true;
+    }
+
     /** Exited threads keep one map entry per tid and cost nothing per poll. */
     [[nodiscard]] thread_history& history_of(
         const services::papi_counter::thread_row& row)
@@ -182,7 +209,8 @@ private:
         auto& thread = m_threads[row.tid];
         if(thread.incarnation != row.incarnation)
         {
-            thread.incarnation = row.incarnation;
+            thread.incarnation      = row.incarnation;
+            thread.is_index_awaited = false;
             // A thread that appears in a baseline poll may have counted before start()
             // or during the pause
             thread.resumes = m_polled_resumes;
@@ -192,16 +220,20 @@ private:
         return thread;
     }
 
-    /** A reused tid gets new track names. */
-    void open_tracks(thread_history& thread, pid_t tid)
+    /** Thread indexes are recycled and tids reused, so a label used before gets new
+     * track names. A thread without an index is named by its tid, marked so that it
+     * cannot be taken for an index. */
+    void open_tracks(thread_history& thread, pid_t tid, std::optional<std::int64_t> index)
     {
-        const auto suffix = ++thread.generation == 1
-                                ? fmt::format(" [{}]", tid)
-                                : fmt::format(" [{} #{}]", tid, thread.generation);
-        thread.samples.open(make_schema(m_thread_events,
-                                        ROCPROFSYS_CATEGORY_THREAD_HARDWARE_COUNTER,
-                                        "Thread", suffix),
-                            *m_sink, name(), 0);
+        const auto label = index ? fmt::format("{}", *index) : fmt::format("tid {}", tid);
+        const auto uses  = ++m_label_uses[label];
+        const auto suffix = uses == 1 ? fmt::format(" [{}]", label)
+                                      : fmt::format(" [{} #{}]", label, uses);
+        auto       schema =
+            make_schema(m_thread_events, ROCPROFSYS_CATEGORY_THREAD_HARDWARE_COUNTER,
+                        "Thread", suffix);
+        schema.thread_id = static_cast<std::uint64_t>(tid);
+        thread.samples.open(schema, *m_sink, name(), 0);
     }
 
     /** Writes one value per event into `values` and raises `highest` (zeros when empty).
@@ -234,7 +266,8 @@ private:
             .agent_index    = 0,
             .target_arch    = "CPU",
             .event_category = std::string{ category_info(category).name },
-            .columns        = {}
+            .columns        = {},
+            .thread_id      = std::nullopt
         };
         for(const auto& event : events)
         {
@@ -255,6 +288,7 @@ private:
 
     /** Shared with the rest of the program. */
     std::shared_ptr<services::papi_counter::service_interface> m_service;
+    thread_index_t                                             m_thread_index;
     /** The events, copied by connect(). */
     std::vector<backends::papi::event_info> m_process_events;
     std::vector<backends::papi::event_info> m_thread_events;
@@ -265,6 +299,8 @@ private:
     /** Never opened: only disables the per-thread part after a failed read. */
     sample_stream m_thread_reader{ .values = {}, .source = "cpu_hw threads" };
     std::unordered_map<pid_t, thread_history> m_threads;
+    /** How many threads have been written under each track label. */
+    std::unordered_map<std::string, std::uint32_t> m_label_uses;
     /** Set by connect(). */
     collection::sink_interface* m_sink = nullptr;
     /** Number of resume() calls. */
