@@ -93,9 +93,12 @@ class BlitQueueBudget {
   bool Gates(const hsa_queue_t* queue) const;
 
   /// @brief Reserves the planned packets of each queue holding a gated one. Never waits for ring
-  /// room: a queue's packets from more than one op exceeding one reservation, or any gated queue
-  /// lacking room right now, fails the whole call and reserves nothing.
-  hsa_status_t Reserve();
+  /// room itself: a queue's packets from more than one op exceeding one reservation fails the
+  /// whole call for good, but a gated queue that only lacks room right now sets
+  /// @p out_of_room (when non-null, and only if no earlier queue was admitted) so the caller can
+  /// replan and retry instead of surfacing a spurious out-of-resources to a client that will not
+  /// retry it.
+  hsa_status_t Reserve(bool* out_of_room = nullptr);
 
   enum class TakeResult {
     kUnreserved,  ///< The queue has no reservation; write the packets unreserved.
@@ -247,7 +250,20 @@ class BlitKernel : public core::Blit {
   /// avoiding a host read-modify-write that could race a concurrent GPU decrement.
   virtual hsa_status_t SubmitCompletionBarrier(core::Signal& out_signal) override;
 
+  /// @brief Submit a list of linear copies as one reservation: the dependency barriers once,
+  /// then one dispatch per entry. All entries share @p out_signal.
+  virtual hsa_status_t SubmitLinearCopyListCommand(
+      uint32_t num_entries, void* const* dst_list, const void* const* src_list,
+      const size_t* size_list, std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal) override;
+
+  bool LinearCopyListsFit(const uint32_t* num_entries, uint32_t count,
+                          size_t num_dep_signals) const override;
+
   hsa_status_t PlanLinearCopyCommand(size_t num_dep_signals, size_t size) override;
+
+  hsa_status_t PlanLinearCopyListCommand(uint32_t num_entries, const size_t* size_list,
+                                         size_t num_dep_signals) override;
 
   hsa_status_t PlanSwapCopyCommand(uint32_t num_entries, void* const* addr_a_list,
                                    void* const* addr_b_list, const size_t* size_list,
@@ -344,6 +360,21 @@ class BlitKernel : public core::Blit {
     bool counter;
     uint64_t packets;
   };
+
+  /// Packet layout of one linear copy list submission; see ShapeLinearCopyList.
+  struct LinearListShape {
+    uint64_t dispatches;
+    uint64_t bytes;
+    uint32_t barriers;
+    /// Dispatches complete into a private counter and a trailing barrier completes the op.
+    bool counter;
+    uint64_t packets;
+  };
+
+  /// Computes a linear copy list's layout; Plan, Submit and LinearCopyListsFit share it.
+  /// Returns false if the list cannot be queued as one reservation.
+  bool ShapeLinearCopyList(uint32_t num_entries, const size_t* size_list, size_t num_dep_signals,
+                           LinearListShape* shape) const;
 
   /// Validates a broadcast submission and computes its layout; Plan and Submit share it.
   hsa_status_t ShapeBroadcastCopy(const void* src, void* const* dst_list,
@@ -456,6 +487,11 @@ class BlitKernel : public core::Blit {
 
   void PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
                      uint32_t grid_size_x, hsa_signal_t completion_signal);
+
+  /// Fills @p args for a copy of @p size bytes from @p src to @p dst and writes its dispatch
+  /// packet at @p index, completing into @p completion_signal.
+  void PopulateLinearCopyDispatch(uint64_t index, KernelArgs* args, void* dst, const void* src,
+                                  size_t size, hsa_signal_t completion_signal);
 
   /// Emit BARRIER_AND packets gating the following dispatch on @p dep_signals,
   /// starting at @p barrier_start_index. @p completion_signal rides the last
