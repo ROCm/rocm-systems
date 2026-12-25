@@ -35,7 +35,10 @@ class ScheduledRunsTest(unittest.TestCase):
     def test_weekly_emits_only_weekly_jobs(self):
         with mock.patch.object(matrix, "set_github_output") as emit:
             matrix.scheduled_runs("weekly")
-        jobs = {entry["job"] for entry in json.loads(emit.call_args.args[0]["matrix"])["include"]}
+        jobs = {
+            entry["job"]
+            for entry in json.loads(emit.call_args.args[0]["matrix"])["include"]
+        }
         self.assertEqual(
             jobs,
             {
@@ -89,7 +92,9 @@ class ScheduledRunnerPairingTest(unittest.TestCase):
     def test_every_job_gets_the_runner_for_its_prefix(self):
         for mode in ("nightly", "weekly", "monthly"):
             for entry in self._emitted(mode):
-                prefixes = [p for p in JOB_PREFIX_CLUSTERS if entry["job"].startswith(p)]
+                prefixes = [
+                    p for p in JOB_PREFIX_CLUSTERS if entry["job"].startswith(p)
+                ]
                 self.assertEqual(len(prefixes), 1, entry["job"])
                 cluster = JOB_PREFIX_CLUSTERS[prefixes[0]]
                 self.assertEqual(
@@ -105,15 +110,49 @@ class ScheduledRunnerPairingTest(unittest.TestCase):
         emitted = {
             mode: self._emitted(mode) for mode in ("nightly", "weekly", "monthly")
         }
-        rows = [
-            row for row in matrix.SCHEDULED_CATALOGUE if row[2] in {"tw", "crusoe"}
-        ]
+        rows = [row for row in matrix.SCHEDULED_CATALOGUE if row[2] in {"tw", "crusoe"}]
         self.assertTrue(rows)
         for mode, job, cluster, kind, timeout in rows:
             entry = next(e for e in emitted[mode] if e["job"] == job)
             self.assertEqual(entry["group"], f"rccl-coco-{mode}-{cluster}-{kind}")
             self.assertEqual(entry["timeout"], timeout)
             self.assertTrue(entry["shared_scratch"].startswith("/"), entry["job"])
+
+
+class WebStoreFieldTest(unittest.TestCase):
+    """The switch: a listed leg is on, and no TensorWave or Crusoe leg is."""
+
+    def _scheduled(self, mode):
+        with mock.patch.object(matrix, "set_github_output") as emit:
+            matrix.scheduled_runs(mode)
+        return json.loads(emit.call_args.args[0]["matrix"])["include"]
+
+    def test_a_listed_scheduled_job_is_emitted_on_and_others_off(self):
+        with mock.patch.object(
+            matrix, "SCHEDULED_WEB_STORE_JOBS", {"oci-nixl-nightly"}
+        ):
+            include = self._scheduled("nightly")
+        on = {e["job"] for e in include if e["web_store"]}
+        self.assertEqual(on, {"oci-nixl-nightly"})
+
+    def test_no_tw_or_crusoe_leg_is_on_even_when_listed(self):
+        every_job = {row[1] for row in matrix.SCHEDULED_CATALOGUE}
+        clusters = {row[1]: row[2] for row in matrix.SCHEDULED_CATALOGUE}
+        with mock.patch.object(matrix, "SCHEDULED_WEB_STORE_JOBS", every_job):
+            for mode in ("nightly", "weekly", "monthly"):
+                for entry in self._scheduled(mode):
+                    blocked = clusters[entry["job"]] in {"tw", "crusoe"}
+                    self.assertIs(entry["web_store"], not blocked, entry["job"])
+
+    def test_a_listed_pr_cluster_is_emitted_on_and_others_off(self):
+        with mock.patch.object(matrix, "PR_WEB_STORE_PREFIXES", {"oci"}):
+            with mock.patch.object(matrix, "set_github_output") as emit:
+                matrix.pr_clusters()
+        include = json.loads(emit.call_args.args[0]["matrix"])["include"]
+        self.assertEqual(
+            {e["prefix"]: e["web_store"] for e in include},
+            {"ruby64": False, "oci": True},
+        )
 
 
 class PrClustersTest(unittest.TestCase):
