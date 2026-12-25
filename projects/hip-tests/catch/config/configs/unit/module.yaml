@@ -282,6 +282,9 @@ module:
   Unit_hipLinkAddFile_Negative:
     <<: *level_default
     tags: [resource]
+  Unit_hipLinkAddFile_Negative_NullPath:
+    <<: *level_default
+    tags: [resource]
   Unit_hipModuleLaunchCooperativeKernelMultiDevice_Positive_Basic:
     <<: *level_default
     disabled:

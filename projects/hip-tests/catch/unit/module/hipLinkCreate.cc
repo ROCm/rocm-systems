@@ -263,4 +263,26 @@ HIP_TEST_CASE(Unit_hipLinkAddFile_Negative) {
     }
     HIP_CHECK(hipLinkDestroy(linkstate));
 }
+/**
+ * Test Description
+ * ------------------------
+ *  - hipLinkAddFile with a NULL file path must be rejected with hipErrorInvalidValue and leave the
+ * link state usable.
+ *
+ * Test source
+ * ------------------------
+ *  - unit/module/hipLinkCreate.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipLinkAddFile_Negative_NullPath) {
+  hipLinkState_t linkstate = nullptr;
+  HIP_CHECK(hipLinkCreate(0, nullptr, nullptr, &linkstate));
+
+  HIP_CHECK_ERROR(hipLinkAddFile(linkstate, hipJitInputSpirv, nullptr, 0, nullptr, nullptr),
+                  hipErrorInvalidValue);
+
+  HIP_CHECK(hipLinkDestroy(linkstate));
+}
 #endif
