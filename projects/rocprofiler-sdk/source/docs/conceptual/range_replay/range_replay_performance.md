@@ -61,24 +61,32 @@ pass count.
 
 ## Why a declined range cannot be timed
 
-A range that declines at `begin` takes no snapshot and runs no extra pass, and one that declines
-after a pass stops there. A declined range is therefore dramatically *faster* than a replayed one.
+A range that declines at entry (`roctxRangePushA` or `rocprofiler_range_replay_begin`) takes no
+snapshot and runs no extra pass, and one that declines after a pass stops there. A declined range is
+therefore dramatically *faster* than a replayed one.
 
 A harness that only timed the application would read a newly introduced decline --- a regression that
 made ordinary ranges ineligible --- as a large improvement, and go green. So measure a range only
 alongside proof that it was replayed: assert that every range reached `CLOSE` with status `REPLAYED`
 and reported the dispatch count the application issued.
 
+When no range-replay tool is loaded (or when a tool opts a range out), `roctxRangePushAReplayable`
+takes a fast path: it dispatches to the ROCTx table, sees a null jump-buffer pointer, and returns
+the nesting level without calling `__sigsetjmp` or taking any snapshot. `test-range-replay-host-roctx-perf-notool`
+and `test-range-replay-host-roctx-perf-replay` verify that zero-replay fast-path overhead and
+function-call vs. macro per-pass parity.
+
 ## Interpreting a slowdown
 
 1. Check whether the footprint changed. Both the once-per-range and the per-pass costs move with the
    tracked inventory, so a change in what the memory tracker considers live moves them without any
    replay regression.
-2. Check how many bytes of host memory the application registers. Each registered region is copied
-   at begin and again before every pass.
+2. Check how many bytes of host memory the application registers (`roctxTrackHostMemory` /
+   `rocprofiler_range_replay_host_track_memory`). Each registered region is copied at range entry
+   and again before every pass.
 3. Check whether another GPU is running a long kernel. Host replay fences every GPU's compute queues,
    so a long kernel elsewhere holds the range in the fence until it finishes or the fence timeout
-   (`ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`) declines the range.
+   (`ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`) declines the range with `FENCE_TIMEOUT`.
 4. Rerun with `ROCPROFILER_LOG_LEVEL=info` and compare the entry line against a good run: a change in
    the snapshot time points at the shared snapshot code, a change in the fence time at other GPU
    work.
