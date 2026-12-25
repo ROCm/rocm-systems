@@ -12,6 +12,7 @@
 //   * plain reads of siginfo_t and ucontext_t                         -- AS-safe
 //   * atomic operations on the ring table + relaxed/acquire/release
 //     atomics on the per-thread ring                                  -- AS-safe
+//   * memset() of 64 bytes of the ring slot                           -- AS-safe
 //   * process_vm_readv() of the user stack into a PREALLOCATED ring slot
 //     (syscall; a short or a failed read instead of a fault)          -- AS-safe
 //   * the write system call of a u64 to the eventfd, at the ring's wake
@@ -46,6 +47,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <system_error>
@@ -192,6 +194,25 @@ check_stack_copy()
     }
 }
 
+// Copies @p size bytes of the stack from stack_copy_begin(@p rsp) on to @p target.
+// Returns how many it got. Runs inside signal_handler.
+std::uint32_t
+copy_stack(std::uint64_t rsp, std::uint8_t* target, std::size_t size) noexcept
+{
+    const ssize_t got = copy_own_memory(stack_copy_begin(rsp), target, size);
+    if(got >= 0)
+    {
+        return static_cast<std::uint32_t>(got);
+    }
+    // The bytes below RSP cannot be read, for example near the end of a stack while the
+    // handler runs on an alternate one. Zeros take their place: an unwind that needs a
+    // register from there ends early.
+    std::memset(target, 0, k_snapshot_bytes_below_rsp);
+    const ssize_t above = copy_own_memory(rsp, target + k_snapshot_bytes_below_rsp,
+                                          size - k_snapshot_bytes_below_rsp);
+    return above > 0 ? static_cast<std::uint32_t>(above) + k_snapshot_bytes_below_rsp : 0;
+}
+
 // Fills one ring slot from the interrupted context. Runs inside signal_handler
 // with the ring's table slot entered; see the audit at the top of this file.
 void
@@ -209,13 +230,15 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
 
     const auto* context = static_cast<const ucontext_t*>(ucontext);
     pack_regs(context, slot->regs);
-    const std::uint64_t rsp = slot->regs[k_rsp_slot];
-    slot->stack_base_addr   = rsp;
+    const std::uint64_t rsp   = slot->regs[k_rsp_slot];
+    const std::uint64_t begin = stack_copy_begin(rsp);
+    slot->stack_base_addr     = begin;
 
-    // Copy of the user stack from the interrupted RSP up to the end of the stack,
+    // Copy of the user stack from below the interrupted RSP up to the end of the stack,
     // bounded, into the preallocated slot buffer. Often other memory follows the stack
     // without a gap, for example another thread's ring: the copy must not go on into it.
-    const std::uint64_t left = stack_end > rsp ? stack_end - rsp : k_stack_snapshot_bytes;
+    const std::uint64_t left =
+        stack_end > rsp ? stack_end - begin : k_stack_snapshot_bytes;
     const std::uint64_t wanted = std::min<std::uint64_t>(left, k_stack_snapshot_bytes);
     // Copy via process_vm_readv rather than a raw memcpy: the thread may run on a stack
     // that we do not know (a coroutine, an alternate signal stack), which can end before
@@ -223,8 +246,7 @@ capture_sample(snapshot_ring& ring, std::uint64_t stack_end,
     // plain syscall (async-signal-safe) and does not fault. We rely on the kernel for a
     // SHORT read, up to the first page that cannot be read: the manual page does not
     // promise one inside a single iovec.
-    const ssize_t got = copy_own_memory(rsp, slot->stack, wanted);
-    slot->stack_size  = (got > 0) ? static_cast<std::uint32_t>(got) : 0;
+    slot->stack_size = copy_stack(rsp, slot->stack, wanted);
 
     const std::size_t depth = ring.commit();
 

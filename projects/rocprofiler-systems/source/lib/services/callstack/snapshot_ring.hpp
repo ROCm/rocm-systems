@@ -42,7 +42,7 @@ namespace rocprofsys::services::callstack
  *
  * The register array is packed in the PERF_REG_X86_* slot order that dwarf_unwinder
  * consumes (see k_snapshot_reg_count). The stack copy is a bounded slab
- * starting at the interrupted RSP.
+ * starting a little below the interrupted RSP (stack_copy_begin()).
  *
  * @note The handler fills regs + stack_size bytes of stack + the scalar fields;
  *       indices [stack_size, capacity) of stack are unspecified.
@@ -51,7 +51,8 @@ struct snapshot
 {
     /** Sample timestamp in nanoseconds of the timeline clock. */
     std::uint64_t timestamp_ns = 0;
-    /** Base address (interrupted RSP) of the captured stack slab in the thread VAS. */
+    /** Base address of the captured stack slab in the thread VAS: stack_copy_begin() of
+     * the interrupted RSP. */
     std::uint64_t stack_base_addr = 0;
     /** Number of valid bytes in @ref stack. */
     std::uint32_t stack_size = 0;

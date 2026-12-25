@@ -329,7 +329,7 @@ reader::apply_full(std::span<const std::byte> body, record_handler_interface& ha
     const auto stack = cursor.take_bytes(stack_size);
     cursor.check_end();
 
-    const auto addr   = window.regs[k_slot_rsp];
+    const auto addr   = stack_copy_begin(window.regs[k_slot_rsp]);
     window.is_set     = true;
     window.stack_size = stack_size;
     window.words      = word_range{ addr, stack_size };
@@ -361,7 +361,7 @@ reader::apply_delta(std::span<const std::byte> body, record_handler_interface& h
             cursor.take<std::uint64_t>();
     }
 
-    const auto addr     = window.regs[k_slot_rsp];
+    const auto addr     = stack_copy_begin(window.regs[k_slot_rsp]);
     const auto previous = window.words;
     const auto words    = word_range{ addr, stack_size };
     const auto head     = cursor.take_bytes(words.begin - addr);
@@ -437,11 +437,12 @@ reader::hand_over(snapshot_window& window, sample_key sample, stack_edges edges,
                window.words.end - window.words.begin);
     std::ranges::copy(edges.tail,
                       m_stack.end() - static_cast<std::ptrdiff_t>(edges.tail.size()));
-    handler.on_snapshot(snapshot_record{ .timestamp_ns = sample.timestamp_ns,
-                                         .tid          = sample.tid,
-                                         .regs         = window.regs,
-                                         .stack_addr   = window.regs[k_slot_rsp],
-                                         .stack        = m_stack });
+    handler.on_snapshot(
+        snapshot_record{ .timestamp_ns = sample.timestamp_ns,
+                         .tid          = sample.tid,
+                         .regs         = window.regs,
+                         .stack_addr   = stack_copy_begin(window.regs[k_slot_rsp]),
+                         .stack        = m_stack });
 }
 
 }  // namespace rocprofsys::services::callstack

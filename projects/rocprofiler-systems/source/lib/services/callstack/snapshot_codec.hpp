@@ -8,8 +8,8 @@
  * @brief Writes a thread's raw snapshots (registers and stack copy) as differences from
  *        its previous one, and rebuilds them.
  *
- * Three record bodies, little-endian, without padding. The stack copy starts at the RSP
- * register, so its address is not stored.
+ * Three record bodies, little-endian, without padding. The stack copy starts at a fixed
+ * distance from the RSP register, see stack_copy_begin(), so its address is not stored.
  *
  *   full    u64 timestamp, u32 tid, u32 stack_size, u64 regs[18], u8 stack[stack_size]
  *   delta   u64 timestamp, u32 tid, u32 stack_size, u32 reg_mask, u64 changed regs,
@@ -40,13 +40,27 @@
 namespace rocprofsys::services::callstack
 {
 
-/// Most bytes of stack that the signal handler copies per sample. 256 bytes below 64 KiB:
-/// a full record holds the registers too, and the size of a record is a u16.
-inline constexpr std::uint32_t k_snapshot_stack_bytes = (64 * 1024) - 256;
+/// Bytes below the RSP register that a stack copy starts with. The CFI can say that a
+/// caller's register is saved there: after `pop %rbp` it still finds rbp 8 bytes below
+/// RSP. There are 6 callee-saved registers of 8 bytes: 48 bytes. The CFI of the 17
+/// programs and libraries that were looked at goes no deeper either.
+inline constexpr std::uint32_t k_snapshot_bytes_below_rsp = 64;
+
+/// Most bytes of stack that the signal handler copies per sample, with those below RSP.
+/// 192 bytes below 64 KiB: a full record holds the registers too, and the size of a
+/// record is a u16.
+inline constexpr std::uint32_t k_snapshot_stack_bytes = (64 * 1024) - 192;
 
 /// Bytes of memory for one stack copy: a power of two, and whole pages.
 inline constexpr std::uint32_t k_snapshot_window_bytes =
     std::bit_ceil(k_snapshot_stack_bytes);
+
+/// Address of the first byte of the stack copy of a snapshot with this RSP.
+[[nodiscard]] constexpr std::uint64_t
+stack_copy_begin(std::uint64_t rsp) noexcept
+{
+    return rsp - k_snapshot_bytes_below_rsp;
+}
 
 /// One snapshot as the reader rebuilds it. @ref stack is valid during the handler call.
 struct snapshot_record

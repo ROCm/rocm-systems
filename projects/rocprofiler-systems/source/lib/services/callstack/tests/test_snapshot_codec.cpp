@@ -66,7 +66,8 @@ struct owned_snapshot : snapshot
     std::vector<std::uint8_t> memory;
 };
 
-/// A thread's stack memory; make_snapshot() copies from it as the signal handler does.
+/// A thread's stack memory; make_snapshot() copies from it as the signal handler does,
+/// from `offset` on: that is below RSP.
 struct simulated_stack
 {
     static constexpr std::size_t k_bytes = 4 * std::size_t{ k_snapshot_stack_bytes };
@@ -88,7 +89,7 @@ struct simulated_stack
     void move_to(std::size_t new_offset)
     {
         offset           = new_offset;
-        regs[k_slot_rsp] = k_stack + offset;
+        regs[k_slot_rsp] = k_stack + offset + k_snapshot_bytes_below_rsp;
     }
 
     void change_words(std::size_t count)
@@ -302,7 +303,7 @@ is_rejected_after(std::span<const std::byte> full_body,
 delta_without_new_words()
 {
     bytes_t    moved(k_regs_at + k_word);
-    const auto deeper = std::uint64_t{ k_stack };
+    const auto deeper = std::uint64_t{ k_stack } + k_snapshot_bytes_below_rsp;
     const auto length = k_snapshot_stack_bytes;
     const auto mask   = std::uint32_t{ 1U << k_slot_rsp };
     std::memcpy(moved.data() + k_tid_at, &k_tid, sizeof(k_tid));

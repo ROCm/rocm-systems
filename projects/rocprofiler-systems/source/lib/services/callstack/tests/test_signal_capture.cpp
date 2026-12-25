@@ -1,32 +1,300 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "services/callstack/dl_module_watcher.hpp"
+#include "services/callstack/dwarf_unwinder.hpp"
+#include "services/callstack/module_map.hpp"
+#include "services/callstack/reader.hpp"
+#include "services/callstack/records.hpp"
 #include "services/callstack/sampler.hpp"
 #include "services/callstack/signal_capture.hpp"
+#include "services/callstack/snapshot_codec.hpp"
+#include "services/callstack/snapshot_regs.hpp"
+#include "services/callstack/streaming_pipeline.hpp"
+#include "services/callstack/tests/captured_stack.hpp"
 #include "services/callstack/tests/sampled_stream.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <new>
+#include <span>
 #include <system_error>
 #include <vector>
 
 #include <setjmp.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
+// Functions that count %rdi down to 0 and are sampled meanwhile. The labels around each
+// loop tell the samples that were taken in it.
+asm(R"(
+    .macro callstack_test_function name
+    .globl callstack_test_\name
+    .hidden callstack_test_\name
+    .type callstack_test_\name, @function
+callstack_test_\name:
+    .cfi_startproc
+    .endm
+
+    .macro callstack_test_count_down name, counter
+    .globl k_callstack_test_\name\()_loop
+    .hidden k_callstack_test_\name\()_loop
+k_callstack_test_\name\()_loop:
+    decq \counter
+    jnz k_callstack_test_\name\()_loop
+    .globl k_callstack_test_\name\()_loop_end
+    .hidden k_callstack_test_\name\()_loop_end
+k_callstack_test_\name\()_loop_end:
+    .endm
+
+    .macro callstack_test_function_end name
+    .cfi_endproc
+    .size callstack_test_\name, . - callstack_test_\name
+    .endm
+
+    .pushsection .text
+    // Between `pop %rbp` and `ret`. As compilers write it: the CFI still says that rbp is
+    // saved at CFA-16, now 8 bytes below the stack pointer.
+    callstack_test_function after_pop
+    pushq %rbp
+    .cfi_def_cfa_offset 16
+    .cfi_offset %rbp, -16
+    movq %rsp, %rbp
+    .cfi_def_cfa_register %rbp
+    popq %rbp
+    .cfi_def_cfa %rsp, 8
+    callstack_test_count_down after_pop, %rdi
+    ret
+    callstack_test_function_end after_pop
+
+    // A leaf function that saves rbp below the stack pointer and uses it as its counter.
+    callstack_test_function rbp_below_rsp
+    movq %rbp, -8(%rsp)
+    .cfi_offset %rbp, -16
+    movq %rdi, %rbp
+    callstack_test_count_down rbp_below_rsp, %rbp
+    movq -8(%rsp), %rbp
+    .cfi_restore %rbp
+    ret
+    callstack_test_function_end rbp_below_rsp
+
+    // With %rsi as the stack pointer.
+    callstack_test_function other_stack
+    movq %rsp, %rax
+    movq %rsi, %rsp
+    callstack_test_count_down other_stack, %rdi
+    movq %rax, %rsp
+    ret
+    callstack_test_function_end other_stack
+    .popsection
+
+    .purgem callstack_test_function
+    .purgem callstack_test_count_down
+    .purgem callstack_test_function_end
+)");
+
+extern "C" void
+callstack_test_after_pop(std::uint64_t rounds);
+extern "C" void
+callstack_test_rbp_below_rsp(std::uint64_t rounds);
+extern "C" void
+callstack_test_other_stack(std::uint64_t rounds, void* stack_pointer);
+extern "C" const char k_callstack_test_after_pop_loop[];
+extern "C" const char k_callstack_test_after_pop_loop_end[];
+extern "C" const char k_callstack_test_rbp_below_rsp_loop[];
+extern "C" const char k_callstack_test_rbp_below_rsp_loop_end[];
+extern "C" const char k_callstack_test_other_stack_loop[];
+extern "C" const char k_callstack_test_other_stack_loop_end[];
+
 namespace rocprofsys::services::callstack
 {
 namespace
 {
 constexpr double k_freq_hz = 1'000.0;
+
+// So many rounds take some 10 ms or more: a round takes at least one cycle.
+constexpr std::uint64_t k_rounds = 100'000'000;
+
+[[nodiscard]] std::uint64_t
+address_of(const void* pointer)
+{
+    return reinterpret_cast<std::uint64_t>(pointer);
+}
+
+/// The samples of the calling thread while it does @p run, those with an instruction
+/// pointer from @p begin to @p end. They are copied by the signal handler and rebuilt by
+/// the reader.
+template <typename Run>
+[[nodiscard]] std::vector<captured_stack>
+samples_between(const char* begin, const char* end, Run run)
+{
+    struct collector : record_handler_interface
+    {
+        void on_maps_init(const maps_init_record&) override {}
+        void on_maps_delta(const maps_delta_record&) override {}
+        void on_snapshot(const snapshot_record& record) override
+        {
+            samples.push_back({ .regs       = record.regs,
+                                .stack_addr = record.stack_addr,
+                                .stack = { record.stack.begin(), record.stack.end() } });
+        }
+
+        std::vector<captured_stack> samples;
+    };
+
+    stream_units   units;
+    signal_capture capture{ k_freq_hz };
+    // On the heap: it holds a large buffer.
+    const auto pipeline = std::make_unique<streaming_pipeline>(
+        streaming_pipeline::config{ .sink = [&units](std::span<const std::byte> unit) {
+            units.emplace_back(unit.begin(), unit.end());
+        } });
+    capture.attach_tid(current_tid(), 0);
+    run();
+    capture.disable_all();
+    capture.detach_tid(current_tid(), *pipeline);
+    pipeline->finalize();
+
+    collector handler;
+    reader    stream_reader;
+    for(const auto& unit : units)
+    {
+        stream_reader.feed(unit, handler);
+    }
+    std::erase_if(handler.samples, [begin, end](const auto& sample) {
+        const auto instruction = sample.regs[k_slot_rip];
+        return instruction < address_of(begin) || instruction >= address_of(end);
+    });
+    EXPECT_FALSE(handler.samples.empty());
+    return handler.samples;
+}
+
+/// Where the calls to call_with_frame_pointer() and to its caller return to.
+struct return_addresses
+{
+    std::uint64_t inner = 0;
+    std::uint64_t outer = 0;
+    // The frame pointer of call_with_frame_pointer().
+    std::uint64_t frame = 0;
+};
+
+// The asm statement after each call keeps it from becoming a tail call.
+__attribute__((noinline)) void
+call_with_frame_pointer(void (*function)(std::uint64_t), return_addresses& returns)
+{
+    returns.inner = address_of(__builtin_return_address(0));
+    // Asking for the frame address makes the compiler keep a frame pointer here, also in
+    // an optimized build: this function cannot be unwound without the right rbp.
+    returns.frame = address_of(__builtin_frame_address(0));
+    function(k_rounds);
+    asm volatile("" ::: "memory");
+}
+
+__attribute__((noinline)) void
+call_through_two(void (*function)(std::uint64_t), return_addresses& returns)
+{
+    returns.outer = address_of(__builtin_return_address(0));
+    call_with_frame_pointer(function, returns);
+    asm volatile("" ::: "memory");
+}
+
+/// Checks that each of @p samples, all of a function that call_through_two() has called,
+/// gives the callers of that function.
+void
+expect_the_callers(const std::vector<captured_stack>& samples,
+                   const return_addresses&            returns)
+{
+    const auto list = dl_module_watcher{}.snapshot();
+    module_map modules;
+    modules.apply(list);
+    dwarf_unwinder unwinder{ modules };
+    unwinder.set_time(list.timestamp_ns);
+
+    for(const auto& sample : samples)
+    {
+        // The function, the call in call_with_frame_pointer(), and the two calls above.
+        std::array<std::uint64_t, 4> frames{};
+        ASSERT_EQ(unwinder.unwind(sample.view(), frames), frames.size());
+        EXPECT_EQ(frames[2], returns.inner - 1);
+        EXPECT_EQ(frames[3], returns.outer - 1);
+    }
+}
+
+/// An alternate signal stack for the calling thread, as long as the object lives.
+class alternate_signal_stack
+{
+public:
+    alternate_signal_stack()
+    {
+        const stack_t used{ .ss_sp    = m_memory.data(),
+                            .ss_flags = 0,
+                            .ss_size  = m_memory.size() };
+        EXPECT_EQ(::sigaltstack(&used, &m_previous), 0);
+    }
+    alternate_signal_stack(const alternate_signal_stack&)            = delete;
+    alternate_signal_stack& operator=(const alternate_signal_stack&) = delete;
+    alternate_signal_stack(alternate_signal_stack&&)                 = delete;
+    alternate_signal_stack& operator=(alternate_signal_stack&&)      = delete;
+    ~alternate_signal_stack() { ::sigaltstack(&m_previous, nullptr); }
+
+private:
+    static constexpr std::size_t k_size = std::size_t{ 64 } * 1024;
+
+    std::vector<std::byte> m_memory = std::vector<std::byte>(k_size);
+    stack_t                m_previous{};
+};
+
+/// One page to use as a stack, between two pages that cannot be read.
+class page_between_guards
+{
+public:
+    page_between_guards()
+    : m_size{ static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)) }
+    , m_data{ ::mmap(nullptr, 3 * m_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) }
+    {
+        if(m_data == MAP_FAILED ||
+           ::mprotect(bytes().data(), m_size, PROT_READ | PROT_WRITE) != 0)
+        {
+            throw std::bad_alloc{};
+        }
+    }
+    page_between_guards(const page_between_guards&)            = delete;
+    page_between_guards& operator=(const page_between_guards&) = delete;
+    page_between_guards(page_between_guards&&)                 = delete;
+    page_between_guards& operator=(page_between_guards&&)      = delete;
+    ~page_between_guards() { ::munmap(m_data, 3 * m_size); }
+
+    [[nodiscard]] std::span<std::byte> bytes() const
+    {
+        return { static_cast<std::byte*>(m_data) + m_size, m_size };
+    }
+
+private:
+    std::size_t m_size;
+    void*       m_data;
+};
+
+/// Has more on its stack than a copy holds.
+__attribute__((noinline)) void
+count_down_on_a_deep_stack()
+{
+    std::array<volatile char, 2 * std::size_t{ k_snapshot_stack_bytes }> used;
+    used.front() = 1;
+    callstack_test_after_pop(k_rounds);
+    used.back() = used.front();
+}
 
 /// Holds every descriptor number that fits into an fd_set, as long as the object lives:
 /// the next descriptor opened gets a higher one.
@@ -167,5 +435,68 @@ TEST(callstack_signal_capture_test, handler_that_jumps_away_leaves_no_ring_in_us
     // The capture keeps its eventfd open for ever when a slot of the ring table is still
     // in use at the end: when the signal handler entered it and never left.
     EXPECT_EQ(eventfd_count(), eventfds);
+}
+
+TEST(callstack_signal_capture_test, sample_between_pop_rbp_and_ret_keeps_the_callers)
+{
+    return_addresses returns;
+
+    const auto samples = samples_between(
+        k_callstack_test_after_pop_loop, k_callstack_test_after_pop_loop_end,
+        [&returns] { call_through_two(&callstack_test_after_pop, returns); });
+
+    expect_the_callers(samples, returns);
+}
+
+TEST(callstack_signal_capture_test, sample_with_rbp_saved_below_rsp_keeps_the_callers)
+{
+    return_addresses returns;
+
+    const auto samples = samples_between(
+        k_callstack_test_rbp_below_rsp_loop, k_callstack_test_rbp_below_rsp_loop_end,
+        [&returns] { call_through_two(&callstack_test_rbp_below_rsp, returns); });
+
+    expect_the_callers(samples, returns);
+}
+
+TEST(callstack_signal_capture_test, copy_near_an_unmapped_page_has_zeros_below_rsp)
+{
+    constexpr std::size_t k_above_the_guard = k_snapshot_bytes_below_rsp / 2;
+    constexpr std::byte   k_filler{ 0x5a };
+
+    const alternate_signal_stack handler_stack;
+    const page_between_guards    stack;
+    std::ranges::fill(stack.bytes(), k_filler);
+    const auto used = stack.bytes().subspan(k_above_the_guard);
+
+    const auto samples = samples_between(
+        k_callstack_test_other_stack_loop, k_callstack_test_other_stack_loop_end,
+        [used] { callstack_test_other_stack(k_rounds, used.data()); });
+
+    std::vector<std::byte> expected(k_snapshot_bytes_below_rsp);
+    expected.insert(expected.end(), used.begin(), used.end());
+    for(const auto& sample : samples)
+    {
+        EXPECT_EQ(sample.regs[k_slot_rsp], address_of(used.data()));
+        EXPECT_EQ(sample.stack_addr + k_snapshot_bytes_below_rsp,
+                  sample.regs[k_slot_rsp]);
+        EXPECT_TRUE(sample.stack == expected) << sample.stack.size();
+    }
+}
+
+TEST(callstack_signal_capture_test, copy_of_a_deep_stack_reaches_65280_bytes_above_rsp)
+{
+    constexpr std::uint64_t k_reach = 65'280;
+
+    const auto samples =
+        samples_between(k_callstack_test_after_pop_loop,
+                        k_callstack_test_after_pop_loop_end, &count_down_on_a_deep_stack);
+
+    for(const auto& sample : samples)
+    {
+        EXPECT_EQ(sample.stack.size(), k_snapshot_stack_bytes);
+        EXPECT_EQ(sample.stack_addr + sample.stack.size(),
+                  sample.regs[k_slot_rsp] + k_reach);
+    }
 }
 }  // namespace rocprofsys::services::callstack

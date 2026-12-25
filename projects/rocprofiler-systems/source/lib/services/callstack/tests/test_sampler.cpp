@@ -545,7 +545,8 @@ error_of_making_a_sampler()
     return 0;
 }
 
-/// Memory to use as a stack, with memory that cannot be read right above it.
+/// Memory to use as a stack, with memory that cannot be read right above it. A stack
+/// pointer at no_copy_at() leaves nothing to copy: a copy starts a little below it.
 class stack_below_a_guard
 {
 public:
@@ -565,6 +566,10 @@ public:
     ~stack_below_a_guard() { ::munmap(m_data, k_size + k_guard); }
 
     [[nodiscard]] void* top() const { return static_cast<std::byte*>(m_data) + k_size; }
+    [[nodiscard]] void* no_copy_at() const
+    {
+        return static_cast<std::byte*>(top()) + k_snapshot_bytes_below_rsp;
+    }
 
 private:
     static constexpr std::size_t k_size  = std::size_t{ 64 } * 1024;
@@ -574,14 +579,15 @@ private:
 };
 
 /**
- * @brief Waits with the stack pointer at @p stack_top until errno differs from
+ * @brief Waits with the stack pointer at @p stack_pointer until errno differs from
  *        @p marker or @p done is set, and stores errno as last read in @p seen.
  *
- * In assembly: the loop uses no stack of its own, and a signal then finds nothing above
- * the stack pointer that can be read.
+ * In assembly: the loop uses no stack of its own, so the stack pointer can point at
+ * memory that cannot be read.
  */
 void
-watch_errno(const void* stack_top, int marker, const std::atomic<bool>& done, int& seen)
+watch_errno(const void* stack_pointer, int marker, const std::atomic<bool>& done,
+            int& seen)
 {
     static_assert(sizeof(std::atomic<bool>) == 1);
     const int* const error = &errno;
@@ -597,7 +603,7 @@ watch_errno(const void* stack_top, int marker, const std::atomic<bool>& done, in
                  "mov %%r12, %%rsp\n\t"
                  "movl %%eax, (%[seen])"
                  :
-                 : [top] "r"(stack_top), [error] "r"(error), [marker] "r"(marker),
+                 : [top] "r"(stack_pointer), [error] "r"(error), [marker] "r"(marker),
                    [done] "r"(&done), [seen] "r"(&seen)
                  : "rax", "r12", "cc", "memory");
 }
@@ -1201,7 +1207,7 @@ TEST(callstack_sampler_test, errno_of_the_sampled_thread_is_unchanged)
     std::thread thread{ [&] {
         instance.register_thread(current_tid());
         errno = k_marker;
-        watch_errno(stack.top(), k_marker, done, seen);
+        watch_errno(stack.no_copy_at(), k_marker, done, seen);
     } };
     EXPECT_TRUE(wait_until([&] { return instance.total_samples() >= k_wanted; }));
     done.store(true);

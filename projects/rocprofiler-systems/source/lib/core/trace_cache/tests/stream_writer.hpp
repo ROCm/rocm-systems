@@ -71,16 +71,19 @@ public:
     void snapshot(std::uint32_t tid, std::uint64_t timestamp_ns,
                   const captured_stack& captured)
     {
-        // The sampler copies no more than this, and a record holds no more.
-        const auto size = std::min<std::size_t>(
-            captured.stack.size(), services::callstack::k_snapshot_stack_bytes);
+        // The sampler's copy starts below RSP, with zeros here, and is no longer than
+        // this; a record holds no more.
+        constexpr std::size_t k_below = services::callstack::k_snapshot_bytes_below_rsp;
+        const auto            size    = std::min<std::size_t>(
+            k_below + captured.stack.size(), services::callstack::k_snapshot_stack_bytes);
         std::vector<std::uint8_t> stack(size);
         std::ranges::transform(
-            std::span{ captured.stack }.first(size), stack.begin(),
+            std::span{ captured.stack }.first(size - k_below), stack.begin() + k_below,
             [](std::byte value) { return static_cast<std::uint8_t>(value); });
 
-        const services::callstack::snapshot now{ .timestamp_ns    = timestamp_ns,
-                                                 .stack_base_addr = captured.stack_addr,
+        const services::callstack::snapshot now{ .timestamp_ns = timestamp_ns,
+                                                 .stack_base_addr =
+                                                     captured.stack_addr - k_below,
                                                  .stack_size =
                                                      static_cast<std::uint32_t>(size),
                                                  .regs  = captured.regs,
