@@ -47,6 +47,7 @@ static ncclResult_t selectTransport(struct ncclComm* comm, struct ncclTopoGraph*
     if (ret) {
       connector->transportComm = transportComm;
       NCCLCHECK(transportComm->setup(comm, graph, myInfo, peerInfo, connect, connector, channelId, connIndex));
+      if (type == 1) rcclNoteSendSetup(comm, connector);
       if (transportType) *transportType = t;
       if (needsProxy) *needsProxy = (transportComm->proxyProgress != NULL);
       return ncclSuccess;
@@ -449,6 +450,7 @@ bool ncclTransportCollNetSetup(struct ncclComm* comm, struct ncclTopoGraph* coll
   if (isMaster) {
     NCCLCHECK(transportComm->setup(comm, collNetGraph, myInfo, peerInfo, &myConnect, conn, collNetGraphChannelId,
                                    type));
+    if (type == collNetSend) rcclNoteSendSetup(comm, conn);
   }
   // prepare connect handles
   NCCLCHECK(ncclCalloc(&masterConnects, nMasters));
