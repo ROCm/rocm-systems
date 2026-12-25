@@ -2453,15 +2453,26 @@ void VirtMemoryTestInterProcess::ChildProcessImpl() {
       EXPECT_EQ(perm, HSA_ACCESS_PERMISSION_RW);
     }
 
-    // cpu agents
+    // cpu agents, skipping any the pool reports as NEVER_ALLOWED (e.g. WSL/DXG device pools)
+    hsa_amd_memory_pool_t pool = (pool_type_ == PoolType::kCpuPool) ? cpu_pool() : device_pool();
     std::vector<hsa_amd_memory_access_desc_t> cpu_desc;
-    for (const auto& cpu : cpus) cpu_desc.push_back({HSA_ACCESS_PERMISSION_RW, cpu});
-    PROCESS_LOG("Child: set_access on imported handle for all available CPU agents\n");
-    EXPECT_SUCCESS(hsa_amd_vmem_set_access(addrRange, 10 * rec_mem_granule, cpu_desc.data(), cpu_desc.size()));
-    for (const auto& d : cpu_desc) {
-      hsa_access_permission_t perm = HSA_ACCESS_PERMISSION_NONE;
-      EXPECT_SUCCESS(hsa_amd_vmem_get_access(addrRange, &perm, d.agent_handle));
-      EXPECT_EQ(perm, HSA_ACCESS_PERMISSION_RW);
+    for (const auto& cpu : cpus) {
+      hsa_amd_memory_pool_access_t access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+      EXPECT_SUCCESS(hsa_amd_agent_memory_pool_get_info(
+          cpu, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS, &access));
+      if (access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED)
+        cpu_desc.push_back({HSA_ACCESS_PERMISSION_RW, cpu});
+    }
+    if (cpu_desc.empty()) {
+      PROCESS_LOG("Child: pool is NEVER_ALLOWED for every CPU agent - skipping CPU set_access\n");
+    } else {
+      PROCESS_LOG("Child: set_access on imported handle for CPU agents allowed on the pool\n");
+      EXPECT_SUCCESS(hsa_amd_vmem_set_access(addrRange, 10 * rec_mem_granule, cpu_desc.data(), cpu_desc.size()));
+      for (const auto& d : cpu_desc) {
+        hsa_access_permission_t perm = HSA_ACCESS_PERMISSION_NONE;
+        EXPECT_SUCCESS(hsa_amd_vmem_get_access(addrRange, &perm, d.agent_handle));
+        EXPECT_EQ(perm, HSA_ACCESS_PERMISSION_RW);
+      }
     }
   }
 
