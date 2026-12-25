@@ -1467,6 +1467,8 @@ hipError_t hipLinkCreate(unsigned int num_options, hipJitOption* options_ptr,
   std::string name("LinkerProgram");
   LinkProgram* hip_link_prog_ptr = new LinkProgram(name);
   if (!hip_link_prog_ptr->AddLinkerOptions(num_options, options_ptr, options_vals_pptr)) {
+    // The link state is not handed to the caller, so it has to be freed here
+    delete hip_link_prog_ptr;
     HIP_RETURN(hipErrorInvalidConfiguration);
   }
 

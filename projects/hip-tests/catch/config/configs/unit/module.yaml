@@ -282,6 +282,12 @@ module:
   Unit_hipLinkAddFile_Negative:
     <<: *level_default
     tags: [resource]
+  Unit_hipLinkCreate_Negative_NoLeak:
+    <<: *level_default
+    unsupported:
+      targets: [amd_windows, asan]
+      reason: "Measures resident memory through /proc: compiled only for Linux, and the asan quarantine keeps freed memory resident."
+    tags: [resource]
   Unit_hipModuleLaunchCooperativeKernelMultiDevice_Positive_Basic:
     <<: *level_default
     disabled:
