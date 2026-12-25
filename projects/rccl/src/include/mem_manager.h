@@ -96,6 +96,8 @@ typedef struct ncclDynMemEntry {
   // CPU backup for OFFLOAD type memory
   void* cpuBackup;     // Host memory for offloaded data
 
+  bool cached;              // true when VMM physical allocation uses PINNED instead of Uncached
+
   // Ownership type and type-specific data
   bool isImportedFromPeer;  // true if this is a peer-imported buffer
   union {
@@ -155,6 +157,9 @@ ncclResult_t ncclMemManagerDestroy(struct ncclComm* comm);
 ncclResult_t ncclMemTrack(struct ncclMemManager* manager, void* ptr, size_t size,
                           hipMemGenericAllocationHandle_t handle, hipMemAllocationHandleType handleType,
                           ncclMemType_t memType);
+
+// Mark a tracked VMM entry as cached (PINNED) so ncclCommMemResume recreates it with the same type.
+void ncclMemMarkCached(struct ncclMemManager* manager, void* ptr);
 
 // Track imported allocation from peer
 ncclResult_t ncclMemTrackImportFromPeer(struct ncclMemManager* manager, void* ptr, size_t size,

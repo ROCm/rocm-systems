@@ -672,6 +672,21 @@ TEST_F(MemManagerMicrotest, Resume_RecreatesLocalMemoryAndRestoresOffload) {
   EXPECT_EQ(barriers_, (std::vector<int>{0xBEEF, 0xCAFE}));
 }
 
+TEST_F(MemManagerMicrotest, Resume_PreservesCachedAllocationType) {
+  ncclDynMemEntry* uncached = Track(Addr(0x1000), ncclMemScratch, 0x11);
+  ncclDynMemEntry* cached = Track(Addr(0x2000), ncclMemScratch, 0x12);
+  ncclMemMarkCached(mgr_, cached->ptr);
+  EXPECT_FALSE(uncached->cached);
+  EXPECT_TRUE(cached->cached);
+  MarkSuspended({uncached, cached});
+
+  ASSERT_EQ(ncclCommMemResume(comm_.get()), ncclSuccess);
+  ASSERT_EQ(creates_.size(), 2u);
+  // Entries are prepended to mgr_->entries, so cached is resumed first and uncached second.
+  EXPECT_EQ(creates_[0].prop.type, hipMemAllocationTypePinned);
+  EXPECT_EQ(creates_[1].prop.type, kVmmType);
+}
+
 TEST_F(MemManagerMicrotest, Resume_SuspendThenResumeRoundTrip) {
   std::vector<char> device(kSize, 'z');
   ncclDynMemEntry* offload = Track(device.data(), ncclMemOffload, 0x12);

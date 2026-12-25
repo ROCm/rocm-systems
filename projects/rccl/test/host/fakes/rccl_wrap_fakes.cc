@@ -471,10 +471,10 @@ bool validHsaScratchEnvSetting(const char* hsaScratchEnv, int /*hipRuntimeVersio
 int g_firmwareVersion = 0;
 int getFirmwareVersion() { return g_firmwareVersion; }
 
-void rcclSetDefaultBuffSizes(struct ncclComm*, int* defaults) {
+void rcclSetDefaultBuffSizes(struct ncclComm* comm, int* defaults) {
   defaults[0] = 1 << 18;  // LL
   defaults[1] = 1 << 18;  // LL128
-  defaults[2] = 1 << 22;  // SIMPLE
+  defaults[2] = rcclDefaultSimpleBuffSize(comm ? comm->archName : nullptr);  // SIMPLE
 }
 int g_rcclSetP2pNetChunkSizeValue = 1 << 17;
 void rcclSetP2pNetChunkSize(struct ncclComm*, int& sz) { sz = g_rcclSetP2pNetChunkSizeValue; }

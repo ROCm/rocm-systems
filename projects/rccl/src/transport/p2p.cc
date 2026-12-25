@@ -36,6 +36,7 @@ struct ncclP2pBuff {
 
 struct ncclP2pRequest {
   size_t size;
+  size_t simpleSize;
   int refcount;
   int peerRank;
   bool directMap;
@@ -43,12 +44,20 @@ struct ncclP2pRequest {
   int useCe;
 };
 
+struct p2pRecvProxyResp {
+  struct ncclP2pBuff p2pBuff;
+  struct ncclP2pBuff simpleBuff;
+};
+
 struct p2pConnectInfo {
   int rank;
   int read;
   struct ncclP2pBuff p2pBuff;
-  // Used by CE memcpy
-  ncclShmIpcDesc_t desc;
+  // Used by CE memcpy (useCe=true) or split cached SIMPLE FIFO (useCe=false, simpleBuff.size > 0)
+  union {
+    ncclShmIpcDesc_t desc;
+    struct ncclP2pBuff simpleBuff;
+  };
 };
 static_assert(sizeof(struct p2pConnectInfo) <= CONNECT_SIZE, "p2pConnectInfo is too large");
 
@@ -96,6 +105,9 @@ struct p2pResources {
   int sendMemSameProc;
   void* recvMemIpc;
   int recvMemSameProc;
+  void* simpleDevBuff;
+  void* simpleMemIpc;
+  int simpleMemSameProc;
   // CE memcpy support
   bool useCe;
   bool forceLegacyIpc;
@@ -108,9 +120,10 @@ struct p2pResources {
   uint32_t* next_hdp_reg;  // Next GPU in ring (for p2p transport use only)
 };
 
-// cuMem API support
+// cuMem API and split cached SIMPLE FIFO proxy tracking
 struct p2pCuMemProxyInfo {
   struct ncclP2pBuff p2pBuff;
+  struct ncclP2pBuff simpleBuff;
 };
 
 #include <sys/types.h>
@@ -277,25 +290,51 @@ static bool p2pPrimeLegacyIpcEnabled() {
   return enabled;
 }
 
+// RCCL_P2P_CACHED_SIMPLE_FIFO: -1 = auto (gfx1200/gfx1201 non-XGMI), 0 = off, 1 = on.
+RCCL_PARAM(P2pCachedSimpleFifo, "P2P_CACHED_SIMPLE_FIFO", -1);
+
+static bool p2pCachedSimpleFifoEnabled(struct ncclComm* comm, struct ncclPeerInfo* myInfo,
+                                       struct ncclPeerInfo* peerInfo) {
+  if (comm->topo == nullptr || comm->archName == nullptr) return false;
+  // The peer writes this FIFO, so it must write its cache back before it publishes the tail.
+  if (!peerInfo->cachedSimpleFifoWriter) return false;
+  bool isXGMI = false;
+  if (ncclTopoGetLinkType(comm->topo, myInfo->nvmlDev, peerInfo->nvmlDev, &isXGMI) != ncclSuccess) return false;
+  return rcclUseCachedP2pSimpleFifo(comm->archName, isXGMI, comm->cheapPostSendFenceOff,
+                                    rcclParamP2pCachedSimpleFifo());
+}
+
+// Drop the references p2pAllocateShareableBuffer retained for same-process importers that will never map them.
+static void p2pReleaseRetainedHandles(ncclIpcDesc* ipcDesc, int count) {
+#if ROCM_VERSION >= 70000
+  CUmemGenericAllocationHandle handle;
+  memcpy(&handle, &ipcDesc->memHandle, sizeof(handle));
+  for (int r = 0; r < count; ++r) CUCHECKIGNORE(cuMemRelease(handle));
+#endif
+}
+
 // cuMem API support
 static ncclResult_t p2pAllocateShareableBuffer(size_t size, int refcount, ncclIpcDesc* ipcDesc, void** ptr,
                                                int peerRank, struct ncclMemManager* manager, ncclMemType_t memtype,
-                                               bool forceLegacyIpc, bool skipLegacyIpcExport = false) {
+                                               bool forceLegacyIpc, bool skipLegacyIpcExport = false,
+                                               bool cached = false) {
   if (ncclCuMemEnable() && !forceLegacyIpc) {
 #if ROCM_VERSION >= 70000
     CUmemAllocationHandleType type = ncclCuMemHandleType;
 
     // cuMem API support
     CUmemGenericAllocationHandle handle;
-    NCCLCHECK(ncclCuMemAlloc(ptr, &handle, type, size, manager, memtype));
+    ncclResult_t ret = ncclSuccess;
+    int retained = 0;
+    NCCLCHECK(ncclCuMemAlloc(ptr, &handle, type, size, manager, memtype, cached));
     if (manager != nullptr && peerRank >= 0 && memtype != ncclMemPersist) {
-      NCCLCHECK(ncclDynMemMarkExportToPeer(manager, *ptr, peerRank));
+      NCCLCHECKGOTO(ncclDynMemMarkExportToPeer(manager, *ptr, peerRank), ret, fail);
     }
     if (type == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
       // Return the native cuMem handle for later Export/Import via UDS
       memcpy(&ipcDesc->cuDesc.data, &handle, sizeof(handle));
     } else {
-      CUCHECK(cuMemExportToShareableHandle(&ipcDesc->cuDesc, handle, type, 0));
+      CUCHECKGOTO(cuMemExportToShareableHandle(&ipcDesc->cuDesc, handle, type, 0), ret, fail);
 #ifdef ENABLE_TRACE
       unsigned char* hbytes = (unsigned char*)&ipcDesc->cuDesc;
       static_assert(sizeof(ipcDesc->cuDesc) == 64, "cuDesc size changed — update handle byte-dump indices");
@@ -318,7 +357,14 @@ static ncclResult_t p2pAllocateShareableBuffer(size_t size, int refcount, ncclIp
     }
     if (refcount) {
       memcpy(&ipcDesc->memHandle, &handle, sizeof(handle));
-      for (int r = 0; r < refcount; ++r) CUCHECK(cuMemRetainAllocationHandle(&handle, *ptr));
+      for (; retained < refcount; ++retained) CUCHECKGOTO(cuMemRetainAllocationHandle(&handle, *ptr), ret, fail);
+    }
+  fail:
+    if (ret != ncclSuccess) {
+      p2pReleaseRetainedHandles(ipcDesc, retained);
+      ncclCudaFree(*ptr, manager);
+      *ptr = nullptr;
+      return ret;
     }
 #else
     return ncclInternalError;
@@ -327,12 +373,12 @@ static ncclResult_t p2pAllocateShareableBuffer(size_t size, int refcount, ncclIp
     // Allocate a CUDA buffer and generate an IPC handle for it
     ncclCallocPostZeroFn prime = p2pPrimeLegacyIpcEnabled() ? ncclP2pPrimeBuffer : nullptr;
 #if defined(HIP_UNCACHED_MEMORY)
-    NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, hipDeviceMallocUncached,
-                             /*forceLegacy=*/forceLegacyIpc, prime));
+    unsigned int allocFlags = cached ? hipDeviceMallocDefault : hipDeviceMallocUncached;
 #else
-    NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, hipDeviceMallocFinegrained,
-                             /*forceLegacy=*/forceLegacyIpc, prime));
+    unsigned int allocFlags = cached ? hipDeviceMallocDefault : hipDeviceMallocFinegrained;
 #endif
+    NCCLCHECK(ncclCudaCalloc((char**)ptr, size, manager, memtype, allocFlags,
+                             /*forceLegacy=*/forceLegacyIpc, prime));
     // Intra-process P2P/direct mappings consume directPtr and do not need a
     // legacy IPC handle. Exporting one invalidates peer access on Windows MCDM.
     if (!skipLegacyIpcExport) {
@@ -442,7 +488,7 @@ void rcclFillPeerAccess(int cudaDev, struct ncclPeerInfo* info) {
 
 static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, size_t size, ncclIpcDesc* ipcDesc,
                                              void** devMemPtr, void* ownerPtr, ncclMemType_t memType,
-                                             bool forceLegacyIpc) {
+                                             bool forceLegacyIpc, bool cached = false) {
   if (ncclCuMemEnable() && !forceLegacyIpc) {
 #if ROCM_VERSION >= 70000
     // cuMem API support
@@ -454,7 +500,7 @@ static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, si
     size_t granularity = 0;
 
 #if defined(HIP_VMM_UNCACHED_MEMORY)
-    prop.type = hipMemAllocationTypeUncached;
+    prop.type = cached ? CU_MEM_ALLOCATION_TYPE_PINNED : hipMemAllocationTypeUncached;
 #else
     prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
 #endif
@@ -561,7 +607,8 @@ static ncclResult_t p2pGetInfo(struct ncclComm* comm, struct ncclPeerInfo* info1
 }
 
 static ncclResult_t p2pMap(struct ncclComm* comm, struct ncclProxyConnector* proxyConn, struct ncclPeerInfo* myInfo,
-                           struct ncclPeerInfo* peerInfo, struct ncclP2pBuff* p2pBuff, void** devMem, void** ipcPtr) {
+                           struct ncclPeerInfo* peerInfo, struct ncclP2pBuff* p2pBuff, void** devMem, void** ipcPtr,
+                           bool cached = false) {
   if (P2P_SAME_PID(myInfo, peerInfo)) {
     if (peerInfo->cudaDev != myInfo->cudaDev) {
       // Same PID different GPUs, enable P2P access
@@ -629,7 +676,7 @@ static ncclResult_t p2pMap(struct ncclComm* comm, struct ncclProxyConnector* pro
     // Different PID
     // Pass p2pBuff->directPtr as ownerPtr for P2P handle exchange during restore
     NCCLCHECK(p2pImportShareableBuffer(comm, peerInfo->rank, p2pBuff->size, &p2pBuff->ipcDesc, devMem,
-                                       p2pBuff->directPtr, ncclMemOffload, p2pBuff->forceLegacyIpc));
+                                       p2pBuff->directPtr, ncclMemOffload, p2pBuff->forceLegacyIpc, cached));
     *ipcPtr = *devMem;
   }
   return ncclSuccess;
@@ -770,12 +817,21 @@ ncclResult_t p2pRecvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, st
   // For CollNet, use write for scatter-reduce (conn 1), read for broadcast-gather (conn 0)
   if (graph && connIndex == 1) info->read = 0;
 
+  bool splitSimpleFifo = !info->read && !useCe && p2pCachedSimpleFifoEnabled(comm, myInfo, peerInfo);
   int recvSize = sizeof(struct ncclRecvMem);
+  size_t simpleSize = 0;
   // For P2P Read the SIMPLE buffer is tagged on the end of the ncclSendMem structure
   for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
-    if (!(info->read && p == NCCL_PROTO_SIMPLE)) recvSize += p2pBuffSize(comm->cudaArch, comm->buffSizes, p, useCe);
+    if (info->read && p == NCCL_PROTO_SIMPLE) continue;
+    size_t bsz = p2pBuffSize(comm->cudaArch, comm->buffSizes, p, useCe);
+    if (splitSimpleFifo && p == NCCL_PROTO_SIMPLE) {
+      simpleSize = bsz;
+    } else {
+      recvSize += bsz;
+    }
   }
   ALIGN_SIZE(recvSize, CUDA_IPC_MIN);
+  if (simpleSize > 0) ALIGN_SIZE(simpleSize, CUDA_IPC_MIN);
 
   if (intermediateRank == -1) {
     info->rank = myInfo->rank;
@@ -803,6 +859,7 @@ ncclResult_t p2pRecvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, st
 
   memset(&req, '\0', sizeof(req));
   req.size = recvSize;
+  req.simpleSize = simpleSize;
   req.directMap = resources->type == P2P_DIRECT;
   req.refcount = 0;
   req.peerRank = peerInfo->rank;  // Track which peer will import this buffer
@@ -816,14 +873,32 @@ ncclResult_t p2pRecvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph, st
     req.refcount++;
   }
   NCCLCHECK(ncclProxyConnect(comm, TRANSPORT_P2P, 0, info->rank, &recv->proxyConn));
-  NCCLCHECK(ncclProxyCallBlocking(comm, &recv->proxyConn, ncclProxyMsgSetup, &req, sizeof(struct ncclP2pRequest),
-                                  &info->p2pBuff, sizeof(struct ncclP2pBuff)));
+  if (simpleSize > 0) {
+    struct p2pRecvProxyResp resp = {};
+    NCCLCHECK(ncclProxyCallBlocking(comm, &recv->proxyConn, ncclProxyMsgSetup, &req, sizeof(struct ncclP2pRequest),
+                                    &resp, sizeof(resp)));
+    info->p2pBuff = resp.p2pBuff;
+    info->simpleBuff = resp.simpleBuff;
+  } else {
+    if (!useCe) memset(&info->simpleBuff, 0, sizeof(info->simpleBuff));
+    NCCLCHECK(ncclProxyCallBlocking(comm, &recv->proxyConn, ncclProxyMsgSetup, &req, sizeof(struct ncclP2pRequest),
+                                    &info->p2pBuff, sizeof(struct ncclP2pBuff)));
+  }
   resources->forceLegacyIpc = info->p2pBuff.forceLegacyIpc;
   if (useCe && ncclCuMemEnable() && !resources->forceLegacyIpc) resources->type = P2P_CUMEM;
 
   NCCLCHECK(p2pMap(comm, &recv->proxyConn, myInfo, comm->peerInfo + info->rank, &info->p2pBuff,
                    (void**)&resources->recvDevMem, &resources->recvMemIpc));
   resources->recvMemSameProc = P2P_SAME_PID(myInfo, (comm->peerInfo + info->rank));
+  if (simpleSize > 0) {
+    NCCLCHECK(p2pMap(comm, &recv->proxyConn, myInfo, comm->peerInfo + info->rank, &info->simpleBuff,
+                     &resources->simpleDevBuff, &resources->simpleMemIpc, /*cached=*/true));
+    resources->simpleMemSameProc = P2P_SAME_PID(myInfo, (comm->peerInfo + info->rank));
+    if (channelId == 0 && connIndex == 0) {
+      INFO(NCCL_INIT | NCCL_P2P, "P2P cached Simple FIFO enabled (size=%zu) for %d <- %d",
+           simpleSize, myInfo->rank, peerInfo->rank);
+    }
+  }
   return ncclSuccess;
 }
 
@@ -839,6 +914,11 @@ static ncclResult_t p2pSendConnect(struct ncclComm* comm, struct ncclConnect* co
   NCCLCHECK(p2pMap(comm, &send->proxyConn, comm->peerInfo + rank, comm->peerInfo + info->rank, &info->p2pBuff,
                    (void**)&remDevMem, &resources->recvMemIpc));
   resources->recvMemSameProc = P2P_SAME_PID((comm->peerInfo + rank), (comm->peerInfo + info->rank));
+  if (!resources->useCe && info->simpleBuff.size > 0) {
+    NCCLCHECK(p2pMap(comm, &send->proxyConn, comm->peerInfo + rank, comm->peerInfo + info->rank, &info->simpleBuff,
+                     &resources->simpleDevBuff, &resources->simpleMemIpc, /*cached=*/true));
+    resources->simpleMemSameProc = P2P_SAME_PID((comm->peerInfo + rank), (comm->peerInfo + info->rank));
+  }
 
   char* buff = (char*)(remDevMem + 1);
   for (int p = 0; p < NCCL_NUM_PROTOCOLS; p++) {
@@ -846,6 +926,8 @@ static ncclResult_t p2pSendConnect(struct ncclComm* comm, struct ncclConnect* co
       /* For P2P Read the SIMPLE buffer is local (ncclSendMem) */
       if (resources->sendDevMem == NULL) return ncclInternalError; // We should not use read + memcpy
       send->conn.buffs[p] = (char*)(resources->sendDevMem + 1);
+    } else if (p == NCCL_PROTO_SIMPLE && resources->simpleDevBuff != NULL) {
+      send->conn.buffs[p] = (char*)resources->simpleDevBuff;
     } else {
       send->conn.buffs[p] = buff;
       buff += p2pBuffSize(comm->cudaArch, comm->buffSizes, p, resources->useCe);
@@ -911,6 +993,8 @@ ncclResult_t p2pRecvConnect(struct ncclComm* comm, struct ncclConnect* connectIn
       if (remDevMem == NULL) return ncclInternalError; // We should not use read + memcpy
       /* For P2P Read the SIMPLE buffer is remote (ncclSendMem) */
       recv->conn.buffs[p] = (char*)(remDevMem + 1);
+    } else if (p == NCCL_PROTO_SIMPLE && resources->simpleDevBuff != NULL) {
+      recv->conn.buffs[p] = (char*)resources->simpleDevBuff;
     } else {
       recv->conn.buffs[p] = buff;
       buff += p2pBuffSize(comm->cudaArch, comm->buffSizes, p, resources->useCe);
@@ -941,9 +1025,18 @@ ncclResult_t p2pSendFree(struct ncclComm* comm, struct ncclConnector* send) {
           NCCLCHECK(ncclCudaFree(resources->recvMemIpc, mgr));
         }
       }
+
+      if (resources->simpleMemIpc) {
+        if (resources->simpleMemSameProc) {
+          NCCLCHECK(ncclCuMemFreeAddr(resources->simpleMemIpc, mgr));
+        } else {
+          NCCLCHECK(ncclCudaFree(resources->simpleMemIpc, mgr));
+        }
+      }
     } else {
       if (resources->sendMemIpc) CUDACHECK(cudaIpcCloseMemHandle(resources->sendMemIpc));
       if (resources->recvMemIpc) CUDACHECK(cudaIpcCloseMemHandle(resources->recvMemIpc));
+      if (resources->simpleMemIpc) CUDACHECK(cudaIpcCloseMemHandle(resources->simpleMemIpc));
     }
     free(resources);
   }
@@ -972,9 +1065,18 @@ ncclResult_t p2pRecvFree(struct ncclComm* comm, struct ncclConnector* recv) {
           NCCLCHECK(ncclCudaFree(resources->recvMemIpc, mgr));
         }
       }
+
+      if (resources->simpleMemIpc) {
+        if (resources->simpleMemSameProc) {
+          NCCLCHECK(ncclCuMemFreeAddr(resources->simpleMemIpc, mgr));
+        } else {
+          NCCLCHECK(ncclCudaFree(resources->simpleMemIpc, mgr));
+        }
+      }
     } else {
       if (resources->sendMemIpc) CUDACHECK(cudaIpcCloseMemHandle(resources->sendMemIpc));
       if (resources->recvMemIpc) CUDACHECK(cudaIpcCloseMemHandle(resources->recvMemIpc));
+      if (resources->simpleMemIpc) CUDACHECK(cudaIpcCloseMemHandle(resources->simpleMemIpc));
     }
     if (resources->useCe) NCCLCHECK(ncclShmIpcClose(&resources->desc));
     free(resources);
@@ -985,16 +1087,17 @@ ncclResult_t p2pRecvFree(struct ncclComm* comm, struct ncclConnector* recv) {
 static ncclResult_t p2pProxyAllocateShareableBuffer(size_t size, int refcount, struct ncclP2pBuff* p2pBuff,
                                                     int peerRank, struct ncclMemManager* memManager,
                                                     bool forceLegacyIpc, bool* actualLegacyIpc,
-                                                    bool skipLegacyIpcExport = false) {
+                                                    bool skipLegacyIpcExport = false, bool cached = false) {
   *actualLegacyIpc = forceLegacyIpc;
   ncclResult_t ret = p2pAllocateShareableBuffer(size, refcount, &p2pBuff->ipcDesc, &p2pBuff->directPtr, peerRank,
-                                                memManager, ncclMemOffload, forceLegacyIpc, skipLegacyIpcExport);
+                                                memManager, ncclMemOffload, forceLegacyIpc, skipLegacyIpcExport,
+                                                cached);
   if (ret != ncclSuccess && forceLegacyIpc && ncclCuMemEnable()) {
     WARN("Legacy IPC allocation failed for P2P CE staging; falling back to cuMem/VMM");
     memset(&p2pBuff->ipcDesc, 0, sizeof(p2pBuff->ipcDesc));
     p2pBuff->directPtr = nullptr;
     ret = p2pAllocateShareableBuffer(size, refcount, &p2pBuff->ipcDesc, &p2pBuff->directPtr, peerRank, memManager,
-                                     ncclMemOffload, /*forceLegacyIpc=*/false, skipLegacyIpcExport);
+                                     ncclMemOffload, /*forceLegacyIpc=*/false, skipLegacyIpcExport, cached);
     if (ret == ncclSuccess) *actualLegacyIpc = false;
   }
   return ret;
@@ -1054,20 +1157,66 @@ static ncclResult_t p2pSendProxySetup(struct ncclProxyConnection* connection, st
   return ncclSuccess;
 }
 
+static void p2pProxyFreeBuff(struct ncclP2pBuff* buff, bool forceLegacyIpc, struct ncclMemManager* mgr) {
+  if (buff->directPtr == nullptr) return;
+  if (ncclCuMemEnable() && !forceLegacyIpc) {
+    ncclP2pFreeShareableBuffer(&buff->ipcDesc);
+    ncclCudaFree(buff->directPtr, mgr);
+  } else {
+    // Do not check return code as CUDA may have already shut down
+    ncclCudaFree(buff->directPtr, mgr, /*numSegments=*/1, /*forceLegacy=*/forceLegacyIpc);
+  }
+}
+
 static ncclResult_t p2pRecvProxySetup(struct ncclProxyConnection* connection, struct ncclProxyState* proxyState,
                                       void* reqBuff, int reqSize, void* respBuff, int respSize, int* done) {
   struct ncclP2pRequest* req = (struct ncclP2pRequest*)reqBuff;
   if (reqSize != sizeof(struct ncclP2pRequest)) return ncclInternalError;
   int size = req->size;
-  if (respSize != sizeof(struct ncclP2pBuff)) return ncclInternalError;
-  struct ncclP2pBuff* p2pBuff = (struct ncclP2pBuff*)respBuff;
+  const bool splitSimple = req->simpleSize > 0;
+  if (splitSimple) {
+    if (respSize != sizeof(struct p2pRecvProxyResp)) return ncclInternalError;
+  } else {
+    if (respSize != sizeof(struct ncclP2pBuff)) return ncclInternalError;
+  }
+  struct ncclP2pBuff* p2pBuff = splitSimple ? &((struct p2pRecvProxyResp*)respBuff)->p2pBuff
+                                            : (struct ncclP2pBuff*)respBuff;
+  // Allocated before the device buffers so that no failure can leave them untracked.
+  struct p2pCuMemProxyInfo* splitInfo = nullptr;
+  if (splitSimple) NCCLCHECK(ncclCalloc(&splitInfo, 1));
   bool actualLegacyIpc;
-  NCCLCHECK(p2pProxyAllocateShareableBuffer(size, req->refcount, p2pBuff, req->peerRank, proxyState->memManager,
-                                            req->forceLegacyIpc, &actualLegacyIpc, req->directMap));
+  ncclResult_t ret = p2pProxyAllocateShareableBuffer(size, req->refcount, p2pBuff, req->peerRank,
+                                                     proxyState->memManager, req->forceLegacyIpc, &actualLegacyIpc,
+                                                     req->directMap);
+  if (ret != ncclSuccess) {
+    free(splitInfo);
+    return ret;
+  }
   p2pBuff->size = size;
   p2pBuff->forceLegacyIpc = actualLegacyIpc;
   connection->p2pForceLegacyIpc = actualLegacyIpc;
-  if (ncclCuMemEnable() && !actualLegacyIpc) {
+  connection->p2pSplitSimple = splitSimple ? 1 : 0;
+
+  if (splitSimple) {
+    struct ncclP2pBuff* simpleBuff = &((struct p2pRecvProxyResp*)respBuff)->simpleBuff;
+    memset(simpleBuff, 0, sizeof(*simpleBuff));
+    bool simpleLegacyIpc;
+    ret = p2pProxyAllocateShareableBuffer(req->simpleSize, req->refcount, simpleBuff, req->peerRank,
+                                          proxyState->memManager, actualLegacyIpc, &simpleLegacyIpc, req->directMap,
+                                          /*cached=*/true);
+    if (ret != ncclSuccess) {
+      if (ncclCuMemEnable() && !actualLegacyIpc) p2pReleaseRetainedHandles(&p2pBuff->ipcDesc, req->refcount);
+      p2pProxyFreeBuff(p2pBuff, actualLegacyIpc, proxyState->memManager);
+      connection->p2pSplitSimple = 0;
+      free(splitInfo);
+      return ret;
+    }
+    simpleBuff->size = req->simpleSize;
+    simpleBuff->forceLegacyIpc = simpleLegacyIpc;
+    splitInfo->p2pBuff = *p2pBuff;
+    splitInfo->simpleBuff = *simpleBuff;
+    connection->transportResources = splitInfo;
+  } else if (ncclCuMemEnable() && !actualLegacyIpc) {
     // cuMem API support
     struct p2pCuMemProxyInfo* proxyInfo;
     NCCLCHECK(ncclCalloc(&proxyInfo, 1));
@@ -1175,12 +1324,19 @@ static ncclResult_t p2pRecvProxyFree(struct ncclProxyConnection* connection, str
     free(memHandle);
   }
 
-  if (ncclCuMemEnable() && !connection->p2pForceLegacyIpc) {
+  if (connection->p2pSplitSimple) {
     struct p2pCuMemProxyInfo* proxyInfo = (struct p2pCuMemProxyInfo*)connection->transportResources;
     if (proxyInfo) {
-      struct ncclP2pBuff* p2pBuff = &proxyInfo->p2pBuff;
-      ncclP2pFreeShareableBuffer(&p2pBuff->ipcDesc);
-      ncclCudaFree(p2pBuff->directPtr, proxyState->memManager);
+      p2pProxyFreeBuff(&proxyInfo->p2pBuff, connection->p2pForceLegacyIpc, proxyState->memManager);
+      if (proxyInfo->simpleBuff.size > 0) {
+        p2pProxyFreeBuff(&proxyInfo->simpleBuff, proxyInfo->simpleBuff.forceLegacyIpc, proxyState->memManager);
+      }
+      free(proxyInfo);
+    }
+  } else if (ncclCuMemEnable() && !connection->p2pForceLegacyIpc) {
+    struct p2pCuMemProxyInfo* proxyInfo = (struct p2pCuMemProxyInfo*)connection->transportResources;
+    if (proxyInfo) {
+      p2pProxyFreeBuff(&proxyInfo->p2pBuff, /*forceLegacyIpc=*/false, proxyState->memManager);
       free(proxyInfo);
     }
   } else {
