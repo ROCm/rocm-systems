@@ -226,6 +226,9 @@ protected:
         bool registered = false;
     };
 
+    enum class SimpleCoveragePath { NetRegistered, CheapFence };
+    void runSimpleCollective(bool broadcast, SimpleCoveragePath path = SimpleCoveragePath::NetRegistered);
+
     // Buffer Management
     RegInfo allocateAndRegister(size_t size)
     {

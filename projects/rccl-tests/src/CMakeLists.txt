@@ -76,6 +76,7 @@ set(COMMON_FILES
   alltoall_lsa_lane_policy.h
   common.h
   common.cu
+  coverage.h
   gin_sdma_allgather_policy.h
   gin_sdma_allgather_reqs.h
   gin_sdma_broadcast_policy.h
