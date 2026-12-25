@@ -369,6 +369,7 @@ struct track_thread_sample_result
 struct track_agent_queue_count_result
 {
     size_t                nid{};
+    std::optional<size_t> pid;
     size_t                agent_id{};
     size_t                queue_id{};
     size_t                count{};
@@ -1295,6 +1296,7 @@ private:
         auto make_agent_queue_stmt = [&](const std::string_view table) {
             auto q = queries::select::table_select_query{}
                          .select("nid",
+                                 "MIN(pid) AS pid",
                                  "agent_id",
                                  "queue_id",
                                  "COUNT(*) AS count",
@@ -1307,6 +1309,7 @@ private:
                 ->create_read_statement_executor<track_agent_queue_count_result>(
                     q,
                     &track_agent_queue_count_result::nid,
+                    &track_agent_queue_count_result::pid,
                     &track_agent_queue_count_result::agent_id,
                     &track_agent_queue_count_result::queue_id,
                     &track_agent_queue_count_result::count,
@@ -1344,6 +1347,7 @@ private:
         // dst_agent_id (matches optiq: "which device received the copy").
         auto memory_copy_query = queries::select::table_select_query{}
                                      .select("nid",
+                                             "MIN(pid) AS pid",
                                              "dst_agent_id AS agent_id",
                                              "queue_id",
                                              "COUNT(*) AS count",
@@ -1356,6 +1360,7 @@ private:
             m_backend->create_read_statement_executor<track_agent_queue_count_result>(
                 memory_copy_query,
                 &track_agent_queue_count_result::nid,
+                &track_agent_queue_count_result::pid,
                 &track_agent_queue_count_result::agent_id,
                 &track_agent_queue_count_result::queue_id,
                 &track_agent_queue_count_result::count,
@@ -1364,6 +1369,7 @@ private:
         m_track_category_statements.hip_event_agent_queue =
             m_hip_event_table ? make_agent_queue_stmt("rocpd_hip_event")
                               : no_rows(&track_agent_queue_count_result::nid,
+                                        &track_agent_queue_count_result::pid,
                                         &track_agent_queue_count_result::agent_id,
                                         &track_agent_queue_count_result::queue_id,
                                         &track_agent_queue_count_result::count,

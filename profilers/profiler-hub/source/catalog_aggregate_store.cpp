@@ -27,7 +27,7 @@ namespace profiler_hub
 namespace
 {
 #if PROFILER_HUB_ENABLE_ROCPD_V2
-constexpr uint32_t k_format_version = 1;
+constexpr uint32_t k_format_version = 2;
 constexpr char     k_magic[4]       = { 'P', 'H', 'C', '1' };
 #endif
 #if PROFILER_HUB_ENABLE_ROCPD_V3
@@ -457,6 +457,8 @@ load_catalog_aggregates(reader_catalog_t& catalog)
             auto pmc                 = std::make_shared<reader_types::pmc_info_t>();
             pmc->id                  = static_cast<size_t>(in.u64());
             const uint64_t device_id = in.u64();
+            const bool     has_owner = in.u8() != 0;
+            const uint64_t owner     = in.u64();
             pmc->name                = in.text();
             pmc->symbol              = pmc->name;
             pmc->node_info           = node->second;
@@ -464,6 +466,14 @@ load_catalog_aggregates(reader_catalog_t& catalog)
                agent != agent_by_id.end())
             {
                 pmc->agent_info = agent->second;
+            }
+            if(has_owner)
+            {
+                if(const auto process = process_by_pid.find(static_cast<size_t>(owner));
+                   process != process_by_pid.end())
+                {
+                    pmc->process_info = process->second;
+                }
             }
             pmc_infos.push_back(std::move(pmc));
         }
@@ -666,8 +676,11 @@ save_catalog_aggregates(const reader_catalog_t& catalog)
             out.u32(static_cast<uint32_t>(catalog.pmc_infos.size()));
             for(const auto& pmc : catalog.pmc_infos)
             {
+                const bool has_owner = pmc->process_info != nullptr;
                 out.u64(static_cast<uint64_t>(pmc->id));
                 out.u64(pmc->agent_info ? static_cast<uint64_t>(pmc->agent_info->id) : 0);
+                out.u8(has_owner ? 1 : 0);
+                out.u64(has_owner ? static_cast<uint64_t>(pmc->process_info->pid) : 0);
                 out.text(pmc->name);
             }
 
