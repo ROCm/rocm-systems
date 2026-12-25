@@ -117,6 +117,11 @@ struct rcclArchThresholds {
   size_t arHierSymMinR2;
   size_t arHierSymMinR2MultiNode;
   size_t arHierSymMaxR2;
+  // Above arHier3MinR2, comms of at least arHier3MinHosts hosts take the three-level kernel. 0 = two levels only.
+  size_t arHier3MinR2;
+  int arHier3MinHosts;
+  // Largest host count the hierarchical AllReduce runs on unless forced. 0 = no cap.
+  int arHierMaxHosts;
   // AllReduce only, eager R2, in elements per rank: symk runs up to
   // max(symMaxR2[AllReduce], min(nRanks x this x the type size, arSymMaxR2MaxBytes)) on comms of at least
   // arSymMaxR2MinRanks ranks, since the symk / Ring crossover grows with the comm and follows the element count.
@@ -333,6 +338,16 @@ inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
 inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool multiHost) {
   if (t == nullptr) return 0;
   return multiHost && t->arHierSymMinR2MultiNode != 0 ? t->arHierSymMinR2MultiNode : t->arHierSymMinR2;
+}
+
+// True when the hierarchical AllReduce may run unforced on an nHosts comm.
+inline bool rcclArHierHostsOk(const rcclArchThresholds* t, int nHosts) {
+  return t == nullptr || t->arHierMaxHosts == 0 || nHosts <= t->arHierMaxHosts;
+}
+
+// True when an nBytes AllReduce on an nHosts comm takes the three-level hierarchical kernel.
+inline bool rcclArHierThreeLevels(const rcclArchThresholds* t, int nHosts, size_t nBytes) {
+  return t != nullptr && t->arHier3MinR2 != 0 && nHosts >= t->arHier3MinHosts && nBytes > t->arHier3MinR2;
 }
 
 // The ddaIpcGeom rule of func for totalBytes, or null when the default grid applies.

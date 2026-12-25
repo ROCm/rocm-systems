@@ -126,20 +126,28 @@ static bool rcclSymkReduceScatterYieldsInPartitionMode(struct ncclTuningInput_t*
   return false;  // None of the three can run; leave the choice to the cost model.
 }
 
-// In gfx1250 partition mode AllReduce runs the hierarchical kernel wherever it can, unless the user forced the
-// choice. Only the DPX table opens its window, and below the window's floor the flat kernels keep their range.
+// In gfx1250 partition mode AllReduce runs a hierarchical kernel up to the table's host cap, with three or two levels
+// as the table says. Only the DPX table opens the window.
 static bool rcclSymkAllReduceYieldsInPartitionMode(struct ncclTuningInput_t* const inputs,
                                                    enum ncclSymkKernelId kernelId, ncclSymkKernelMask valid_kmask) {
-  constexpr int hier = ncclSymkKernelId_AllReduce_HierLsaLDST;
+  constexpr int hier2 = ncclSymkKernelId_AllReduce_Hier2LsaLDST;
+  constexpr int hier3 = ncclSymkKernelId_AllReduce_Hier3LsaLDST;
   struct ncclComm* comm = inputs->comm;
   if (inputs->func != ncclFuncAllReduce || !ncclSymkIsGfx1250(comm) || !comm->hasMloPart ||
       comm->tuningContext.forced[inputs->func] || inputs->winRegType != ncclSymSendRegRecvReg) {
     return false;
   }
-  const size_t minBytes = rcclArHierSymMinR2(comm->archThresholds, comm->topo != nullptr && comm->topo->nHosts > 1);
+  const rcclArchThresholds* table = comm->archThresholds;
+  int nHosts = comm->topo != nullptr ? comm->topo->nHosts : 1;
+  if (!rcclArHierHostsOk(table, nHosts)) return kernelId == hier2 || kernelId == hier3;
+  const AllowMask allowed{valid_kmask & rcclSymkMaskFromTuning(inputs->tuningMask)};
+  bool threeLevels = rcclArHierThreeLevels(table, nHosts, inputs->nBytes) && allowed.has(hier3);
+  int hier = threeLevels ? hier3 : hier2;
+  int other = threeLevels ? hier2 : hier3;
+  if (kernelId == other) return true;
+  const size_t minBytes = rcclArHierSymMinR2(table, nHosts > 1);
   if (minBytes == 0 || inputs->nBytes < minBytes) return false;
-  return (valid_kmask >> hier & 1) && inputs->tuningMask.test(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + hier) &&
-         kernelId != hier;
+  return allowed.has(hier) && kernelId != hier;
 }
 
 static int rcclSymkCalculateWarps(struct ncclTuningInput_t* const inputs, enum ncclSymkKernelId kernelId) {

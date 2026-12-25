@@ -6927,6 +6927,12 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_HierWindowOnlyWhereHierRuns) {
         ar.table_.arHierSymMinR2MultiNode = 0;
         EXPECT_FALSE(picksSymk(4 * kMiB)) << "unset keeps arHierSymMinR2";
         ar.table_.arHierSymMinR2MultiNode = 2 * kMiB;
+        ar.table_.arHierMaxHosts = 2;
+        EXPECT_TRUE(picksSymk(64 * kMiB)) << "at the host cap";
+        ar.comm_->topo->nHosts = 3;
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "past the host cap";
+        ar.table_.arHierMaxHosts = 0;
+        ar.comm_->topo->nHosts = 2;
 
         g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 16 * kMiB);
         EXPECT_FALSE(picksSymk(8 * kMiB)) << "RCCL_SYM_K_MIN_BYTES wins";

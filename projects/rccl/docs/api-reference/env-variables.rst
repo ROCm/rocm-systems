@@ -2387,12 +2387,14 @@ threshold table introduced for gfx1250.
         | Block count for the hierarchical LSA kernels: AllGather
           (``AllGather_HierLsaST`` and ``AllGather_HierLsaTmaST``),
           ReduceScatter (``ReduceScatter_HierLsaLDST``) and AllReduce
-          (``AllReduce_HierLsaLDST``). ``0`` follows each kernel's size
-          schedule, within ``NCCL_MIN_CTAS`` and ``NCCL_MAX_CTAS``. AllGather
-          uses 64 blocks when the gathered size (``nRanks`` times the bytes per
-          rank) is below 1 GiB and 72 from 1 GiB up. ReduceScatter uses 64, 80
-          or 96 blocks for a total size below 16 MiB, below 64 MiB, or above.
-          AllReduce uses 64 blocks up to 64 MiB and 88 above. A positive value
+          (``AllReduce_Hier2LsaLDST`` and ``AllReduce_Hier3LsaLDST``). ``0``
+          follows each kernel's size schedule, within ``NCCL_MIN_CTAS`` and
+          ``NCCL_MAX_CTAS``. AllGather uses 64 blocks when the gathered size
+          (``nRanks`` times the bytes per rank) is below 1 GiB and 72 from 1 GiB
+          up. ReduceScatter uses 64, 80 or 96 blocks for a total size below
+          16 MiB, below 64 MiB, or above. ``AllReduce_Hier2LsaLDST`` uses 64
+          blocks up to 64 MiB and 88 above, and ``AllReduce_Hier3LsaLDST`` 64
+          up to 256 MiB and 88 above. A positive value
           uses that count for every size, clamped to ``MAXCHANNELS``; the TDM
           AllGather never exceeds 48. ``NCCL_SYM_CTAS``, when set, is used
           instead, capped at this limit. The communicator sizes the kernels'
@@ -2409,7 +2411,8 @@ threshold table introduced for gfx1250.
           largest chunk one block pushes before the next chunk can overlap it;
           ``0`` uses 256 KiB, and a positive value is clamped to 1 GiB. For
           ReduceScatter (``ReduceScatter_HierLsaLDST``) and AllReduce
-          (``AllReduce_HierLsaLDST``) it is the bytes of partial sums one block
+          (``AllReduce_Hier2LsaLDST`` and ``AllReduce_Hier3LsaLDST``) it is the
+          bytes of partial sums one block
           sends each other package per round; ``0`` follows the size schedule,
           and a positive value is aligned down to 4 KiB and capped at what the
           communicator's slots hold, at most 128 KiB. Set the same value on
@@ -2419,10 +2422,11 @@ threshold table introduced for gfx1250.
         | ``N`` (bytes): Use ``N``-byte chunks, within each kernel's limit.
 
     * - | ``NCCL_SYM_HIER_PIPELINE``
-        | Whether the hierarchical AllReduce (``AllReduce_HierLsaLDST``) splits
-          its warps into concurrent roles or runs every role on all warps in
-          turn. Set the same value on every rank; on a
-          partitioned communicator, initialization fails when ranks differ.
+        | Whether the hierarchical AllReduce (``AllReduce_Hier2LsaLDST`` and
+          ``AllReduce_Hier3LsaLDST``) splits its warps into concurrent roles or
+          runs every role on all warps in turn. Set the same value on every
+          rank; on a partitioned communicator, initialization fails when ranks
+          differ.
       - | ``-1``: Size schedule, split above 64 MiB (default).
         | ``0``: Every role on all warps in turn.
         | ``1``: Concurrent roles.
