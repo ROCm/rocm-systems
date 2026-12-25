@@ -74,6 +74,7 @@
 #endif
 
 // Block barrier whose fences order LDS only: it does not wait for the waves' global or peer stores.
+#if RCCL_STORE_FREE_STEP_BARRIER || RCCL_SIMPLE_STORE_FREE_STEP_START
 inline __device__ void ldsOrderedBarrier(int nthreads, int threadsPerBlock, uint64_t& barrier_next,
                                          uint64_t* barriers) {
   __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup", "local");
@@ -81,6 +82,7 @@ inline __device__ void ldsOrderedBarrier(int nthreads, int threadsPerBlock, uint
                           __ATOMIC_RELAXED);
   __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup", "local");
 }
+#endif
 
 // Runs an LL or LL128 step barrier that orders LDS between the waves but does not wait for their global or peer
 // stores to complete. Returns false where the caller must run its full-fence barrier instead: other architectures,
@@ -140,14 +142,6 @@ struct ProtoSimple {
   static constexpr int MultimemSrcs = MultimemSrcs_1;
   static constexpr int MultimemDsts = MultimemDsts_1;
 
-  // Data bytes (no flags etc) in one step of the fifo queue.
-  __device__ static int calcBytePerStep() {
-    return ncclShmem.comm.buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS;
-  }
-  // Granularity of data bytes transferred per thread.
-  __device__ static int calcBytePerGrain() {
-    return sizeof(uint64_t); // Bogus value? Nobody queries this metric for simple.
-  }
   // Group width is how many consecutive group values a subchannel occupies.
   static constexpr int MaxGroupWidth = 1;
 };
@@ -155,14 +149,6 @@ struct ProtoSimple {
 struct ProtoLL {
   static constexpr int Id = NCCL_PROTO_LL;
 
-  // Data bytes (no flags etc) in one step of the fifo queue.
-  __device__ static int calcBytePerStep() {
-    return ncclShmem.comm.buffSizes[NCCL_PROTO_LL] / NCCL_STEPS / 2; // Half is data
-  }
-  // Granularity of data bytes transferred per thread.
-  __device__ static int calcBytePerGrain() {
-    return sizeof(uint64_t); // One 16-byte line has 8-bytes of data
-  }
   // Group width is how many consecutive group values a subchannel occupies.
   static constexpr int MaxGroupWidth = 1;
 };
@@ -170,14 +156,6 @@ struct ProtoLL {
 struct ProtoLL128 {
   static constexpr int Id = NCCL_PROTO_LL128;
 
-  // Data bytes (no flags etc) in one step of the fifo queue.
-  __device__ static int calcBytePerStep() {
-    return (ncclShmem.comm.buffSizes[NCCL_PROTO_LL128] / NCCL_STEPS) * NCCL_LL128_DATAELEMS / NCCL_LL128_LINEELEMS;
-  }
-  // Granularity of data bytes transferred per thread.
-  __device__ static int calcBytePerGrain() {
-    return NCCL_LL128_SHMEM_ELEMS_PER_THREAD * NCCL_LL128_DATAELEMS * sizeof(uint64_t) / NCCL_LL128_LINEELEMS;
-  }
   // Group width is how many consecutive group values a subchannel occupies.
   static constexpr int MaxGroupWidth = 1;
 };
