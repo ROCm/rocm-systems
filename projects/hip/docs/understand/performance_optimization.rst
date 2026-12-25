@@ -229,13 +229,14 @@ scale differently in arithmetic intensity:
 Examples of kernel complexity scaling:
 
 * **SAXPY** (:math:`y = ax + y`): :math:`2N \text{ FLOPs}`,
-  :math:`8N \text{ bytes}` → intensity :math:`\frac{1}{4}` →
-  :math:`\mathcal{O}(1)` scaling
+  :math:`12N \text{ bytes}` (read x, read y, write y) → intensity
+  :math:`\frac{1}{6}` → :math:`\mathcal{O}(1)` scaling
 * **Single-Precision Real Fast Fourier Transform (FFT)**:
   :math:`\frac{5}{2} N \log N \text{ FLOPs}`, :math:`16N \text{ bytes}` →
   intensity :math:`\frac{5}{32} \log N` → :math:`\mathcal{O}(\log N)` scaling
 * **SGEMM** (matrix multiplication): :math:`2N^3 \text{ FLOPs}`,
-  :math:`6N^2 \text{ bytes}` → :math:`\mathcal{O}(N)` scaling
+  :math:`12N^2 \text{ bytes}` (read A, read B, write C) → intensity
+  :math:`\frac{N}{6}` → :math:`\mathcal{O}(N)` scaling
 
 Matrix multiplication scales linearly in arithmetic intensity—
 :math:`\mathcal{O}(N^3)` operations versus :math:`\mathcal{O}(N^2)`
