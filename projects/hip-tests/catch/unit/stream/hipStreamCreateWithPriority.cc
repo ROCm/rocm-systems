@@ -918,3 +918,45 @@ HIP_TEST_CASE(Unit_hipStreamCreateWithPriority_TestMultipleStreamWithPriority) {
  * End doxygen group StreamTest.
  * @}
  */
+
+// Exercise ordering after idle streams return their HW queues and later reacquire
+// from pools with different priorities. Each wait must carry the previous
+// stream's writes across any change of HW queue.
+static __global__ void incrementAfterQueueReacquire(int* value) { ++*value; }
+
+HIP_TEST_CASE(Unit_hipStreamCreateWithPriority_IdleQueueReacquireOrdering) {
+  constexpr int kStreams = 8;
+  constexpr int kRounds = 32;
+  int low = 0;
+  int high = 0;
+  HIP_CHECK(hipDeviceGetStreamPriorityRange(&low, &high));
+  hipStream_t streams[kStreams];
+  hipEvent_t events[kStreams];
+  int* value = nullptr;
+  HIP_CHECK(hipMalloc(&value, sizeof(int)));
+  HIP_CHECK(hipMemset(value, 0, sizeof(int)));
+  for (int i = 0; i < kStreams; ++i) {
+    HIP_CHECK(hipStreamCreateWithPriority(&streams[i], hipStreamNonBlocking,
+                                          i % 2 == 0 ? high : low));
+    HIP_CHECK(hipEventCreateWithFlags(&events[i], hipEventDisableTiming));
+  }
+  for (int round = 0; round < kRounds; ++round) {
+    for (int i = 0; i < kStreams; ++i) {
+      if (i != 0) {
+        HIP_CHECK(hipStreamWaitEvent(streams[i], events[i - 1], 0));
+      }
+      incrementAfterQueueReacquire<<<1, 1, 0, streams[i]>>>(value);
+      HIP_CHECK(hipGetLastError());
+      HIP_CHECK(hipEventRecord(events[i], streams[i]));
+    }
+    HIP_CHECK(hipDeviceSynchronize());
+    int actual = 0;
+    HIP_CHECK(hipMemcpy(&actual, value, sizeof(int), hipMemcpyDeviceToHost));
+    REQUIRE(actual == (round + 1) * kStreams);
+  }
+  for (int i = 0; i < kStreams; ++i) {
+    HIP_CHECK(hipEventDestroy(events[i]));
+    HIP_CHECK(hipStreamDestroy(streams[i]));
+  }
+  HIP_CHECK(hipFree(value));
+}
