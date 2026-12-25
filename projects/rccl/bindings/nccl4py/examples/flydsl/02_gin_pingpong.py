@@ -25,7 +25,8 @@ read at communicator init::
 
     python 02_gin_pingpong.py --backends sdma,proxy --out mi300x.json
 
-Across two nodes (one rank each; node 0 prints the table)::
+Across two nodes (one rank each; node 0 prints the table; ``lsa`` reports
+itself unavailable unless both share an LSA team, as on a fabric pod)::
 
     python 02_gin_pingpong.py --backends sdma --nodes 2 --node-rank $N \\
         --rendezvous node0:29500
@@ -42,7 +43,8 @@ import sys
 import torch
 
 import nccl.core as nccl
-from gin_harness import GinRank, add_node_args, node_kwargs, on_host, pattern, run_ranks
+from gin_harness import (GinRank, GinUnavailable, add_node_args, node_kwargs, on_host, pattern,
+                         run_ranks)
 
 MIB = 1 << 20
 
@@ -57,6 +59,12 @@ def sizes(lo, hi, step):
 
 def rank_main(rank, nranks, uid, backend, barrier, sizes, lat_budget, bw_budget):
     g = GinRank(rank, nranks, uid, max(sizes), backend)
+    if not g.gin and g.probe["lsa_size"] < nranks:
+        # The kernel would store through a peer pointer the LSA team does not have.
+        lsa = g.probe["lsa_size"]
+        g.close()
+        raise GinUnavailable(f"rank {rank}: lsa needs both ranks in one LSA team, "
+                             f"which has {lsa} of {nranks}")
     pingpong = g.pingpong if g.gin else g.lsa_pingpong
     stream = g.stream if g.gin else g.lsa_stream
     peer, initiator = 1 - rank, rank == 0
