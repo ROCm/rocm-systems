@@ -97,6 +97,8 @@ def build_env(
     env["ROCM_PATH"] = str(rocm_path)
     env["ROCPROFSYS_INSTALL_DIR"] = str(install_dir)
     env["ROCPROFSYS_TEST_DIR"] = str(tests_dir)
+    # Only read by sanitizer builds; a caller-provided value wins.
+    env.setdefault("LSAN_OPTIONS", f"suppressions={tests_dir / 'rocprof-sys-lsan.supp'}")
 
     examples_lib_dir = install_dir / "share" / PROJECT_NAME / "examples" / "lib"
     prepend_path(env, "LD_LIBRARY_PATH", examples_lib_dir)

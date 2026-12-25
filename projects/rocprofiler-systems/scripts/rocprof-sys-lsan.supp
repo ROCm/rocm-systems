@@ -7,6 +7,10 @@
 # Dyninst - third-party binary instrumentation framework
 leak:Dyninst::
 leak:dyninst
+# For builds whose library paths do not contain "dyninst"
+leak:libparseAPI
+leak:libpcontrol
+leak:libcommon.so
 
 # OpenMP runtime (libgomp): worker threads, internal allocators
 leak:libgomp
