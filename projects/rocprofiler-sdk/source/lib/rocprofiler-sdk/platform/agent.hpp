@@ -32,11 +32,15 @@ namespace rocprofiler
 {
 namespace platform
 {
+// HSA_DBG_DISPATCH_INFO_ALWAYS_VALID in the KFD topology debug_prop (linux/kfd_sysfs.h)
+constexpr uint64_t debug_prop_dispatch_info_always_valid = 0x400;
+
 struct agent_info
 {
     rocprofiler_agent_t public_info{};
     uint32_t            cwsr_size{};
     uint32_t            ctl_stack_size{};
+    uint64_t            debug_prop{};
 };
 
 using unique_agent_t = std::unique_ptr<agent_info, void (*)(agent_info*)>;
