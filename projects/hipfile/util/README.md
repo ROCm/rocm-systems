@@ -42,6 +42,15 @@ against the installed hipFile with warnings as errors. Runs the `get-version`
 example, which needs no GPU, and checks that its header and library versions
 match. Used by CI after it installs the hipFile packages.
 
+## ci-pytorch-gds.py
+
+Runs PyTorch's `TestGDS` suite against a hipFile built from source: installs
+the PyTorch wheel that runs on a given ROCm version, swaps the hipFile build
+into the ROCm wheels it runs on, and runs the tests once with only the
+fastpath and once with only the fallback path. Fails unless every test ran and
+passed; a skip counts as a failure unless the test needs hardware the machine
+lacks.
+
 ## codeql-filter-sarif.py
 
 Removes the CodeQL results for findings that can't be fixed in the code, such
