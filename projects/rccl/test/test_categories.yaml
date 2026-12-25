@@ -152,6 +152,7 @@ test_categories:
       - "ProfilerV8Timestamp.*"
       - "ProfilerBatchedBroadcast.*"
       - "InspectorCollAlgo.*"
+      - "InspectorRingDrop.*"
       - "Diagnostics.*"
       - "HipProbe.*"
       - "IbTypedParam.*"
