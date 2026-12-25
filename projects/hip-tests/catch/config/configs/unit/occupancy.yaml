@@ -68,6 +68,11 @@ occupancy:
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
+  Unit_hipOccupancyMaxActiveBlocksPerMultiprocessor_Positive_NamedBarriers:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-2892 - test is passing but we are hitting the 120min total timeout with the additional tests enabled. Improve test runtimes or increase total timeout in TheRock."
   Unit_hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags_ValidArgs:
     <<: *level_default
   Unit_hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags_InvalidArgs: *level_default
