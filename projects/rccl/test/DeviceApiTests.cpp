@@ -792,9 +792,8 @@ TEST(DeviceApi, LsaBarrierSeqCstAndThreadFence)
 
 TEST(DeviceApi, FindWindowRemoteRead)
 {
-    // Gated here rather than inside the isolated body: RUN_ISOLATED_TESTS ends in
-    // EXPECT_TRUE(), so a GTEST_SKIP() in the child is reported as a pass by the
-    // parent. Checking the architecture up front makes gtest report a real skip.
+    // Gated here rather than inside the isolated body, so an unsupported architecture
+    // skips without starting a child.
     if(isFindWindowUnsupportedArch())
         GTEST_SKIP() << "ncclFindWindow is not yet functional on gfx950 (ROCM-27777).";
 
@@ -814,8 +813,7 @@ TEST(DeviceApi, WinDisabled)
         makeWinDisabledConfig("DeviceApi.WinDisabled", []() { runDevCommCreateFailureTest(); }));
 }
 
-// Gated here for the reason given at FindWindowRemoteRead: a GTEST_SKIP() in
-// the isolated child is reported as a pass by the parent.
+// Gated here for the reason given at FindWindowRemoteRead.
 TEST(DeviceApi, RejectedCreateReleasesRequirements)
 {
     if(getVisibleGpuCount() < kNegativeRanks)

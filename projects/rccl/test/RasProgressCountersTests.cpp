@@ -57,7 +57,7 @@ void sendRecvToSelf(ncclComm_t* comm) {
 } // namespace
 
 TEST(RasProgressCounters, CountSelfSendRecv) {
-  RAS_SKIP_UNLESS_GPUS(1); // in the parent: a GTEST_SKIP inside the isolated child scores as a pass
+  RAS_SKIP_UNLESS_GPUS(1); // in the parent: EnvVars reports 0 GPUs in the isolated child
   RUN_ISOLATED_TEST_WITH_ENV("RasProgressCounters.CountSelfSendRecv", []() {
     ncclComm_t comm = nullptr;
     ASSERT_NO_FATAL_FAILURE(sendRecvToSelf(&comm));
@@ -91,7 +91,7 @@ TEST(RasProgressCounters, CountSelfSendRecv) {
 // The same work with NCCL_PROGRESS_COUNTERS unset: counters are opt-in, so the communicator allocates
 // none and the kernel runs without them.
 TEST(RasProgressCounters, DisabledByDefault) {
-  RAS_SKIP_UNLESS_GPUS(1); // in the parent: a GTEST_SKIP inside the isolated child scores as a pass
+  RAS_SKIP_UNLESS_GPUS(1); // in the parent: EnvVars reports 0 GPUs in the isolated child
   RUN_ISOLATED_TEST_WITH_ENV("RasProgressCounters.DisabledByDefault", []() {
     ncclComm_t comm = nullptr;
     ASSERT_NO_FATAL_FAILURE(sendRecvToSelf(&comm));

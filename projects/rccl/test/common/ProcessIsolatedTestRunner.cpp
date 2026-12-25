@@ -82,6 +82,10 @@ static constexpr int kDisabledFd = -1;
 // TODO: Reduce this (toward ~70s) once gfx1250's runtime comes down
 static constexpr int kDefaultTestTimeoutSeconds = 300;
 
+// Caps on one skip record, so each record fits in one atomic pipe write (PIPE_BUF is at least 4096 on Linux).
+static constexpr size_t kMaxSkipMessageBytes = 2048;
+static constexpr size_t kMaxSkipFileBytes    = 1024;
+
 // Unset process ID — used before a child is forked or when fork fails.
 static constexpr pid_t kInvalidPid = -1;
 
@@ -96,7 +100,7 @@ std::vector<ProcessIsolatedTestRunner::TestResult> ProcessIsolatedTestRunner::te
 
 // TestResult implementation
 ProcessIsolatedTestRunner::TestResult::TestResult()
-    : passed(false), skipped(false), exitCode(RCCL_TEST_INVALID), processId(kInvalidPid), duration(0)
+    : passed(false), skipped(false), exitCode(RCCL_TEST_INVALID), processId(kInvalidPid), duration(0), skipLine(0)
 {}
 
 // TestConfig implementation
@@ -323,6 +327,109 @@ void ProcessIsolatedTestRunner::applyEnvironmentVariables(const TestConfig& conf
         setenv(name.c_str(), value.c_str(), 1);
 }
 
+// Write end of the pipe a re-exec child sends its skips on, taken from kSkipFdEnvVar at startup; -1 elsewhere.
+static int gSkipFd = -1;
+
+// Tells the parent why this child skipped, since the parent sees only the exit code. Each skip goes out on its own
+// pipe as "file\0line\0message\0"; the write end is non-blocking and a record fits in PIPE_BUF, so a full pipe
+// drops records instead of hanging the child.
+static void sendSkipsToParent(const ::testing::TestResult& result)
+{
+    if(gSkipFd < 0)
+        return;
+    fcntl(gSkipFd, F_SETFL, fcntl(gSkipFd, F_GETFL) | O_NONBLOCK);
+    for(int i = 0; i < result.total_part_count(); ++i)
+    {
+        const ::testing::TestPartResult& part = result.GetTestPartResult(i);
+        if(!part.skipped())
+            continue;
+        // GTEST_SKIP() << "why" is stored as "Skipped\nwhy".
+        std::string message = part.message();
+        if(message.rfind("Skipped\n", 0) == 0)
+            message.erase(0, strlen("Skipped\n"));
+        message.erase(std::remove(message.begin(), message.end(), '\0'), message.end());
+        message.erase(message.find_last_not_of(" \r\n") + 1);
+        if(message.size() > kMaxSkipMessageBytes)
+            message.resize(kMaxSkipMessageBytes);
+        std::string file = part.file_name() ? part.file_name() : "";
+        if(file.size() > kMaxSkipFileBytes)
+            file.erase(0, file.size() - kMaxSkipFileBytes);
+        std::string record = file + '\0' + std::to_string(part.line_number()) + '\0' + message + '\0';
+        if(write(gSkipFd, record.data(), record.size()) < 0)
+            break;
+    }
+}
+
+// Reads what a finished child sent on its skip pipe, without waiting, and closes the read end.
+static std::string drainSkipPipe(int fd)
+{
+    std::string data;
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    char    buffer[kPipeReadBufferSize];
+    ssize_t n;
+    while((n = read(fd, buffer, sizeof(buffer))) > 0 || (n < 0 && errno == EINTR))
+    {
+        if(n > 0)
+            data.append(buffer, static_cast<size_t>(n));
+    }
+    close(fd);
+    return data;
+}
+
+// Fills the result's skip fields from the child's skip records; the first skip gives the file and line.
+static void takeSkipReports(const std::string& records, ProcessIsolatedTestRunner::TestResult& result)
+{
+    std::vector<std::string> fields;
+    for(size_t start = 0, end; (end = records.find('\0', start)) != std::string::npos; start = end + 1)
+        fields.push_back(records.substr(start, end - start));
+    for(size_t i = 0; i + 2 < fields.size(); i += 3)
+    {
+        if(result.skipFile.empty())
+        {
+            result.skipFile = fields[i];
+            result.skipLine = atoi(fields[i + 1].c_str());
+        }
+        if(!result.skipReason.empty())
+            result.skipReason += "; ";
+        result.skipReason += fields[i + 2];
+    }
+    if(result.skipReason.empty())
+        result.skipReason = "no reason given";
+}
+
+// In a re-exec child, catches a test that ends before it reaches its isolated body, as when the TEST body or a
+// fixture's SetUp skips first. Without this the child exits 0 and the parent scores the skip as a pass.
+class ChildEndListener : public ::testing::EmptyTestEventListener
+{
+public:
+    void OnTestEnd(const ::testing::TestInfo& info) override
+    {
+        if(info.result()->Skipped())
+        {
+            sendSkipsToParent(*info.result());
+            ProcessIsolatedTestRunner::exitChild(RCCL_TEST_SKIPPED);
+        }
+        if(info.result()->Passed())
+            std::cerr << "ProcessIsolatedTestRunner: " << info.test_suite_name() << "." << info.name()
+                      << " ended without reaching its isolated test body" << std::endl;
+    }
+};
+
+// Runs at startup: a re-exec child keeps its skip pipe and watches for a test that ends before its isolated body.
+[[maybe_unused]] static const bool gChildSetUp = []() {
+    if(const char* fd = std::getenv(ProcessIsolatedTestRunner::kSkipFdEnvVar))
+    {
+        const int skipFd = atoi(fd);
+        // Close-on-exec again, so processes this child starts do not inherit the pipe.
+        if(skipFd > STDERR_FILENO && fcntl(skipFd, F_SETFD, FD_CLOEXEC) == 0)
+            gSkipFd = skipFd;
+        unsetenv(ProcessIsolatedTestRunner::kSkipFdEnvVar);
+    }
+    if(std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr)
+        ::testing::UnitTest::GetInstance()->listeners().Append(new ChildEndListener);
+    return true;
+}();
+
 int ProcessIsolatedTestRunner::runTestInProcess(const TestConfig& config)
 {
     pid_t processId = getpid();
@@ -346,7 +453,12 @@ int ProcessIsolatedTestRunner::runTestInProcess(const TestConfig& config)
             {
                 config.testLogic();
                 const bool passed  = (unitTest->failed_test_count()  == initialFailureCount);
+                // gtest does not count a body with a failed check as skipped, so a failure beats a skip here, and
+                // a body whose checks passed before it skipped is skipped.
                 const bool skipped = (unitTest->skipped_test_count()  >  initialSkippedCount);
+                const ::testing::TestInfo* info = unitTest->current_test_info();
+                if(skipped && info != nullptr)
+                    sendSkipsToParent(*info->result());
                 return skipped ? RCCL_TEST_SKIPPED
                      : passed  ? RCCL_TEST_SUCCESS
                                : RCCL_TEST_FAILURE;
@@ -764,8 +876,33 @@ void ProcessIsolatedTestRunner::runParallel(
     }
 }
 
-// Execute all registered tests (simplified sequential execution only)
+// Records each skipped child as a skip of the calling gtest test, unless something failed (gtest then has no skip).
+static void recordSkips(const ProcessIsolatedTestRunner::Summary& summary)
+{
+    if(!summary.ok())
+        return;
+    for(const auto& skip : summary.skips)
+    {
+        const std::string message = "Isolated test '" + skip.testName + "' skipped: " + skip.reason;
+        GTEST_MESSAGE_AT_(
+            skip.file.empty() ? __FILE__ : skip.file.c_str(),
+            skip.file.empty() ? __LINE__ : skip.line,
+            message.c_str(),
+            ::testing::TestPartResult::kSkip);
+    }
+}
+
+// Execute all registered tests and report skipped ones to gtest
 bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
+{
+    const Summary summary = executeAllTestsWithSummary(options);
+    recordSkips(summary);
+    return summary.ok();
+}
+
+// Execute all registered tests (sequentially or in parallel)
+ProcessIsolatedTestRunner::Summary
+ProcessIsolatedTestRunner::executeAllTestsWithSummary(const ExecutionOptions& options)
 {
 
     // Get test configurations to run
@@ -794,7 +931,9 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
         std::cerr << "ProcessIsolatedTestRunner: executeAllTests() must be "
                      "called from within a gtest TEST() body; "
                      "current_test_info() is null." << std::endl;
-        return false;
+        Summary summary;
+        summary.setupFailed = true;
+        return summary;
     }
 
     // spawnOne: fork+execv a fresh binary copy to run one isolated test.
@@ -816,6 +955,14 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
         int stdout_fd[2], stderr_fd[2];
         if(!createOutputPipes(stdout_fd, stderr_fd))
             return makeError("Failed to create output pipes");
+        // Close-on-exec, so siblings forked in parallel do not inherit it; the child clears the flag on its end.
+        int skip_fd[2];
+        if(pipe2(skip_fd, O_CLOEXEC) == -1)
+        {
+            close(stdout_fd[0]); close(stdout_fd[1]);
+            close(stderr_fd[0]); close(stderr_fd[1]);
+            return makeError("Failed to create skip pipe");
+        }
 
         // Flush all output before fork to prevent child from inheriting
         // unflushed stdio buffers.
@@ -829,6 +976,9 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
             // all counters before coverage data is touched.
             redirectOutputToPipes(stdout_fd, stderr_fd);
             applyEnvironmentVariables(cfg);
+            close(skip_fd[0]);
+            fcntl(skip_fd[1], F_SETFD, 0);
+            setenv(kSkipFdEnvVar, std::to_string(skip_fd[1]).c_str(), 1);
 
             // Restrict GPU visibility to the assigned subset so this child
             // cannot accidentally share a GPU with a sibling test.
@@ -882,6 +1032,7 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
         {
             close(stdout_fd[0]); close(stdout_fd[1]);
             close(stderr_fd[0]); close(stderr_fd[1]);
+            close(skip_fd[0]); close(skip_fd[1]);
             TEST_INFO("Failed to fork process for test '%s'", cfg.name.c_str());
             return makeError("Failed to fork process");
         }
@@ -901,9 +1052,11 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
                 TEST_INFO("Running isolated test '%s' (PID: %d)", cfg.name.c_str(), pid);
         }
 
+        close(skip_fd[1]);
         int            status;
         CapturedOutput output = captureProcessOutput(stdout_fd, stderr_fd, pid, &status,
                                                      cfg.timeout);
+        const std::string skipRecords = drainSkipPipe(skip_fd[0]);
 
         auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - startTime
@@ -935,11 +1088,12 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
             }
             else if(exitCode == RCCL_TEST_SKIPPED)
             {
+                takeSkipReports(skipRecords, result);
                 TEST_INFO(
-                    "Test '%s' (PID: %d) SKIPPED in %ld ms",
-                    cfg.name.c_str(), pid, duration.count()
+                    "Test '%s' (PID: %d) SKIPPED in %ld ms: %s",
+                    cfg.name.c_str(), pid, duration.count(), result.skipReason.c_str()
                 );
-                result.errorMessage = "Test skipped";
+                result.errorMessage = "Test skipped: " + result.skipReason;
             }
             else
             {
@@ -1003,7 +1157,9 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
         TEST_INFO("         /sys/class/kfd/kfd/topology/nodes (not found or no GPU nodes).");
         TEST_INFO("  Fix: set HIP_VISIBLE_DEVICES=0,1,...  or ensure the KFD sysfs is mounted.");
         ADD_FAILURE() << "Set HIP_VISIBLE_DEVICES or ensure /sys/class/kfd is mounted.";
-        return false;
+        Summary summary;
+        summary.setupFailed = true;
+        return summary;
     }
 
     SpawnFn spawn = spawnOne;
@@ -1012,7 +1168,7 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
     else
         runParallel(testsToRun, options, parallelism, detectedPool, spawn);
 
-    bool result = generateReport(options, testsToRun.size());
+    Summary summary = generateReport(options, testsToRun.size());
     {
         std::lock_guard<std::mutex> lock(testConfigsMutex_);
         testConfigs_.clear();
@@ -1022,14 +1178,15 @@ bool ProcessIsolatedTestRunner::executeAllTests(const ExecutionOptions& options)
         testResults_.clear();
     }
 
-    return result;
+    return summary;
 }
 
 // Generate and display test report
-bool ProcessIsolatedTestRunner::generateReport(
+ProcessIsolatedTestRunner::Summary ProcessIsolatedTestRunner::generateReport(
     const ExecutionOptions& options, size_t totalRegistered
 )
 {
+    Summary summary;
     int                       totalTests   = 0;
     int                       passedTests  = 0;
     int                       failedTests  = 0;
@@ -1043,7 +1200,11 @@ bool ProcessIsolatedTestRunner::generateReport(
         totalTests = static_cast<int>(testResults_.size());
         for(const auto& result : testResults_)
         {
-            if(result.skipped)       ++skippedTests;
+            if(result.skipped)
+            {
+                ++skippedTests;
+                summary.skips.push_back({result.testName, result.skipReason, result.skipFile, result.skipLine});
+            }
             else if(result.passed)   ++passedTests;
             else
             {
@@ -1076,7 +1237,10 @@ bool ProcessIsolatedTestRunner::generateReport(
 
     // notRunTests is shown in the summary but is not itself a failure;
     // the actual failing test drives the false return.
-    return failedTests == 0;
+    summary.passed  = static_cast<size_t>(passedTests);
+    summary.failed  = static_cast<size_t>(failedTests);
+    summary.skipped = static_cast<size_t>(skippedTests);
+    return summary;
 }
 
 // Get detailed test results (thread-safe)

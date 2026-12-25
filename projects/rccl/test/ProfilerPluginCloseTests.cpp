@@ -85,7 +85,7 @@ std::string stubPluginPath() {
   return "";
 }
 
-// Call before RUN_ISOLATED_TEST: a GTEST_SKIP inside the isolated child is scored as a pass.
+// Call before RUN_ISOLATED_TEST, so a test that cannot run skips without starting a child.
 std::string stubSkipReason() {
   const std::string stubPath = stubPluginPath();
   if (stubPath.size() >= kPluginPathLimit) {

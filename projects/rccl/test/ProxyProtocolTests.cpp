@@ -90,7 +90,7 @@ int initConnection(int fd) {
 
 // Run probe against the proxy of a fresh one-rank communicator on GPU 0.
 void withOneRankComm(const std::function<void(ncclComm_t)>& probe) {
-  // Fail rather than skip: RUN_ISOLATED_TEST scores a skipped child as a passed test.
+  // Fail rather than skip: a node that runs these tests but cannot open GPU 0 is broken.
   ASSERT_EQ(hipSetDevice(0), hipSuccess) << "the isolated child cannot open GPU 0";
   ncclUniqueId id;
   ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
