@@ -2654,7 +2654,9 @@ typedef struct hsa_amd_memory_copy_rect_ptr_s {
  *   src, src_agent  -- first buffer pointer and agent (modified in place)
  *   dst, dst_agent  -- second buffer pointer and agent (modified in place)
  *   src_size        -- size of the source region in bytes
- *   dst_size        -- size of the destination region in bytes
+ *   dst_size        -- size of the destination region in bytes; must equal
+ *                      src_size (asymmetric swaps are not supported and are
+ *                      rejected with HSA_STATUS_ERROR_INVALID_ARGUMENT)
  *   num_entries     -- 0
  *   The two regions of an exchange must be identical or disjoint; the result
  *   of exchanging partially overlapping regions is undefined.
@@ -2768,7 +2770,8 @@ typedef struct hsa_amd_memory_copy_op_s {
  * Each operation is self-describing via its @c type field. A BROADCAST operation
  * is a single op that copies one source to multiple destinations via @c dst_list
  * and @c num_entries. A SWAP operation exchanges two buffers using @c src_size and
- * @c dst_size. SWAP operations require addresses to be 64-byte aligned for gfx94x/gfx95x
+ * @c dst_size, which must be equal (asymmetric swaps are not supported). SWAP
+ * operations require addresses to be 64-byte aligned for gfx94x/gfx95x
  * and 32-byte aligned for gfx1250. A RECT operation copies the boxes described
  * by @c rect_src, @c rect_dst, and @c range_list, each under the requirements of
  * hsa_amd_memory_async_copy_rect, and requires SDMA.
@@ -2793,16 +2796,18 @@ typedef struct hsa_amd_memory_copy_op_s {
  * @retval ::HSA_STATUS_SUCCESS The batch copy was submitted successfully.
  *
  * @retval ::HSA_STATUS_ERROR_INVALID_ARGUMENT copy_ops is NULL, num_copy_ops
- * is 0, any src/dst pointers are NULL, completion_signal is invalid, an op
- * with a wait or a signal-after-copy would run on a shader blit (which
- * cannot poll or signal user memory), a single linear copy with a wait or
+ * is 0, any src/dst pointers are NULL, a SWAP op's src_size and dst_size
+ * differ, completion_signal is invalid, an op with a wait or a
+ * signal-after-copy would run on a shader blit (which cannot poll or
+ * signal user memory), a single linear copy with a wait or
  * a signal-after-copy would run on a non-SDMA engine, or a wait
  * value/mask does not fit the copy agent's SDMA poll encoding (except on
  * GFX12.5, the same 32-bit half of both value and mask must be zero). In a
  * call with dependent signals or waits, these per-op causes are refused
  * before any op is submitted; in any other call, and for every other
  * HSA_STATUS_ERROR_INVALID_ARGUMENT cause, the error may follow partial
- * submission (see below).
+ * submission (see below). The exception is a SWAP op whose src_size and
+ * dst_size differ: it is refused before any op is submitted, in every call.
  *
  * @retval ::HSA_STATUS_ERROR_OUT_OF_RESOURCES A call with dependent signals or
  * waits needs more shader-blit queue packets on one queue than one queue
