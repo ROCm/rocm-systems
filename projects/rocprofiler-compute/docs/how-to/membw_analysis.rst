@@ -28,7 +28,7 @@ per-bottleneck details.
 Supported hardware
 ==================
 
-The memory bandwidth analysis feature is currently available for AMD Instinct MI350 Series GPUs (gfx950).
+The memory bandwidth analysis feature is currently available for AMD Instinct™ MI350 Series GPUs (gfx950).
 
 Profiling
 =========
@@ -62,7 +62,7 @@ memory chart and a guidance panel is rendered below it.
 
 .. code-block:: text
 
-   3. Memory Chart (Normalization: per_kernel)
+   3. Memory Chart
                                                                                                                                                   ╭────────────────────╮
                                                                                                                                                   │ xGMI (to Peer GPU) │
                                                                                                                                                   ╰────────────────────╯
@@ -177,7 +177,7 @@ The analysis checks three levels of the memory hierarchy:
 * **GL2 (L2 cache)**: HBM bandwidth pressure (read, write, or
   balanced), internal resource exhaustion (latency and source FIFOs),
   cache efficiency, and GMI remote access pressure.
-* **EA (Efficiency Arbiter)**: PCIe/IO path pressure, write
+* **EA (Efficiency Arbiter)**: PCIe®/IO path pressure, write
   backpressure, and HBM atomic contention.
 
 A bottleneck is reported when a stall metric exceeds its threshold
@@ -190,9 +190,7 @@ metrics exceed the threshold simultaneously.
 .. note::
 
    All memory bandwidth analysis metrics are stall-cycle ratios (for
-   example, ``100 * SUM(stall_cycles) / SUM(busy_cycles)``). These
-   percentages are not affected by the normalization mode shown in the
-   memory chart title (per_kernel, per_wave, and so on).
+   example, ``100 * SUM(stall_cycles) / SUM(busy_cycles)``).
 
 Further resources
 =================
@@ -208,8 +206,6 @@ For deeper analysis beyond the guided output:
   </conceptual/cdna/l2-cache>` and :doc:`Vector L1 cache
   </conceptual/cdna/vector-l1-cache>` conceptual pages describe the
   cache hierarchy and how data moves through it.
-* **Design document**: `hld-membw-guided-analysis-in-memchart.md <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-compute/docs/design/hld-membw-guided-analysis-in-memchart.md>`_
-  describes the bottleneck tree structure and threshold semantics.
 
 Terminal width
 ==============
@@ -229,3 +225,7 @@ Check your terminal width with:
    * The analysis evaluates per-dispatch averages. Bottlenecks that occur in only a subset of dispatches may not be visible.
    * Guidance output is capped at 5 blocks. Additional bottlenecks beyond the cap are noted but not expanded.
    * When Block 30 counters are present but incomplete, the guidance panel shows "Unavailable", "Partial data", or "Inconclusive" status lines instead of bottleneck details. When Block 30 is excluded by a ``-b`` filter, the guidance panel is omitted entirely.
+
+.. rubric:: Disclaimer
+
+PCIe® is a registered trademark of PCI-SIG Corporation.

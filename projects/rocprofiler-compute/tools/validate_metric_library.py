@@ -16,7 +16,8 @@ For every arch in METRIC_LIBRARY_PARENT_ARCH, check that:
 - every formula and peak parses;
 - each measured roofline ceiling of the arch is the peak_empirical of one metric;
 - each set lists metric ids of the arch and fits in one profiling pass;
-- top-level keys are sorted.
+- top-level keys are sorted;
+- a metric view of the arch shows each metric.
 
 src/rocprof_compute_soc/metric_library/README.md explains the rules.
 """
@@ -34,9 +35,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable.
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 from rocprof_compute_soc.metric_library import loader
+from rocprof_compute_soc.metric_views.loader import load_views, view_metric_ids
 from utils.metrics.expression import build_eval_string
 from utils.mi_gpu_spec import mi_gpu_specs
-from utils.utils_common import canonical_config_arch
+from utils.utils_common import METRIC_LIBRARY_ID_RE, canonical_config_arch
 from utils.utils_counter_defs import counter_to_block
 
 # Categories named after panels, not hardware.
@@ -46,15 +48,13 @@ UNIT_ALIASES = {
     "Gbps": "GB/s",
     "GFLOPs": "GFLOP/s",
     "GIOPs": "GIOP/s",
-    "(Req + $normUnit)": "(Requests + $normUnit)",
+    "Req": "Requests",
     "Instr/cycle": "Instructions per Cycle",
     "Waves/cycle": "Wavefronts per Cycle",
     "Cycles/wave": "Cycles per Wavefront",
     "Wave": "Wavefronts",
     "Waves": "Wavefronts",
 }
-# Metric id format: {category}.{subcategory}_{name}, in lowercase with underscores.
-METRIC_LIBRARY_ID_RE = re.compile(r"^[a-z][a-z0-9]*\.[a-z0-9]+(_[a-z0-9]+)*$")
 METRIC_REQUIRED_FIELDS = ("name", "formula", "unit", "description")
 METRIC_OPTIONAL_FIELDS = ("peak", "peak_empirical")
 DESCRIPTION_MAX_LENGTH = 300
@@ -78,6 +78,7 @@ ARCH_CEILINGS_WITHOUT_METRIC = {
 SHARED_FORMULA_IDS = {
     "compute.mfma_flops_mxf8": "compute.mfma_flops_f8",
     "compute.wmma_flops_mxfp8": "compute.wmma_flops_fp8",
+    "spi.compute_wave_dispatches": "wave.dispatched_wavefronts",
 }
 # Ids that may hold the formula of another id on another arch (id -> that id).
 SPLIT_FORMULA_IDS = {}
@@ -147,9 +148,25 @@ def arch_ceilings(arch: str) -> Set[str]:
     return ceilings
 
 
+def unshown_metric_errors(metric_dir: Path) -> List[str]:
+    """Return each metric of a valid library that no metric view of its arch
+    shows."""
+    errors = []
+    for arch in loader.METRIC_LIBRARY_PARENT_ARCH:
+        library = loader.MetricLibrary.load(metric_dir, arch)
+        shown = set(view_metric_ids(load_views(arch)))
+        errors.extend(
+            f"[{arch}] {metric_id}: no metric view shows it"
+            for metric_id in library.metrics
+            if metric_id not in shown
+        )
+    return errors
+
+
 def main() -> int:
     """Entry point. Returns 0 on success, 1 on validation failure."""
-    errors = validate(loader.default_metric_library_dir())
+    metric_dir = loader.default_metric_library_dir()
+    errors = validate(metric_dir) or unshown_metric_errors(metric_dir)
     if errors:
         print("Metric library validation failed:\n")
         for error in errors:

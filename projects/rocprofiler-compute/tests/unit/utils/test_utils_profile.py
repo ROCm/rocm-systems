@@ -20,6 +20,8 @@ import pytest
 import utils.utils_profile as utils_profile
 
 FAKE_ARCH = "gfx_fake"
+# Parsed sdk_config.yaml without counters
+EMPTY_SDK_CONFIG = {"rocprofiler-sdk": {"counters": []}}
 
 # Long-form rocpd counter CSV header used by the run_prof tests.
 COUNTER_CSV_HEADER = (
@@ -219,7 +221,9 @@ def run_prof_attached_to_container(tmp_path, monkeypatch, fake_attach):
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_log", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
-    utils_profile.run_prof(str(fname), profiler_options, workload_dir, FAKE_ARCH)
+    utils_profile.run_prof(
+        str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
+    )
 
 
 def test_run_prof_success_rocprofiler_sdk(tmp_path, monkeypatch):
@@ -254,7 +258,9 @@ def test_run_prof_success_rocprofiler_sdk(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(str(fname), profiler_options, workload_dir, FAKE_ARCH)
+    utils_profile.run_prof(
+        str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
+    )
 
     assert captured["app_cmd"] == ["./test_app"]
     assert "APP_CMD" not in captured["env"]
@@ -297,6 +303,7 @@ def test_rocprofiler_sdk_env_log_excludes_user_env(tmp_path, monkeypatch):
         },
         workload_dir,
         FAKE_ARCH,
+        EMPTY_SDK_CONFIG,
     )
 
     assert sum("env vars" in m for m in logs) >= 1
@@ -345,7 +352,9 @@ def test_run_prof_rocpd_skips_pid_without_native_csv(tmp_path, monkeypatch):
     )
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(str(fname), options, str(workload_dir), FAKE_ARCH)
+    utils_profile.run_prof(
+        str(fname), options, str(workload_dir), FAKE_ARCH, EMPTY_SDK_CONFIG
+    )
 
     assert update_calls == []
     assert any("No native counter CSV for pid 12345" in m for m in debug_msgs)
@@ -378,6 +387,7 @@ def test_run_prof_zero_kernels_writes_no_results_csv(
         {"APP_CMD": ["./test_app"], "ROCPROF_COUNTER_COLLECTION": "1"},
         str(workload_dir),
         FAKE_ARCH,
+        EMPTY_SDK_CONFIG,
         ml_api_trace_enabled=ml_api_trace_enabled,
     )
 
@@ -385,6 +395,38 @@ def test_run_prof_zero_kernels_writes_no_results_csv(
     assert sorted(workload_dir.glob("results_*.csv.gz")) == []
     assert sorted(workload_dir.glob("ml_api_trace_*.csv.gz")) == []
     assert not (workload_dir / "out").exists()
+
+
+def test_run_prof_with_native_tool_copies_no_rocpd_ml_api_trace_inputs(
+    tmp_path, monkeypatch
+):
+    """The native tool traced the ROCTX ranges, so the rocpd conversion has none to
+    copy."""
+    fname = tmp_path / "pmc_perf_test.yaml"
+    fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n", encoding="utf-8")
+    workload_dir = tmp_path / "workload"
+    (workload_dir / "out" / "pmc_1").mkdir(parents=True)
+    stub_run_prof_deps(
+        monkeypatch,
+        COUNTER_CSV_HEADER + "100,77,kernel_a,256,64,0,10,20,9,SQ_WAVES,7\n",
+        [],
+    )
+
+    utils_profile.run_prof(
+        str(fname),
+        {
+            "APP_CMD": ["./test_app"],
+            "ROCPROF_COUNTER_COLLECTION": "0",
+            "ROCPROF_ML_API_TRACE": "1",
+        },
+        str(workload_dir),
+        FAKE_ARCH,
+        EMPTY_SDK_CONFIG,
+        ml_api_trace_enabled=True,
+    )
+
+    assert (workload_dir / "results_pmc_perf_test.csv.gz").is_file()
+    assert sorted(workload_dir.glob("ml_api_trace_*.csv.gz")) == []
 
 
 @pytest.mark.parametrize("marker_available", [True, False])
@@ -422,6 +464,7 @@ def test_run_prof_ml_api_trace_retention_precedes_database_copy_and_cleanup(
             {"APP_CMD": ["./test_app"], "ROCPROF_COUNTER_COLLECTION": "1"},
             str(workload_dir),
             FAKE_ARCH,
+            EMPTY_SDK_CONFIG,
             ml_api_trace_enabled=True,
             retain_rocpd_output=True,
         )
@@ -468,6 +511,7 @@ def test_run_prof_relabels_dispatch_and_kernel_ids(tmp_path, monkeypatch):
         {"APP_CMD": ["./test_app"], "ROCPROF_COUNTER_COLLECTION": "1"},
         str(workload_dir),
         FAKE_ARCH,
+        EMPTY_SDK_CONFIG,
     )
 
     results_csv = workload_dir / "results_pmc_perf_test.csv.gz"
@@ -510,7 +554,9 @@ def test_run_prof_with_yaml_config(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, FAKE_ARCH)
+    utils_profile.run_prof(
+        str(fname), ["--arg"], workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
+    )
 
     merged_counters = captured_config["sdk_config"]["rocprofiler-sdk"]["counters"]
     assert "TCC_HIT" in merged_counters
@@ -558,7 +604,9 @@ def test_run_prof_failure_subprocess(
     monkeypatch.setattr("utils.utils_profile.console_error", mock_console_error)
 
     with pytest.raises(RuntimeError, match="console_error called"):
-        utils_profile.run_prof(str(fname), profiler_options, workload_dir, FAKE_ARCH)
+        utils_profile.run_prof(
+            str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
+        )
 
     messages = [msg for msg, *_ in errors]
     assert utils_profile._DUPLICATE_ROCM_MESSAGE not in messages
@@ -619,7 +667,9 @@ def test_run_prof_failure_prints_diagnostic_message(
     monkeypatch.setattr("utils.utils_profile.console_error", mock_console_error)
 
     with pytest.raises(RuntimeError, match="console_error called"):
-        utils_profile.run_prof(str(fname), profiler_options, workload_dir, FAKE_ARCH)
+        utils_profile.run_prof(
+            str(fname), profiler_options, workload_dir, FAKE_ARCH, EMPTY_SDK_CONFIG
+        )
 
     # The raw failure output stays visible; the diagnosis follows it.
     assert (abort_line, False, 1) in errors
@@ -659,15 +709,26 @@ def test_run_prof_success_ignores_outdated_firmware_warning(tmp_path, monkeypatc
         },
         workload_dir,
         FAKE_ARCH,
+        EMPTY_SDK_CONFIG,
     )
 
     assert errors == []
 
 
-def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("sdk_config", "metrics_path"),
+    [
+        pytest.param(EMPTY_SDK_CONFIG, "/tmp/metrics_path", id="local_definitions"),
+        pytest.param(None, None, id="sdk_definitions"),
+    ],
+)
+def test_run_prof_rocprofv3_builds_command_and_env(
+    tmp_path, monkeypatch, sdk_config, metrics_path
+):
     """run_prof (rocprofv3 backend) assembles the command with an absolute agent
-    index, the input file, and the passed-through options, and seeds the
-    counter-definition env var."""
+    index, the input file, and the passed-through options. It points the
+    counter-definition env var at the local definitions, unless the GPU uses the
+    counter definitions that rocprofiler-sdk ships."""
     fname = tmp_path / "pmc_perf_test.yaml"
     fname.write_text("jobs:\n  - pmc:\n    - SQ_WAVES\n")
     workload_dir = str(tmp_path / "workload")
@@ -679,6 +740,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         captured["env"] = new_env
         return (True, "success")
 
+    monkeypatch.delenv("ROCPROFILER_METRICS_PATH", raising=False)
     monkeypatch.setattr("utils.utils_common._rocprof_cmd", "rocprofv3")
     monkeypatch.setattr("utils.utils_profile.capture_subprocess_output", fake_capture)
     monkeypatch.setattr(
@@ -691,7 +753,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
     monkeypatch.setattr("utils.utils_profile.console_debug", lambda *a, **k: None)
     monkeypatch.setattr("utils.utils_profile.console_warning", lambda *a, **k: None)
 
-    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, FAKE_ARCH)
+    utils_profile.run_prof(str(fname), ["--arg"], workload_dir, FAKE_ARCH, sdk_config)
 
     assert captured["cmd"] == [
         "rocprofv3",
@@ -701,7 +763,7 @@ def test_run_prof_rocprofv3_builds_command_and_env(tmp_path, monkeypatch):
         str(fname),
         "--arg",
     ]
-    assert "ROCPROFILER_METRICS_PATH" in captured["env"]
+    assert captured["env"].get("ROCPROFILER_METRICS_PATH") == metrics_path
 
 
 @mock.patch("importlib.import_module", return_value=SUBMODULE_DISCOVERY_PACKAGE)
@@ -1077,6 +1139,50 @@ def test_keep_native_artifacts_keeps_the_agents_file(tmp_path):
 
     assert (tmp_path / "agents_pmc_perf_0_1234.csv.gz").is_file()
     assert not (source_dir / "1234_agents.csv.gz").exists()
+
+
+def test_keep_native_artifacts_keeps_the_markers_file(tmp_path):
+    source_dir = tmp_path / "out"
+    source_dir.mkdir()
+    (source_dir / "1234_markers.csv.gz").write_bytes(b"")
+
+    utils_profile.keep_native_artifacts(source_dir, tmp_path, "pmc_perf_0")
+
+    assert (tmp_path / "markers_pmc_perf_0_1234.csv.gz").is_file()
+    assert not (source_dir / "1234_markers.csv.gz").exists()
+
+
+def test_keep_native_artifacts_keeps_the_pc_samples_file(tmp_path):
+    """The PC samples file is moved and gets the pass name."""
+    (tmp_path / "1234_pc_samples.csv.gz").write_bytes(b"")
+
+    utils_profile.keep_native_artifacts(tmp_path, tmp_path, "pc_sampling")
+
+    assert (tmp_path / "pc_samples_pc_sampling_1234.csv.gz").is_file()
+    assert not (tmp_path / "1234_pc_samples.csv.gz").exists()
+
+
+def test_write_counter_definitions_keeps_each_pass_separate(tmp_path, monkeypatch):
+    """Each pass gets the shared definitions and only its own counter_def file."""
+    shared_config = {"rocprofiler-sdk": {"counters": ["SHARED"]}}
+    written = []
+
+    def fake_metrics_path(sdk_config, arch, parent_dir):
+        written.append(sdk_config["rocprofiler-sdk"]["counters"])
+        return str(tmp_path)
+
+    monkeypatch.setattr(
+        utils_profile, "create_temp_rocprofiler_metrics_path", fake_metrics_path
+    )
+    for name in ("0", "1"):
+        (tmp_path / f"counter_def_{name}.yaml").write_text(
+            f"rocprofiler-sdk:\n  counters:\n    - PASS_{name}\n", encoding="utf-8"
+        )
+        utils_profile._write_counter_definitions(
+            [str(tmp_path / f"pmc_perf_{name}.yaml")], {}, FAKE_ARCH, shared_config
+        )
+
+    assert written == [["SHARED", "PASS_0"], ["SHARED", "PASS_1"]]
 
 
 def test_run_prof_live_attach_writes_counter_definitions_to_target_tmp(

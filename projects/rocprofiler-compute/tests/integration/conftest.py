@@ -8,10 +8,11 @@ tests/unit/. A unit test that requests one fails at collection, which is the
 isolation this layout exists to provide.
 """
 
+import argparse
 import shutil
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
-from typing import List
+from typing import FrozenSet, List
 from unittest.mock import patch
 
 import common
@@ -19,8 +20,12 @@ import pytest
 from common import ROOT
 from conftest import ProfileModeImportGuard
 
+from argparser import build_parser
+from config import rocprof_compute_home
+from rocprof_compute_soc.metric_views.loader import load_views, view_metric_ids
 from tests.integration.common import gpu_soc, inject_mpirun
 from utils.mi_gpu_spec import mi_gpu_specs
+from utils.utils_common import MEMBW_ANALYSIS_PANEL_ID, ROOFLINE_PANEL_ID
 
 # Exit code rocprof-compute uses when the SDK reports the GPU firmware is too old.
 OUTDATED_FIRMWARE_EXIT_CODE = 3
@@ -35,12 +40,50 @@ if not rocprof_compute_script_path.exists():
     raise FileNotFoundError("Cannot find rocprof-compute script")
 rocprof_compute_script_path = str(rocprof_compute_script_path)
 
+# Dests of the profile options that choose what to profile. --pc-sampling is one,
+# since -b would make a PC sampling run also collect counters.
+BLOCK_SELECTION_DESTS = {"filter_blocks", "set_selected", "bench_only", "pc_sampling"}
+
 
 def experimental_gpu_options(gpu_arch: str) -> List[str]:
     """Return ["--experimental"] if the GPU under test is experimental, else []."""
     if gpu_arch in mi_gpu_specs.get_experimental_archs():
         return ["--experimental"]
     return []
+
+
+def block_selection_options() -> FrozenSet[str]:
+    """Return the option strings of the profile options that choose what to
+    profile, and of the list options, which print instead of profiling."""
+    argv = ["--experimental", "profile"]
+    parser = build_parser(
+        rocprof_compute_home,
+        mi_gpu_specs.get_gpu_series_dict(),
+        {"ver_pretty": "rocprof-compute (integration test)"},
+        argv,
+    )
+    modes = next(
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    return frozenset(
+        option
+        for action in modes.choices["profile"]._actions
+        if action.dest in BLOCK_SELECTION_DESTS or action.dest.startswith("list_")
+        for option in action.option_strings
+    )
+
+
+def blocks_without_roofline(gpu_arch: str) -> List[str]:
+    """Return the -b values of the blocks a default profile run collects, without
+    roofline."""
+    return [
+        str(panel_id // 100)
+        for panel_id, view in load_views(gpu_arch).items()
+        if panel_id not in (ROOFLINE_PANEL_ID, MEMBW_ANALYSIS_PANEL_ID)
+        and view_metric_ids({panel_id: view})
+    ]
 
 
 def run_main_in_process(command_line: List[str]) -> int:
@@ -86,7 +129,8 @@ def binary_handler_profile_rocprof_compute(request, gpu_arch):
         workload_dir: Directory to store profiling output.
         options: Additional command-line options.
         check_success: If True, assert that the command succeeds.
-        roof: If True, enable roofline.
+        roof: If False, add -b with every default block except roofline,
+            unless options already choose what to profile.
         app_name: Key in config dict for the application command.
         attach_detach_para: Parameters for attach/detach mode.
         skip_app_name: If True, skip adding --name option.
@@ -135,8 +179,8 @@ def binary_handler_profile_rocprof_compute(request, gpu_arch):
         ]
         if not skip_app_name:
             baseline_opts.extend(["-n", app_name])
-        if not roof:
-            baseline_opts.append("--no-roof")
+        if not roof and block_selection_options().isdisjoint(options):
+            baseline_opts.extend(["-b", *blocks_without_roofline(gpu_arch)])
 
         command_rocprof_compute = baseline_opts + options
 

@@ -272,6 +272,19 @@ TEST_F(test_pc_sampling_collector_t, LoadedObjectsWithoutDispatches_WritesNothin
     EXPECT_TRUE(m_translator->get_instruction_requests().empty());
 }
 
+TEST_F(test_pc_sampling_collector_t, ProvidedCodeObjects_WritesTheirLoadBases)
+{
+    m_mem_info.load_base = 0x5000;
+    m_pc_sampling_collector->on_code_object_load(m_file_info);
+    m_pc_sampling_collector->on_code_object_load(m_mem_info);
+    m_translator->add_symbols(m_file_info.code_object_id, {{"name0", 0, 0x1000, 0}});
+    m_translator->add_symbols(m_mem_info.code_object_id, {{"name2", 0, 0x5000, 0}});
+
+    m_pc_sampling_collector->finalize(*m_writer, kAllSymbols);
+
+    EXPECT_EQ(m_writer->get_start_code_obj_load_bases(), (std::vector<uint64_t>{0x1000, 0x5000}));
+}
+
 void test_pc_sampling_collector_t::SetUp()
 {
     m_translator  = std::make_shared<mock_code_object_translator_t>();

@@ -17,6 +17,7 @@ from typing import Any, ClassVar, NamedTuple, Optional
 import yaml
 
 import config
+from pc_sampling.instruction_types import LlvmInstructionType
 from utils.logger import console_warning
 from utils.utils_common import canonical_config_arch
 
@@ -40,9 +41,14 @@ class CodeObjectSymbol(NamedTuple):
 
 
 class CodeObjectDisassembly(NamedTuple):
-    """A code object and every symbol disassembled from it."""
+    """A code object and every symbol disassembled from it.
+
+    load_base is the load address of the code object. It is None when the code
+    object info has no load_base.
+    """
 
     code_object_id: int
+    load_base: Optional[int]
     symbols: list[CodeObjectSymbol]
 
 
@@ -55,6 +61,7 @@ def parse_code_object_info(data: dict[str, Any]) -> list[CodeObjectDisassembly]:
     return [
         CodeObjectDisassembly(
             code_object_id=code_object["id"],
+            load_base=code_object.get("load_base"),
             symbols=[_to_symbol(symbol) for symbol in code_object.get("symbols", [])],
         )
         for code_object in data.get("code_objects", [])
@@ -114,25 +121,31 @@ def _to_instruction(instruction: dict[str, Any]) -> CodeObjectInstruction:
 
 
 class InstructionPipelines:
-    """The generated prefix-to-pipeline table, read once per architecture."""
+    """The generated table of the instruction type that the compiler assigns to
+    each mnemonic prefix, read once per architecture."""
 
     # Analyze can process workloads from various GPU architectures, so each one
     # keeps its own prefixes, the prefix lengths worth trying, and the answers
     # already worked out.
-    pipeline_by_prefix: ClassVar[dict[Optional[str], dict[str, str]]] = {}
+    pipeline_by_prefix: ClassVar[
+        dict[Optional[str], dict[str, LlvmInstructionType]]
+    ] = {}
     prefix_lengths: ClassVar[dict[Optional[str], list[int]]] = {}
-    pipeline_by_mnemonic: ClassVar[dict[Optional[str], dict[str, Optional[str]]]] = {}
+    pipeline_by_mnemonic: ClassVar[
+        dict[Optional[str], dict[str, Optional[LlvmInstructionType]]]
+    ] = {}
 
     @classmethod
     def lookup(
         cls, instruction: Optional[str], gpu_arch: Optional[str] = None
-    ) -> Optional[str]:
-        """Return the execution pipeline that runs a disassembled instruction.
+    ) -> Optional[LlvmInstructionType]:
+        """Return the instruction type that the compiler assigns to a disassembled
+        instruction, such as VALU or VMEM.
 
-        The pipeline (VALU, MATRIX, SCALAR, and so on) is a property of the
-        instruction itself, so it applies to every disassembled line, not only
-        the offsets PC sampling landed on. Returns None for a mnemonic no prefix
-        matches, leaving the type unset rather than guessing.
+        The type is a property of the instruction itself, so it applies to every
+        disassembled line, not only the offsets PC sampling landed on. Returns
+        None for a mnemonic no prefix matches, leaving the type unset rather than
+        guessing.
         """
         if not instruction:
             return None
@@ -148,8 +161,10 @@ class InstructionPipelines:
         return answers[mnemonic]
 
     @classmethod
-    def _search(cls, arch: Optional[str], mnemonic: str) -> Optional[str]:
-        """Return the pipeline of the longest prefix the mnemonic starts with."""
+    def _search(
+        cls, arch: Optional[str], mnemonic: str
+    ) -> Optional[LlvmInstructionType]:
+        """Return the type of the longest prefix the mnemonic starts with."""
         prefixes = cls.pipeline_by_prefix[arch]
         for length in cls.prefix_lengths[arch]:
             if length > len(mnemonic):
@@ -169,8 +184,10 @@ class InstructionPipelines:
             document.get("pipelines") or {},
             (document.get("arch_overrides") or {}).get(arch) or {},
         ]
+        # A name outside LlvmInstructionType raises ValueError: the generator and
+        # the enum must agree.
         prefixes = {
-            prefix: pipeline
+            prefix: LlvmInstructionType(pipeline)
             for group in groups
             for pipeline, group_prefixes in group.items()
             for prefix in group_prefixes

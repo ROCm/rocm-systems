@@ -254,7 +254,7 @@ as a single operation regardless of the instruction type.
    are counted identically to the underlying instruction type. For example, the
    ``v_pk_add_f32`` instruction on :ref:`MI2XX <mixxx-note>`, which performs an
    add operation on two pairs of aligned 32-bit floating-point operands is
-   counted only as a single addition -- that is, 1 operation.
+   counted only as a single addition, that is, 1 operation.
 
 As discussed in the :ref:`instruction-mix` section, the FLOP/IOP
 metrics in this section do not take into account the execution mask of
@@ -356,10 +356,7 @@ This section reports the total number of floating-point and integer
 operations executed in various precisions. Unlike the
 :ref:`compute-speed-of-light` panel, this section reports both
 :ref:`VALU <desc-valu>` and :ref:`MFMA <desc-mfma>` operations of the same precision
-(e.g., F32) in the same metric. Additionally, this panel lets the user
-control how the data is normalized (such as, control the
-:ref:`normalization unit <normalization-units>`), while the speed-of-light panel does
-not. For more details on how operations are counted, see :ref:`FLOP counting convention <metrics-flop-count>`.
+(e.g., F32) in the same metric. For more details on how operations are counted, see :ref:`FLOP counting convention <metrics-flop-count>`.
 
 .. warning::
 

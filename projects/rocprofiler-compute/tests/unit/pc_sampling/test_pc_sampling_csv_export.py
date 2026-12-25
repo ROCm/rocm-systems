@@ -6,14 +6,17 @@
 import csv
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from pc_sampling.pc_sampling_csv_export import (
+    INSTRUCTION_TYPE_COMPARISON_FILE_NAME,
     MAX_SHORT_NAME_LENGTH,
     _sanitize_short_name,
     build_header,
     resolve_isa_relative_path,
     write_grouped_csv_files,
+    write_instruction_type_comparison,
 )
 
 
@@ -118,3 +121,19 @@ def test_write_grouped_csv_files_writes_nothing_without_rows(tmp_path):
 
     assert file_count == 0
     assert not (tmp_path / "out").exists()
+
+
+def test_write_instruction_type_comparison_creates_the_folder_and_writes_the_frame(
+    tmp_path,
+):
+    """The comparison goes into a new folder, and the call returns its path."""
+    output_directory = tmp_path / "analyze_output"
+    comparison = pd.DataFrame({"pid": [42], "instruction": ["s_branch label"]})
+
+    comparison_path = write_instruction_type_comparison(output_directory, comparison)
+
+    assert comparison_path == output_directory / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    assert read_exported_rows(comparison_path) == [
+        ["pid", "instruction"],
+        ["42", "s_branch label"],
+    ]

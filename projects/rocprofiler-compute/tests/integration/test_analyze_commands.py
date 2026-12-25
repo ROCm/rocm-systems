@@ -1,18 +1,14 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-import csv
 import os
 import shutil
 import tempfile
 from pathlib import Path
 
 import common
-import pandas as pd
 import pytest
 
-from pc_sampling.per_kernel_isa_export import PER_KERNEL_DIRECTORY_NAME
-from pc_sampling.per_source_line_export import SOURCE_LINE_FILE_SUFFIX
 from tests.integration import common as integration_common
 
 config = {}
@@ -26,22 +22,6 @@ indirs = [
     "tests/workloads/vcopy/MI350",
     "tests/workloads/vcopy/RDNA35_HALO",
 ]
-
-PC_SAMPLING_SOURCE_WORKLOAD = (
-    Path(__file__).resolve().parents[1]
-    / "workloads"
-    / "vcopy_pc_sampling_only"
-    / "MI350"
-)
-SOURCE_WORKLOAD_NAME = "pc_sampling_source_workload"
-SOURCE_WORKLOAD_SUB_NAME = "run_001"
-
-
-def setup_pc_sampling_source_workload(tmp_path):
-    """Copy the PC-sampling source fixture into a temporary workload."""
-    workload_path = tmp_path / SOURCE_WORKLOAD_NAME / SOURCE_WORKLOAD_SUB_NAME
-    shutil.copytree(PC_SAMPLING_SOURCE_WORKLOAD, workload_path)
-    return workload_path
 
 
 @pytest.mark.misc
@@ -69,61 +49,6 @@ def test_list_kernels(binary_handler_analyze_rocprof_compute):
             "--list-stats",
         ])
         assert code == 0
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.list_metrics
-def test_list_available_metrics(binary_handler_analyze_rocprof_compute, capsys):
-    code = binary_handler_analyze_rocprof_compute([
-        "analyze",
-        "--list-available-metrics",
-    ])
-    assert code == 1
-
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        try:
-            code = binary_handler_analyze_rocprof_compute([
-                "analyze",
-                "--path",
-                workload_dir,
-                "--list-available-metrics",
-            ])
-            assert code == 0
-
-            # Test output
-            output = capsys.readouterr().out
-            assert "--list-available-metrics is deprecated" in output
-            assert "0 -> Top Stats" in output
-            assert "1 -> System Info" in output
-        finally:
-            common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.list_metrics
-def test_list_available_metrics_with_block(
-    binary_handler_analyze_rocprof_compute, capsys
-):
-    code = binary_handler_analyze_rocprof_compute([
-        "analyze",
-        "--list-available-metrics",
-        "--block",
-        "1",
-    ])
-    assert code == 1
-
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--list-available-metrics",
-            "--block",
-            "1",
-        ])
-        assert code == 1
-
         common.clean_output_dir(config["cleanup"], workload_dir)
 
 
@@ -368,70 +293,6 @@ def test_gpu_ids(binary_handler_analyze_rocprof_compute):
             workload_dir,
             "--gpu-id",
             gpu_id,
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_wave(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_wave",
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_cycle(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_cycle",
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_second(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_second",
-        ])
-        assert code == 0
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.normal_unit
-def test_normal_unit_per_kernel(binary_handler_analyze_rocprof_compute):
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--normal-unit",
-            "per_kernel",
         ])
         assert code == 0
 
@@ -769,100 +630,3 @@ def test_list_torch_operators_no_trace_data(
     assert "Total: 0 operators" in output
 
     common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.misc
-@pytest.mark.parametrize(
-    ("output_format", "output_name", "exports_per_kernel_files"),
-    [
-        pytest.param(
-            "csv",
-            "pc_sampling_source_csv",
-            True,
-            id="csv-exports-isa-and-source",
-        ),
-        pytest.param(
-            "db",
-            "pc_sampling_source_db",
-            False,
-            id="db-exports-neither",
-        ),
-    ],
-)
-def test_analyze_per_kernel_export_output_format(
-    binary_handler_analyze_rocprof_compute,
-    monkeypatch,
-    tmp_path,
-    output_format,
-    output_name,
-    exports_per_kernel_files,
-):
-    """Export each kernel's ISA and its source for CSV output only."""
-    workload_path = setup_pc_sampling_source_workload(tmp_path).resolve()
-    output_path = (tmp_path / output_name).resolve()
-    monkeypatch.chdir(tmp_path)
-
-    code = binary_handler_analyze_rocprof_compute([
-        "analyze",
-        "--path",
-        str(workload_path),
-        "--block",
-        "21",
-        "--output-format",
-        output_format,
-        "--output-name",
-        output_name,
-    ])
-
-    assert code == 0
-    workload_export_path = (
-        output_path
-        / PER_KERNEL_DIRECTORY_NAME
-        / SOURCE_WORKLOAD_NAME
-        / SOURCE_WORKLOAD_SUB_NAME
-    )
-    if not exports_per_kernel_files:
-        assert output_path.with_suffix(".db").is_file()
-        assert not (output_path / PER_KERNEL_DIRECTORY_NAME).exists()
-        return
-
-    # Every exported file sits under the absolute path the CSV records for
-    # it, so the paths below are the fixture's own capture-host paths. Each
-    # copy has its per-source-line file beside it.
-    exported_sources = {
-        Path("app/projects/rocprofiler-compute/sample/vcopy.cpp"),
-        Path(
-            "rocm-venv/lib/python3.12/site-packages/_rocm_sdk_devel"
-            "/include/hip/amd_detail/amd_hip_runtime.h"
-        ),
-    }
-    assert set(common.read_binary_file_tree(workload_export_path / "source")) == {
-        *exported_sources,
-        *(
-            source.with_name(f"{source.name}{SOURCE_LINE_FILE_SUFFIX}")
-            for source in exported_sources
-        ),
-    }
-
-    # Each ISA folder is one kernel of kernel.csv, named by its short name and
-    # its recorded uuid.
-    isa_paths = sorted(workload_export_path.rglob("isa_*.csv"))
-    assert isa_paths
-    kernel_frame = pd.read_csv(output_path / "kernel.csv")
-    assert {isa_path.parent.name for isa_path in isa_paths} <= {
-        f"{kernel_row.short_name}_uuid_{kernel_row.kernel_uuid}"
-        for kernel_row in kernel_frame.itertuples()
-    }
-
-    with isa_paths[0].open(newline="", encoding="utf-8") as isa_file:
-        header, *rows = list(csv.reader(isa_file))
-    assert header[:4] == [
-        "Instruction line number",
-        "Code object offset",
-        "Instruction line",
-        "Instruction type",
-    ]
-    assert header[-3:] == ["Source", "Code object id", "Pid"]
-    assert [row[0] for row in rows] == [
-        str(line_number) for line_number in range(1, len(rows) + 1)
-    ]

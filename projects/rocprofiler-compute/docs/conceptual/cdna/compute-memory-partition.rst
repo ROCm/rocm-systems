@@ -98,7 +98,7 @@ Logical XCD count drives:
 
 #. **Kernel active time normalization**: counters such as ``GRBM_GUI_ACTIVE``
    (GUI-active cycles) are normalized on a per-logical-XCD basis.
-#. **Total L2 channels**: ``Total L2 Channels = L2 banks per XCD × logical
+#. **Total L2 channels**: ``Total L2 Channels = L2 banks per XCD * logical
    XCDs``. This value feeds L2 bandwidth, busy, and stall metrics and their
    percent-of-peak calculations.
 
@@ -126,7 +126,7 @@ parts. Theoretical HBM bandwidth is then:
 
 .. code-block:: text
 
-   peak_hbm_bw = (max_memory_clock_MHz / 1000) × 32 × num_hbm_channels
+   peak_hbm_bw = (max_memory_clock_MHz / 1000) * 32 * num_hbm_channels
 
 .. note::
 
@@ -177,7 +177,7 @@ Example: CPX on MI300X
    * - Num XCDs
      - 1
    * - Total L2 Channels
-     - L2 banks per XCD × 1
+     - L2 banks per XCD * 1
 
 **How to read results:**
 

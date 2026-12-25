@@ -8,13 +8,16 @@
 #include "dispatch_writer.h"
 #include "input_parameters.h"
 #include "kernel_symbols_writer.h"
+#include "marker_writer.h"
 #include "output_registry.h"
 #include "sdk_callbacks.h"
 #include "sdk_wrapper.h"
 
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -66,7 +69,17 @@ void test_knobs::reset_cfg()
 
 namespace rocprofiler_compute_tool
 {
-static rocprofiler_context_id_t& get_client_ctx()
+// Services that need the HSA runtime. It starts once HSA loads, because
+// starting it earlier deadlocks forked non-GPU processes.
+static rocprofiler_context_id_t& get_post_hsa_ctx()
+{
+    static rocprofiler_context_id_t ctx{0};
+    return ctx;
+}
+
+// Services that work without the HSA runtime. It starts in tool_init, so
+// they also see what happens before HSA loads.
+static rocprofiler_context_id_t& get_pre_hsa_ctx()
 {
     static rocprofiler_context_id_t ctx{0};
     return ctx;
@@ -103,6 +116,37 @@ void kernel_dispatch_callback(rocprofiler_callback_tracing_record_t record,
     g_sdk_callbacks->kernel_dispatch_callback(record, callback_data);
 }
 
+void marker_callback(rocprofiler_callback_tracing_record_t record,
+                     rocprofiler_user_data_t* /*user_data*/,
+                     void* callback_data)
+{
+    try
+    {
+        g_sdk_callbacks->marker_callback(record, callback_data);
+    }
+    catch (...)
+    {
+        std::cerr << "[rocprofiler-compute] Failed to record a ROCTX marker\n";
+    }
+}
+
+void pc_sampling_callback(rocprofiler_context_id_t /*context_id*/,
+                          rocprofiler_buffer_id_t /*buffer_id*/,
+                          rocprofiler_record_header_t** headers,
+                          size_t                        num_headers,
+                          void*                         callback_data,
+                          uint64_t /*drop_count*/)
+{
+    try
+    {
+        g_sdk_callbacks->pc_sampling_callback(headers, num_headers, callback_data);
+    }
+    catch (...)
+    {
+        std::cerr << "[rocprofiler-compute] Failed to record PC samples\n";
+    }
+}
+
 rocprofiler_status_t collect_gpu_agents(rocprofiler_agent_version_t /*version*/,
                                         const void** agents,
                                         size_t       num_agents,
@@ -117,12 +161,15 @@ rocprofiler_status_t collect_gpu_agents(rocprofiler_agent_version_t /*version*/,
 
         gpu_agents[agent->id.handle] = agent_record_t{agent->node_id,
                                                       agent->name ? agent->name : "",
-                                                      agent->product_name ? agent->product_name : ""};
+                                                      agent->product_name ? agent->product_name : "",
+                                                      agent->runtime_visibility.hsa != 0};
     }
     return ROCPROFILER_STATUS_SUCCESS;
 }
 
-void record_gpu_agents(tool_data_t* tool_data)
+/// Lists the GPUs that rocprofiler-sdk provides. Logs an error and returns an
+/// empty list when the query fails.
+std::unordered_map<uint64_t, agent_record_t> query_gpu_agents()
 {
     std::unordered_map<uint64_t, agent_record_t> gpu_agents;
     try
@@ -131,11 +178,18 @@ void record_gpu_agents(tool_data_t* tool_data)
     }
     catch (const std::exception& error)
     {
-        // Profiling goes on without the agent table, analyze will skip this process
-        std::cerr << "[rocprofiler-compute] " << error.what() << std::endl;
-        return;
+        std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
     }
+    catch (...)
+    {
+        std::cerr << "[rocprofiler-compute] Failed to query the GPUs\n";
+    }
+    return gpu_agents;
+}
 
+void record_gpu_agents(tool_data_t* tool_data)
+{
+    auto                        gpu_agents = query_gpu_agents();
     std::lock_guard<std::mutex> lock(tool_data->mut);
     tool_data->agents = std::move(gpu_agents);
 }
@@ -156,16 +210,17 @@ void on_hsa_runtime_loaded(rocprofiler_intercept_table_t /*type*/,
         return;
 
     record_gpu_agents(static_cast<std::unique_ptr<tool_data_t>*>(user_data)->get());
-    g_sdk_wrapper->start_context(get_client_ctx());
+    g_sdk_wrapper->start_context(get_post_hsa_ctx());
 }
 
 int tool_init(rocprofiler_client_finalize_t, void* user_data)
 {
     assert(user_data);
     std::clog << "[rocprofiler-compute] In tool init\n";
-    g_sdk_wrapper->create_context(&get_client_ctx());
+    g_sdk_wrapper->create_context(&get_post_hsa_ctx());
+    g_sdk_wrapper->create_context(&get_pre_hsa_ctx());
 
-    g_sdk_wrapper->configure_callback_tracing_service(get_client_ctx(),
+    g_sdk_wrapper->configure_callback_tracing_service(get_post_hsa_ctx(),
                                                       ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT,
                                                       nullptr,
                                                       0,
@@ -174,7 +229,7 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
 
     // Always on, so a run without counters still records its dispatches.
     rocprofiler_tracing_operation_t dispatch_complete = ROCPROFILER_KERNEL_DISPATCH_COMPLETE;
-    g_sdk_wrapper->configure_callback_tracing_service(get_client_ctx(),
+    g_sdk_wrapper->configure_callback_tracing_service(get_post_hsa_ctx(),
                                                       ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
                                                       &dispatch_complete,
                                                       1,
@@ -186,12 +241,59 @@ int tool_init(rocprofiler_client_finalize_t, void* user_data)
     auto* tool_data_ptr = static_cast<std::unique_ptr<tool_data_t>*>(user_data);
     if (!tool_data_ptr->get()->requested_counters.empty())
     {
-        g_sdk_wrapper->configure_callback_dispatch_counting_service(get_client_ctx(),
+        g_sdk_wrapper->configure_callback_dispatch_counting_service(get_post_hsa_ctx(),
                                                                     dispatch_callback,
                                                                     user_data,
                                                                     record_callback,
                                                                     user_data);
     }
+
+    if (tool_data_ptr->get()->trace_markers)
+    {
+        // Ranges and marks; roctxGetThreadId opens no range.
+        constexpr std::array<rocprofiler_tracing_operation_t, 3> marker_operations{
+            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxMarkA,
+            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA,
+            ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxProcessRangeA};
+        // ROCTX ranges can open before HSA loads, around the first GPU call.
+        g_sdk_wrapper->configure_callback_tracing_service(get_pre_hsa_ctx(),
+                                                          ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API,
+                                                          marker_operations.data(),
+                                                          marker_operations.size(),
+                                                          marker_callback,
+                                                          user_data);
+    }
+
+    if (tool_data_ptr->get()->pc_sampling->enabled())
+    {
+        const auto gpu_agents      = query_gpu_agents();
+        size_t     configured_gpus = 0;
+        try
+        {
+            configured_gpus = tool_data_ptr->get()->pc_sampling->configure(get_post_hsa_ctx(),
+                                                                           gpu_agents,
+                                                                           pc_sampling_callback,
+                                                                           user_data);
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "[rocprofiler-compute] " << error.what() << '\n';
+        }
+        catch (...)
+        {
+            std::cerr << "[rocprofiler-compute] Failed to set up PC sampling\n";
+        }
+
+        // Stop before the application runs, since a run without samples is wasted.
+        if (configured_gpus == 0)
+        {
+            std::cerr << "[rocprofiler-compute] ERROR: No GPU accepts PC sampling. See the "
+                         "warnings above.\n";
+            std::exit(EXIT_FAILURE);
+        }
+    }
+
+    g_sdk_wrapper->start_context(get_pre_hsa_ctx());
     return 0;
 }
 
@@ -205,7 +307,8 @@ void tool_fini(void* user_data)
     g_tool_shutting_down.store(true, std::memory_order_release);
     assert(user_data);
     std::clog << "[rocprofiler-compute] In tool fini\n";
-    rocprofiler_stop_context(get_client_ctx());
+    rocprofiler_stop_context(get_post_hsa_ctx());
+    rocprofiler_stop_context(get_pre_hsa_ctx());
 
     auto* tool_data_ptr = static_cast<std::unique_ptr<tool_data_t>*>(user_data);
     generate_output(tool_data_ptr->get());
@@ -237,16 +340,21 @@ std::unique_ptr<tool_data_t> create_tool_data(rocprofiler_client_id_t* /*id*/)
     tool_data->dispatch_filename = generate_output_filename(output_path, DispatchWriter::kFileSuffix);
     tool_data->kernel_symbols_filename = generate_output_filename(output_path,
                                                                   KernelSymbolsWriter::kFileSuffix);
-    tool_data->agents_filename = generate_output_filename(output_path, AgentWriter::kFileSuffix);
+    tool_data->agents_filename  = generate_output_filename(output_path, AgentWriter::kFileSuffix);
+    tool_data->markers_filename = generate_output_filename(output_path, MarkerWriter::kFileSuffix);
+    tool_data->trace_markers    = g_input_parameters->get_ml_api_trace() == "1";
 
     const auto pc_sampling_method = g_input_parameters->get_pc_sampling_method();
     if (!pc_sampling_method.empty())
     {
-        const auto pc_mode     = parse_pc_sampling_mode(std::string{pc_sampling_method});
-        tool_data->pc_sampling = std::make_shared<pc_sampling_feature_t>(
-            pc_mode,
-            generate_output_filename(output_path, "_code_obj_info.json"),
-            generate_output_directory(output_path, "src"));
+        pc_sampling_settings_t settings;
+        settings.mode = parse_pc_sampling_mode(std::string{pc_sampling_method});
+        settings.interval = parse_pc_sampling_interval(g_input_parameters->get_pc_sampling_interval());
+        settings.samples_path = generate_output_filename(output_path, kPcSamplesFileSuffix);
+        settings.code_object_info_path = generate_output_filename(output_path, "_code_obj_info.json");
+        settings.source_snapshot_path = generate_output_directory(output_path, "src");
+        tool_data->pc_sampling        = std::make_shared<pc_sampling_feature_t>(std::move(settings),
+                                                                                g_sdk_wrapper);
     }
 
     // ROCPROF_COUNTERS env. var. is a string like "pmc: counter1 counter2 ..."
@@ -330,6 +438,7 @@ rocprofiler_tool_configure_result_t* rocprofiler_configure(uint32_t             
         g_output_registry.register_writer(std::make_shared<DispatchWriter>());
         g_output_registry.register_writer(std::make_shared<KernelSymbolsWriter>());
         g_output_registry.register_writer(std::make_shared<AgentWriter>());
+        g_output_registry.register_writer(std::make_shared<MarkerWriter>());
         g_output_registry.register_writer(g_tool_data->pc_sampling);
 
         g_cfg = std::make_shared<rocprofiler_tool_configure_result_t>(

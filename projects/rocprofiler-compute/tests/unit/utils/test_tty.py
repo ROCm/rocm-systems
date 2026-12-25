@@ -9,16 +9,20 @@ from io import StringIO
 from types import SimpleNamespace
 from typing import Optional
 
+import common
 import pandas as pd
 import pytest
 
 from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
+from utils import schema
 from utils.tty import (
     _render_membw_guidance,
     convert_time_columns,
     format_table_output,
     has_time_data,
+    process_table_data,
     show_all,
+    show_pc_sampling,
 )
 from utils.utils_common import strip_ansi
 
@@ -30,7 +34,6 @@ def make_args(**overrides) -> argparse.Namespace:
     defaults = {
         "debug_table_decimal": 2,
         "debug_table_view": False,
-        "normal_unit": "per_wave",
     }
     return argparse.Namespace(**{**defaults, **overrides})
 
@@ -58,9 +61,10 @@ def make_membw_panel(*, include_panel: bool = True) -> SimpleNamespace:
         if include_panel
         else {}
     )
-    arch_configs = SimpleNamespace(panel_configs=panel_configs)
+    arch_configs = schema.ArchConfig(panel_configs=panel_configs)
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={3013: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
         )
@@ -78,7 +82,7 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
         "title": "Roofline Performance Rates",
         "header": {"metric": "Metric", "value": "Value"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             400: {
                 "id": 400,
@@ -89,6 +93,7 @@ def make_roofline_panel(*, html_path: Optional[str] = None) -> SimpleNamespace:
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={401: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
             roofline_peaks=pd.DataFrame([{"peak": 1.0}]),
@@ -137,7 +142,7 @@ def original_ns_values() -> dict[str, float]:
 
 
 def test_format_table_output_suppresses_empty_column() -> None:
-    """A non-PC-sampling table with an all-'N/A' column is suppressed."""
+    """A table with an all-'N/A' column is suppressed."""
     df = pd.DataFrame({"Metric": ["a", "b"], "Value": ["N/A", "N/A"]})
     content = format_table_output(
         make_args(),
@@ -149,42 +154,46 @@ def test_format_table_output_suppresses_empty_column() -> None:
     assert content == ""
 
 
-def test_format_table_output_keeps_pc_sampling_table_21_1() -> None:
-    """PC sampling table 21.1 is shown even with an all-'N/A' percentage column."""
-    df = pd.DataFrame({
-        "Kernel_Name": ["vecCopy", "vecAdd"],
-        "count": [3, 1],
-        "wave_occupancy_percent": ["N/A", "N/A"],
-    })
-    content = format_table_output(
-        make_args(),
-        {"id": 2101, "title": "PC Sampling"},
-        df,
-        "pc_sampling_table",
-        runs={"only": object()},
+def test_show_pc_sampling_prints_heading_stall_link_and_table() -> None:
+    """The PC sampling table follows its heading and the stall reason link."""
+    workload = SimpleNamespace(
+        pc_sampling=pd.DataFrame({
+            "Kernel_Name": ["vecCopy", "vecAdd"],
+            "count": [3, 1],
+        })
     )
-    assert content != ""
-    assert "vecCopy" in content
-    assert content.index("Stall reason definitions:") < content.index("vecCopy")
+    rendered_output = StringIO()
+
+    show_pc_sampling(make_args(), workload, rendered_output)
+
+    text = rendered_output.getvalue()
+    assert text.index("PC Sampling") < text.index("Stall reason definitions:")
+    assert text.index("Stall reason definitions:") < text.index("vecCopy")
 
 
-def test_format_table_output_scales_bytes_per_second() -> None:
+def test_process_table_data_scales_bandwidth_before_rounding() -> None:
     df = pd.DataFrame({
-        "Metric": ["DRAM Read Bandwidth"],
-        "Value": [1e9],
-        "Unit": ["Bytes/s"],
+        "Metric": ["sL1D-GL1 Read Bandwidth"],
+        "Value": [0.0505],
+        "Unit": ["GB/s"],
+        "Peak": [2866.176],
     })
+    runs = {"run": SimpleNamespace(dfs={1301: df})}
 
-    content = format_table_output(
-        make_args(),
-        {"id": 300, "title": "Memory Chart"},
-        df,
+    scaled = process_table_data(
+        make_args(time_unit=None),
+        runs,
+        {"id": 1301},
         "metric_table",
-        runs={"only": object()},
+        ["Value", "Peak"],
+        scale_bandwidth=True,
     )
 
-    assert "GB/s" in content
-    assert "1000000000" not in content
+    assert scaled.iloc[0][["Value", "Unit", "Peak"]].tolist() == [
+        50.5,
+        "MB/s",
+        2866176.0,
+    ]
 
 
 def test_has_time_data_detection() -> None:
@@ -387,7 +396,6 @@ def test_show_all_membw_analysis_panel_gate(
     args = argparse.Namespace(
         debug_table_decimal=2,
         filter_metrics=None,
-        normal_unit="per_wave",
         path=[["fixture"]],
         time_unit="ns",
         debug_table_view=False,
@@ -402,7 +410,7 @@ def test_show_all_membw_analysis_panel_gate(
         "title": "EA Interface",
         "header": {"metric": "Metric", "value": "Avg", "unit": "Unit"},
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             3000: {
                 "id": 3000,
@@ -413,6 +421,7 @@ def test_show_all_membw_analysis_panel_gate(
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={3013: metric_dataframe} if membw_analysis else {},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx950"}]),
         )
@@ -456,32 +465,34 @@ def test_show_all_membw_analysis_panel_gate(
 def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The chart gets the evaluated values, not the table values rounded for display."""
+    """The chart gets the evaluated values, not the table values rounded for display,
+    and the values and units by metric library id."""
+    common.use_toy_memory_chart_view(monkeypatch, "gfx1250", "toy.rd_bw", "toy.hit")
     args = argparse.Namespace(
         debug_table_decimal=2,
         filter_metrics=None,
         membw_analysis=False,
-        normal_unit="per_wave",
         path=[["fixture"]],
         time_unit="ns",
         debug_table_view=False,
     )
     metric_dataframe = pd.DataFrame({
-        "Metric_ID": ["3.1.0", "3.1.1"],
+        "Metric_View_ID": ["3.1.0", "3.1.1"],
+        "Metric_ID": ["toy.rd_bw", "toy.hit"],
         "Metric": ["DRAM Read Bandwidth", "L2 Hit"],
-        "Value": [512e9, 34.2468],
-        "Unit": ["Bytes/s", "Percent"],
-    }).set_index("Metric_ID")
+        "Value": [512.0, 34.2468],
+        "Unit": ["GB/s", "Percent"],
+    }).set_index("Metric_View_ID")
     table_config = {
         "id": 301,
         "title": "Instruction Cache",
         "header": {"metric": "Metric", "value": "Value", "unit": "Unit"},
         "metric": {
-            "DRAM Read Bandwidth": {"value": "X", "unit": "Bytes/s"},
+            "DRAM Read Bandwidth": {"value": "X", "unit": "GB/s"},
             "L2 Hit": {"value": "Y", "unit": "Percent"},
         },
     }
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,
@@ -492,6 +503,7 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={301: metric_dataframe},
             sys_info=pd.DataFrame([{"gpu_arch": "gfx1250"}]),
         )
@@ -518,10 +530,10 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     # Values are unscaled and unrounded; units are the config's, not the display's
     assert calls == [
         (
-            {"3.1.0": 512e9, "3.1.1": 34.2468},
-            "3. Memory Chart (Normalization: per_wave)",
+            {"toy.rd_bw": 512.0, "toy.hit": 34.2468},
+            "3. Memory Chart",
             "gfx1250",
-            {"3.1.0": "Bytes/s", "3.1.1": "Percent"},
+            {"toy.rd_bw": "GB/s", "toy.hit": "Percent"},
         )
     ]
     assert "rendered gfx1250 memory chart" in rendered_output.getvalue()
@@ -609,8 +621,12 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     """A mem-chart-only panel emits the merged chart, or tables under
     --debug-table-view or on an architecture without a chart layout."""
     mem_chart_marker = "rendered memory chart"
-    df = pd.DataFrame({"Metric_ID": ["3.1.0"], "Metric": ["Metric A"], "Value": [1]})
-    df = df.set_index("Metric_ID")
+    df = pd.DataFrame({
+        "Metric_View_ID": ["3.1.0"],
+        "Metric_ID": ["toy.a"],
+        "Metric": ["Metric A"],
+        "Value": [1],
+    }).set_index("Metric_View_ID")
     monkeypatch.setattr("utils.tty.process_table_data", lambda *_a, **_k: df)
     monkeypatch.setattr(
         "utils.tty.plot_mem_chart",
@@ -618,7 +634,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     )
     rendered_output = StringIO()
 
-    arch_configs = SimpleNamespace(
+    arch_configs = schema.ArchConfig(
         panel_configs={
             300: {
                 "id": 300,
@@ -637,6 +653,7 @@ def test_show_all_debug_table_view_replaces_memory_chart_panel(
     )
     runs = {
         "fixture": SimpleNamespace(
+            pc_sampling=pd.DataFrame(),
             dfs={301: df},
             sys_info=pd.DataFrame([{"gpu_arch": gpu_arch}]),
         )

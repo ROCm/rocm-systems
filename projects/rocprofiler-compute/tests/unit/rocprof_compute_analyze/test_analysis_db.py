@@ -25,8 +25,18 @@ from pc_sampling import (
     per_source_line_export,
     source_snapshot_analysis,
 )
-from pc_sampling.code_object_analysis import CodeObjectInstruction, CodeObjectSymbol
-from pc_sampling.pc_sampling_analysis import SOURCE_LINE_MISSING, InstructionLineRecord
+from pc_sampling.code_object_analysis import (
+    CodeObjectInstruction,
+    CodeObjectSymbol,
+    load_code_object_disassemblies,
+)
+from pc_sampling.pc_samples import WorkloadPcSamples, pc_samples_from_sdk_json
+from pc_sampling.pc_sampling_analysis import (
+    SOURCE_LINE_MISSING,
+    InstructionLineRecord,
+    SampleCountsRecord,
+    aggregate_pc_sampling,
+)
 from rocprof_compute_analyze.analysis_db import (
     SourceFrameCollector,
     db_analysis,
@@ -132,6 +142,54 @@ def make_colliding_pc_sampling_tool_data(process_id: int, sample_count: int):
     return tool_data
 
 
+def make_pc_samples(tool_data_records, workload_path, gpu_arch="gfx942"):
+    """Build the PC samples of a workload, with its code object info files."""
+    disassemblies = load_code_object_disassemblies(workload_path)
+    return WorkloadPcSamples(
+        gpu_arch=gpu_arch,
+        processes=[
+            pc_samples_from_sdk_json(
+                tool_data, disassemblies.get(tool_data["metadata"]["pid"], [])
+            )
+            for tool_data in tool_data_records
+        ],
+    )
+
+
+def set_pc_samples(analyzer, pc_samples_per_workload, sys_info=None):
+    """Give the analyzer the PC samples of its workloads and their aggregation."""
+    analyzer._pc_samples_per_workload = pc_samples_per_workload
+    analyzer._pc_sampling_records_per_workload = {
+        workload_path: aggregate_pc_sampling(pc_samples, sys_info or {})
+        for workload_path, pc_samples in pc_samples_per_workload.items()
+    }
+
+
+def make_instruction_line_record(**fields):
+    """Build a sampled instruction line with small counts and no percents."""
+    return InstructionLineRecord(**{
+        "code_object_offset": 0x10,
+        "kernel_name": "vecCopy",
+        "instruction": "v_mov_b32_e32 v1, 0",
+        "source": SOURCE_LINE_MISSING,
+        "total_count": 1,
+        "issue_count": 1,
+        "stall_count": 0,
+        "stall_reasons": {},
+        "sdk_instruction_types": {},
+        "active_thread_percent": None,
+        "wave_occupancy_percent": None,
+        "hardware_instruction_type": None,
+        "sample_waves": 1.0,
+        "hole_percent": None,
+        "active_percent": None,
+        "hotspot_percent": None,
+        "valu_active_percent": None,
+        "matrix_active_percent": None,
+        **fields,
+    })
+
+
 def make_source_frame_collector(workload, workload_path="/fake/workload"):
     """Build a collector for tests that call the insert paths directly."""
     return SourceFrameCollector(Path(workload_path), workload)
@@ -145,10 +203,7 @@ def make_pc_sampling_database_analyzer(
     sys_info_row=None,
 ):
     """Build a database analyzer configured for sampling-only workloads."""
-    analyzer = db_analysis(
-        SimpleNamespace(output_name=None, output_format="database"),
-        {},
-    )
+    analyzer = db_analysis(SimpleNamespace(output_name=None, output_format="database"))
     analyzer._runs = {
         workload_path: schema.Workload(
             sys_info=pd.DataFrame([
@@ -165,13 +220,20 @@ def make_pc_sampling_database_analyzer(
         for workload_path in tool_data_per_workload
     }
     analyzer._roofline_ceilings_per_workload = {}
-    analyzer._profiling_config = {"filter_blocks": ["pc_sampling"]}
-    analyzer._pc_sampling_tool_data_per_workload = tool_data_per_workload
+    analyzer._profiling_config = {"pc_sampling": True, "filter_blocks": []}
+    set_pc_samples(
+        analyzer,
+        {
+            workload_path: make_pc_samples(tool_data_records, workload_path)
+            for workload_path, tool_data_records in tool_data_per_workload.items()
+        },
+        sys_info_row,
+    )
     analyzer._dispatch_data_per_workload = {
         workload_path: analyzer._build_pc_sampling_dispatch_data(
-            tool_data_records, analyzer._runs[workload_path]
+            pc_samples.processes, analyzer._runs[workload_path]
         )
-        for workload_path, tool_data_records in tool_data_per_workload.items()
+        for workload_path, pc_samples in (analyzer._pc_samples_per_workload.items())
     }
     analyzer._roofline_data_per_kernel = {}
     return analyzer
@@ -195,20 +257,24 @@ def make_counter_backed_database_analyzer(
     workload_path,
     filter_blocks,
     tool_data_records,
+    pc_sampling=False,
 ):
     """Build a counter-backed analyzer with optional sampling records."""
-    analyzer = db_analysis(
-        SimpleNamespace(output_name=None, output_format="database"),
-        {},
-    )
+    analyzer = db_analysis(SimpleNamespace(output_name=None, output_format="database"))
     analyzer._runs = {
         workload_path: schema.Workload(
             sys_info=pd.DataFrame([{"gpu_arch": "gfx942"}]),
         )
     }
     analyzer._roofline_ceilings_per_workload = {}
-    analyzer._profiling_config = {"filter_blocks": filter_blocks}
-    analyzer._pc_sampling_tool_data_per_workload = {workload_path: tool_data_records}
+    analyzer._profiling_config = {
+        "pc_sampling": pc_sampling,
+        "filter_blocks": filter_blocks,
+    }
+    set_pc_samples(
+        analyzer,
+        {workload_path: make_pc_samples(tool_data_records, workload_path)},
+    )
     analyzer._dispatch_data_per_workload = {
         workload_path: pd.DataFrame([
             {
@@ -634,7 +700,7 @@ def test_calc_builtin_vars_processes_per_xcd_first():
         return_value="MI300",
     ):
         with patch(
-            "utils.utils_counter_defs.Collectables.of_arch",
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
             return_value=mock_builtin_vars,
         ):
             db_analysis.calc_builtin_vars(
@@ -666,7 +732,7 @@ def test_calc_builtin_vars_with_dataframe_expressions():
         return_value="MI300",
     ):
         with patch(
-            "utils.utils_counter_defs.Collectables.of_arch",
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
             return_value=mock_builtin_vars,
         ):
             db_analysis.calc_builtin_vars(
@@ -717,7 +783,10 @@ def test_calc_dataframe_expressions_applies_evaluate_to_rows():
         ],
     })
 
-    with patch("utils.utils_counter_defs.Collectables.of_arch", return_value={}):
+    with patch(
+        "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
+        return_value={},
+    ):
         result = db_analysis.calc_dataframe_expressions(pmc_df, sys_info, expression_df)
 
     assert isinstance(result, pd.Series)
@@ -750,7 +819,7 @@ def test_calc_dataframe_expressions_with_builtin_vars():
         return_value="MI300",
     ):
         with patch(
-            "utils.utils_counter_defs.Collectables.of_arch",
+            "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
             return_value=mock_builtin_vars,
         ):
             result = db_analysis.calc_dataframe_expressions(
@@ -779,7 +848,10 @@ def test_calc_dataframe_expressions_reads_each_row_from_its_pass():
         ],
     })
 
-    with patch("utils.utils_counter_defs.Collectables.of_arch", return_value={}):
+    with patch(
+        "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
+        return_value={},
+    ):
         result = db_analysis.calc_dataframe_expressions(
             pmc_df, {"gpu_arch": "gfx942"}, expression_df, pass_tables=pass_tables
         )
@@ -813,7 +885,8 @@ def test_calc_dataframe_expressions_reads_each_collectable_from_its_own_pass():
     })
 
     with patch(
-        "utils.utils_counter_defs.Collectables.of_arch", return_value=collectables
+        "rocprof_compute_soc.metric_library.loader.Collectables.of_arch",
+        return_value=collectables,
     ):
         result = db_analysis.calc_dataframe_expressions(
             pmc_df, {"gpu_arch": "gfx942"}, expression_df, pass_tables=pass_tables
@@ -851,13 +924,14 @@ def test_calc_metrics_data_builds_rows_and_preserves_schema():
     workload_path = "/fake/workload"
     metric_df = pd.DataFrame(
         {
+            "Metric_ID": ["dispatch.grid_size"],
             "Metric": ["Grid Size"],
             "Avg": [" 10 "],
             "Min": [" 5 "],
             "Max": [" 20 "],
             "Unit": ["Work items"],
         },
-        index=pd.Index(["7.1.0"], name="Metric_ID"),
+        index=pd.Index(["7.1.0"], name="Metric_View_ID"),
     )
     arch_config = schema.ArchConfig()
     # Table 1 has no Metric column and is skipped; table 701 maps to
@@ -877,7 +951,7 @@ def test_calc_metrics_data_builds_rows_and_preserves_schema():
         }
     }
 
-    analyzer = db_analysis(MagicMock(verbose=0), {})
+    analyzer = db_analysis(MagicMock(verbose=0))
     analyzer._pmc_df_per_workload = {workload_path: pd.DataFrame({"Counter1": [1]})}
     analyzer._runs = {
         workload_path: MagicMock(sys_info=pd.DataFrame([{"gpu_arch": "gfx942"}]))
@@ -889,6 +963,7 @@ def test_calc_metrics_data_builds_rows_and_preserves_schema():
     info = metrics_info[workload_path]
     assert "pct_of_peak" in info.columns
     assert list(info["metric_id"]) == ["7.1.0"]
+    assert list(info["metric_library_id"]) == ["dispatch.grid_size"]
     assert list(info["name"]) == ["Grid Size"]
     assert list(info["table_name"]) == ["Wavefront"]
     assert list(info["sub_table_name"]) == ["Wavefront Launch Stats"]
@@ -916,7 +991,7 @@ def test_calc_pmc_df_data_reads_compressed_results(tmp_path):
     """The reader consumes compressed rocpd result artifacts."""
     common.write_result_csv(tmp_path, LONG_FORM_PMC_PERF)
 
-    analyzer = db_analysis(MagicMock(verbose=0), {})
+    analyzer = db_analysis(MagicMock(verbose=0))
     analyzer._runs = {str(tmp_path): MagicMock()}
     analyzer._profiling_config = {}
 
@@ -928,7 +1003,7 @@ def test_calc_pmc_df_data_reads_compressed_results(tmp_path):
 
 def test_calc_pmc_df_data_skips_workload_without_results(tmp_path):
     """A workload with no counter artifacts, such as a PC-sampling-only run."""
-    analyzer = db_analysis(MagicMock(verbose=0), {})
+    analyzer = db_analysis(MagicMock(verbose=0))
     analyzer._runs = {str(tmp_path): MagicMock()}
     analyzer._profiling_config = {}
 
@@ -961,7 +1036,7 @@ def test_calc_metrics_data_exports_qualified_per_channel_names():
         }
     }
 
-    analyzer = db_analysis(MagicMock(), {})
+    analyzer = db_analysis(MagicMock())
     analyzer._pmc_df_per_workload = {workload_path: pd.DataFrame({"Counter1": [1]})}
     analyzer._runs = {
         workload_path: MagicMock(sys_info=pd.DataFrame([{"gpu_arch": "gfx942"}]))
@@ -1136,52 +1211,8 @@ class TestDerivePctOfPeakValues:
 # =============================================================================
 
 
-def test_validate_dual_issue_metrics_emits_warning_above_peak():
-    """Long-format VALU Utilization above peak triggers the dual-issue warning."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_called_once()
-    msg = console_warning_mock.call_args.args[0]
-    assert "VALU Utilization can go up to 200%" in msg
-
-
-def test_validate_dual_issue_metrics_silent_below_peak():
-    """Below-peak VALU Utilization stays silent."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [80.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_not_called()
-
-
-def test_validate_dual_issue_metrics_uses_peak_empirical_fallback():
-    """Peak (Empirical) wins when present; falls back to Peak otherwise."""
+def test_validate_dual_issue_metrics_reads_the_workload_values():
+    """The check reads a candidate's value and peak from the workload values."""
     arch_config = make_dual_issue_arch_config(
         "VALU FLOPs (F64)", peak_col="Peak (Empirical)"
     )
@@ -1203,50 +1234,6 @@ def test_validate_dual_issue_metrics_uses_peak_empirical_fallback():
     console_warning_mock.assert_called_once()
     msg = console_warning_mock.call_args.args[0]
     assert "VALU FLOPs can exceed the peak value" in msg
-
-
-def test_validate_dual_issue_metrics_appends_valu2_suffix_on_gfx950():
-    """gfx950 with non-zero SQ_ACTIVE_INST_VALU2 appends the confirmation."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"SQ_ACTIVE_INST_VALU2": [1, 2, 3]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx950"},
-            workload_values_df,
-            arch_config,
-        )
-
-    msg = console_warning_mock.call_args.args[0]
-    assert "Dual-issue activity detected via SQ_ACTIVE_INST_VALU2 counter" in msg
-
-
-def test_validate_dual_issue_metrics_skips_non_metric_table_dfs():
-    """dfs entries whose dfs_type is not metric_table are ignored."""
-    arch_config = make_dual_issue_arch_config("VALU Utilization")
-    arch_config.dfs_type = {201: "raw_csv_table"}
-    workload_values_df = pd.DataFrame({
-        "metric_id": ["1.1", "1.1"],
-        "value_name": ["Value", "Peak"],
-        "value": [150.0, 100.0],
-    })
-    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [1000]})
-
-    with patch("utils.metrics.common.console_warning") as console_warning_mock:
-        db_analysis.validate_dual_issue_metrics(
-            pmc_df,
-            {"gpu_arch": "gfx942"},
-            workload_values_df,
-            arch_config,
-        )
-
-    console_warning_mock.assert_not_called()
 
 
 # =============================================================================
@@ -1318,8 +1305,8 @@ def test_add_pc_sampling_data_no_tool_data_is_noop(db_session):
     """A workload without tool data inserts no rows."""
     workload = orm.Workload(name="w", sub_name="s")
     db_session.add(workload)
-    analyzer = db_analysis(MagicMock(), {})
-    analyzer._pc_sampling_tool_data_per_workload = {"/fake/workload": []}
+    analyzer = db_analysis(MagicMock())
+    set_pc_samples(analyzer, {"/fake/workload": WorkloadPcSamples("gfx942", [])})
 
     code_object_stores = analyzer.add_pc_sampling_data(
         "/fake/workload",
@@ -1348,10 +1335,11 @@ def test_add_pc_sampling_data_populates_and_attributes_kernels(db_session):
     for kernel in kernel_objs.values():
         db_session.add(kernel)
 
-    analyzer = db_analysis(MagicMock(), {})
-    analyzer._pc_sampling_tool_data_per_workload = {
-        workload_path: [make_pc_sampling_tool_data()]
-    }
+    analyzer = db_analysis(MagicMock())
+    set_pc_samples(
+        analyzer,
+        {workload_path: make_pc_samples([make_pc_sampling_tool_data()], workload_path)},
+    )
     code_object_stores = analyzer.add_pc_sampling_data(
         workload_path,
         workload,
@@ -1468,10 +1456,15 @@ def test_add_pc_sampling_data_separates_shared_code_object_ids_across_pids(
     second_tool_data["metadata"]["pid"] = 99
     second_tool_data["code_objects"][0]["load_base"] = 0x3000
 
-    analyzer = db_analysis(MagicMock(), {})
-    analyzer._pc_sampling_tool_data_per_workload = {
-        workload_path: [first_tool_data, second_tool_data]
-    }
+    analyzer = db_analysis(MagicMock())
+    set_pc_samples(
+        analyzer,
+        {
+            workload_path: make_pc_samples(
+                [first_tool_data, second_tool_data], workload_path
+            )
+        },
+    )
     code_object_stores = analyzer.add_pc_sampling_data(
         workload_path,
         workload,
@@ -1518,17 +1511,15 @@ def test_run_analysis_scopes_pc_sampling_uuids_by_process(db_session):
     workload = schema.Workload(
         sys_info=pd.DataFrame([{"gpu_arch": "gfx942"}]),
     )
-    analyzer = db_analysis(
-        SimpleNamespace(output_name=None, output_format="database"),
-        {},
-    )
+    analyzer = db_analysis(SimpleNamespace(output_name=None, output_format="database"))
     analyzer._runs = {workload_path: workload}
     analyzer._roofline_ceilings_per_workload = {}
-    analyzer._profiling_config = {"filter_blocks": ["pc_sampling"]}
-    analyzer._pc_sampling_tool_data_per_workload = {workload_path: tool_data_records}
+    analyzer._profiling_config = {"pc_sampling": True, "filter_blocks": []}
+    pc_samples = make_pc_samples(tool_data_records, workload_path)
+    set_pc_samples(analyzer, {workload_path: pc_samples})
     analyzer._dispatch_data_per_workload = {
         workload_path: analyzer._build_pc_sampling_dispatch_data(
-            tool_data_records, workload
+            pc_samples.processes, workload
         )
     }
     analyzer._roofline_data_per_kernel = {}
@@ -1705,15 +1696,18 @@ def test_run_analysis_materialized_views_keep_pc_sampling_origins(
                 ON kernel_symbol.code_object_uuid = code_object.code_object_uuid
             WHERE code_object.code_object_uuid IS NULL
         """,
-        "sample_state_to_instruction_or_source_line": """
+        "sample_state_to_owner": """
             SELECT COUNT(*)
             FROM compute_pc_sample_state AS sample_state
             LEFT JOIN compute_instruction_line AS instruction_line
                 ON sample_state.instruction_uuid = instruction_line.instruction_uuid
             LEFT JOIN compute_source_line AS source_line
                 ON sample_state.source_line_uuid = source_line.source_line_uuid
+            LEFT JOIN compute_kernel AS kernel
+                ON sample_state.kernel_uuid = kernel.kernel_uuid
             WHERE instruction_line.instruction_uuid IS NULL
                 AND source_line.source_line_uuid IS NULL
+                AND kernel.kernel_uuid IS NULL
         """,
         "stall_reason_to_state_and_lookup": """
             SELECT COUNT(*)
@@ -1888,8 +1882,9 @@ def test_run_analysis_keeps_mixed_counter_and_pc_sampling_ownership(
 
     analyzer = make_counter_backed_database_analyzer(
         workload_path,
-        ["1", "pc_sampling"],
+        ["1"],
         tool_data_records,
+        pc_sampling=True,
     )
     analyzer._roofline_data_per_kernel = {
         workload_path: pd.DataFrame([{"kernel_name": "vecCopy", "total_flops": 64.0}])
@@ -1899,6 +1894,7 @@ def test_run_analysis_keeps_mixed_counter_and_pc_sampling_ownership(
             {
                 "name": "Counter metric",
                 "metric_id": "1.1",
+                "metric_library_id": "toy.counter",
                 "description": "Counter-derived value",
                 "unit": "cycles",
                 "table_name": "Counter",
@@ -2012,8 +2008,9 @@ def test_run_analysis_does_not_register_filtered_pc_sampling_symbols(
     workload_path = str(tmp_path)
     analyzer = make_counter_backed_database_analyzer(
         workload_path,
-        ["1", "pc_sampling"],
+        ["1"],
         [make_pc_sampling_tool_data()],
+        pc_sampling=True,
     )
 
     run_analysis_with_existing_database(analyzer)
@@ -2530,10 +2527,15 @@ def test_add_code_object_isa_adds_unsampled_lines(db_session):
         for kernel in kernel_objs.values():
             db_session.add(kernel)
 
-        analyzer = db_analysis(MagicMock(), {})
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [make_pc_sampling_tool_data()]
-        }
+        analyzer = db_analysis(MagicMock())
+        set_pc_samples(
+            analyzer,
+            {
+                workload_path: make_pc_samples(
+                    [make_pc_sampling_tool_data()], workload_path
+                )
+            },
+        )
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload)
         code_object_stores = analyzer.add_pc_sampling_data(
@@ -2644,10 +2646,15 @@ def test_add_code_object_isa_scopes_unsampled_code_objects_by_process(db_session
         }
         db_session.add_all(kernel_objs.values())
 
-        analyzer = db_analysis(MagicMock(), {})
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [first_tool_data, second_tool_data]
-        }
+        analyzer = db_analysis(MagicMock())
+        set_pc_samples(
+            analyzer,
+            {
+                workload_path: make_pc_samples(
+                    [first_tool_data, second_tool_data], workload_path
+                )
+            },
+        )
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload, workload_path)
         code_object_stores = analyzer.add_pc_sampling_data(
@@ -2723,8 +2730,11 @@ def test_add_code_object_isa_skips_code_object_without_load_base(db_session):
         db_session.add(helper)
         kernel_objs = {"helper": helper}
 
-        analyzer = db_analysis(MagicMock(), {})
-        analyzer._pc_sampling_tool_data_per_workload = {workload_path: [tool_data]}
+        analyzer = db_analysis(MagicMock())
+        set_pc_samples(
+            analyzer,
+            {workload_path: make_pc_samples([tool_data], workload_path)},
+        )
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload)
         code_object_stores = analyzer.add_pc_sampling_data(
@@ -2814,10 +2824,15 @@ def test_add_code_object_isa_scopes_duplicate_offsets_by_process(db_session):
         for kernel in kernel_objs.values():
             db_session.add(kernel)
 
-        analyzer = db_analysis(MagicMock(), {})
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [first_tool_data, second_tool_data]
-        }
+        analyzer = db_analysis(MagicMock())
+        set_pc_samples(
+            analyzer,
+            {
+                workload_path: make_pc_samples(
+                    [first_tool_data, second_tool_data], workload_path
+                )
+            },
+        )
         kernel_symbols = {}
         source_frames = make_source_frame_collector(workload)
         code_object_stores = analyzer.add_pc_sampling_data(
@@ -2927,10 +2942,15 @@ def test_add_code_object_isa_requires_process_local_dispatch(db_session):
         }
         db_session.add_all(kernel_objs.values())
 
-        analyzer = db_analysis(MagicMock(), {})
-        analyzer._pc_sampling_tool_data_per_workload = {
-            workload_path: [first_tool_data, second_tool_data]
-        }
+        analyzer = db_analysis(MagicMock())
+        set_pc_samples(
+            analyzer,
+            {
+                workload_path: make_pc_samples(
+                    [first_tool_data, second_tool_data], workload_path
+                )
+            },
+        )
         code_object_stores = {}
         analyzer.add_code_object_isa(
             workload_path,
@@ -2966,10 +2986,11 @@ def test_add_pc_sampling_data_drops_lines_without_kernel(db_session):
     kernel_objs = {"vecCopy": orm.Kernel(kernel_name="vecCopy", workload=workload)}
     db_session.add(kernel_objs["vecCopy"])
 
-    analyzer = db_analysis(MagicMock(), {})
-    analyzer._pc_sampling_tool_data_per_workload = {
-        workload_path: [make_pc_sampling_tool_data()]
-    }
+    analyzer = db_analysis(MagicMock())
+    set_pc_samples(
+        analyzer,
+        {workload_path: make_pc_samples([make_pc_sampling_tool_data()], workload_path)},
+    )
     analyzer.add_pc_sampling_data(
         workload_path,
         workload,
@@ -3102,7 +3123,7 @@ def read_per_kernel_isa_file(result_path, kernel_row, code_object_id=5, pid=42):
 
 def stall_reason_columns(header):
     """Return the pivoted stall-reason columns of one ISA header."""
-    return header[header.index("Active thread percent") + 1 : header.index("Source")]
+    return header[header.index("Hotspot percent") + 1 : header.index("Source")]
 
 
 def per_kernel_isa_paths(result_path):
@@ -3178,11 +3199,15 @@ def test_run_analysis_isa_file_carries_the_kernels_sampled_lines(
         "Code object offset",
         "Instruction line",
         "Instruction type",
+        "Hardware instruction type",
         "Total count",
         "Issue count",
         "Stall count",
         "Wave occupancy percent",
         "Active thread percent",
+        "Hole percent",
+        "Active percent",
+        "Hotspot percent",
         "Stall WAITCNT",
         "Source",
         "Code object id",
@@ -3194,9 +3219,13 @@ def test_run_analysis_isa_file_carries_the_kernels_sampled_lines(
             str(0x10),
             "v_mov",
             "",
+            "",
             "1",
             "0",
             "1",
+            "",
+            "",
+            "",
             "",
             "",
             "1",
@@ -3298,7 +3327,7 @@ def test_run_analysis_isa_carries_no_stall_columns_for_host_trap(tmp_path):
 
     assert stall_reason_columns(header) == []
     # host_trap knows the sample landed, but not whether the wave issued.
-    assert rows[0][4:7] == ["1", "", ""]
+    assert rows[0][5:8] == ["1", "", ""]
 
 
 def test_run_analysis_writes_source_line_counts_beside_the_source_copy(tmp_path):
@@ -3355,11 +3384,27 @@ def test_run_analysis_writes_source_line_counts_beside_the_source_copy(tmp_path)
         "Stall count",
         "Wave occupancy percent",
         "Active thread percent",
+        "Hole percent",
+        "Active percent",
+        "Hotspot percent",
         "Stall WAITCNT",
         "ISA references",
     ]
     assert rows == [
-        ["", "Unattributable instructions", "1", "", "", "", "", "", f"{isa_file}:2"],
+        [
+            "",
+            "Unattributable instructions",
+            "1",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            f"{isa_file}:2",
+        ],
         [
             "1",
             "int first;",
@@ -3368,11 +3413,14 @@ def test_run_analysis_writes_source_line_counts_beside_the_source_copy(tmp_path)
             "1",
             "",
             "",
+            "",
+            "",
+            "",
             "1",
             f"{isa_file}:1",
         ],
-        ["2", "int second;", "", "", "", "", "", "", ""],
-        ["3", "int third;", "", "", "", "", "", "", ""],
+        ["2", "int second;", "", "", "", "", "", "", "", "", "", ""],
+        ["3", "int third;", "", "", "", "", "", "", "", "", "", ""],
     ]
 
 
@@ -3501,19 +3549,7 @@ def test_both_instruction_line_paths_share_one_instruction_type(db_session):
     kernel_symbols = {}
 
     db_analysis._add_instruction_line(
-        InstructionLineRecord(
-            code_object_offset=0x10,
-            kernel_name="vecCopy",
-            instruction="v_mov_b32_e32 v1, 0",
-            source=SOURCE_LINE_MISSING,
-            total_count=1,
-            issue_count=1,
-            stall_count=0,
-            stall_reasons={},
-            inst_types={},
-            active_thread_percent=None,
-            wave_occupancy_percent=None,
-        ),
+        make_instruction_line_record(),
         code_object_store,
         kernel,
         kernel_symbols,
@@ -3562,6 +3598,83 @@ def test_both_instruction_line_paths_share_one_instruction_type(db_session):
     }
     # The two VALU lines share one lookup row.
     assert db_session.query(orm.InstructionTypeLookup).count() == 2
+
+
+def test_sampled_instruction_line_keeps_its_hardware_type_and_percents(db_session):
+    """The sample state of an instruction line links its hardware type once."""
+    workload = orm.Workload(name="w", sub_name="s")
+    kernel = orm.Kernel(kernel_name="vecCopy", workload=workload)
+    code_object_store = orm.CodeObjectStore(
+        workload=workload, pid=42, code_object_id=5, load_base=0x1000
+    )
+    db_session.add_all([workload, kernel, code_object_store])
+    source_frames = make_source_frame_collector(workload)
+    kernel_symbols = {}
+    record = make_instruction_line_record(
+        instruction="buffer_load_dword v1, v2",
+        hardware_instruction_type="VMEM_TEX",
+        hole_percent=1.5,
+        active_percent=2.5,
+        hotspot_percent=4.0,
+        valu_active_percent=0.5,
+        matrix_active_percent=0.25,
+    )
+
+    for offset in (0x10, 0x20):
+        db_analysis._add_instruction_line(
+            record._replace(code_object_offset=offset),
+            code_object_store,
+            kernel,
+            kernel_symbols,
+            source_frames,
+        )
+    db_session.commit()
+
+    states = db_session.query(orm.PCSampleState).all()
+    assert [
+        (
+            state.hardware_instruction_type_lookup.text,
+            state.hole_percent,
+            state.active_percent,
+            state.hotspot_percent,
+            state.valu_active_percent,
+            state.matrix_active_percent,
+        )
+        for state in states
+    ] == [("VMEM_TEX", 1.5, 2.5, 4.0, 0.5, 0.25)] * 2
+    assert db_session.query(orm.HardwareInstructionTypeLookup).count() == 1
+
+
+def test_add_pc_sample_state_stores_a_kernel_row(db_session):
+    """The PCSampleState of a kernel keeps its VALU and MATRIX active percents and
+    its stall reasons."""
+    workload = orm.Workload(name="w", sub_name="s")
+    kernel = orm.Kernel(kernel_name="vecCopy", workload=workload)
+    db_session.add_all([workload, kernel])
+    sample_counts = SampleCountsRecord(
+        total_count=8,
+        issue_count=5,
+        stall_count=3,
+        stall_reasons={"WAITCNT": 3},
+        active_thread_percent=50.0,
+        wave_occupancy_percent=25.0,
+        hole_percent=10.0,
+        active_percent=20.0,
+        hotspot_percent=30.0,
+        valu_active_percent=12.5,
+        matrix_active_percent=7.5,
+    )
+
+    db_analysis._add_pc_sample_state(sample_counts, kernel_row=kernel)
+    db_session.commit()
+
+    state = kernel.pc_sample_state
+    assert state.instruction_uuid is None
+    assert state.source_line_uuid is None
+    assert (state.valu_active_percent, state.matrix_active_percent) == (12.5, 7.5)
+    assert {
+        reason.stall_reason_lookup.text: reason.count for reason in state.stall_reasons
+    } == {"WAITCNT": 3}
 
 
 def test_calc_roofline_data_includes_all_kernels(monkeypatch):
@@ -3701,3 +3814,52 @@ def test_run_analysis_stores_null_for_an_arch_without_a_layout(db_session, tmp_p
     # Also covers a layout file skipped as broken
     workload = run_memory_chart_workload(tmp_path, "gfx1030")
     assert workload.memory_chart_layout_extdata is None
+
+
+# =============================================================================
+# Metric library ids
+# =============================================================================
+
+
+def test_metric_views_show_the_metric_library_id_of_each_value(db_session, tmp_path):
+    """Each kernel and workload value shows the metric library id of its metric."""
+    expected = {
+        ("18.1.0", "Avg"): "toy.hit",
+        ("18.2.5", "Expression"): "toy.chan_rd",
+    }
+    library_ids = {"18.1.0": "toy.hit", "18.2.5": "toy.chan_rd"}
+    workload_path = str(tmp_path)
+    analyzer = make_counter_backed_database_analyzer(workload_path, [], [])
+    analyzer._metrics_info_data_per_workload = {
+        workload_path: pd.DataFrame([
+            {
+                "name": "Channel 5",
+                "metric_id": metric_id,
+                "metric_library_id": library_id,
+                "description": None,
+                "unit": None,
+                "table_name": "L2 Cache (per Channel)",
+                "sub_table_name": "L2 Requests",
+            }
+            for metric_id, library_id in library_ids.items()
+        ])
+    }
+    values = [
+        {"metric_id": metric_id, "value_name": value_name, "value": 1.0}
+        for metric_id, value_name in expected
+    ]
+    analyzer._kernel_values_data_per_workload = {
+        workload_path: pd.DataFrame(values).assign(kernel_name="vecCopy")
+    }
+    analyzer._workload_values_data_per_workload = {workload_path: pd.DataFrame(values)}
+
+    run_analysis_with_existing_database(analyzer)
+    orm.Database.create_views()
+
+    for view in ("compute_kernel_metric_view", "compute_workload_metric_view"):
+        rows = db_session.execute(
+            text(f"SELECT metric_id, value_name, metric_library_id FROM {view}")
+        ).all()
+        assert {(view_id, name): library_id for view_id, name, library_id in rows} == (
+            expected
+        )

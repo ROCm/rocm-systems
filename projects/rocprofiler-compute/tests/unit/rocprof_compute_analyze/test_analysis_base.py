@@ -13,7 +13,9 @@ import common
 import pandas as pd
 import pytest
 
+from pc_sampling.pc_sampling_csv_export import INSTRUCTION_TYPE_COMPARISON_FILE_NAME
 from rocprof_compute_analyze.analysis_base import OmniAnalyze_Base
+from utils import schema
 
 MODULE = "rocprof_compute_analyze.analysis_base"
 
@@ -35,7 +37,7 @@ def test_sanitize_rejects_paths_sharing_a_workload_name(tmp_path, monkeypatch) -
 
     # The mock records instead of exiting, so sanitize runs on to a later error.
     with pytest.raises(SystemExit):
-        OmniAnalyze_Base(argparse.Namespace(path=paths), {}).sanitize()
+        OmniAnalyze_Base(argparse.Namespace(path=paths)).sanitize()
 
     assert "last two components" in mock_error.call_args.args[1]
 
@@ -54,8 +56,7 @@ def test_pre_processing_txt_creates_named_file(tmp_path, monkeypatch) -> None:
     analyzer = OmniAnalyze_Base(
         argparse.Namespace(
             output_format="txt", output_name="analysis_report", **PRE_PROCESSING_ARGS
-        ),
-        {},
+        )
     )
     analyzer.pre_processing()
 
@@ -77,10 +78,7 @@ def test_pre_processing_txt_default_name_is_uuid(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 
     analyzer = OmniAnalyze_Base(
-        argparse.Namespace(
-            output_format="txt", output_name=None, **PRE_PROCESSING_ARGS
-        ),
-        {},
+        argparse.Namespace(output_format="txt", output_name=None, **PRE_PROCESSING_ARGS)
     )
     analyzer.pre_processing()
 
@@ -101,13 +99,63 @@ def test_pre_processing_stdout_creates_no_file(tmp_path, monkeypatch) -> None:
     analyzer = OmniAnalyze_Base(
         argparse.Namespace(
             output_format="stdout", output_name=None, **PRE_PROCESSING_ARGS
-        ),
-        {},
+        )
     )
     analyzer.pre_processing()
 
     assert analyzer._output is sys.stdout
     assert list(tmp_path.iterdir()) == []
+
+
+# ---------------------------------------------------------------------------
+# analyze_output_name and PC sampling debug files
+# ---------------------------------------------------------------------------
+
+
+def test_analyze_output_name_returns_the_output_name_option() -> None:
+    analyzer = OmniAnalyze_Base(argparse.Namespace(output_name="my_report"))
+
+    assert analyzer.analyze_output_name() == "my_report"
+
+
+def test_analyze_output_name_generates_one_name_per_run(monkeypatch) -> None:
+    """Every call returns the name chosen by the first call."""
+    uuids = iter(["first", "second"])
+    monkeypatch.setattr(f"{MODULE}.get_uuid", lambda: next(uuids))
+    analyzer = OmniAnalyze_Base(argparse.Namespace(output_name=None))
+
+    assert analyzer.analyze_output_name() == "rocprof_compute_first"
+    assert analyzer.analyze_output_name() == "rocprof_compute_first"
+
+
+def test_write_pc_sampling_debug_files_writes_into_the_output_name_folder(
+    tmp_path, monkeypatch
+) -> None:
+    mocks = common.patch_console(monkeypatch, MODULE, "warning")
+    monkeypatch.setattr(
+        f"{MODULE}.compare_instruction_types",
+        lambda workload, process_records, gpu_arch: pd.DataFrame({
+            "workload": [workload],
+            "gpu_arch": [gpu_arch],
+        }),
+    )
+    output_folder = tmp_path / "report"
+    analyzer = OmniAnalyze_Base(
+        argparse.Namespace(
+            output_name=str(output_folder), debug_pc_sampling_instruction_types=True
+        )
+    )
+    analyzer._runs = {
+        "/w1": schema.Workload(sys_info=pd.DataFrame([{"gpu_arch": "gfx942"}]))
+    }
+
+    analyzer.write_pc_sampling_debug_files({"/w1": []})
+
+    comparison_path = output_folder / INSTRUCTION_TYPE_COMPARISON_FILE_NAME
+    assert pd.read_csv(comparison_path).to_dict("records") == [
+        {"workload": "/w1", "gpu_arch": "gfx942"}
+    ]
+    assert str(comparison_path) in mocks["warning"].call_args.args[1]
 
 
 # ---------------------------------------------------------------------------
@@ -133,13 +181,10 @@ def test_initalize_runs_corrects_specs_only_when_asked(
         argparse.Namespace(
             path=[[str(tmp_path)]],
             specs_correction=specs_correction,
-            no_roof=True,
-            normal_unit="per_kernel",
             list_stats=False,
             filter_metrics=None,
             gpu_kernel=None,
-        ),
-        {},
+        )
     )
     # Panel config generation reads the real arch YAML, which this test is not about.
     monkeypatch.setattr(analyzer, "generate_configs", lambda *_args: {})
@@ -189,7 +234,7 @@ def test_sanitize_errors_when_workload_profiled_with_kernel_multiplexing(
     )["error"]
     with pytest.raises(SystemExit):
         OmniAnalyze_Base(
-            argparse.Namespace(tui=False, path=[[str(workload)]]), {}
+            argparse.Namespace(tui=False, path=[[str(workload)]])
         ).sanitize()
     assert mock_error.call_args.args == (
         "analysis",

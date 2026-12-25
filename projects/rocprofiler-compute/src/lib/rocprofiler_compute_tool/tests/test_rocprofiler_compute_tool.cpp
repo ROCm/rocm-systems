@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
@@ -37,11 +38,19 @@ std::filesystem::path expected_output_directory(std::string_view output_path,
 rocprofiler_agent_t make_agent(uint64_t handle, rocprofiler_agent_type_t type, uint32_t node_id)
 {
     rocprofiler_agent_t agent{};
-    agent.id.handle    = handle;
-    agent.type         = type;
-    agent.node_id      = node_id;
-    agent.name         = "gfx942";
-    agent.product_name = "AMD Instinct MI300X";
+    agent.id.handle              = handle;
+    agent.type                   = type;
+    agent.node_id                = node_id;
+    agent.name                   = "gfx942";
+    agent.product_name           = "AMD Instinct MI300X";
+    agent.runtime_visibility.hsa = 1;
+    return agent;
+}
+
+rocprofiler_agent_t make_hidden_gpu(uint64_t handle, uint32_t node_id)
+{
+    auto agent                   = make_agent(handle, ROCPROFILER_AGENT_TYPE_GPU, node_id);
+    agent.runtime_visibility.hsa = 0;
     return agent;
 }
 }  // namespace
@@ -67,6 +76,86 @@ TEST_F(TestRocprofilerComputeTool, ProvidedPcSamplingMethod_EnablesPcSampling)
     EXPECT_EQ(tool_data->pc_sampling->code_object_info_path(),
               expected_output_path("out", "_code_obj_info.json"));
     EXPECT_EQ(tool_data->pc_sampling->source_snapshot_path(), expected_output_directory("out", "src"));
+}
+
+TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_NamesThePcSamplesFile)
+{
+    m_input_parameters->set_output_path("out");
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    EXPECT_EQ(get_tool_data(cfg)->pc_sampling->samples_path(),
+              expected_output_path("out", "_pc_samples.csv.gz"));
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithPcSampling_ConfiguresEveryVisibleGpuWithTheRequestedSetup)
+{
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2),
+                                         make_agent(11, ROCPROFILER_AGENT_TYPE_CPU, 0),
+                                         make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3),
+                                         make_hidden_gpu(13, 4)});
+    m_input_parameters->set_pc_sampling_method("host_trap");
+    m_input_parameters->set_pc_sampling_interval("512");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+
+    auto services = m_sdk_wrapper->get_pc_sampling_service_info();
+    std::sort(services.begin(),
+              services.end(),
+              [](const auto& left, const auto& right) { return left.agent < right.agent; });
+    ASSERT_EQ(services.size(), 2);
+    EXPECT_EQ(services[0].agent, 10);
+    EXPECT_EQ(services[1].agent, 12);
+    for (const auto& service : services)
+    {
+        EXPECT_EQ(service.method, ROCPROFILER_PC_SAMPLING_METHOD_HOST_TRAP);
+        EXPECT_EQ(service.unit, ROCPROFILER_PC_SAMPLING_UNIT_TIME);
+        EXPECT_EQ(service.interval, 512);
+    }
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_OneGpuRefusesPcSampling_KeepsTheOther)
+{
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2),
+                                         make_agent(12, ROCPROFILER_AGENT_TYPE_GPU, 3)});
+    m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    m_input_parameters->set_pc_sampling_interval("1048576");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    EXPECT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+
+    const auto& services = m_sdk_wrapper->get_pc_sampling_service_info();
+    EXPECT_TRUE(std::any_of(services.begin(),
+                            services.end(),
+                            [](const auto& service) { return service.agent == 12; }));
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_NoGpuAcceptsPcSampling_ExitsWithAnError)
+{
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2)});
+    m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    m_input_parameters->set_pc_sampling_interval("1000");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    EXPECT_EXIT(cfg->initialize(nullptr, cfg->tool_data),
+                ::testing::ExitedWithCode(EXIT_FAILURE),
+                "No GPU accepts PC sampling");
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_OnlyAHiddenGpuWouldAcceptPcSampling_ExitsWithAnError)
+{
+    m_sdk_wrapper->set_available_agents(
+        {make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2), make_hidden_gpu(12, 3)});
+    m_sdk_wrapper->set_pc_sampling_refusal(10, ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE);
+    m_input_parameters->set_pc_sampling_method("stochastic");
+    m_input_parameters->set_pc_sampling_interval("1048576");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+
+    EXPECT_EXIT(cfg->initialize(nullptr, cfg->tool_data),
+                ::testing::ExitedWithCode(EXIT_FAILURE),
+                "No GPU accepts PC sampling");
 }
 
 TEST_F(TestRocprofilerComputeTool, ProvidedNoPcSamplingMethod_DoesNotEnablePcSampling)
@@ -247,11 +336,11 @@ TEST_F(TestRocprofilerComputeTool, DISABLED_ProvidedIntersectingRanges_Throws)
     EXPECT_THROW(rocprofiler_configure(1, "", 1, &m_client_id), std::runtime_error);
 }
 
-TEST_F(TestRocprofilerComputeTool, OnToolInit_CreatesContext)
+TEST_F(TestRocprofilerComputeTool, OnToolInit_CreatesPostHsaAndPreHsaContexts)
 {
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
     cfg->initialize(nullptr, cfg->tool_data);
-    EXPECT_EQ(m_sdk_wrapper->get_created_contexts().size(), 1u);
+    EXPECT_EQ(m_sdk_wrapper->get_created_contexts().size(), 2u);
 }
 
 TEST_F(TestRocprofilerComputeTool, OnToolInit_ConfiguresDispatchCountingService)
@@ -327,12 +416,13 @@ TEST_F(TestRocprofilerComputeTool, OnFiniWithNonEmptyCountersAndKernelFiltering_
 // sees it before HSA loads. The HSA-touching start_context must stay deferred
 // to the intercept callback (regression guard for the fork deadlock when the
 // tool is preloaded into non-GPU processes).
-TEST_F(TestRocprofilerComputeTool, ToolInit_ConfiguresCountingServiceButDoesNotStartContext)
+TEST_F(TestRocprofilerComputeTool, ToolInit_ConfiguresCountingServiceButStartsOnlyThePreHsaContext)
 {
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
     ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
     EXPECT_EQ(m_sdk_wrapper->get_dispatch_counting_service_info().size(), 1u);
-    EXPECT_TRUE(m_sdk_wrapper->get_started_contexts().empty());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
 }
 
 // Without requested counters there is nothing to collect, so tool_init must not
@@ -343,7 +433,8 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutRequestedCounters_DoesNotConf
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
     ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
     EXPECT_TRUE(m_sdk_wrapper->get_dispatch_counting_service_info().empty());
-    EXPECT_TRUE(m_sdk_wrapper->get_started_contexts().empty());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
 }
 
 TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutRequestedCounters_StillTracesKernelDispatches)
@@ -356,6 +447,51 @@ TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutRequestedCounters_StillTraces
                             services.end(),
                             [](const auto& service)
                             { return service.kind == ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH; }));
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithMlApiTrace_TracesRoctxRangesBeforeHsaLoads)
+{
+    m_input_parameters->set_ml_api_trace("1");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto& services = m_sdk_wrapper->get_callback_tracing_service_info();
+    const auto  markers  = std::find_if(services.begin(),
+                                        services.end(),
+                                        [](const auto& service)
+                                        {
+                                          return service.kind ==
+                                                 ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API;
+                                        });
+    ASSERT_NE(markers, services.end());
+    EXPECT_EQ(markers->operations,
+              (std::vector<rocprofiler_tracing_operation_t>{
+                  ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxMarkA,
+                  ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxThreadRangeA,
+                  ROCPROFILER_MARKER_CORE_RANGE_API_ID_roctxProcessRangeA}));
+    EXPECT_EQ(markers->callback_args, cfg->tool_data);
+    EXPECT_EQ(markers->context, m_sdk_wrapper->get_created_contexts()[1]);
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
+}
+
+TEST_F(TestRocprofilerComputeTool, ToolInit_WithoutMlApiTrace_DoesNotTraceMarkers)
+{
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    ASSERT_EQ(cfg->initialize(nullptr, cfg->tool_data), 0);
+    const auto& services = m_sdk_wrapper->get_callback_tracing_service_info();
+    EXPECT_TRUE(
+        std::none_of(services.begin(),
+                     services.end(),
+                     [](const auto& service)
+                     { return service.kind == ROCPROFILER_CALLBACK_TRACING_MARKER_CORE_RANGE_API; }));
+}
+
+TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_NamesTheMarkersFile)
+{
+    m_input_parameters->set_output_path("out");
+    const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);
+    EXPECT_EQ(get_tool_data(cfg)->markers_filename,
+              expected_output_path("out", "_markers.csv.gz").string());
 }
 
 TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_RegistersHsaInterceptCallback)
@@ -373,9 +509,8 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_StartsContext)
     ASSERT_EQ(m_sdk_wrapper->get_hsa_intercept_registration_info().size(), 1u);
     const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
-    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 1u);
-    compare_counter_config_ids(m_sdk_wrapper->get_created_contexts(),
-                               m_sdk_wrapper->get_started_contexts());
+    const auto& created = m_sdk_wrapper->get_created_contexts();
+    compare_counter_config_ids({created[1], created[0]}, m_sdk_wrapper->get_started_contexts());
 }
 
 // The SDK may fire the HSA intercept callback more than once. Context start
@@ -388,7 +523,7 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_IsIdempotent)
     const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
-    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 1u);
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 2u);
 }
 
 // If HSA loads after tool_fini has run, the callback must not start a context
@@ -401,7 +536,8 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_AfterToolFini_IsNoOp)
     cfg->finalize(cfg->tool_data);
     const auto reg = m_sdk_wrapper->get_hsa_intercept_registration_info()[0];
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
-    EXPECT_TRUE(m_sdk_wrapper->get_started_contexts().empty());
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts(),
+              std::vector<uint64_t>{m_sdk_wrapper->get_created_contexts()[1]});
 }
 
 TEST_F(TestRocprofilerComputeTool, RocprofilerConfigure_NamesTheAgentsFile)
@@ -446,11 +582,12 @@ TEST_F(TestRocprofilerComputeTool, HsaInterceptCallback_AgentQueryFails_StillSta
     reg.callback(ROCPROFILER_HSA_TABLE, 0, 0, nullptr, 0, reg.user_data);
 
     EXPECT_TRUE(get_tool_data(cfg)->agents.empty());
-    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 1u);
+    EXPECT_EQ(m_sdk_wrapper->get_started_contexts().size(), 2u);
 }
 
 TEST_F(TestRocprofilerComputeTool, PcSamplingWithoutCounters_InitializesDispatchTracing)
 {
+    m_sdk_wrapper->set_available_agents({make_agent(10, ROCPROFILER_AGENT_TYPE_GPU, 2)});
     m_input_parameters->set_requested_counters("");
     m_input_parameters->set_pc_sampling_method("stochastic");
     const auto cfg = rocprofiler_configure(1, "", 1, &m_client_id);

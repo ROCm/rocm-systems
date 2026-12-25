@@ -117,7 +117,7 @@ void pc_sampling_collector_impl_t::finalize(code_object_writer_t& writer,
                 continue;
             if (!started)
             {
-                writer.start_code_obj(id);
+                writer.start_code_obj(id, m_translator->get_load_base(id));
                 started = true;
             }
             writer.start_symbol(sym);
