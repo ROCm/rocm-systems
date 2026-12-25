@@ -2149,6 +2149,28 @@ static inline FillPatternPayload buildTilePattern(const void* pattern, size_t pa
   return payload;
 }
 
+bool KernelBlitManager::fillBuffer2D(Memory& memory, const void* pattern, size_t offset,
+                                     uint64_t width, uint64_t height, uint64_t pitch) const {
+  std::scoped_lock k(lockXferOps_);
+  auto* kernel = kernels_[FillByteRows];
+  Memory* dst = &memory;
+  uint32_t value = *static_cast<const uint8_t*>(pattern);
+  setArgument(kernel, 0, sizeof(cl_mem), &dst, offset);
+  setArgument(kernel, 1, sizeof(pitch), &pitch);
+  setArgument(kernel, 2, sizeof(width), &width);
+  setArgument(kernel, 3, sizeof(height), &height);
+  setArgument(kernel, 4, sizeof(value), &value);
+
+  size_t workOffset[3] = {};
+  size_t local[3] = {64, 4, 1};
+  size_t global[3] = {alignUp(static_cast<size_t>((width + 15) / 16), local[0]),
+                      alignUp(static_cast<size_t>(height), local[1]), 1};
+  amd::NDRangeContainer range(2, workOffset, global, local);
+  bool result = gpu().submitKernelInternal(range, *kernel, kernel->parameters().values());
+  synchronize();
+  return result;
+}
+
 bool KernelBlitManager::fillBuffer(device::Memory& memory, const void* pattern, size_t patternSize,
                                    const amd::Coord3D& surface, const amd::Coord3D& origin,
                                    const amd::Coord3D& size, bool entire, bool forceBlit) const {
