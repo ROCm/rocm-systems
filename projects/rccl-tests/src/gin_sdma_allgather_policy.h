@@ -25,6 +25,7 @@
 
 #if !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__)
 #include <cstdlib>
+#include <cstring>
 #endif
 
 #if defined(GIN_SDMA_HOST_ONLY)
@@ -123,7 +124,8 @@ static constexpr size_t kAllGatherCtasUnset = (size_t)-1;
 //   * GIN-put / Anvil-SDMA tier (chunk > threshold): peers are partitioned across
 //     CTAs (peer p -> CTA p % gridDim.x); only the receiving CTA waits on its
 //     signal. Four CTAs give one put slot per peer on 8-rank MI355X; extra CTAs
-//     beyond nRanks are unused for puts.
+//     beyond nRanks are unused for puts. RCCL_TESTS_AG_SDMA_ONE_WAVE=1 issues
+//     every put from CTA 0 instead (parseOneWaveEnv).
 // NCCL_GIN_ANVIL_SDMA_ALLGATHER_CTAS pins a fixed count for all sizes (diagnostic).
 // NCCL_GIN_ANVIL_AG_CTAS is a deprecated alias. The pin is
 // clamped to the launched barrier/lsaBarrier/signal pool (allGatherPoolCtas): the
@@ -162,6 +164,13 @@ GIN_SDMA_AG_HD inline int allGatherCtas(size_t chunkBytes_, size_t sdmaThreshold
   if (adaptive < 1) adaptive = 1;
   return (adaptive > poolCtas) ? poolCtas : adaptive;
 }
+
+// RCCL_TESTS_AG_SDMA_ONE_WAVE=1 issues every SDMA-tier put from CTA 0's lanes instead of
+// spreading peers over the CTAs. The Anvil backend orders the pieces of puts it splits over
+// shared SDMA queues only across the lanes of one wave (ginSplitPostRound), so this shows what
+// multi-host puts at or above NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES gain from that ordering.
+// Must agree on every rank.
+static constexpr const char* kOneWaveEnv = "RCCL_TESTS_AG_SDMA_ONE_WAVE";
 
 // One step of an LSA-tier CTA ladder: chunks of at most maxChunkBytes per rank
 // launch `ctas` CTAs. Steps are in ascending maxChunkBytes order.
@@ -303,6 +312,12 @@ inline size_t parseCtasEnv(const char* name, const char* alias = nullptr) {
 
 inline size_t parseAllGatherCtasEnv() {
   return parseCtasEnv(kAllGatherCtasEnv, kAllGatherCtasEnvAlias);
+}
+
+// Only the exact value "1" opts in.
+inline bool parseOneWaveEnv() {
+  const char* e = getenv(kOneWaveEnv);
+  return e != nullptr && strcmp(e, "1") == 0;
 }
 
 // Per-collective env `perCollName` > global kSdmaThresholdEnv > compiledDefault, parsed
