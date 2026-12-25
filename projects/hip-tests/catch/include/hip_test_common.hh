@@ -975,6 +975,13 @@ inline Backend ActiveBackend() {
     HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);                             \
   }
 
+// Check both cooperative launch capabilities on the current device.
+#define CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT                                              \
+  CHECK_COOPERATIVE_LAUNCH_SUPPORT                                                                \
+  if (!device_properties_.cooperativeMultiDeviceLaunch) {                                          \
+    HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);                             \
+  }
+
 // Call GENERATE_CAPTURE macro at the start of the test, before using BEGIN/END_CAPTURE.
 // Use BEGIN/END_CAPTURE macros to execute APIs in both stream capturing and non-capturing modes.
 // Place BEGIN_CAPTURE before the API call and END_CAPTURE after the call.

@@ -370,13 +370,10 @@ HIP_TEST_CASE(Unit_hipCGMultiGridGroupType_Basic) {
 
   // Set `max_threads_per_blk` by taking minimum among all available devices
   int max_threads_per_blk = INT_MAX;
-  hipDeviceProp_t device_properties;
   for (int i = 0; i < num_devices; i++) {
-    HIP_CHECK(hipGetDeviceProperties(&device_properties, i));
-    if (!device_properties.cooperativeMultiDeviceLaunch) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
-    }
-    max_threads_per_blk = min(max_threads_per_blk, device_properties.maxThreadsPerBlock);
+    HIP_CHECK(hipSetDevice(i));
+    CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
+    max_threads_per_blk = min(max_threads_per_blk, device_properties_.maxThreadsPerBlock);
   }
 
   void* kernel_func;
@@ -420,25 +417,19 @@ HIP_TEST_CASE(Unit_hipCGMultiGridGroupType_Barrier) {
     HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
   }
 
-  std::vector<hipDeviceProp_t> device_properties(num_devices);
-  for (int i = 0; i < num_devices; i++) {
-    HIP_CHECK(hipGetDeviceProperties(&device_properties[i], i));
-    if (!device_properties[i].cooperativeMultiDeviceLaunch) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
-    }
-  }
-
   // Test whether the requested size will fit on the GPU
   std::vector<int> warp_sizes(num_devices);
   std::vector<int> num_sms(num_devices);
   int warp_size = INT_MAX;
   int num_sm = INT_MAX;
   for (int i = 0; i < num_devices; i++) {
-    warp_sizes[i] = device_properties[i].warpSize;
+    HIP_CHECK(hipSetDevice(i));
+    CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
+    warp_sizes[i] = device_properties_.warpSize;
     if (warp_sizes[i] < warp_size) {
       warp_size = warp_sizes[i];
     }
-    num_sms[i] = device_properties[i].multiProcessorCount;
+    num_sms[i] = device_properties_.multiProcessorCount;
     if (num_sms[i] < num_sm) {
       num_sm = num_sms[i];
     }
