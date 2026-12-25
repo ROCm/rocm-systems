@@ -23,7 +23,7 @@ LTO link) and the run are driven by the pytest harness in `test/ir-device/`.
 | `A2_SessionSizeGetters` | `ncclLsaBarrierSession_C_size`, `ncclGinBarrierSession_C_size`, `ncclBarrierSession_C_size` match the session struct sizes |
 | `B1_CoopInitThread` | `ncclCoopAnyInitThread` + `ncclCoopSize/ThreadRank/NumThreads` |
 | `B2_CoopInitWarp` | `ncclCoopAnyInitWarp` + accessors |
-| `B3a_…/B3b_…/B3c_…/B3d_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63 masks |
+| `B3a_…/B3b_…/B3c_…/B3d_…/B3e_…/B3g_CoopInitLanes_*` | `ncclCoopAnyInitLanes` — full/sparse/single-bit/lane-63/upper-half/cross-half masks |
 | `B4a_…/B4b_CoopInitWarpSpan_*` | `ncclCoopAnyInitWarpSpan` — 1-warp and 2-warp spans |
 | `B5_CoopInitCta` | `ncclCoopAnyInitCta` — block sizes 64 and 128 |
 | `B6_CoopSync` | `ncclCoopSync` — all five coop types |

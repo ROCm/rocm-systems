@@ -350,17 +350,13 @@ NCCL_DEVICE_INLINE int nccl_lane_id() {
   return __lane_id();
 }
 
-// Lane mask less than - lower 32 bits of the mask of lanes below current.
-// For wave64 lanes 32-63, all lower 32 lanes are below -> 0xFFFFFFFF.
-// A 64-bit variant would be needed for full wave64 cooperative groups.
-NCCL_DEVICE_INLINE unsigned int nccl_lanemask_lt() {
-  int lane = __lane_id();
-#if NCCL_WARP_SIZE == 64
-  if (lane >= 32) return 0xFFFFFFFFu;
-  return (1u << lane) - 1;
-#else
-  return (1u << lane) - 1;
-#endif
+// Lane mask type: 64 bits on AMD so wave64 lanes 32-63 fit; wave32 leaves the
+// upper half zero. Same width as ncclCoopMask_t.
+typedef unsigned long long nccl_lanemask_t;
+
+// Lanes below this one, like PTX %lanemask_lt; unlike HIP's __lanemask_lt() it is not ANDed with active lanes.
+NCCL_DEVICE_INLINE nccl_lanemask_t nccl_lanemask_lt() {
+  return (1ull << __lane_id()) - 1;
 }
 
 // Warp sync - AMD CDNA waves execute in lockstep (no divergence-convergence
@@ -449,7 +445,9 @@ NCCL_DEVICE_INLINE int nccl_lane_id() {
   return ret;
 }
 
-NCCL_DEVICE_INLINE unsigned int nccl_lanemask_lt() {
+typedef unsigned int nccl_lanemask_t;
+
+NCCL_DEVICE_INLINE nccl_lanemask_t nccl_lanemask_lt() {
   unsigned int ret;
   asm("mov.u32 %0, %%lanemask_lt;" : "=r"(ret));
   return ret;

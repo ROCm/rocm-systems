@@ -448,7 +448,7 @@ NCCL_DEVICE_INLINE void atomicStore(T* ptr, T val, cuda::memory_order ord, cuda:
 NCCL_DEVICE_INLINE int lane() {
   return nccl_lane_id();
 }
-NCCL_DEVICE_INLINE unsigned int lanemask_lt() {
+NCCL_DEVICE_INLINE nccl_lanemask_t lanemask_lt() {
   return nccl_lanemask_lt();
 }
 #endif

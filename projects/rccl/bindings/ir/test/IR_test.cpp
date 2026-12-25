@@ -431,16 +431,10 @@ TEST_F(IRDeviceTest, B2_CoopInitWarp) {
 TEST_F(IRDeviceTest, B3a_CoopInitLanes_FullMask) {
   const uint64_t mask = ~0ull;
   const int      sz   = warpSize_;
-  const int      ws   = warpSize_;
   auto h = launch_coop_r(k_coop_lanes_r, warpSize_, mask);
   check_coop(h,
              [sz](int)  { return sz; },
-             [ws, mask](int t) {
-               /* nccl::utility::lanemask_lt() is still 32-bit on AMD wave64,
-                * so thread_rank() for lanes 32–63 is not lane index today. */
-               if (ws >= 64 && t >= 32) return -1;
-               return lane_rank_in_mask(mask, t);
-             });
+             [mask](int t) { return lane_rank_in_mask(mask, t); });
 }
 
 TEST_F(IRDeviceTest, B3b_CoopInitLanes_SparseMask) {
@@ -475,7 +469,19 @@ TEST_F(IRDeviceTest, B3e_CoopInitLanes_IgnoresNonexistentLanes) {
   auto h = launch_coop_r(k_coop_lanes_r, warpSize_, mask);
   check_coop(h,
              [sz](int) { return sz; },
-             [](int)   { return -1; });
+             [mask](int t) { return lane_rank_in_mask(mask, t); });
+}
+
+TEST_F(IRDeviceTest, B3g_CoopInitLanes_MaskAcrossHalves) {
+  /* Lanes 0, 31, 32 and 63: on wave64 the ranks must continue past lane 31.
+   * On wave32 only lanes 0 and 31 exist. */
+  const uint64_t mask = 0x8000000180000001ull;
+  const uint64_t live = warpSize_ > 32 ? mask : (mask & 0xffffffffull);
+  const int      sz   = __builtin_popcountll(live);
+  auto h = launch_coop_r(k_coop_lanes_r, warpSize_, mask);
+  check_coop(h,
+             [sz](int)   { return sz; },
+             [live](int t) { return lane_rank_in_mask(live, t); });
 }
 
 /* ncclCoopTile::laneMask() is not reached by the ncclCoopAny tests above.
