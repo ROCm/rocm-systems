@@ -214,9 +214,9 @@ TEST(CpuDispatchBudgetTest, JsonDistinguishesOmittedZeroAndExplicitSchemaDefault
     bool present;
     uint32_t value;
   };
-  for (const auto &c : {Case{R"({"config_version":1})", false, 1},
-                        Case{R"({"config_version":1,"cpu_dispatch_threads":0})", true, 0},
-                        Case{R"({"config_version":1,"cpu_dispatch_threads":1})", true, 1}}) {
+  for (const auto &c : {Case{R"({"config_version":2})", false, 1},
+                        Case{R"({"config_version":2,"cpu_dispatch_threads":0})", true, 0},
+                        Case{R"({"config_version":2,"cpu_dispatch_threads":1})", true, 1}}) {
     SCOPED_TRACE(c.json);
     util::StringDiagnostic diagnostic;
     auto result = config::with_parsed_simulation_config_json(
@@ -436,7 +436,7 @@ TEST(ExecutionThreadBudgetTest, CountsOnlySocsThatTheLoaderConstructs) {
   // Legacy replication without vm.gpu.device is invalid; this case keeps the
   // legacy count at one and verifies the thread budget follows the built SoC.
   const std::string json = R"({
-  "config_version": 1,
+  "config_version": 2,
   "cpu_thread_budget": 4,
   "thread_allocations": [
     {

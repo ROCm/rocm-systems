@@ -54,7 +54,7 @@ Copy a pre-built config and modify the fields that matter for your workload. The
 
 ``` json
 {
-  "config_version": 1,
+  "config_version": 2,
   "max_ticks": 100000,
   "num_threads": 1,
   "cpu_dispatch_threads": 0,
@@ -182,7 +182,7 @@ if (status != ROCJITSU_STATUS_SUCCESS) {
 
 ``` c
 const char *json =
-    "{\"config_version\":1,\"max_ticks\":100000,\"vm\":{\"arch\":\"cdna4\"},"
+    "{\"config_version\":2,\"max_ticks\":100000,\"vm\":{\"arch\":\"cdna4\"},"
     "\"topology\":{\"root\":{\"name\":\"soc\",\"type\":\"soc\",\"children\":["
     "{\"name\":\"vram\",\"type\":\"gpu_memory\"}]}}}";
 rj_vm_t *vm = NULL;

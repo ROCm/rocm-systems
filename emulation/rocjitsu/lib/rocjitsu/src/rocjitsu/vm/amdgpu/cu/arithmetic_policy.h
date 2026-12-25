@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/// @brief Per-CU arithmetic policy saved in checkpoints, and host execution flags
+/// @brief Global arithmetic policy saved in checkpoints, and per-CU execution flags
 /// rebuilt on restore for the current CPU.
 
 #pragma once
@@ -21,9 +21,10 @@ enum class ArithmeticSemantics : uint8_t {
   BitExactStrictWithFpStatus = 3,
 };
 
-/// @brief Per-CU arithmetic policy; omission selects Loose.
+/// @brief Simulation-wide arithmetic policy; omission selects Loose.
 struct ArithmeticPolicy {
   ArithmeticSemantics semantics = ArithmeticSemantics::Loose;
+  bool operator==(const ArithmeticPolicy &) const = default;
 };
 
 /// @brief Parse an arithmetic semantics name, rejecting unknown or reserved modes.

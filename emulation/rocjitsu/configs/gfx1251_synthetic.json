@@ -1,5 +1,5 @@
 {
-  "config_version": 1,
+  "config_version": 2,
   "max_ticks": 10000,
   "exec_mode": "functional",
   "vm": {

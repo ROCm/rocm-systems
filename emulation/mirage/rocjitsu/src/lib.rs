@@ -1057,7 +1057,7 @@ fn resolve_sim_config(def: &EmulatorDef) -> Result<SimConfig> {
     // (deriving per-GPU identities from the single `device` template).
     // Each node's host process emulates the GPUs local to that node, so
     // the per-node `gpus_per_node` is what the config requests.
-    const CONFIG_VERSION: u64 = 1;
+    const CONFIG_VERSION: u64 = 2;
     let mut sim = serde_json::json!({
         "config_version": CONFIG_VERSION,
         "max_ticks": 100000u64,
@@ -2608,9 +2608,9 @@ mod tests {
     fn profile_cannot_replace_the_supported_config_version() {
         let mut def = def_with_gpus(1);
         def.extra
-            .insert("config_version".into(), serde_json::json!(2));
+            .insert("config_version".into(), serde_json::json!(1));
         let error = check_config(&def).unwrap_err();
-        assert!(error.to_string().contains("config_version 2"));
+        assert!(error.to_string().contains("config_version 1"));
     }
 
     /// Validating a profile must not write anything: it happens before a
@@ -3802,7 +3802,7 @@ mod tests {
     fn rewrites_do_not_hide_duplicate_versions() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("guest.json");
-        let bytes = br#"{"config_version":2,"config_version":1,
+        let bytes = br#"{"config_version":2,"config_version":2,
             "dbt_guest":{"simulator_config":"host.json"}}"#;
         std::fs::write(&path, bytes).unwrap();
         let mut overrides = serde_json::Map::new();

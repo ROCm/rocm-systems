@@ -18,6 +18,14 @@ namespace rocjitsu::config {
 inline constexpr std::array<std::string_view, 4> kPluginOwnedTopLevelFields{
     "plugins", "require_all_plugins", "required_plugins", "sinks"};
 
+/// Diagnose a reserved arithmetic key in a component declaration or override.
+[[nodiscard]] Result validate_component_key(std::string_view key,
+                                            const util::DiagnosticEmitter &emit_error);
+
+/// Reject arithmetic settings outside the global policy in a parsed simulator document.
+[[nodiscard]] Result validate_arithmetic_scope(std::string_view json,
+                                               const util::DiagnosticEmitter &emit_error);
+
 /// @brief Return a top-level field's original JSON value, or an empty string when absent.
 [[nodiscard]] FailureOr<std::string>
 json_top_level_field(std::string_view json, std::string_view field,

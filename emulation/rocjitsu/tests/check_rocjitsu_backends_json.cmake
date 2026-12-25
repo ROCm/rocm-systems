@@ -23,8 +23,8 @@ endif()
 
 string(JSON _version_type TYPE "${_stdout}" 0 config_version)
 string(JSON _version GET "${_stdout}" 0 config_version)
-if(NOT _version_type STREQUAL "NUMBER" OR NOT _version STREQUAL "1")
-    message(FATAL_ERROR "expected numeric config_version 1, got '${_version}'")
+if(NOT _version_type STREQUAL "NUMBER" OR NOT _version STREQUAL "2")
+    message(FATAL_ERROR "expected numeric config_version 2, got '${_version}'")
 endif()
 
 string(JSON _default GET "${_stdout}" 0 default)

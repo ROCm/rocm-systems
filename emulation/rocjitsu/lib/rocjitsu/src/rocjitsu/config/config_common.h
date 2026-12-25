@@ -150,7 +150,7 @@ inline util::FailureOr<std::string> read_config_file(const std::string &path,
 }
 
 /// The only JSON config version this build accepts, spelled as an integer token.
-inline constexpr std::string_view kConfigVersion = "1";
+inline constexpr std::string_view kConfigVersion = "2";
 inline constexpr std::string_view kConfigVersionGuide =
     "https://rocm.github.io/rocm-systems/rocjitsu/configuration/#config-version";
 
@@ -222,6 +222,9 @@ parse_simulation_config_json(const std::string &json, const std::string &schema_
         }
         if (!parsed) {
           return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
+        }
+        if (validate_arithmetic_scope(json, emit_error).failed()) {
+          return util::Result::failure();
         }
         // A callback may recursively parse another config with the same parser.
         return parser.builder_.Release();
