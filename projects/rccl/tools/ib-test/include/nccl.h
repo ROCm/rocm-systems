@@ -301,7 +301,8 @@ ncclResult_t pncclScatter(const void* sendbuff, void* recvbuff,
  * block. Each block for sending/receiving has count elements, which means
  * that recvbuff and sendbuff should have a size of nranks*count elements.
  *
- * In-place operation will happen if sendbuff == recvbuff.
+ * In-place operation is NOT supported. It is the user's responsibility
+ * to ensure that sendbuff and recvbuff are distinct.
  */
 ncclResult_t  ncclAlltoAll(const void* sendbuff, void* recvbuff, size_t count,
     ncclDataType_t datatype, ncclComm_t comm, hipStream_t stream);

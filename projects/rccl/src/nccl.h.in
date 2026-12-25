@@ -943,6 +943,8 @@ ncclResult_t pncclAllGather(const void* sendbuff, void* recvbuff, size_t sendcou
                 from all other devices. Data to send to destination rank j is taken from
                 sendbuff+j*count and data received from source rank i is placed at
                 recvbuff+i*count.
+                In-place operation is NOT supported. It is the user's responsibility
+                to ensure that sendbuff and recvbuff are distinct.
     @return     Result code. See @ref rccl_result_code for more details.
 
     @param[in]  sendbuff      Data array to send (contains blocks for each other rank)
@@ -964,7 +966,8 @@ ncclResult_t pncclAlltoAll(const void* sendbuff, void* recvbuff, size_t count,
                 from device (j) to be placed at rdispls[j].
                 sendcounts, sdispls, recvcounts and rdispls are all measured in the units
                 of datatype, not bytes.
-                In-place operation will happen if sendbuff == recvbuff.
+                In-place operation is NOT supported. It is the user's responsibility
+                to ensure that sendbuff and recvbuff are distinct.
     @return     Result code. See @ref rccl_result_code for more details.
 
     @param[in]  sendbuff      Data array to send (contains blocks for each other rank)
@@ -1060,7 +1063,8 @@ ncclResult_t pncclAllToAll(const void* sendbuff, void* recvbuff, size_t count,
                 from device (j) to be placed at rdispls[j].
                 sendcounts, sdispls, recvcounts and rdispls are all measured in the units
                 of datatype, not bytes.
-                In-place operation will happen if sendbuff == recvbuff.
+                In-place operation is NOT supported. It is the user's responsibility
+                to ensure that sendbuff and recvbuff are distinct.
     @deprecated ncclAllToAllv is replaced with ncclAlltoAllv and will be removed in the future.
     @return     Result code. See @ref rccl_result_code for more details.
 
