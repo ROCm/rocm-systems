@@ -3,7 +3,7 @@
 Scripts for MI350X/MI355X nodes with Broadcom Thor2 RoCE (bnxt_re), GIN proxy transport
 (`NCCL_GIN_TYPE=2`), inside a Docker container. They build RCCL and `nccl_m2n` from this tree, run the
 basic API tests on 1 and 2 nodes, `reshard_bench --validate` for every copy mode, a model bench, and the
-`nccl.m2n` Python checks (`projects/rccl/bindings/nccl_m2n`, on the RCCL nccl4py port in `projects/rccl/bindings/nccl4py`).
+`nccl.m2n` Python checks (`bindings/nccl_m2n`, on the RCCL nccl4py port in `bindings/nccl4py`).
 
 Cluster-specific defaults are for Ruby and are only examples: the network interface `fenic0`
 (`NCCL_SOCKET_IFNAME`), the container sshd port `2222` (`SSH_PORT`), the key `~/.ssh/id_m2n` (`SSH_KEY`) and
@@ -122,10 +122,15 @@ HF=~/m2n-ruby/hostfile bash $SD/py_check.sh 16         # 2 nodes
 
 `py_env.sh` sets the runtime environment instead of `env.sh` (torch's `_rocm_sdk_core` HIP first,
 `/opt/hipdev`, `PYTHONPATH` on `bindings/nccl_m2n/rocm` for `sitecustomize.py`, which keeps one `librccl` per
-process, `LD_PRELOAD` of our RCCL for the Python ranks). This is a workaround, not the intended user setup:
-torch from TheRock loads its own RCCL 2.28.9, which lacks five APIs `libnccl_m2n` calls, so our RCCL has to be
-loaded first (details in `bindings/nccl_m2n/README.md`). `sitecustomize.py` is test-only (it writes the
-private `rocm_sdk._ALL_CDLLS`). `/opt/hipdev/libamdhip64.so` is a symlink for hip-python, which dlopens the
+process, `LD_PRELOAD` of our RCCL for the Python ranks).
+This is a workaround for a wheel built against a source RCCL, not the intended user setup: torch from
+TheRock loads its own RCCL 2.28.9, which lacks five APIs `libnccl_m2n` calls, so our RCCL has to be
+loaded first. `LD_PRELOAD` alone does not do it, because torch preloads its copy by absolute path and
+glibc maps that as a second `librccl`, after which the load check refuses both; `sitecustomize.py` is
+test-only, since it writes the private `rocm_sdk._ALL_CDLLS`, and it ships in no wheel.
+A wheel built against the ROCm SDK needs none of it, because the generated
+`_rocm_init.py` preloads that SDK's RCCL itself, which is the same file torch loads (details in
+`bindings/nccl_m2n/README.md`). `/opt/hipdev/libamdhip64.so` is a symlink for hip-python, which dlopens the
 unversioned name that `_rocm_sdk_core` lacks. `libnccl_m2n.so` comes from the wheel; `NCCL_M2N_LIBRARY`
 overrides it. If the wrong RCCL is loaded, the first M2N call fails with `unsuitable RCCL` and the loaded paths.
 The DTensor check takes the communicator from `nccl.core.Communicator` (`--comm rccl`) or from

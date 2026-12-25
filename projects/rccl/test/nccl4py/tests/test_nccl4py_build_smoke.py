@@ -8,7 +8,7 @@
 These validate the NCCL 2.29.7 "Added CMake for NCCL4Py build" feature as
 adopted by RCCL: the ``BUILD_NCCL4PY`` CMake option and the ``nccl4py``
 target (backed by ``uv build``) produce an importable wheel, and the
-CPU-only pytest modules under ``bindings/nccl4py/tests`` pass against it.
+CPU-only pytest modules under ``projects/rccl/bindings/nccl4py/tests`` pass against it.
 GPU-backed modules are included as optional cases; each self-skips
 without enough HIP devices.
 """
@@ -31,6 +31,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_flydsl_abi_check.py",
     "tests/test_flydsl_b128_lowering.py",
     "tests/test_flydsl_bitcode_slim.py",
+    "tests/test_companion_check.py",
 )
 
 GPU_SMOKE_TESTS = (

@@ -1,6 +1,6 @@
 [project]
 name = "nccl4py"
-dynamic = ["version"]
+dynamic = ["version", "dependencies", "optional-dependencies"]
 requires-python = ">=3.10"
 description = "nccl4py: Pythonic bindings for RCCL on ROCm (AMD fork of NVIDIA nccl4py)"
 readme = {file = "DESCRIPTION.rst", content-type = "text/x-rst"}
@@ -28,13 +28,8 @@ classifiers = [
     "Programming Language :: Python :: Implementation :: CPython",
 ]
 
-dependencies = [
-    "packaging",
-    "numpy",
-    # cuda.core / cuda-bindings / nvidia-* are replaced by the local
-    # nccl._hip_compat.cuda_core_shim package backed by hip-python.
-    "hip-python",
-]
+# Set in setup.py: a build against the ROCm SDK wheels adds a pin on that exact SDK build
+# (RFC0019), which a static list cannot express.
 
 [dependency-groups]
 test = [
