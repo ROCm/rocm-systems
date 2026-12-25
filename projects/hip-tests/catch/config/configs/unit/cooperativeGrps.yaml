@@ -1,5 +1,8 @@
 ---
 cooperativeGrps:
+  Unit_Thread_Block_Tile_Bitwise_Reduce_Widths:
+    <<: *level_default
+    tags: [cooperative, ops]
   Unit_Thread_Block_Getters_Positive_Basic:
     <<: *level_default
     disabled:
