@@ -42,10 +42,8 @@ const char* hiprtcGetErrorString(hiprtcResult x) {
       return "HIPRTC_ERROR_LINKING";
     default:
       LogPrintfError("Invalid HIPRTC error code: %d", x);
-      return nullptr;
+      return "Invalid HIPRTC error code";
   };
-
-  return nullptr;
 }
 
 
