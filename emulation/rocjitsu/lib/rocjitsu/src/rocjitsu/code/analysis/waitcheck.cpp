@@ -2902,6 +2902,7 @@ void Analyzer::record_diagnostic(WaitcheckDiagnostic diag) {
   }
 
   ++report_.diagnostics_observed;
+  report_.diagnostics_path_search_incomplete += diag.path_search_incomplete;
   if (options_.stop_after_first_diagnostic) {
     report_.stopped_early = true;
     report_.diagnostics_truncated = true;
@@ -5153,7 +5154,9 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
                                uint64_t section_offset, uint64_t file_offset,
                                rocjitsu::IsaFamily arch) {
   ensure_cfg_path_filter();
-  if (!should_emit_cfg_diagnostic(event, inst, reg, access, section_offset, arch)) {
+  const CfgDiagnosticDecision decision =
+      cfg_diagnostic_decision(event, inst, reg, access, section_offset, arch);
+  if (decision == CfgDiagnosticDecision::Suppress) {
     return;
   }
   if (event.kind == WaitEventKind::FlatLoad && event.counter == WaitCounterKind::Ds &&
@@ -5161,7 +5164,11 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
       gfx11_result_retired(event, section_offset, arch)) {
     return;
   }
-  if (guarded_load_witness(event, inst, section_offset, arch) == false) {
+  // This search correlates guards that the first one ignores, so it can rule
+  // out a path that the first search found.
+  const std::optional<bool> guarded_witness =
+      guarded_load_witness(event, inst, section_offset, arch);
+  if (guarded_witness == false) {
     return;
   }
   // An outstanding dedicated VMEM producer can be older than the merged
@@ -5192,6 +5199,8 @@ void Analyzer::emit_diagnostic(const Instruction &inst, const PendingEvent &even
   diag.producer_file_offset = event.file_offset;
   diag.producer_instruction = event.instruction.str();
   diag.required_count = required_count;
+  diag.path_search_incomplete =
+      decision == CfgDiagnosticDecision::ReportIncompleteSearch || !guarded_witness;
 
   std::ostringstream msg;
   msg << "missing " << wait_expression(event.counter, required_count, arch).value() << " before ";
@@ -5403,7 +5412,8 @@ Analyzer::trans_result_requirement(const PendingState &state, const Instruction 
                                           false, false, {}, {}, access) == false) {
         continue;
       }
-    } else if (!should_emit_cfg_diagnostic(event, consumer, reg, access, section_offset, arch)) {
+    } else if (cfg_diagnostic_decision(event, consumer, reg, access, section_offset, arch) ==
+               CfgDiagnosticDecision::Suppress) {
       continue;
     }
     return CounterParityRequirement{std::move(event), reg,        access, 0, &consumer,

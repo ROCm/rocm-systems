@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -21,6 +22,9 @@
 #include <vector>
 
 namespace {
+
+constexpr size_t kPathSearchIncompleteEnd =
+    offsetof(rj_experimental_waitcheck_diagnostic_t, path_search_incomplete) + sizeof(uint32_t);
 
 struct OwnedDiagnostic {
   size_t struct_size = 0;
@@ -40,6 +44,7 @@ struct OwnedDiagnostic {
   std::string producer_instruction;
   uint32_t required_count = 0;
   std::string message;
+  bool path_search_incomplete = false;
 };
 
 struct OwnedCounterParityDiagnostic {
@@ -91,6 +96,8 @@ void capture_diagnostic(const rj_experimental_waitcheck_diagnostic_t *diagnostic
       .producer_instruction = diagnostic->producer_instruction,
       .required_count = diagnostic->required_count,
       .message = diagnostic->message,
+      .path_search_incomplete = diagnostic->struct_size >= kPathSearchIncompleteEnd &&
+                                diagnostic->path_search_incomplete != 0,
   });
 }
 
@@ -331,6 +338,45 @@ TEST(WaitcheckCApiTest, ReportsStructuredDiagnosticFromHazardousBuffer) {
   EXPECT_FALSE(diagnostic.producer_instruction.empty());
   EXPECT_EQ(diagnostic.required_count, 0u);
   EXPECT_NE(diagnostic.message.find("missing s_wait_loadcnt"), std::string::npos);
+  EXPECT_FALSE(diagnostic.path_search_incomplete);
+}
+
+TEST(WaitcheckCApiTest, MarksDiagnosticsWhosePathSearchIsInconclusive) {
+  // The original ABI version 1 diagnostic ended with code and its tail
+  // padding. A field inside that size would read padding from older libraries.
+  constexpr size_t v1_end = offsetof(rj_experimental_waitcheck_diagnostic_t, code) +
+                            sizeof(rj_experimental_waitcheck_diagnostic_code_t);
+  constexpr size_t v1_size = (v1_end + alignof(rj_experimental_waitcheck_diagnostic_t) - 1) /
+                             alignof(rj_experimental_waitcheck_diagnostic_t) *
+                             alignof(rj_experimental_waitcheck_diagnostic_t);
+  static_assert(offsetof(rj_experimental_waitcheck_diagnostic_t, path_search_incomplete) >=
+                v1_size);
+
+  // When s4 != 1 the load issues and the drain is skipped. Bit 0 of s7
+  // decides whether the read executes, and the path search does not model
+  // that, so the diagnostic is reported and marked.
+  const auto image = rocjitsu::waitcheck_test::make_gfx942_code_object({
+      0xbf068104u,              // s_cmp_eq_u32 s4, 1
+      0xbf850002u,              // s_cbranch_scc1 +2
+      0xe0501000u, 0x80040002u, // buffer_load_dword v0, v2, s[16:19], 0 offen
+      0xbf108007u,              // s_setvskip s7, 0
+      0xbf068104u,              // s_cmp_eq_u32 s4, 1
+      0xbf840001u,              // s_cbranch_scc0 +1
+      0xbf8c0f70u,              // s_waitcnt vmcnt(0)
+      0x7e020300u,              // v_mov_b32 v1, v0
+      0xbf810000u,              // s_endpgm
+  });
+  CallbackState state;
+  const rj_experimental_waitcheck_options_t options = callback_options(state);
+  rj_experimental_waitcheck_result_t result = initialized_result();
+  ASSERT_EQ(rj_experimental_waitcheck_analyze(image.data(), image.size(), &options, &result),
+            ROCJITSU_STATUS_SUCCESS);
+  EXPECT_EQ(result.passed, 0u);
+  ASSERT_EQ(state.diagnostics.size(), 1u);
+  const OwnedDiagnostic &diagnostic = state.diagnostics.front();
+  EXPECT_GE(diagnostic.struct_size, kPathSearchIncompleteEnd);
+  EXPECT_EQ(diagnostic.reg.index, 0u);
+  EXPECT_TRUE(diagnostic.path_search_incomplete);
 }
 
 TEST(WaitcheckCApiTest, ReportsControlTransferHazardsThroughDedicatedAccess) {
