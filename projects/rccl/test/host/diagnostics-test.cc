@@ -42,6 +42,7 @@
 #include "diagnostics.h"
 #include "diagnostics/ib_write_bw.h"
 #include "diagnostics/p2p.h"
+#include "diagnostics/rccl_ib_diag.h"
 #include "diagnostics_log.h"
 #include "graph.h"
 #include "graph/topo.h"
@@ -85,13 +86,13 @@ static void DiagnosticsFree(void* ptr) {
 #define free(ptr) DiagnosticsFree(ptr)
 #define popen(command, mode) g_diagnosticsPopen(command, mode)
 #define pclose(stream) g_diagnosticsPclose(stream)
-#define ncclDiagRunIbWriteBw(comm) g_diagnosticsIbWriteBw(comm)
+#define rcclDiagRunNet(comm) g_diagnosticsIbWriteBw(comm)
 #define ncclDiagP2pRun(comm) g_diagnosticsP2pRun(comm)
 
 #include DIAGNOSTICS_CC_PATH
 
 #undef ncclDiagP2pRun
-#undef ncclDiagRunIbWriteBw
+#undef rcclDiagRunNet
 #undef pclose
 #undef popen
 #undef free
