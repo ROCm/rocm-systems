@@ -1,0 +1,418 @@
+# Copyright (C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# What the hip C headers cannot express, beyond the defaults the generator derives
+# from them: one table per C function, and a key with braces names several. A _64
+# or _spt variant without a table takes its base's. See "Fixing a binding" in the
+# generator README; `gen.sh --explain <function>` shows what applies.
+
+format = 1
+# nullable:
+#   Arguments documented as nullable. The module procedures take them OPTIONAL and
+#   pass c_null_ptr when absent (an OPTIONAL dummy in a bind(C) interface needs F2018).
+#   With handle-array or struct-array, the argument is an array, and a caller omits it
+#   to pass NULL: the count query of hipGraphGetNodes and the like, a node without
+#   dependencies, a kernel without parameters or launched with `extra`, no options.
+#   hipGraphAddMemFreeNode and hipStreamBeginCaptureToGraph reject anything else with
+#   a count of 0. c_null_ptr no longer compiles in its place.
+# handle-array, struct-array:
+#   Arrays of handles, device pointers or structs, with their count in another
+#   argument. A caller passes the whole array.
+# by-value:
+#   `void** extra` of the launch entry points: by reference, a variable holding
+#   c_null_ptr arrives as its own non-NULL address, so HIP sees both kernelParams
+#   and extra set and returns hipErrorInvalidValue. kernelParams stays by reference.
+# function-pointer:
+#   Kernels the headers declare `const void*`, so callers can pass c_funloc(...).
+#   The launch entry points (hipLaunchKernel, ...) keep type(c_ptr) for compatibility.
+# scalar-host:
+#   Not listed: enum pointers that are input arrays with their own count
+#   (hipDrvPointerGetAttributes attributes, hipLibraryLoad* jitOptions/libraryOptions).
+
+[hipBindTexture]
+offset = "scalar-host"
+
+[hipBindTexture2D]
+offset = "scalar-host"
+
+# hipChooseDevice is declared under its versioned symbol, which the key must name.
+
+[hipChooseDeviceR0600]
+device = "scalar-host"
+
+[hipDeviceCanAccessPeer]
+canAccessPeer = "scalar-host"
+
+[hipDeviceComputeCapability]
+major = "scalar-host"
+minor = "scalar-host"
+
+[hipDeviceGet]
+device = "scalar-host"
+
+[hipDeviceGetAttribute]
+pi = "scalar-host"
+
+[hipDeviceGetLimit]
+pValue = "scalar-host"
+
+[hipDeviceGetLuid]
+deviceNodeMask = "scalar-host"
+
+[hipDeviceGetP2PAttribute]
+value = "scalar-host"
+
+[hipDeviceGetTexture1DLinearMaxWidth]
+max_width = "scalar-host"
+
+[hipDevicePrimaryCtxGetState]
+flags = "scalar-host"
+active = "scalar-host"
+
+[hipDeviceTotalMem]
+bytes = "scalar-host"
+
+[hipDevResourceGenerateDesc]
+resources = "struct-array"
+
+[hipDevSmResourceSplit]
+result = "struct-array"
+remainder = "nullable"
+groupParams = "struct-array"
+
+[hipDevSmResourceSplitByCount]
+nbGroups = "scalar-host"
+result = ["struct-array", "nullable"]
+remainder = "nullable"
+
+[hipDrvGraphAddMemcpyNode]
+dependencies = ["handle-array", "nullable"]
+
+[hipDrvGraphAddMemFreeNode]
+dependencies = ["handle-array", "nullable"]
+
+[hipDrvGraphAddMemsetNode]
+dependencies = ["handle-array", "nullable"]
+
+[hipDrvLaunchKernelEx]
+extra = "by-value"
+params = ["handle-array", "nullable"]
+
+[hipDrvMemDiscardAndPrefetchBatchAsync]
+dptrs = "handle-array"
+prefetchLocs = "struct-array"
+
+[hipDrvMemDiscardBatchAsync]
+dptrs = "handle-array"
+
+[hipDrvPointerGetAttributes]
+data = "handle-array"
+
+[hipEventElapsedTime]
+ms = "scalar-host"
+
+[hipExtGetLinkTypeAndHopCount]
+linktype = "scalar-host"
+hopcount = "scalar-host"
+
+[hipExtLaunchKernel]
+args = ["handle-array", "nullable"]
+
+[hipExtLaunchMultiKernelMultiDevice]
+launchParamsList = "struct-array"
+
+[hipFuncGetAttribute]
+value = "scalar-host"
+
+[hipGetDriverEntryPoint]
+driverStatus = ["scalar-host", "nullable"]
+
+[hipGetProcAddress]
+symbolStatus = ["scalar-host", "nullable"]
+
+# hipGraphExecUpdate documents updateResult_out as [in], but it is an output.
+
+[hipGraphAddBatchMemOpNode]
+dependencies = ["handle-array", "nullable"]
+
+[hipGraphAddChildGraphNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddDependencies]
+from = ["handle-array", "nullable"]
+to = ["handle-array", "nullable"]
+
+[hipGraphAddEmptyNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddEventRecordNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddEventWaitNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddExternalSemaphoresSignalNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddExternalSemaphoresWaitNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddHostNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddKernelNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddMemAllocNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddMemcpyNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddMemcpyNode1D]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddMemcpyNodeFromSymbol]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddMemcpyNodeToSymbol]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddMemFreeNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddMemsetNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphAddNode]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphExecUpdate]
+updateResult_out = "scalar-host"
+
+[hipGraphGetEdges]
+from = ["handle-array", "nullable"]
+to = ["handle-array", "nullable"]
+
+[hipGraphGetNodes]
+nodes = ["handle-array", "nullable"]
+
+[hipGraphGetRootNodes]
+pRootNodes = ["handle-array", "nullable"]
+
+[hipGraphicsMapResources]
+resources = "handle-array"
+
+[hipGraphicsUnmapResources]
+resources = "handle-array"
+
+[hipGraphNodeGetDependencies]
+pDependencies = ["handle-array", "nullable"]
+
+[hipGraphNodeGetDependentNodes]
+pDependentNodes = ["handle-array", "nullable"]
+
+[hipGraphRemoveDependencies]
+from = ["handle-array", "nullable"]
+to = ["handle-array", "nullable"]
+
+[hipKernelGetAttribute]
+pi = "scalar-host"
+
+[hipKernelGetParamInfo]
+paramOffset = "scalar-host"
+paramSize = ["scalar-host", "nullable"]
+
+[hipLaunchCooperativeKernel]
+kernelParams = ["handle-array", "nullable"]
+
+[hipLaunchCooperativeKernelMultiDevice]
+launchParamsList = "struct-array"
+
+[hipLaunchKernel]
+args = ["handle-array", "nullable"]
+
+[hipLaunchKernelExC]
+args = ["handle-array", "nullable"]
+
+[hipLibraryEnumerateKernels]
+kernels = "handle-array"
+
+[hipLibraryGetGlobal]
+dptr = "nullable"
+bytes = ["scalar-host", "nullable"]
+
+[hipLibraryGetManaged]
+dptr = "nullable"
+bytes = ["scalar-host", "nullable"]
+
+[hipLibraryLoadData]
+jitOptionsValues = ["handle-array", "nullable"]
+libraryOptionValues = ["handle-array", "nullable"]
+
+[hipLibraryLoadFromFile]
+jitOptionsValues = ["handle-array", "nullable"]
+libraryOptionValues = ["handle-array", "nullable"]
+
+[hipLinkAddData]
+optionValues = ["handle-array", "nullable"]
+
+[hipLinkAddFile]
+optionValues = ["handle-array", "nullable"]
+
+[hipLinkComplete]
+sizeOut = ["scalar-host", "nullable"]
+
+[hipLinkCreate]
+optionValues = ["handle-array", "nullable"]
+
+[hipMallocPitch]
+pitch = "scalar-host"
+
+[hipMemAllocPitch]
+pitch = "scalar-host"
+
+[hipMemcpy3DBatchAsync]
+failIdx = "scalar-host"
+opList = "struct-array"
+
+[hipMemcpyBatchAsync]
+failIdx = "scalar-host"
+dsts = "handle-array"
+srcs = "handle-array"
+attrs = "struct-array"
+
+[hipExtMemcpyBatchAsync]
+dsts = "handle-array"
+srcs = "handle-array"
+waits = ["struct-array", "nullable"]
+signals = ["struct-array", "nullable"]
+attrs = "struct-array"
+
+[hipMemDiscardAndPrefetchBatchAsync]
+dptrs = "handle-array"
+prefetchLocs = "struct-array"
+
+[hipMemDiscardBatchAsync]
+dev_ptrs = "handle-array"
+
+[hipMemGetAllocationGranularity]
+granularity = "scalar-host"
+
+[hipMemMapArrayAsync]
+mapInfoList = "struct-array"
+
+[hipMemPoolSetAccess]
+desc_list = "struct-array"
+
+[hipMemPrefetchBatchAsync]
+dev_ptrs = "handle-array"
+prefetch_locs = "struct-array"
+
+[hipMemRangeGetAttributes]
+data = "handle-array"
+
+[hipMemSetAccess]
+desc = "struct-array"
+
+[hipModuleEnumerateFunctions]
+functions = "handle-array"
+
+[hipModuleGetGlobal]
+dptr = "nullable"
+bytes = ["scalar-host", "nullable"]
+
+[hipModuleLaunchCooperativeKernel]
+kernelParams = ["handle-array", "nullable"]
+
+[hipModuleLaunchCooperativeKernelMultiDevice]
+launchParamsList = "struct-array"
+
+[hipModuleLaunchKernel]
+extra = "by-value"
+kernelParams = ["handle-array", "nullable"]
+
+[hipModuleLoadDataEx]
+optionValues = ["handle-array", "nullable"]
+
+[hipModuleOccupancyMaxActiveBlocksPerMultiprocessor]
+numBlocks = "scalar-host"
+
+[hipModuleOccupancyMaxActiveBlocksPerMultiprocessorWithFlags]
+numBlocks = "scalar-host"
+
+[hipModuleOccupancyMaxPotentialBlockSize]
+gridSize = "scalar-host"
+blockSize = "scalar-host"
+
+[hipModuleOccupancyMaxPotentialBlockSizeWithFlags]
+gridSize = "scalar-host"
+blockSize = "scalar-host"
+
+[hipOccupancyAvailableDynamicSMemPerBlock]
+dynamicSmemSize = "scalar-host"
+f = "function-pointer"
+
+[hipOccupancyMaxActiveBlocksPerMultiprocessor]
+numBlocks = "scalar-host"
+f = "function-pointer"
+
+[hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags]
+numBlocks = "scalar-host"
+f = "function-pointer"
+
+[hipOccupancyMaxActiveClusters]
+numClusters = "scalar-host"
+f = "function-pointer"
+
+[hipOccupancyMaxPotentialBlockSize]
+gridSize = "scalar-host"
+blockSize = "scalar-host"
+f = "function-pointer"
+
+[hipOccupancyMaxPotentialClusterSize]
+clusterSize = "scalar-host"
+f = "function-pointer"
+
+[hipSignalExternalSemaphoresAsync]
+extSemArray = "handle-array"
+paramsArray = "struct-array"
+
+[hipStreamBeginCaptureToGraph]
+dependencies = ["handle-array", "nullable"]
+dependencyData = ["struct-array", "nullable"]
+
+[hipStreamGetCaptureInfo]
+pId = ["scalar-host", "nullable"]
+
+[hipStreamGetCaptureInfo_v2]
+id_out = ["scalar-host", "nullable"]
+graph_out = "nullable"
+dependencies_out = "nullable"
+numDependencies_out = ["scalar-host", "nullable"]
+
+[hipStreamIsCapturing]
+pCaptureStatus = "scalar-host"
+
+[hipStreamUpdateCaptureDependencies]
+dependencies = ["handle-array", "nullable"]
+
+[hipTexRefGetAddressMode]
+pam = "scalar-host"
+
+[hipTexRefGetMipmapLevelBias]
+pbias = "scalar-host"
+
+[hipTexRefGetMipmapLevelClamp]
+pminMipmapLevelClamp = "scalar-host"
+pmaxMipmapLevelClamp = "scalar-host"
+
+[hipTexRefSetAddress]
+ByteOffset = "scalar-host"
+
+[hipThreadExchangeStreamCaptureMode]
+mode = "scalar-host"
+
+[hipWaitExternalSemaphoresAsync]
+extSemArray = "handle-array"
+paramsArray = "struct-array"
