@@ -33,6 +33,12 @@ HIP_TEST_CASE(Unit_hipStreamGetPriority_happy) {
     REQUIRE(priority_low >= priority);
     REQUIRE(priority >= priority_high);
   }
+  SECTION("Legacy Stream") {
+    HIP_CHECK(hipStreamGetPriority(hipStreamLegacy, &priority));
+    // valid priority
+    REQUIRE(priority_low >= priority);
+    REQUIRE(priority >= priority_high);
+  }
   SECTION("Created Stream") {
     SECTION("Default Priority") {
       HIP_CHECK(hipStreamCreate(&stream));
