@@ -355,7 +355,10 @@ bool MemoryRegion::SignalCapable() const {
       const int32_t minor = isa->GetMinorVersion();
       if ((major == 9) && ((minor == 4) || (minor == 5))) return extended_scope_fine_grain();
       // FIXME: Disable Device-Signals for gfx13 until we fix some regressions.
-      if (major == 12) return IsGeneralCoarseLocal();
+      // gfx125x only. The gfx120x CP writes completions the same way, but there the host can read
+      // a signal in device memory before the GPU's earlier writes to host memory have arrived, so
+      // a waiter can see the completion before the data.
+      if ((major == 12) && (minor == 5)) return IsGeneralCoarseLocal();
       return false;
     }
     default:
