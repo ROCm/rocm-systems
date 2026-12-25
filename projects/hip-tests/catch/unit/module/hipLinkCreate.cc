@@ -263,4 +263,50 @@ HIP_TEST_CASE(Unit_hipLinkAddFile_Negative) {
     }
     HIP_CHECK(hipLinkDestroy(linkstate));
 }
+/**
+ * Test Description
+ * ------------------------
+ *  - Adds a valid SPIR-V input, then an input with an unknown input type that is rejected.
+ * The rejected add must not drop the input already added: hipLinkComplete has to produce a code
+ * object that still contains the kernel.
+ *
+ * Test source
+ * ------------------------
+ *  - unit/module/hipLinkCreate.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 6.4
+ */
+HIP_TEST_CASE(Unit_hipLinkAddData_RejectedInput_KeepsAddedInputs) {
+  std::vector<char> spirv;
+  REQUIRE(load_co_from_file(SPIRV_FILE, spirv) == true);
+
+  hipLinkState_t linkstate = nullptr;
+  HIP_CHECK(hipLinkCreate(0, nullptr, nullptr, &linkstate));
+  HIP_CHECK(hipLinkAddData(linkstate, hipJitInputSpirv, spirv.data(), spirv.size(), "good", 0,
+                           nullptr, nullptr));
+
+  // Not a member of hipJitInputType
+  const auto unknown_type = static_cast<hipJitInputType>(99);
+  SECTION("Rejected hipLinkAddData") {
+    REQUIRE(hipLinkAddData(linkstate, unknown_type, spirv.data(), spirv.size(), "bad", 0, nullptr,
+                           nullptr) != hipSuccess);
+  }
+  SECTION("Rejected hipLinkAddFile") {
+    REQUIRE(hipLinkAddFile(linkstate, unknown_type, SPIRV_FILE, 0, nullptr, nullptr) !=
+            hipSuccess);
+  }
+
+  void* link_out = nullptr;
+  size_t link_size = 0;
+  HIP_CHECK(hipLinkComplete(linkstate, &link_out, &link_size));
+
+  hipModule_t module = nullptr;
+  HIP_CHECK(hipModuleLoadData(&module, link_out));
+  hipFunction_t kernel = nullptr;
+  HIP_CHECK(hipModuleGetFunction(&kernel, module, "addKernel"));
+
+  HIP_CHECK(hipModuleUnload(module));
+  HIP_CHECK(hipLinkDestroy(linkstate));
+}
 #endif
