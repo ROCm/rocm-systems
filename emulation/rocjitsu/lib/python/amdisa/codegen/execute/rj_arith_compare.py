@@ -321,11 +321,21 @@ def gen_class_compare(ctx: ExecuteContext) -> str | None:
                 '               ((opsel & 2) ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0u);',
             ]
         modifiers = 'modifiers'
-    # RDNA CLASS/CMPX_CLASS identify raw classes and preserve sticky status.
+        if arch == 'cdna4':
+            lines += [
+                '  if (inst_.clamp && wf.exec() &&',
+                '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+                '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '    wf.report_instruction_execution_error(',
+                '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '    return;',
+                '  }',
+            ]
+    # RDNA and CDNA3/CDNA4 CLASS/CMPX_CLASS identify raw classes and preserve sticky status.
     func = (
         'rj_internal_arith_'
         + mnemonic.lower()
-        + ('_gfx12' if arch.startswith('rdna') else '')
+        + ('_gfx12' if arch.startswith('rdna') or arch in ('cdna3', 'cdna4') else '')
     )
     result_writer = mask_result_writer(
         mnemonic, dst, result_writer, ctx.cmpx_writes_vcc
@@ -336,6 +346,20 @@ def gen_class_compare(ctx: ExecuteContext) -> str | None:
         f'      {src[0]}, {src[1]}, false, {result_writer});',
     ]
     body = RjArithBody('\n'.join(lines))
+    if (
+        not is_vop3
+        and bits != 64
+        and (arch == 'cdna4' or (arch == 'cdna3' and mnemonic.startswith('V_CMPX_')))
+    ):
+        body.dpp_prefix = (
+            '  if (inst_.src0 == amdgpu::SRC_SDWA && wf.exec() &&\n'
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==\n'
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+            '    wf.report_instruction_execution_error(\n'
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '    return;\n'
+            '  }\n'
+        )
     if arch in ('rdna1', 'rdna2') and not is_vop3 and bits != 64:
         write = (
             'wf.set_exec(result);'

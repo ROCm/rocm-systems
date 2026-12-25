@@ -64,7 +64,7 @@ void check(Call call, int operation) {
   }
   if constexpr (Lanes == 32) {
     check_selection_omod<Width, 3>(call);
-    check_selection_omod_nan<Width, 3>(call);
+    check_selection_omod_nan<Width, 3, Gfx950>(call);
   }
 }
 } // namespace
@@ -318,6 +318,39 @@ TEST(FpCdnaTernarySelection, Gfx950TrapstsUngatedPropagatingAndLegacy) {
                                                       r.v[2], &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x42U);
+
+    // Distinct sNaN payloads under mode-3 OMOD (mul:2 and div:2): _gfx950 selects the first sNaN
+    // (0x7c01) at IEEE=0, while at IEEE=1 stage 1 quiets 0x7c01 to 0x7e01 so stage 2 prioritizes
+    // sNaN 0x7c03 -> 0x7e03, muting TRAPSTS in both modes across all CPU levels.
+    r.v[0][0] = 0x7c01U;
+    r.v[1][0] = 0x7c02U;
+    r.v[2][0] = 0x7c03U;
+    for (uint64_t ieee : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_FP_IEEE_MODE)}) {
+      const uint32_t expected_f16 = 0xdead0000U | (ieee ? 0x7e03U : 0x7c01U);
+      for (uint64_t mod :
+           {uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_HALF)}) {
+        for (auto fn32 :
+             {rj_internal_arith_v_min3_f16_w32_gfx950, rj_internal_arith_v_max3_f16_w32_gfx950,
+              rj_internal_arith_v_med3_f16_w32_gfx950}) {
+          r.v[3][0] = 0xdead0000U;
+          status = 0x40U;
+          ASSERT_EQ(fn32(flags | ieee, 1U, mod, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(r.v[3][0], expected_f16);
+          EXPECT_EQ(status, 0x40U);
+        }
+        for (auto fn64 :
+             {rj_internal_arith_v_min3_f16_w64_gfx950, rj_internal_arith_v_max3_f16_w64_gfx950,
+              rj_internal_arith_v_med3_f16_w64_gfx950}) {
+          r.v[3][0] = 0xdead0000U;
+          status = 0x40U;
+          ASSERT_EQ(fn64(flags | ieee, 1ULL, mod, r.v[3], r.v[0], r.v[1], r.v[2], &status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(r.v[3][0], expected_f16);
+          EXPECT_EQ(status, 0x40U);
+        }
+      }
+    }
 
     // Uncaptured mul:4 (OMOD_4) rejects mode 3 across all 12 _gfx950 MIN3/MAX3/MED3 entry points,
     // preserving destination and TRAPSTS, while propagating MINIMUM3/MAXIMUM3 ignores OMOD_4.

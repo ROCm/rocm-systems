@@ -246,8 +246,13 @@ def test_class_comparisons_use_one_word_class_masks_without_optional_state(name)
         assert_routes_to(
             body,
             f'rj_internal_arith_{name.lower()}',
-            '_gfx12' if arch.startswith('rdna') else '',
+            '_gfx12' if arch.startswith('rdna') or arch in ('cdna3', 'cdna4') else '',
         )
+        if name != 'V_CMP_CLASS_F64' and name != 'V_CMPX_CLASS_F64':
+            expected_sdwa_guard = arch == 'cdna4' or (
+                arch == 'cdna3' and name.startswith('V_CMPX_')
+            )
+            assert bool(getattr(body, 'dpp_prefix', '')) == expected_sdwa_guard
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -308,10 +313,16 @@ def test_cdna_float_compare_reuses_numeric_model_without_gfx12_status(
     suffix = (
         '_gfx950'
         if arch in ('cdna3', 'cdna4') and generator is gen_float_compare
-        else ''
+        else (
+            '_gfx12'
+            if arch in ('cdna3', 'cdna4') and generator is gen_class_compare
+            else ''
+        )
     )
     assert_routes_symbol(body, 'rj_internal_arith_' + name.lower() + '_w64' + suffix)
-    assert '_gfx12' not in body
+    assert ('_gfx12' in body) == (
+        arch in ('cdna3', 'cdna4') and generator is gen_class_compare
+    )
     assert ('write_wave_mask_scalar(dst' in body) == (arch in ('cdna3', 'cdna4'))
     assert 'commit_result' in body
     assert 'RJ_INTERNAL_ARITH_ALU_ABS_A' in body

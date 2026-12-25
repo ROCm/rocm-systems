@@ -63,13 +63,13 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
     if (mode & RJ_INTERNAL_ARITH_ALU_OMOD_HALF) {
       value = prepare_omod_f32(value, mode);
       value = selection_omod_round<32>(value, _mm256_mul_ps(value, scale), flags);
-      if constexpr (Legacy && !Policy::cdna) {
-        // Non-IEEE legacy selection retains the first payload when all inputs are NaNs.
+      if constexpr (Legacy) {
+        // Non-IEEE legacy selection retains the selected payload when all inputs are NaNs.
         if (!(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE)) {
           auto all_nan = _mm256_and_ps(
               _mm256_cmp_ps(x, x, _CMP_UNORD_Q),
               _mm256_and_ps(_mm256_cmp_ps(y, y, _CMP_UNORD_Q), _mm256_cmp_ps(z, z, _CMP_UNORD_Q)));
-          value = _mm256_blendv_ps(value, x, all_nan);
+          value = _mm256_blendv_ps(value, Policy::cdna ? z : x, all_nan);
         }
       }
     }

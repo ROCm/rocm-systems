@@ -35,12 +35,12 @@ void check(Call call, bool maximum) {
                              : Width == 32 ? 0x00400000ULL
                                            : 0x0008000000000000ULL;
   if constexpr (Width == 16) {
-    check_selection<16, Lanes, 2, Packed, /*ReportsOrdinary=*/Packed && FirstNaN>(
+    check_selection<16, Lanes, 2, Packed, /*ReportsOrdinary=*/FirstNaN, /*ReportsDpp=*/false>(
         call, [=](double x, double y) { return select_fp(x, y, maximum, false); });
   }
   if constexpr (Lanes == 32 && !Packed) {
     check_selection_omod<Width, 2>(call);
-    check_selection_omod_nan<Width, 2>(call);
+    check_selection_omod_nan<Width, 2, FirstNaN>(call);
   }
   Registers<6, Lanes> input;
   uint64_t a[Lanes], b[Lanes];
@@ -86,7 +86,7 @@ void check(Call call, bool maximum) {
             int error =
                 call(flags, exec_mask, 0, r.template operand<Words>(aliasing_offset),
                      r.template operand<Words>(0), r.template operand<Words>(Words), &status);
-            if (!(Packed && FirstNaN) &&
+            if (!FirstNaN &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
@@ -219,6 +219,34 @@ TEST(FpCdnaSelection, Gfx950PackedTrapstsAndModifierSuppression) {
       EXPECT_EQ(status, 0x80U);
       EXPECT_EQ(pk32(base, 1U, 0, r.v[2], r.v[0], r.v[1], nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+
+      auto unpk32 =
+          maximum ? rj_internal_arith_v_max_f16_w32_gfx950 : rj_internal_arith_v_min_f16_w32_gfx950;
+      auto unpk64 =
+          maximum ? rj_internal_arith_v_max_f16_w64_gfx950 : rj_internal_arith_v_min_f16_w64_gfx950;
+      r.v[0][63] = 0x00017c01U;
+      r.v[1][63] = 0x3c000001U;
+      r.v[2][63] = 0xdead0000U;
+      status = 0x80U;
+      ASSERT_EQ(unpk64(base | RJ_INTERNAL_ARITH_FP_IEEE_MODE, 1ULL << 63, 0, r.v[2], r.v[0], r.v[1],
+                       &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[2][63], 0xdead7e01U);
+      EXPECT_EQ(status, 0x81U);
+      status = 0x80U;
+      ASSERT_EQ(unpk64(base, 1ULL << 63,
+                       RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B, r.v[2], r.v[0],
+                       r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x82U);
+      status = 0x80U;
+      ASSERT_EQ(unpk32(base, 1U, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[2], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80U);
+      EXPECT_EQ(unpk32(base, 1U, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v[2], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(unpk32(base, 1U, RJ_INTERNAL_ARITH_ALU_SDWA, r.v[2], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     }
   }
 }
