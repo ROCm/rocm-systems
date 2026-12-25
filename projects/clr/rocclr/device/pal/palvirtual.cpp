@@ -4050,8 +4050,11 @@ void* VirtualGPU::getOrCreateHostcallBuffer() {
   auto size = amd::getHostcallBufferSize(numPackets);
   auto align = amd::getHostcallBufferAlignment();
 
-  hostcallBuffer_ = dev().svmAlloc(dev().context(), size, align,
-                                   CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_SVM_ATOMICS, nullptr);
+  // ROCCLR_MEM_INTERNAL_MEMORY ties this buffer's lifetime to its virtual queue, so
+  // hipDeviceReset() leaves it mapped for the default stream.
+  hostcallBuffer_ = dev().svmAlloc(
+      dev().context(), size, align,
+      CL_MEM_SVM_FINE_GRAIN_BUFFER | CL_MEM_SVM_ATOMICS | ROCCLR_MEM_INTERNAL_MEMORY, nullptr);
   if (!hostcallBuffer_) {
     ClPrint(amd::LOG_ERROR, amd::LOG_QUEUE, "Failed to create hostcall buffer");
     return nullptr;
