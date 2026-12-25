@@ -38,6 +38,47 @@ NCCL_DEVICE_INLINE GdaSignalTarget gdaSignalTarget(ncclGinRocshmemGdaGPUContext*
   return {loadConst(loadConst(&rsCtx->signal_raddrs) + peer) + sizeof(uint64_t) * signal.indexedSignal.signalId,
           loadConst(loadConst(&rsCtx->signal_rkeys) + peer)};
 }
+
+// Adds `add` to `signal` on `peer`, after the work already posted on qp: one RDMA atomic, or with write-only
+// signals (see ncclGinRocshmemGdaGPUContext) this rank's new running total, written inline into its slot. The
+// total is taken and its write posted under the peer's lock, so totals reach the slot in increasing order.
+template <bool threadSafe>
+NCCL_DEVICE_INLINE void postSignal(ncclGinRocshmemGdaGPUContext* rsCtx, rocshmem::QueuePair* qp, int peer,
+                                   const ncclGinSignalDescriptor& signal, uint64_t add,
+                                   const rocshmem::ActiveWFInfo& wf_info) {
+  using nccl::utility::loadConst;
+  using rocshmem::PostOpt, rocshmem::RingDB, rocshmem::ThreadSafe;
+  if (!loadConst(&rsCtx->writeOnly)) {
+    auto target = gdaSignalTarget(rsCtx, peer, signal);
+    qp->atomic_add(target.raddr, target.rkey, add, wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+    return;
+  }
+  // A VA signal is one cell in a window, with no slot per sender (the plugin warns when this mode is on).
+  if (signal.type != NCCL_GIN_SIGNAL_TYPE_INDEXED) __builtin_trap();
+  static_assert(rocshmem::QueuePair::can_inline<rocshmem::QueuePair::OpCode::RDMA_WRITE>(sizeof(uint64_t)),
+                "a write-only signal total must inline into the WQE");
+  const uint32_t id = signal.indexedSignal.signalId;
+  const int rank = loadConst(&rsCtx->rank);
+  const int nRanks = loadConst(&rsCtx->nRanks);
+  uint32_t* lock = loadConst(&rsCtx->signalLocks) + peer;
+  uint64_t* sent = loadConst(&rsCtx->signalSent) + (size_t)peer * loadConst(&rsCtx->nSignals) + id;
+  if (threadSafe) {
+    uint32_t expected = 0;
+    while (!__scoped_atomic_compare_exchange_n(lock, &expected, 1u, /*weak=*/false, __ATOMIC_ACQUIRE,
+                                               __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE)) {
+      expected = 0;
+      __builtin_amdgcn_s_sleep(1);
+    }
+  }
+  uint64_t total = __scoped_atomic_load_n(sent, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) + add;
+  __scoped_atomic_store_n(sent, total, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  uintptr_t raddr = loadConst(loadConst(&rsCtx->signal_raddrs) + peer) +
+                    sizeof(uint64_t) * ((size_t)id * (size_t)nRanks + (size_t)rank);
+  // lkey 0: put_nbi copies the total into the WQE.
+  qp->put_nbi(raddr, loadConst(loadConst(&rsCtx->signal_rkeys) + peer), reinterpret_cast<uintptr_t>(&total), 0,
+              sizeof(total), wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+  if (threadSafe) __scoped_atomic_store_n(lock, 0u, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+}
 }  // namespace detail
 
 // On ionic the completion check compares 24-bit sequence numbers, so Wait must poll before 2^23 more WQEs
@@ -127,8 +168,7 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
 
       if (hasSignal) {
         if (signalOp == ncclGinSignalInc) signalOpArg = 1;
-        auto target = nccl::gin::rocshmem_gda::detail::gdaSignalTarget(rsCtx, peer, signal);
-        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        nccl::gin::rocshmem_gda::detail::postSignal<threadSafe>(rsCtx, qp, peer, signal, signalOpArg, wf_info);
       } else if (hasCounter) {
         qp->quiet(wf_info);
       }
@@ -203,8 +243,7 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
 
       if (hasSignal) {
         if (signalOp == ncclGinSignalInc) signalOpArg = 1;
-        auto target = nccl::gin::rocshmem_gda::detail::gdaSignalTarget(rsCtx, peer, signal);
-        qp->atomic_add(target.raddr, target.rkey, signalOpArg, wf_info, PostOpt{RingDB<true>, ThreadSafe<threadSafe>});
+        nccl::gin::rocshmem_gda::detail::postSignal<threadSafe>(rsCtx, qp, peer, signal, signalOpArg, wf_info);
       }
     }
     coop.sync();
@@ -243,11 +282,31 @@ struct ncclGinApi_ResetCounter<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
   }
 };
 
+// With write-only signals, ptr is the signal's first slot and offset its sum at the last reset.
 template <>
 struct ncclGinApi_GetSignalPtr<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
   NCCL_DEVICE_INLINE static ncclGinOffsetPtr call(ncclGinCtx ctx, ncclGinSignal_t signalId) {
+    using nccl::utility::loadConst;
     ncclGinRocshmemGdaGPUContext* rsCtx = nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx);
-    return {nccl::utility::loadConst(&rsCtx->signals) + signalId, 0};
+    if (!loadConst(&rsCtx->writeOnly)) return {loadConst(&rsCtx->signals) + signalId, 0};
+    uint64_t base = __scoped_atomic_load_n(loadConst(&rsCtx->signalBase) + signalId, __ATOMIC_RELAXED,
+                                           __MEMORY_SCOPE_DEVICE);
+    return {loadConst(&rsCtx->signals) + (size_t)signalId * (size_t)loadConst(&rsCtx->nRanks), base};
+  }
+};
+
+// With write-only signals, a signal is the sum of its slots, one per sender.
+template <>
+struct ncclGinApi_LoadSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
+  NCCL_DEVICE_INLINE static uint64_t call(ncclGinCtx ctx, ncclGinOffsetPtr sig, cuda::memory_order ord) {
+    using nccl::utility::loadConst;
+    ncclGinRocshmemGdaGPUContext* rsCtx = nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx);
+    if (!loadConst(&rsCtx->writeOnly)) return cuda::atomic_ref<uint64_t>{*sig.ptr}.load(ord);
+    const int nRanks = loadConst(&rsCtx->nRanks);
+    uint64_t sum = 0;
+#pragma unroll 1
+    for (int r = 0; r < nRanks; r++) sum += cuda::atomic_ref<uint64_t>{sig.ptr[r]}.load(ord);
+    return sum;
   }
 };
 
@@ -256,7 +315,14 @@ struct ncclGinApi_ResetSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA> {
   NCCL_DEVICE_INLINE static void call(ncclGinCtx ctx, ncclGinSignalDescriptor signal) {
     using nccl::utility::loadConst;
     ncclGinRocshmemGdaGPUContext* rsCtx = nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx);
-    if (signal.type == NCCL_GIN_SIGNAL_TYPE_INDEXED) {
+    if (signal.type == NCCL_GIN_SIGNAL_TYPE_INDEXED && loadConst(&rsCtx->writeOnly)) {
+      // Senders keep counting from their totals, so a reset records the current sum instead of zeroing slots.
+      const ncclGinSignal_t id = signal.indexedSignal.signalId;
+      auto sig = ncclGinApi_GetSignalPtr<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(ctx, id);
+      uint64_t sum =
+        ncclGinApi_LoadSignal<NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA>::call(ctx, sig, cuda::memory_order_relaxed);
+      __scoped_atomic_store_n(loadConst(&rsCtx->signalBase) + id, sum, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+    } else if (signal.type == NCCL_GIN_SIGNAL_TYPE_INDEXED) {
       loadConst(&rsCtx->signals)[signal.indexedSignal.signalId] = 0;
     } else if (signal.type == NCCL_GIN_SIGNAL_TYPE_VA) {
       ncclGinRocshmemGdaMemHandle* mh = (ncclGinRocshmemGdaMemHandle*)signal.vaSignal.signalWindow;

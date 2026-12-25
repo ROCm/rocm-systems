@@ -7668,6 +7668,23 @@ __device__ ncclGinOffsetPtr signalPtrAndOffset(const ncclGin& gin, ncclGinSignal
   return ncclGinCall<ncclGinApi_GetSignalPtr>(gin._makeCtx(), sigIdx);
 }
 
+// The raw value behind a signal, read the way readSignal/waitSignal read it.
+__device__ uint64_t signalRaw(const ncclGin& gin, ncclGinOffsetPtr cell) {
+  return ncclGinCall<ncclGinApi_LoadSignal>(gin._makeCtx(), cell, cuda::memory_order_relaxed);
+}
+
+// Whether a reset keeps the raw value counting and snapshots it as the offset, as proxy does: rocSHMEM GDA
+// with write-only signals, whose senders keep their running totals.
+__device__ bool signalResetKeepsCount(const ncclGin& gin) {
+#if NCCL_GIN_ROCSHMEM_GDA_ENABLE
+  auto ctx = gin._makeCtx();
+  if ((int)ctx.backend == (int)NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA) {
+    return nccl::gin::rocshmem_gda::detail::gdaGpuCtx(ctx)->writeOnly != 0;
+  }
+#endif
+  return false;
+}
+
 // Raises the host-mapped *armed flag right before the block starts polling, so
 // the host can hold the producer back until the wait is live.
 __device__ void markConsumerArmed(int* armed) {
@@ -7677,7 +7694,8 @@ __device__ void markConsumerArmed(int* armed) {
   }
 }
 
-// out: [0] raw cell, [1] offset, [2] readSignal, [3] shadow -- all after reset.
+// out: [0] raw value, [1] offset, [2] readSignal, [3] shadow -- all after reset;
+// [4] 1 if the reset keeps the raw value counting (signalResetKeepsCount).
 // The shadow is raised first so the reset has a non-zero shadow to clear.
 __global__ void signalWaitResetSnapshotKernel(
     ncclGinSignal_t sigIdx, uint64_t least, uint64_t shadowBump, uint64_t* out,
@@ -7688,10 +7706,11 @@ __global__ void signalWaitResetSnapshotKernel(
     gin.increaseSignalShadow(sigIdx, shadowBump);
     gin.resetSignal(sigIdx);
     ncclGinOffsetPtr cell = signalPtrAndOffset(gin, sigIdx);
-    out[0] = *(volatile uint64_t*)cell.ptr;
+    out[0] = signalRaw(gin, cell);
     out[1] = cell.offset;
     out[2] = gin.readSignal(sigIdx);
     out[3] = *gin.getSignalShadowPtr(sigIdx);
+    out[4] = signalResetKeepsCount(gin) ? 1 : 0;
   }
 }
 
@@ -7825,7 +7844,7 @@ TEST_F(GinMPIDeviceTests, SignalReset_SnapshotsOffsetInsteadOfZeroing) {
   ASSERT_EQ(2, nRanks);
 
   constexpr ncclGinSignal_t kSigIdx = 1;
-  constexpr size_t kSlots = 4;
+  constexpr size_t kSlots = 5;
 
   ncclDevCommRequirements reqs = defaultGinReqs();
   reqs.railGinBarrierCount = 1;
@@ -7863,14 +7882,14 @@ TEST_F(GinMPIDeviceTests, SignalReset_SnapshotsOffsetInsteadOfZeroing) {
           kSigIdx, phase.addend, kShadowBump, dOut, devComm);
     ASSERT_MPI_EQ(hipSuccess, drainResetStream(stream));
 
-    uint64_t h[kSlots] = {kResultSentinel, kResultSentinel, kResultSentinel, kResultSentinel};
+    uint64_t h[kSlots] = {kResultSentinel, kResultSentinel, kResultSentinel, kResultSentinel, kResultSentinel};
     ASSERT_MPI_HIP_OK_ON_RANK(rank, kResetConsumerRank,
                               copyResultsOnRank(rank, kResetConsumerRank, dOut, h, kSlots));
     const uint64_t raw = h[0], offset = h[1], read = h[2], shadow = h[3];
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, uint64_t{0}, read);
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, uint64_t{0}, shadow);
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, raw, offset);
-    const uint64_t expectedRaw = proxy ? phase.cumulative : 0;
+    const uint64_t expectedRaw = (proxy || h[4] == 1) ? phase.cumulative : 0;
     ASSERT_MPI_EQ_ON_RANK(rank, kResetConsumerRank, expectedRaw, raw);
   }
 }

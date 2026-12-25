@@ -22,6 +22,8 @@
 #include "gin/gin_rocshmem_gda_factory.h"
 #include "gin/gin_type_env.h"
 #include "common_cast.h"  // IbCastInitDevices/IbCastDevs/IbCastGetPhysProperties
+#include "capability_cast.h"  // IbCastCapProbeDevices/IbCastCapAtomicSupported
+#include "param.h"
 #include <hip/hip_runtime.h>
 #include <mutex>
 #include <string.h>
@@ -31,6 +33,10 @@
 extern int64_t ncclParamGinIbTc();
 USE_NCCL_PARAM(ncclParamIbTc, int32_t);
 
+// Write-only signals (ncclGinRocshmemGdaGPUContext): 1 always, 0 never, -1 (default) on a NIC that cannot
+// complete the loopback FETCH_ADD probe, where an RDMA atomic signal would never land.
+RCCL_PARAM(GinGdaWriteOnly, "GIN_GDA_WRITE_ONLY", -1);
+
 // collComm: per-connection state, returned by connect()
 struct ginRocshmemGdaCollCtx {
   int nranks;
@@ -38,6 +44,7 @@ struct ginRocshmemGdaCollCtx {
   struct ncclComm* comm;
   rocshmem_gin_qp_set_t qpSet;
   void** gpu_qp_ptrs;
+  bool wantWriteOnly;  // this rank's NIC needs write-only signals; createContext agrees on it
 };
 
 // ginCtx: per-connection plugin state returned by createContext(). Holds one
@@ -61,10 +68,18 @@ struct ginRocshmemGdaGinCtx {
   void* signalMr;
   void* counterMr;
   rocshmem_gin_qp_set_t qpSet;  // borrowed from collComm, not owned
+  // Write-only signals: per-context totals, locks and reset sums (stripes, like signalsBase).
+  bool writeOnly;
+  uint64_t* signalSentBase;
+  uint32_t* signalLocksBase;
+  uint64_t* signalBaseBase;
 };
 
 static void ginRocshmemGdaFreeGinCtx(ginRocshmemGdaGinCtx* ctx) {
   if (!ctx) return;
+  if (ctx->signalSentBase) (void)hipFree(ctx->signalSentBase);
+  if (ctx->signalLocksBase) (void)hipFree(ctx->signalLocksBase);
+  if (ctx->signalBaseBase) (void)hipFree(ctx->signalBaseBase);
   if (ctx->signalMr) rocshmem_gin_dereg_mr(ctx->signalMr);
   if (ctx->counterMr) rocshmem_gin_dereg_mr(ctx->counterMr);
   if (ctx->gpuCtxHost) {
@@ -130,6 +145,23 @@ static int ginRocshmemGdaBuildDevTable() {
   return n;
 }
 
+// Whether IB-CAST device physDev needs write-only signals (RCCL_GIN_GDA_WRITE_ONLY).
+static bool ginRocshmemGdaNicNeedsWriteOnly(int physDev) {
+  const int64_t mode = rcclParamGinGdaWriteOnly();
+  if (mode >= 0) return mode != 0;
+  return physDev >= 0 && physDev < IbCastNDevs && !IbCastCapAtomicSupported(&IbCastDevs[physDev]);
+}
+
+// Whether some GIN NIC needs write-only signals, so VA signals cannot be offered.
+static bool ginRocshmemGdaAnyNicNeedsWriteOnly() {
+  std::lock_guard<std::mutex> lock(ginGdaDevTableMutex);
+  if (ginGdaNDevs < 0) return rcclParamGinGdaWriteOnly() == 1;
+  for (int d = 0; d < ginGdaNDevs; d++) {
+    if (ginRocshmemGdaNicNeedsWriteOnly(ginGdaPhysDevIndex[d])) return true;
+  }
+  return false;
+}
+
 static ncclResult_t ginRocshmemGdaInit(void** ctx, uint64_t commId, ncclDebugLogger_t logFunction) {
   if (!ncclGinTypeEnabled(NCCL_NET_DEVICE_GIN_ROCSHMEM_GDA, /*enabledByDefault=*/false)) return ncclInternalError;
   if (rocshmem_gin_probe_devices() <= 0) return ncclInternalError;
@@ -138,6 +170,11 @@ static ncclResult_t ginRocshmemGdaInit(void** ctx, uint64_t commId, ncclDebugLog
   if (ginRocshmemGdaBuildDevTable() <= 0) {
     IbCastFinalizeDevices();  // balance the ref before bailing
     return ncclInternalError;
+  }
+  // The FETCH_ADD probe picks write-only signals per NIC. It runs once per device (the IB-CAST net
+  // plugin's init runs it too); a failed probe run leaves atomics assumed unsupported.
+  if (rcclParamGinGdaWriteOnly() < 0 && IbCastCapProbeDevices() != ncclSuccess) {
+    WARN("GIN rocshmem-gda: NIC capability probe failed; signals will be write-only");
   }
   // Allocate init context; bootstrap filled by ncclGinRocshmemSetInitContext
   struct ginRocshmemInitCtx* ictx = new ginRocshmemInitCtx{};
@@ -154,6 +191,10 @@ static ncclResult_t ginRocshmemGdaDevices(int* ndev) {
 // v14 GIN plugins expose GIN capability flags via getGinProperties. The rocshmem
 // GDA backend uses IB atomics for signals (strong, VA-addressable); report both
 // as supported (matches the behavior previously injected by the v13->v14 shim).
+// Write-only signals keep one slot per sender, which a VA signal (one cell in a
+// window) has no room for, so with them a VA signal traps on the device. VA
+// signals are still reported: device communicators require them by default
+// (NCCL_DEV_COMM_REQUIREMENTS_INITIALIZER), and most never post one.
 static ncclResult_t ginRocshmemGdaGetGinProperties(ncclGinProperties_t* ginProps) {
   ginProps->supportsStrongSignals = true;
   ginProps->supportsVASignals = true;
@@ -228,6 +269,14 @@ static ncclResult_t ginRocshmemGdaConnect(void* ctx, void* handles[], int nranks
       INFO(NCCL_INIT, "GIN rocshmem-gda: comm rank %d GIN NIC: %s (ginDev %d)",
            cctx->comm->rank, preferredNicName, ginDev);
     }
+    // Without a chosen NIC, rocSHMEM picks one, so go by whether any NIC needs it.
+    int physDev = -1;
+    {
+      std::lock_guard<std::mutex> lock(ginGdaDevTableMutex);
+      if (ginDev >= 0 && ginDev < ginGdaNDevs) physDev = ginGdaPhysDevIndex[ginDev];
+    }
+    cctx->wantWriteOnly =
+        physDev >= 0 ? ginRocshmemGdaNicNeedsWriteOnly(physDev) : ginRocshmemGdaAnyNicNeedsWriteOnly();
   }
 
   // Create QPs during connect (like GDAKI creates IB connections in connect)
@@ -361,6 +410,8 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
   uint32_t* rkeys_buf = nullptr;
   uintptr_t* raddrs_buf = nullptr;
   uintptr_t* perCtxAddrs = nullptr;
+  int* writeOnlyVotes = nullptr;
+  size_t slotsPerSignal = 1;  // nRanks with write-only signals: one slot per sender
 
   auto* ctx = new ginRocshmemGdaGinCtx{};
   ctx->nRanks = cctx->nranks;
@@ -389,9 +440,40 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
     goto fail;
   }
 
+  // Every rank must lay out signals the same way, so one NIC that needs write-only signals makes them
+  // write-only for the whole communicator (they work on NICs with atomics too).
+  writeOnlyVotes = (int*)calloc((size_t)ctx->nRanks, sizeof(int));
+  if (!writeOnlyVotes) {
+    ret = ncclSystemError;
+    goto fail;
+  }
+  writeOnlyVotes[ctx->rank] = cctx->wantWriteOnly ? 1 : 0;
+  NCCLCHECKGOTO(bootstrapAllGather(cctx->comm->bootstrap, writeOnlyVotes, sizeof(int)), ret, fail);
+  for (int r = 0; r < ctx->nRanks; r++) ctx->writeOnly |= writeOnlyVotes[r] != 0;
+  if (ctx->writeOnly && ctx->rank == 0) {
+    WARN("GIN rocshmem-gda: a NIC cannot complete RDMA atomics, so signals are write-only (RCCL_GIN_GDA_WRITE_ONLY); "
+         "indexed signals work, a VA signal traps the kernel");
+  }
+  if (ctx->writeOnly && config->nSignals > 0) {
+    slotsPerSignal = (size_t)ctx->nRanks;
+    const size_t perCtxSent = (size_t)ctx->nRanks * (size_t)config->nSignals;
+    if (hipMalloc(&ctx->signalSentBase, sizeof(uint64_t) * perCtxSent * (size_t)ctx->nContexts) != hipSuccess ||
+        hipMalloc(&ctx->signalLocksBase, sizeof(uint32_t) * (size_t)ctx->nRanks * (size_t)ctx->nContexts) !=
+            hipSuccess ||
+        hipMalloc(&ctx->signalBaseBase, sizeof(uint64_t) * (size_t)config->nSignals * (size_t)ctx->nContexts) !=
+            hipSuccess) {
+      ret = ncclSystemError;
+      goto fail;
+    }
+    (void)hipMemset(ctx->signalSentBase, 0, sizeof(uint64_t) * perCtxSent * (size_t)ctx->nContexts);
+    (void)hipMemset(ctx->signalLocksBase, 0, sizeof(uint32_t) * (size_t)ctx->nRanks * (size_t)ctx->nContexts);
+    (void)hipMemset(ctx->signalBaseBase, 0, sizeof(uint64_t) * (size_t)config->nSignals * (size_t)ctx->nContexts);
+  }
+
   // One contiguous signal span for all logical contexts; each slot owns a stripe.
   if (config->nSignals > 0) {
-    const size_t signalsBytes = sizeof(uint64_t) * (size_t)config->nSignals * (size_t)ctx->nContexts;
+    const size_t signalsBytes =
+        sizeof(uint64_t) * (size_t)config->nSignals * slotsPerSignal * (size_t)ctx->nContexts;
     if (hipExtMallocWithFlags((void**)&ctx->signalsBase, signalsBytes, hipDeviceMallocFinegrained) != hipSuccess) {
       ret = ncclSystemError;
       goto fail;
@@ -454,7 +536,7 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
         ret = ncclSystemError;
         goto fail;
       }
-      const size_t stripeOff = (size_t)contextId * (size_t)config->nSignals * sizeof(uint64_t);
+      const size_t stripeOff = (size_t)contextId * (size_t)config->nSignals * slotsPerSignal * sizeof(uint64_t);
       for (int pe = 0; pe < ctx->nRanks; pe++) perCtxAddrs[pe] = raddrs_buf[pe] + stripeOff;
       if (hipMemcpy(gpuCtx->signal_raddrs, perCtxAddrs, sizeof(uintptr_t) * (size_t)ctx->nRanks,
                     hipMemcpyHostToDevice) != hipSuccess) {
@@ -462,7 +544,14 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
         goto fail;
       }
       gpuCtx->signal_rkeys = ctx->signalRkeysDev;
-      gpuCtx->signals = ctx->signalsBase + (size_t)contextId * (size_t)config->nSignals;
+      gpuCtx->signals = ctx->signalsBase + (size_t)contextId * (size_t)config->nSignals * slotsPerSignal;
+      if (ctx->writeOnly) {
+        gpuCtx->writeOnly = 1;
+        gpuCtx->signalSent =
+            ctx->signalSentBase + (size_t)contextId * (size_t)ctx->nRanks * (size_t)config->nSignals;
+        gpuCtx->signalLocks = ctx->signalLocksBase + (size_t)contextId * (size_t)ctx->nRanks;
+        gpuCtx->signalBase = ctx->signalBaseBase + (size_t)contextId * (size_t)config->nSignals;
+      }
     } else {
       gpuCtx->signals = nullptr;
       gpuCtx->signal_rkeys = nullptr;
@@ -472,9 +561,11 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
   free(rkeys_buf);
   free(raddrs_buf);
   free(perCtxAddrs);
+  free(writeOnlyVotes);
   rkeys_buf = nullptr;
   raddrs_buf = nullptr;
   perCtxAddrs = nullptr;
+  writeOnlyVotes = nullptr;
 
   if (hipMemcpy(ctx->gpuCtxDev, ctx->gpuCtxHost, (size_t)ctx->nContexts * sizeof(ncclGinRocshmemGdaGPUContext),
                 hipMemcpyHostToDevice) != hipSuccess) {
@@ -487,14 +578,15 @@ static ncclResult_t ginRocshmemGdaCreateContext(void* collComm, ncclGinConfig_t*
 
   *outGinCtx = ctx;
   *outDevHandle = ctx->devHandle;
-  INFO(NCCL_INIT, "GIN rocshmem-gda: context created (%d logical contexts, %d signals, %d counters)", ctx->nContexts,
-       config->nSignals, config->nCounters);
+  INFO(NCCL_INIT, "GIN rocshmem-gda: context created (%d logical contexts, %d signals, %d counters, %s signals)",
+       ctx->nContexts, config->nSignals, config->nCounters, ctx->writeOnly ? "write-only" : "atomic");
   return ncclSuccess;
 
 fail:
   free(rkeys_buf);
   free(raddrs_buf);
   free(perCtxAddrs);
+  free(writeOnlyVotes);
   ginRocshmemGdaFreeGinCtx(ctx);
   return ret;
 }
