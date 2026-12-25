@@ -107,3 +107,26 @@ TEST_F(EnqueueMicrotest, PrepareTasks_NullSimInfo_Succeeds) {
   scene.enqueue(ncclFuncAllGather, 1024);
   ASSERT_EQ(ncclSuccess, scene.run(nullptr));
 }
+
+// ===========================================================================
+// A build can leave the chosen kernel out (ONLY_FUNCS). ncclPrepareTasks must
+// then fail the group. The result once went straight into the unsigned
+// devFuncId bitfield, so the < 0 check never fired and the launch indexed past
+// ncclDevFuncTable: a GPU fault at address 0 instead of an error.
+// ===========================================================================
+
+TEST_F(EnqueueMicrotest, PrepareTasks_KernelMissingFromBuild_IsInvalidUsage) {
+  DirectAllGatherScene scene;
+  ncclComm* comm = scene.cc.get();
+  // ncclAvg on float: ReduceScatter RING LL PreMulSum f32, as in the MI450 pod repro.
+  ncclTaskColl task = CostTask(ncclFuncReduceScatter, ncclFloat32, ncclDevPreMulSum);
+  task.count = 1;
+  task.trafficBytes = task.count * ncclFuncTrafficPerByte(task.func, comm->nRanks);
+  ncclTaskCollSorterInsert(&comm->planner.collSorter, &task, task.trafficBytes);
+  comm->planner.nTasksColl = 1;
+  comm->nChannels = 1;  // divisor of the per-channel task estimate
+  ScriptCellTime(NCCL_ALGO_RING, NCCL_PROTO_LL, kChosenModelUs, NCCL_ALGO_PROTO_IGNORE);
+  ASSERT_TRUE(ncclDevFuncNameToId.empty()) << "the generated table must not hold this kernel";
+
+  EXPECT_EQ(ncclInvalidUsage, scene.run(nullptr));
+}

@@ -752,16 +752,16 @@ ncclResult_t ncclPrepareTasks(struct ncclComm* comm, bool* algoNeedConnect, bool
       // non-registered (2) variant as a valid placeholder here. The final choice
       // is made in ncclTasksRegAndEnqueue() once registration status is known.
       int reg0 = ncclDevFuncIsLL128RegVariant(agg.func, agg.protocol) ? 2 : 0;
-      if (agg.func == ncclFuncAllReduce && agg.acc != nullptr)
-        agg.devFuncId =
-          ncclDevFuncId(agg.func, agg.opDev.op, agg.datatype, agg.algorithm, agg.protocol, 1, agg.pipeline, reg0);
-      else
-        agg.devFuncId =
-          ncclDevFuncId(agg.func, agg.opDev.op, agg.datatype, agg.algorithm, agg.protocol, 0, agg.pipeline, reg0);
-      if (agg.devFuncId < 0) {
+      int accFlag = (agg.func == ncclFuncAllReduce && agg.acc != nullptr) ? 1 : 0;
+      // Check the signed result before storing it: devFuncId is an unsigned bitfield, so a -1
+      // stored there never compares < 0 and the launch would index past ncclDevFuncTable.
+      int devFuncId =
+        ncclDevFuncId(agg.func, agg.opDev.op, agg.datatype, agg.algorithm, agg.protocol, accFlag, agg.pipeline, reg0);
+      if (devFuncId < 0) {
         WARN("%s: unsupported collective. Please ensure the collective has been enabled in build.", __func__);
         return ncclInvalidUsage;
       }
+      agg.devFuncId = devFuncId;
 
       if (!rcclIsArchSupportedForFunc(&agg, comm->archName)) {
         WARN("%s: unsupported architecture (%s) for collective %s(%s, %s, %s, %s, Acc=%d, Pipeline=%d).", __func__,

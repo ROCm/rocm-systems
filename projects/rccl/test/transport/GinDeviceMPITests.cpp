@@ -3254,12 +3254,13 @@ __global__ void worldBarrierObservationKernel(
 }
 
 // Two ranks per node make the world team (4 ranks, stride 1) observably
-// different from each non-trivial rail team (2 ranks, stride 2).
+// different from the rail team: 2 ranks with stride 2 when each node is its
+// own LSA team, or 1 rank with stride 4 when MNNVL makes the two nodes one LSA
+// team (an MI450 fabric pod).
 TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   constexpr int kNodes = 2;
   constexpr int kRanksPerNode = 2;
   constexpr int kWorldRanks = kNodes * kRanksPerNode;
-  constexpr int kRailRanks = kNodes;
 
   if (auto reason = ginProxyTestSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -3281,8 +3282,10 @@ TEST_F(GinMPIDeviceTests, Barrier_WorldTeamUsesWorldPool) {
   hipStream_t stream = getActiveStream();
   ncclTeam_t world = ncclTeamWorld(comm);
   ncclTeam_t rail = ncclTeamRail(comm);
+  ncclTeam_t lsa = ncclTeamLsa(comm);
   ASSERT_EQ(kWorldRanks, world.nRanks);
-  ASSERT_EQ(kRailRanks, rail.nRanks);
+  ASSERT_TRUE(lsa.nRanks == kRanksPerNode || lsa.nRanks == kWorldRanks) << "lsa.nRanks=" << lsa.nRanks;
+  ASSERT_EQ(kWorldRanks / lsa.nRanks, rail.nRanks);
   ASSERT_NE(world.stride, rail.stride);
 
   ncclDevCommRequirements reqs = defaultGinReqs();
@@ -3672,7 +3675,8 @@ TEST_F(GinMPIDeviceTests, WindowRegister_AfterDevCommCreate) {
 // "completion == success" philosophy -- a broken inner LSA epoch or outer
 // per-peer signal count deadlocks at iter 1 -- but routes through both
 // substrates. On single node the outer rail arm degenerates; multi-node it
-// crosses rails.
+// crosses rails, unless MNNVL folds the nodes into one LSA team (a fabric pod),
+// where it degenerates again and the inner LSA barrier spans the hosts.
 __global__ void barrierSessionHybridKernel(int iters, struct ncclDevComm devComm) {
   ncclGin gin{devComm, /*ginContext=*/0};
   ncclBarrierSession<ncclCoopCta> bar{
@@ -3728,8 +3732,11 @@ TEST_F(GinMPIDeviceTests, BarrierSession_Hybrid) {
 
   ASSERT_MPI_EQ(1, devComm.hybridLsaBarrier.nBarriers);
   ASSERT_MPI_EQ(0, devComm.lsaBarrier.nBarriers);
-  // barrierCount sizes both outer GIN arms: one cell per source rank of the rail team and of the world team.
-  ASSERT_MPI_EQ(ncclTeamRail(comm).nRanks + ncclTeamWorld(comm).nRanks, devComm.ginSignalCount);
+  // barrierCount sizes both outer GIN arms: ncclGinBarrierSlots() cells (one per source rank, at least 2) for
+  // the rail team and for the world team. The rail team has 1 rank when MNNVL makes all nodes one LSA team.
+  ASSERT_MPI_EQ(ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamRail(comm).nRanks) +
+                    ncclGinBarrierSlots(NCCL_GIN_BARRIER_DEFAULT, ncclTeamWorld(comm).nRanks),
+                devComm.ginSignalCount);
 
   MPI_Barrier(MPI_COMM_WORLD);
 
@@ -8546,6 +8553,9 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric_Avg) {
 
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16};
 
+  if (auto reason = gfx1250SymRsSkipReason(comm, counts.back() * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
+
   for (size_t count : counts) {
     SCOPED_TRACE(::testing::Message() << "count=" << count);
 
@@ -8571,6 +8581,12 @@ TEST_F(GinMPIDeviceTests, ReduceScatter_Symmetric_Avg) {
       if (sendWin) (void)ncclCommWindowDeregister(comm, sendWin);
       if (recvWin) (void)ncclCommWindowDeregister(comm, recvWin);
     });
+
+    // A silent fallback to a non-symmetric backend must not pass.
+    int algo = -1, proto = -1, nCh = -1;
+    ASSERT_MPI_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, count, ncclFloat32, ncclAvg, dSend,
+                                                   dRecv, /*graphCapturing=*/0, &algo, &proto, &nCh));
+    ASSERT_MPI_TRUE(algo == static_cast<int>(RCCL_SYMMETRIC) || algo == static_cast<int>(RCCL_SYMMETRIC_TDM));
 
     std::vector<float> hostSend(sendElems);
     for (size_t j = 0; j < sendElems; j++)
