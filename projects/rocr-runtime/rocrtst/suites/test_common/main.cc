@@ -1332,6 +1332,13 @@ TEST(rocrtstFunc, Queue_Create_DeviceMem_RingBuf_Test) {
   RunCustomTestEpilog(&qt);
 }
 
+TEST(rocrtstFunc, Queue_Create_DeviceMem_RingBuf_Doorbell_Stress_Test) {
+  QueueCreateTest qt;
+  if (!RunCustomTestProlog(&qt)) return;
+  qt.DeviceMemRingBufDoorbellStressTest();
+  RunCustomTestEpilog(&qt);
+}
+
 TEST(rocrtstFunc, Queue_Create_Batch_Test) {
   QueueCreateTest qt;
   if (!RunCustomTestProlog(&qt)) return;
