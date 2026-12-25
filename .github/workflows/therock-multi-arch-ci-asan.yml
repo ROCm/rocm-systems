@@ -81,9 +81,9 @@ jobs:
       # A string, not a boolean: the called workflow only reads the literals
       # "true" and "false" as an explicit choice.
       run_rocm_tests: "true"
-      # Pull requests run only with ci:host-asan. An empty value would fall
-      # back to ci:asan inside the called workflow.
-      pull_request_opt_in_label: ci:host-asan
+      # Pull requests run host-ASAN unless they carry ci:no-host-asan. Keep the
+      # explicit empty opt-in: omitting the input would require ci:asan.
+      pull_request_opt_in_label: ""
       pull_request_opt_out_label: ci:no-host-asan
       # Every stage in BUILD_TOPOLOGY.toml except math-libs, fortran-bindings
       # (wraps the math libraries) and wsl-rocdxg (WSL-only, builds on a
