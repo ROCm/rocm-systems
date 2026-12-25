@@ -1235,6 +1235,9 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
   }
 
   amd::Memory::ErrorCode errorCode = amd::Memory::kErrorNone;
+  // Same lock as hipMalloc (Context::svmAlloc): no other allocation between the free memory
+  // check and the allocation
+  amd::ScopedLock lock(context.lock());
   if (!image->create(nullptr, false, false, false, &errorCode)) {
     LogPrintfError("Cannot create image: 0x%x", image);
     if (errorCode == amd::Memory::kErrorImagePitchUnsupported) {

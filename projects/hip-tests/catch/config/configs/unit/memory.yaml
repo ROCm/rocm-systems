@@ -2163,6 +2163,12 @@ memory:
   Unit_hipMalloc_Positive_APU_LargeAllocSpill:
     <<: *level_default
     tags: [alloc]
+  Unit_hipMalloc_Negative_APU_OversubscribeReturnsOutOfMemory:
+    <<: *level_default
+    tags: [alloc]
+  Unit_hipMalloc_Negative_APU_ConcurrentArrayOversubscribe:
+    <<: *level_default
+    tags: [alloc]
   Unit_hipMalloc_Allocate110PercentOfDeviceMemory: *level_default
   Unit_hipMalloc_AllocateAvailableVRAMAndPossibleRAM: *level_default
   Unit_hipMalloc_AllocateMoreThanTotalRAM: *level_default
