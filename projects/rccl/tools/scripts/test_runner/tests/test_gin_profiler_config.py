@@ -18,7 +18,28 @@ class GinProfilerConfigTest(unittest.TestCase):
         self.assertIsNotNone(excluded)
         filters = re.findall(r'      - "([^"]+)"', excluded.group(1))
         self.assertIn(_FILTER, filters)
+        self.assertIn("ProfilerKernelChMPITest.GinReduceScatterPhases", filters)
         self.assertIn("ProfilerKernelChMPITest.ShmTransportIsTimed", filters)
+
+    def test_reduce_scatter_matrix(self):
+        processor = TestConfigProcessor(str(
+            _RCCL / "tools/scripts/test_runner/configs/mi355x_thor2_roce_func.json"))
+        names = [entry["config"] for entry in processor.config["test_suites"]
+                 if entry["config"].startswith("gin_reduce_scatter") and entry.get("enabled", True)]
+        self.assertEqual(len(names), 8)
+        cases = []
+        for name in names:
+            suite = processor.combine_configs(name)
+            self.assertEqual(suite["num_nodes"] * suite["num_gpus"], suite["num_ranks"])
+            cases.extend((suite["num_nodes"], suite["num_gpus"], test["test_filter"])
+                         for test in suite["tests"])
+        expected = [(nodes, gpus, "GinMPIDeviceTests.ReduceScatter_Symmetric" + suffix)
+                    for nodes in (2, 3, 4) for gpus in (1, 2) for suffix in ("", "_Avg")]
+        expected.extend([(2, 1, "GinMPIDeviceProfiledTests.ReduceScatter_Symmetric_Avg"),
+                         (2, 2, "GinMPIDeviceProfiledTests.ReduceScatter_Symmetric"),
+                         (2, 2, "GinMPIDeviceProfiledTests.ReduceScatter_Symmetric_Avg"),
+                         (2, 2, "ProfilerKernelChMPITest.GinReduceScatterPhases")])
+        self.assertCountEqual(cases, expected)
 
     def test_mi300x_allgather_still_runs_across_nodes(self):
         processor = TestConfigProcessor(str(

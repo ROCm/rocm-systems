@@ -295,6 +295,7 @@ test_categories:
     exclude:
       - "ProfilerKernelChMPITest.ShmTransportIsTimed"
       - "ProfilerKernelChMPITest.GinAllGatherPhases"
+      - "ProfilerKernelChMPITest.GinReduceScatterPhases"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
     env_variables:

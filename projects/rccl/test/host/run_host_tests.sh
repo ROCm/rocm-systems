@@ -259,7 +259,7 @@ do_makefile_depflags() {
 }
 
 do_gin_allgather_prerequisites() {
-  echo "==> GIN AllGather prerequisites (unittest: test/test_gin_allgather_prerequisites.py)"
+  echo "==> GIN AllGather/ReduceScatter prerequisites (unittest: test/test_gin_allgather_prerequisites.py)"
   local compiler="${CXX:-c++}"
   command -v "$compiler" >/dev/null 2>&1 || {
     echo "ERROR: C++ compiler not found: $compiler" >&2
