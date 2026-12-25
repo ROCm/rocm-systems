@@ -4970,6 +4970,10 @@ hipError_t ihipPointerSetAttribute(const void* value, hipPointer_attribute attri
 }
 
 // ================================================================================================
+// ABI-pinned enum values.
+static_assert(HIP_POINTER_ATTRIBUTE_RANGE_SIZE_OLD == 12);
+static_assert(HIP_POINTER_ATTRIBUTE_RANGE_SIZE == 10000);
+
 hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
                                     hipDeviceptr_t ptr) {
   size_t offset = 0;
@@ -5165,11 +5169,21 @@ hipError_t ihipPointerGetAttributes(void* data, hipPointer_attribute attribute,
       }
       break;
     }
+    case HIP_POINTER_ATTRIBUTE_RANGE_SIZE_OLD: {
+      // Legacy 32-bit store for ABI compatibility.
+      if (memObj) {
+        *static_cast<uint32_t*>(data) = static_cast<uint32_t>(memObj->getSize());
+      } else {
+        *static_cast<uint32_t*>(data) = 0;
+        status = hipErrorInvalidValue;
+      }
+      break;
+    }
     case HIP_POINTER_ATTRIBUTE_RANGE_SIZE: {
       if (memObj) {
-        *reinterpret_cast<uint32_t*>(data) = memObj->getSize();
+        *static_cast<size_t*>(data) = memObj->getSize();
       } else {
-        *reinterpret_cast<uint32_t*>(data) = 0;
+        *static_cast<size_t*>(data) = 0;
         status = hipErrorInvalidValue;
       }
       break;
