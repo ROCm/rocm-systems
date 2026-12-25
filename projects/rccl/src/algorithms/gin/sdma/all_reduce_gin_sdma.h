@@ -321,6 +321,8 @@ __launch_bounds__(512)
 constexpr unsigned kGinScatterSignalBase = 0;
 constexpr unsigned kGinScatterDoneSignalBase = static_cast<unsigned>(kGinAllReduceMaxRanks);
 constexpr unsigned kGinScatterAgSignal = 2u * static_cast<unsigned>(kGinAllReduceMaxRanks);
+static_assert(kGinScatterAgSignal < static_cast<unsigned>(kGinAllReduceLsaCtas),
+              "GinScatter signal indices must fit the ginSignalCount reserved at init");
 
 // GIN-put one pipeline chunk of send[dst] into dest dst's staging slot for every dst != rank.
 // The destination waits on this rank's own scatter signal.

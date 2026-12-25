@@ -130,14 +130,18 @@ TEST_F(GinAllGatherEligibilityTest, RejectsMissingBootstrapAndMultiNode) {
   EXPECT_FALSE(eligible());
 }
 
-// MNNVL folds a fabric pod to one node, so the host count has to reject it.
-TEST_F(GinAllGatherEligibilityTest, RejectsPodAcrossHosts) {
+// MNNVL folds a fabric pod to one node, and Anvil SDMA stays active across hosts
+// only when the pod vote keeps it: a 4-host pod runs this path, and the same comm
+// without Anvil SDMA does not.
+TEST_F(GinAllGatherEligibilityTest, PodAcrossHosts) {
+  mock_.comm.nRanks = 16;
+  mock_.comm.devrState.lsaTeamSize = 16;
   installSingleSegment();
   auto topo = std::make_unique<ncclTopoSystem>();
   mock_.comm.topo = topo.get();
-  topo->nHosts = 1;
+  topo->nHosts = 4;
   EXPECT_TRUE(eligible());
-  topo->nHosts = 2;
+  mock_.comm.ginState.backends[0].ginType = (ncclGinType_t)NCCL_NET_DEVICE_GIN_PROXY;
   EXPECT_FALSE(eligible());
   mock_.comm.topo = nullptr;
 }
