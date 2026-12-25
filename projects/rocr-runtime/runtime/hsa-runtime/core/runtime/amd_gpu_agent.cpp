@@ -1605,7 +1605,8 @@ bool GpuAgent::DmaEngineIsFree(uint32_t engine_offset) {
   lazy_ptr<core::Blit>& blit = blits_[engine_offset];
   if (blit.empty()) return true;
 
-  return blit->isSDMA() && blit->Idle();
+  // Free means no outstanding work, for SDMA and blit-kernel engines alike.
+  return blit->Idle();
 }
 
 hsa_status_t GpuAgent::DmaCopyStatus(core::Agent& dst_agent, core::Agent& src_agent,
