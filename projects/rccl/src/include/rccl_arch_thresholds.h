@@ -147,6 +147,14 @@ struct rcclArchThresholds {
   size_t ddaArVmmFirstMinBytes;
   size_t ddaArVmmFirstMaxPerRank;
 
+  // AllReduce only: on rank-scaled comms of up to maxRanks ranks, DDA LL128 takes (minBytes, maxBytes] ahead of
+  // VMM-first and the LL tier. 0 ranks = unused entry.
+  struct {
+    int maxRanks;
+    size_t minBytes;
+    size_t maxBytes;
+  } ddaArLL128Windows[2];
+
   // AllReduce only: with the peer-parallel LL128 kernels (RCCL_DDA_LL128_AR_PEER_PARALLEL) the LL128 one-shot runs
   // to min(RCCL_DDA_LL128_ONESHOT_THRESHOLD's default, this / nRanks), since it moves (nRanks - 1) x the message per
   // rank. 0 = that default at every rank count.

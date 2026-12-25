@@ -1611,6 +1611,19 @@ inline bool rcclDdaArVmmFirstTab(const rcclArchThresholds* table, int nRanks, si
   return msgBytes > table->ddaArVmmFirstMinBytes && msgBytes <= (size_t)nRanks * table->ddaArVmmFirstMaxPerRank;
 }
 
+// See rcclArchThresholds::ddaArLL128Windows. Env thresholds turn it off so RCCL_DDA_*_THRESHOLD keep their meaning.
+inline bool rcclDdaArLL128WindowTab(const rcclArchThresholds* table, int nRanks, size_t msgBytes) {
+  if (table == nullptr || !rcclDdaRankScaled(table, nRanks)) return false;
+  size_t unused;
+  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused) || ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused) ||
+      ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused))
+    return false;
+  for (const auto& w : table->ddaArLL128Windows) {
+    if (nRanks <= w.maxRanks && msgBytes > w.minBytes && msgBytes <= w.maxBytes) return true;
+  }
+  return false;
+}
+
 int rcclDdaFabricVmmBlocks(const ncclComm* comm) {
   if (comm == nullptr) return 0;
   const int cap = comm->ddaFabricMaxBlocks;
@@ -2421,12 +2434,15 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     } else if (!cs.bestPreferredFound && arShouldTakeDda) {
       if (ddaFabricArch1250) {
         const size_t arDdaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllReduce, comm->nRanks);
+        // VMM-first and LL leave an LL128 window to LL128 only when LL128 can take it.
+        const bool ll128Window = arDdaLL128Max > 0 && rcclDdaArLL128WindowTab(archTable, comm->nRanks, msgBytes) &&
+                                 ncclAllReduceDdaFabricLL128Eligible(comm, sendbuff, recvbuff, count, datatype, op);
         // Large comms: VMM ahead of LL two-shot for mid sizes (ddaArVmmFirst*).
         // Record via the candidate search rather than returning early so that
         // rcclCandSearch arbitration runs to completion: under CTA_POLICY_ZERO the
         // preferred mask is RCCL_BACKEND_CE, so an early return would silently
         // bypass the preferred/fallback warning when CE 2-shot is not yet ready.
-        if (rcclDdaArVmmFirstTab(archTable, comm->nRanks, msgBytes, winRegType) &&
+        if (!ll128Window && rcclDdaArVmmFirstTab(archTable, comm->nRanks, msgBytes, winRegType) &&
             ncclAllReduceDdaFabricEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
           rcclCollDecision cand = *decision;
           cand.algo = RCCL_DDA_FABRIC_VMM;
@@ -2436,7 +2452,8 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
           if (!query) INFO(NCCL_TUNING, "AR cand DDA-VMM(fabric-first): inWindow=1 preferred=%d fallback=%d", (int)cs.bestPreferredFound, (int)cs.bestFallbackFound);
         }
         // Small-message fast lane: LL protocol (no GPU barrier).
-        if (arDdaLLMax > 0 && ncclAllReduceDdaFabricLLEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
+        if (arDdaLLMax > 0 && !ll128Window &&
+            ncclAllReduceDdaFabricLLEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
           rcclCollDecision cand = *decision;
           cand.algo = RCCL_DDA_FABRIC_LL; cand.protocol = NCCL_PROTO_LL;
           cand.ddaCap = ddaCap;

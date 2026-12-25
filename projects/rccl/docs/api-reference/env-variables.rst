@@ -537,9 +537,9 @@ collected in the following table.
           ``ncclFloat32``, ``ncclFloat16``, ``ncclBfloat16``,
           ``ncclFloat8e4m3`` and ``ncclFloat8e5m2`` on buffers outside
           registered windows, with eight ranks per host on the DPX tuning
-          table and these message sizes: above 1 MiB to 16 MiB
-          and 64 to 128 MiB on two hosts, 2 to 256 MiB on four hosts, and 2 to 512 MiB on
-          eight hosts. Not used with other host counts.
+          table and these message sizes: above 1 MiB to 4 MiB
+          and 64 to 128 MiB on two hosts, 2 to 4 MiB and above 16 MiB to 256 MiB on four hosts,
+          and 2 to 4 MiB and above 16 MiB to 512 MiB on eight hosts. Not used with other host counts.
         | ``0``: Disabled.
         | ``1``: Enabled for every eligible AllReduce.
 

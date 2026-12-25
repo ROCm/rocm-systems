@@ -1,0 +1,2 @@
+* On gfx1250 DPX, `ncclAllReduce` uses DDA LL128 from 4 KiB to 128 KiB on up to two nodes, and from above 4 MiB to 16 MiB on up to eight nodes, in place of DDA LL, DDA VMM or host-hierarchical AllReduce.
+* `RCCL_HOST_HIER_ALLREDUCE`: the default (`-1`) no longer uses host-hierarchical AllReduce from above 4 MiB to 16 MiB. The default window now covers above 1 MiB to 4 MiB and 64 to 128 MiB on two hosts, 2 to 4 MiB and above 16 MiB to 256 MiB on four hosts, and 2 to 4 MiB and above 16 MiB to 512 MiB on eight hosts.
