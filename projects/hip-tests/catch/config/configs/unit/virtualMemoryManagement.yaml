@@ -195,6 +195,12 @@ virtualMemoryManagement:
       targets: [amd_windows, amd_wsl]
       reason: "AIRUNTIME-2744 - on amd_windows multiple GPUs are not considered correctly (SWDEV-396615); on amd_wsl the patch removing the typetraits implementation from the std namespace in hiprtc is reverted. gfx1201 (amd_windows) self-skips because there are fewer than two GPUs (numDevices < 2); gfx1201 (amd_wsl) self-skips the variant. Needs re-triage."
     tags: [multigpu]
+  Unit_hipMemSetAccess_PeerEnableKeepsVmmAccess:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows, amd_wsl]
+      reason: "AIRUNTIME-2744 - multi-GPU VMM tests are disabled on amd_windows and amd_wsl, as for Unit_hipMemSetAccess_MultDevSetGet; not validated there."
+    tags: [multigpu]
   Unit_hipMemSetAccess_EntireVMMRangeSetGet:
     <<: *level_default
     disabled:
