@@ -447,6 +447,8 @@ static __forceinline void cpu_relax() {
   __builtin_arm_yield();
 #elif __has_builtin(__builtin_riscv_pause)
   __builtin_riscv_pause();
+#elif __has_builtin(__loongarch_lp64)
+// No cpu_relax() implementation for LoongArch64
 #else
 #warning "No cpu_relax() implementation for this processor"
 #endif
@@ -457,6 +459,10 @@ static __forceinline void store_fence() {
   _mm_sfence();
 #elif __has_builtin(__builtin_arm_dmb)
   __builtin_arm_dmb(0x2);  // oshst
+#elif defined(__loongarch_lp64)
+// sfence->wmb->c_wsync->c_w_w
+// LoongArch barrier:  c_w_w completion previous(W) succeeding(W)
+  __asm__ __volatile__ ("dbar 0" ::: "memory");
 #elif defined(__riscv)
   __asm__ __volatile__("fence ow, ow" ::: "memory");
 #else
@@ -469,6 +475,9 @@ static __forceinline void memory_fence() {
   _mm_mfence();
 #elif __has_builtin(__builtin_arm_dsb)
   __builtin_arm_dsb(0xf);  // sy
+#elif defined(__loongarch_lp64)
+// full barrier-mb
+  __asm__ __volatile__ ("dbar 0" ::: "memory");
 #elif defined(__riscv)
   __asm__ __volatile__("fence iorw, iorw" ::: "memory");
 #else
@@ -496,6 +505,9 @@ static __forceinline void cacheline_flush(const void* p) {
   _mm_clflush(p);
 #elif defined(__aarch64__) && (defined(__linux__) || defined(__FreeBSD__))
   __asm__ __volatile__("dc civac, %0" ::"r"(p) : "memory");
+#elif defined(__loongarch_lp64)
+// full barrier-mb
+  __asm__ __volatile__ ("dbar 0" ::: "memory");
 #else
 #warning "No cacheline_flush() implementation for this processor"
   (void)p;
