@@ -2318,7 +2318,7 @@ class Device : public RuntimeObject {
   }
 
   /**
-   * @return True if the device successfully retrieved the SVM attributes from HMM for device memory
+   * @return True if the device retrieved all requested attributes for the memory range.
    */
   virtual bool GetSvmAttributes(void** data, size_t* data_sizes, int* attributes,
                                 size_t num_attributes, const void* dev_ptr, size_t count) const {

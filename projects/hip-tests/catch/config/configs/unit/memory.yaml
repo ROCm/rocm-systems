@@ -691,6 +691,9 @@ memory:
       targets: [asan]
       reason: "AIRUNTIME-2744 - huge memory usage, no point enabling it with ASAN; needs to be re-triaged."
     tags: [alloc, P1, managed_memory]
+  Unit_hipMemRangeGetAttribute_Positive_CoherencyMode_Host:
+    <<: *level_default
+    tags: [query, P0]
   Unit_hipMemRangeGetAttribute_Positive_ReadMostly_Basic:
     <<: *level_default
     tags: [query, P1, managed_memory]
@@ -768,9 +771,6 @@ memory:
     tags: [query, P1, managed_memory]
   Unit_hipMalloc_CoherentTst:
     <<: *level_default
-    disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; disabled on Windows, gfx1201 (amd_windows) FAIL: false -> false."
     tags: [query, P0]
   Unit_hipExtMallocWithFlags_CoherentTst:
     <<: *level_default
