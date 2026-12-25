@@ -8,10 +8,16 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <set>
+
+#include <stdlib.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 namespace rocprofsys::services::callstack
 {
@@ -26,6 +32,31 @@ fill_of(std::uint64_t number)
 {
     constexpr std::uint64_t k_patterns = 251;
     return static_cast<std::uint8_t>(number % k_patterns);
+}
+
+/// Whether the memory for the stack copy of @p slot is mapped in this process.
+[[nodiscard]] bool
+has_stack_memory(const snapshot* slot)
+{
+    unsigned char is_resident = 0;
+    return ::mincore(slot->stack, k_stack_bytes, &is_resident) == 0;
+}
+
+/// Whether a child that is forked now has no memory for any stack copy of @p slots.
+[[nodiscard]] bool
+forked_child_has_no_stack_memory(const std::set<const snapshot*>& slots)
+{
+    const auto child = ::fork();
+    if(child == 0)
+    {
+        // Only what is safe in a signal handler: another thread of the test binary may
+        // have held a lock at the fork().
+        const bool has_none = std::ranges::none_of(slots, &has_stack_memory);
+        ::_exit(has_none ? EXIT_SUCCESS : EXIT_FAILURE);
+    }
+    int status = 0;
+    return child > 0 && ::waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+           WEXITSTATUS(status) == EXIT_SUCCESS;
 }
 
 class snapshot_ring_test_interface : public ::testing::Test
@@ -183,6 +214,16 @@ TEST_F(snapshot_ring_test_interface, commit_returns_the_number_of_waiting_sample
     m_ring.consume();
     ASSERT_NE(m_ring.acquire(), nullptr);
     EXPECT_EQ(m_ring.commit(), 2U);
+}
+
+TEST_F(snapshot_ring_test_interface, forked_child_has_no_memory_for_the_stack_copies)
+{
+    const auto slots = produce_all(0, k_capacity);
+    ASSERT_EQ(slots.size(), k_capacity);
+    ASSERT_FALSE(slots.contains(nullptr));
+
+    EXPECT_TRUE(forked_child_has_no_stack_memory(slots));
+    EXPECT_TRUE(std::ranges::all_of(slots, &has_stack_memory));
 }
 
 TEST(snapshot_ring_memory_test, failed_reservation_throws)

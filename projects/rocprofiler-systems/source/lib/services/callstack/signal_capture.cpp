@@ -723,13 +723,16 @@ signal_capture::on_child_fork() noexcept
 {
     // The child has one thread and none of the parent's POSIX timers, so no handler
     // starts. That thread was in our handler at the fork() only if the application calls
-    // fork() in its handler for a fault, see make_capture_action(). timer_delete() must
-    // not run: an id here can only be a timer that the application created in the child.
+    // fork() in its handler for a fault, see make_capture_action(). If it goes on there,
+    // it has no memory for the stack copy (snapshot_ring) and may crash. timer_delete()
+    // must not run: an id here can only be a timer that the application created in the
+    // child.
     g_ring_table.clear();
     // The handler copies the stack with process_vm_readv() of this process id.
     g_own_pid.store(::getpid(), std::memory_order_relaxed);
-    // The worker may have been changing them. The old ones are leaked with their rings,
-    // their state is not known.
+    // The worker may have been changing them. The old ones are leaked, their state is not
+    // known. That is the bookkeeping and the last snapshot of each thread: the child does
+    // not get the stack copies in the rings.
     std::construct_at(&m_timers);
     std::construct_at(&m_retired);
     // False when the parent was paused: the child would then arm no timer.

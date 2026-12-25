@@ -79,6 +79,9 @@ struct snapshot
  *
  * The memory of a slot that was used once is kept until the ring is destroyed.
  *
+ * A forked child must neither use nor destroy a ring of its parent: the memory of the
+ * stack copies is not mapped there, and other memory may have taken its place.
+ *
  * Overflow policy: when the ring is full, acquire() drops the new snapshot and
  * increments an atomic lost counter. The producer never blocks and never overwrites
  * unconsumed data.
@@ -241,6 +244,10 @@ private:
             // With huge pages the first use of one slot would cost 2 MiB. It fails only
             // on a kernel without them.
             (void) ::madvise(m_data, m_size, MADV_NOHUGEPAGE);
+            // A forked child has no use for the samples of its parent. With this memory
+            // it would keep every page that the parent writes to again, as long as it
+            // lives.
+            (void) ::madvise(m_data, m_size, MADV_DONTFORK);
         }
 
         stack_block(const stack_block&)            = delete;
