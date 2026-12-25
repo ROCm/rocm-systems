@@ -213,8 +213,9 @@ hiprtcResult hiprtcGetProgramLog(hiprtcProgram prog, char* dst) {
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
   auto* rtcProgram = hiprtc::RTCCompileProgram::as_RTCCompileProgram(prog);
-  auto log = rtcProgram->getLog();
-  ::memcpy(dst, log.data(), log.size());
+  const auto& log = rtcProgram->getLog();
+  // Copy the terminating NUL as well; getLogSize() accounts for it.
+  ::memcpy(dst, log.c_str(), log.size() + 1);
 
   HIPRTC_RETURN(HIPRTC_SUCCESS);
 }

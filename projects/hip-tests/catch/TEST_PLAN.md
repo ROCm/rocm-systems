@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 668 | 668 | 0 |
-| **total** | **668** | **668** | **0** |
+| `contract` | 670 | 670 | 0 |
+| **total** | **670** | **670** | **0** |
 
 ## Tier: `contract`
 
@@ -1104,6 +1104,13 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Profiler_HipProfilerStart_StartStop_PairIsAcceptedOrUnsupported` | hipProfilerStart | start/stop report a consistent capability: stop succeeds iff the matching start succeeded |
 | `Contract_Profiler_HipProfilerStart_Start_IsAcceptedOrUnsupported` | hipProfilerStart | is either honored (hipSuccess) or reported unavailable (hipErrorNotSupported), no other status |
 | `Contract_Profiler_HipProfilerStop_Stop_IsAcceptedOrUnsupported` | hipProfilerStop | is either honored (hipSuccess) or reported unavailable (hipErrorNotSupported), no other status |
+
+### `rtc_program_log` (2 cases)
+
+| Case | API | Asserts |
+|---|---|---|
+| `Contract_RtcProgramLog_HiprtcGetProgramLogSize_CleanCompile_IsNulTerminated` | hiprtcGetProgramLogSize | reports at least 1 after a clean compile and the written log is NUL-terminated |
+| `Contract_RtcProgramLog_HiprtcGetProgramLog_FailedCompile_HasDiagnosticText` | hiprtcGetProgramLog | after a failed compile the log is non-empty and strlen equals logSize minus 1 |
 
 ### `runtime` (10 cases)
 
