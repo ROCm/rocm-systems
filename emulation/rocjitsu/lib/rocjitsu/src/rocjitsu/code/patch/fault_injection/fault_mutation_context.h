@@ -147,6 +147,9 @@ private:
   friend FailureOr<struct OrdinaryWrongAddressResult>
   apply_ordinary_wrong_address(const FaultMutationContext &, const OrdinaryAcquireSelection &,
                                std::optional<uint32_t>, FaultMutationError &);
+  friend FailureOr<struct OrdinaryWeakenOrderResult>
+  apply_ordinary_weaken_order(const FaultMutationContext &, const OrdinaryAcquireSelection &,
+                              FaultMutationError &);
 };
 
 } // namespace rocjitsu

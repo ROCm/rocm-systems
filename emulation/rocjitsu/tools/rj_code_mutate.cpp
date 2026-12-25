@@ -8,6 +8,7 @@
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 #include "rocjitsu/code/patch/fault_injection/lds_wrong_address.h"
+#include "rocjitsu/code/patch/fault_injection/ordinary_weaken_order.h"
 #include "rocjitsu/code/patch/fault_injection/ordinary_wrong_address.h"
 #include "rocjitsu/isa/target_registry.h"
 
@@ -96,6 +97,18 @@ constexpr std::string_view kMutationHelp =
     "Modern profiles use signed24; legacy profiles use signed13.\n"
     "Only the load offset changes; cache/wait/bookkeeping, data and scope remain.\n"
     "CDNA5 scale_offset is preserved; the immediate and delta remain byte offsets.\n"
+    "GLOBAL 32-bit acquire loads are eligible for OrdinaryWeakenOrder only when\n"
+    "their cache boundary is exclusive to that load. The tool also excludes\n"
+    "loads with a redundant covering invalidate before the next payload read.\n"
+    "The recipe replaces each selected invalidate with s_nop 0,\n"
+    "preserving the load, waits and unrelated cache operations. On RDNA3 it\n"
+    "replaces buffer_gl1_inv and buffer_gl0_inv together as one logical mutation.\n"
+    "ReplaceWithInst trampolines may grow .text, adjust ELF layout and update\n"
+    "descriptor-relative entry offsets while preserving resolved kernel entries\n"
+    "and all other descriptor fields. --exact selects a listed load offset.\n"
+    "--ordinal counts only listed loads. --address-vgpr and --address-delta are\n"
+    "rejected. The listing reports order_supported=1 for eligible loads. The\n"
+    "tool checks all replacements together when applying the mutation.\n"
     "Output must be new; existing files, aliases and in-place mutation are refused.\n"
     "Host transformation only; no GPU execution or detector qualification.\n";
 
@@ -396,6 +409,13 @@ int run(int argc, char **argv) {
                 << " profile=" << ordinary_profile_name(capability.profile)
                 << " admission=proven-all-owners\n";
     }
+    for (const OrdinaryWeakenOrderCapability &capability : ordinary_weaken_order_capabilities()) {
+      const IsaTargetBinding *target = default_isa_target_registry().find_target(capability.target);
+      std::cout << "kind=OrdinaryWeakenOrder target=" << target->id
+                << " wave=" << capability.wave_size
+                << " profile=" << ordinary_profile_name(capability.profile)
+                << " admission=proven-all-owners\n";
+    }
     return finish_stdout();
   }
   const std::string input = input_flag->value().value_or("");
@@ -434,7 +454,7 @@ int run(int argc, char **argv) {
     return reject("require input, exact kernel, and either --list or --output");
   }
   if (kind != "DropBarrier" && kind != "LdsWrongAddress" && kind != "AtomicWrongAddress" &&
-      kind != "OrdinaryWrongAddress") {
+      kind != "OrdinaryWrongAddress" && kind != "OrdinaryWeakenOrder") {
     return reject("unsupported mutation kind: " + kind);
   }
   if ((kind != "LdsWrongAddress" && address_vgpr) || (list && address_vgpr)) {
@@ -613,6 +633,97 @@ int run(int argc, char **argv) {
               << " address_delta=" << *address_delta
               << " profile=" << ordinary_profile_name(site.profile)
               << " logical_mutations=" << mutant.value().logical_mutation_count
+              << " output_bytes=" << mutant.value().image.size()
+              << " affected_owners=" << site.affected_owners.size();
+    for (const FaultMutationOwner &owner : site.affected_owners) {
+      std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                << owner.descriptor_file_offset;
+    }
+    std::cout << '\n';
+    return finish_stdout();
+  }
+  if (kind == "OrdinaryWeakenOrder") {
+    const FailureOr<OrdinaryAcquireInventory> inventory =
+        discover_ordinary_weaken_order(context, kernel, error);
+    if (inventory.failed()) {
+      return reject(error, "discovery");
+    }
+    const IsaTargetBinding *target =
+        default_isa_target_registry().find_target(context.source().target_id());
+    if (!target) {
+      return reject({.code = FaultMutationErrorCode::UnsupportedTarget,
+                     .message = "missing ordinary target binding"},
+                    "discovery");
+    }
+    if (!target_assertion.empty() && target_assertion != target->id) {
+      return reject("target assertion does not match source ELF identity");
+    }
+    if (list) {
+      size_t index = 0;
+      for (const OrdinaryAcquireSite &site : inventory.value().sites()) {
+        std::cout << "ordinal=" << index++ << " exact=" << site.offset
+                  << " size=" << site.instruction_size << " order_supported=1"
+                  << " target=" << target->id << " form=" << site.form
+                  << " profile=" << ordinary_profile_name(site.profile) << " raw_scope=";
+        if (site.raw_scope) {
+          std::cout << *site.raw_scope;
+        } else {
+          std::cout << "implicit";
+        }
+        std::cout << " container=" << site.container_name << ':' << site.container_entry << ':'
+                  << site.container_size << " cache_members=" << site.cache_members.size()
+                  << " wait_members=" << site.wait_members.size();
+        for (const OrdinaryAcquireMember &member : site.cache_members) {
+          std::cout << " cache=" << member.offset << ':' << member.instruction_size << ':'
+                    << member.form;
+        }
+        for (const OrdinaryAcquireMember &member : site.wait_members) {
+          std::cout << " wait=" << member.offset << ':' << member.instruction_size << ':'
+                    << member.form;
+        }
+        std::cout << " affected_owners=" << site.affected_owners.size();
+        for (const FaultMutationOwner &owner : site.affected_owners) {
+          std::cout << " owner=" << owner.entry << ':' << owner.entry_offset << ':'
+                    << owner.descriptor_file_offset;
+        }
+        std::cout << '\n';
+      }
+      return finish_stdout();
+    }
+    OrdinaryAcquireSelector selector = {.exact = std::nullopt, .ordinal = ordinal};
+    if (exact) {
+      const std::span<const OrdinaryAcquireSite> sites = inventory.value().sites();
+      const std::span<const OrdinaryAcquireSite>::iterator found =
+          std::ranges::find(sites, *exact, &OrdinaryAcquireSite::offset);
+      if (found == sites.end()) {
+        return reject({.code = FaultMutationErrorCode::InvalidParameters,
+                       .offset = *exact,
+                       .message = "no acquire load eligible for OrdinaryWeakenOrder "
+                                  "at the requested offset"},
+                      "selection", exact);
+      }
+      selector.ordinal = static_cast<size_t>(found - sites.begin());
+    }
+    const FailureOr<OrdinaryAcquireSelection> selection =
+        select_ordinary_acquire(inventory.value(), selector, error);
+    if (selection.failed()) {
+      return reject(error, "selection");
+    }
+    const FailureOr<OrdinaryWeakenOrderResult> mutant =
+        apply_ordinary_weaken_order(context, selection.value(), error);
+    if (mutant.failed()) {
+      return reject(error, "mutation");
+    }
+    if (!write_new_file(output.c_str(), mutant.value().image)) {
+      std::cerr << "rj_code_mutate: cannot create/write/close new output file\n";
+      return 3;
+    }
+    const OrdinaryAcquireSite &site = selection.value().site();
+    std::cout << "kind=OrdinaryWeakenOrder target=" << target->id << " exact=" << site.offset
+              << " profile=" << ordinary_profile_name(site.profile)
+              << " logical_mutations=" << mutant.value().logical_mutation_count
+              << " physical_edits=" << mutant.value().physical_edit_count
+              << " cache_members=" << site.cache_members.size()
               << " output_bytes=" << mutant.value().image.size()
               << " affected_owners=" << site.affected_owners.size();
     for (const FaultMutationOwner &owner : site.affected_owners) {
