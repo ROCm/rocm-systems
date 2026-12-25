@@ -101,6 +101,10 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   `ROCPROFSYS_SAMPLING_DELAY` aborting the profiled application with `SIGABRT`.
   `rocprof-sys-run` and `rocprof-sys-sample` now print an `Invalid value` error and exit
   with code 1 before the application starts.
+- Fixed `rocprofsys_register_source` using about 340 KB of memory per call, even with
+  `ROCPROFSYS_USE_CODE_COVERAGE` off, and code coverage taking quadratic time to finalize
+  at exit. Registering a source no longer allocates an entry in every per-thread slot,
+  and finalization no longer scans the registered sources linearly for each entry.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3.0
 
