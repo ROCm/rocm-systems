@@ -6,8 +6,8 @@
 #include "profiler-hub/cpp/reader.hpp"
 #include "profiler-hub/cpp/storage.hpp"
 #include "profiler-hub/cpp/version.hpp"
-#include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_old.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 
 #include <gtest/gtest.h>
 
@@ -35,23 +35,23 @@ protected:
 
     void TearDown() override { std::filesystem::remove(m_db_path); }
 
-    [[nodiscard]] std::unique_ptr<writer_t> make_writer(
+    [[nodiscard]] std::unique_ptr<writer_old_t> make_writer(
         version_t schema_version = version_t{ 3, 0, 1 }) const
     {
-        return std::make_unique<writer_t>(
+        return std::make_unique<writer_old_t>(
             std::make_unique<storage_t>(m_db_path, m_uuid, schema_version));
     }
 
     // Registers a minimal node + process pair that most register_*/insert_* calls
     // require via insert_validator::require_node/require_process.
-    static void register_node_and_process(writer_t&                  writer,
-                                          writer_types::node_id_t    node_id = 1,
-                                          writer_types::process_id_t pid     = 100)
+    static void register_node_and_process(writer_old_t&                  writer,
+                                          writer_types_old::node_id_t    node_id = 1,
+                                          writer_types_old::process_id_t pid     = 100)
     {
-        const writer_types::node_info_t node_info{ node_id, 42, "machine-1" };
+        const writer_types_old::node_info_t node_info{ node_id, 42, "machine-1" };
         writer.register_node_info(node_info);
 
-        writer_types::process_info_t process_info;
+        writer_types_old::process_info_t process_info;
         process_info.pid     = pid;
         process_info.node_id = node_id;
         writer.register_process_info(process_info);
@@ -106,7 +106,7 @@ TEST_F(writer_test, get_writer_schema_version_resolves_unspecified_to_newest_wri
 
 TEST_F(writer_test, initialize_schema_default_version_succeeds)
 {
-    // writer_t initializes the schema for the storage version.
+    // writer_old_t initializes the schema for the storage version.
     EXPECT_NO_THROW({ auto writer = make_writer(); });
 }
 
@@ -170,7 +170,7 @@ TEST_F(writer_test, register_agent_info_nic_rejected_on_3_0_0)
     auto writer = make_writer(version_t{ 3, 0, 0 });
     register_node_and_process(*writer);
 
-    writer_types::agent_info_t nic;
+    writer_types_old::agent_info_t nic;
     nic.unique_id.agent_type = "NIC";
     nic.unique_id.type_index = 0;
     nic.absolute_index       = 0;
@@ -182,7 +182,7 @@ TEST_F(writer_test, register_agent_info_nic_rejected_on_3_0_0)
     EXPECT_THROW(writer->register_agent_info(nic), std::runtime_error);
 
     // A rejected insert must not leave the prepared statement broken for later inserts.
-    writer_types::agent_info_t gpu;
+    writer_types_old::agent_info_t gpu;
     gpu.unique_id.agent_type = "GPU";
     gpu.unique_id.type_index = 0;
     gpu.absolute_index       = 0;
@@ -195,7 +195,7 @@ TEST_F(writer_test, register_agent_info_nic_rejected_on_3_0_0)
 
 TEST_F(writer_test, construct_with_null_storage_throws_invalid_argument)
 {
-    EXPECT_THROW((void) writer_t(nullptr), std::invalid_argument);
+    EXPECT_THROW((void) writer_old_t(nullptr), std::invalid_argument);
 }
 
 TEST_F(writer_test, construct_with_valid_storage_succeeds)
@@ -205,7 +205,7 @@ TEST_F(writer_test, construct_with_valid_storage_succeeds)
 
 TEST_F(writer_test, construct_with_empty_uuid_throws_invalid_argument)
 {
-    EXPECT_THROW((void) writer_t(std::make_unique<storage_t>(m_db_path, "")),
+    EXPECT_THROW((void) writer_old_t(std::make_unique<storage_t>(m_db_path, "")),
                  std::invalid_argument);
 }
 
@@ -213,7 +213,7 @@ TEST_F(writer_test, register_node_info_is_readable_after_flush)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
     writer->flush_in_memory_data_to_disk();
     writer.reset();
@@ -242,7 +242,7 @@ TEST_F(writer_test, get_trace_schema_version_reads_schema_version_from_trace)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
     writer->flush_in_memory_data_to_disk();
     writer.reset();
@@ -259,10 +259,10 @@ TEST_F(writer_test, register_process_info_is_readable_after_flush)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
 
-    writer_types::process_info_t process_info;
+    writer_types_old::process_info_t process_info;
     process_info.pid     = 100;
     process_info.node_id = node_info.node_id;
     writer->register_process_info(process_info);
@@ -284,7 +284,7 @@ TEST_F(writer_test, register_process_info_with_unregistered_node_throws_runtime_
 {
     auto writer = make_writer();
 
-    writer_types::process_info_t process_info;
+    writer_types_old::process_info_t process_info;
     process_info.pid     = 100;
     process_info.node_id = 999;
 
@@ -295,15 +295,15 @@ TEST_F(writer_test, register_agent_info_is_readable_after_flush)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
 
-    writer_types::process_info_t process_info;
+    writer_types_old::process_info_t process_info;
     process_info.pid     = 100;
     process_info.node_id = node_info.node_id;
     writer->register_process_info(process_info);
 
-    writer_types::agent_info_t agent_info;
+    writer_types_old::agent_info_t agent_info;
     agent_info.unique_id.agent_type = "GPU";
     agent_info.unique_id.type_index = 0;
     agent_info.absolute_index       = 0;
@@ -333,15 +333,15 @@ TEST_F(writer_test, register_agent_info_with_invalid_agent_type_throws_invalid_a
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
 
-    writer_types::process_info_t process_info;
+    writer_types_old::process_info_t process_info;
     process_info.pid     = 100;
     process_info.node_id = node_info.node_id;
     writer->register_process_info(process_info);
 
-    writer_types::agent_info_t agent_info;
+    writer_types_old::agent_info_t agent_info;
     agent_info.unique_id.agent_type = "TPU";
     agent_info.unique_id.type_index = 0;
     agent_info.node_id              = node_info.node_id;
@@ -356,7 +356,7 @@ TEST_F(writer_test, register_agent_info_nic_is_readable_after_flush)
     auto writer = make_writer(version_t{ 3, 0, 1 });
     register_node_and_process(*writer);
 
-    writer_types::agent_info_t agent_info;
+    writer_types_old::agent_info_t agent_info;
     agent_info.unique_id.agent_type = "NIC";
     agent_info.unique_id.type_index = 0;
     agent_info.absolute_index       = 0;
@@ -384,7 +384,7 @@ TEST_F(writer_test, register_pmc_info_with_nic_target_arch_is_readable_after_flu
     auto writer = make_writer(version_t{ 3, 0, 1 });
     register_node_and_process(*writer);
 
-    writer_types::pmc_info_t pmc_info;
+    writer_types_old::pmc_info_t pmc_info;
     pmc_info.unique_id.name = "nic_counter";
     pmc_info.symbol         = "nic_counter_symbol";
     pmc_info.target_arch    = "NIC";
@@ -409,7 +409,7 @@ TEST_F(writer_test, register_pmc_info_with_invalid_target_arch_throws_invalid_ar
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::pmc_info_t pmc_info;
+    writer_types_old::pmc_info_t pmc_info;
     pmc_info.unique_id.name = "bad_counter";
     pmc_info.symbol         = "bad_symbol";
     pmc_info.target_arch    = "TPU";
@@ -423,32 +423,32 @@ TEST_F(writer_test, insert_region_data_is_readable_after_flush)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
 
-    writer_types::process_info_t process_info;
+    writer_types_old::process_info_t process_info;
     process_info.pid     = 100;
     process_info.node_id = node_info.node_id;
     writer->register_process_info(process_info);
 
-    writer_types::thread_info_t thread_info;
+    writer_types_old::thread_info_t thread_info;
     thread_info.thread_id  = 200;
     thread_info.node_id    = node_info.node_id;
     thread_info.process_id = process_info.pid;
     writer->register_thread_info(thread_info);
 
-    writer_types::trace_environment_t trace_environment;
+    writer_types_old::trace_environment_t trace_environment;
     trace_environment.node_id    = node_info.node_id;
     trace_environment.process_id = process_info.pid;
     trace_environment.thread_id  = thread_info.thread_id;
 
-    writer_types::region_data_t region_data;
+    writer_types_old::region_data_t region_data;
     region_data.name            = "test-region";
     region_data.start_timestamp = 1000;
     region_data.end_timestamp   = 2000;
     // region_statements() inner-joins on rocpd_event, so a region with no event data
     // is written but invisible to timeline queries (get_events/get_event_count).
-    region_data.event = writer_types::event_data_t{};
+    region_data.event = writer_types_old::event_data_t{};
     writer->insert_region_data(region_data, trace_environment);
 
     writer->flush_in_memory_data_to_disk();
@@ -469,12 +469,12 @@ TEST_F(writer_test, insert_region_data_with_unregistered_thread_throws_runtime_e
 {
     auto writer = make_writer();
 
-    writer_types::trace_environment_t trace_environment;
+    writer_types_old::trace_environment_t trace_environment;
     trace_environment.node_id    = 1;
     trace_environment.process_id = 100;
     trace_environment.thread_id  = 999;
 
-    writer_types::region_data_t region_data;
+    writer_types_old::region_data_t region_data;
     region_data.name            = "test-region";
     region_data.start_timestamp = 1000;
     region_data.end_timestamp   = 2000;
@@ -487,7 +487,7 @@ TEST_F(writer_test, flush_persists_data_to_disk_path)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
 
     ASSERT_FALSE(std::filesystem::exists(m_db_path));
@@ -512,7 +512,7 @@ TEST_F(writer_test, register_stream_info_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::stream_info_t stream_info;
+    writer_types_old::stream_info_t stream_info;
     stream_info.stream_id  = 10;
     stream_info.node_id    = 1;
     stream_info.process_id = 100;
@@ -537,7 +537,7 @@ TEST_F(writer_test, register_queue_info_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::queue_info_t queue_info;
+    writer_types_old::queue_info_t queue_info;
     queue_info.queue_id   = 10;
     queue_info.node_id    = 1;
     queue_info.process_id = 100;
@@ -562,7 +562,7 @@ TEST_F(writer_test, register_code_object_info_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::code_object_info_t code_object_info;
+    writer_types_old::code_object_info_t code_object_info;
     code_object_info.id         = 10;
     code_object_info.node_id    = 1;
     code_object_info.process_id = 100;
@@ -586,13 +586,13 @@ TEST_F(writer_test, register_kernel_symbol_info_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::code_object_info_t code_object_info;
+    writer_types_old::code_object_info_t code_object_info;
     code_object_info.id         = 10;
     code_object_info.node_id    = 1;
     code_object_info.process_id = 100;
     writer->register_code_object_info(code_object_info);
 
-    writer_types::kernel_symbol_info_t kernel_symbol_info;
+    writer_types_old::kernel_symbol_info_t kernel_symbol_info;
     kernel_symbol_info.id          = 20;
     kernel_symbol_info.node_id     = 1;
     kernel_symbol_info.process_id  = 100;
@@ -616,10 +616,10 @@ TEST_F(writer_test, register_track_info_does_not_throw)
 {
     auto writer = make_writer();
 
-    const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+    const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
     writer->register_node_info(node_info);
 
-    writer_types::track_info_t track_info;
+    writer_types_old::track_info_t track_info;
     track_info.node_id = node_info.node_id;
 
     EXPECT_NO_THROW(writer->register_track_info(track_info));
@@ -638,7 +638,7 @@ TEST_F(writer_test, register_pmc_info_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::pmc_info_t pmc_info;
+    writer_types_old::pmc_info_t pmc_info;
     pmc_info.unique_id.name = "occupancy";
     pmc_info.symbol         = "occupancy_symbol";
     pmc_info.node_id        = 1;
@@ -662,14 +662,14 @@ TEST_F(writer_test, insert_pmc_event_data_does_not_throw)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::pmc_info_t pmc_info;
+    writer_types_old::pmc_info_t pmc_info;
     pmc_info.unique_id.name = "occupancy";
     pmc_info.symbol         = "occupancy_symbol";
     pmc_info.node_id        = 1;
     pmc_info.process_id     = 100;
     writer->register_pmc_info(pmc_info);
 
-    writer_types::pmc_event_data_t pmc_event_data;
+    writer_types_old::pmc_event_data_t pmc_event_data;
     pmc_event_data.value            = 1.5;
     pmc_event_data.sample.timestamp = 1000;
 
@@ -681,11 +681,11 @@ TEST_F(writer_test, insert_memory_copy_data_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::trace_environment_t trace_environment;
+    writer_types_old::trace_environment_t trace_environment;
     trace_environment.node_id    = 1;
     trace_environment.process_id = 100;
 
-    writer_types::memory_copy_data_t memory_copy_data;
+    writer_types_old::memory_copy_data_t memory_copy_data;
     memory_copy_data.name = "hipMemcpy";
     // Timeline display_name for memory copies comes from region_name_id, not name_id
     // (see initialize_memory_copy_timeline_event_statements in
@@ -694,7 +694,7 @@ TEST_F(writer_test, insert_memory_copy_data_is_readable_after_flush)
     memory_copy_data.start_timestamp = 1000;
     memory_copy_data.end_timestamp   = 2000;
     memory_copy_data.size            = 4096;
-    memory_copy_data.event           = writer_types::event_data_t{};
+    memory_copy_data.event           = writer_types_old::event_data_t{};
     writer->insert_memory_copy_data(memory_copy_data, trace_environment);
 
     writer->flush_in_memory_data_to_disk();
@@ -713,17 +713,17 @@ TEST_F(writer_test, insert_memory_alloc_data_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::trace_environment_t trace_environment;
+    writer_types_old::trace_environment_t trace_environment;
     trace_environment.node_id    = 1;
     trace_environment.process_id = 100;
 
-    writer_types::memory_alloc_data_t memory_alloc_data;
+    writer_types_old::memory_alloc_data_t memory_alloc_data;
     memory_alloc_data.type            = "ALLOC";
     memory_alloc_data.level           = "REAL";
     memory_alloc_data.start_timestamp = 1000;
     memory_alloc_data.end_timestamp   = 2000;
     memory_alloc_data.size            = 4096;
-    memory_alloc_data.event           = writer_types::event_data_t{};
+    memory_alloc_data.event           = writer_types_old::event_data_t{};
     writer->insert_memory_alloc_data(memory_alloc_data, trace_environment);
 
     writer->flush_in_memory_data_to_disk();
@@ -741,11 +741,11 @@ TEST_F(writer_test, insert_memory_alloc_data_with_invalid_type_throws_runtime_er
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::trace_environment_t trace_environment;
+    writer_types_old::trace_environment_t trace_environment;
     trace_environment.node_id    = 1;
     trace_environment.process_id = 100;
 
-    writer_types::memory_alloc_data_t memory_alloc_data;
+    writer_types_old::memory_alloc_data_t memory_alloc_data;
     memory_alloc_data.type            = "BOGUS";
     memory_alloc_data.start_timestamp = 1000;
     memory_alloc_data.end_timestamp   = 2000;
@@ -759,7 +759,7 @@ TEST_F(writer_test, insert_kernel_dispatch_data_is_readable_after_flush)
     auto writer = make_writer();
     register_node_and_process(*writer);
 
-    writer_types::agent_info_t agent_info;
+    writer_types_old::agent_info_t agent_info;
     agent_info.unique_id.agent_type = "GPU";
     agent_info.unique_id.type_index = 0;
     agent_info.node_id              = 1;
@@ -769,38 +769,38 @@ TEST_F(writer_test, insert_kernel_dispatch_data_is_readable_after_flush)
     // kernel_dispatch_writer::insert_impl requires thread/agent/queue/stream to be
     // registered (insert_validator::require_*), unlike region/memory writers which
     // treat them as optional (validate_optional_*).
-    writer_types::thread_info_t thread_info;
+    writer_types_old::thread_info_t thread_info;
     thread_info.thread_id  = 200;
     thread_info.node_id    = 1;
     thread_info.process_id = 100;
     writer->register_thread_info(thread_info);
 
-    writer_types::queue_info_t queue_info;
+    writer_types_old::queue_info_t queue_info;
     queue_info.queue_id   = 30;
     queue_info.node_id    = 1;
     queue_info.process_id = 100;
     writer->register_queue_info(queue_info);
 
-    writer_types::stream_info_t stream_info;
+    writer_types_old::stream_info_t stream_info;
     stream_info.stream_id  = 40;
     stream_info.node_id    = 1;
     stream_info.process_id = 100;
     writer->register_stream_info(stream_info);
 
-    writer_types::code_object_info_t code_object_info;
+    writer_types_old::code_object_info_t code_object_info;
     code_object_info.id         = 10;
     code_object_info.node_id    = 1;
     code_object_info.process_id = 100;
     writer->register_code_object_info(code_object_info);
 
-    writer_types::kernel_symbol_info_t kernel_symbol_info;
+    writer_types_old::kernel_symbol_info_t kernel_symbol_info;
     kernel_symbol_info.id          = 20;
     kernel_symbol_info.node_id     = 1;
     kernel_symbol_info.process_id  = 100;
     kernel_symbol_info.code_obj_id = code_object_info.id;
     writer->register_kernel_symbol_info(kernel_symbol_info);
 
-    writer_types::trace_environment_t trace_environment;
+    writer_types_old::trace_environment_t trace_environment;
     trace_environment.node_id    = 1;
     trace_environment.process_id = 100;
     trace_environment.thread_id  = thread_info.thread_id;
@@ -808,11 +808,11 @@ TEST_F(writer_test, insert_kernel_dispatch_data_is_readable_after_flush)
     trace_environment.queue_id   = queue_info.queue_id;
     trace_environment.stream_id  = stream_info.stream_id;
 
-    writer_types::kernel_dispatch_data_t kernel_dispatch_data;
+    writer_types_old::kernel_dispatch_data_t kernel_dispatch_data;
     kernel_dispatch_data.kernel_symbol_id = kernel_symbol_info.id;
     kernel_dispatch_data.start_timestamp  = 1000;
     kernel_dispatch_data.end_timestamp    = 2000;
-    kernel_dispatch_data.event            = writer_types::event_data_t{};
+    kernel_dispatch_data.event            = writer_types_old::event_data_t{};
     writer->insert_kernel_dispatch_data(kernel_dispatch_data, trace_environment);
 
     writer->flush_in_memory_data_to_disk();

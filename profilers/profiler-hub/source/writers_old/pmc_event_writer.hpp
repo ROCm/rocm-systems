@@ -3,12 +3,12 @@
 
 #pragma once
 
-#include "writers/interfaces/info_registration_writer_interface.hpp"
+#include "writers_old/interfaces/pmc_event_writer_interface.hpp"
 
 namespace profiler_hub
 {
 
 template <typename SchemaTag>
-class info_registration_writer;
+class pmc_event_writer;
 
 }  // namespace profiler_hub

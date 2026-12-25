@@ -262,7 +262,7 @@ private:
         discover_thread_tracks(data_storage::schema_v3::read_statements& stmts);
 
     // Discovers "thread_sample" tracks: duration events tagged with a real
-    // rocpd_sample.track_id (via writer_t::register_track_info() +
+    // rocpd_sample.track_id (via writer_old_t::register_track_info() +
     // trace_environment_t::track_name), grouped by that db track id -- a
     // separate track per named sample, distinct from the untagged "thread"
     // track discover_thread_tracks() returns for the same (nid,pid,tid).
