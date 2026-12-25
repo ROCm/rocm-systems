@@ -73,7 +73,11 @@ void check_fp8_widen(Call call) {
                       (unqualified_clamp ? 0 : RJ_INTERNAL_ARITH_ALU_CLAMP)
                 : 0),
       Arch != 1251, Half ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0,
-      unqualified_clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0);
+      /*separately_tested_modifiers=*/
+      (unqualified_clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+          ((!Packed && !Half && Arch == 950)
+               ? (RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP)
+               : 0));
 }
 } // namespace
 
@@ -207,6 +211,118 @@ TEST(ConversionCdnaFp8, AllCodes) {
                                   ? e5m3_reference(code)
                                   : fp8_conversion_reference(operation & 1, code, operation < 2);
           EXPECT_EQ(result[lane], expected);
+        }
+      }
+    }
+  }
+}
+
+TEST(ConversionCdnaFp8, SdwaOutputModifiersAndClamp) {
+  using Call32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *);
+  using Call64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *);
+  const Call32 gfx950_w32_calls[] = {rj_internal_arith_v_cvt_f32_fp8_w32_gfx950,
+                                     rj_internal_arith_v_cvt_f32_bf8_w32_gfx950};
+  const Call64 gfx950_calls[] = {rj_internal_arith_v_cvt_f32_fp8_w64_gfx950,
+                                 rj_internal_arith_v_cvt_f32_bf8_w64_gfx950};
+  const Call64 gfx942_calls[] = {rj_internal_arith_v_cvt_f32_fp8_w64_gfx942,
+                                 rj_internal_arith_v_cvt_f32_bf8_w64_gfx942};
+  auto sdwa_ref = [](uint32_t raw, uint64_t flags, uint32_t mode) -> uint32_t {
+    const uint32_t eff = conversion_effective_mode(flags, mode, /*gfx12=*/false);
+    const unsigned omod = (eff >> 6) & 3U;
+    const uint32_t mag = raw & 0x7fffffffU;
+    if (omod && mag < 0x7f800000U) {
+      raw = mag == 0U ? 0U : (omod == 3U ? raw - 0x00800000U : raw + (omod << 23));
+    }
+    if (eff & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      const uint32_t cmag = raw & 0x7fffffffU;
+      if (cmag > 0x7f800000U) {
+        return (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) ? raw : 0U;
+      }
+      if (raw & 0x80000000U) {
+        return 0U;
+      }
+      if (raw > 0x3f800000U) {
+        return 0x3f800000U;
+      }
+    }
+    return raw;
+  };
+
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (Call64 fn942 : gfx942_calls) {
+      EXPECT_EQ(fn942(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_2, nullptr, nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(fn942(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0,
+                      RJ_INTERNAL_ARITH_ALU_CLAMP, nullptr, nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    }
+    for (int op = 0; op < 2; ++op) {
+      EXPECT_EQ(gfx950_calls[op](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0,
+                                 RJ_INTERNAL_ARITH_ALU_NEG_A, nullptr, nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(gfx950_w32_calls[op](cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0,
+                                     RJ_INTERNAL_ARITH_ALU_NEG_A, nullptr, nullptr),
+                RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+
+      // Wave32 active OMOD (+2.0 * 2 -> +4.0, -0.0 -> +0.0) and CLAMP (+2.0 -> +1.0, NaN -> 0).
+      {
+        uint32_t src32[32]{}, dst32[32]{};
+        // Byte 2 holds 0x40 (+2.0 in both OCP E4M3FN and E5M2), -0.0 (0x80), and NaN (0x7f).
+        src32[0] = 0x00400000U;
+        src32[1] = 0x00800000U;
+        src32[2] = 0x007f0000U;
+        uint32_t *d32 = dst32;
+        const uint32_t *a32 = src32;
+        const uint64_t omod_flags = cpu |
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+        ASSERT_EQ(gfx950_w32_calls[op](omod_flags, 0x7U,
+                                       RJ_INTERNAL_ARITH_CVT_BYTE_2 | RJ_INTERNAL_ARITH_ALU_OMOD_2,
+                                       d32, a32),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(dst32[0], 0x40800000U);
+        EXPECT_EQ(dst32[1], 0x00000000U);
+        EXPECT_EQ(dst32[2], 0xffc00000U);
+
+        ASSERT_EQ(gfx950_w32_calls[op](
+                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0x7U,
+                      RJ_INTERNAL_ARITH_CVT_BYTE_2 | RJ_INTERNAL_ARITH_ALU_CLAMP, d32, a32),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(dst32[0], 0x3f800000U);
+        EXPECT_EQ(dst32[1], 0x00000000U);
+        EXPECT_EQ(dst32[2], 0x00000000U);
+      }
+      for (uint64_t guest :
+           {uint64_t{0}, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+            RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+            RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+            RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+            RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF}) {
+        for (uint32_t omod : {0U, RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                              RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
+          for (uint32_t clamp : {0U, RJ_INTERNAL_ARITH_ALU_CLAMP}) {
+            for (int start = 0; start < 256; start += 64) {
+              uint32_t source[64], result[64];
+              for (int lane = 0; lane < 64; ++lane) {
+                source[lane] = uint32_t(start + lane) << 16;
+                result[lane] = 0xdeadbeefU;
+              }
+              uint32_t *d = result;
+              const uint32_t *a = source;
+              const uint64_t flags =
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest;
+              const uint64_t mode = RJ_INTERNAL_ARITH_CVT_BYTE_2 | omod | clamp;
+              ASSERT_EQ(gfx950_calls[op](flags, ~0ULL, mode, d, a), RJ_INTERNAL_ARITH_SUCCESS);
+              for (int lane = 0; lane < 64; ++lane) {
+                const uint8_t code = uint8_t(start + lane);
+                const uint32_t raw = fp8_conversion_reference(op & 1, code, /*fnuz=*/false);
+                EXPECT_EQ(result[lane], sdwa_ref(raw, flags, omod | clamp))
+                    << "cpu=" << cpu << " op=" << op << " guest=" << guest << " omod=" << omod
+                    << " clamp=" << clamp << " code=" << int(code);
+              }
+            }
+          }
         }
       }
     }
