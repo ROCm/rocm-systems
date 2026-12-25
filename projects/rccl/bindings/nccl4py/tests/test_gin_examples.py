@@ -3,8 +3,8 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01 and 03 per backend, and 04 across both, each in a subprocess since the GIN
-backend environment is read at init."""
+"""GIN examples 01 and 03 per backend, 04 across both and 02 over two launchers, each in a
+subprocess since the GIN backend environment is read at init; and the launchers' rendezvous."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
@@ -121,50 +122,96 @@ def _free_port():
         return s.getsockname()[1]
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 8, reason="requires 8 GPUs")
-def test_two_level_two_launchers(tmp_path):
-    """Two launchers on one node stand in for two nodes (4 emulated hosts of 2 ranks): they meet
-    at node 0's --rendezvous, and only node 0 writes --out."""
-    _require_proxy_and_sdma()
-    rendezvous = f"127.0.0.1:{_free_port()}"
+def _run_launchers(tmp_path, cmds, envs):
+    """Run one launcher per command, as the nodes of one run; return their exit codes and logs."""
     # Files, not pipes: a pipe drained after the other launcher's can fill and stall that node.
-    logs = [tmp_path / f"node{n}.log" for n in range(2)]
+    logs = [tmp_path / f"node{n}.log" for n in range(len(cmds))]
     procs = []
-    for n in range(2):
-        with open(logs[n], "w") as f:
-            procs.append(subprocess.Popen(
-                [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
-                 "--fake-hosts", "2", "--rendezvous", rendezvous, "--sizes", "4096,1048576",
-                 "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
-                 "--out", str(tmp_path / f"node{n}.json")],
-                cwd=EXAMPLES_DIR, stdout=f, stderr=subprocess.STDOUT))
+    for cmd, env, path in zip(cmds, envs, logs):
+        with open(path, "w") as f:
+            procs.append(subprocess.Popen(cmd, cwd=EXAMPLES_DIR, stdout=f, stderr=subprocess.STDOUT,
+                                          env=env))
     try:
         for p in procs:
             p.wait(timeout=EXAMPLE_TIMEOUT_S + 300)
     finally:
         for p in procs:
             p.kill()
-    log = "\n".join(f"== node {n}\n{logs[n].read_text()[-6000:]}" for n in range(2))
-    assert [p.returncode for p in procs] == [0, 0], log
+    return [p.returncode for p in procs], [path.read_text() for path in logs]
+
+
+def _report(logs):
+    return "\n".join(f"== node {n}\n{log[-6000:]}" for n, log in enumerate(logs))
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 8, reason="requires 8 GPUs")
+def test_two_level_two_launchers(tmp_path):
+    """Two launchers on one node stand in for two nodes (4 emulated hosts of 2 ranks): they meet
+    at node 0's --rendezvous, and only node 0 writes --out."""
+    _require_proxy_and_sdma()
+    rendezvous = f"127.0.0.1:{_free_port()}"
+    cmds = [[sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
+             "--fake-hosts", "2", "--rendezvous", rendezvous, "--sizes", "4096,1048576",
+             "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
+             "--out", str(tmp_path / f"node{n}.json")] for n in range(2)]
+    codes, logs = _run_launchers(tmp_path, cmds, [None, None])
+    assert codes == [0, 0], _report(logs)
     info = json.loads((tmp_path / "node0.json").read_text())["info"]
-    assert (info["host"], info["local_rank"]) == (0, 0), log
+    assert (info["host"], info["local_rank"]) == (0, 0), _report(logs)
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
 
 
-def _harness():
-    sys.path.insert(0, EXAMPLES_DIR)
+PINGPONG = os.path.join(EXAMPLES_DIR, "02_gin_pingpong.py")
+
+
+def test_pingpong_two_launchers(tmp_path):
+    """02 over two launchers that NCCL_HOSTID makes two hosts, one rank each: proxy runs and only
+    node 0 prints the table; lsa, whose peer is outside the LSA team, reports itself unavailable
+    instead of storing through a peer pointer it does not have."""
     try:
-        import gin_harness
-    finally:
-        sys.path.pop(0)
+        mask = rccl_fly.bitcode_gin_backend_mask()
+    except rccl_fly.RcclBitcodeError as exc:
+        pytest.skip(str(exc))
+    if not mask & (1 << int(GIN_TYPES["proxy"])):
+        pytest.skip("bitcode has no proxy GIN backend")
+    rendezvous = f"127.0.0.1:{_free_port()}"
+    cmds = [[sys.executable, PINGPONG, "--backends", "proxy,lsa", "--nodes", "2",
+             "--node-rank", str(n), "--rendezvous", rendezvous, "--sizes", "8,4096",
+             "--lat-budget", "65536", "--bw-budget", "65536", "--timeout", str(EXAMPLE_TIMEOUT_S)]
+            for n in range(2)]
+    envs = [dict(os.environ, NCCL_HOSTID=f"pingpong-node-{n}") for n in range(2)]
+    codes, logs = _run_launchers(tmp_path, cmds, envs)
+    assert codes == [0, 0], _report(logs)
+    assert "proxy lat (us)" in logs[0], _report(logs)
+    assert "| size" not in logs[1], "node 1 printed the table"
+    for log in logs:
+        assert "lsa needs both ranks in one LSA team" in log, _report(logs)
+
+
+def _harness(monkeypatch):
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    import gin_harness
     return gin_harness
 
 
-def test_rendezvous_unique_ids_and_barrier():
+def _parked(server, table, key):
+    """Requests ``server`` holds under ``key`` of ``table`` (its uid_waiters or rounds)."""
+    with server.lock:
+        return len(table.get(key, []))
+
+
+def _wait_until(cond, what, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not cond():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.01)
+
+
+def test_rendezvous_unique_ids_and_barrier(monkeypatch):
     """Node 0's rendezvous: a unique id asked for before it is published arrives once it is, each
     run keeps its own id, a barrier round releases only when every node has asked, and a
     malformed request does not stop the service."""
-    h = _harness()
+    h = _harness(monkeypatch)
     port = _free_port()
     addr = f"127.0.0.1:{port}"
     server = h._Rendezvous(port, nodes=3)
@@ -173,6 +220,7 @@ def test_rendezvous_unique_ids_and_barrier():
     early = {}
     t = threading.Thread(target=lambda: early.update(uid=h._request(addr, "UID 1", 30)))
     t.start()
+    _wait_until(lambda: _parked(server, server.uid_waiters, 1) == 1, "the early UID request")
     server.publish(0, b"run-0")
     with socket.create_connection(("127.0.0.1", port)) as junk:
         junk.sendall(b"HELLO there\n")
@@ -186,10 +234,50 @@ def test_rendezvous_unique_ids_and_barrier():
                for _ in range(2)]
     for w in waiters:
         w.start()
-    for w in waiters:
-        w.join(1)
+    _wait_until(lambda: _parked(server, server.rounds, (0, 0)) == 2, "two parked BAR requests")
     assert got == [], "a barrier round released before every node arrived"
     assert h._request(addr, "BAR 0 0", 30) == b"GO"
     for w in waiters:
         w.join(30)
     assert got == [b"GO", b"GO"]
+
+
+def test_nodes_barrier(monkeypatch):
+    """Two nodes of two ranks through NodesBarrier: only each node's first rank asks the
+    rendezvous, once per round, and no rank passes a round before all four have arrived."""
+    h = _harness(monkeypatch)
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=2)
+    server.start()
+    sent, request = [], h._request
+
+    def counting_request(a, line, timeout):
+        sent.append(line)
+        return request(a, line, timeout)
+
+    monkeypatch.setattr(h, "_request", counting_request)
+    passed = []
+
+    def rank(barrier, rounds=2):
+        for i in range(rounds):
+            barrier.wait()
+            passed.append(i)
+
+    def node():
+        local = threading.Barrier(2)
+        return [threading.Thread(target=rank, args=(h.NodesBarrier(local, addr, 5, r == 0, 30),))
+                for r in range(2)]
+
+    node0, node1 = node(), node()
+    for t in node0:
+        t.start()
+    _wait_until(lambda: _parked(server, server.rounds, (5, 0)) == 1, "node 0's BAR request")
+    assert passed == [], "node 0 passed round 0 before node 1 arrived"
+    for t in node1:
+        t.start()
+    for t in node0 + node1:
+        t.join(30)
+    assert not any(t.is_alive() for t in node0 + node1), "a rank is stuck in the barrier"
+    assert passed == [0] * 4 + [1] * 4
+    assert sorted(sent) == ["BAR 5 0"] * 2 + ["BAR 5 1"] * 2

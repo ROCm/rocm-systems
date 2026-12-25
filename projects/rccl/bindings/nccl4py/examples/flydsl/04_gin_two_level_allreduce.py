@@ -55,6 +55,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import os
 import sys
 import time
 
@@ -90,6 +91,7 @@ SIZES = [4 * KIB, 64 * KIB, MIB, 16 * MIB, 64 * MIB]
 SKEW_TICKS = 200_000            # per step; 2 ms at the 100 MHz counter
 BENCH_WARM = 20                 # untimed iterations that absorb launch skew
 PIPELINED = 8                   # iterations per launch in the pipelined checks
+PERIOD = 17                     # every rank's input repeats with this period
 PROXY = nccl.NcclGinType(BACKENDS["proxy"])
 SDMA = nccl.NcclGinType(BACKENDS["sdma"])
 SHARES = ("sdma", "lsa")
@@ -349,13 +351,9 @@ def blocks_for(chunk_bytes):
 
 
 def reference(nranks, n, device):
-    """Sum over ranks of ``inputs(r)``, exact in fp32 (as is every scale of it the kernel uses).
-
-    Every rank's input repeats every 17 elements, so the sum is the first 17
-    summed over ranks and tiled: its cost does not grow with the rank count.
-    """
-    period = sum(inputs(r, 17, device) for r in range(nranks))
-    return period[torch.arange(n, device=device) % 17]
+    """Sum over ranks of ``inputs(r)``, exact in fp32: one PERIOD summed, then tiled."""
+    period = sum(inputs(r, PERIOD, device) for r in range(nranks))
+    return period[torch.arange(n, device=device) % PERIOD]
 
 
 def scale(step):
@@ -365,7 +363,7 @@ def scale(step):
 
 def inputs(rank, n, device):
     i = torch.arange(n, dtype=torch.int64, device=device)
-    return (((i * 7 + rank * 13) % 17) - 8).to(torch.float32)
+    return (((i * 7 + rank * 13) % PERIOD) - 8).to(torch.float32)
 
 
 class TwoLevelRank:
@@ -385,7 +383,7 @@ class TwoLevelRank:
         self.hosts = nranks // local
         self.h, self.l = divmod(rank, local)
         self.max_bytes = max_bytes
-        self.host_barrier = barrier
+        self.world_barrier = barrier
         self.device = torch.device("cuda", rank % torch.cuda.device_count())
         torch.cuda.set_device(self.device)
         self.world = nccl.Communicator.init(nranks=nranks, rank=rank, unique_id=uid)
@@ -475,28 +473,26 @@ class TwoLevelRank:
         return dict(rank=rank, nranks=nranks, lsa_size=lsa_size)
 
     def _check_layout(self):
-        """Both devcomms see the ranks and LSA teams this example assumes.
-
-        The kernel's LSA accesses all go through the host devcomm. On a fabric
-        pod the world LSA team can span hosts, so the world one only has to
-        be whole hosts.
-        """
+        """Ranks as expected; world LSA whole hosts, and one host when NCCL_HOSTID splits it."""
+        split = bool(os.environ.get("NCCL_HOSTID"))
         for name, rank, nranks in (("world", self.rank, self.nranks),
                                    ("host", self.l, self.local)):
             got = self.probe[name]
             lsa = got["lsa_size"]
-            lsa_ok = lsa == self.local if name == "host" else lsa > 0 and lsa % self.local == 0
+            if name == "host" or split:
+                lsa_ok, want = lsa == self.local, f"{self.local}"
+            else:
+                lsa_ok, want = lsa > 0 and lsa % self.local == 0, f"whole hosts of {self.local}"
             if (got["rank"], got["nranks"]) != (rank, nranks) or not lsa_ok:
                 raise RuntimeError(f"{name} devcomm reads rank {got['rank']}/{got['nranks']} "
-                                   f"LSA {lsa}, expected {rank}/{nranks} and LSA whole hosts "
-                                   f"of {self.local}")
+                                   f"LSA {lsa}, expected {rank}/{nranks} and LSA {want}")
 
     # -- host steps ---------------------------------------------------------
 
     def barrier(self):
         """Every rank of every node, once this rank's GPU work is done."""
         torch.cuda.synchronize()
-        self.host_barrier.wait()
+        self.world_barrier.wait()
 
     def shape(self, nbytes):
         chunk = nbytes // self.local
@@ -592,7 +588,8 @@ def rank_main(rank, nranks, uid, backend, barrier, local, cross, sizes, shares, 
         """
         g.prepare(nbytes)
         if corrupt_input and rank == 0:
-            g.hbuf[:nbytes].view(torch.float32)[-1] += 1
+            last = g.hbuf[:nbytes].view(torch.float32)[-1:]
+            last.copy_(last.cpu() + 1)
         g.barrier()
         g.launch(nbytes, share, skew, iters=iters, verify=True)
         g.barrier()

@@ -518,9 +518,7 @@ class GinUnavailable(RuntimeError):
     """The communicator came up without the requested GIN backend."""
 
 
-# Early silicon can lack torch kernels for its target (MI450 A0 as gfx1250-strict).
-# With GIN_HOST_OPS=1, tensors are built, zeroed and compared on the host and only
-# copied to and from the GPU, so the GPU runs FlyDSL and RCCL kernels only.
+# GIN_HOST_OPS=1: build, zero and compare tensors on the host, for GPUs torch has no kernels for.
 HOST_OPS = os.environ.get("GIN_HOST_OPS", "0") == "1"
 
 
@@ -774,16 +772,8 @@ def _worker(fn, rank, nranks, uid, backend, barrier, queue, kwargs, env):
 
 
 class _Rendezvous(threading.Thread):
-    """Node 0's TCP service for a run over several nodes.
-
-    A client sends one line and gets one reply:
-
-    * ``UID <run>``: the unique id node 0 made for run ``<run>``, sent once it exists;
-    * ``BAR <run> <round>``: ``GO`` once all ``nodes`` leaders asked for that round.
-
-    Runs are numbered by the order in which the launcher starts them, which is
-    the same on every node. The thread lives as long as the process.
-    """
+    """Node 0's TCP service: ``UID <run>`` -> that run's unique id; ``BAR <run> <round>`` -> GO
+    once every node has asked. Runs are numbered in launch order, the same on every node."""
 
     def __init__(self, port, nodes):
         super().__init__(daemon=True)
@@ -885,12 +875,7 @@ _runs = 0
 
 
 class NodesBarrier:
-    """This node's ``multiprocessing`` barrier, extended over every node.
-
-    Each rank holds a copy; this node's first rank asks node 0's rendezvous
-    for each round between two local waits, so no rank on any node passes
-    until every rank on every node has arrived.
-    """
+    """This node's barrier, extended over every node: the node's first rank asks the rendezvous."""
 
     def __init__(self, local, addr, run, leader, timeout):
         self.local, self.addr, self.run = local, addr, run
