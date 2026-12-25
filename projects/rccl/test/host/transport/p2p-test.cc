@@ -5882,6 +5882,8 @@ TEST_F(P2pShareableBufferMicrotest,
 TEST_F(P2pShareableBufferMicrotest,
        Allocate_CuMemMarkExportToPeerFails_Propagates)
 {
+    ShutdownFlagGuard shutdown;
+    g_freeCalls.clear();
     ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
 
     ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
@@ -5896,6 +5898,10 @@ TEST_F(P2pShareableBufferMicrotest,
                                             fakeManager, ncclMemScratch);
 
     EXPECT_EQ(r, ncclSystemError);
+    ASSERT_EQ(g_freeCalls.size(), 1u);
+    EXPECT_EQ(g_freeCalls[0].kind, FreeKind::CudaFree);
+    EXPECT_NE(g_freeCalls[0].ptr, nullptr);
+    EXPECT_EQ(ptr, nullptr);
 }
 
 // cuMem alloc arm, non-POSIX export fails: hipMemExportToShareableHandle
@@ -5903,6 +5909,8 @@ TEST_F(P2pShareableBufferMicrotest,
 TEST_F(P2pShareableBufferMicrotest,
        Allocate_CuMemExportHandleFails_Propagates)
 {
+    ShutdownFlagGuard shutdown;
+    g_freeCalls.clear();
     ScopedCuMemHandleType handleType(hipMemHandleTypeWin32);  // non-POSIX
 
     ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
@@ -5919,6 +5927,10 @@ TEST_F(P2pShareableBufferMicrotest,
                                             &ipcDesc, &ptr);
 
     EXPECT_NE(r, ncclSuccess);
+    ASSERT_EQ(g_freeCalls.size(), 1u);
+    EXPECT_EQ(g_freeCalls[0].kind, FreeKind::CudaFree);
+    EXPECT_NE(g_freeCalls[0].ptr, nullptr);
+    EXPECT_EQ(ptr, nullptr);
 }
 
 // cuMem alloc arm, handle retain fails: the export succeeds but a
@@ -8396,6 +8408,79 @@ TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_SecondAllocFai
     std::free(resp.p2pBuff.directPtr);
 }
 
+#if ROCM_VERSION >= 70000
+TEST_F(P2pProxyLifecycleMicrotest, RecvProxySetup_SplitSimpleFifo_CuMem_SecondAllocFails_ReleasesRetains)
+{
+    ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    int allocs = 0, retains = 0, releases = 0;
+    ScopedHook alloc(g_fakeCuMemAlloc,
+        [&](void** ptr, hipMemGenericAllocationHandle_t* handle, std::size_t sz) -> ncclResult_t {
+            if (++allocs == 2) return ncclSystemError;
+            *ptr = std::calloc(1, sz);
+            *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1234);
+            return ncclSuccess;
+        });
+    ScopedHook retain(g_hipMemRetainAllocationHandle,
+        [&](hipMemGenericAllocationHandle_t*, void*) -> hipError_t { ++retains; return hipSuccess; });
+    ScopedHook release(g_hipMemRelease,
+        [&](hipMemGenericAllocationHandle_t h) -> hipError_t {
+            EXPECT_EQ(h, reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1234));
+            ++releases;
+            return hipSuccess;
+        });
+
+    ncclP2pRequest req{};
+    req.size       = 0x400;
+    req.simpleSize = 0x1000;
+    req.refcount   = 2;
+    p2pRecvProxyResp resp{};
+    int done = 0;
+    ShutdownFlagGuard shutdown;
+    g_freeCalls.clear();
+    auto r = p2pTransport.recv.proxySetup(&conn_, &state_, &req, sizeof(req),
+                                          &resp, sizeof(resp), &done);
+
+    EXPECT_EQ(r, ncclSystemError);
+    EXPECT_EQ(retains, 2);
+    EXPECT_EQ(releases, 2);
+    EXPECT_EQ(conn_.transportResources, nullptr);
+    EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{
+        {FreeKind::CudaFree, resp.p2pBuff.directPtr, false}}));
+    std::free(resp.p2pBuff.directPtr);
+}
+
+TEST_F(P2pShareableBufferMicrotest, Allocate_CuMemRetainFails_UnwindsAllocation)
+{
+    ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+    ScopedCuMemHandleType handleType(hipMemHandleTypePosixFileDescriptor);
+    void* allocated = nullptr;
+    ScopedHook alloc(g_fakeCuMemAlloc,
+        [&](void** p, hipMemGenericAllocationHandle_t* handle, std::size_t sz) -> ncclResult_t {
+            *p = allocated = std::calloc(1, sz);
+            *handle = reinterpret_cast<hipMemGenericAllocationHandle_t>(0x1234);
+            return ncclSuccess;
+        });
+    int retains = 0, releases = 0;
+    ScopedHook retain(g_hipMemRetainAllocationHandle,
+        [&](hipMemGenericAllocationHandle_t*, void*) -> hipError_t {
+            return ++retains == 2 ? hipErrorInvalidValue : hipSuccess;
+        });
+    ScopedHook release(g_hipMemRelease,
+        [&](hipMemGenericAllocationHandle_t) -> hipError_t { ++releases; return hipSuccess; });
+
+    ShutdownFlagGuard shutdown;
+    g_freeCalls.clear();
+    auto r = ncclP2pAllocateShareableBuffer(/*size=*/256, /*refcount=*/3, &ipcDesc, &ptr);
+
+    EXPECT_NE(r, ncclSuccess);
+    EXPECT_EQ(ptr, nullptr);
+    EXPECT_EQ(releases, 1);
+    EXPECT_EQ(g_freeCalls, (std::vector<FreeCall>{{FreeKind::CudaFree, allocated, false}}));
+    std::free(allocated);
+}
+#endif
+
 TEST_F(P2pSetupMicrotest, RecvSetupConnectAndFree_Gfx1201SplitSimpleFifo_WiresAndReleasesBoth)
 {
     // Cross-process non-XGMI gfx1201 topology so both recv and send map and close
@@ -8406,6 +8491,7 @@ TEST_F(P2pSetupMicrotest, RecvSetupConnectAndFree_Gfx1201SplitSimpleFifo_WiresAn
     comm_.archName = arch;
     comm_.cheapPostSendFenceOff = 1;
     comm_.buffSizes[NCCL_PROTO_SIMPLE] = 0x4000;
+    peer_.cachedSimpleFifoWriter = true;
     peer_.pidHash = kPid + 1;
     peers_[1] = peer_;
 
@@ -8493,6 +8579,7 @@ TEST_F(P2pSetupMicrotest, RecvSetup_Gfx1201SplitSimpleFifo_DisabledByXgmiCeOrRea
     comm_.archName = gfx1201;
     comm_.cheapPostSendFenceOff = 1;
     comm_.buffSizes[NCCL_PROTO_SIMPLE] = 0x4000;
+    peer_.cachedSimpleFifoWriter = true;
     connect_.emplace(g_proxyConnect, MarkProxyConnInitialized());
 
     auto runCase = [&](int read, bool isXgmi, bool useCe) {
@@ -8538,6 +8625,10 @@ TEST_F(P2pSetupMicrotest, RecvSetup_Gfx1201SplitSimpleFifo_DisabledByXgmiCeOrRea
     runCase(/*read=*/0, /*isXgmi=*/true,  /*useCe=*/false);
     runCase(/*read=*/0, /*isXgmi=*/false, /*useCe=*/true);
     runCase(/*read=*/1, /*isXgmi=*/false, /*useCe=*/false);
+    // The sender cannot write back its cache before publishing the tail (other arch or cheap fence).
+    peer_.cachedSimpleFifoWriter = false;
+    runCase(/*read=*/0, /*isXgmi=*/false, /*useCe=*/false);
+    peer_.cachedSimpleFifoWriter = true;
     // Mixed-arch node: nodes[0] is gfx1201, but this receiver rank is gfx1100 -> must stay uncached.
     comm_.archName = gfx1100;
     runCase(/*read=*/0, /*isXgmi=*/false, /*useCe=*/false);

@@ -1426,11 +1426,7 @@ static void rcclFillSharedParentInfo(struct ncclPeerInfo* info, struct ncclComm*
   info->ibGdrFlushFlag = info->ibGdrFlushFlag && parent->ibGdrFlushFlag;
   info->sharedLl128BuffSize = parent->buffSizes[NCCL_PROTO_LL128];
   info->sharedP2pLl128BuffSize = parent->p2pLl128BuffSize;
-  if (parent->buffSizes[NCCL_PROTO_SIMPLE] > 0) {
-    info->defaultSimpleBuffSize = info->defaultSimpleBuffSize > 0
-      ? std::min(info->defaultSimpleBuffSize, parent->buffSizes[NCCL_PROTO_SIMPLE])
-      : parent->buffSizes[NCCL_PROTO_SIMPLE];
-  }
+  info->sharedSimpleBuffSize = parent->buffSizes[NCCL_PROTO_SIMPLE];
 }
 
 // [RCCL] comm->p2pBlocked / p2pAllBlocked from the AllGather1 info, so every rank reaches the same answer.
@@ -1511,6 +1507,15 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
   info->ibGdrFlushFlag = gdrFlush && gdrFlush->localSupport() &&
                          (IsArchMatch(prop.gcnArchName, "gfx942") || IsArchMatch(prop.gcnArchName, "gfx950"));
   info->defaultSimpleBuffSize = rcclDefaultSimpleBuffSize(prop.gcnArchName);
+  info->cachedSimpleFifoWriter = rcclUseCachedP2pSimpleFifo(
+    prop.gcnArchName, /*isXGMI=*/false,
+    rcclComputeCheapPostSendFenceOff(comm->cudaArch, rcclParamCheapPostSendFenceOff(),
+#ifdef HIP_UNCACHED_MEMORY
+                                     true),
+#else
+                                     false),
+#endif
+    /*param=*/1);
   NCCLCHECK(ncclCudaDriverVersion(&info->cudaDriverVersion));
   const char* mlopartStr = strstr(prop.name, "MLOPart");
   info->mloPart = mlopartStr ? atoi(mlopartStr + strlen("MLOPart")) : NCCL_TOPO_UNDEF;
@@ -1771,7 +1776,12 @@ ncclResult_t ncclComputeBuffSizes(struct ncclComm* comm) {
       comm->buffSizes[NCCL_PROTO_LL128] = shared->sharedLl128BuffSize;
       comm->p2pLl128BuffSize = shared->sharedP2pLl128BuffSize;
     }
-    if (envs[NCCL_PROTO_SIMPLE] == -2) {
+    // Simple follows the same rule: a shared proxy's FIFO stride cannot change, so its size wins.
+    int sharedSimple = self->sharedSimpleBuffSize;
+    for (int r = 0; sharedSimple <= 0 && r < comm->nRanks; r++) sharedSimple = comm->peerInfo[r].sharedSimpleBuffSize;
+    if (sharedSimple > 0) {
+      comm->buffSizes[NCCL_PROTO_SIMPLE] = sharedSimple;
+    } else if (envs[NCCL_PROTO_SIMPLE] == -2) {
       int agreedSimple = comm->buffSizes[NCCL_PROTO_SIMPLE];
       for (int r = 0; r < comm->nRanks; r++) {
         int peerDefault = comm->peerInfo[r].defaultSimpleBuffSize;
