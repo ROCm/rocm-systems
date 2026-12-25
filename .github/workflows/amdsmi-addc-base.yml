@@ -1,0 +1,82 @@
+name: AMDSMI addc-base snapshot
+
+# Guards projects/amdsmi/third_party/addc-base (see its README.md).
+#
+#   provenance: upstream/ is exactly the git tree named in SOURCE.
+#   compiler:   the compiler is at or above addc-base's floor; the job prints which.
+#   test:       the snapshot builds on its own, as a C consumer sees it, and
+#               upstream's tests and the C smoke test pass.
+#
+# A workflow-level paths filter keeps it off the other amdsmi PRs. A required check
+# would need no filter (see amdsmi-abi-gate.yml); this one is not required.
+# Reproduce locally: projects/amdsmi/tests/addc_base_check/check_addc_base.sh.
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'projects/amdsmi/third_party/addc-base/**'
+      - 'projects/amdsmi/tests/addc_base_check/**'
+      - '.github/workflows/amdsmi-addc-base.yml'
+  push:
+    branches: [develop]
+    paths:
+      - 'projects/amdsmi/third_party/addc-base/**'
+      - 'projects/amdsmi/tests/addc_base_check/**'
+      - '.github/workflows/amdsmi-addc-base.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Group by PR number so a new push supersedes the previous run. Pushes to
+  # develop fall back to the commit sha, which is unique, so post-merge runs
+  # never cancel each other.
+  group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_FRONTEND: noninteractive
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  addc-base:
+    name: addc-base snapshot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3 # noble, 2026-09-11
+
+    steps:
+      # The official image ships no git, which actions/checkout needs to clone
+      # rather than fall back to a tarball, and provenance needs to read trees.
+      - name: Install tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git ca-certificates cmake ninja-build g++
+
+      # On pull_request HEAD is the merge commit. Only trees are read for
+      # provenance, so the shallow, sparse checkout is enough.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            projects/amdsmi/third_party/addc-base
+            projects/amdsmi/tests/addc_base_check
+
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check provenance of upstream/
+        run: projects/amdsmi/tests/addc_base_check/check_addc_base.sh provenance
+
+      - name: Check the compiler
+        run: projects/amdsmi/tests/addc_base_check/check_addc_base.sh compiler
+
+      - name: Build and test as a C consumer
+        run: projects/amdsmi/tests/addc_base_check/check_addc_base.sh test "$RUNNER_TEMP/addc-base-build"
