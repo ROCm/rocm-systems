@@ -437,10 +437,12 @@ static uint32_t GetHSAImageOrderType(const cl_image_format& format) {
                                        HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBX,
                                        HSA_EXT_IMAGE_CHANNEL_ORDER_SRGBA,
                                        HSA_EXT_IMAGE_CHANNEL_ORDER_SBGRA,
-                                       HSA_EXT_IMAGE_CHANNEL_ORDER_ABGR};
+                                       HSA_EXT_IMAGE_CHANNEL_ORDER_ABGR,
+                                       HSA_EXT_IMAGE_CHANNEL_ORDER_SR,
+                                       HSA_EXT_IMAGE_CHANNEL_ORDER_SRG};
 
   uint idx = format.image_channel_order - CL_R;
-  assert((idx <= (CL_ABGR - CL_R)) && "Out of range format order!");
+  assert((idx <= (CL_sRG - CL_R)) && "Out of range format order!");
   return OrderType[idx];
 }
 
@@ -661,8 +663,8 @@ bool Resource::CreateImage(CreateParams* params, bool forceLinear) {
       //! @todo PAL doesn't allow an SRD view creation with different pixel size
       (elementSize() != viewOwner_->elementSize())) {
     imgCreateInfo.usageFlags.shaderRead = true;
-    imgCreateInfo.usageFlags.shaderWrite =
-        (format == Pal::ChNumFormat::X8Y8Z8W8_Srgb) ? false : true;
+    // No sRGB format supports shader writes.
+    imgCreateInfo.usageFlags.shaderWrite = !Pal::Formats::IsSrgb(format);
     imgCreateInfo.swizzledFormat.format = format;
     imgCreateInfo.swizzledFormat.swizzle = channels;
     imgCreateInfo.mipLevels = (desc_.mipLevels_) ? desc_.mipLevels_ : 1;
