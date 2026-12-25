@@ -1220,6 +1220,15 @@ configure_settings(bool _init)
                               "in turns, so more events than counters can be counted",
                               false, "papi", "hardware_counters", "advanced");
 
+    // Removed settings stay registered so that existing config files still load
+    for(const auto* name : { env_vars::PAPI_FAIL_ON_ERROR, env_vars::PAPI_OVERFLOW,
+                             env_vars::PAPI_QUIET_MODE, env_vars::PAPI_THREADING })
+    {
+        ROCPROFSYS_CONFIG_SETTING(std::string, name, "[DEPRECATED] Has no effect",
+                                  std::string{}, "papi", "deprecated", "advanced")
+            ->set_hidden(true);
+    }
+
     configure_rocm_tracing_settings(_config);
     amd_smi::config_settings(_config);
 
@@ -1716,6 +1725,15 @@ configure_settings(bool _init)
                               std::string{ env_vars::LOG_LEVEL });
     handle_deprecated_setting(std::string{ env_vars::USE_SHMEM },
                               std::string{ env_vars::USE_OPENSHMEM });
+    for(const auto* name : { env_vars::PAPI_FAIL_ON_ERROR, env_vars::PAPI_OVERFLOW,
+                             env_vars::PAPI_QUIET_MODE, env_vars::PAPI_THREADING })
+    {
+        const auto setting = _config->find(std::string{ name })->second;
+        if(setting->get_environ_updated() || setting->get_config_updated())
+        {
+            LOG_WARNING("{} was removed and has no effect. Delete it.", name);
+        }
+    }
 
     scope::get_fields()[scope::flat::value]     = _config->get_flat_profile();
     scope::get_fields()[scope::timeline::value] = _config->get_timeline_profile();

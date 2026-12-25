@@ -157,26 +157,15 @@ Use the following command to preserve this setting after a reboot:
 
    echo 'kernel.perf_event_paranoid=0' | sudo tee -a /etc/sysctl.conf
 
-PAPI events use a concept similar to a namespace. All specified hardware
-counters must be from the same namespace.
-For hardware counters starting with the ``PAPI_`` prefix, these are high-level
-aggregates of multiple hardware counters.
-Otherwise, most events use two or three colons (``::`` or ``:::``) between the
-component name and the counter name, for example,
+Preset events start with the ``PAPI_`` prefix and are aggregates of one or more
+hardware counters. Native event names use two or three colons (``::`` or ``:::``)
+between the component name and the counter name, for example,
 ``amd64_rapl::RAPL_ENERGY_PKG`` and ``perf::PERF_COUNT_HW_CPU_CYCLES``.
-
-For example, the following is a valid configuration:
-
-.. code-block:: shell
-
-   ROCPROFSYS_PAPI_EVENTS = perf::INSTRUCTIONS  perf::CACHE-REFERENCES  perf::CACHE-MISSES
-
-However, the following specification of a roughly equivalent set of hardware counters is an incorrect configuration because it mixes
-PAPI components from different namespaces:
+Both kinds can be listed together:
 
 .. code-block:: shell
 
-   ROCPROFSYS_PAPI_EVENTS = PAPI_TOT_INS        perf::CACHE-REFERENCES  perf::CACHE-MISSES
+   ROCPROFSYS_PAPI_EVENTS = PAPI_TOT_INS  perf::CACHE-REFERENCES  perf::CACHE-MISSES
 
 .. note::
 
@@ -189,12 +178,12 @@ PAPI components from different namespaces:
    underscores replaced with hyphens, for example ``papi_avail`` becomes ``rocprof-sys-papi-avail``.
 
 ``ROCPROFSYS_PAPI_EVENTS`` applies to the PAPI hardware counter service, which
-periodically captures the configured counters while sampling is enabled.
+periodically captures the configured counters while process sampling is enabled.
 
 .. code-block:: shell
 
-   # Enable sampling mode (required)
-   export ROCPROFSYS_USE_SAMPLING=ON
+   # Enable process sampling (required)
+   export ROCPROFSYS_USE_PROCESS_SAMPLING=ON
 
    # Specify PAPI events for sampling
    export ROCPROFSYS_PAPI_EVENTS="PAPI_TOT_CYC,PAPI_TOT_INS"
@@ -988,51 +977,6 @@ Viewing hardware counters
    | amd64_rapl::RAPL_ENERGY_PKG:mh=0      | amd64_rapl::RAPL_ENERGY_PKG + moni... |
    | amd64_rapl::RAPL_ENERGY_PKG:cpu=0     | amd64_rapl::RAPL_ENERGY_PKG + CPU ... |
    | amd64_rapl::RAPL_ENERGY_PKG:pinned=0  | amd64_rapl::RAPL_ENERGY_PKG + pin ... |
-   | appio:::READ_BYTES                    | Bytes read                            |
-   | appio:::READ_CALLS                    | Number of read calls                  |
-   | appio:::READ_ERR                      | Number of read calls that resulted... |
-   | appio:::READ_INTERRUPTED              | Number of read calls that timed ou... |
-   | appio:::READ_WOULD_BLOCK              | Number of read calls that would ha... |
-   | appio:::READ_SHORT                    | Number of read calls that returned... |
-   | appio:::READ_EOF                      | Number of read calls that returned... |
-   | appio:::READ_BLOCK_SIZE               | Average block size of reads           |
-   | appio:::READ_USEC                     | Real microseconds spent in reads      |
-   | appio:::WRITE_BYTES                   | Bytes written                         |
-   | appio:::WRITE_CALLS                   | Number of write calls                 |
-   | appio:::WRITE_ERR                     | Number of write calls that resulte... |
-   | appio:::WRITE_SHORT                   | Number of write calls that wrote l... |
-   | appio:::WRITE_INTERRUPTED             | Number of write calls that timed o... |
-   | appio:::WRITE_WOULD_BLOCK             | Number of write calls that would h... |
-   | appio:::WRITE_BLOCK_SIZE              | Mean block size of writes             |
-   | appio:::WRITE_USEC                    | Real microseconds spent in writes     |
-   | appio:::OPEN_CALLS                    | Number of open calls                  |
-   | appio:::OPEN_ERR                      | Number of open calls that resulted... |
-   | appio:::OPEN_FDS                      | Number of currently open descriptors  |
-   | appio:::SELECT_USEC                   | Real microseconds spent in select ... |
-   | appio:::RECV_BYTES                    | Bytes read in recv/recvmsg/recvfrom   |
-   | appio:::RECV_CALLS                    | Number of recv/recvmsg/recvfrom calls |
-   | appio:::RECV_ERR                      | Number of recv/recvmsg/recvfrom ca... |
-   | appio:::RECV_INTERRUPTED              | Number of recv/recvmsg/recvfrom ca... |
-   | appio:::RECV_WOULD_BLOCK              | Number of recv/recvmsg/recvfrom ca... |
-   | appio:::RECV_SHORT                    | Number of recv/recvmsg/recvfrom ca... |
-   | appio:::RECV_EOF                      | Number of recv/recvmsg/recvfrom ca... |
-   | appio:::RECV_BLOCK_SIZE               | Average block size of recv/recvmsg... |
-   | appio:::RECV_USEC                     | Real microseconds spent in recv/re... |
-   | appio:::SOCK_READ_BYTES               | Bytes read from socket                |
-   | appio:::SOCK_READ_CALLS               | Number of read calls on socket        |
-   | appio:::SOCK_READ_ERR                 | Number of read calls on socket tha... |
-   | appio:::SOCK_READ_SHORT               | Number of read calls on socket tha... |
-   | appio:::SOCK_READ_WOULD_BLOCK         | Number of read calls on socket tha... |
-   | appio:::SOCK_READ_USEC                | Real microseconds spent in read(s)... |
-   | appio:::SOCK_WRITE_BYTES              | Bytes written to socket               |
-   | appio:::SOCK_WRITE_CALLS              | Number of write calls to socket       |
-   | appio:::SOCK_WRITE_ERR                | Number of write calls to socket th... |
-   | appio:::SOCK_WRITE_SHORT              | Number of write calls to socket th... |
-   | appio:::SOCK_WRITE_WOULD_BLOCK        | Number of write calls to socket th... |
-   | appio:::SOCK_WRITE_USEC               | Real microseconds spent in write(s... |
-   | appio:::SEEK_CALLS                    | Number of seek calls                  |
-   | appio:::SEEK_ABS_STRIDE_SIZE          | Average absolute stride size of seeks |
-   | appio:::SEEK_USEC                     | Real microseconds spent in seek calls |
    | coretemp:::hwmon2:in0_input           | V, amdgpu module, label vddgfx        |
    | coretemp:::hwmon2:temp1_input         | degrees C, amdgpu module, label edge  |
    | coretemp:::hwmon2:temp2_input         | degrees C, amdgpu module, label ju... |

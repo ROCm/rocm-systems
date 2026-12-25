@@ -445,12 +445,6 @@ def pytest_collection_modifyitems(config, items) -> None:
                 pass
 
         # Marker dependencies
-        add_marker_if(
-            item,
-            "papi",
-            req_mark="annotate",
-            unavailable_reason=lambda: annotate_unavailable_reason(rocprof_config),
-        )
         add_marker_if(item, "mpi", req_mark="mpi_implementation")
         add_marker_if(item, "python", req_mark="python_versions")
         add_marker_if(item, "gpu", req_mark="multi_gpu")
@@ -939,10 +933,6 @@ def gpu_unavailable_reason() -> str | None:
     if gpu_info is not None and gpu_info.available:
         return None
     return "No valid GPU available"
-
-
-def annotate_unavailable_reason(rocprof_config: RocprofsysConfig) -> str | None:
-    return overflow_unavailable_reason(rocprof_config)
 
 
 def attach_unavailable_reason(rocprof_config: RocprofsysConfig) -> str | None:

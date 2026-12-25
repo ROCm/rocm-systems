@@ -221,12 +221,16 @@ inline constexpr const char* CAUSAL_FILE       = "ROCPROFSYS_CAUSAL_FILE";
 inline constexpr const char* CAUSAL_FILE_RESET = "ROCPROFSYS_CAUSAL_FILE_RESET";
 
 // --- Hardware counters ---
-// Note: PAPI_MULTIPLEXING would collide with integer macros defined in
-// PAPI's C header (papi.h). The identifier carries a trailing suffix to avoid
+// Note: PAPI_MULTIPLEXING and PAPI_QUIET would collide with integer macros defined in
+// PAPI's C header (papi.h). The identifiers carry a trailing suffix to avoid
 // preprocessor substitution; the env-var strings retain the original names.
 inline constexpr const char* ROCM_EVENTS               = "ROCPROFSYS_ROCM_EVENTS";
 inline constexpr const char* PAPI_EVENTS               = "ROCPROFSYS_PAPI_EVENTS";
 inline constexpr const char* PAPI_MULTIPLEXING_ENABLED = "ROCPROFSYS_PAPI_MULTIPLEXING";
+inline constexpr const char* PAPI_FAIL_ON_ERROR        = "ROCPROFSYS_PAPI_FAIL_ON_ERROR";
+inline constexpr const char* PAPI_OVERFLOW             = "ROCPROFSYS_PAPI_OVERFLOW";
+inline constexpr const char* PAPI_QUIET_MODE           = "ROCPROFSYS_PAPI_QUIET";
+inline constexpr const char* PAPI_THREADING            = "ROCPROFSYS_PAPI_THREADING";
 inline constexpr const char* USE_CODE_COVERAGE         = "ROCPROFSYS_USE_CODE_COVERAGE";
 
 // --- MPI ---
