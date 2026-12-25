@@ -61,6 +61,7 @@ HIP, libva, libdrm_amdgpu, pthreads. Optional: FFmpeg (>= 4.0.4) for samples, ex
 - `rocDecode_Device_Context_Test` — decoder on device N used from a thread on device 0: frames imported and freed, caller's device restored (skipped with fewer than two GPUs)
 - `rocDecode_Parser_Recovery_Test` — per codec, a parser whose sequence callback rejected a stream must call it again for the next stream and parse it in full (parser only, no GPU)
 - `video_decodeRaw-invalid-mem-type` — videoDecodeRaw with `-m 9` must fail with RocVideoDecoder's invalid output surface memory type error
+- `rocDecode_Host_Reconfigure_Test` — per codec, `rocDecReconfigureDecoderHost` called with a new size after the host decoder displayed frames must return, display the pending frames, and leave the decoder usable; also checks the same-size and in-sequence-callback cases (host decoder only, no GPU; needs rocdecode-host installed, skipped with exit 77 if the installed FFmpeg decodes none of the test streams)
 
 
 **Extended tests (require FFmpeg + `ENABLE_EXTENDED_TESTS=ON`):**
