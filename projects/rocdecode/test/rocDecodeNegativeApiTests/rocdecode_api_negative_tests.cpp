@@ -1541,11 +1541,17 @@ int RocDecodeApiNegativeTests::TestinvalidCreateBitstreamReader() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 2: Pass a valid bs_reader_handle but nullptr for input_file_path
-    RocdecBitstreamReader bs_reader_handle;
+    // Scenario 2: Pass a valid bs_reader_handle but nullptr for input_file_path. The handle starts non-NULL, so a failed
+    // create that leaves it unchanged is caught.
+    int sentinel;
+    RocdecBitstreamReader bs_reader_handle = &sentinel;
     rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, nullptr);
     if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
         std::cerr << "Expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (bs_reader_handle != nullptr) {
+        std::cerr << "Expected a failed rocDecCreateBitstreamReader() to return a NULL handle" << std::endl;
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
@@ -1813,7 +1819,7 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
     struct MalformedFile {
         const char *name;
         std::vector<uint8_t> bytes;
-        rocDecVideoCodec expected_codec;
+        rocDecVideoCodec expected_codec;  // rocDecVideoCodec_NumCodecs: no stream detected, so the create must fail
         rocDecStatus expected_first_read;  // checked only when a codec is detected
     };
     const MalformedFile files[] = {
@@ -1848,11 +1854,12 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
         }
         RocdecBitstreamReader bs_reader_handle = nullptr;
         rocDecVideoCodec codec = rocDecVideoCodec_NumCodecs;
+        rocDecStatus codec_status = ROCDEC_SUCCESS;
         rocDecStatus first_read = ROCDEC_SUCCESS;
-        rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, path.c_str());
-        if (rocdecode_status == ROCDEC_SUCCESS) {
-            rocdecode_status = rocDecGetBitstreamCodecType(bs_reader_handle, &codec);
-            if (rocdecode_status == ROCDEC_SUCCESS && codec != rocDecVideoCodec_NumCodecs) {
+        rocDecStatus create_status = rocDecCreateBitstreamReader(&bs_reader_handle, path.c_str());
+        if (create_status == ROCDEC_SUCCESS) {
+            codec_status = rocDecGetBitstreamCodecType(bs_reader_handle, &codec);
+            if (codec_status == ROCDEC_SUCCESS && codec != rocDecVideoCodec_NumCodecs) {
                 uint8_t *pic_data = nullptr;
                 int pic_size = 0;
                 int64_t pts = 0;
@@ -1861,8 +1868,18 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
             rocDecDestroyBitstreamReader(bs_reader_handle);
         }
         std::remove(path.c_str());
-        if (rocdecode_status != ROCDEC_SUCCESS) {
-            std::cerr << file.name << ": expected ROCDEC_SUCCESS but got " << status_name(rocdecode_status) << std::endl;
+        rocDecStatus expected_create = file.expected_codec == rocDecVideoCodec_NumCodecs ? ROCDEC_NOT_SUPPORTED : ROCDEC_SUCCESS;
+        if (create_status != expected_create) {
+            std::cerr << file.name << ": expected rocDecCreateBitstreamReader() to return " << status_name(expected_create) << " but got "
+                      << status_name(create_status) << std::endl;
+            result = EXIT_FAILURE;
+        } else if (create_status != ROCDEC_SUCCESS) {
+            if (bs_reader_handle != nullptr) {
+                std::cerr << file.name << ": expected a failed rocDecCreateBitstreamReader() to return a NULL handle" << std::endl;
+                result = EXIT_FAILURE;
+            }
+        } else if (codec_status != ROCDEC_SUCCESS) {
+            std::cerr << file.name << ": expected ROCDEC_SUCCESS from rocDecGetBitstreamCodecType() but got " << status_name(codec_status) << std::endl;
             result = EXIT_FAILURE;
         } else if (codec != file.expected_codec) {
             std::cerr << file.name << ": expected codec " << file.expected_codec << " but got " << codec << std::endl;
@@ -1870,6 +1887,62 @@ int RocDecodeApiNegativeTests::TestMalformedBitstreamFiles() {
         } else if (first_read != file.expected_first_read) {
             std::cerr << file.name << ": expected the first rocDecGetBitstreamPicData() to return " << status_name(file.expected_first_read)
                       << " but got " << status_name(first_read) << std::endl;
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
+}
+
+int RocDecodeApiNegativeTests::TestBitstreamReaderNoStream() {
+    std::cout << "info: Executing rocDecCreateBitstreamReader test cases for files with no readable stream" << std::endl;
+    struct NoStreamFile {
+        const char *name;
+        const char *path;
+        const std::vector<uint8_t> *bytes;  // written to path first unless null
+        rocDecStatus expected_status;
+    };
+    const std::vector<uint8_t> empty;
+    const std::vector<uint8_t> junk = {'N', 'O', 'T', '_', 'A', '_', 'V', 'I', 'D', 'E', 'O', '_', 'F', 'I', 'L', 'E'};
+    const char *missing_path = "rocdecode_negative_test_missing_file.264";
+    std::remove(missing_path);
+    const NoStreamFile files[] = {
+        {"missing file", missing_path, nullptr, ROCDEC_RUNTIME_ERROR},
+        {"directory", ".", nullptr, ROCDEC_RUNTIME_ERROR},
+        {"empty file", "rocdecode_negative_test_empty_file.264", &empty, ROCDEC_NOT_SUPPORTED},
+        {"16-byte junk file", "rocdecode_negative_test_junk_file.264", &junk, ROCDEC_NOT_SUPPORTED},
+    };
+    auto status_name = [](rocDecStatus status) { return status == ROCDEC_SUCCESS ? "ROCDEC_SUCCESS" : rocDecGetErrorName(status); };
+
+    int result = EXIT_SUCCESS;
+    for (const auto &file : files) {
+        std::cout << "info: Opening " << file.name << std::endl;
+        if (file.bytes) {
+            // Written with C stdio. The MinGW-built test on the Windows CI fails with C++ library file I/O.
+            FILE *out = fopen(file.path, "wb");
+            bool written = out && fwrite(file.bytes->data(), 1, file.bytes->size(), out) == file.bytes->size();
+            if (out && fclose(out) != 0) {
+                written = false;
+            }
+            if (!written) {
+                std::cerr << "Failed to write " << file.path << std::endl;
+                return EXIT_FAILURE;
+            }
+        }
+        // Not NULL, so a failed create that leaves the handle unchanged is caught.
+        int sentinel;
+        RocdecBitstreamReader bs_reader_handle = &sentinel;
+        rocDecStatus rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, file.path);
+        if (rocdecode_status == ROCDEC_SUCCESS) {
+            rocDecDestroyBitstreamReader(bs_reader_handle);
+        }
+        if (file.bytes) {
+            std::remove(file.path);
+        }
+        if (rocdecode_status != file.expected_status) {
+            std::cerr << file.name << ": expected " << status_name(file.expected_status) << " but got " << status_name(rocdecode_status) << std::endl;
+            result = EXIT_FAILURE;
+        } else if (bs_reader_handle != nullptr) {
+            std::cerr << file.name << ": expected a failed rocDecCreateBitstreamReader() to return a NULL handle" << std::endl;
             result = EXIT_FAILURE;
         }
     }
@@ -1884,7 +1957,8 @@ int RocDecodeApiNegativeTests::RunTests() {
         TestinvalidCreateVideoParser() || TestinvalidParseVideoData() || TestParseVideoDataNotifyEos() || TestParseVideoDataFormatChange() ||
         TestinvalidDestroyVideoParser() ||
         TestinvalidCreateBitstreamReader() || TestinvalidGetBitstreamCodecType() || TestinvalidGetBitstreamBitDepth() ||
-        TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles()) {
+        TestinvalidGetBitstreamPicData() || TestBitstreamReaderIvfPts() || TestinvalidDestroyBitstreamReader() || TestMalformedBitstreamFiles() ||
+        TestBitstreamReaderNoStream()) {
             std::cerr << "One or more negative tests failed." << std::endl;
             return EXIT_FAILURE;
         } else {
