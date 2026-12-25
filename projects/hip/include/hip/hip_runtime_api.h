@@ -4178,14 +4178,10 @@ hipError_t hipPointerSetAttribute(const void* value, hipPointer_attribute attrib
  *
  *  The output parameter 'attributes' has a member named 'type' that describes what memory the
  *  pointer is associated with, such as device memory, host memory, managed memory, and others.
- *  Otherwise, the API cannot handle the pointer and returns #hipErrorInvalidValue.
  *
- *  @note  The unrecognized memory type is unsupported to keep the HIP functionality backward
- *  compatibility due to #hipMemoryType enum values.
+ *  Returns #hipErrorInvalidValue if @p attributes is null or the memory type is unsupported.
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
- *
- *  @note  The current behavior of this HIP API corresponds to the CUDA API before version 11.0.
  *
  *  @see hipPointerGetAttribute
  */

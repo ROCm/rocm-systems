@@ -519,9 +519,6 @@ device:
     tags: [P0]
   Unit_hipIpcOpenMemHandle_Negative_Open_In_Two_Contexts_Same_Device:
     <<: *level_default
-    disabled:
-      targets: [amd_linux]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1030 (amd_linux) FAIL 3/3 (stale DeviceTest): expected an error but got 'no error' (was SWDEV-511679 stress)."
     tags: [P0]
   Unit_hipIpcGetMemHandle_Positive_Unique_Handles_Separate_Allocations:
     <<: *level_default
@@ -534,9 +531,6 @@ device:
     tags: [P0]
   Unit_hipIpcCloseMemHandle_Positive_Reference_Counting:
     <<: *level_default
-    disabled:
-      targets: [amd_linux]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1030 (amd_linux) FAIL 3/3 (stale DeviceTest): expected an error but got 'no error' (was SWDEV-511679 stress)."
     tags: [P0]
   Unit_hipIpcCloseMemHandle_Negative_Close_In_Originating_Process:
     <<: *level_default
