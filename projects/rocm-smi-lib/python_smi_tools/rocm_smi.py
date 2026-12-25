@@ -538,8 +538,8 @@ def getProcessName(pid):
         logging.debug("PID must be greater than 0")
         return "UNKNOWN"
     try:
-        pName = str(subprocess.check_output("ps -p %d -o comm=" % (int(pid)), shell=True))
-    except subprocess.CalledProcessError as e:
+        pName = str(subprocess.check_output(["ps", "-p", str(int(pid)), "-o", "comm="]))
+    except (subprocess.CalledProcessError, OSError):
         pName = "UNKNOWN"
 
     if pName is None:
