@@ -1,0 +1,18 @@
+{
+  "format_version": 1,
+  "gfx": "gfx942",
+  "topology": "../gfx942_ip_discovery.json",
+  "harness": {
+    "environment": {"AQLPROFILE_SPM_OVERRIDE_AGENT_CHECK": "1", "AQLPROFILE_SPM_ENABLE_SQ_32BIT": null, "AQLPROFILE_SPM_ENABLE_SQ_EVEN_LANE": null, "AQLPROFILE_SPM_EMIT_WAIT_BEFORE_STOP": null}
+  },
+  "configurations": [
+    {
+      "type": {"name": "AQLPROFILE_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL", "value": 1},
+      "interval": {
+        "min_interval": 32,
+        "max_interval": 65504,
+        "mode": {"name": "AQLPROFILE_SPM_PARAMETER_SAMPLE_MODE_SCLK", "value": 0}
+      }
+    }
+  ]
+}
