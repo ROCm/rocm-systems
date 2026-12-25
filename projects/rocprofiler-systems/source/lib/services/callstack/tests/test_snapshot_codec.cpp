@@ -18,6 +18,8 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace rocprofsys::services::callstack
@@ -249,6 +251,25 @@ protected:
     std::vector<record_type> m_types;
 };
 
+/// The parameter is RSP modulo 8.
+class short_stack_test_interface
+: public snapshot_codec_test_interface
+, public ::testing::WithParamInterface<std::uint64_t>
+{};
+
+/// Checks the whole words of a stack copy of @p size bytes at @p addr.
+void
+expect_words_inside(std::uint64_t addr, std::uint32_t size)
+{
+    const word_range words{ addr, size };
+    EXPECT_GE(words.begin, addr) << size;
+    EXPECT_GE(words.end, words.begin) << size;
+    EXPECT_LE(words.end, addr + size) << size;
+    // None is left out.
+    EXPECT_LT(words.begin - addr, k_word) << size;
+    EXPECT_LT(addr + size - words.end, k_word) << size;
+}
+
 bytes_t
 make_unit(record_type type, std::span<const std::byte> body)
 {
@@ -443,6 +464,69 @@ TEST_F(snapshot_codec_test_interface, snapshot_without_a_stack_copy_round_trips)
     write(after);
 
     expect_read_back({ empty, before, empty, after });
+}
+
+TEST_P(short_stack_test_interface, stack_of_up_to_8_bytes_round_trips)
+{
+    simulated_stack stack;
+    stack.move_to(stack.offset + GetParam());
+    std::vector<owned_snapshot> written;
+    // The empty one first: the reader then has no memory for a stack yet.
+    for(std::uint32_t size = 0; size <= k_word; ++size)
+    {
+        auto cut       = stack.make_snapshot(written.size());
+        cut.stack_size = size;
+        write(cut);
+        written.push_back(std::move(cut));
+        // The next one then follows a snapshot with words that it could build on.
+        written.push_back(stack.make_snapshot(written.size()));
+        write(written.back());
+    }
+
+    expect_read_back(written);
+}
+
+INSTANTIATE_TEST_SUITE_P(snapshot_codec, short_stack_test_interface,
+                         ::testing::Range<std::uint64_t>(0, k_word),
+                         [](const auto& tested) {
+                             return "rsp_modulo_8_is_" + std::to_string(tested.param);
+                         });
+
+TEST_F(snapshot_codec_test_interface, empty_stack_round_trips_when_its_address_wraps)
+{
+    // A program may use RSP as a plain register. For the last 7 values below the
+    // distance, the address of the copy is less than a word below 2^64.
+    constexpr std::uint64_t k_first_rsp = k_snapshot_bytes_below_rsp - k_word + 1;
+
+    const simulated_stack       stack;
+    std::vector<owned_snapshot> written;
+    for(auto rsp = k_first_rsp; rsp < k_snapshot_bytes_below_rsp; ++rsp)
+    {
+        auto empty             = stack.make_snapshot(written.size());
+        empty.regs[k_slot_rsp] = rsp;
+        empty.stack_base_addr  = stack_copy_begin(rsp);
+        empty.stack_size       = 0;
+        write(empty);
+        written.push_back(std::move(empty));
+        // The next one then follows a snapshot with words that it could build on.
+        written.push_back(stack.make_snapshot(written.size()));
+        write(written.back());
+    }
+
+    expect_read_back(written);
+}
+
+TEST(snapshot_codec_word_range_test, whole_words_are_inside_the_stack_copy)
+{
+    constexpr std::uint32_t k_longest = 3 * k_word;
+
+    for(auto addr = k_stack; addr < k_stack + k_word; ++addr)
+    {
+        for(std::uint32_t size = 0; size <= k_longest; ++size)
+        {
+            expect_words_inside(addr, size);
+        }
+    }
 }
 
 TEST_F(snapshot_codec_test_interface, reader_rejects_malformed_snapshots)

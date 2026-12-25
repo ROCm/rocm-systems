@@ -79,9 +79,14 @@ struct word_range
 
     word_range() = default;
     word_range(std::uint64_t addr, std::uint32_t size)
-    : begin{ (addr + k_word - 1) & ~(k_word - 1) }
-    , end{ std::max(begin, (addr + size) & ~(k_word - 1)) }
-    {}
+    {
+        // The copy may end before the first whole word: the range is then empty and
+        // starts at the end of the copy.
+        const std::uint64_t to_first_word = (k_word - (addr % k_word)) % k_word;
+        const std::uint64_t head          = std::min<std::uint64_t>(size, to_first_word);
+        begin                             = addr + head;
+        end                               = begin + ((size - head) / k_word * k_word);
+    }
 
     std::uint64_t begin = 0;
     std::uint64_t end   = 0;
