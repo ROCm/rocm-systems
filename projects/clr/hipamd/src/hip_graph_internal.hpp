@@ -727,6 +727,15 @@ class Graph {
     }
     return false;
   }
+
+  //! Returns true when this alloc VA has no matching explicit free node in the graph.
+  //! GraphExecBase::TopologicalOrder includes only these in memAllocNodes_; alloc+free
+  //! pairs are excluded so AutoFreeOnLaunch does not destroy the MemObjMap entry that
+  //! VirtualMemFreeNode::submit() keeps alive for the remap-skip optimization.
+  bool IsUnmatchedAlloc(void* dptr) const {
+    amd::ScopedLock lock(graphSetLock_);
+    return memAllocNodePtrs_.count(dptr) > 0;
+  }
   Graph(hip::Device* device, const Graph* original = nullptr)
       : pOriginalGraph_(original),
         id_(nextID.fetch_add(1, std::memory_order_relaxed)),
@@ -1031,8 +1040,6 @@ class Graph {
     }
     return false;
   }
-
-  void FreeAllMemory(hip::Stream* stream) { mem_pool_->FreeAllMemory(stream); }
 
   bool IsGraphInstantiated() const { return graphInstantiated_; }
 
@@ -3766,8 +3773,7 @@ class GraphMemAllocNode final : public GraphNode {
         queue()->device().SetMemAccess(vaddr_sub_obj->getSvmPtr(), aligned_size,
                                        amd::Device::VmmAccess::kReadWrite);
 
-        bool has_matching_free = (graph_->memAllocNodePtrs_.find(va_->getSvmPtr())
-                                  == graph_->memAllocNodePtrs_.end());
+        bool has_matching_free = !graph_->IsUnmatchedAlloc(va_->getSvmPtr());
         if (has_matching_free) {
           auto* pool = graph_->Device()->GetGraphMemoryPool();
           if (remap_needed) {
@@ -3833,6 +3839,12 @@ class GraphMemAllocNode final : public GraphNode {
   GraphMemAllocNode& operator=(const GraphMemAllocNode&) = delete;
 
   virtual GraphNode* clone() const final { return new GraphMemAllocNode(*this); }
+
+  // Physical allocation currently mapped at this node's address, or nullptr if the VA is unmapped.
+  amd::Memory* MappedPhysMemory() const {
+    auto* sub_obj = amd::MemObjMap::FindMemObj(node_params_.dptr);
+    return (sub_obj != nullptr) ? sub_obj->getUserData().phys_mem_obj : nullptr;
+  }
 
   void ReleaseCachedMapping(MemoryPool* pool, hip::Stream* launch_stream = nullptr) {
     if (!mapped_) return;
@@ -3942,6 +3954,8 @@ class GraphMemAllocNode final : public GraphNode {
   void GetParams(hipMemAllocNodeParams* params) const {
     std::memcpy(params, &node_params_, sizeof(hipMemAllocNodeParams));
   }
+
+  void* GetDptr() const { return node_params_.dptr; }
 };
 
 // ================================================================================================
