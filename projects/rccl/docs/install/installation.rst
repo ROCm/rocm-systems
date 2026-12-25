@@ -13,7 +13,7 @@ install RCCL is to install ROCm using the package manager for your Linux
 distribution, which provides RCCL along with the rest of the ROCm stack.
 
 Before you begin, verify that your system is supported. For more information,
-see :ref:`ROCm Core SDK components <rocm:release-components>`.
+see :ref:`ROCm installation prerequisites <rocm:rocm-prerequisites>`.
 
 For advanced workflows, source builds, or custom configurations, see
 :doc:`./building-installing`.
@@ -38,9 +38,9 @@ RCCL is included with ROCm on Linux. For the most complete installation, install
 the full ROCm stack, which installs RCCL along with the HIP runtime and the other
 ROCm libraries and tools.
 
-#. Complete the :doc:`ROCm installation prerequisites
-   <rocm-install-on-linux:install/quick-start>` to install dependencies and
-   configure GPU access permissions.
+#. Complete the :ref:`ROCm installation prerequisites
+   <rocm:rocm-prerequisites>` to install dependencies and configure GPU access
+   permissions.
 
 #. Install ROCm using the meta package for your distribution. This installs RCCL
    (the ``rccl`` runtime package) as part of the ROCm stack:
