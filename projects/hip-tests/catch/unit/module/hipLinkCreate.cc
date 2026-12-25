@@ -5,9 +5,15 @@
  */
 
 #include <hip_test_common.hh>
+#include <hip_test_temp_path.hh>
 #include <hip/hip_runtime_api.h>
 
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <fstream>
+#include <initializer_list>
+#include <random>
 #include <vector>
 #include <string>
 
@@ -17,6 +23,23 @@ static constexpr int ARRAY_SIZE = 1;
 static constexpr int REF_VALUE = 5;
 
 #if HT_AMD
+static constexpr uint32_t kSpirvMagic = 0x07230203;
+static constexpr uint32_t kSpirvVersion10 = 0x00010000;
+
+static std::vector<char> SpirvWords(std::initializer_list<uint32_t> words) {
+  std::vector<char> bytes(words.size() * sizeof(uint32_t));
+  std::memcpy(bytes.data(), words.begin(), bytes.size());
+  return bytes;
+}
+
+namespace {
+// Removes the file even when an assertion fails
+struct TempFile {
+  const std::string path;
+  ~TempFile() { std::remove(path.c_str()); }
+};
+}  // namespace
+
 static inline bool load_co_from_file(const char *filename, std::vector<char> &co_source) {
     std::ifstream file_stream{filename, std::ios_base::in | std::ios_base::binary};
     if (!file_stream.good()) {
@@ -261,6 +284,69 @@ HIP_TEST_CASE(Unit_hipLinkAddFile_Negative) {
                 hipLinkAddFile(linkstate, hipJitInputSpirv, "unknown_file", 0, nullptr, nullptr),
                                                                     hipErrorInvalidConfiguration);
     }
+    SECTION("Input File not SPIR-V") {
+        const TempFile temp{hip_test::TempPath("hipLinkAddFile-not-spirv", ".spv")};
+        const std::vector<char> image = SpirvWords({0x07230204, kSpirvVersion10, 0, 1, 0});
+        std::ofstream file(temp.path, std::ios::binary);
+        file.write(image.data(), image.size());
+        file.close();
+        REQUIRE(file.good());
+        HIP_CHECK_ERROR(hipLinkAddFile(linkstate, hipJitInputSpirv, temp.path.c_str(), 0, nullptr,
+                                       nullptr),
+                        hipErrorInvalidConfiguration);
+    }
+    (void)hipGetLastError();
+    HIP_CHECK(hipLinkDestroy(linkstate));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Verifies hipLinkAddData rejects hipJitInputSpirv input that does not start with a valid SPIR-V
+ * header, or an offload bundle without a SPIR-V entry, instead of passing it to comgr.
+ *
+ * Test source
+ * ------------------------
+ *  - unit/module/hipLinkCreate.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipLinkAddData_InvalidSpirv) {
+    hipLinkState_t linkstate;
+    HIP_CHECK(hipLinkCreate(0, nullptr, nullptr, &linkstate));
+
+    std::vector<char> image;
+    SECTION("Random bytes") {
+        std::mt19937 rng(0);
+        image.resize(4096);
+        for (auto& c : image) c = static_cast<char>(rng());
+    }
+    SECTION("One byte") {
+        image = {0x03};
+    }
+    SECTION("Truncated header") {
+        image = SpirvWords({kSpirvMagic, kSpirvVersion10, 0, 1});
+    }
+    SECTION("Wrong magic") {
+        image = SpirvWords({0x07230204, kSpirvVersion10, 0, 1, 0});
+    }
+    SECTION("Reserved version bits set") {
+        image = SpirvWords({kSpirvMagic, 0x00010601, 0, 1, 0});
+    }
+    SECTION("Nonzero schema") {
+        image = SpirvWords({kSpirvMagic, kSpirvVersion10, 0, 1, 1});
+    }
+    SECTION("Offload bundle without SPIR-V entry") {
+        const std::string magic = "__CLANG_OFFLOAD_BUNDLE__";
+        image.assign(magic.begin(), magic.end());
+        image.resize(magic.size() + sizeof(uint64_t), 0);  // entry count 0
+    }
+
+    HIP_CHECK_ERROR(hipLinkAddData(linkstate, hipJitInputSpirv, image.data(), image.size(),
+                                   "invalid", 0, nullptr, nullptr),
+                    hipErrorInvalidConfiguration);
+    (void)hipGetLastError();
     HIP_CHECK(hipLinkDestroy(linkstate));
 }
 #endif

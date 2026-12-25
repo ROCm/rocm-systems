@@ -282,6 +282,9 @@ module:
   Unit_hipLinkAddFile_Negative:
     <<: *level_default
     tags: [resource]
+  Unit_hipLinkAddData_InvalidSpirv:
+    <<: *level_default
+    tags: [resource]
   Unit_hipModuleLaunchCooperativeKernelMultiDevice_Positive_Basic:
     <<: *level_default
     disabled:
