@@ -2053,11 +2053,15 @@ ib_recv:
       if (rcclParamIbGdrFlushGpuMemNoRelaxedOrdering()) {
 #if CUDA_VERSION >= 11070 || NCCL_CUMEM_DMABUF_EXPORT_GATE
         if (ncclCuMemEnable()) {
+          // Recovered by the HSA fallback, so these failures must not set ncclGetLastError or take the fabric note.
+          const int flushOldNoWarn = ncclDebugNoWarn;
+          ncclDebugNoWarn = NCCL_NET;
           NCCLCHECKGOTO(ncclMemAlloc((void**)&rCommDev->gpuFlush.gpuFlushGpuMem, sizeof(int)), ret, cumem_flush_hsa);
           CUCHECKGOTO(cuMemGetHandleForAddressRange((void*)&rCommDev->gpuFlush.dmabuf_fd,
                                                     (CUdeviceptr)rCommDev->gpuFlush.gpuFlushGpuMem, sizeof(int),
                                                     CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0),
                       ret, cumem_flush_hsa);
+          ncclDebugNoWarn = flushOldNoWarn;
           NCCLCHECKGOTO(
             wrap_ibv_reg_dmabuf_mr(&rCommDev->gpuFlush.gpuMr, rCommDev->base.pd, 0, sizeof(int),
                                    (uint64_t)rCommDev->gpuFlush.gpuFlushGpuMem, rCommDev->gpuFlush.dmabuf_fd,
@@ -2066,6 +2070,7 @@ ib_recv:
           gpuFlushRegistered = true;
           goto flush_reg_done;
         cumem_flush_hsa:
+          ncclDebugNoWarn = flushOldNoWarn;
           // The HSA fallback below allocates its own non-VMM buffer, so every cuMem failure
           // here is recoverable and must not leave ret poisoned for the eventual `return ret`.
           ret = ncclSuccess;

@@ -4736,6 +4736,21 @@ TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_ExportFails_FallsBackToRegMr) {
   EXPECT_EQ(net_.regMrs.size(), 2u);
 }
 
+// RCCL: the regMr fallback recovers a failed export, so it must not set ncclGetLastError() or take the fabric note.
+TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_ExportFails_ExportsUnderNoWarn) {
+  std::vector<int> exportNoWarn;
+  ScopedHook exportFails(g_hipMemGetHandleForAddressRange,
+                         [&exportNoWarn](void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long) {
+                           exportNoWarn.push_back(ncclDebugNoWarn);
+                           return hipErrorNotSupported;
+                         });
+  for (bool send : {true, false}) ASSERT_EQ(Reg(send), ncclSuccess);
+
+  EXPECT_EQ(exportNoWarn, (std::vector<int>{NCCL_NET, NCCL_NET}));
+  EXPECT_EQ(ncclDebugNoWarn, 0);
+  EXPECT_EQ(net_.regMrs.size(), 2u);
+}
+
 TEST_F(NetProxyRegBufferCuMemMicrotest, Reg_DmaBufRegistrationFails_ClosesFdAndFallsBackToRegMr) {
   net_.regMrDmaBufResult = ncclSystemError;
   for (bool send : {true, false}) {

@@ -1345,8 +1345,6 @@ include("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/host_tests.cmake")
 
 include("${CMAKE_CURRENT_LIST_DIR}/algorithms/direct_a2a/host_tests.cmake")
 
-include("${CMAKE_CURRENT_LIST_DIR}/rma/host_tests.cmake")
-
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroDebug -- src/debug.cc
 # ---------------------------------------------------------------------------
@@ -1374,6 +1372,8 @@ if(NOT BUILD_TESTS)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/gin/host_tests.cmake")
+
+include("${CMAKE_CURRENT_LIST_DIR}/rma/host_tests.cmake")
 
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroInit and variants

@@ -2120,6 +2120,12 @@
           "test_filter": "Register.ProcessIsolatedRegisterTests"
         },
         {
+          "name": "HipErrorLastError",
+          "description": "Verify injected HIP failures reach ncclGetLastError with the failing call and site; on a GPU in an active UALoE vPoD the fabric note is added and RCCL_FABRIC_CHECK_ON_ERROR=0 removes it, off the fabric those cases skip",
+          "test_filter": "HipErrorLastError.*",
+          "timeout": 120
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"

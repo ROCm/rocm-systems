@@ -1539,6 +1539,24 @@ TYPED_TEST(CollNetProxyConnectBothMicrotest, CuMemDmaBufFails_ClosesFdAndFallsBa
   EXPECT_EQ(this->net_.regMrs[0].type, NCCL_PTR_CUDA);
 }
 
+// RCCL: the fallbacks recover a failed export, so it must not set ncclGetLastError() or take the fabric note.
+TYPED_TEST(CollNetProxyConnectBothMicrotest, CuMemDmaBufFails_ExportsUnderNoWarn) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  this->UseGdr(/*dmaBuf=*/true);
+  this->shared_->size = this->kPoolSize;
+  this->shared_->cudaBuff = static_cast<char*>(this->Alloc(this->kPoolSize));
+  std::vector<int> exportNoWarn;
+  ScopedHook exportFails(g_hipMemGetHandleForAddressRange,
+                         [&exportNoWarn](void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long) {
+                           exportNoWarn.push_back(ncclDebugNoWarn);
+                           return hipErrorNotSupported;
+                         });
+  ASSERT_EQ(this->Connect(), ncclSuccess);  // plain regMr takes over
+
+  EXPECT_EQ(exportNoWarn, std::vector<int>{NCCL_NET});
+  EXPECT_EQ(ncclDebugNoWarn, 0);
+}
+
 TYPED_TEST(CollNetProxyConnectBothMicrotest, CuMemDmaBufAndRegMrFail_LeavesOtherDescriptorsOpen) {
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
   this->UseGdr(/*dmaBuf=*/true);
@@ -1858,6 +1876,22 @@ TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_CuMemDmaBuf_RegistersByCuMemFdWithF
   EXPECT_EQ(this->net_.regMrDmaBufs.size(), 3u);
   EXPECT_EQ(this->net_.regMrs.size(), 1u);
   EXPECT_EQ(this->Tracked().size(), 3u);
+}
+
+// RCCL: the fallbacks recover a failed export, so it must not set ncclGetLastError() or take the fabric note.
+TYPED_TEST(CollNetProxyRegBothMicrotest, Reg_CuMemExportFails_ExportsUnderNoWarn) {
+  ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+  this->UseGdr(/*dmaBuf=*/true);
+  std::vector<int> exportNoWarn;
+  ScopedHook exportFails(g_hipMemGetHandleForAddressRange,
+                         [&exportNoWarn](void*, hipDeviceptr_t, size_t, hipMemRangeHandleType, unsigned long long) {
+                           exportNoWarn.push_back(ncclDebugNoWarn);
+                           return hipErrorNotSupported;
+                         });
+  ASSERT_EQ(this->Reg(), ncclSuccess);  // plain regMr takes over
+
+  EXPECT_EQ(exportNoWarn, std::vector<int>{NCCL_NET});
+  EXPECT_EQ(ncclDebugNoWarn, 0);
 }
 #endif
 

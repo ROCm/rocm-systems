@@ -153,7 +153,9 @@ static ncclResult_t ncclRmaProxyRegMrSym(ncclRma_t* rmaComm, void* rmaCollComm, 
       int dmabufFd = -1;
       // [RCCL] sym_buffer selects the cuMem (VMM) dmabuf export used for symmetric
       // windows; plain (hipExtMalloc) allocations use the ROCr portable export.
-      dmabufResult = getDmaBufFd(addr, size, &dmabufFd, sym_buffer);
+      // RCCL: the regMrSym fallback below recovers a failed export, so it must not set ncclGetLastError or take
+      // the fabric note.
+      NOWARN(dmabufResult = getDmaBufFd(addr, size, &dmabufFd, sym_buffer), NCCL_NET);
       if (dmabufResult == ncclSuccess) {
         NCCLCHECK(rmaComm->regMrSymDmaBuf(rmaCollComm, addr, size, type, 0, dmabufFd, mr_flags, mhandle));
         close(dmabufFd);

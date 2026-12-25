@@ -1,0 +1,1 @@
+* HIP failures caught by `CUDACHECK` now report the error code, the failing call and its source location, and set `ncclGetLastError()`, which previously stayed empty for them (rccl-tests printed `'unhandled cuda error' / ''`). Failures that RCCL expects or recovers from, reported under its no-warning scope, leave `ncclGetLastError()` unchanged.
