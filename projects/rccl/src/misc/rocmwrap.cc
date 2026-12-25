@@ -124,6 +124,45 @@ static int ncclCuMemFunctionalProbe(CUdevice dev, int devOrdinal) {
   }
 #endif
 
+  // RCCL imports POSIX FD handles CUDA style, passing the fd value as osHandle. ROCm 7.0.2 without the VMM
+  // backport dereferences osHandle as an int*, so that import SIGSEGVs at the fd number. Passing &fd is safe
+  // on both: the legacy runtime imports it, a CUDA style runtime rejects it as an invalid fd.
+  if (ncclCuMemHandleType == CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR) {
+    int fd = -1;
+    CUmemGenericAllocationHandle imported = 0;
+    if (CUPROBE(cuMemExportToShareableHandle((void*)&fd, handle, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR, 0)) !=
+          hipSuccess ||
+        fd < 0)
+      goto cleanup;
+    if (CUPROBE(cuMemImportFromShareableHandle(&imported, (void*)&fd, CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR)) ==
+        hipSuccess) {
+      int driverVersion = 0;
+      CUCHECKIGNORE(cuMemRelease(imported));
+      close(fd);
+      (void)cudaDriverGetVersion(&driverVersion);
+      // Callers such as rccl-tests probe without cuMem being requested; warn only when it was forced on.
+      if (ncclParamCuMemEnable() > 0) {
+        WARN("NCCL_CUMEM_ENABLE: hipMemImportFromShareableHandle on this ROCm (driver version %d) reads the POSIX fd "
+             "handle through a pointer, which RCCL does not support (ROCm >= 7.12 or the 7.0.2.x VMM backport is "
+             "required); disabling cuMem",
+             driverVersion);
+      } else {
+        INFO(NCCL_INIT,
+             "hipMemImportFromShareableHandle on this ROCm (driver version %d) reads the POSIX fd handle through a "
+             "pointer; cuMem is not supported",
+             driverVersion);
+      }
+      goto cleanup;
+    }
+    if (CUPROBE(cuMemImportFromShareableHandle(&imported, (void*)(uintptr_t)fd,
+                                               CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR)) != hipSuccess) {
+      close(fd);
+      goto cleanup;
+    }
+    CUCHECKIGNORE(cuMemRelease(imported));
+    close(fd);
+  }
+
   ok = 1;
 
 cleanup:
