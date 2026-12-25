@@ -68,7 +68,11 @@ static uint64_t ginAnvilRemotePeerKey(int myDev, const gin_anvil_sdma_peer_t& p)
 // outlive the communicator that made them.
 static std::unordered_map<int, std::unordered_map<uint64_t, uint64_t>> remoteShareByDev;
 // Serializes creates. Taken after the allgather, which needs every rank of this process to progress.
-static std::mutex createMutex;
+// Shared with gin_anvil_sdma_host_inc.cc: both mutate the same Anvil singleton.
+std::mutex& gin_anvil_sdma_anvil_mutex() {
+  static std::mutex m;
+  return m;
+}
 
 extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, uint64_t my_host_id,
                                      int remote_hosts_ok,
@@ -120,7 +124,7 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     remotePeers += remote ? 1 : 0;
   }
 
-  std::lock_guard<std::mutex> createLock(createMutex);
+  std::lock_guard<std::mutex> createLock(gin_anvil_sdma_anvil_mutex());
   if (!sdma_anvil::initEndpoint()) {
     WARN("GIN anvil-sdma: Anvil SDMA init failed");
     return -1;
