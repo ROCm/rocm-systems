@@ -16,10 +16,20 @@ elseif(HIP_PLATFORM MATCHES "amd")
         assert.cc
     )
     if(UNIX)
-        set(TEST_SRC ${TEST_SRC} assert_stack.cc)
+        set(TEST_SRC ${TEST_SRC} assert_stack.cc device_abort.cc)
+
+        # Helper process for device_abort.cc: a device abort terminates the whole process.
+        add_executable(deviceAbort_exe EXCLUDE_FROM_ALL deviceAbort_exe.cc)
+        set_source_files_properties(deviceAbort_exe.cc PROPERTIES LANGUAGE ${GPGPU_LANGUAGE})
+        target_link_libraries(deviceAbort_exe ${GPGPU_LINKER_LIBRARIES})
+        add_dependencies(build_tests deviceAbort_exe)
+        set_property(GLOBAL APPEND PROPERTY G_INSTALL_EXE_TARGETS deviceAbort_exe)
     endif()
     hip_add_exe_to_target(NAME AssertionTest
                           TEST_SRC ${TEST_SRC}
                           TEST_TARGET_NAME build_tests
                           LINKER_LIBS hiprtc::hiprtc)
+    if(UNIX)
+        add_dependencies(AssertionTest deviceAbort_exe)
+    endif()
 endif()

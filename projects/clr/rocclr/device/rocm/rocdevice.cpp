@@ -5106,12 +5106,17 @@ void callbackQueue(hsa_status_t status, hsa_queue_t* queue, void* data) {
     // Treat it as recoverable rather than aborting.
     const bool invalid_dispatch =
         (status == (hsa_status_t)HSA_STATUS_ERROR_INVALID_DISPATCH_PARAMETERS);
-    const bool should_abort =
-      (is_oom || invalid_dispatch)
-        ? !HIP_SKIP_ABORT_ON_GPU_ERROR
-        : (amd::Os::DumpCoreFile() || !HIP_SKIP_ABORT_ON_GPU_ERROR);
+    const bool abort_for_core_dump = !is_oom && !invalid_dispatch && amd::Os::DumpCoreFile();
 
-    if (should_abort) {
+    // Always abort the host if the kernel itself aborted, e.g. abort() or a failed assert().
+    // The status alone doesn't tell this apart from other exceptions.
+    uint32_t exception_reason = 0;
+    if (status == HSA_STATUS_ERROR_EXCEPTION) {
+      Hsa::amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_EXCEPTION_REASON, &exception_reason);
+    }
+    const bool device_abort = (exception_reason & HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT) != 0;
+
+    if (device_abort || abort_for_core_dump || !HIP_SKIP_ABORT_ON_GPU_ERROR) {
       abort();
     }
     amd::Device::gpu_error_.store(ConvertHSAErrorIntoCLError(status), std::memory_order_relaxed);
