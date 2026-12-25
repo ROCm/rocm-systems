@@ -5639,9 +5639,9 @@ TEST_F(WindowRegisterNonSymTest, HeaderCopyFails_ClearsOutput) {
 
 // ---------------------------------------------------------------------------
 // windowRegisterNonSym stages 1 and 2. Stage 1 exchanges IPC handles across the
-// node-local team and maps each peer, except our own slot and any peer sharing
-// our address space. Stage 2 registers an inter-node MR when the team is
-// smaller than the communicator.
+// node-local team and maps each peer in another process. Our own slot and a
+// peer in our own process are used through their own pointers. Stage 2
+// registers an inter-node MR when the team is smaller than the communicator.
 
 class WindowRegisterNonSymIpcTest : public WindowRegisterNonSymTest {
 protected:
@@ -5657,11 +5657,18 @@ protected:
     lsaRankList.assign({0, 1, 2});
     comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
     // Distinct host/pid hashes per rank, so no peer looks like our own process.
+    // One GPU per rank, so a same-process peer is on another device. Device
+    // numbers differ from rank numbers, so passing one for the other shows.
+    comm->cudaDev = 3;
     for (int r = 0; r < 4; r++) {
       peers[r].hostHash = 100 + r;
       peers[r].pidHash = 200 + r;
+      peers[r].cudaDev = 3 - r;
     }
   }
+
+  // The pointer each rank publishes for its own window.
+  static void* PeerUserAddr(int r) { return reinterpret_cast<void*>(0x700000 + 0x10000 * r); }
 
   // Publish the team's exchange entries, as the all-gather would. Each peer
   // reports a distinct process unless told to impersonate ours.
@@ -5684,6 +5691,7 @@ protected:
         e[r].userSize = 4096;
         e[r].allocSize = 8192;  // covers userOffset + userSize for this team
         e[r].isCuMem = 0;
+        e[r].userAddr = reinterpret_cast<uint64_t>(PeerUserAddr(r));
         mutate(e[r], r, self);
       }
       return ncclSuccess;
@@ -5728,22 +5736,190 @@ TEST_F(WindowRegisterNonSymIpcTest, NoCuMemProbe_KeepsCallerLastError) {
   EXPECT_EQ(lastError.pending, hipErrorOutOfMemory);
 }
 
-// Branch: a peer in our own process is left unmapped -- opening an IPC handle
-// against the same address space is not supported here.
-TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeer_IsLeftUnmapped) {
+// A peer in our own process (one process driving several GPUs) shares our
+// address space, so the pointer it published is used as is. No IPC handle is
+// opened for it, and this device gets peer access to the peer's device.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeer_UsesPeerPointer) {
+  // LSA rank 1 is world rank 3 (device 0), so a lookup by LSA rank instead of
+  // world rank picks the wrong device.
+  lsaRankList.assign({0, 3, 2});
+  comm->devrState.lsaDomainRankList = comm->devrState.lsaTeamRankList = lsaRankList.data();
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, GatherPeers(/*sameProcRank=*/1));
   ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
     *ptr = reinterpret_cast<void*>(0x900000);
     return hipSuccess;
   });
+  std::vector<int> peerAccessTo;
+  ScopedHook enable(g_hipDeviceEnablePeerAccess, [&](int dev, unsigned int) {
+    peerAccessTo.push_back(dev);
+    return hipSuccess;
+  });
 
   ncclWindow_t out = nullptr;
   ASSERT_EQ(Register(&out), ncclSuccess);
-  EXPECT_EQ(open.calls, 1);  // only rank 2
+  EXPECT_EQ(open.calls, 1);                          // only rank 2, the other process
+  EXPECT_EQ(peerAccessTo, std::vector<int>({0}));  // LSA rank 1's device, and only that one
+
+  ncclDevrWindow* win = comm->devrState.winSorted[0].win;
+  EXPECT_EQ(win->ipcPeerPtrs[1], PeerUserAddr(1));
+  EXPECT_EQ(win->ipcPeerPtrsAllocBase[1], nullptr);  // not ours to close
+  // The other-process peer is still the IPC mapping plus its offset.
+  EXPECT_EQ(win->ipcPeerPtrs[2], static_cast<char*>(reinterpret_cast<void*>(0x900000)) + 128);
+
+  // What a put to rank 1 resolves: the peer's pointer plus the offset, not an error.
+  void* dst = nullptr;
+  ASSERT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0x40, /*lsaRank=*/1, &dst), ncclSuccess);
+  EXPECT_EQ(dst, static_cast<char*>(PeerUserAddr(1)) + 0x40);
+}
+
+// The P2P transport or an earlier window may have enabled peer access already.
+// HIP reports that as an error, which is fine here, and the error must not be
+// left behind for the application to read.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeer_PeerAccessAlreadyEnabled_UsesPeerPointer) {
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, GatherPeers(/*sameProcRank=*/1));
+  ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
+    *ptr = reinterpret_cast<void*>(0x900000);
+    return hipSuccess;
+  });
+  StickyHipLastError lastError;
+  ScopedHook enable(g_hipDeviceEnablePeerAccess,
+                    [&](int, unsigned int) { return lastError.Fail(hipErrorPeerAccessAlreadyEnabled); });
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(Register(&out), ncclSuccess);
+  EXPECT_EQ(enable.calls, 1);
+  EXPECT_EQ(lastError.pending, hipSuccess);
+
+  ncclDevrWindow* win = comm->devrState.winSorted[0].win;
+  EXPECT_EQ(win->ipcPeerPtrs[1], PeerUserAddr(1));
+}
+
+// Same-process peer without peer access: registration succeeds, the slot stays
+// unmapped, and a one-sided op to it returns ncclInvalidUsage.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeer_NoPeerAccess_UnmappedAndRejectedAtUse) {
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, GatherPeers(/*sameProcRank=*/1));
+  ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
+    *ptr = reinterpret_cast<void*>(0x900000);
+    return hipSuccess;
+  });
+  StickyHipLastError lastError;
+  ScopedHook enable(g_hipDeviceEnablePeerAccess,
+                    [&](int, unsigned int) { return lastError.Fail(hipErrorPeerAccessUnsupported); });
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(Register(&out), ncclSuccess);
+  EXPECT_EQ(enable.calls, 1);
+  EXPECT_EQ(lastError.pending, hipSuccess);
+  EXPECT_EQ(open.calls, 1);  // the other-process peer is still mapped
 
   ncclDevrWindow* win = comm->devrState.winSorted[0].win;
   EXPECT_EQ(win->ipcPeerPtrs[1], nullptr);
   EXPECT_EQ(win->ipcPeerPtrsAllocBase[1], nullptr);
+  EXPECT_NE(win->ipcPeerPtrs[2], nullptr);
+
+  void* dst = nullptr;
+  EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0, /*lsaRank=*/1, &dst), ncclInvalidUsage);
+  EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0, /*lsaRank=*/2, &dst), ncclSuccess);
+}
+
+// A same-process peer on another GPU whose buffer is a cuMem allocation (cuMem
+// on, but not on the symmetric path) stays unmapped. Peer access does not grant
+// access to cuMem memory, so its pointer could fault on this device. A one-sided
+// op to it fails with ncclInvalidUsage instead.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessCuMemPeer_LeftUnmapped) {
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
+                    GatherPeersWith([](ExchangeEntry& e, int r, int) { e.isCuMem = (r == 1) ? 1 : 0; },
+                                    /*sameProcRank=*/1));
+  ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
+    *ptr = reinterpret_cast<void*>(0x900000);
+    return hipSuccess;
+  });
+  ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int, unsigned int) { return hipSuccess; });
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(Register(&out), ncclSuccess);
+  EXPECT_EQ(enable.calls, 0);
+  EXPECT_EQ(open.calls, 1);  // rank 2 only
+
+  ncclDevrWindow* win = comm->devrState.winSorted[0].win;
+  EXPECT_EQ(win->ipcPeerPtrs[1], nullptr);
+  void* dst = nullptr;
+  EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0, /*lsaRank=*/1, &dst), ncclInvalidUsage);
+}
+
+// A same-process cuMem peer on this same GPU (several ranks per GPU, as with
+// NCCL_MULTI_RANK_GPU_ENABLE=1) is mapped: this device owns that memory, so it
+// is already accessible here, and no peer access is needed.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessCuMemPeerOnSameDevice_IsMapped) {
+  peers[1].cudaDev = comm->cudaDev;
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
+                    GatherPeersWith([](ExchangeEntry& e, int r, int) { e.isCuMem = (r == 1) ? 1 : 0; },
+                                    /*sameProcRank=*/1));
+  ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
+    *ptr = reinterpret_cast<void*>(0x900000);
+    return hipSuccess;
+  });
+  ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int, unsigned int) {
+    ADD_FAILURE() << "a device needs no peer access to itself";
+    return hipErrorInvalidDevice;
+  });
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(Register(&out), ncclSuccess);
+  EXPECT_EQ(enable.calls, 0);
+
+  ncclDevrWindow* win = comm->devrState.winSorted[0].win;
+  EXPECT_EQ(win->ipcPeerPtrs[1], PeerUserAddr(1));
+  EXPECT_EQ(win->ipcPeerPtrsAllocBase[1], nullptr);  // not ours to close
+  void* dst = nullptr;
+  ASSERT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0x40, /*lsaRank=*/1, &dst), ncclSuccess);
+  EXPECT_EQ(dst, static_cast<char*>(PeerUserAddr(1)) + 0x40);
+}
+
+// Two ranks of one process on the same GPU need no peer access: the memory is
+// already on this device.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeerOnSameDevice_SkipsPeerAccess) {
+  peers[1].cudaDev = comm->cudaDev;
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather, GatherPeers(/*sameProcRank=*/1));
+  ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
+    *ptr = reinterpret_cast<void*>(0x900000);
+    return hipSuccess;
+  });
+  ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int, unsigned int) {
+    ADD_FAILURE() << "a device needs no peer access to itself";
+    return hipErrorInvalidDevice;
+  });
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(Register(&out), ncclSuccess);
+  EXPECT_EQ(enable.calls, 0);
+
+  ncclDevrWindow* win = comm->devrState.winSorted[0].win;
+  EXPECT_EQ(win->ipcPeerPtrs[1], PeerUserAddr(1));
+}
+
+// Window sizes may differ across ranks, and the caller keeps its accesses in
+// range. So a same-process peer with a smaller window is still mapped. Failing
+// here would also leave the other ranks waiting in the barrier that follows.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeerWithSmallerWindow_IsMapped) {
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
+                    GatherPeersWith(
+                        [](ExchangeEntry& e, int r, int) {
+                          if (r != 1) return;
+                          e.userOffset = 0;
+                          e.userSize = 1024;  // smaller than this rank's 4096-byte window
+                          e.allocSize = 1024;
+                        },
+                        /*sameProcRank=*/1));
+  ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
+    *ptr = reinterpret_cast<void*>(0x900000);
+    return hipSuccess;
+  });
+  ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int, unsigned int) { return hipSuccess; });
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(Register(&out), ncclSuccess);
+  EXPECT_EQ(comm->devrState.winSorted[0].win->ipcPeerPtrs[1], PeerUserAddr(1));
 }
 
 // Branch: a peer exported a cuMem handle and this rank has cuMem disabled. The
@@ -6176,6 +6352,8 @@ TEST_F(WindowRegisterNonSymCuMemTest, VmmWindow_ExportsHandleAndImportsPeers) {
   EXPECT_EQ(publishedSelf.allocSize, 8192u);  // the whole segment, not the window
   EXPECT_EQ(publishedSelf.userOffset, 1024u);  // where the window starts in it
   EXPECT_EQ(publishedSelf.userSize, 4096u);   // Register()'s default window size
+  // A same-process peer uses this pointer as is: the window, not its allocation base.
+  EXPECT_EQ(publishedSelf.userAddr, reinterpret_cast<uint64_t>(kUserPtr));
 
   // No owner is published for either import, so ncclCommSuspend leaves the
   // mapping in place instead of releasing something resume cannot re-match.
@@ -7634,18 +7812,33 @@ TEST_F(DevrGetLsaRankPtrTest, IpcWindow_UsesPeerTable) {
   EXPECT_EQ(out, static_cast<char*>(peerPtrs[2]) + 0x40);
 }
 
-// Branch: a peer that was never mapped -- a same-process cross-thread peer --
-// is an internal error rather than a null dereference downstream.
-TEST_F(DevrGetLsaRankPtrTest, IpcWindowUnmappedPeer_ReturnsInternalError) {
+// Branch: a peer that was never mapped -- a same-process peer this GPU has no
+// peer access to -- is a usage error rather than a null dereference downstream.
+TEST_F(DevrGetLsaRankPtrTest, IpcWindowUnmappedPeer_ReturnsInvalidUsage) {
   comm->symmetricSupport = 0;
   // The unmapped rank must not be us, or the self-target branch answers first.
   comm->devrState.lsaDomainSelf = comm->devrState.lsaTeamSelf = 0;
+  // LSA rank 1 is world rank 5 on device 6; this rank is on device 2. All
+  // distinct, so the message names the rank and devices the user can act on.
+  std::vector<int> lsaRankList = {4, 5, 7};
+  comm->devrState.lsaTeamRankList = lsaRankList.data();
+  std::vector<ncclPeerInfo> peerInfo(8, ncclPeerInfo{});
+  peerInfo[5].cudaDev = 6;
+  comm->peerInfo = peerInfo.data();
+  comm->cudaDev = 2;
   peerPtrs = {reinterpret_cast<void*>(0xA000), nullptr, reinterpret_cast<void*>(0xC000)};
   win.ipcPeerPtrs = peerPtrs.data();
   win.ipcPeerCount = 3;
 
   void* out = nullptr;
-  EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, &win, 0, 1, &out), ncclInternalError);
+  ncclResult_t res = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] { res = ncclDevrGetLsaRankPtr(comm, &win, 0, 1, &out); });
+  EXPECT_EQ(res, ncclInvalidUsage);
+  EXPECT_EQ(out, nullptr);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "Rank 5 (device 6) is in this process")) << "actual log:\n" << log;
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "not mapped for device 2")) << "actual log:\n" << log;
+  comm->devrState.lsaTeamRankList = nullptr;  // borrowed
+  comm->peerInfo = nullptr;
 }
 
 // Boundary: a rank outside the IPC table.

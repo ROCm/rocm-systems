@@ -1873,7 +1873,7 @@ static void windowCloseIpcPeers(struct ncclComm* comm, struct ncclDevrWindow* wi
 
 // RCCL: register a non-sym window. Mirrors upstream sym's two-stage shape:
 //   (1) intra-node mapping via cudaIpcOpenMemHandle peer pointers, when
-//       lsaTeamSize > 1.
+//       lsaTeamSize > 1. A peer in this process is used through its own pointer.
 //   (2) inter-node MR via ncclRmaProxyRegister, when hostRmaSupport and not
 //       NCCL_RMA_DISABLE. Same call upstream issues from symMemoryRegisterRma.
 static ncclResult_t windowRegisterNonSym(struct ncclComm* comm, void* userPtr, size_t userSize, int winFlags,
@@ -1977,6 +1977,7 @@ static ncclResult_t windowRegisterNonSym(struct ncclComm* comm, void* userPtr, s
     mine->pidHash = comm->peerInfo[comm->rank].pidHash;
     mine->userOffset = userOffset;
     mine->userSize = userSize;
+    mine->userAddr = reinterpret_cast<uint64_t>(userPtr);
 
     if (ncclSuccess !=
         bootstrapIntraNodeAllGather(comm->bootstrap, teamRankList, teamSelf, teamSize, peers, sizeof(ExchangeEntry))) {
@@ -1993,17 +1994,33 @@ static ncclResult_t windowRegisterNonSym(struct ncclComm* comm, void* userPtr, s
     win->ipcPeerCount = teamSize;
 
     for (int r = 0; r < teamSize; r++) {
+      if (r == teamSelf) {
+        win->ipcPeerPtrsAllocBase[r] = reinterpret_cast<void*>(allocBase);
+        win->ipcPeerPtrs[r] = userPtr;
+        continue;
+      }
       bool sameProc = (peers[r].hostHash == peers[teamSelf].hostHash) && (peers[r].pidHash == peers[teamSelf].pidHash);
-      if (r == teamSelf || sameProc) {
-        // Same address space: self reuses userPtr; same-PID cross-thread
-        // peers stay nullptr (MVP: no cross-thread peer mapping).
-        if (r == teamSelf) {
-          win->ipcPeerPtrsAllocBase[r] = reinterpret_cast<void*>(allocBase);
-          win->ipcPeerPtrs[r] = userPtr;
-        } else {
-          win->ipcPeerPtrsAllocBase[r] = nullptr;
-          win->ipcPeerPtrs[r] = nullptr;
+      if (sameProc) {
+        // Same address space: use the peer's pointer once this device has peer access; nothing to close.
+        // A cuMem buffer on another device or a failed peer-access enable leaves it unmapped;
+        // ncclDevrGetLsaRankPtr rejects it. A cuMem buffer on this device is already accessible here.
+        int peerDev = comm->peerInfo[teamRankList[r]].cudaDev;
+        if (peers[r].isCuMem && peerDev != comm->cudaDev) {
+          INFO(NCCL_INIT, "windowRegisterNonSym: same-process LSA rank %d (device %d) has a cuMem buffer, not mapped",
+               r, peerDev);
+          continue;
         }
+        if (peerDev != comm->cudaDev) {
+          cudaError_t err = cudaDeviceEnablePeerAccess(peerDev, 0);
+          if (err != cudaSuccess) (void)cudaGetLastError();
+          if (err != cudaSuccess && err != cudaErrorPeerAccessAlreadyEnabled) {
+            INFO(NCCL_INIT,
+                 "windowRegisterNonSym: no peer access from device %d to device %d of same-process LSA rank %d: %s",
+                 comm->cudaDev, peerDev, r, cudaGetErrorString(err));
+            continue;
+          }
+        }
+        win->ipcPeerPtrs[r] = reinterpret_cast<void*>(peers[r].userAddr);
       } else {
         void* peerBase = nullptr;
         // Bound the LOCAL userSize against the peer's remaining allocation (ncclDevrGetLsaRankPtr
@@ -3498,10 +3515,12 @@ ncclResult_t ncclDevrGetLsaRankPtr(struct ncclComm* comm, struct ncclDevrWindow*
     }
     void* peerBase = winHost->ipcPeerPtrs[lsaRank];
     if (peerBase == nullptr) {
-      WARN("ncclDevrGetLsaRankPtr: no IPC mapping for lsaRank=%d (same-proc "
-           "cross-thread peer?)",
-           lsaRank);
-      return ncclInternalError;
+      int peerRank = devr->lsaTeamRankList[lsaRank];
+      WARN("Rank %d (device %d) is in this process, and its window memory is not mapped for device %d: peer access "
+           "could not be enabled, or the buffer is a cuMem allocation on a non-symmetric window. NCCL_DEBUG=INFO "
+           "shows which at window registration.",
+           peerRank, comm->peerInfo[peerRank].cudaDev, comm->cudaDev);
+      return ncclInvalidUsage;
     }
     *outPtr = (void*)((uintptr_t)peerBase + offset);
     return ncclSuccess;
