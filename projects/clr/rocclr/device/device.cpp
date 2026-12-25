@@ -1807,6 +1807,8 @@ ClBinary::ClBinary(const amd::Device& dev, BinaryImageFormat bifVer)
       binary_(nullptr),
       size_(0),
       flags_(0),
+      fdesc_(amd::Os::FDescInit()),
+      foffset_(0),
       origBinary_(nullptr),
       origSize_(0),
       encryptCode_(0),
