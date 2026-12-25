@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: MIT
  */
 
+#include <algorithm>
+#include <vector>
+
 #include <memcpy1d_tests_common.hh>
 #include <memcpy3d_tests_common.hh>
 
@@ -248,4 +251,93 @@ HIP_TEST_CASE(Unit_hipDrvMemcpy3DAsync_Capture) {
   END_CAPTURE(stream);
 
   HIP_CHECK(hipStreamDestroy(stream));
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - hipDrvMemcpy3DAsync on a stream that is being captured adds one memcpy node to the graph
+ *      and copies nothing during capture. A launch of the graph copies the source as it is at
+ *      launch time (https://github.com/ROCm/rocm-systems/issues/16191). Device to device and
+ *      pinned host to device, in every capture mode.
+ * Test source
+ * ------------------------
+ *    - unit/memory/hipDrvMemcpy3DAsync.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipDrvMemcpy3DAsync_Capture_AddsMemcpyNode) {
+  const auto mode = GENERATE(hipStreamCaptureModeGlobal, hipStreamCaptureModeThreadLocal,
+                             hipStreamCaptureModeRelaxed);
+  const bool host_source = GENERATE(false, true);
+  INFO("capture mode " << mode << ", " << (host_source ? "pinned host" : "device") << " source");
+  constexpr size_t kWidth = 64;
+  constexpr size_t kHeight = 32;
+  constexpr size_t kCount = kWidth * kHeight;
+  constexpr size_t kBytes = kCount * sizeof(int);
+
+  LinearAllocGuard<int> src(host_source ? LinearAllocs::hipHostMalloc : LinearAllocs::hipMalloc,
+                            kBytes);
+  LinearAllocGuard<int> dst(LinearAllocs::hipMalloc, kBytes);
+  std::vector<int> first(kCount), second(kCount), copied(kCount);
+  for (size_t i = 0; i < kCount; ++i) {
+    first[i] = static_cast<int>(i + 1);
+    second[i] = -static_cast<int>(i + 1);
+  }
+  HIP_CHECK(hipMemcpy(src.ptr(), first.data(), kBytes, hipMemcpyDefault));
+  HIP_CHECK(hipMemset(dst.ptr(), 0, kBytes));
+
+  HIP_MEMCPY3D copy{};
+  copy.WidthInBytes = kWidth * sizeof(int);
+  copy.Height = kHeight;
+  copy.Depth = 1;
+  if (host_source) {
+    copy.srcMemoryType = hipMemoryTypeHost;
+    copy.srcHost = src.ptr();
+  } else {
+    copy.srcMemoryType = hipMemoryTypeDevice;
+    copy.srcDevice = reinterpret_cast<hipDeviceptr_t>(src.ptr());
+  }
+  copy.srcPitch = kWidth * sizeof(int);
+  copy.srcHeight = kHeight;
+  copy.dstMemoryType = hipMemoryTypeDevice;
+  copy.dstDevice = reinterpret_cast<hipDeviceptr_t>(dst.ptr());
+  copy.dstPitch = kWidth * sizeof(int);
+  copy.dstHeight = kHeight;
+
+  StreamGuard stream(Streams::created);
+  HIP_CHECK(hipStreamBeginCapture(stream.stream(), mode));
+  HIP_CHECK(hipDrvMemcpy3DAsync(&copy, stream.stream()));
+  hipStreamCaptureStatus status = hipStreamCaptureStatusNone;
+  HIP_CHECK(hipStreamIsCapturing(stream.stream(), &status));
+  REQUIRE(status == hipStreamCaptureStatusActive);
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamEndCapture(stream.stream(), &graph));
+  REQUIRE(graph != nullptr);
+
+  size_t num_nodes = 0;
+  HIP_CHECK(hipGraphGetNodes(graph, nullptr, &num_nodes));
+  REQUIRE(num_nodes == 1);
+  hipGraphNode_t node = nullptr;
+  HIP_CHECK(hipGraphGetNodes(graph, &node, &num_nodes));
+  hipGraphNodeType node_type;
+  HIP_CHECK(hipGraphNodeGetType(node, &node_type));
+  REQUIRE(node_type == hipGraphNodeTypeMemcpy);
+
+  // Capture records the copy without running it.
+  HIP_CHECK(hipMemcpy(copied.data(), dst.ptr(), kBytes, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(copied.begin(), copied.end(), [](int v) { return v == 0; }));
+
+  // The launch copies the source as it is when the graph runs.
+  HIP_CHECK(hipMemcpy(src.ptr(), second.data(), kBytes, hipMemcpyDefault));
+  hipGraphExec_t graph_exec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream.stream()));
+  HIP_CHECK(hipMemcpy(copied.data(), dst.ptr(), kBytes, hipMemcpyDeviceToHost));
+  REQUIRE(copied == second);
+
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
 }
