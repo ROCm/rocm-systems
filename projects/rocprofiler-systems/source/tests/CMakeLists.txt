@@ -54,7 +54,7 @@ list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:hipfile-backend-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:papi-backend-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:pmc-hipfile-reader-tests>)
 list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:pmc-pollers-tests>)
-list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:cpu-hw-counter-service-tests>)
+list(APPEND UNIT_TEST_OBJECTS $<TARGET_OBJECTS:papi-counter-service-tests>)
 list(
     APPEND UNIT_TEST_OBJECTS
     $<$<TARGET_EXISTS:rocprofiler-sdk-backend-tests>:$<TARGET_OBJECTS:rocprofiler-sdk-backend-tests>>

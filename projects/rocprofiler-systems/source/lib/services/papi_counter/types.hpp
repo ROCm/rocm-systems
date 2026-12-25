@@ -9,7 +9,7 @@
 
 #include <cstdint>
 
-namespace rocprofsys::services::cpu_hw_counter
+namespace rocprofsys::services::papi_counter
 {
 
 /// @brief Outcome of reading one registered thread's counters in a read of all threads.
@@ -32,4 +32,4 @@ struct thread_row
     backends::papi::counter_values values      = {};  ///< In thread_events() order
 };
 
-}  // namespace rocprofsys::services::cpu_hw_counter
+}  // namespace rocprofsys::services::papi_counter

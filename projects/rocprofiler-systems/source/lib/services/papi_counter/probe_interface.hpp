@@ -7,7 +7,7 @@
 
 #include <vector>
 
-namespace rocprofsys::services::cpu_hw_counter
+namespace rocprofsys::services::papi_counter
 {
 
 /**
@@ -40,4 +40,4 @@ public:
     unavailable_components() const = 0;
 };
 
-}  // namespace rocprofsys::services::cpu_hw_counter
+}  // namespace rocprofsys::services::papi_counter
