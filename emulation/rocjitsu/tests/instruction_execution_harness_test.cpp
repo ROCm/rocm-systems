@@ -51,6 +51,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
@@ -1385,7 +1386,10 @@ TEST(Gfx1250MemoryExecutionHarness, B64AtomicsPreflightEveryParticipatingLane) {
       constexpr uint64_t global = 0x2000;
       constexpr uint32_t lds_offset = 16;
       const uint64_t base = local ? lds_offset : global;
-      const uint64_t second = valid ? base + 8 : local ? base + 4 : (uint64_t{1} << 52) | 0x10000;
+      // An invalid FLAT lane targets lane 1's private memory, which atomics cannot reach.
+      const uint64_t private_lane1 =
+          (uint64_t{1} << 52) | 0x10000 | amdgpu::encoded_lane_private_tag(*wf);
+      const uint64_t second = valid ? base + 8 : local ? base + 4 : private_lane1;
       const uint32_t vgpr = wf->vgpr_alloc().base;
       for (unsigned lane = 0; lane < 2; ++lane) {
         const uint64_t address = lane ? second : base;
@@ -1547,10 +1551,13 @@ template <typename Isa> void check_mixed_flat_global_scratch_lds(rocjitsu::IsaFa
           memory.write32(global_base + lane * 128 + word * 4, canary);
           wf->lds().write32(wf->lds_base() + lane * 128 + word * 4, canary);
         }
-        // CDNA5 private pointers encode the lane above bit 51. RDNA4 pointers
-        // instead identify the private aperture; the issuing lane selects backing.
-        const uint64_t private_address =
-            is_cdna5 ? scratch_base + offset + (uint64_t{lane} << 52) : private_base + offset;
+        // CDNA5 private pointers encode the lane above bit 51 and the private
+        // aperture in ADDR[63:58]. RDNA4 pointers instead identify the private
+        // aperture; the issuing lane selects backing.
+        const uint64_t private_address = is_cdna5
+                                             ? (scratch_base + offset + (uint64_t{lane} << 52)) |
+                                                   amdgpu::encoded_lane_private_tag(*wf)
+                                             : private_base + offset;
         const uint64_t address = lane == global_lane   ? global_base + lane * 128 + offset
                                  : lane == shared_lane ? shared_base + lane * 128 + offset
                                                        : private_address;

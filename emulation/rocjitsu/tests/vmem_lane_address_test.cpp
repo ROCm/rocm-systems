@@ -419,13 +419,15 @@ TEST(VmemLaneAddressTest, Cdna5GlobalAndFlatMatchPerLaneLoop) {
     wf.set_scratch_lane_size(rng() % 4 ? 0x400 : 0);
     const bool flat = rng() % 2;
     // FLAT lanes encoded as private addresses: base + offset with a lane number
-    // in the lane bits. GLOBAL must not use that encoding.
+    // in the lane bits and the private aperture in ADDR[63:58]. GLOBAL must not
+    // use that encoding.
     for (uint32_t lane = 0; flat && lane < wave; ++lane) {
       if (rng() % 2) {
         continue;
       }
       const uint64_t encoded = (scratch_base + rng() % (uint64_t{1} << 33) - (1ull << 31)) |
-                               (uint64_t{rng() % wave} << shift);
+                               (uint64_t{rng() % wave} << shift) |
+                               amdgpu::encoded_lane_private_tag(wf);
       m.set_vgpr(0, lane, static_cast<uint32_t>(encoded));
       m.set_vgpr(1, lane, static_cast<uint32_t>(encoded >> 32));
     }

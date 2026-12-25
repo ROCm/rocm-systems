@@ -14,6 +14,7 @@
 
 #include "mma_test_util.h"
 #include "race-detector/race_test_instruction.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/decode_result.h"
@@ -11366,10 +11367,13 @@ TEST(RaceDetectorPluginTest, FlatResultsRequireTargetCompletionCounters) {
             for (uint32_t lane = 0; lane < wave_size; ++lane) {
               const bool scratch =
                   space == Space::Scratch || (space == Space::GlobalAndScratch && (lane & 1));
-              // CDNA5 embeds the lane in the pointer; older targets use the
-              // private aperture and obtain the lane from the issuing thread.
-              const uint64_t private_address =
-                  arch == "cdna5" ? kScratch + (uint64_t{lane} << 52) + 0x20 : kPrivate + 0x20;
+              // CDNA5 embeds the lane and the private aperture's ADDR[63:58] in
+              // the pointer; older targets use the private aperture and obtain
+              // the lane from the issuing thread.
+              const uint64_t private_address = arch == "cdna5"
+                                                   ? (kScratch + (uint64_t{lane} << 52) + 0x20) |
+                                                         amdgpu::encoded_lane_private_tag(*wf)
+                                                   : kPrivate + 0x20;
               const uint64_t address = space == Space::Lds ? kShared + lane * 16
                                        : scratch           ? private_address
                                                            : kGlobal + lane * 16;
