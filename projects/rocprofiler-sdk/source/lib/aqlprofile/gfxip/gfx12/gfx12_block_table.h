@@ -461,9 +461,10 @@ static const GpuBlockInfo GcCaneCounterBlockInfo = {"GC_CANE",
                                                     GcCaneCounterBlockNumCounters,
                                                     GcCaneCounterRegAddr,
                                                     gfx12_cntx_prim::select_value,
-                                                    CounterBlockDfltAttr | CounterBlockTcAttr,
+                                                    CounterBlockDfltAttr | CounterBlockTcAttr |
+                                                        CounterBlockSpmGlobalAttr,
                                                     BLOCK_DELAY_NONE,
-                                                    0,
+                                                    SPM_GLOBAL_BLOCK_NAME_CANE,
                                                     spm::GcCaneCounterBlockNumCounters};
 static const GpuBlockInfo GlarbaCounterBlockInfo = {
     "GLARBA",
