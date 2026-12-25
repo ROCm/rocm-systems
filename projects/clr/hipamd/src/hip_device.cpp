@@ -133,8 +133,9 @@ void Device::AddSafeStream(Stream* event_stream, Stream* wait_stream) {
 // ================================================================================================
 void Device::Reset() {
   // The completion callback of a graph launch can delete its exec, which uses the pools and
-  // streams deleted below. Wait for the callbacks, as hipDeviceGraphMemTrim does.
-  while (graph_launches_ != 0) {
+  // streams deleted below. Wait for the callbacks, as hipDeviceGraphMemTrim does, unless the GPU
+  // is in an error state (HIP_SKIP_ABORT_ON_GPU_ERROR): they may then never run.
+  while (graph_launches_ != 0 && !amd::Device::IsGPUInError()) {
     amd::Os::yield();
   }
   // Free any deferred IPC-event signals before tearing the device down.
