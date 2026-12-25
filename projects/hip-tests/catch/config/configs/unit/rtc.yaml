@@ -265,6 +265,9 @@ rtc:
   Unit_hiprtc_fp8_simple:
     <<: *level_default
     tags: [compile]
+  Unit_hiprtc_ext_ocp_include:
+    <<: *level_default
+    tags: [compile]
   Unit_hiprtc_spirv_compilation:
     <<: *level_default
     tags: [compile]

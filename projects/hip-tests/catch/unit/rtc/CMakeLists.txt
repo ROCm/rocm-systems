@@ -36,8 +36,13 @@ set(AMD_TEST_SRC
     hipRtcSpirvCompilation.cc
     hiprtc_fp4.cc
     hiprtc_fp6.cc
+    hiprtc_ext_ocp.cc
     hiprtcProfileRuntimeLink.cc
 )
+
+# hiprtc_ext_ocp.cc passes the HIP include directory to hipRTC with -I
+set_source_files_properties(hiprtc_ext_ocp.cc PROPERTIES
+  COMPILE_DEFINITIONS "HIP_TEST_HIP_INCLUDE_DIR=\"${HIP_PATH}/include\"")
 
 add_custom_target(copyRtcHeaders ALL
   COMMAND ${CMAKE_COMMAND} -E copy
