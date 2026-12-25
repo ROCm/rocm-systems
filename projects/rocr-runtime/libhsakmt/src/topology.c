@@ -1512,6 +1512,46 @@ try_alt_dir:
 	}
 }
 
+/* KFD heap type of the secondary local memory pool of an APU (KFD 1.26) */
+#define KFD_HEAP_TYPE_LOCAL_SECONDARY 8
+
+/* topology_merge_secondary_local_mem - Report the secondary local memory pool
+ *		of an APU as part of the local memory bank.
+ *
+ * On APUs, KFD reports the larger of the VRAM carve-out and GTT as local
+ * memory, and the smaller one as a separate bank. The thunk places memory in
+ * either pool, so the application sees one bank with the size of both.
+ */
+static void topology_merge_secondary_local_mem(node_props_t *props)
+{
+	HsaMemoryProperties *mem = props->mem;
+	uint32_t num = props->node.NumMemoryBanks, i, secondary = num;
+	uint64_t size;
+
+	for (i = 0; i < num; i++)
+		if (mem[i].HeapType == KFD_HEAP_TYPE_LOCAL_SECONDARY)
+			secondary = i;
+	if (secondary == num)
+		return;
+
+	size = mem[secondary].SizeInBytes;
+	memmove(&mem[secondary], &mem[secondary + 1], (num - secondary - 1) * sizeof(*mem));
+	props->node.NumMemoryBanks = --num;
+
+	if (!hsakmt_apu_secondary_local_mem || hsakmt_kfd_version_info.KernelInterfaceMinorVersion < 26)
+		return;
+
+	for (i = 0; i < num; i++) {
+		if (mem[i].HeapType != HSA_HEAPTYPE_FRAME_BUFFER_PUBLIC &&
+		    mem[i].HeapType != HSA_HEAPTYPE_FRAME_BUFFER_PRIVATE)
+			continue;
+		mem[i].SizeInBytes += size;
+		pr_info("GPU 0x%x: local memory %lu MB, of which %lu MB in the secondary pool\n",
+			props->node.KFDGpuID, (uint64_t)mem[i].SizeInBytes >> 20, size >> 20);
+		return;
+	}
+}
+
 HSAKMT_STATUS topology_take_snapshot(HsaKFDContext *ctx)
 {
 	uint32_t gen_start, gen_end, i, mem_id, cache_id;
@@ -1577,6 +1617,8 @@ retry:
 						goto err;
 					}
 				}
+				if (temp_props[i].node.KFDGpuID)
+					topology_merge_secondary_local_mem(&temp_props[i]);
 			}
 
 			if (temp_props[i].node.NumCaches) {

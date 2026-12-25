@@ -1040,6 +1040,10 @@ struct kfd_ioctl_acquire_vm_args {
 #define KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED	(1 << 25)
 #define KFD_IOC_ALLOC_MEM_FLAGS_EXT_COHERENT	(1 << 24)
 #define KFD_IOC_ALLOC_MEM_FLAGS_CONTIGUOUS_BEST_EFFORT	(1 << 23)
+/* With KFD_IOC_ALLOC_MEM_FLAGS_VRAM: place the BO in the secondary local
+ * memory pool (KFD 1.26)
+ */
+#define KFD_IOC_ALLOC_MEM_FLAGS_LOCAL_SECONDARY	(1 << 22)
 
 /* Allocate memory for later SVM (shared virtual memory) mapping.
  *
@@ -1074,10 +1078,13 @@ struct kfd_ioctl_free_memory_of_gpu_args {
  *
  * @available: memory available for alloc
  */
+/* Report the secondary local memory pool instead of the primary one (KFD 1.26) */
+#define KFD_IOC_AVAILABLE_MEMORY_LOCAL_SECONDARY	(1 << 0)
+
 struct  kfd_ioctl_get_available_memory_args {
 	__u64 available;	/* from KFD */
 	__u32 gpu_id;		/* to KFD */
-	__u32 pad;
+	__u32 flags;		/* to KFD, KFD_IOC_AVAILABLE_MEMORY_* */
 };
 
 /* Map memory to one or more GPUs

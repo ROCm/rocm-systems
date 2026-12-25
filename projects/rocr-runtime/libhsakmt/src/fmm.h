@@ -156,6 +156,8 @@ HSAKMT_STATUS hsakmt_fmm_advance_vm_timeline(HsaKFDContext *ctx,
 		uint32_t *vm_timeline_syncobj, uint64_t *vm_timeline_point);
 
 int hsakmt_fmm_get_drm_render_fd(HsaKFDContext *ctx, HSAuint32 node_id);
+uint64_t hsakmt_fmm_get_local_mem_available(HsaKFDContext *ctx, uint32_t gpu_id,
+					    uint64_t primary_available);
 
 int hsakmt_open_drm_render_device(HsaKFDContext *ctx, int minor);
 void *hsakmt_mmap_allocate_aligned(int prot, int flags, uint64_t size, uint64_t align,
