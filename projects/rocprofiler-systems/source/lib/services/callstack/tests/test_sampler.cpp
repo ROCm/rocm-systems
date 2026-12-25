@@ -72,6 +72,7 @@ public:
     [[nodiscard]] void*         data() const { return m_data; }
     [[nodiscard]] std::uint64_t end() const
     {
+        // The address as a number, as a snapshot holds the address of its stack.
         return reinterpret_cast<std::uint64_t>(m_data) + k_size;
     }
 

@@ -169,7 +169,9 @@ copy_own_memory(std::uint64_t addr, void* target, std::size_t size) noexcept
     local.iov_base = target;
     local.iov_len  = size;
     iovec remote{};
-    // NOLINTNEXTLINE(performance-no-int-to-ptr): the address comes from a register
+    // The address is a number, mostly from a register. Only the kernel reads there, and
+    // the call fails for an address that it cannot read.
+    // NOLINTNEXTLINE(performance-no-int-to-ptr): an iovec takes an address as a pointer
     remote.iov_base = reinterpret_cast<void*>(addr);
     remote.iov_len  = size;
     return ::process_vm_readv(g_own_pid.load(std::memory_order_relaxed), &local, 1,
@@ -184,6 +186,7 @@ check_stack_copy()
 {
     const std::uint64_t source = 0;
     std::uint64_t       target = 0;
+    // The address as a number, as copy_own_memory() takes it.
     if(copy_own_memory(reinterpret_cast<std::uint64_t>(&source), &target,
                        sizeof(target)) < 0)
     {

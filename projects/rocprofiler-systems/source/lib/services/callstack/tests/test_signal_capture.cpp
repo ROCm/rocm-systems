@@ -139,6 +139,7 @@ constexpr std::uint64_t k_rounds = 100'000'000;
 [[nodiscard]] std::uint64_t
 address_of(const void* pointer)
 {
+    // The address as a number, as a sample and the unwinder hold it.
     return reinterpret_cast<std::uint64_t>(pointer);
 }
 

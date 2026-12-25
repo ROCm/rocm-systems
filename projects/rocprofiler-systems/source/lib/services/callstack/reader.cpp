@@ -111,6 +111,7 @@ decode_module(const std::byte*& cur, const std::byte* end, module_info& out)
                   static_cast<std::size_t>(end - cur));
     }
 
+    // char may alias any object, and the length was checked above.
     out.path.assign(reinterpret_cast<const char*>(cur),
                     reinterpret_cast<const char*>(cur) + path_len);
     cur += path_len;

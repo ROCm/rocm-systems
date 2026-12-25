@@ -176,7 +176,8 @@ public:
     [[nodiscard]] result encode(snapshot_window& previous, std::uint32_t tid,
                                 const snapshot& now) noexcept
     {
-        const auto        addr  = now.stack_base_addr;
+        const auto addr = now.stack_base_addr;
+        // std::byte may alias any object.
         const auto*       stack = reinterpret_cast<const std::byte*>(now.stack);
         const word_range  words{ addr, now.stack_size };
         const std::size_t edge_bytes  = now.stack_size - (words.end - words.begin);
@@ -244,9 +245,11 @@ private:
     result encode_full(snapshot_window& previous, std::uint32_t tid, const snapshot& now,
                        word_range words) noexcept
     {
+        // std::byte may alias any object.
         const auto* stack = reinterpret_cast<const std::byte*>(now.stack);
         begin_body(now.timestamp_ns, tid);
         put(now.stack_size);
+        // std::byte may alias any object.
         put_bytes(reinterpret_cast<const std::byte*>(now.regs.data()),
                   sizeof(now.regs[0]) * now.regs.size());
         put_bytes(stack, now.stack_size);

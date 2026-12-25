@@ -62,6 +62,7 @@ own_stack_end()
     std::size_t size  = 0;
     (void) ::pthread_attr_getstack(&attributes, &begin, &size);
     (void) ::pthread_attr_destroy(&attributes);
+    // The address as a number: it is only compared and computed with, never read through.
     return reinterpret_cast<std::uint64_t>(begin) + size;
 }
 
