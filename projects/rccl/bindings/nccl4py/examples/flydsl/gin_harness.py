@@ -553,6 +553,46 @@ def pattern(rank: int, nbytes: int, device) -> torch.Tensor:
     return ((x + rank * 29 + 1) & 0xFF).to(torch.uint8)
 
 
+def devcomm_to_device(dev_comm, device):
+    """A device copy of ``dev_comm``'s ncclDevComm, and nccl4py's size of that struct."""
+    nbytes = _nccl_bindings.dev_comm_dtype.itemsize
+    host = bytearray(ctypes.string_at(dev_comm.ptr, nbytes))
+    return torch.frombuffer(host, dtype=torch.uint8).to(device), nbytes
+
+
+def probe_devcomm(out, dc, host_devcomm_bytes):
+    """What the GPU reads from the device copy ``dc`` (k_probe, results into ``out``). Raises if
+    ncclGin_C outgrows NET_BYTES or nccl4py's copy is shorter than RCCL's ncclDevComm."""
+    _launch_probe(*_halves(out.data_ptr(), dc.data_ptr()))
+    torch.cuda.synchronize()
+    gin_bytes, devcomm_bytes, rank, nranks, lsa_size, mask, _ = out[:7].tolist()
+    if gin_bytes > NET_BYTES:
+        raise RuntimeError(f"ncclGin_C is {gin_bytes} B; raise NET_BYTES ({NET_BYTES})")
+    if devcomm_bytes > host_devcomm_bytes:
+        raise RuntimeError(f"nccl4py's ncclDevComm is {host_devcomm_bytes} B but RCCL's is "
+                           f"{devcomm_bytes} B; the device copy would be truncated")
+    return dict(gin_bytes=gin_bytes, devcomm_bytes=devcomm_bytes, rank=rank, nranks=nranks,
+                lsa_size=lsa_size, mask=mask, host_devcomm_bytes=host_devcomm_bytes)
+
+
+def human(n):
+    """A byte count as B, KiB, MiB or GiB."""
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:g} {unit}"
+        n /= 1024
+
+
+def run_meta():
+    """Where a benchmark ran and with what, for the examples' ``--out`` JSON."""
+    return dict(host=socket.gethostname(), gpu=torch.cuda.get_device_name(0),
+                arch=torch.cuda.get_device_properties(0).gcnArchName,
+                rccl=str(nccl.get_version().libnccl), hip=torch.version.hip,
+                torch=torch.__version__,
+                env={k: v for k, v in os.environ.items()
+                     if k.startswith(("NCCL_", "RCCL_", "HSA_"))})
+
+
 class GinRank:
     """One rank's communicator, window, device communicator and scratch."""
 
@@ -588,9 +628,7 @@ class GinRank:
             reqs = nccl.NCCLDevCommRequirements()
         self.dev_comm = self.comm.create_dev_comm(requirements=reqs)
 
-        nbytes = _nccl_bindings.dev_comm_dtype.itemsize
-        host = bytearray(ctypes.string_at(self.dev_comm.ptr, nbytes))
-        self.dc = torch.frombuffer(host, dtype=torch.uint8).to(self.device)
+        self.dc, nbytes = devcomm_to_device(self.dev_comm, self.device)
         self.net = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
         self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
         self.out = zeros(64, torch.int64, self.device)
@@ -609,20 +647,10 @@ class GinRank:
     # -- checks ------------------------------------------------------------
 
     def _probe(self, host_devcomm_bytes):
-        _launch_probe(*_halves(self.out.data_ptr(), self.dc.data_ptr()))
-        torch.cuda.synchronize()
-        gin_bytes, devcomm_bytes, rank, nranks, lsa_size, mask, _ = self.out[:7].tolist()
-        info = dict(gin_bytes=gin_bytes, devcomm_bytes=devcomm_bytes, rank=rank,
-                    nranks=nranks, lsa_size=lsa_size, mask=mask,
-                    host_devcomm_bytes=host_devcomm_bytes)
-        if gin_bytes > NET_BYTES:
-            raise RuntimeError(f"ncclGin_C is {gin_bytes} B; raise NET_BYTES ({NET_BYTES})")
-        if devcomm_bytes > host_devcomm_bytes:
-            raise RuntimeError(f"nccl4py's ncclDevComm is {host_devcomm_bytes} B but RCCL's is "
-                               f"{devcomm_bytes} B; the device copy would be truncated")
-        if (rank, nranks) != (self.rank, self.nranks):
-            raise RuntimeError(f"device copy of ncclDevComm reads rank {rank}/{nranks}, "
-                               f"expected {self.rank}/{self.nranks}")
+        info = probe_devcomm(self.out, self.dc, host_devcomm_bytes)
+        if (info["rank"], info["nranks"]) != (self.rank, self.nranks):
+            raise RuntimeError(f"device copy of ncclDevComm reads rank {info['rank']}/"
+                               f"{info['nranks']}, expected {self.rank}/{self.nranks}")
         return info
 
     def calibrate_clock(self, ticks: int = 20_000_000) -> float:
